@@ -130,6 +130,24 @@ describe("gate", () => {
     expect(flipped(mixed, results)).toEqual(["a", "notInBase", "d", "e"]);
   });
 
+  it("lets a new case into baseline.json only when all its runs agree, and leaves known cases at 2 of 3", () => {
+    const base = baseline({ known: good });
+    const head = baseline({ known: good, half: good });
+    const judged = (...halfDrops) =>
+      gate(base, head, [
+        ...[0, 9, 0].map((drop) => run("known", drop)),
+        ...halfDrops.map((drop) => run("half", drop)),
+      ]);
+    // Every outcome of three runs of a case that misses half the time.
+    const outcomes = [0, 9].flatMap((a) => [0, 9].flatMap((b) => [0, 9].map((c) => [a, b, c])));
+    expect(outcomes.filter((drops) => judged(...drops).ok)).toEqual([[0, 0, 0]]);
+    expect(judged(0, 9, 0).bankedUnstable).toEqual(["half"]);
+    expect(judged(0, 0, 0).regressed).toEqual([]);
+    expect(gate(base, base, [run("known"), run("half"), run("half", 9), run("half")]).ok).toBe(
+      true,
+    );
+  });
+
   it("banks a newly passing case only when it passes 2 of 3 runs, and lists a lucky pass as unstable", () => {
     const before = baseline({ a: good, b: { ...good, drop: 9 } });
     const lucky = gate(before, before, [run("a"), run("b"), run("b", 9), run("b", 9)]);

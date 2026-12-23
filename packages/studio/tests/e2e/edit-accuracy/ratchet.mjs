@@ -46,6 +46,7 @@ const summary = (e) =>
       ].join(", ");
 
 const misses = (entries) => entries.filter((e) => !accurate(e)).length;
+const disagree = (entries) => new Set(entries.map(accurate)).size > 1;
 /** The gate's verdict on one case's runs: it passes when fewer than half fail. */
 const passes = (entries) => misses(entries) * 2 < entries.length;
 /** A case the base build also misses, measured as often, fails only when the head misses it at least twice more. */
@@ -107,10 +108,13 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null, b
     missedOnBase: cases.filter((c) => c.excused).map((c) => c.id),
     results: Object.fromEntries(cases.map((c) => [c.id, c.passed])),
     unstable: cases
-      .filter((c) => new Set(c.entries.map(accurate)).size > 1)
+      .filter((c) => disagree(c.entries))
       .map((c) => ({ id: c.id, runs: c.entries.map(summary) })),
     newlyPassing: passing.filter((c) => !c.basePassed).map((c) => c.id),
     unbanked: passing.filter((c) => !accurate(head.cases[c.id])).map((c) => c.id),
+    bankedUnstable: cases
+      .filter((c) => !c.basePassed && accurate(head.cases[c.id]) && disagree(c.entries))
+      .map((c) => c.id),
     overclaimed: cases.filter((c) => !c.passed && accurate(head.cases[c.id])).map((c) => c.id),
     missing: Object.keys(base.cases).filter((id) => counted(id) && !seen.has(id)),
     retired: Object.keys(base.cases).filter((id) => !Object.hasOwn(head.cases, id)),
@@ -122,6 +126,8 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null, b
       `the passing count fell from ${result.basePassing} to ${result.headPassing}`,
     result.overclaimed.length &&
       `baseline.json marks ${result.overclaimed.length} failing case(s) as passing`,
+    result.bankedUnstable.length &&
+      `baseline.json newly marks ${result.bankedUnstable.length} case(s) as passing whose runs disagree`,
   ].filter(Boolean);
   return { ...result, ok: reasons.length === 0, reasons };
 }
@@ -151,6 +157,7 @@ export function comment(g) {
       g.unbanked,
     ),
     ...list("Marked passing in baseline.json but failing", g.overclaimed),
+    ...list("Newly marked passing in baseline.json, but its runs disagree", g.bankedUnstable),
     ...list("In the base grid but not run", g.missing),
     ...list("Retired: removed from baseline.json with the grid, not counted", g.retired),
     `**Quarantined, measured but not gated** (${g.quarantined.length})`,
