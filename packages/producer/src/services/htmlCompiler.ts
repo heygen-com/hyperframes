@@ -2922,7 +2922,7 @@ async function compileWithAssets(
   // media upfront for frame capture. Users add this to reduce browser memory in
   // preview, but it causes the headless renderer to never load the media, leading
   // to 45s timeout failures.
-  const sanitizedHtml = stripPreloadNone(inlinedHtml);
+  const sanitizedHtml = stripPreloadNone(closeRoundedCuts(inlinedHtml));
   const renderModeHints = detectRenderModeHints(sanitizedHtml, options.pageMotionBlur);
   const hasShaderTransitions = detectShaderTransitionUsage(sanitizedHtml);
   // Detected BEFORE inlineExternalScripts: GSAP's own source contains

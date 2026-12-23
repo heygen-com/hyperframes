@@ -83,6 +83,48 @@ describe("a cut saved a millisecond apart", () => {
     }
   });
 
+  it("holds a scene's clip with it when the scene comes from its own file, two files deep too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
+    try {
+      const host = (id: string, start: number, duration: number) =>
+        `<div class="h-${id}" data-composition-id="${id}" data-composition-src="${id}.html" data-start="${start}" data-duration="${duration}"></div>`;
+      const write = (name: string, html: string) => writeFileSync(join(dir, name), html);
+      write(
+        "index.html",
+        `<html><body>${scene("main", 6, host("near", 1, 1.6) + host("far", 3, 1.6) + video("b", 2.61, 0.3) + video("c", 4.61, 1))}</body></html>`,
+      );
+      write(
+        "near.html",
+        `<template>${scene("near", 1.6, video("a", 0, 1.6) + timed("h1", "title", 0, 1.6))}</template>`,
+      );
+      write("far.html", `<template>${scene("far", 1.6, host("deep", 0, 1.6))}</template>`);
+      write("deep.html", `<template>${scene("deep", 1.6, video("d", 0, 1.6))}</template>`);
+      const html = await bundleToSingleHtml(dir, { staticGuard: false });
+      const ends = ["a", "title", "h-deep", "d"].map((id) => windowOf(html, id).end);
+      expect(ends).toEqual([1.61, 1.61, 1.61, 1.61]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds it across two roundings in a row in a scene from its own file too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
+    try {
+      const host =
+        '<div class="inner" data-composition-id="inner" data-composition-src="inner.html" data-start="0" data-duration="2.86"></div>';
+      const film = scene("main", 6, host + video("b", 2.87, 2.8));
+      writeFileSync(join(dir, "index.html"), `<html><body>${film}</body></html>`);
+      writeFileSync(
+        join(dir, "inner.html"),
+        `<template>${scene("inner", 2.86, video("a", 0, 2.85))}</template>`,
+      );
+      const html = await bundleToSingleHtml(dir, { staticGuard: false });
+      expect(["inner", "a"].map((id) => windowOf(html, id).end)).toEqual([2.87, 2.87]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("holds the last clip until its scene ends", () => {
     const html = closeRoundedCuts(
       scene("main", 7, video("a", 0, 5.667) + video("b", 5.667, 1.332)),
@@ -140,6 +182,16 @@ describe("a page that keeps its times, byte for byte", () => {
     [
       "a mark of its own",
       '<p data-hf-cut-mark="99"><img></p>' + timed("h1", "a", 0, 1.999) + timed("h1", "b", 2, 1),
+    ],
+    [
+      "a scene that ends over a video that plays on",
+      video("base", 0, 6) +
+        scene("x", 1.6, video("a", 0, 1.6)) +
+        scene("y", 1, "").replace('start="0', 'start="1.61'),
+    ],
+    [
+      "the same in a timed wrapper",
+      video("base", 0, 6) + timed("div", "w", 0, 1.6, 0, scene("x", 1.6, "")) + video("b", 1.61, 1),
     ],
     ["a title before the next one", timed("h1", "a", 0, 0.999) + timed("h1", "b", 1, 1)],
     ["a sound that ends before a picture", timed("audio", "a", 0, 0.999) + video("b", 1, 1)],
