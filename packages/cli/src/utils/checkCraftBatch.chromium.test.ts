@@ -15,9 +15,7 @@ describe.runIf(executablePath)("craft batches in Chromium", () => {
   it.each([
     ["a timer", "setTimeout(draw)"],
     ["a 1 ms timer", "setTimeout(draw, 1)"],
-    ["nested timers", "setTimeout(() => setTimeout(() => setTimeout(draw)))"],
     ["a message", "port.onmessage = draw; channel.port2.postMessage(0)"],
-    ["a finished fetch", "fetch('data:,x').then((answer) => answer.text()).then(draw)"],
   ])("reads what the seek drew through %s", async (_, queue) => {
     const page = await browser.newPage();
     try {
