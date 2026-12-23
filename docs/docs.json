@@ -1108,12 +1108,16 @@
       {
         "type": "github",
         "href": "https://github.com/heygen-com/hyperframes"
+      },
+      {
+        "label": "Try it free",
+        "href": "https://hyperframes.studio/agent?src=docs-navbar"
       }
     ],
     "primary": {
       "type": "button",
-      "label": "Try it free",
-      "href": "https://hyperframes.studio/agent?src=docs-navbar"
+      "label": "Download",
+      "href": "https://hyperframes.studio/download?src=docs-navbar-download"
     }
   },
   "redirects": [
