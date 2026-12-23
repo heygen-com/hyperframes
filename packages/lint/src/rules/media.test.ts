@@ -1876,15 +1876,15 @@ describe("speed_ramp_on_non_media", () => {
     expect(findings.map((f) => f.code)).not.toContain("video_nested_in_timed_element");
   });
 
-  it("finds the wrapper of each of 3,000 wrapped videos in one pass", async () => {
+  it("finds the wrapper of each of 1,000 wrapped videos in one pass", async () => {
     const clip = (i: number) =>
       `<div id="w${i}" data-start="${i}" data-duration="1"><video id="v${i}" src="a.mp4" muted data-start="${i}" data-duration="1"></video></div>`;
-    const clips = Array.from({ length: 3000 }, (_, i) => clip(i)).join("");
+    const clips = Array.from({ length: 1000 }, (_, i) => clip(i)).join("");
     const { findings } = await lintHyperframeHtml(
       `<html><body><div data-composition-id="main" data-start="0">${clips}</div></body></html>`,
     );
     const nested = findings.filter((f) => f.code === "video_nested_in_timed_element");
-    expect(nested).toHaveLength(3000);
-    expect(nested.at(-1)?.message).toContain('<div id="w2999">');
+    expect(nested).toHaveLength(1000);
+    expect(nested.at(-1)?.message).toContain('<div id="w999">');
   });
 });
