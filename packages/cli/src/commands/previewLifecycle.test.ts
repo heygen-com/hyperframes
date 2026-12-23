@@ -854,6 +854,20 @@ describe("background preview lifecycle", () => {
     }
   });
 
+  it("starts where a Vite child listens and the system names no parents", async () => {
+    let spawned = false;
+    const result = await startBackgroundPreview(projectDir, 3002, {
+      scan: async () => (spawned ? [{ ...server, pid: "9876", wrapperPid: 4321 }] : []),
+      spawn: () => {
+        spawned = true;
+        return { pid: 4321, unref: vi.fn() };
+      },
+      isDescendant: () => false,
+      stateHome: tempDir("hf-preview-state-"),
+    });
+    expect(result).toMatchObject({ type: "started", pid: 9876 });
+  });
+
   it("reports the live server PID while retaining the wrapper PID for cleanup", async () => {
     const liveServer = { ...server, pid: "9876" };
     let spawned = false;
@@ -1590,6 +1604,36 @@ describe("background preview lifecycle", () => {
       }),
     ).rejects.toThrow(/ownership could not be proven/);
 
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("on Windows, never ends the recorded pid for a server that is not the record's own", async () => {
+    const stateHome = tempDir("hf-preview-state-");
+    writePreviewSession(
+      {
+        pid: 4321,
+        wrapperIdentity: "wrapper-birth",
+        port: 3210,
+        projectDir,
+        logPath: "/tmp/p.log",
+      },
+      stateHome,
+    );
+    const claimed = { ...server, pid: "999", pidSource: "self-reported" as const };
+    const kill = vi.fn();
+    const platform = process.platform;
+    onTestFinished(() => void Object.defineProperty(process, "platform", { value: platform }));
+    Object.defineProperty(process, "platform", { value: "win32" });
+    await expect(
+      stopBackgroundPreview(projectDir, 3002, {
+        probe: async () => claimed,
+        kill,
+        identity: () => "wrapper-birth",
+        isDescendant: () => false,
+        sleep: async () => {},
+        stateHome,
+      }),
+    ).rejects.toThrow(/ownership could not be proven/);
     expect(kill).not.toHaveBeenCalled();
   });
 

@@ -25,6 +25,10 @@ export function sourceVersion(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
 
+/** Without the change time, which a sync program or a scanner moves on Windows when it marks a file it only read. */
+const contentVersion = (stat: BigIntStats) =>
+  [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(":");
+
 /** Where a source sits and the version the caller checked: a hit reads no bytes. */
 export function fastCopyKey(
   sourcePath: string,
@@ -72,14 +76,14 @@ async function readOpenHead(handle: FileHandle): Promise<Buffer> {
   return buf.subarray(0, at);
 }
 
-/** One child process's verified input: on POSIX a fresh descriptor passed on stdio[3], on Windows the locked path. */
+/** One child process's verified input: on POSIX a fresh descriptor passed on stdio[3], on Windows the path. */
 export interface BoundInput {
   path: string;
   fd?: number;
   close: () => Promise<void>;
 }
 
-/** The copy of a checked file, held open from its first byte: `isStill` is false once its name or bytes moved on. */
+/** The copy of a checked file: `isStill` is false once its name or bytes moved on. */
 export interface StagedCopy {
   bytesHash: string;
   head: Buffer;
@@ -177,11 +181,7 @@ async function windowsCopy(
 ): Promise<StagedCopy | null> {
   const isStill = async () => {
     const named = await lstat(copyPath, { bigint: true }).catch(missingAsUndefined);
-    return (
-      named?.dev === written.dev &&
-      named.ino === written.ino &&
-      sourceVersion(named) === sourceVersion(written)
-    );
+    return named !== undefined && contentVersion(named) === contentVersion(written);
   };
   const reread = await open(copyPath, "r").catch((error: unknown) => {
     throw new Error(`could not read the media's copy (${errorCode(error)})`);

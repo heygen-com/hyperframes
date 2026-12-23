@@ -410,6 +410,8 @@ describe("resolveProxy on a source that changes", () => {
         );
       const stat = (async (path: string, options?: { bigint?: boolean }) =>
         coarse(await real.stat(path, options), options?.bigint)) as typeof real.stat;
+      const lstat = (async (path: string, options?: { bigint?: boolean }) =>
+        coarse(await real.lstat(path, options), options?.bigint)) as typeof real.lstat;
       const open = (async (...args: Parameters<typeof real.open>) => {
         const file = await real.open(...args);
         const own = file.stat.bind(file);
@@ -417,7 +419,7 @@ describe("resolveProxy on a source that changes", () => {
           coarse(await own(options), options?.bigint)) as typeof file.stat;
         return file;
       }) as typeof real.open;
-      return { ...real, stat, open, default: { ...real, stat, open } };
+      return { ...real, stat, lstat, open, default: { ...real, stat, lstat, open } };
     });
     try {
       const { calls, projectDir, sourcePath, ask } = await setUp();
@@ -451,7 +453,8 @@ describe("resolveProxy on a source that changes", () => {
 
   it.each([
     ["stays there", false],
-    ["leaves again", true],
+    // Windows tells it only by the change time, which other programs move too.
+    ...(process.platform === "win32" ? [] : [["leaves again", true] as const]),
   ])(
     "publishes nothing when another file takes the converter's input's name and %s",
     async (_, back) => {
@@ -1157,7 +1160,10 @@ describe("resolveProxy on a source that changes", () => {
       return JSON.parse(ran.stdout);
     };
 
-    it.each(["write", "createReadStream", "close"] as const)(
+    // On Windows the copy is closed before the converter starts, so there is no such close to hold.
+    const phases = ["write", "createReadStream", "close"] as const;
+    const onWindows = process.platform === "win32";
+    it.each(phases.filter((phase) => phase !== "close" || !onWindows))(
       "survives another process's sweep past the hour held in its %s, and only abandoned ones go",
       async (phase) => {
         const { calls, projectDir } = await setUp();
@@ -1180,9 +1186,9 @@ describe("resolveProxy on a source that changes", () => {
               file.write = (async (...rest: []) => (
                 await wait(), was.write.apply(file, rest)
               )) as never;
-            if (phase === "close" && process.platform !== "win32" && args[1] !== "r")
+            if (phase === "close" && args[1] !== "r")
               file.close = async () => (await wait(), was.close.call(file));
-            if (phase === "createReadStream" && process.platform !== "win32")
+            if (phase === "createReadStream")
               file.createReadStream = ((options: object) =>
                 Readable.from(
                   (async function* () {

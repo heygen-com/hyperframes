@@ -34,7 +34,8 @@ function Run([string]$Name, [string[]]$Arguments, [string]$Dir) {
   Start-Sleep 4
   $list = @(Started $since $p.Id)
   Write-Host "`n### $Name exit=$($p.ExitCode) processes=$($list.Count)"
-  if ($Name -notmatch 'preview' -and ($p.ExitCode -ne 0 -or -not ($list.Name -match '^chrome'))) { $script:failed += "$Name did not finish with a Chrome of its own" }
+  if ($p.ExitCode -ne 0) { $script:failed += "$Name exited $($p.ExitCode)" }
+  if ($Name -notmatch 'preview' -and -not ($list.Name -match '^chrome')) { $script:failed += "$Name started no Chrome" }
   if ($p.ExitCode -ne 0) { Get-Content "$Work\out.txt", "$Work\err.txt" -Tail 12 | ForEach-Object { Write-Host "    | $_" } }
   if ($Name -match ' (check|render|snapshot|preview)') {
     $helpers = @($list | Where-Object { $_.Name -match '^(powershell|pwsh)\.exe$' -or $_.Cmd -match 'node(\.exe)?"?\s.*?(?<=\s)(-e|-p|--eval|--print)\s' })
