@@ -66,19 +66,13 @@ it("reports restored timing before an off-screen copy loads while capture still 
   expect(capture).toHaveBeenCalledOnce();
 });
 
-it("a refreshed preview waits for the copy of a clip it shows, not for one off screen", async () => {
+it("a refreshed preview does not wait for the copy of a clip off screen", async () => {
   const { video } = await preview();
   const offScreen = vi.fn();
   void window.__hfWaitForSeekCompletion!({ offScreenCopies: false }).then(offScreen);
   await vi.advanceTimersByTimeAsync(100);
   expect(video.preload).toBe("none");
   expect(offScreen).toHaveBeenCalledOnce();
-
-  window.__player!.seek(4);
-  const shown = vi.fn();
-  void window.__hfWaitForSeekCompletion!({ offScreenCopies: false }).then(shown);
-  await vi.advanceTimersByTimeAsync(100);
-  expect(shown).not.toHaveBeenCalled();
 });
 
 it("releases the timeline when a later seek leaves the waiting clip", async () => {

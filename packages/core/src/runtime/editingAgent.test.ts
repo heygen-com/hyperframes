@@ -216,7 +216,9 @@ describe("installEditingAgent", () => {
     expect((await ask(port, { v: 1, id: 3, kind: "wait-for-seek" })).result).toEqual({
       waited: true,
     });
-    expect(window.__hfWaitForSeekCompletion).toHaveBeenCalledWith({ offScreenCopies: false });
+    const reload = { offScreenCopies: false };
+    await ask(port, { v: 1, id: 31, kind: "wait-for-seek", params: reload });
+    expect(vi.mocked(window.__hfWaitForSeekCompletion!).mock.calls).toEqual([[{}], [reload]]);
     const loop = await ask(port, { v: 1, id: 4, kind: "set-loop-start", params: { seconds: 2 } });
     expect(loop.result).toEqual({ applied: true });
     expect(setLoopStart).toHaveBeenCalledWith(2);

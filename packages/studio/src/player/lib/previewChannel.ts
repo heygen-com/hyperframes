@@ -391,8 +391,17 @@ export async function previewRequest<K extends EditingRequestKind>(
   return answer === PREVIEW_REJECTED || answer === PREVIEW_STALE ? null : answer;
 }
 
-export async function previewSeekPainted(iframe: HTMLIFrameElement, timeoutMs?: number) {
-  await previewRequest(iframe, "wait-for-seek", {}, timeoutMs);
+export async function previewSeekPainted(
+  iframe: HTMLIFrameElement,
+  timeoutMs?: number,
+  offScreenCopies = true,
+) {
+  await previewRequest(
+    iframe,
+    "wait-for-seek",
+    offScreenCopies ? {} : { offScreenCopies },
+    timeoutMs,
+  );
 }
 
 /** The reply is frame data, so its shape is checked. */

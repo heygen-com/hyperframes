@@ -390,7 +390,7 @@ export interface EditingRequests {
   };
   "runtime-snapshot": { params: NoParams; result: EditingRuntimeSnapshot };
   /** `waited` is false when the runtime has no seek-completion hook. */
-  "wait-for-seek": { params: NoParams; result: { waited: boolean } };
+  "wait-for-seek": { params: { offScreenCopies?: false }; result: { waited: boolean } };
   /** Where a looping playback wraps to; null stops looping from a custom start. */
   "set-loop-start": { params: { seconds: number | null }; result: { applied: boolean } };
   /** The element `selector` first matches, or `handle` names. `styles` is null for none; empty values are left out. */
@@ -782,7 +782,10 @@ const PARAM_PARSERS: {
 } = {
   hello: noParams,
   "runtime-snapshot": noParams,
-  "wait-for-seek": noParams,
+  "wait-for-seek": (params) =>
+    isPlainRecord(params) && params.offScreenCopies === false && Object.keys(params).length === 1
+      ? { offScreenCopies: false }
+      : noParams(params),
   "set-loop-start": (params) => {
     if (!isPlainRecord(params) || Object.keys(params).join() !== "seconds") return null;
     const { seconds } = params;

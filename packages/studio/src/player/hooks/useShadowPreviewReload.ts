@@ -73,12 +73,18 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
   );
 }
 
-function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | undefined {
+function restoreSeekPainted(
+  iframe: HTMLIFrameElement | null,
+  offScreenCopies = false,
+): Promise<void> | undefined {
   if (!iframe) return undefined;
-  if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS);
+  if (previewFrameOpaque(iframe))
+    return previewSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS, offScreenCopies);
   const win = iframe.contentWindow as IframeWindow | null;
-  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies: false }).catch(() => {});
+  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies }).catch(() => {});
 }
+
+const PLAYHEAD_MOVED_SECONDS = 0.001;
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
   if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
@@ -170,6 +176,7 @@ export function useShadowPreviewReload({
   beforePromoteRef.current = beforePromote;
   const hostStepRef = useRef<{ gen: number; settled: boolean } | null>(null);
   const heldRef = useRef<HeldStill | null>(null);
+  const allCopiesGenRef = useRef(-1);
   // The newest reload asked for while a still is being taken; it starts once the still is up.
   const holdingUrlRef = useRef<string | null>(null);
   const holdTokenRef = useRef(0);
@@ -317,13 +324,21 @@ export function useShadowPreviewReload({
         return;
       }
       if (step && !hostStepRef.current?.settled) return;
-      stopPendingShadow();
       // The live frame kept playing, stopped at the end or was seeked while the shadow loaded.
       const held = heldRef.current;
-      heldRef.current = null;
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
+      const moved =
+        Math.abs((liveTime ?? 0) - (getAdapter(shadow)?.getTime() ?? 0)) > PLAYHEAD_MOVED_SECONDS;
+      const mayShowAClipThatWasOffScreen = playing || moved;
+      if (mayShowAClipThatWasOffScreen && allCopiesGenRef.current !== gen) {
+        allCopiesGenRef.current = gen;
+        const painted = restoreSeekPainted(shadow, true);
+        if (painted) return void painted.then(() => promoteWhenReadyRef.current(gen));
+      }
+      stopPendingShadow();
+      heldRef.current = null;
       live?.pause();
       // The store takes the new document's timeline only now that it is the one on screen, and reads it there.
       const retired = iframeRef.current;

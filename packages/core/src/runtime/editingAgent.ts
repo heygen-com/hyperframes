@@ -265,10 +265,10 @@ const HANDLERS: Handlers = {
     clipManifest: window.__clipManifest ?? null,
     clipParents: clipParents(window.__clipTree?.roots ?? []),
   }),
-  "wait-for-seek": async () => {
+  "wait-for-seek": async ({ offScreenCopies }) => {
     const wait = window.__hfWaitForSeekCompletion;
     if (typeof wait !== "function") return { waited: false };
-    await wait({ offScreenCopies: false });
+    await wait({ offScreenCopies });
     return { waited: true };
   },
   "set-loop-start": ({ seconds }) => {
