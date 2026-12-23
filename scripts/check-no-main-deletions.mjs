@@ -779,6 +779,19 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/cli/src/utils/processes.ps1",
+    "preview reads who a process is from the CLI's own running file, so no script is left to run",
+  ],
+  ["packages/cli/src/utils/windowsProcesses.ts", "only started processes.ps1, which is gone"],
+  [
+    "packages/studio-server/src/helpers/windowsReadLock.ts",
+    "the copy is checked again before each use instead; proxyCacheKey.copy.test.ts",
+  ],
+  [
+    "packages/studio-server/src/helpers/windowsReadLock.test.ts",
+    "what still applies moved to proxyCacheKey.copy.test.ts",
+  ],
+  [
     "packages/cli/src/browser/windowsChromeWatchdog.ts",
     "Windows ends Chrome with the CLI by the job Node keeps, so the helper process that did it is gone; chromeOrphans.process.test.ts proves it",
   ],
