@@ -309,6 +309,45 @@ describe("mediaReadinessInput", () => {
       expect(await settledAfter([9], stalled)).toBe(true);
     });
 
+    async function playable(
+      at: (ms: number) => number,
+      opts: { sceneAfter?: number; playsFrom?: (time: number) => number } = {},
+    ) {
+      const doc = docWith(stalled);
+      Object.defineProperty(doc.querySelector("video"), "readyState", { value: 0 });
+      const began = performance.now();
+      const since = () => performance.now() - began;
+      const defaultView = {
+        Element,
+        HTMLMediaElement,
+        __hf: {},
+        get __renderReady() {
+          return since() >= (opts.sceneAfter ?? 0);
+        },
+        __player: { getTime: () => at(since()), getDuration: () => 10 },
+        requestAnimationFrame: (frame: (ts: number) => void) =>
+          setTimeout(() => frame(performance.now()), 16),
+        cancelAnimationFrame: clearTimeout,
+      };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      return new Promise<boolean>((resolve) =>
+        settleFirstFrameCompositionReadiness(doc, ({ timedOut }) => resolve(!timedOut), {
+          timeoutMs: 700,
+          playsFrom: opts.playsFrom,
+        }),
+      );
+    }
+
+    it("still waits for it when the film came back while a scene was being built", async () => {
+      expect(await playable(() => 6, { sceneAfter: 300 })).toBe(true);
+      expect(await playable((ms) => (ms < 200 ? 6 : 1), { sceneAfter: 300 })).toBe(false);
+    });
+
+    it("still waits for it where Play goes back to it, as from the end of a play range", async () => {
+      expect(await playable(() => 7, { playsFrom: (time) => (time < 6 ? time : 0) })).toBe(false);
+      expect(await playable(() => 5, { playsFrom: (time) => (time < 6 ? time : 0) })).toBe(true);
+    });
+
     it("still waits for the page's fonts", async () => {
       const loading = { status: "loading", ready: new Promise(() => {}) };
       expect(await settled(6, "first-frame", {}, stalled, loading)).toBe(false);
