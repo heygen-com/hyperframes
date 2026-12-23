@@ -58,7 +58,9 @@ const FORMATTING_STYLE_PROPS = new Set([
  * before the edit: an event handler or an id that shadows a composition's own
  * is not formatting.
  */
-const FORMATTING_ATTRS = new Set(["data-hf-text-key", "data-hf-id"]);
+/** On an empty span: the child of the text before the edit that stays here, by its number or its place. */
+const KEEP = "data-hf-keep";
+const FORMATTING_ATTRS = new Set(["data-hf-text-key", "data-hf-id", KEEP]);
 
 /**
  * What those attributes are allowed to look like: a bare token, nothing else.
@@ -193,6 +195,41 @@ function unwrap(element: Element): void {
   if (!parent) return;
   while (element.firstChild) parent.insertBefore(element.firstChild, element);
   parent.removeChild(element);
+}
+
+export const keptChild = (child: Element, index: number): string =>
+  `<span ${KEEP}="${child.getAttribute("data-hf-id") ?? index}"></span>`;
+
+/** Write an edited text into its element. `markup` names with `keptChild` what the edit could not read. */
+export function replaceRichText(element: Element, markup: string): void {
+  const before = element.cloneNode(true) as Element;
+  const putBack = setMarkupAround(element, markup);
+  sanitizeRichTextChildren(element, before);
+  putBack();
+}
+
+/** Sets the markup; the answer puts each child it names back in its place, once. */
+export function setMarkupAround(element: Element, markup: string): () => void {
+  const children: Array<Element | undefined> = Array.from(element.children);
+  const byName = new Map(
+    children.flatMap((child, index) => [
+      [String(index), index],
+      [child!.getAttribute("data-hf-id") ?? String(index), index],
+    ]),
+  );
+  element.innerHTML = markup;
+  const places: Array<[Element, Element]> = [];
+  for (const span of Array.from(element.querySelectorAll(`[${KEEP}]`))) {
+    const name = span.getAttribute(KEEP)!;
+    const index = span.parentNode === element ? byName.get(name) : undefined;
+    const child = index === undefined ? undefined : children[index];
+    if (index !== undefined) children[index] = undefined;
+    if (child) places.push([span, child]);
+    else span.remove();
+  }
+  return () => {
+    for (const [span, child] of places) element.replaceChild(child, span);
+  };
 }
 
 function filmTextIn(before: Element, edited: Element): FilmText {

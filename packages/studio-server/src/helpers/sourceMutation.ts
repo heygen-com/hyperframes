@@ -6,7 +6,7 @@ import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import selectorParser from "postcss-selector-parser";
 import { isAllowedHtmlAttribute, isSafeAttributeValue } from "@hyperframes/core/html-attr-safety";
-import { sanitizeRichTextChildren } from "@hyperframes/core/rich-text-sanitize";
+import { replaceRichText } from "@hyperframes/core/rich-text-sanitize";
 import {
   assignHfIds,
   ensureHfIds,
@@ -391,9 +391,7 @@ export function patchElementInHtml(
       // can actually judge, and linkedom never runs anything it parses.
       case "rich-text":
         if (op.value != null) {
-          const before = opTarget.cloneNode(true) as Element;
-          opTarget.innerHTML = op.value;
-          sanitizeRichTextChildren(opTarget, before);
+          replaceRichText(opTarget, op.value);
           stampNewChildIds(opTarget);
         }
         break;

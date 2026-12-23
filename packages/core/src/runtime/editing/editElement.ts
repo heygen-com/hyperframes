@@ -4,6 +4,7 @@ import { EDITING_ELEMENT_HANDLE, type EditingElementHandle } from "../editingEle
 import { elementForHandle } from "../editingHandles";
 import { isStylableElement, type StylableElement } from "../domRealm";
 import { parseStrictFiniteTimingNumber } from "../playbackRate";
+import { setMarkupAround } from "../../utils/richTextSanitize";
 import { DATA_ATTRIBUTE, holdsOnlyTextMarkup, MAX_EDIT_VALUE, MAX_TEXT_MARKUP } from "./textMarkup";
 
 export type ElementEditEntry = [name: string, value: string | null];
@@ -120,7 +121,7 @@ function draw(element: StylableElement, { styles, attributes, html }: EditElemen
     if (value === null) element.removeAttribute(name);
     else element.setAttribute(name, value);
   }
-  if (html !== undefined) element.innerHTML = html;
+  if (html !== undefined) setMarkupAround(element, html)();
 }
 
 const COMPOSITION = "[data-composition-id]";

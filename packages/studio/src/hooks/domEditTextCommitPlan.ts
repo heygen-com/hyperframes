@@ -4,6 +4,7 @@ import {
   serializeDomEditTextFields,
   type DomEditTextField,
 } from "../components/editor/domEditing";
+import { keepsUnlisted, serializeTextChange } from "../components/editor/domEditTextFieldMarkup";
 import type { PatchOperation } from "../utils/sourcePatcher";
 import { buildTextFieldChildOperations } from "./domEditTextFieldCommitOps";
 
@@ -30,8 +31,10 @@ export function planDomTextCommit(
   nextTextFields: DomEditTextField[],
   plainTextContent: string,
 ): DomTextCommitPlan {
-  const serialized = usesSerializedTextFields(nextTextFields);
-  const nextContent = serialized ? serializeDomEditTextFields(nextTextFields) : plainTextContent;
+  const serialized = usesSerializedTextFields(nextTextFields) || keepsUnlisted(originalTextFields);
+  const nextContent = serialized
+    ? serializeDomEditTextFields(nextTextFields, originalTextFields)
+    : plainTextContent;
   const childOperations = serialized
     ? buildTextFieldChildOperations(originalTextFields, nextTextFields)
     : null;
@@ -40,7 +43,11 @@ export function planDomTextCommit(
   const operations =
     childOperations ??
     (serialized
-      ? [buildDomEditRichTextPatchOperation(nextContent)]
+      ? [
+          buildDomEditRichTextPatchOperation(
+            serializeTextChange(nextTextFields, originalTextFields),
+          ),
+        ]
       : [buildDomEditTextPatchOperation(nextContent)]);
 
   return { usesSerializedTextFields: serialized, nextContent, operations };

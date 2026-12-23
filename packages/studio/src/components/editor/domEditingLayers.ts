@@ -1,3 +1,4 @@
+import { around, nameOf } from "./unlistedChildren";
 import { isClipHiddenByRuntime, PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
 import { existsInSourceFile } from "./probeSourceElement";
 import { isAudibleVideoNode } from "../../player/lib/timelineElementHelpers";
@@ -81,17 +82,8 @@ function buildTextField(
     inlineStyles: getInlineStyles(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
-    ...(sourceChildIndex == null ? {} : { sourceChildIndex }),
+    ...(sourceChildIndex == null ? {} : { sourceChildIndex, untouched: nameOf(el) }),
   };
-}
-
-function spaceBefore(node: Node): Pick<DomEditTextField, "spaceBefore"> {
-  let space = "";
-  for (let at = node.previousSibling; at?.nodeType === 3 && !at.textContent?.trim(); ) {
-    space = (at.textContent ?? "") + space;
-    at = at.previousSibling;
-  }
-  return space ? { spaceBefore: space } : {};
 }
 
 // fallow-ignore-next-line complexity
@@ -119,6 +111,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
             inlineStyles: {},
             computedStyles: {},
             source: "text-node",
+            ...around(node),
           });
           childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
@@ -130,7 +123,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
               "child",
               sameTagChildIndex(node),
             ),
-            ...spaceBefore(node),
+            ...around(node),
           });
           childIdx++;
         }
@@ -140,7 +133,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
 
     return childElements.map((child, index) => ({
       ...buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
-      ...spaceBefore(child),
+      ...around(child),
     }));
   }
 
