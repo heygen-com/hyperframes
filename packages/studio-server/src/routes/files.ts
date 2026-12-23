@@ -816,7 +816,6 @@ async function updateReferences(
     updatedCount++;
   };
 
-  // The holder can be this process, reading for the history: never block it.
   let pending = textFiles;
   for (const ms of [0, ...HELD_EDIT_WAITS]) {
     if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));

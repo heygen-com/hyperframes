@@ -403,6 +403,7 @@ describe("a move while Windows holds a file that names the moved one", () => {
     return { project, file, move };
   };
 
+  // The holder can be this process, reading the file for the history: asleep, it could never let go.
   it("updates it once the hold clears, and never sleeps the thread", async () => {
     const { project, file, move } = setUp();
     holdFor(file, 1_500);
