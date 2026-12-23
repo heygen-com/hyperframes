@@ -46,8 +46,7 @@ export interface StudioUiPreferences {
   theme?: StudioTheme;
   /** The dock's serialized panel tree; parsed by `parseDockLayout` on read. */
   dockLayout?: SerializedDockview;
-  /** The project `dockLayout` was last saved in. */
-  dockLayoutProject?: string | undefined;
+  dockLayoutSavedInProject?: string | undefined;
   linkedSelectionEnabled?: boolean;
   syncIndicatorsVisible?: boolean;
 }
@@ -159,8 +158,8 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     }
     const dockLayout = parseDockLayout(parsed.dockLayout);
     if (dockLayout) preferences.dockLayout = dockLayout;
-    if (typeof parsed.dockLayoutProject === "string") {
-      preferences.dockLayoutProject = parsed.dockLayoutProject;
+    if (typeof parsed.dockLayoutSavedInProject === "string") {
+      preferences.dockLayoutSavedInProject = parsed.dockLayoutSavedInProject;
     }
     return preferences;
   } catch {

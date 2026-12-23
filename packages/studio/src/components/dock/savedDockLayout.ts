@@ -71,7 +71,7 @@ function readSharedDock(projectId: string | null, own: StudioUiPreferences): Sav
   return {
     layout,
     openElsewhere: open.length > 0 && !sameHere ? open : null,
-    fromAnotherProject: !!shared.dockLayout && shared.dockLayoutProject !== projectId,
+    fromAnotherProject: !!shared.dockLayout && shared.dockLayoutSavedInProject !== projectId,
   };
 }
 
@@ -84,6 +84,6 @@ export function saveDock(
     writeStudioUiPreferences({ dockLayout }, undefined, projectId, storageKey);
     return;
   }
-  writeStudioUiPreferences({ dockLayout, dockLayoutProject: projectId ?? undefined });
+  writeStudioUiPreferences({ dockLayout, dockLayoutSavedInProject: projectId ?? undefined });
   writeOpenPanels(openIn(dockLayout));
 }

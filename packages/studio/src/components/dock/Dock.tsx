@@ -137,7 +137,7 @@ function restoreLayout(api: DockviewApi, { layout, fromAnotherProject }: SavedDo
   try {
     api.fromJSON(layout);
   } catch {
-    return false; // the schema accepted it, dockview did not
+    return false;
   }
   if (fromAnotherProject) closePanel(api, PROJECT_PANEL);
   return api.panels.length > 0;
