@@ -129,6 +129,46 @@ describe("the checked copy a converter reads", () => {
     },
   );
 
+  it.each([
+    ["is created", "wx+", process.platform],
+    ["is created on Windows", "wx+", "win32"],
+    ["is opened to be read back on Windows", "r", "win32"],
+  ] as const)(
+    "leaves no error behind when the last viewer goes while the copy %s",
+    async (_moment, flags, platform) => {
+      const dir = tempDir();
+      const src = join(dir, "clip.mp4");
+      writeFileSync(src, "verified-bytes");
+      const gone = new AbortController();
+      vi.doMock("node:fs/promises", async (importOriginal) => {
+        const real = await importOriginal<typeof import("node:fs/promises")>();
+        const open = async (...args: Parameters<typeof real.open>) => {
+          const file = await real.open(...args);
+          if (String(args[0]).includes(".in-") && args[1] === flags) gone.abort();
+          return file;
+        };
+        return { ...real, open, default: { ...real, open } };
+      });
+      const uncaught = vi.fn();
+      const others = process.listeners("uncaughtException");
+      process.removeAllListeners("uncaughtException").on("uncaughtException", uncaught);
+      const origPlatform = process.platform;
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      try {
+        const { copyCheckedSource, sourceVersion } = await import("./proxyCacheKey.js");
+        const checked = sourceVersion(statSync(src, { bigint: true }));
+        const made = copyCheckedSource(src, checked, join(dir, ".in-1.mp4"), gone.signal);
+        await expect(made).rejects.toThrow("operation was aborted");
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(uncaught).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(process, "platform", { value: origPlatform, configurable: true });
+        process.removeAllListeners("uncaughtException");
+        for (const other of others) process.on("uncaughtException", other);
+      }
+    },
+  );
+
   // fails without the fix: a rejected source close skipped releasing what had already been staged.
   it("releases the staged copy and surfaces the error when closing the source fails", async () => {
     const dir = tempDir();

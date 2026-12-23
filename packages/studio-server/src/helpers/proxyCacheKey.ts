@@ -245,8 +245,11 @@ async function hashOf(
   signal: AbortSignal,
   each?: (chunk: Buffer) => Promise<void>,
 ): Promise<string> {
+  signal.throwIfAborted();
   const hash = createHash("sha256");
-  for await (const chunk of file.createReadStream({ autoClose: false, start: 0, signal })) {
+  const stream = file.createReadStream({ autoClose: false, start: 0, signal });
+  stream.on("error", () => {}); // expected: the loop below reports it
+  for await (const chunk of stream) {
     hash.update(chunk);
     await each?.(chunk);
   }
