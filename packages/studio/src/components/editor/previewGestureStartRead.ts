@@ -203,7 +203,10 @@ export async function previewSettled(busy: () => boolean): Promise<void> {
   let since = performance.now();
   for (let shown = 0; shown < 2; shown = busy() ? 0 : shown + 1) {
     if (!isPreviewChanging()) since = performance.now();
-    if (performance.now() - since > PRESS_WAIT_MAX_MS) giveUpOnPreviewChange();
+    if (performance.now() - since > PRESS_WAIT_MAX_MS) {
+      giveUpOnPreviewChange();
+      since = performance.now();
+    }
     await nextFrameOrHiddenTabTick();
   }
 }

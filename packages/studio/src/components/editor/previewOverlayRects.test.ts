@@ -15,7 +15,8 @@ import {
   type GestureState,
   type UseDomEditOverlayGesturesOptions,
 } from "./domEditOverlayGestures";
-import { createPreviewGestureStarts } from "./previewGestureStarts";
+import { createPreviewGestureStarts, PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
+import { giveUpOnPreviewChange } from "../../player/previewReloading";
 import { standInHandle } from "./previewSelection";
 import { useDomEditOverlayRects } from "./useDomEditOverlayRects";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
@@ -442,6 +443,7 @@ describe("a press held across a preview change on an opaque frame", () => {
       onBlockedMoveRef: { current: vi.fn() },
     } as unknown as UseDomEditOverlayGesturesOptions;
     const starts = createPreviewGestureStarts(opts, vi.fn(), vi.fn());
+    closers.push(() => starts.endWaitingPress());
     const down = {
       pointerId: 1,
       clientX: 5,
@@ -703,6 +705,23 @@ describe("a press held across a preview change on an opaque frame", () => {
       timeout: 3000,
     });
     expect(opts.overlayRectRef.current).toEqual(drawn);
+  });
+
+  it("gives up on the change once, however long the frame then takes to answer", async () => {
+    const turned = makeSelection("turned", document.getElementById("turned")!);
+    vi.mocked(giveUpOnPreviewChange).mockClear();
+    const { opts } = await pressDuringChange(turned, {
+      iframe: silentFrame(),
+      whileWaiting: () => {
+        const later = performance.now() + PRESS_WAIT_MAX_MS + 1;
+        const clock = vi.spyOn(performance, "now").mockReturnValue(later);
+        onTestFinished(() => clock.mockRestore());
+      },
+    });
+    await vi.waitFor(() => expect(opts.onBlockedMoveRef.current).toHaveBeenCalledOnce(), {
+      timeout: 3000,
+    });
+    expect(giveUpOnPreviewChange).toHaveBeenCalledOnce();
   });
 
   // fails without the fix: the second press measured its box from the first drag; refused, it went back 30 px off.
