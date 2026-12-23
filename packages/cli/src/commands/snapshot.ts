@@ -1456,6 +1456,7 @@ async function captureSnapshotsFrom(
       });
     const stageIsTilted = opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0);
     let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
+    const warm = opened.browser === (await prelaunched?.launched)?.browser;
     const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
     if (needsPreview && !opened.renderReadyTimedOut) {
       await opened.browser.close().catch(() => {});
@@ -1765,7 +1766,7 @@ async function captureSnapshotsFrom(
           browser: loadedFrom - bundledAt,
           load: loopStartedAt - loadedFrom,
         },
-        warm: prelaunched !== undefined,
+        warm,
         frames: positions.length,
         videoFrames: videoFrames.stats.frames,
         decodePasses: videoFrames.stats.passes,

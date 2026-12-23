@@ -1171,7 +1171,7 @@ export function trackCatalogSearchMiss(props: { wanted: string; tier?: string })
 }
 
 // Where a snapshot's time went and how far its video frames sat from a keyframe, so the slow runs
-// split by cause. Low-cardinality only: counts, a stage name and a distance bucket.
+// split by cause. Counts, times, a stage name and a distance bucket, nothing from the film.
 export function trackSnapshotRun(props: {
   frames: number;
   videoFrames: number;
@@ -1180,7 +1180,7 @@ export function trackSnapshotRun(props: {
   longestDecodeSeconds: number;
   slowStage: "open" | "seek" | "video" | "capture";
   stageMs: Record<"open" | "seek" | "video" | "capture", number>;
-  /** The parts of `stageMs.open`. */
+  /** The parts of `stageMs.open`; a page opened again for its transitions counts as load. */
   openMs: Record<"history" | "bundle" | "browser" | "load", number>;
   warm: boolean;
 }): void {
