@@ -239,6 +239,13 @@ describe("a passed clip of a short file in the player", () => {
     expect(press({ v2: PARKED })).toEqual({ v2: "/m/take-2.mp4" });
   });
 
+  it("is touched with its file when it is a sound", () => {
+    open({
+      voice: `<audio id="a2" src="/m/voice.m4a" data-start="40" data-duration="4" data-track-index="1"></audio>`,
+    });
+    expect(press({ a2: PARKED, v2: PARKED })).toEqual({ a2: "/m/voice.m4a", v2: null });
+  });
+
   it("is touched with its file when nothing says how long it plays, or it lists its sources", () => {
     open();
     document.getElementById("v1")!.removeAttribute("data-duration");
