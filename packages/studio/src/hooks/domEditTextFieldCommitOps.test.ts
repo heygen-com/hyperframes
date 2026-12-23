@@ -16,6 +16,7 @@ function textField(input: {
     value: input.value,
     tagName: input.tagName ?? "span",
     attributes: [],
+    untouched: "kept",
     inlineStyles: input.inlineStyles ?? {},
     computedStyles: {},
     source: input.source ?? "child",
