@@ -1,10 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
-import { againstStart, faceBoxes, faceFit, minWindow, readSamples, sampleFrames } from "./face.js";
+import {
+  againstStart,
+  faceBoxes,
+  faceBoxesAt,
+  faceFit,
+  faceWorkerCount,
+  minWindow,
+  readSamples,
+  sampleFrames,
+} from "./face.js";
 import { probeVideo, runFfmpeg } from "./media.js";
 import { seedOpenCvFromCache } from "./diff.test-helpers.js";
 
@@ -184,5 +193,100 @@ describe.skipIf(!opencv)("faceBoxes", () => {
     expect(r.map((s) => s.frame)).toEqual([30, 45, 60, 74, 89]);
     expect(r.map((s) => s.t)).toEqual([1, 1.5, 2, 2.467, 2.967]);
     expect(r.every((s) => s.boxes.length === 0)).toBe(true);
+  });
+
+  it("returns identical frames across workers and falls back to the main thread when a worker fails", async () => {
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    const facePhotos = [
+      join(repoRoot, "registry/blocks/freeze-frame-dressing/demo-background.jpg"),
+      join(repoRoot, "registry/blocks/editorial-flash-overlay/demo-backdrop.jpg"),
+      join(repoRoot, "registry/blocks/camcorder-hud/demo-backdrop.jpg"),
+    ];
+    const facesClip = join(dir, "distinct-faces.mp4");
+    execFileSync(findFFmpeg()!, [
+      ...["-v", "error", "-y"],
+      ...["-i", facePhotos[0]!],
+      ...["-i", facePhotos[1]!],
+      ...["-f", "lavfi", "-i", "color=c=0x202020:s=480x270:r=5:d=0.2"],
+      ...["-i", facePhotos[2]!],
+      "-filter_complex",
+      "[0:v]scale=480:270,setsar=1[v0];[1:v]scale=480:270,setsar=1[v1];[2:v]setsar=1,trim=end_frame=1[v2];[3:v]scale=480:270,setsar=1[v3];[v0][v1][v2][v3]concat=n=4:v=1:a=0,setpts=N/(5*TB)",
+      ...["-r", "5", "-c:v", "libx264", "-pix_fmt", "yuv420p", facesClip],
+    ]);
+    const info = probeVideo(facesClip);
+    const ks = [0, 1, 2, 3];
+    const main = await faceBoxesAt(info, ks, { workers: 0 });
+    expect(main[0]?.boxes.length).toBeGreaterThan(0);
+    expect(main[1]?.boxes.length).toBeGreaterThan(0);
+    expect(main[2]?.boxes).toEqual([]);
+    expect(main[3]?.boxes.length).toBeGreaterThan(0);
+    expect(main[0]?.boxes).not.toEqual(main[1]?.boxes);
+    expect(main[1]?.boxes).not.toEqual(main[3]?.boxes);
+
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const parallel = await faceBoxesAt(info, ks, { workers: 2 });
+      expect(parallel).toEqual(main);
+      expect(stderr).not.toHaveBeenCalled();
+
+      const brokenWorker = join(dir, "broken-face-worker.mjs");
+      writeFileSync(brokenWorker, `throw new Error("boom");\n`);
+      const fallback = await faceBoxesAt(info, ks, { workers: 2, workerEntry: brokenWorker });
+      expect(fallback).toEqual(main);
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining("[hyperframes] face detection workers failed (boom)"),
+      );
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("keeps detecting when downloadSignal aborts after OpenCV is ready", async () => {
+    const info = probeVideo(video);
+    const download = new AbortController();
+    const slowWorker = join(dir, "slow-face-worker.mjs");
+    writeFileSync(
+      slowWorker,
+      `import { parentPort } from "node:worker_threads";
+       parentPort.on("message", ({ id }) => setTimeout(() => parentPort.postMessage({ type: "result", id, boxes: [[0.1, 0.2, 0.3, 0.4]] }), 80));
+       parentPort.postMessage({ type: "ready" });\n`,
+    );
+    const pending = faceBoxesAt(info, [30, 45], {
+      workers: 2,
+      workerEntry: slowWorker,
+      downloadSignal: download.signal,
+    });
+    setTimeout(() => download.abort(new Error("download timed out")), 15);
+    const res = await pending;
+    expect(res.map((f) => f.boxes)).toEqual([[[0.1, 0.2, 0.3, 0.4]], [[0.1, 0.2, 0.3, 0.4]]]);
+  });
+
+  it("stops workers on abort instead of falling back to the main thread", async () => {
+    const info = probeVideo(video);
+    const stalledWorker = join(dir, "stalled-face-worker.mjs");
+    writeFileSync(stalledWorker, `setInterval(() => {}, 1000);\n`);
+    const stop = new AbortController();
+    const pending = faceBoxesAt(info, [30, 45], {
+      workers: 2,
+      workerEntry: stalledWorker,
+      signal: stop.signal,
+    });
+    setTimeout(() => stop.abort(new Error("stopped by test")), 30);
+    await expect(pending).rejects.toThrow("stopped by test");
+  });
+});
+
+describe("faceWorkerCount", () => {
+  it("always leaves at least two cores free, caps at four, and skips single-frame runs", () => {
+    expect(faceWorkerCount(10, 1)).toBe(0);
+    expect(faceWorkerCount(10, 2)).toBe(0);
+    expect(faceWorkerCount(10, 3)).toBe(0);
+    expect(faceWorkerCount(1, 4)).toBe(0);
+    expect(faceWorkerCount(2, 4)).toBe(2);
+    expect(faceWorkerCount(10, 4)).toBe(2);
+    expect(faceWorkerCount(10, 5)).toBe(3);
+    expect(faceWorkerCount(10, 6)).toBe(4);
+    expect(faceWorkerCount(10, 64)).toBe(4);
+    expect(faceWorkerCount(3, 64)).toBe(3);
   });
 });

@@ -341,6 +341,92 @@ describe("findTextOverFace", () => {
     }
   });
 
+  it("keeps reading slow videos past 30 s once OpenCV is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen: Array<{ file: string; readyAtStart: boolean; stopAtEnd: boolean }> = [];
+      const facesIn = vi.fn<FaceFinder>(async (file, times, readySignal, stop) => {
+        const readyAtStart = Boolean(readySignal?.aborted);
+        // OpenCV ready immediately, then detection takes 35 s (> 30 s download limit).
+        await new Promise((resolve) => setTimeout(resolve, 35_000));
+        seen.push({ file, readyAtStart, stopAtEnd: Boolean(stop?.aborted) });
+        return new Map(times.map((t) => [t, { frame: t, boxes: [FACE] }]));
+      });
+      const pending = findTextOverFace([at(7, "/project/a.mp4"), at(7, "/project/b.mp4")], facesIn);
+      await vi.advanceTimersByTimeAsync(70_000);
+      const { issues, faceCheck } = await pending;
+      expect(seen).toEqual([
+        { file: "/project/a.mp4", readyAtStart: false, stopAtEnd: false },
+        { file: "/project/b.mp4", readyAtStart: false, stopAtEnd: false },
+      ]);
+      expect(issues).toHaveLength(2);
+      expect(faceCheck).toEqual({ ran: true, candidates: 2, faces: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits at most 30 s in total when the download stalls across multiple videos", async () => {
+    vi.useFakeTimers();
+    try {
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const facesIn = neverReady();
+      const pending = findTextOverFace(
+        [at(1, "/project/a.mp4"), at(1, "/project/b.mp4"), at(1, "/project/c.mp4")],
+        facesIn,
+      );
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(facesIn).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({
+        issues: [],
+        faceCheck: {
+          ran: false,
+          reason:
+            "no answer within 30 s; `hyperframes measure face <video>` downloads it with no time limit",
+        },
+      });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("in 3 of 3 video(s):"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still reads later videos when the first fails after 35 s for another reason", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const seen: Array<{ file: string; readyAtStart: boolean }> = [];
+      const facesIn = vi.fn<FaceFinder>(async (file, times, readySignal) => {
+        const readyAtStart = Boolean(readySignal?.aborted);
+        seen.push({ file, readyAtStart });
+        if (readyAtStart) throw readySignal?.reason;
+        if (file === "/project/a.mp4") {
+          await new Promise((resolve) => setTimeout(resolve, 35_000));
+          throw new Error("could not read every frame of /project/a.mp4");
+        }
+        return new Map(times.map((t) => [t, { frame: t, boxes: [FACE] }]));
+      });
+      const pending = findTextOverFace(
+        [at(7, "/project/a.mp4"), at(7, "/project/b.mp4"), at(7, "/project/c.mp4")],
+        facesIn,
+      );
+      await vi.advanceTimersByTimeAsync(35_000);
+      const { issues, faceCheck } = await pending;
+      expect(seen).toEqual([
+        { file: "/project/a.mp4", readyAtStart: false },
+        { file: "/project/b.mp4", readyAtStart: false },
+        { file: "/project/c.mp4", readyAtStart: false },
+      ]);
+      expect(issues).toHaveLength(2);
+      expect(faceCheck).toEqual({ ran: true, candidates: 3, faces: 2, unreadVideos: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the findings of the videos it could read and counts the ones it could not", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const readable = finder([7]);

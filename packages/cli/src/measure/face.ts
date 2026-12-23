@@ -1,7 +1,15 @@
 // How big the face is and where, ported from hf-media's face_size: OpenCV's frontal and profile Haar cascades on
 // evenly spaced frames, graded by face height over frame height. A regenerated presenter keeps the likeness from
 // FACE_HOLDS up; below FACE_FLOOR a video model cannot carry one at all (the harness's face-size eval, 2026-10-08).
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
   GUARDED_RUN_MS,
   ffmpegBin,
@@ -13,7 +21,8 @@ import {
   sumOf,
   type VideoInfo,
 } from "./media.js";
-import { greyMat, loadOpenCv } from "./opencv.js";
+import { detectFaceBoxes, FACE_CASCADES, FACE_STEP, loadFaceCascades } from "./faceDetect.js";
+import { ensureOpenCv, loadOpenCv, OPENCV_DIR } from "./opencv.js";
 
 const FACE_HOLDS = 0.25;
 const FACE_SLIDES = 0.15;
@@ -24,10 +33,135 @@ const FACE_FLOOR = 0.06;
  */
 const FACE_MIN = 0.04;
 const WORK_W = 960;
-const STEP = 1.1;
+const STEP = FACE_STEP;
 const WINDOW_PX = 20;
 // Samples closer than this share one decode from the first of them; farther ones get a seek of their own.
 const RUN_S = 2;
+const MAX_FACE_WORKERS = 4;
+// Always leave at least two cores free for the browser and the rest of the host.
+const FREE_CORES = 2;
+const MIN_WORKER_FRAMES = 2;
+
+export function faceWorkerCount(
+  frameCount: number,
+  availableCpus = os.availableParallelism(),
+): number {
+  const cap = Math.min(MAX_FACE_WORKERS, availableCpus - FREE_CORES);
+  if (cap < 2 || frameCount < MIN_WORKER_FRAMES) return 0;
+  return Math.min(cap, frameCount);
+}
+
+function resolveFaceWorkerEntry(override?: string): { path: string; isTs: boolean } {
+  if (override) return { path: override, isTs: override.endsWith(".ts") };
+  const here = dirname(fileURLToPath(import.meta.url));
+  const jsPath = join(here, "faceWorker.js");
+  if (existsSync(jsPath)) return { path: jsPath, isTs: false };
+  return { path: join(here, "faceWorker.ts"), isTs: true };
+}
+
+function spawnFaceWorker(entry: string, isTs: boolean, workerData: object): Worker {
+  if (!isTs || process.versions.bun) return new Worker(entry, { execArgv: [], workerData });
+  const tsxApi = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
+  const entryUrl = pathToFileURL(entry).href;
+  const boot = `const { register } = await import(${JSON.stringify(tsxApi)}); register(); await import(${JSON.stringify(entryUrl)});`;
+  return new Worker(boot, { eval: true, execArgv: [], workerData });
+}
+
+type WorkerMessage =
+  | { type: "ready" }
+  | { type: "result"; id: number; boxes: number[][] }
+  | { type: "error"; error: string };
+
+async function detectFramesInWorkers(
+  frames: Uint8Array[],
+  w: number,
+  h: number,
+  min: number,
+  count: number,
+  signal?: AbortSignal,
+  workerEntry?: string,
+): Promise<number[][][]> {
+  signal?.throwIfAborted();
+  const { path: entry, isTs } = resolveFaceWorkerEntry(workerEntry);
+  const workers: Worker[] = [];
+  const results: number[][][] = new Array(frames.length);
+  let next = 0;
+  let completed = 0;
+  let settled = false;
+
+  const stopAll = async () => {
+    await Promise.allSettled(workers.map((worker) => worker.terminate()));
+  };
+
+  return new Promise<number[][][]>((resolve, reject) => {
+    const finish = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      void stopAll().then(() => (err === undefined ? resolve(results) : reject(err)));
+    };
+    const onAbort = () => finish(signal?.reason ?? new Error("Face detection aborted"));
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const dispatch = (worker: Worker) => {
+      if (settled || next >= frames.length) return;
+      const id = next++;
+      // Copy each slice so transferring it never detaches sibling frames or blocks fallback.
+      const copy = new Uint8Array(frames[id]!);
+      worker.postMessage({ id, pixels: copy.buffer, w, h, min }, [copy.buffer]);
+    };
+
+    try {
+      for (let i = 0; i < count; i++) {
+        const worker = spawnFaceWorker(entry, isTs, {
+          opencvDir: OPENCV_DIR,
+          cascades: FACE_CASCADES,
+        });
+        workers.push(worker);
+        worker.on("message", (msg: WorkerMessage) => {
+          if (settled) return;
+          if (msg.type === "ready") {
+            dispatch(worker);
+          } else if (msg.type === "result") {
+            results[msg.id] = msg.boxes;
+            completed += 1;
+            if (completed === frames.length) finish();
+            else dispatch(worker);
+          } else {
+            finish(new Error(msg.error));
+          }
+        });
+        worker.on("error", (err) => finish(err));
+        worker.on("exit", (code) => {
+          if (!settled && completed < frames.length) {
+            finish(new Error(`face worker exited with code ${code}`));
+          }
+        });
+      }
+    } catch (err) {
+      finish(err);
+    }
+  });
+}
+
+async function detectFramesOnMain(
+  frames: Uint8Array[],
+  w: number,
+  h: number,
+  min: number,
+  signal?: AbortSignal,
+): Promise<number[][][]> {
+  const cv = await loadOpenCv(undefined, signal);
+  const cascades = loadFaceCascades(cv, FACE_CASCADES);
+  try {
+    return frames.map((px) => {
+      signal?.throwIfAborted();
+      return detectFaceBoxes(cv, cascades, px, w, h, min);
+    });
+  } finally {
+    for (const c of cascades) c.delete();
+  }
+}
 
 type Verdict = "pass" | "warn" | "fail" | "unmeasured";
 const ORDER: Verdict[] = ["fail", "unmeasured", "warn", "pass"];
@@ -125,45 +259,60 @@ export async function faceBoxes(
 export async function faceBoxesAt(
   info: VideoInfo,
   ks: number[],
-  opts: { minFace?: number; signal?: AbortSignal } = {},
+  opts: {
+    minFace?: number;
+    signal?: AbortSignal;
+    downloadSignal?: AbortSignal;
+    workers?: number;
+    workerEntry?: string;
+  } = {},
 ) {
-  const cv = await loadOpenCv((m) => console.error(m), opts.signal);
+  const readySignal =
+    opts.signal && opts.downloadSignal
+      ? AbortSignal.any([opts.signal, opts.downloadSignal])
+      : (opts.downloadSignal ?? opts.signal);
+  await ensureOpenCv((m) => console.error(m), readySignal);
   const w = Math.min(WORK_W, info.width);
   const h =
     w === info.width
       ? info.height
       : Math.max(2, Math.round((info.height * w) / info.width / 2) * 2);
   const frames = readSamples(info, ks, w, h);
+  if (frames.length === 0) return [];
   const min = minWindow(h, opts.minFace ?? FACE_MIN);
-  const cascades = ["haarcascade_frontalface_alt2.xml", "haarcascade_profileface.xml"].map(
-    (name) => {
-      const c = new cv.CascadeClassifier();
-      c.load(name);
-      return c;
-    },
-  );
-  try {
-    return frames.map((px, i) => {
-      const gray = greyMat(cv, px, w, h);
-      const boxes: number[][] = [];
-      try {
-        for (const c of cascades) {
-          const found = new cv.RectVector();
-          c.detectMultiScale(gray, found, STEP, 5, 0, new cv.Size(min, min));
-          for (let j = 0; j < found.size(); j++) {
-            const r = found.get(j);
-            boxes.push([r.x / w, r.y / h, r.width / w, r.height / h]);
-          }
-          found.delete();
-        }
-      } finally {
-        gray.delete();
-      }
-      return { frame: ks[i]!, t: round(ks[i]! / info.fps, 3), boxes };
-    });
-  } finally {
-    for (const c of cascades) c.delete();
+  const workerCount =
+    opts.workers !== undefined
+      ? Math.max(0, Math.min(MAX_FACE_WORKERS, opts.workers, frames.length))
+      : faceWorkerCount(frames.length);
+  let boxesByFrame: number[][][];
+  if (workerCount >= 2) {
+    try {
+      boxesByFrame = await detectFramesInWorkers(
+        frames,
+        w,
+        h,
+        min,
+        workerCount,
+        opts.signal,
+        opts.workerEntry,
+      );
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      console.error(
+        terminalLines(
+          `[hyperframes] face detection workers failed (${normalizeErrorMessage(err)}); running on main thread`,
+        ),
+      );
+      boxesByFrame = await detectFramesOnMain(frames, w, h, min, opts.signal);
+    }
+  } else {
+    boxesByFrame = await detectFramesOnMain(frames, w, h, min, opts.signal);
   }
+  return boxesByFrame.map((boxes, i) => ({
+    frame: ks[i]!,
+    t: round(ks[i]! / info.fps, 3),
+    boxes,
+  }));
 }
 
 /** The subject's face among a frame's: the largest, or the smallest when the person is cast in a crowd. */

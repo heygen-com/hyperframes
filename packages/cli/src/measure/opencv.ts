@@ -1,10 +1,9 @@
 // OpenCV for the measuring tools that need it (template tracking, optical flow, faces), as opencv.js: one WebAssembly
 // file that gives every machine the same numbers. It is not shipped in the CLI; the first use downloads it and the
 // Haar face models, pinned by size and sha256, into ~/.cache/hyperframes/opencv/<version>/.
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { trustedCacheRoot } from "@hyperframes/core/cache-dir";
+import { initOpenCvFromDir } from "./faceDetect.js";
 import { ensurePinnedFiles, type PinnedFile } from "./pinnedFiles.js";
 
 const VERSION = "4.10.0";
@@ -115,7 +114,10 @@ const isCv = (v: unknown): v is Cv =>
   typeof v === "object" && v !== null && "Mat" in v && "matFromArray" in v;
 
 /** Every pinned file present and verified; the missing ones fetched into the folder once it is private. */
-function ensureOpenCv(onStatus?: (message: string) => void, signal?: AbortSignal): Promise<void> {
+export function ensureOpenCv(
+  onStatus?: (message: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   return ensurePinnedFiles(OPENCV_DIR, CODE_ROOT, FILES, onStatus, signal);
 }
 
@@ -128,24 +130,10 @@ export function loadOpenCv(
 ): Promise<Cv> {
   loaded ??= (async () => {
     await ensureOpenCv(onStatus, signal);
-    const mod: unknown = createRequire(import.meta.url)(join(OPENCV_DIR, "opencv.js"));
-    if (typeof mod !== "object" || mod === null) throw new Error("opencv.js did not load");
-    // Wait on its init hook, never on the module: it is a thenable that does not settle under await.
-    await new Promise<void>((resolve) => {
-      if ("Mat" in mod) resolve();
-      else Object.assign(mod, { onRuntimeInitialized: () => resolve() });
-    });
-    // Ready now; without its `then`, promises can carry it like any other object.
-    Reflect.deleteProperty(mod, "then");
+    const xmlFiles = FILES.filter((x) => x.name.endsWith(".xml")).map((x) => x.name);
+    const mod = await initOpenCvFromDir(OPENCV_DIR, xmlFiles);
     if (!isCv(mod)) throw new Error("opencv.js did not initialize");
-    const cv = mod;
-    for (const f of FILES.filter((x) => x.name.endsWith(".xml")))
-      cv.FS_createDataFile("/", f.name, readFileSync(join(OPENCV_DIR, f.name)), true, false, false);
-    return cv;
+    return mod;
   })();
   return loaded;
 }
-
-/** Grey bytes as an 8-bit single-channel Mat. */
-export const greyMat = (cv: Cv, px: Uint8Array, w: number, h: number) =>
-  cv.matFromArray(h, w, cv.CV_8UC1, px);

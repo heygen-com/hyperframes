@@ -16,10 +16,16 @@ vi.mock("node:fs", async (importOriginal) => {
   }) as typeof fs.lstatSync;
   return { ...fs, lstatSync };
 });
+const downloadImpl = vi.hoisted(() => ({
+  fn: undefined as
+    | undefined
+    | ((url: string, dest: string, options?: { signal?: AbortSignal }) => Promise<void>),
+}));
 vi.mock("../cloud/download.js", () => ({
-  downloadToFile: async (url: string, _dest: string, options?: { signal?: AbortSignal }) => {
+  downloadToFile: async (url: string, dest: string, options?: { signal?: AbortSignal }) => {
     downloads.push(url);
     signals.push(options?.signal);
+    if (downloadImpl.fn) await downloadImpl.fn(url, dest, options);
   },
 }));
 
@@ -33,6 +39,7 @@ afterEach(() => {
   ownedByAnotherAccount.clear();
   downloads.length = 0;
   signals.length = 0;
+  downloadImpl.fn = undefined;
   vi.unstubAllEnvs();
   rmSync(cache, { recursive: true, force: true });
 });
@@ -57,4 +64,24 @@ it("hands the caller's signal to the download, so a check that stops ends it", a
     "did not match its pinned size and sha256",
   );
   expect(signals).toEqual([stop.signal]);
+});
+
+it("retries ensureOpenCv after a failed first call and succeeds once files verify", async () => {
+  const { ensureOpenCv } = await import("./opencv.js");
+  const { seedOpenCvFromCache } = await import("./diff.test-helpers.js");
+  downloadImpl.fn = async () => {
+    throw new Error("network down");
+  };
+  await expect(ensureOpenCv()).rejects.toThrow("network down");
+
+  if (seedOpenCvFromCache()) {
+    downloads.length = 0;
+    await expect(ensureOpenCv()).resolves.toBeUndefined();
+    expect(downloads).toEqual([]);
+  } else {
+    downloadImpl.fn = async () => {
+      throw new Error("second attempt ran");
+    };
+    await expect(ensureOpenCv()).rejects.toThrow("second attempt ran");
+  }
 });
