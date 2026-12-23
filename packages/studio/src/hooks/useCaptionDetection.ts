@@ -281,8 +281,8 @@ export function useCaptionDetection({
 
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
-    if (!captionEditMode) return;
-    if (!captionHasSelection) setRightCollapsed(true);
-    else if (clickOpensDesign(useDockLayoutStore.getState())) setRightCollapsed(false);
+    if (captionEditMode && clickOpensDesign(useDockLayoutStore.getState())) {
+      setRightCollapsed(!captionHasSelection);
+    }
   }, [captionHasSelection, captionEditMode, setRightCollapsed]);
 }

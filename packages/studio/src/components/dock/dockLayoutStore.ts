@@ -105,11 +105,16 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   },
 }));
 
-export const clickOpensDesign = ({
-  openPanels,
-  personHidRight,
-}: Pick<DockLayoutState, "openPanels" | "personHidRight">): boolean =>
-  openPanels.has("design") && !personHidRight;
+type RightSide = Pick<
+  DockLayoutState,
+  "panels" | "openPanels" | "visiblePanels" | "personHidRight"
+>;
+
+export function clickOpensDesign(dock: RightSide): boolean {
+  if (!dock.panels.includes("design")) return true;
+  const rightShown = panelsInZone("right").some((id) => dock.visiblePanels.has(id));
+  return dock.openPanels.has("design") && (rightShown || !dock.personHidRight);
+}
 
 /** The panel of `zone` the user is looking at: the last one focused if still showing, else any showing. */
 export function visiblePanelInZone(
