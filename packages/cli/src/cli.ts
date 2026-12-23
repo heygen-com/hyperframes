@@ -117,7 +117,6 @@ import {
   registerRootExitRequester,
   type CommandResult,
 } from "./utils/commandResult.js";
-import { runAfterAnswer } from "./utils/afterAnswer.js";
 import { registerRunningCli } from "./utils/runningCli.js";
 import {
   jsonFlagBeforeSeparator,
@@ -433,8 +432,6 @@ registerRootExitRequester((exitCode) => {
     presented: true,
   }).finally(async () => {
     await outputWritten();
-    const isStoppedBySignal = exitCode >= 128;
-    if (!isStoppedBySignal) await runAfterAnswer();
     endProcess(exitCode, {
       exit: (code) => process.exit(code),
       setExitCode: (code) => {
@@ -738,7 +735,6 @@ async function executeCli(): Promise<void> {
       writeJsonFailure(jsonErrorBody(failure, result, jsonOutput.stderrText()));
     }
     await finalizeCli(result);
-    await runAfterAnswer();
   }
 }
 

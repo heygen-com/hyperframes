@@ -19,6 +19,7 @@ export default defineConfig({
     hangReport: "src/hangReport.ts",
     warmCheck: "src/warmCheck.ts",
     warmCheckClient: "src/warmCheckClient.ts",
+    leftReader: "src/leftReader.ts",
     renderSetupWorker: "src/renderSetupWorker.ts",
     backgroundChecksWorker: "src/backgroundChecksWorker.ts",
     sherpaWorker: "src/whisper/sherpaWorker.ts",

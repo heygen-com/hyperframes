@@ -26,6 +26,7 @@ export {
   mayStillHold,
   namesLiveOwner,
   servedHistoryUrl,
+  takeHistoryOwnership,
 } from "./ownerLock.js";
 export {
   createHeldHistory,
@@ -82,7 +83,7 @@ export {
   type RenderRecord,
 } from "./videoState.js";
 export { hashFile } from "./blobStore.js";
-export { READ_BEFORE_ANSWER_BYTES, type LeftFile } from "./leftReads.js";
+export { READ_BEFORE_ANSWER_BYTES, filesLeftAt } from "./leftReads.js";
 
 export { registerRenderOutput } from "../helpers/renderOutputs.js";
 

@@ -16,7 +16,9 @@ import {
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
 import {
+  LEFT_FILE,
   comparedWithNote,
+  leftNotesIn,
   noteOf,
   tooLargeToWaitFor,
   type LeftFile,
@@ -198,7 +200,7 @@ export interface ProjectHistory {
   flush(): Promise<void>;
   leftUnread(): LeftFile[];
   readLeft(): Promise<void>;
-  takeRead(path: string, stat: string, hash: string | null): Promise<void>;
+  takeRead(path: string, stat: string, hash: string): Promise<void>;
   /** True when another project stands at the folder's path now, asked on this thread. */
   replacedAtPath(): boolean;
   replacedNow(): Promise<boolean>;
@@ -592,12 +594,11 @@ class Engine {
   closing: Promise<void> | undefined;
   leftReads = new Map<string, string>();
   readingLeft: string | undefined;
-  notedLeft: Record<string, LeftNote> = {};
+  notedLeft = new Map<string, LeftNote>();
   /** Noted files not proven to be replaced since. */
   notReplaced = new Set<string>();
   handedReads = new Map<string, { stat: string; hash: string }>();
   beginLeft = new Map<string, () => void>();
-  outgrown: Record<string, { stat: string; turns: number }> = {};
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
   readonly historyFiles = () => historyFiles(this.dir, this.options.ignores);
@@ -976,21 +977,20 @@ class Engine {
     if (!left.length || !(await this.driveTimes.datesPromptly())) return;
     for (const file of left) this.leftReads.set(file.path, statOf(file));
     await this.noteLeft(files, owed);
-    this.outgrown = await this.readJson("outgrown.json", {});
   }
 
   async noteLeft(files: readonly ListedFile[], owed: ReadonlySet<string>): Promise<void> {
     const isStartUnread = (path: string) => owed.has(path) && !this.tracked.has(path);
-    const notes: Record<string, LeftNote> = {};
+    const notes = new Map<string, LeftNote>();
     for (const file of files) {
       const { path } = file;
       if (!isStartUnread(path) && !this.leftReads.has(path)) continue;
-      const known = this.notedLeft[path];
+      const known = this.notedLeft.get(path);
       const now = statOf(file);
-      notes[path] = known?.stat === now ? known : await noteOf(join(this.dir, path), now);
+      notes.set(path, known?.stat === now ? known : await noteOf(join(this.dir, path), now));
     }
     this.notedLeft = notes;
-    this.saveJson("left.json", this.notedLeft);
+    this.saveJson(LEFT_FILE, Object.fromEntries(notes));
   }
 
   statsOfGone(files: readonly ListedFile[]): string[] {
@@ -1014,14 +1014,14 @@ class Engine {
     owed: ReadonlySet<string>,
     wentAhead: WentAhead,
   ): Promise<WentAhead> {
-    this.notedLeft = await this.readJson("left.json", {});
+    this.notedLeft = leftNotesIn(await this.readJson<unknown>(LEFT_FILE, {}));
     const stands = new Set<string>();
     for (const { path, ...file } of files) {
       const found = await this.comparedWithLeft(path, statOf(file));
       if (found === "same") stands.add(path);
       if (found === "same" || found === "unsure") this.notReplaced.add(path);
     }
-    const noted = [...owed].filter((path) => this.notedLeft[path] !== undefined);
+    const noted = [...owed].filter((path) => this.notedLeft.has(path));
     const isAhead = (path: string) =>
       this.log.entries.some((entry) => entry.wentAheadOf?.includes(path));
     const cleared = new Set(wentAhead.pending.filter((path) => stands.has(path) && !isAhead(path)));
@@ -1049,7 +1049,7 @@ class Engine {
     return this.leftReads.get(file.path) === statOf(file) && this.readingLeft !== file.path;
   }
 
-  async comparedWithLeft(path: string, stat: string, note = this.notedLeft[path]) {
+  async comparedWithLeft(path: string, stat: string, note = this.notedLeft.get(path)) {
     return note && (await comparedWithNote(join(this.dir, path), stat, note));
   }
 
@@ -1080,32 +1080,20 @@ class Engine {
     await this.queue(async () => this.saveAdoption());
   }
 
-  /** Takes in a left file's hash read elsewhere while it stood at `stat`; null when a whole turn was too short. */
-  async takeRead(path: string, stat: string, hash: string | null): Promise<void> {
+  /** Takes in a left file's hash read elsewhere while it stood at `stat`. */
+  async takeRead(path: string, stat: string, hash: string): Promise<void> {
     if (this.leftReads.get(path) !== stat) return;
-    if (hash === null) {
-      this.outgrown = {
-        ...this.outgrown,
-        [path]: { stat, turns: this.turnsSpent(path, stat) + 1 },
-      };
-      return this.saveJson("outgrown.json", this.outgrown);
-    }
     const proven = await this.driveTimes.provenStat(join(this.dir, path));
     if (proven?.stat !== stat) return;
     this.handedReads.set(path, { stat, hash });
     await this.readOneLeft(path);
   }
 
-  turnsSpent(path: string, stat: string): number {
-    const spent = this.outgrown[path];
-    return spent?.stat === stat ? spent.turns : 0;
-  }
-
   async leftNotes(): Promise<Map<string, LeftNote>> {
     const notes = new Map<string, LeftNote>();
     for (const path of this.leftReads.keys()) {
       const proven = await this.driveTimes.provenStat(join(this.dir, path));
-      const note = this.notedLeft[path];
+      const note = this.notedLeft.get(path);
       if (proven && note) notes.set(path, { ...note, stat: proven.stat });
     }
     return notes;
@@ -2588,12 +2576,7 @@ class Engine {
       },
       checkpoint: () => this.queue(() => this.settle()),
       flush: () => this.queue(() => this.settleAll()),
-      leftUnread: () =>
-        [...this.leftReads].map(([path, stat]) => ({
-          path,
-          stat,
-          turnsSpent: this.turnsSpent(path, stat),
-        })),
+      leftUnread: () => [...this.leftReads].map(([path, stat]) => ({ path, stat })),
       readLeft: () => this.readLeft(),
       takeRead: (path, stat, hash) => this.takeRead(path, stat, hash),
       replacedAtPath: () => this.whereFolder() === "replaced",

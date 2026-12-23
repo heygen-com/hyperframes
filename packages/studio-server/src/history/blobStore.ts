@@ -86,12 +86,13 @@ export const readBlob = (dir: string, hash: string) => readChecked(blobPath(dir,
 export async function hashFile(
   path: string,
   onBytes?: (count: number) => void,
-  signal?: AbortSignal,
+  mayGoOn?: () => Promise<void>,
 ): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path, { signal })) {
+  for await (const chunk of createReadStream(path)) {
     hash.update(chunk);
     onBytes?.(chunk.byteLength);
+    await mayGoOn?.();
   }
   return hash.digest("hex");
 }

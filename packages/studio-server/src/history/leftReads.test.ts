@@ -373,15 +373,16 @@ it("reads a file that stood still for a while only once in the app too", async (
   expect(reads.bytes()).toBeLessThan(2 * SMALL);
 });
 
-it("counts the whole turns that were too short for a file, for the next command", async () => {
+it("opens a project whose files are named like an object's own members, and one with notes of another shape", async () => {
   const film = await filmWith({ "take.mp4": LARGE });
-  const first = await open(film.projectDir, film.historyRoot, counted());
-  const [take] = first.leftUnread();
-  expect(take!.turnsSpent).toBe(0);
-  await first.takeRead(take!.path, take!.stat, null);
-  await first.close();
-  const second = await open(film.projectDir, film.historyRoot, counted());
-  expect(second.leftUnread()).toEqual([{ ...take, turnsSpent: 1 }]);
+  film.write("constructor", "x");
+  film.write("toString", "x");
+  await (await open(film.projectDir, film.historyRoot, counted())).close();
+  const notes = join(dirname(statCacheOf(film.historyRoot)), "left.json");
+  writeFileSync(notes, JSON.stringify({ "take.mp4": "314572800:1:1", other: null }));
+  const again = await open(film.projectDir, film.historyRoot, counted());
+  expect(left(again)).toEqual(["take.mp4"]);
+  expect(Object.keys(latest(again)).sort()).toEqual(["constructor", "index.html", "toString"]);
 });
 
 it("notices a large file replaced by one of the same size and modification time", async () => {

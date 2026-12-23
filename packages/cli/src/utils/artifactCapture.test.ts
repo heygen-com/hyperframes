@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -23,20 +23,24 @@ import {
 import { afterEach, expect, it } from "vitest";
 import { runCommand } from "citty";
 import { Hono } from "hono";
-import { recordArtifact, type VideoState } from "@hyperframes/studio-server/history";
-import { runAfterAnswer } from "./afterAnswer.js";
+import {
+  recordArtifact,
+  recordedHistoryDir,
+  type VideoState,
+} from "@hyperframes/studio-server/history";
 import { captureArtifactRevision } from "./artifactCapture.js";
 import { historyDeps, withOwner, writeTurn } from "./historyOwner.js";
+import { readLeftFiles } from "./readLeftFiles.js";
 import { consumeCommandResult } from "./commandResult.js";
 import check from "../commands/check.js";
 const roots: string[] = [];
 const originalRoot = historyDeps.historyRoot;
 const originalFindServer = historyDeps.findServer;
-const originalReadLeftAtMostMs = historyDeps.readLeftAtMostMs;
+const originalStartLeftReader = historyDeps.startLeftReader;
 afterEach(() => {
   historyDeps.historyRoot = originalRoot;
   historyDeps.findServer = originalFindServer;
-  historyDeps.readLeftAtMostMs = originalReadLeftAtMostMs;
+  historyDeps.startLeftReader = originalStartLeftReader;
   consumeCommandResult();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -83,52 +87,77 @@ it("records edit-then-check before the next agent step, preserving the actor", a
   expect(f.state().currentRevision).toBe(revision);
   expect(Object.keys(f.state().checks.revisions)).toHaveLength(2);
 });
-it("answers before a large file beside the film is read, then reads it for the next command", async () => {
+async function leftFilm(files: Record<string, number>) {
   const f = await fixture();
-  const large = join(f.dir, "unused.mp4");
-  writeFileSync(large, "");
-  truncateSync(large, 300 * 1024 ** 2);
-  const revisionWhileInTurn = await captureArtifactRevision(f.dir);
-  // The turn's own large file is read with it, never left to be filed as somebody else's.
-  expect(revisionWhileInTurn.unread).toBeUndefined();
-  historyDeps.readLeftAtMostMs = 60_000;
   await writeTurn(f.dir, null);
-  truncateSync(large, 301 * 1024 ** 2);
+  for (const [path, size] of Object.entries(files)) {
+    writeFileSync(join(f.dir, path), "");
+    truncateSync(join(f.dir, path), size);
+  }
+  const asked: string[] = [];
+  historyDeps.startLeftReader = async (dir) => void asked.push(dir);
   const first = await captureArtifactRevision(f.dir);
-  expect(first).toMatchObject({ revision: null, unread: ["unused.mp4"] });
-  await runAfterAnswer();
+  return { ...f, asked, first };
+}
+const LARGE = 300 * 1024 ** 2;
+it("answers before a large file beside the film is read, and the reader gives the next check its version", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE, "b.mp4": LARGE + 1 });
+  expect(f.first).toMatchObject({ revision: null, unread: ["a.mp4", "b.mp4"] });
+  expect(f.asked.length).toBeGreaterThan(0);
+  await readLeftFiles(f.dir);
+  f.asked.length = 0;
   const second = await captureArtifactRevision(f.dir);
   expect(second.unread).toBeUndefined();
   expect(second.revision).toBe(f.state().currentRevision);
+  expect(f.asked).toEqual([]);
 });
-it("gives a file too large for one turn more time each command, until its checks get a version", async () => {
-  const f = await fixture();
-  await writeTurn(f.dir, null);
-  writeFileSync(join(f.dir, "unused.mp4"), "");
-  truncateSync(join(f.dir, "unused.mp4"), 1024 ** 3);
-  historyDeps.readLeftAtMostMs = 40;
-  let commands = 0;
-  let revision: string | null = null;
-  while (!revision && commands < 12) {
-    commands += 1;
-    ({ revision } = await captureArtifactRevision(f.dir));
-    await runAfterAnswer();
-  }
-  expect(revision).toBe(f.state().currentRevision);
-  expect(commands).toBeGreaterThan(2);
-}, 60_000);
-it("leaves an agent's turn whole: no reading after the answer while one is open", async () => {
-  const f = await fixture();
-  await writeTurn(f.dir, null);
-  const large = join(f.dir, "unused.mp4");
-  writeFileSync(large, "");
-  truncateSync(large, 300 * 1024 ** 2);
-  await captureArtifactRevision(f.dir);
+it("reads the other files when one cannot be read", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE, "b.mp4": LARGE + 1 });
+  chmodSync(join(f.dir, "a.mp4"), 0o000);
+  await readLeftFiles(f.dir);
+  expect((await captureArtifactRevision(f.dir)).unread).toEqual(["a.mp4"]);
+});
+it("rests while a command runs, then goes on, and a second reader leaves the work to it", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE });
+  let looks = 0;
+  let isRunning = true;
+  const reading = readLeftFiles(f.dir, async () => {
+    looks += 1;
+    return isRunning;
+  });
+  await expect.poll(() => looks, { timeout: 5_000 }).toBeGreaterThan(2);
+  let looksOfSecond = 0;
+  await readLeftFiles(f.dir, async () => {
+    looksOfSecond += 1;
+    return false;
+  });
+  expect(looksOfSecond).toBe(0);
+  expect((await captureArtifactRevision(f.dir)).unread).toEqual(["a.mp4"]);
+  isRunning = false;
+  await reading;
+  expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
+});
+it("a command that leaves files says so for the reader, which rests until that command is over", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE });
+  const command = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
+  writeFileSync(join(home, "command.pid"), String(command.pid));
+  let isOver = false;
+  const reading = readLeftFiles(f.dir).finally(() => (isOver = true));
+  await expect.poll(() => readdirSync(home)).toContain("reader");
+  await new Promise((settle) => setTimeout(settle, 1_000));
+  expect(isOver).toBe(false);
+  command.kill();
+  await reading;
+  expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
+});
+it("leaves an agent's turn whole: files nothing it read while one is open", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE });
   const who = { kind: "agent", name: "bot" } as const;
   const id = randomUUID();
   const turn = { id, who, label: "Turn", startedAt: Date.now(), lastWriteAt: Date.now() };
   await writeTurn(f.dir, { ...turn, via: "direct", parts: [] });
-  await runAfterAnswer();
+  await readLeftFiles(f.dir);
   await withOwner(f.dir, async (_, open) => expect(open?.id).toBe(id));
 });
 it("does not assign results when inputs change during capture", async () => {

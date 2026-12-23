@@ -17,12 +17,10 @@ import {
   type UndoMode,
   isHistoryId,
   recordedHistoryDir,
-  hashFile,
   READ_BEFORE_ANSWER_BYTES,
-  type LeftFile,
 } from "@hyperframes/studio-server/history";
 
-import { afterAnswer } from "./afterAnswer.js";
+import { startLeftReader } from "./startLeftReader.js";
 import { historyWriteFailure } from "./historyWriteFailure.js";
 import { resolveProject } from "./project.js";
 import {
@@ -68,7 +66,7 @@ export interface Owner {
   end(id: string): Promise<HistoryEntry | null>;
   window(label: string): Promise<() => Promise<void>>;
   checkpoint(): Promise<string[]>;
-  takeRead(path: string, stat: string, hash: string | null): Promise<void>;
+  takeRead(path: string, stat: string, hash: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -87,7 +85,7 @@ export const historyDeps = {
   turnIdleMs: MAX_WINDOW_IDLE_MS,
   ownerWaitMs: undefined as number | undefined,
   previewAnswerMs: 5_000,
-  readLeftAtMostMs: 3_000,
+  startLeftReader,
   now: () => Date.now(),
 };
 
@@ -189,7 +187,7 @@ function readTurnAt(home: string | null, dir: string): Turn | null {
   return keptFor(dir, kept) ? parseTurn(kept) : null;
 }
 
-async function readTurn(dir: string): Promise<Turn | null> {
+export async function readTurn(dir: string): Promise<Turn | null> {
   return readTurnAt(await turnHome(dir), dir);
 }
 
@@ -344,25 +342,8 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
-const MAX_DOUBLINGS = 6;
-const FILES_HASHES_ONLY = { ownerWaitMs: 0, readsAtMostBytes: 0 };
-
-/** Reads without holding the history, so the next command can have it, and files each hash as it is done. */
-async function readLeftFiles(projectDir: string, left: readonly LeftFile[]): Promise<void> {
-  const byTurnsSpent = [...left].sort((a, b) => a.turnsSpent - b.turnsSpent);
-  // A file too large for a turn comes last, with twice the time of its last one, so it is read some day.
-  const doublings = Math.min(byTurnsSpent[0]!.turnsSpent, MAX_DOUBLINGS);
-  const stop = AbortSignal.timeout(historyDeps.readLeftAtMostMs * 2 ** doublings);
-  for (const [turn, { path, stat }] of byTurnsSpent.entries()) {
-    const hash = await hashFile(join(projectDir, path), undefined, stop).catch(() => null);
-    const hadTheWholeTurn = turn === 0 && stop.aborted;
-    // An open now would cut an agent's turn in two.
-    if (await readTurn(projectDir)) return;
-    if (hash !== null || hadTheWholeTurn)
-      await withOwner(projectDir, (owner) => owner.takeRead(path, stat, hash), FILES_HASHES_ONLY);
-    if (stop.aborted) return;
-  }
-}
+/** Skips a history somebody else keeps, but not one leftReader holds for the moment it files a hash. */
+export const OUTLASTS_THE_READER = { ownerWaitMs: 1_000 };
 
 const SAY_PROGRESS_EVERY_MS = 3_000;
 
@@ -450,9 +431,9 @@ async function directOwner(
         return history.leftUnread().map((file) => file.path);
       },
       takeRead: (path, stat, hash) => history.takeRead(path, stat, hash),
-      close: () => {
-        const left = history.leftUnread();
-        if (left.length) afterAnswer(projectDir, () => readLeftFiles(projectDir, left));
+      close: async () => {
+        if (history.leftUnread().length)
+          await historyDeps.startLeftReader(projectDir, historyDeps.historyRoot);
         return history.close();
       },
     },

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { open } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { isUncopied } from "./uncopied.js";
 
 /** Read before a command answers, smallest first; past this in all, a file waits however many there are. */
@@ -8,7 +9,6 @@ export const READ_BEFORE_ANSWER_BYTES = 256 * 1024 ** 2;
 export interface LeftFile {
   path: string;
   stat: string;
-  turnsSpent: number;
 }
 
 export function tooLargeToWaitFor<T extends { path: string; size: number }>(
@@ -25,6 +25,24 @@ export function tooLargeToWaitFor<T extends { path: string; size: number }>(
 export interface LeftNote {
   stat: string;
   sample: string | null;
+}
+
+export const LEFT_FILE = "left.json";
+
+const isNote = (note: unknown): note is LeftNote =>
+  typeof note === "object" && note !== null && "stat" in note && typeof note.stat === "string";
+
+export const leftNotesIn = (record: unknown): Map<string, LeftNote> =>
+  new Map(
+    Object.entries(record ?? {}).filter((entry): entry is [string, LeftNote] => isNote(entry[1])),
+  );
+
+/** The files a command left in the history at `home`, smallest first, read without holding it. */
+export async function filesLeftAt(home: string): Promise<LeftFile[]> {
+  const text = await readFile(join(home, LEFT_FILE), "utf8").catch(() => "{}");
+  return [...leftNotesIn(JSON.parse(text))]
+    .map(([path, { stat }]) => ({ path, stat }))
+    .sort((a, b) => sizeIn(a.stat) - sizeIn(b.stat));
 }
 
 const SAMPLE_BLOCKS = 16;
