@@ -70,6 +70,7 @@ function commit(line: string, change: Change, live: (element: HTMLElement) => vo
   return {
     file: lineIn(saved.html),
     words: element.textContent,
+    sealed: plan.nextContent,
     preview: lineIn(`<h2>${element.innerHTML}</h2>`),
     children: element.children.length,
   };
@@ -150,8 +151,9 @@ describe("what the design panel does not list stays as it is", () => {
   it("shows a changed line with the look the file keeps", () => {
     const glow = '<span class="hl" style="text-shadow: 0 0 2px red; color: red">blue</span>';
     for (const change of [CHANGES["the loose text"]![0], CHANGES["the listed word"]![0]]) {
-      const { preview } = commit(`Hello ${glow} world`, change);
+      const { preview, sealed } = commit(`Hello ${glow} world`, change);
       expect(preview).toContain("text-shadow: 0 0 2px red");
+      expect(sealed).toContain("text-shadow: 0 0 2px red");
     }
   });
 

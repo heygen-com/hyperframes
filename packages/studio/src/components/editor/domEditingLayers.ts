@@ -60,6 +60,13 @@ function getTextFieldLabel(
 
 const NOT_COPIED_ATTRS = new Set<string>(["style", "data-hf-keep", ...PREVIEW_ONLY_ATTRS]);
 
+const wholeInlineStyle = (el: HTMLElement) => ({
+  ...Object.fromEntries(
+    Array.from(el.style, (property) => [property, el.style.getPropertyValue(property)]),
+  ),
+  ...getInlineStyles(el),
+});
+
 function buildTextField(
   el: HTMLElement,
   index: number,
@@ -80,7 +87,7 @@ function buildTextField(
         name: attribute.name,
         value: attribute.value,
       })),
-    inlineStyles: getInlineStyles(el),
+    inlineStyles: wholeInlineStyle(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
     ...(sourceChildIndex == null
