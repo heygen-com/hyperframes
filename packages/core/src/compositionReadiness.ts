@@ -63,11 +63,17 @@ export function isRealmHtmlMediaElement(node: Node): node is HTMLMediaElement {
   return node instanceof HTMLMediaElement;
 }
 
+type ReadinessWindow = Window & {
+  __timelines?: Record<string, RuntimeTimelineLike | undefined>;
+  __player?: { getTime?(): number };
+};
+
 function isTimedElement(element: Element): boolean {
   return element.hasAttribute("data-start") || element.hasAttribute("data-track-index");
 }
 
-function isActiveAtFirstFrame(
+function isActiveAt(
+  currentTime: number,
   element: Element,
   resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
   timelineRegistry: Record<string, RuntimeTimelineLike | undefined>,
@@ -77,7 +83,7 @@ function isActiveAtFirstFrame(
     if (isTimedElement(current)) {
       if (
         !isRuntimeElementVisibleAt(current, {
-          currentTime: 0,
+          currentTime,
           compositionDuration: Number.POSITIVE_INFINITY,
           canonicalFps: 30,
           timelineRegistry,
@@ -98,7 +104,7 @@ function shouldIncludeAsset(
   timelineRegistry: Record<string, RuntimeTimelineLike | undefined>,
 ): boolean {
   if (scope === "all") return true;
-  return isActiveAtFirstFrame(element, resolver, timelineRegistry);
+  return isActiveAt(0, element, resolver, timelineRegistry);
 }
 
 /** One DOM pass for every declared-media asset not yet ready. */
@@ -106,11 +112,7 @@ export function scanPendingCompositionAssets(
   doc: Document,
   { scope = "all" }: CompositionReadinessOptions = {},
 ): PendingCompositionAssets {
-  const runtimeWindow = doc.defaultView as
-    | (Window & {
-        __timelines?: Record<string, import("./runtime/types").RuntimeTimelineLike | undefined>;
-      })
-    | null;
+  const runtimeWindow = doc.defaultView as ReadinessWindow | null;
   const resolver = createRuntimeStartTimeResolver({
     documentRef: doc,
     timelineRegistry: runtimeWindow?.__timelines,
@@ -144,12 +146,19 @@ export function scanPendingCompositionAssets(
   return { pendingMedia, pendingImages, fontsLoading };
 }
 
-/** Resolves once the film stands past its first frame, whose clips and images are then not the ones on screen. */
-function firstFrameLeft(doc: Document, signal: AbortSignal): Promise<void> {
-  const win = doc.defaultView as (Window & { __player?: { getTime?(): number } }) | null;
+/** Resolves once the film stands at a later second that does not show `element`. */
+function offScreen(doc: Document, element: Element, signal: AbortSignal): Promise<void> {
+  const win = doc.defaultView as ReadinessWindow | null;
+  const registry = win?.__timelines ?? {};
+  const resolver = createRuntimeStartTimeResolver({
+    documentRef: doc,
+    timelineRegistry: registry,
+    includeAuthoredTimingAttrs: true,
+  });
   return new Promise((resolve) => {
     const poll = () => {
-      if (signal.aborted || (win?.__player?.getTime?.() ?? 0) > 0) resolve();
+      const time = win?.__player?.getTime?.() ?? 0;
+      if (signal.aborted || (time > 0 && !isActiveAt(time, element, resolver, registry))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS);
     };
     poll();
@@ -188,12 +197,14 @@ function collectPendingCompositionAssets(
     img.decode ? img.decode().catch(() => {}) : Promise.resolve(),
   );
   const fontsReady = fontsLoading && doc.fonts ? doc.fonts.ready.then(() => {}) : Promise.resolve();
-  const shown = Promise.all([...mediaReady, ...imagesReady]);
-  const shownOrLeft =
+  const waits = [...mediaReady, ...imagesReady];
+  const shown =
     scope === FIRST_FRAME_READINESS_SCOPE
-      ? Promise.race([shown, firstFrameLeft(doc, signal)])
-      : shown;
-  return Promise.all([shownOrLeft, fontsReady]).then(() => {});
+      ? [...pendingMedia, ...pendingImages].map((el, index) =>
+          Promise.race([waits[index], offScreen(doc, el, signal)]),
+        )
+      : waits;
+  return Promise.all([...shown, fontsReady]).then(() => {});
 }
 
 /** Declared-media readiness input: waits on the composition's own video,

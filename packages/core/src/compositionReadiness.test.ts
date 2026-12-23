@@ -159,11 +159,21 @@ describe("mediaReadinessInput", () => {
 
   describe("a film sent past its first frame while that frame's clip still loads", () => {
     const stalled = `<video data-start="0" data-duration="2"></video>`;
-    async function settled(time: number, scope: "all" | "first-frame", win: object = {}) {
-      const doc = docWith(stalled);
+    async function settled(
+      time: number,
+      scope: "all" | "first-frame",
+      win: object = {},
+      body = stalled,
+    ) {
+      const doc = docWith(body);
       const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => time }, ...win };
       Object.defineProperty(doc, "defaultView", { value: defaultView });
-      Object.defineProperty(doc.querySelector("video"), "readyState", { value: 0 });
+      for (const el of doc.querySelectorAll("video"))
+        Object.defineProperty(el, "readyState", { value: 0 });
+      for (const el of doc.querySelectorAll("img")) {
+        Object.defineProperty(el, "complete", { value: false });
+        el.decode = () => new Promise(() => {});
+      }
       const abort = new AbortController();
       const done = vi.fn();
       const inputs = [
@@ -184,6 +194,17 @@ describe("mediaReadinessInput", () => {
     it("still waits for it at the start, and in a full scan", async () => {
       expect(await settled(0, "first-frame")).toBe(false);
       expect(await settled(6, "all")).toBe(false);
+    });
+
+    it("still waits for a clip or picture of the first frame that is on screen there too", async () => {
+      const whole = `<video data-start="0" data-duration="9"></video>`;
+      expect(await settled(6, "first-frame", {}, whole)).toBe(false);
+      const logo = `<img data-start="0" data-duration="9" src="logo.png">`;
+      expect(await settled(6, "first-frame", {}, logo)).toBe(false);
+      const unhurried = `<img src="background.png">`;
+      expect(await settled(6, "first-frame", {}, unhurried)).toBe(false);
+      const gone = `<img data-start="0" data-duration="2" src="title.png">`;
+      expect(await settled(6, "first-frame", {}, gone)).toBe(true);
     });
 
     it("still waits for scenes the runtime has not built yet", async () => {
