@@ -64,6 +64,13 @@ export interface PageCompositorInstallOptions {
   width: number;
   height: number;
   defaultDuration: number;
+  /** The time of the composition that holds the scenes, when that is not the film's: a sub-composition's own. */
+  ownTime?: () => number;
+}
+
+interface PageCompositor {
+  prepare: () => Promise<boolean>;
+  resolve: () => boolean;
 }
 
 interface ResolvedTransition {
@@ -160,12 +167,15 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     );
     return false;
   }
-  if (document.getElementById(PAGE_COMPOSITOR_CANVAS_ID)) return true;
 
-  const { scenes, transitions, accentColors, width, height, defaultDuration } = options;
+  const { scenes, transitions, accentColors, width, height, defaultDuration, ownTime } = options;
+  const onPage = window as Window & { __hf_page_compositors?: Map<string, PageCompositor> };
+  const compositors = (onPage.__hf_page_compositors ??= new Map());
+  const installedAs = scenes.join(" ");
+  if (compositors.has(installedAs)) return true;
 
   const glCanvas = document.createElement("canvas");
-  glCanvas.id = PAGE_COMPOSITOR_CANVAS_ID;
+  glCanvas.id = PAGE_COMPOSITOR_CANVAS_ID + (compositors.size > 0 ? `-${compositors.size}` : "");
   glCanvas.width = width;
   glCanvas.height = height;
   glCanvas.style.cssText =
@@ -253,7 +263,9 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
 
   function findActive(time: number): ResolvedTransition | null {
     for (const t of resolved) {
-      if (time >= t.time && time <= t.time + t.duration) return t;
+      const holder = document.getElementById(t.fromSceneId)?.parentElement;
+      const onScreen = holder?.checkVisibility?.({ visibilityProperty: true }) !== false;
+      if (onScreen && time >= t.time && time < t.time + t.duration) return t;
     }
     return null;
   }
@@ -398,10 +410,15 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     return true;
   }
 
-  pWin.__hf_page_composite_resolve = resolveComposite;
+  compositors.set(installedAs, { prepare: prepareComposite, resolve: resolveComposite });
+  pWin.__hf_page_composite_resolve = () =>
+    [...compositors.values()].map((one) => one.resolve()).includes(true);
   (
     pWin as unknown as { __hf_page_composite_prepare?: () => Promise<boolean> }
-  ).__hf_page_composite_prepare = prepareComposite;
+  ).__hf_page_composite_prepare = async () => {
+    const prepared = await Promise.all([...compositors.values()].map((one) => one.prepare()));
+    return prepared.includes(true);
+  };
 
   type HfWindow = Window & {
     __hf?: { seek?: (t: number) => unknown };
@@ -412,20 +429,20 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     const originalSeek = hfWin.__hf.seek;
     if (typeof originalSeek !== "function") return;
     const wrapped = (time: number): unknown => {
+      pWin.__hf_page_composite_pending = false;
       const result = originalSeek.call(hfWin.__hf, time);
-      const active = findActive(time);
+      const own = ownTime?.() ?? time;
+      const onlyRoundedDifferently = Math.abs(own - time) < 1e-3;
+      const now = onlyRoundedDifferently ? time : own;
+      const active = findActive(now);
+      currentActive = active;
       if (!active) {
         glCanvas.style.display = "none";
-        pWin.__hf_page_composite_pending = false;
         while (fromStaging.firstChild) fromStaging.removeChild(fromStaging.firstChild);
         while (toStaging.firstChild) toStaging.removeChild(toStaging.firstChild);
         return result;
       }
-      currentActive = active;
-      currentProgress =
-        active.duration === 0
-          ? 1
-          : Math.min(1, Math.max(0, (time - active.time) / active.duration));
+      currentProgress = (now - active.time) / active.duration;
       pWin.__hf_page_composite_pending = true;
 
       return result;

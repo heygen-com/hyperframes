@@ -264,7 +264,16 @@ describe("page-side compositor scene copies", () => {
   }
 
   function installTransparentInsetFilm(
-    opts: { failDraw?: boolean; underBody?: boolean; markIncoming?: boolean; form?: Form } = {},
+    opts: {
+      failDraw?: boolean;
+      underBody?: boolean;
+      markIncoming?: boolean;
+      form?: Form;
+      /** Seconds into the film at which the part that holds the scenes starts. */
+      startsAt?: number;
+      /** A second part with the same transition, starting here. */
+      laterPartAt?: number;
+    } = {},
   ) {
     const calls: Array<{ canvas: number; op: string; args: unknown[] }> = [];
     const gl = new Proxy(fakeWebGl(), {
@@ -343,7 +352,8 @@ describe("page-side compositor scene copies", () => {
       }
     }
     let startPolling: (() => void) | undefined;
-    const hf = { seek: vi.fn() };
+    let filmTime = 0;
+    const hf = { seek: vi.fn((time: number) => void (filmTime = time)) };
     const win: Record<string, unknown> = {
       __hf: hf,
       setInterval: (poll: () => void) => {
@@ -359,16 +369,21 @@ describe("page-side compositor scene copies", () => {
       body,
       documentElement: null,
     });
-    installPageSideCompositor({
-      scenes: ["scene-a", "scene-b"],
-      transitions: [{ time: 0.75, duration: 0.85, shader: "glitch" }],
-      bgColor: "transparent",
-      accentColors: { accent: [1, 1, 1], dark: [0, 0, 0], bright: [1, 1, 1] },
-      width: 640,
-      height: 360,
-      defaultDuration: 0.85,
-    });
-    startPolling?.();
+    const install = (partScenes: string[], startsAt: number) => {
+      installPageSideCompositor({
+        scenes: partScenes,
+        transitions: [{ time: 0.75, duration: 0.85, shader: "glitch" }],
+        bgColor: "transparent",
+        accentColors: { accent: [1, 1, 1], dark: [0, 0, 0], bright: [1, 1, 1] },
+        width: 640,
+        height: 360,
+        defaultDuration: 0.85,
+        ownTime: () => filmTime - startsAt,
+      });
+      startPolling?.();
+    };
+    install(["scene-a", "scene-b"], opts.startsAt ?? 0);
+    if (opts.laterPartAt !== undefined) install(["scene-b", "scene-a"], opts.laterPartAt);
     const composite = async (time: number) => {
       hf.seek(time);
       await (win.__hf_page_composite_prepare as () => Promise<boolean>)();
@@ -443,6 +458,27 @@ describe("page-side compositor scene copies", () => {
     // The same name on the stage's ::before and on the scene keeps each one's own time.
     expect(pseudoPulse).toMatchObject({ state: "paused", currentTime: 150 });
     expect(stage.children[0]!.animations[0]).toMatchObject({ state: "paused", currentTime: 900 });
+  });
+
+  it("draws a sub-composition's transition at the sub-composition's own time", async () => {
+    const { composite } = installTransparentInsetFilm({ startsAt: 2 });
+    expect(await composite(1.2)).toBe(false);
+    expect(await composite(3.2)).toBe(true);
+  });
+
+  it("draws the transitions of every part that has its own", async () => {
+    const { composite } = installTransparentInsetFilm({ laterPartAt: 5 });
+    expect(await composite(1.2)).toBe(true);
+    expect(await composite(3)).toBe(false);
+    expect(await composite(6.2)).toBe(true);
+  });
+
+  it("does not draw a finished transition again when another effect asks for a composite", async () => {
+    const { calls, composite } = installTransparentInsetFilm();
+    await composite(1.2);
+    calls.length = 0;
+    expect(await composite(4)).toBe(false);
+    expect(calls).toEqual([]);
   });
 
   it("stages a scene directly under body in the full-frame box", async () => {

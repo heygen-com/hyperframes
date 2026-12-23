@@ -851,20 +851,7 @@ export function init(config: HyperShaderConfig): GsapTimeline {
     }
   }
 
-  type HfWindowWrite = { __hf?: { transitions?: HfTransitionMeta[] } };
-  if (typeof window !== "undefined") {
-    const hfWin = window as unknown as HfWindowWrite;
-    if (hfWin.__hf) {
-      hfWin.__hf.transitions = transitions.map((t: TransitionConfig, i: number) => ({
-        time: t.time,
-        duration: t.duration ?? DEFAULT_DURATION,
-        shader: t.shader,
-        ease: t.ease ?? DEFAULT_EASE,
-        fromScene: scenes[i] ?? "",
-        toScene: scenes[i + 1] ?? "",
-      }));
-    }
-  }
+  listOnPage(scenes, transitions);
 
   const accentColors: AccentColors = config.accentColor
     ? deriveAccentColors(config.accentColor)
@@ -2262,6 +2249,22 @@ export function init(config: HyperShaderConfig): GsapTimeline {
   return tl;
 }
 
+/** Adds these transitions to `__hf.transitions`, which other compositions on the page share. */
+function listOnPage(scenes: string[], transitions: TransitionConfig[]): void {
+  const hf = (globalThis as { __hf?: { transitions?: HfTransitionMeta[] } }).__hf;
+  if (!hf) return;
+  const listedElsewhere = (hf.transitions ?? []).filter((t) => !scenes.includes(t.fromScene));
+  const own = transitions.map((t, i) => ({
+    time: t.time,
+    duration: t.duration ?? DEFAULT_DURATION,
+    shader: t.shader,
+    ease: t.ease ?? DEFAULT_EASE,
+    fromScene: scenes[i] ?? "",
+    toScene: scenes[i + 1] ?? "",
+  }));
+  hf.transitions = [...listedElsewhere, ...own];
+}
+
 function registerTimeline(
   compId: string,
   tl: GsapTimeline,
@@ -2381,6 +2384,7 @@ function initEngineMode(
       width: compWidth,
       height: compHeight,
       defaultDuration: DEFAULT_DURATION,
+      ownTime: () => tl.time(),
     });
   }
 
