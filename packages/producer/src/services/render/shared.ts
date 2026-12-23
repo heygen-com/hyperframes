@@ -352,6 +352,35 @@ export function reportFrameProgress(
   });
 }
 
+const lastFilmWalkReportAt = new WeakMap<RenderJob, number>();
+const FILM_WALKS = {
+  volume: { stage: "Reading volume changes", from: 5, to: 7 },
+  videos: { stage: "Finding videos on screen", from: 7, to: 9 },
+  boxes: { stage: "Measuring videos", from: 9, to: 10 },
+} as const;
+
+/** How far the page has been taken through the film to look for one thing, 5% to 10%. */
+export function reportFilmWalkProgress(
+  job: RenderJob,
+  walk: keyof typeof FILM_WALKS,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  if (total <= 0) return;
+  const { stage, from, to } = FILM_WALKS[walk];
+  reportThrottled(
+    lastFilmWalkReportAt,
+    job,
+    stage,
+    from + ((to - from) * done) / total,
+    onProgress,
+    done === total,
+    { code: "compile", done: Math.floor(done), total: Math.ceil(total) },
+    "preprocessing",
+  );
+}
+
 const lastExtractReportAt = new WeakMap<RenderJob, number>();
 
 /** Frames ffmpeg has written for the source videos, 10% to 20%. */

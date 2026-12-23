@@ -161,6 +161,27 @@ function evenlySpread<T>(all: T[], max: number): T[] {
 
 type FacesByTime = Awaited<ReturnType<FaceFinder>>;
 
+function detectorDeadline(stop?: AbortSignal): { signal: AbortSignal; clear: () => void } {
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(new Error(DETECTOR_LATE)), DETECTOR_READY_MS);
+  return {
+    signal: stop ? AbortSignal.any([stop, late.signal]) : late.signal,
+    clear: () => clearTimeout(timer),
+  };
+}
+
+/** Whether faces can be looked for at all. A failure is reported by findTextOverFace, which meets it again. */
+export async function faceDetectorLoads(stop?: AbortSignal): Promise<boolean> {
+  const { signal, clear } = detectorDeadline(stop);
+  return import("../measure/face.js")
+    .then(({ loadFaceDetector }) => loadFaceDetector(signal))
+    .then(
+      () => true,
+      () => false,
+    )
+    .finally(clear);
+}
+
 async function readFaces(
   timesByFile: Map<string, Set<number>>,
   facesIn: FaceFinder,
@@ -169,9 +190,7 @@ async function readFaces(
 ): Promise<{ faces: Map<string, FacesByTime>; unread: string[] }> {
   const faces = new Map<string, FacesByTime>();
   const unread: string[] = [];
-  const late = new AbortController();
-  const timer = setTimeout(() => late.abort(new Error(DETECTOR_LATE)), DETECTOR_READY_MS);
-  const signal = stop ? AbortSignal.any([stop, late.signal]) : late.signal;
+  const { signal, clear } = detectorDeadline(stop);
   for (const [file, times] of timesByFile) {
     onFile();
     await facesIn(file, [...times], signal).then(
@@ -179,7 +198,7 @@ async function readFaces(
       (error: unknown) => unread.push(normalizeErrorMessage(error)),
     );
   }
-  clearTimeout(timer);
+  clear();
   return { faces, unread };
 }
 
