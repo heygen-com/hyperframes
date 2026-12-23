@@ -4,8 +4,19 @@ import { join as joinPath } from "node:path";
 import { crc32 } from "node:zlib";
 import AdmZip from "adm-zip";
 import { describe, expect, it } from "vitest";
-import { withoutLocation } from "./mediaLocation.js";
-import { buildPublishFileMap, createPublishArchive, zipPublishFileMap } from "./publishProject.js";
+import { blankLocation } from "./mediaLocation.js";
+import {
+  buildPublishFileMap,
+  createPublishArchive,
+  zipForPublishing,
+  zipPublishFileMap,
+} from "./publishProject.js";
+
+/** The file after it was blanked; the one given stays as it is. */
+const withoutLocation = (file: Buffer) => {
+  const bytes = Buffer.from(file);
+  return { unread: blankLocation(bytes), bytes };
+};
 
 const u16 = (value: number) => Buffer.from([value >> 8, value & 255]);
 const u32 = (value: number, little = false) => {
@@ -141,6 +152,16 @@ describe("withoutLocation", () => {
     },
   );
 
+  it("keeps a PNG whose location fills every patch, so its checksum still fits", () => {
+    // Each of 100 tables points to a location table of one long value: two patches each, none left for the checksum.
+    const count = 100;
+    const at = 8 + 2 + 12 * count + 4;
+    const tables = Array.from({ length: count }, (_, i) => entry(0x8825, 4, 1, at + 42 * i));
+    const places = tables.map((_, i) => join(table(entry(2, 5, 3, at + 42 * i + 18)), DEGREES));
+    const file = png(join("MM\0*", u32(8), table(...tables), ...places));
+    expect(withoutLocation(file)).toEqual({ bytes: file, unread: true });
+  });
+
   it("finds it far behind the location in a PNG", () => {
     const long = (block: Buffer) =>
       join(
@@ -215,7 +236,28 @@ describe("a motion photo", () => {
   });
 });
 
+describe("a sequence of pictures", () => {
+  it.each(["avis", "msf1", "hevc", "hevx", "heis"])(
+    "loses the location in its film index: %s",
+    (brand) => {
+      const file = (gone = false) => {
+        const film = mov(gone);
+        return join(box("ftyp", brand, u32(0), brand), film.subarray(FILM_TYPE.length));
+      };
+      expect(withoutLocation(file())).toEqual({ bytes: file(true), unread: false });
+    },
+  );
+});
+
 describe("a published archive", () => {
+  it("does not hold a video with a location twice", () => {
+    const film = mov();
+    const files = new Map([["film.mov", film]]);
+    expect(zipForPublishing(files).locationUnread).toEqual([]);
+    expect(files.get("film.mov")).toBe(film);
+    expect(film).toEqual(mov(true));
+  });
+
   it("leaves the location out, and the files on disk and a cloud render keep it", () => {
     const dir = mkdtempSync(joinPath(tmpdir(), "hf-media-location-"));
     try {

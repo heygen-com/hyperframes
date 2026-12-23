@@ -97,9 +97,9 @@ const viewOf = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, 
 const textAt = (data: Uint8Array, start: number, length: number) =>
   String.fromCharCode(...data.subarray(start, start + length));
 
-/** The file without its location, the same bytes when it has none. `unread`: it is broken or past a limit, and what
- *  was found until then is blanked. */
-export function withoutLocation(file: Buffer): { bytes: Buffer; unread: boolean } {
+/** Blanks the location in `file` itself, so a large video is not held twice. True when the file is broken or past a
+ *  limit; what was found until then is blanked. */
+export function blankLocation(file: Buffer): boolean {
   const look = new Look(file);
   let unread = false;
   try {
@@ -108,33 +108,17 @@ export function withoutLocation(file: Buffer): { bytes: Buffer; unread: boolean 
     if (!(error instanceof Unreadable || error instanceof RangeError)) throw error;
     unread = true;
   }
-  return { bytes: patched(file, look.patches), unread: unread || look.puzzled };
+  patch(file, look.patches);
+  return unread || look.puzzled;
 }
 
-export function withoutLocations(files: ReadonlyMap<string, Buffer>): {
-  files: Map<string, Buffer>;
-  unread: string[];
-} {
-  const unread: string[] = [];
-  const out = new Map<string, Buffer>();
-  for (const [path, file] of files) {
-    const copy = withoutLocation(file);
-    if (copy.unread) unread.push(path);
-    out.set(path, copy.bytes);
+/** `data`, whose first byte is the file's byte `start`, with the patches laid over it. */
+function patch(data: Uint8Array, patches: readonly Patch[], start = 0): Uint8Array {
+  for (const { bytes, start: from, length } of patches) {
+    if (bytes) data.set(bytes, from - start);
+    else data.fill(0, from - start, from - start + length);
   }
-  return { files: out, unread };
-}
-
-/** `data`, whose first byte is the file's byte `start`, with the patches laid over a copy. */
-function patched(data: Uint8Array, patches: readonly Patch[], start = 0): Buffer {
-  if (!patches.length) return Buffer.from(data.buffer, data.byteOffset, data.length);
-  const out = Buffer.from(data);
-  for (const patch of patches) {
-    const at = patch.start - start;
-    if (patch.bytes) out.set(patch.bytes, at);
-    else out.fill(0, at, at + patch.length);
-  }
-  return out;
+  return data;
 }
 
 function kindOf(head: Uint8Array): ((look: Look) => void) | null {
@@ -229,7 +213,10 @@ function inPngExif(look: Look, kind: number, end: number) {
     const patches = look.patches.slice(before);
     if (!patches.length) return;
     const checksum = new Uint8Array(4);
-    viewOf(checksum).setUint32(0, crc32(patched(look.load(kind, end), patches, kind)));
+    viewOf(checksum).setUint32(
+      0,
+      crc32(patch(Uint8Array.from(look.load(kind, end)), patches, kind)),
+    );
     look.cover(end, 4, checksum);
   } catch (error) {
     // Half covered, it would keep a checksum that no longer fits.
@@ -256,6 +243,8 @@ function inHeic(look: Look) {
     if (box.kind === "meta") inHeicIndex(look, box);
     // A motion photo's film.
     if (box.kind === "mpvd") inFilm(look, box.body);
+    // A sequence of pictures is a film as well.
+    if (box.kind === "moov") inList(look, look.load(box.start, box.end), box.start, box, 0);
     at = box.end;
   }
 }

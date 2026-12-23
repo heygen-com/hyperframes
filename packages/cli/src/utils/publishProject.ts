@@ -44,7 +44,7 @@ import {
   outsideFileReference,
   type UnreadableCause,
 } from "./leftOutReference.js";
-import { withoutLocations } from "./mediaLocation.js";
+import { blankLocation } from "./mediaLocation.js";
 import { isCopiedOutsideFileType, isUploadedOutsideFileType } from "./outsideFileType.js";
 import {
   collectSubCompositionSrcs,
@@ -1199,7 +1199,7 @@ export function stagePublishFiles(
  */
 const ARCHIVE_ENTRY_TIME = new Date(1980, 0, 1, 0, 0, 0, 0);
 
-export function zipPublishFileMap(fileContents: Map<string, Buffer>): PublishArchiveResult {
+export function zipPublishFileMap(fileContents: ReadonlyMap<string, Buffer>): PublishArchiveResult {
   const archive = new AdmZip();
   for (const [filePath, content] of fileContents) {
     archive.addFile(filePath, content);
@@ -1214,10 +1214,13 @@ export function zipPublishFileMap(fileContents: Map<string, Buffer>): PublishArc
   };
 }
 
-/** The archive of a publish: photos and videos go in without their location metadata, the files on disk keep it. */
+/** The archive of a publish. Location metadata is blanked in the buffers given here, which are the caller's own read of
+ *  the files: the files on disk keep it. */
 export function zipForPublishing(fileContents: ReadonlyMap<string, Buffer>): PublishedArchive {
-  const { files, unread } = withoutLocations(fileContents);
-  return { ...zipPublishFileMap(files), locationUnread: unread };
+  const locationUnread = [...fileContents]
+    .filter(([, file]) => blankLocation(file))
+    .map(([path]) => path);
+  return { ...zipPublishFileMap(fileContents), locationUnread };
 }
 
 /** `buildPublishFileMap` and `zipForPublishing` in one, without the proxies `publish.ts` bakes in between. */
