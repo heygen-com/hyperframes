@@ -225,6 +225,50 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it("keeps neighbouring captions apart when joining them would read as markup", () => {
+    const words = [
+      { id: "w0", text: "index<length", start: 1, end: 3 },
+      { id: "w1", text: "count>0", start: 3, end: 4 },
+      { id: "w2", text: "Then", start: 4, end: 4.4 },
+      { id: "w3", text: "stop", start: 4.4, end: 5 },
+    ];
+
+    const again = loadTranscript(tmpFile("compared.srt", formatSrt(words))).words;
+
+    expect(again.map(({ text, start, end }) => [text, start, end])).toEqual([
+      ["index<length", 1, 3],
+      ["count>0 Then stop", 3, 5],
+    ]);
+  });
+
+  it("joins words that carry their own formatting as before", () => {
+    const words = ["This", "is", "<i>really</i>", "good"].map((text, i) => ({
+      text,
+      start: i / 2,
+      end: (i + 1) / 2,
+    }));
+
+    expect(wordsToCues(words).map(({ text }) => text)).toEqual(["This is <i>really</i> good"]);
+  });
+
+  it("shows the markup of one tag spread over two words, and loses no text", () => {
+    const words = ["<font", 'color="red">hi</font>'].map((text, i) => ({
+      id: `w${i}`,
+      text,
+      start: i,
+      end: i + 1,
+    }));
+
+    const again = loadTranscript(tmpFile("spread.srt", formatSrt(words))).words;
+
+    expect(again.map(({ text }) => text)).toEqual(["<font", 'color="red">hi']);
+  });
+
+  it.each(["{\\an8}", "<i>{\\an8}</i>"])("leaves out a caption that is only %j", (payload) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    expect(loadTranscript(tmpFile("instruction.srt", source)).words).toEqual([]);
+  });
+
   it.each([
     ["{\\an8}위쪽 자막", "위쪽 자막"],
     ["<i>{\\pos(20,40)\\b1}Hello{\\b0}</i> {world}", "Hello {world}"],

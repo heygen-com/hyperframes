@@ -3851,6 +3851,7 @@ async function executeRenderPipeline(input: {
           staticDedupMemo,
           recordReferenceBackground,
           onSetupPassed,
+          onProgress,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
       // slow probe (~64s SwiftShader warm-up on Windows was the reported

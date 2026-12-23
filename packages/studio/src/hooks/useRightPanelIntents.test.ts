@@ -3,6 +3,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useCaptionStore } from "../captions/store";
 import { useDockLayoutStore, type DockController } from "../components/dock/dockLayoutStore";
 import { PANEL_IDS, type PanelId } from "../components/dock/panelRegistry";
 import {
@@ -162,6 +163,16 @@ describe("useCaptionDesignFocus", () => {
     const activate = vi.spyOn(useDockLayoutStore.getState(), "activatePanel");
     view.render(true);
     expect(activate).toHaveBeenCalledWith("design");
+  });
+
+  it("does not reopen a closed Design until a caption is selected", () => {
+    seed({ open: ["layers"], visible: ["layers"], lastActive: { right: "layers" } });
+    const activate = vi.spyOn(useDockLayoutStore.getState(), "activatePanel");
+    mountHook(useCaptionDesignFocus, true);
+    expect(activate).not.toHaveBeenCalled();
+    act(() => useCaptionStore.setState({ selectedSegmentIds: new Set(["word"]) }));
+    expect(activate).toHaveBeenCalledWith("design");
+    act(() => useCaptionStore.setState({ selectedSegmentIds: new Set() }));
   });
 
   it("leaves a collapsed right column alone", () => {
