@@ -22,6 +22,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { atomicTempPath, refuseReadOnly } from "@hyperframes/core/atomic-file";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { isWindowsHold, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { stopServingAndClose } from "../helpers/servedFiles.js";
 import { assertLandedIn, assertStillWithin, folderWithin } from "./containedPath.js";
@@ -98,10 +99,10 @@ export async function hashInStretches(
   path: string,
   restWithFileClosed: () => Promise<void>,
 ): Promise<string | null> {
-  const first = await stat(path);
+  const first = await stat(path, { bigint: true });
   const isSame = async () => {
-    const now = await stat(path);
-    return now.ino === first.ino && unchanged(first, now);
+    const now = await stat(path, { bigint: true });
+    return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
   };
   const hash = createHash("sha256");
   for (let start = 0; start < first.size; start += STRETCH_BYTES) {
