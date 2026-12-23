@@ -1,3 +1,4 @@
+import { clickOpensDesign, useDockLayoutStore } from "../components/dock/dockLayoutStore";
 import { useLivePreviewIframe } from "../player/store/previewIframeStore";
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { useEffect, useRef } from "react";
@@ -280,8 +281,8 @@ export function useCaptionDetection({
 
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
-    if (captionEditMode) {
-      setRightCollapsed(!captionHasSelection);
-    }
+    if (!captionEditMode) return;
+    if (!captionHasSelection) setRightCollapsed(true);
+    else if (clickOpensDesign(useDockLayoutStore.getState())) setRightCollapsed(false);
   }, [captionHasSelection, captionEditMode, setRightCollapsed]);
 }

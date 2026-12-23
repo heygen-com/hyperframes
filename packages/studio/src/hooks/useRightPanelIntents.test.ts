@@ -165,13 +165,13 @@ describe("useCaptionDesignFocus", () => {
     expect(activate).toHaveBeenCalledWith("design");
   });
 
-  it("does not reopen a closed Design until a caption is selected", () => {
+  it("does not reopen a closed Design, also when a caption is selected", () => {
     seed({ open: ["layers"], visible: ["layers"], lastActive: { right: "layers" } });
     const activate = vi.spyOn(useDockLayoutStore.getState(), "activatePanel");
     mountHook(useCaptionDesignFocus, true);
     expect(activate).not.toHaveBeenCalled();
     act(() => useCaptionStore.setState({ selectedSegmentIds: new Set(["word"]) }));
-    expect(activate).toHaveBeenCalledWith("design");
+    expect(activate).not.toHaveBeenCalled();
     act(() => useCaptionStore.setState({ selectedSegmentIds: new Set() }));
   });
 
@@ -187,6 +187,6 @@ describe("useRightPanelIntent", () => {
   it("still names the inspector panel while the right column is collapsed", () => {
     seed({ visible: [], lastActive: { right: "design" } });
     const view = mountHook(useRightPanelIntent, undefined);
-    expect(view.value()).toBe("design");
+    expect(view.value()).toEqual({ panel: "design", designOpensOnClick: true });
   });
 });

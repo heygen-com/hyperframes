@@ -105,6 +105,13 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   },
 }));
 
+/** A Design panel the person closed or hid stays that way until they open it again. */
+export const clickOpensDesign = ({
+  openPanels,
+  personHidRight,
+}: Pick<DockLayoutState, "openPanels" | "personHidRight">): boolean =>
+  openPanels.has("design") && !personHidRight;
+
 /** The panel of `zone` the user is looking at: the last one focused if still showing, else any showing. */
 export function visiblePanelInZone(
   zone: PanelZone,
