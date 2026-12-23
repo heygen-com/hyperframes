@@ -5278,6 +5278,18 @@ describe("HyperframesPlayer asset-ready gate", () => {
     player.remove();
   });
 
+  it("plays from a later second though the runtime last said it was at the start", async () => {
+    const { player, played } = await stalledPlayer();
+
+    player.seek(1);
+    post(player, { type: "state", frame: 0, isPlaying: false });
+    player.play();
+
+    expect(player._pendingPlay).toBe(false);
+    expect(played).toHaveBeenCalledTimes(1);
+    player.remove();
+  });
+
   it("starts a queued play, and says so, once a seek takes it past the first frame", async () => {
     const { player, played } = await stalledPlayer();
 

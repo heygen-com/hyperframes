@@ -521,7 +521,8 @@ class HyperframesPlayer extends HTMLElement {
     const range = this._ready ? this._playRange() : null;
     const from = this._playStart(range);
     // The wait covers only the first frame's assets; at a later second the runtime waits for its clips.
-    if (this._ready && !this._assetsReady && !(this._soughtPastStart && from > 0)) {
+    const startsOver = from === 0 && from !== this._currentTime;
+    if (this._ready && !this._assetsReady && (startsOver || !this._soughtPastStart)) {
       this._pendingPlay = true;
       return;
     }
