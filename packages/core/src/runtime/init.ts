@@ -536,14 +536,15 @@ function flattenCachedGsapElements(root: ParentNode): void {
 }
 
 // A put-off (lazy) write lands over an earlier move at the next seek. Building scripts may still measure before it.
-export function stopPutOffWrites(timeline: RuntimeTimelineLike): void {
-  for (const tween of timeline.getChildren?.(true, true, false) ?? []) {
-    const { vars, timeline: keyframesOrStagger } = tween as {
-      vars?: { lazy?: boolean };
-      timeline?: RuntimeTimelineLike;
-    };
-    if (vars) vars.lazy ??= false;
-    if (keyframesOrStagger) stopPutOffWrites(keyframesOrStagger);
+export function stopPutOffWrites(timeline: RuntimeTimelineLike, seen = new Set<unknown>()): void {
+  if (seen.has(timeline)) return;
+  seen.add(timeline);
+  const tweens: unknown = timeline.getChildren?.(true, true, false);
+  if (!Array.isArray(tweens)) return;
+  for (const tween of tweens) {
+    if (tween?.vars) tween.vars.lazy ??= false;
+    const keyframesOrStagger = tween?.timeline;
+    if (keyframesOrStagger) stopPutOffWrites(keyframesOrStagger, seen);
   }
 }
 
@@ -1808,7 +1809,13 @@ export function initSandboxRuntimeModular(): void {
   };
   const resolveRootTimelineFromDocument = (): TimelineResolution => {
     const timelines = (window.__timelines ?? {}) as Record<string, RuntimeTimelineLike | undefined>;
-    for (const timeline of Object.values(timelines)) if (timeline) stopPutOffWrites(timeline);
+    for (const timeline of Object.values(timelines)) {
+      try {
+        if (timeline) stopPutOffWrites(timeline);
+      } catch (err) {
+        swallow("runtime.init.site18", err);
+      }
+    }
     // DX fallback (#6): when the root timeline cannot be resolved by id but
     // EXACTLY ONE usable timeline is registered, bind it rather than silently
     // rendering the frozen t=0 DOM. Safe because with a single registered

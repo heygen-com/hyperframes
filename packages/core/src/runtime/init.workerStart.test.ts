@@ -46,3 +46,21 @@ it("draws a frame the same wherever the worker that draws it starts", () => {
     starts.filter((first) => titlePlaces(first).join() !== wanted.slice(first).join()),
   ).toEqual([]);
 });
+
+it("plays a page whose registry holds timelines from another library", () => {
+  const parent = { getChildren: () => [null, { vars: {}, timeline: parent }] };
+  const broken = {
+    getChildren: () => {
+      throw new Error("no children");
+    },
+  };
+  document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-start="0" data-duration="4"></div>`;
+  const timelines = {
+    main: gsap.timeline({ paused: true }),
+    parent,
+    broken,
+    odd: { getChildren: () => 1 },
+  };
+  window.__timelines = timelines as unknown as Record<string, RuntimeTimelineLike>;
+  expect(initSandboxRuntimeModular).not.toThrow();
+});
