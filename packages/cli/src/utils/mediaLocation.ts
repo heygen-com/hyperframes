@@ -172,7 +172,10 @@ function inPngExif(look: Look, kind: number, end: number) {
     const patches = look.patches.slice(before);
     if (!patches.length) return;
     const checksum = new Uint8Array(4);
-    viewOf(checksum).setUint32(0, crc32(patch(look.load(kind, end).slice(), patches, kind)));
+    viewOf(checksum).setUint32(
+      0,
+      crc32(patch(Uint8Array.from(look.load(kind, end)), patches, kind)),
+    );
     look.cover(end, 4, checksum);
   } catch (error) {
     // Half covered, it would keep a checksum that no longer fits.

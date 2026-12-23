@@ -152,6 +152,16 @@ describe("withoutLocation", () => {
     },
   );
 
+  it("keeps a PNG whose location fills every patch, so its checksum still fits", () => {
+    // Each of 100 tables points to a location table of one long value: two patches each, none left for the checksum.
+    const count = 100;
+    const at = 8 + 2 + 12 * count + 4;
+    const tables = Array.from({ length: count }, (_, i) => entry(0x8825, 4, 1, at + 42 * i));
+    const places = tables.map((_, i) => join(table(entry(2, 5, 3, at + 42 * i + 18)), DEGREES));
+    const file = png(join("MM\0*", u32(8), table(...tables), ...places));
+    expect(withoutLocation(file)).toEqual({ bytes: file, unread: true });
+  });
+
   it("finds it far behind the location in a PNG", () => {
     const long = (block: Buffer) =>
       join(
