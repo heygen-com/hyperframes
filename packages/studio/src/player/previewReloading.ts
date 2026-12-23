@@ -2,15 +2,15 @@ import { thumbnailScheduler } from "./lib/thumbnailScheduler";
 
 let reloading = false;
 let reloadRequested = false;
-let scriptWrites = 0;
+const openWrites = new Set<symbol>();
 let changes = 0;
 export const previewChangesOutsideTextSaves = (): number => changes;
 // A press gave up on the change in progress (a save that never returns); later ones do not wait on it again.
 let givenUp = false;
 
-const changing = () => reloading || reloadRequested || scriptWrites > 0;
+const reloadOpen = () => reloading || reloadRequested;
 const noteIdle = () => {
-  if (!changing()) givenUp = false;
+  if (!reloadOpen()) givenUp = false;
   globalThis.document?.documentElement.toggleAttribute(
     "data-preview-changing",
     isPreviewChanging(),
@@ -18,7 +18,8 @@ const noteIdle = () => {
 };
 
 export function giveUpOnPreviewChange(): void {
-  givenUp = changing();
+  givenUp = reloadOpen();
+  openWrites.clear();
   noteIdle();
 }
 
@@ -42,23 +43,24 @@ export function previewReloadBegun(): void {
 }
 
 /** A script write, scene swap or history step counts from its send until its preview update is applied, or it fails. */
+export async function whilePreviewApplies<T>(apply: () => Promise<T>): Promise<T> {
+  const write = Symbol();
+  openWrites.add(write);
+  noteIdle();
+  try {
+    return await apply();
+  } finally {
+    openWrites.delete(write);
+    noteIdle();
+  }
+}
+
 export function whileScriptWrites<T>(write: () => Promise<T>): Promise<T> {
   changes += 1;
   return whilePreviewApplies(write);
 }
 
-export async function whilePreviewApplies<T>(apply: () => Promise<T>): Promise<T> {
-  scriptWrites += 1;
-  noteIdle();
-  try {
-    return await apply();
-  } finally {
-    scriptWrites -= 1;
-    noteIdle();
-  }
-}
-
 /** The one owner of "the preview is about to change": a canvas press waits for it. */
 export function isPreviewChanging(): boolean {
-  return changing() && !givenUp;
+  return openWrites.size > 0 || (reloadOpen() && !givenUp);
 }

@@ -48,6 +48,19 @@ describe("the preview is changing", () => {
     expect(isPreviewChanging(), "the next change counts again").toBe(true);
   });
 
+  it("counts a write sent after a press gave up on one that is still open", async () => {
+    let [landStuck, landNext] = [() => {}, () => {}];
+    const stuck = whileScriptWrites(() => new Promise<void>((resolve) => (landStuck = resolve)));
+    giveUpOnPreviewChange();
+    const next = whileScriptWrites(() => new Promise<void>((resolve) => (landNext = resolve)));
+    expect(isPreviewChanging()).toBe(true);
+    landNext();
+    await next;
+    expect(isPreviewChanging(), "the stuck one stays given up").toBe(false);
+    landStuck();
+    await stuck;
+  });
+
   it("is mirrored on the page for a tool that watches the preview from outside", async () => {
     const shown = () => document.documentElement.hasAttribute("data-preview-changing");
     expect(shown()).toBe(false);
