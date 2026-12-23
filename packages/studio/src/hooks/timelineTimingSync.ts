@@ -31,6 +31,7 @@ import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
 import { moveLiveTweens } from "../utils/gsapLiveRetime";
 import { rebindIframeTiming } from "./sealedTimingQueue";
 import { escapeCssString } from "../components/editor/domEditingDom";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export async function readFileContent(projectId: string, targetPath: string): Promise<string> {
   if (targetPath.includes("\0") || targetPath.includes("..")) {
@@ -229,12 +230,7 @@ async function rollbackAfterFailure(
   throw originalError;
 }
 
-/**
- * Fold server-owned GSAP rewrites into the preceding timing history entry.
- * Every mutation contributes the atomic before/after pair returned by its
- * endpoint; the first before and last after for each contiguous file chain are
- * the only bytes this transaction may record or roll back.
- */
+// Folds server GSAP rewrites into the timing entry: only each file chain's first before and last after.
 // The ledger, reverse rollback, final ownership check, and history fold are one
 // transaction; extracting phases would obscure which function owns convergence.
 // fallow-ignore-next-line complexity
@@ -245,6 +241,7 @@ async function foldGsapMutationInQueue(input: {
   recordEdit: (edit: RecordEditInput) => Promise<void>;
   gsapMutation: (runOwnedMutation: OwnedMutationRunner) => Promise<GsapMutationStatus>;
   onRollbackError: (error: unknown) => void;
+  editIds: StudioEditIds;
 }): Promise<GsapMutationStatus> {
   const ownedSteps: OwnedMutationStep[] = [];
   const runOwnedMutation: OwnedMutationRunner = async (path, mutation) => {
@@ -299,6 +296,7 @@ async function foldGsapMutationInQueue(input: {
           coalesceKey: input.coalesceKey,
           coalesceMs: UNTIL_NEXT_EDIT,
           files,
+          editIds: input.editIds,
         });
       }
     } catch (error) {
@@ -310,9 +308,10 @@ async function foldGsapMutationInQueue(input: {
 
 // The mutations, the ownership read and any rollback hold every touched file's queue.
 export function foldGsapMutationIntoHistory(
-  input: Parameters<typeof foldGsapMutationInQueue>[0] & {
+  input: Omit<Parameters<typeof foldGsapMutationInQueue>[0], "editIds"> & {
     writeFile: StudioProjectFileWriter;
     paths: readonly string[];
+    editIds: StudioEditIds;
   },
 ): Promise<GsapMutationStatus> {
   return serializeStudioFileMutations(input.writeFile, input.paths, () =>
@@ -411,16 +410,7 @@ export type SingleClipGsapEdit =
       to: { start: number; duration: number };
     };
 
-/**
- * Post-persist GSAP sync for a SINGLE-clip timing edit (move / resize): runs the
- * server shift/scale mutation, folds the rewrite into the timing edit's history
- * entry (see foldGsapMutationIntoHistory), then soft-reloads the preview with
- * the rewritten script. When there was nothing to rewrite (a clip with no
- * id of either kind, zero delta, or a server no-op) it rebinds
- * the runtime timing in place instead of full-reloading; full reload remains
- * for genuine rewrites without a returned script and for comps the soft path
- * can't handle (see syncTimingEditPreview).
- */
+// A single clip's tween rewrite after its timing write, folded into that entry; a no-op rebinds in place.
 export function finishClipTimingFallback(input: {
   iframe: HTMLIFrameElement | null;
   reloadPreview: () => void;
@@ -433,6 +423,7 @@ export function finishClipTimingFallback(input: {
   writeProjectFile: StudioProjectFileWriter;
   edit: SingleClipGsapEdit;
   sdkGsap?: GsapMutationStatus | null;
+  editIds: StudioEditIds;
 }): Promise<void> {
   const { projectId, targetPath, clip, edit, sdkGsap } = input;
   const timingChanged =
@@ -468,6 +459,7 @@ export function finishClipTimingFallback(input: {
               label: input.label,
               coalesceKey: input.coalesceKey,
               recordEdit: input.recordEdit,
+              editIds: input.editIds,
               gsapMutation: (runOwnedMutation) =>
                 runOwnedMutation(targetPath, () => runMutation(projectId)),
               onRollbackError: onGsapError,
@@ -478,17 +470,7 @@ export function finishClipTimingFallback(input: {
   });
 }
 
-/**
- * Shared post-persist GSAP sync for GROUP timing edits (move / resize): runs the
- * per-change server mutation for every changed clip, folds the rewrites into the
- * timing edit's history entry, and soft-reloads the preview when possible.
- *
- * The preview is a SINGLE shared iframe showing the ACTIVE composition, so only
- * the active comp's rewritten script can be soft-reloaded (swapped in place, no
- * all-clips flash). If any OTHER file changed too — e.g. a sub-comp group in a
- * multi-file move — no scriptText is passed, so the fallback does ONE full
- * reload that reflects every changed file.
- */
+// A group timing edit's tween rewrites; only the active composition soft-reloads, else one full reload.
 export async function finishGroupTimingGsapFallback<C extends { element: TimelineElement }>(input: {
   projectId: string;
   iframe: HTMLIFrameElement | null;
@@ -504,6 +486,7 @@ export async function finishGroupTimingGsapFallback<C extends { element: Timelin
   /** The change's GSAP mutation; null skips a change with no timing delta. */
   mutationFor: (change: C) => Record<string, unknown> | null;
   sdkGsap?: GsapMutationStatus | null;
+  editIds: StudioEditIds;
 }): Promise<void> {
   const activePath = input.activeCompPath || "index.html";
   const otherFileChanged = input.changes.some(
@@ -534,6 +517,7 @@ export async function finishGroupTimingGsapFallback<C extends { element: Timelin
         label: input.label,
         coalesceKey: input.coalesceKey,
         recordEdit: input.recordEdit,
+        editIds: input.editIds,
         gsapMutation: async (runOwnedMutation) => {
           let mutated = false;
           let scriptText: GsapMutationStatus["scriptText"] = null;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
-import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import { markMutedForVolume, mediaElementTime } from "@hyperframes/core/runtime/media-clock";
 import { PLAYER_FRAME_NAME } from "@hyperframes/core/studio-preview-mark";
 import { createControls, formatTime, formatSpeed } from "./controls.js";
 import { ParentAudio, type ParentAudioHost } from "./parent-audio.js";
@@ -2409,6 +2409,19 @@ describe("HyperframesPlayer volume and mute", () => {
     expect(authoredMuted.muted).toBe(true);
   });
 
+  // fails without the fix: unmuting the player sounded the clip at full volume until the film's next sync.
+  it("leaves a clip silent that the film muted for its volume", () => {
+    document.body.appendChild(player);
+    const { doc, video, audio } = createForeignFrameMediaDocument();
+    markMutedForVolume(video, true);
+    stubIframeContentDocument(player.iframeElement, doc);
+
+    player.muted = true;
+    player.muted = false;
+
+    expect([video.muted, audio.muted]).toEqual([true, false]);
+  });
+
   it("muted property mutes iframe-realm media elements", () => {
     document.body.appendChild(player);
     const { doc, video, audio } = createForeignFrameMediaDocument();
@@ -4351,8 +4364,8 @@ describe("HyperframesPlayer retained runtime data", () => {
     expect(player.iframeElement.sandbox.contains("allow-top-navigation")).toBe(false);
   });
 
-  it("sends its host page's URL only to a composition on the same origin", () => {
-    expect(player.iframeElement.referrerPolicy).toBe("same-origin");
+  it("sends a composition only its host page's origin, never the page's path or query", () => {
+    expect(player.iframeElement.referrerPolicy).toBe("strict-origin");
   });
 
   it("supports an opaque-origin sandbox for hosts that do not need direct iframe DOM access", () => {

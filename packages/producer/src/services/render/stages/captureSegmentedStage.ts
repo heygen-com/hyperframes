@@ -37,6 +37,7 @@ import {
   type VideoEncoderSettings,
   isPageBusyOnly,
 } from "@hyperframes/engine";
+import { RETRIED_REMOVAL } from "../cleanup.js";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -294,7 +295,7 @@ async function captureSegmentToEncoder(
   segment: SegmentSlice,
 ): Promise<StreamingEncoderResult> {
   const segmentPath = segmentOutputPath(ctx.segmentDir, segment.index, ctx.segmentExtension);
-  rmSync(segmentPath, { force: true });
+  rmSync(segmentPath, RETRIED_REMOVAL);
   let encoder: StreamingEncoder;
   try {
     encoder = await ctx.spawnEncoder(
@@ -349,7 +350,7 @@ const DEFAULT_DEPS: SegmentedStageDeps = {
   // is invisible to a test that swaps the engine module after this file has
   // been evaluated (bun updates live bindings, not copies).
   closeSession: (session) => closeCaptureSession(session),
-  removeFile: (path) => rmSync(path, { force: true }),
+  removeFile: (path) => rmSync(path, RETRIED_REMOVAL),
 };
 
 /** Whether segmented capture can use the probe; a probe that leaves frames to screenshot is closed instead. */

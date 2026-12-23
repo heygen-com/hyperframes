@@ -38,7 +38,8 @@ function makeOverLimitProject(extraHtml = ""): string {
   );
   mkdirSync(join(dir, "raw"));
   writeFileSync(join(dir, "raw", "stay.mov"), "");
-  truncateSync(join(dir, "raw", "stay.mov"), 2 ** 31 + 1);
+  // Over the render's unzipped-files cap once index.html counts, yet stored under the 3 GiB zip limit.
+  truncateSync(join(dir, "raw", "stay.mov"), 3_200_739_328);
   return dir;
 }
 
@@ -113,22 +114,49 @@ describe("cloud render size check before upload", () => {
     expect(fileMap.has("hero.png")).toBe(false);
   });
 
-  it("refuses an over-limit project before making any upload HTTP call", async () => {
-    const dir = makeOverLimitProject();
+  it.each([
+    ["after moving media out", '<img src="hero.png">'],
+    ["with no media to move", ""],
+  ])(
+    "refuses unzipped files over the render's cap %s before any upload HTTP call, though the zip would fit",
+    async (_name, media) => {
+      const dir = makeOverLimitProject();
+      writeFileSync(
+        join(dir, "index.html"),
+        `<!doctype html><html><body><div data-composition-id="main" data-width="640" data-height="360" data-duration="1" data-no-timeline>${media}</div></body></html>`,
+      );
+      const { result, requests } = await renderJson(dir);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Project too large for cloud render");
+      expect(result.stderr).toContain("raw/stay.mov");
+      expect(result.stderr).not.toContain("Media upload failed");
+      expect(requests).toEqual([]);
+      const { error } = JSON.parse(result.stdout);
+      expect(error.code).toBe("archive_too_large");
+      expect(error.details.files_limit_bytes).toBe(3_200_739_328);
+      expect(error.details.files_bytes).toBeGreaterThan(3_200_739_328);
+      expect(error.hint).toContain("The unzipped files total");
+    },
+    60_000,
+  );
+
+  it("refuses more files than the render takes before any upload HTTP call", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-file-count-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(
       join(dir, "index.html"),
-      '<!doctype html><html><body><div data-composition-id="main" data-width="640" data-height="360" data-duration="1" data-no-timeline><img src="hero.png"></div></body></html>',
+      `<!doctype html><html><body><div data-composition-id="main" data-width="640" data-height="360" data-duration="1" data-no-timeline></div></body></html>`,
     );
+    mkdirSync(join(dir, "data"));
+    for (let n = 0; n < 9_998; n++) writeFileSync(join(dir, "data", `${n}.json`), "{}");
     const { result, requests } = await renderJson(dir);
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Project too large for cloud render");
-    expect(result.stderr).toContain("raw/stay.mov");
-    expect(result.stderr).not.toContain("Media upload failed");
     expect(requests).toEqual([]);
     const { error } = JSON.parse(result.stdout);
-    expect(error.details.size_basis).toBe("staged_media");
-    expect(error.hint).toContain("The large files kept on disk alone come to");
+    expect(error.code).toBe("archive_too_large");
+    expect(error.details).toEqual({ file_count: 9_999, files_limit_count: 9_998 });
   }, 60_000);
 
   it.each([

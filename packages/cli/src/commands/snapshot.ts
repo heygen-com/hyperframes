@@ -152,6 +152,7 @@ import {
 } from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { pathArg } from "../utils/shellArg.js";
 
 const WALKED_BY_PROJECT_VIDEO_FILE = { playlists: true };
 
@@ -194,6 +195,7 @@ function orbitStageSource(): string {
  * `hyperframes snapshot` indefinitely. */
 const FFMPEG_EXTRACT_TIMEOUT_MS = 30_000;
 const FALLBACK_SEEK_LEAD_SECONDS = 5;
+const NEVER_SHRUNK_SIZE = 100_000;
 const RENDER_READY_TIMEOUT_MS = DEFAULT_CONFIG.playerReadyTimeout;
 
 export function timeoutUnitHint(timeoutMs: number): string {
@@ -825,11 +827,12 @@ export async function decodeFramesInOnePass(
   try {
     const ffmpegPath = requireSnapshotFfmpeg(findFFmpeg());
     const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
-    const start = Math.min(...frames.map((frame) => frame.seek));
+    const seeks = frames.flatMap((frame) => frame.seek ?? []);
+    const start = seeks.length > 0 ? Math.min(...seeks) : undefined;
     // Times inside one source frame share an offset, and so a frame.
     const byOffset = new Map<number, number[]>();
     for (const [index, frame] of frames.entries()) {
-      const offset = Number((frame.seek + frame.select - start).toFixed(6));
+      const offset = Number(((frame.seek ?? 0) + frame.select - (start ?? 0)).toFixed(6));
       byOffset.set(offset, [...(byOffset.get(offset) ?? []), index]);
     }
     const byTime = [...byOffset].sort(([a], [b]) => a - b);
@@ -840,8 +843,7 @@ export async function decodeFramesInOnePass(
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
       args.push(
         ...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
-        "-ss",
-        String(start),
+        ...(start === undefined ? [] : ["-ss", String(start)]),
         "-i",
         videoPath,
       );
@@ -932,7 +934,7 @@ export async function createVideoFrameSource(opts: {
   type SyncVisibilityFn = (page: unknown, activeVideoIds: string[]) => Promise<void>;
   type ExtractMediaMetadataFn = (
     filePath: string,
-  ) => Promise<{ videoCodec: string; hasAlpha: boolean }>;
+  ) => Promise<{ videoCodec: string; hasAlpha: boolean; width: number; height: number }>;
   let injectVideoFramesBatch: InjectFn | null = null;
   let syncVideoFrameVisibility: SyncVisibilityFn | null = null;
   let extractMediaMetadata: ExtractMediaMetadataFn | null = null;
@@ -990,6 +992,13 @@ export async function createVideoFrameSource(opts: {
       .catch(() => false);
     alphaDecoderCache.set(filePath, pending);
     return pending;
+  };
+
+  const smallestUnshrunkSize = async (filePath: string): Promise<number> => {
+    const known = await extractMediaMetadata?.(filePath).catch(() => null);
+    return known && known.width > 0 && known.height > 0
+      ? Math.min(known.width, known.height)
+      : Infinity;
   };
 
   const sourceProbes = createSourceProbeCache();
@@ -1097,9 +1106,11 @@ export async function createVideoFrameSource(opts: {
         const useVp9AlphaDecoder = inputIsLocal
           ? await shouldUseVp9AlphaDecoder(ffmpegInput)
           : false;
-        const displayedPixels = Math.ceil(
+        const shownPixels = Math.ceil(
           v.displayedSize * (opts.devicePixelsPerCssPixel ?? v.devicePixelRatio),
         );
+        const displayedPixels =
+          shownPixels < (await smallestUnshrunkSize(ffmpegInput)) ? shownPixels : NEVER_SHRUNK_SIZE;
         const wantAt = (t: number): FrameWant | null => {
           const shown = activeVideoAt(v, t, duration, fps);
           if (!shown) return null;
@@ -1152,21 +1163,29 @@ export async function createVideoFrameSource(opts: {
     }
 
     // Sync visibility even when empty — clears stale overlays from prior seeks
+    let undrawn = updates.length;
     try {
       if (updates.length > 0) {
         await injectVideoFramesBatch(page, updates, [], onlyIds && { reseekGpuTime: time });
+        undrawn = 0;
       }
       if (!onlyIds)
         await syncVideoFrameVisibility(
           page,
           active.map((a) => a.id),
         );
-    } catch {
-      warnings.push(`Video injection failed at ${time}s`);
+    } catch (error) {
+      const why = normalizeErrorMessage(error);
+      unreadVideoFrames += undrawn;
+      warnings.push(`Video injection failed at ${time}s: ${why}`);
       for (const { src } of active)
-        opts.onUnread?.(projectLocalFile(serveDir, src) ?? src, time, "it could not be drawn");
+        opts.onUnread?.(
+          projectLocalFile(serveDir, src) ?? src,
+          time,
+          `it could not be drawn: ${why}`,
+        );
       console.warn(
-        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot`,
+        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot: ${terminalText(why)}`,
       );
     }
   };
@@ -1643,7 +1662,9 @@ async function captureSnapshotsFrom(
           writeCaptureFileSync(
             framePath,
             await atStep(`capturing the frame at ${time}s`, () =>
-              screenshotOnceMore(() => page.screenshot({ type: "png", omitBackground: true })),
+              screenshotOnceMore(() =>
+                page.screenshot({ type: "png", omitBackground: true, optimizeForSpeed: true }),
+              ),
             ),
           );
           if (elementsByPath) {
@@ -2149,15 +2170,19 @@ export default defineCommand({
       log(c.error("  Aborting snapshot because the default index.html entry is blank."));
       if (candidate && posix.basename(candidate) === "index.html") {
         const candidateDir = posix.dirname(candidate);
-        const target = terminalText(`<project>/${candidateDir}`);
+        const target = pathArg(`./${candidateDir}`) ?? "<its folder>";
         log(
           c.dim(
-            `  Move or mount the authored file, or snapshot its directory directly: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
+            `  Move or mount the authored file, or snapshot its directory directly, from the project folder: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
           ),
         );
       } else if (candidate) {
-        const target = terminalText(`<project>/${candidate}`);
-        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
+        const target = pathArg(`./${candidate}`) ?? "<the file>";
+        log(
+          c.dim(
+            `  Snapshot the authored file directly, from the project folder: hyperframes snapshot ${target}`,
+          ),
+        );
       }
       log("");
       if (asJson) {
@@ -2244,7 +2269,7 @@ export default defineCommand({
         }
         if (captured.unreadVideoFrames > 0) {
           fail(
-            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
+            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read or drawn, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
           );
         }
         if (against) {

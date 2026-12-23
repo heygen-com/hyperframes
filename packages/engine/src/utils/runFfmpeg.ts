@@ -11,6 +11,7 @@ import { spawn, type ChildProcess } from "child_process";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ffmpegInputIndexes, withPublicOnlyProxy } from "./urlInput.js";
+import { ifMatchArgs, sourceRefusalWatcher } from "./sourceEtags.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import {
@@ -228,13 +229,23 @@ function runFfmpegAttempt(
   return runFfmpegOnce(args, opts, onProgress);
 }
 
+function withIfMatch(args: string[]): string[] {
+  const inputFlags = new Set(ffmpegInputIndexes(args).map((at) => at - 1));
+  return args.flatMap((arg, at) =>
+    inputFlags.has(at) ? [...ifMatchArgs(args[at + 1]!), arg] : arg,
+  );
+}
+
 async function runFfmpegOnce(
-  args: string[],
+  callerArgs: string[],
   opts: RunFfmpegOptions | undefined,
   onProgress: (() => void) | undefined,
 ): Promise<RunFfmpegResult> {
   // With a restricted page network, a URL input not declared by the render reaches only public hosts.
-  const proxying = withPublicOnlyProxy(args, ffmpegInputIndexes(args));
+  const args = withIfMatch(callerArgs);
+  const inputAt = ffmpegInputIndexes(args);
+  const noteRefusal = sourceRefusalWatcher(inputAt.map((at) => args[at]!));
+  const proxying = withPublicOnlyProxy(args, inputAt);
   const routed = proxying && (await proxying);
   let framesWritten = 0;
   let secondsWritten = 0;
@@ -252,6 +263,7 @@ async function runFfmpegOnce(
       inactivityTimeoutMs: opts?.timeout ?? DEFAULT_TIMEOUT,
       onStderr: (chunk) => {
         readStats(chunk);
+        noteRefusal?.(chunk);
         opts?.onStderr?.(chunk);
       },
     });

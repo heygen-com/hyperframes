@@ -1,3 +1,4 @@
+import type { StudioEditIds } from "./studioPendingEdits";
 import type { Composition, GsapTweenSpec } from "@hyperframes/sdk";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { PatchOperation } from "./sourcePatcher";
@@ -565,6 +566,7 @@ export async function sdkDeletePersist(
   targetPath: string,
   sdkSession: Composition | null | undefined,
   deps: CutoverDeps,
+  editIds?: StudioEditIds,
 ): Promise<CutoverResult> {
   // Resolver tripwire — runs BEFORE the cutover gate (decoupled).
   void recordResolverParity(
@@ -591,7 +593,7 @@ export async function sdkDeletePersist(
     originalContent,
     deps,
     (session) => session.removeElement(hfId),
-    { label: "Delete element" },
+    { label: "Delete element", ...(editIds && { editIds }) },
   );
   trackCutoverResult(result, "lifecycle", { hfId, opCount: 1 });
   return result;

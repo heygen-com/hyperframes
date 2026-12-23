@@ -1,5 +1,11 @@
 // @vitest-environment node
 import {
+  PREVIEW_NONCE_HEADER,
+  previewProof,
+  STUDIO_KEY_HEADER,
+  studioClientKey,
+} from "@hyperframes/core/preview-proof";
+import {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -97,6 +103,13 @@ function lazyHistoryProject() {
       headers: { "If-Match": fileContentVersion("A") },
     });
   return { projectDir, file, histories, api, post, put };
+}
+
+function editIdsFixture(count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
 }
 
 async function claimFirstWrite(post: ReturnType<typeof lazyHistoryProject>["post"]) {
@@ -231,6 +244,23 @@ describe("history routes", () => {
     expect(restore.who, "only an agent names itself").toEqual({ kind: "person", name: "You" });
   });
 
+  it("name the writer of a later change when Cmd+Z refuses the person's edit under it", async () => {
+    const { projectDir, call } = await demoProject();
+    const codex = { kind: "agent", name: "Codex" };
+    const { windowId } = await (await call("/window", { label: "Moved Title" })).json();
+    writeFileSync(join(projectDir, "index.html"), "B");
+    await call(`/window/${windowId}/close`, {});
+    const turn = await (await call("/window", { label: "Retitle", who: codex })).json();
+    writeFileSync(join(projectDir, "index.html"), "C");
+    await call(`/window/${turn.windowId}/close`, {});
+
+    expect(await (await call("/step", { direction: "back" })).json()).toEqual({
+      ok: false,
+      conflict: { files: ["index.html"], newer: [turn.windowId], writers: [codex] },
+    });
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("C");
+  });
+
   it("serve a kept file's bytes by hash, and nothing for a hash that is not one", async () => {
     const { projectDir, call } = await demoProject();
     const outsideHistory = `${"../".repeat(40)}${projectDir.slice(1)}/index.html`;
@@ -355,6 +385,34 @@ describe("history routes", () => {
       entry: { label: "Undid: Moved Title" },
     });
     expect(readFileSync(index, "utf-8")).toBe(saved(undoneTo));
+  });
+
+  it("echo the edit ids of a claim next to the claimed entry, without storing them", async () => {
+    const { call, history } = await demoProject();
+    const ids = editIdsFixture(3);
+    const reply = await call("/claim", {
+      label: "Moved Title",
+      paths: ["index.html"],
+      editIds: [...ids, ids[0]],
+    });
+    expect(reply.status).toBe(200);
+    expect(((await reply.json()) as { editIds: string[] }).editIds).toEqual(ids);
+    expect(JSON.stringify(history.list())).not.toContain(ids[0]);
+    const bare = await call("/claim", { label: "Again", paths: ["index.html"] });
+    expect(((await bare.json()) as { editIds: string[] }).editIds).toEqual([]);
+  });
+
+  it.each([
+    ["a non-UUID id", ["not-a-uuid"]],
+    ["a non-string id", [7]],
+    ["more than 16 ids", editIdsFixture(17)],
+    ["a value that is not a list", "00000000-0000-4000-8000-000000000000"],
+  ])("refuse a claim naming %s", async (_name, editIds) => {
+    const { call, history } = await demoProject();
+    const before = history.list().length;
+    const reply = await call("/claim", { label: "Moved Title", paths: ["index.html"], editIds });
+    expect(reply.status).toBe(400);
+    expect(history.list()).toHaveLength(before);
   });
 
   it("hold a gesture claimed without idleMs until another key, however long it pauses", async () => {
@@ -647,6 +705,35 @@ describe("history routes", () => {
     expect([reply.status, await reply.json()]).toEqual([200, { state: "held" }]);
   });
 
+  it("forwards to the history's owner without the Studio link code", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (target: string) => {
+        asked.push(String(target));
+        return new Response(JSON.stringify({ state: "free" }), {
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    try {
+      const api = createStudioApi({
+        listProjects: () => [],
+        resolveProject: (id: string) =>
+          id === "demo" ? { id, dir: tempDir("hf-state-forward-") } : null,
+        history: () =>
+          Promise.reject(
+            new HistoryBusyError(process.pid, "http://127.0.0.1:4999/api/projects/demo/history"),
+          ),
+      } as unknown as StudioApiAdapter);
+      await api.request("/projects/demo/history/state?hf_key=1.abc&t=2");
+      expect(asked).toContain("http://127.0.0.1:4999/api/projects/demo/history/state?t=2");
+      expect(asked.join(" ")).not.toContain("hf_key");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not open the history for the selection an idle tab publishes, but does for a write", async () => {
     const history = vi.fn(() => null);
     const projectDir = tempDir("hf-state-selection-");
@@ -759,16 +846,26 @@ describe("history routes", () => {
   });
 
   it("send Studio's edit to the process that owns the history, so it is the person's entry there", async () => {
-    const { projectDir, owner, desktop } = await ownedElsewhere();
+    const { projectDir, owner, desktop, keys } = await ownedElsewhere();
     writeFileSync(join(projectDir, "index.html"), "B");
 
     const claim = await desktop("/claim", { label: "Color", paths: ["index.html"] });
     expect(claim.status).toBe(200);
+    expect(keys).toEqual([studioClientKey()]);
     expect(owner.list().at(-1)).toMatchObject({ label: "Color", who: { name: "You" } });
     expect(await (await desktop("/step", { direction: "back" })).json()).toMatchObject({
       ok: true,
     });
     expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("A");
+  });
+
+  it("send the Studio key only to an owner that proves it runs for this user", async () => {
+    const { projectDir, desktop, keys } = await ownedElsewhere(undefined, false);
+    writeFileSync(join(projectDir, "index.html"), "B");
+
+    await desktop("/claim", { label: "Color", paths: ["index.html"] });
+
+    expect(keys).toEqual([undefined]);
   });
 
   it("trust the owner's address only when it is loopback and names the live owner", async () => {
@@ -803,11 +900,12 @@ describe("history routes", () => {
 });
 
 /** A project whose history a served Studio API owns, and a second host (as Desktop) that finds it busy. */
-async function ownedElsewhere(advertised?: string) {
+async function ownedElsewhere(advertised?: string, proves = true) {
   const projectDir = tempDir("hf-history-owned-");
   writeFileSync(join(projectDir, "index.html"), "A");
   const historyRoot = tempDir("hf-history-owned-root-");
   let owner: ProjectHistory | null = null;
+  const keys: (string | undefined)[] = [];
   const resolveProject = (id: string) => (id === "demo" ? { id, dir: projectDir } : null);
   const served = createStudioApi({
     listProjects: () => [],
@@ -819,6 +917,13 @@ async function ownedElsewhere(advertised?: string) {
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     const headers = req.headers as Record<string, string>;
+    if (req.url === "/__hyperframes_config") {
+      const config = { isHyperframes: true };
+      const at = { address: req.socket.localAddress ?? "", port: req.socket.localPort ?? 0 };
+      const proof = proves ? previewProof(headers[PREVIEW_NONCE_HEADER], at, config) : null;
+      return void res.end(JSON.stringify({ ...config, ...(proof && { proof }) }));
+    }
+    keys.push(headers[STUDIO_KEY_HEADER]);
     const reply = await served.request(req.url ?? "/", { method: req.method, headers, body });
     res.writeHead(reply.status, Object.fromEntries(reply.headers));
     res.end(Buffer.from(await reply.arrayBuffer()));
@@ -835,7 +940,7 @@ async function ownedElsewhere(advertised?: string) {
   } as unknown as StudioApiAdapter);
   const desktop = (path: string, body: object) =>
     api.request(`/projects/demo/history${path}`, { method: "POST", body: JSON.stringify(body) });
-  return { projectDir, historyRoot, ownerUrl, owner, desktop };
+  return { projectDir, historyRoot, ownerUrl, owner, desktop, keys };
 }
 
 it("checkpoints pending writes without closing an agent window", async () => {

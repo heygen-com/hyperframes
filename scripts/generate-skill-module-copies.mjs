@@ -26,6 +26,10 @@ export const skillModuleCopies = [
     ["skills/media-use/scripts/lib/telemetry-opt-out.mjs"],
   ],
   [
+    "packages/cli/src/media-use/lib/consent-region.mjs",
+    ["skills/media-use/scripts/lib/consent-region.mjs"],
+  ],
+  [
     "packages/cli/src/media-use/lib/openverse.mjs",
     ["skills/media-use/audio/scripts/lib/openverse.mjs"],
   ],

@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { runCommand } from "citty";
 import beatsCommand from "./beats.js";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -111,7 +112,7 @@ describe.skipIf(!canDecode)("hyperframes beats", () => {
     const dir = project("html-arg", 120);
     const { exitCode, out } = await runBeats(join(dir, "index.html"));
     expect(exitCode).toBe(1);
-    expect(out).toContain(`hyperframes beats ${JSON.stringify(dir)}`);
+    expect(out).toContain(`hyperframes beats ${pathArg(dir)}`);
     expect(out).not.toContain("hyperframes audio");
   });
 

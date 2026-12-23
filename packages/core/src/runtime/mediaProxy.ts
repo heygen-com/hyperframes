@@ -764,14 +764,27 @@ function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
   heldForCopy.set(el, record);
   recordOpenedAtInPoint(el, authored, null, record?.holdsWhenIdle ?? false);
   stopMediaDownload(el);
-  if (!holdsCaptures) return true;
+  if (holdsCaptures) holdCapturesForCopy(el);
+  return true;
+}
+
+const copyHoldLifted = new WeakMap<HTMLMediaElement, () => void>();
+
+function holdCapturesForCopy(el: HTMLMediaElement): void {
   holdFrameCaptures(
     new Promise((landed) => {
       el.addEventListener("loadeddata", landed, { once: true });
       el.addEventListener("error", landed, { once: true });
     }),
+    isVideoElement(el) ? el : undefined,
   );
-  return true;
+  copyHoldLifted.get(el)?.();
+  holdFrameCaptures(new Promise<void>((lifted) => copyHoldLifted.set(el, lifted)), undefined, true);
+}
+
+function liftCopyHold(el: HTMLMediaElement): void {
+  heldForCopy.delete(el);
+  copyHoldLifted.get(el)?.();
 }
 
 // A file deeper than 8 bits plays only where the browser names its codec at that depth; elsewhere it stays held.
@@ -813,7 +826,7 @@ function giveFileTurn(el: HTMLMediaElement): void {
   if (src === null || !decodesItsFile(el, src)) return;
   const before = heldForCopy.get(el);
   playingItsFile = el;
-  heldForCopy.delete(el);
+  liftCopyHold(el);
   recordOpenedAtInPoint(el, before?.authored ?? src, src, before?.holdsWhenIdle);
   el.setAttribute("src", src);
 }
@@ -835,17 +848,19 @@ export function decideFileTurn(el: HTMLMediaElement, onScreen: boolean): void {
 function endCopyHold(el: HTMLMediaElement, giveBack: string | null): void {
   if (!heldForCopy.has(el)) return;
   const before = heldForCopy.get(el);
-  heldForCopy.delete(el);
+  liftCopyHold(el);
   if (giveBack === null || el.getAttribute("src") !== null) return;
   const src = before ? before.written : giveBack;
   recordOpenedAtInPoint(el, before?.authored ?? giveBack, src, before?.holdsWhenIdle);
   if (src !== null) el.setAttribute("src", src);
 }
 
-function holdFrameCaptures(until: Promise<unknown>): void {
+function holdFrameCaptures(until: Promise<unknown>, copy?: HTMLVideoElement, served = false): void {
   registerSeekCompletion(
     Promise.race([until, new Promise((cap) => wallSetTimeout(cap, HOLD_CAP_MS))]),
     "video-frame",
+    copy,
+    served,
   );
 }
 

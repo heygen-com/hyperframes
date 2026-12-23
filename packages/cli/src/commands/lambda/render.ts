@@ -22,6 +22,7 @@ import {
 } from "../../utils/variables.js";
 import { resolveOutputResolutionFromSize } from "./_dimensions.js";
 import { videoArchitecture, requireStack, type StackOutputs, stateFilePath } from "./state.js";
+import { wordArg } from "../../utils/shellArg.js";
 
 // Dynamic-import the SDK so tsup keeps it out of the static-import head of
 // the CLI bundle. See sites.ts loadSDK() for the full rationale.
@@ -177,7 +178,9 @@ export async function runRender(args: RenderArgs): Promise<void> {
     await waitForCompletion(handle.executionArn, stack, args.waitIntervalMs, args.json);
     return;
   }
-  console.log(c.dim(`Poll with: hyperframes lambda progress ${terminalText(handle.renderId)}`));
+  console.log(
+    c.dim(`Poll with: hyperframes lambda progress ${wordArg(handle.renderId, "<render id>")}`),
+  );
 }
 
 async function waitForCompletion(

@@ -5,6 +5,10 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   ConnectedDomEditOverlay,
+  openStudioEdit,
+  openTrackedStudioEdit,
+  flushStudioPendingEdits,
+  type RecordEditInput,
   DomEditProvider,
   PreviewReadOnlyProvider,
   useDomEditSelectionContext,
@@ -19,11 +23,50 @@ import {
   type UsePreviewPersistenceParams,
   type ZOrderAction,
 } from "@hyperframes/studio";
+import { addStudioPendingEditFlushListener } from "./utils/studioPendingEdits";
 import { makeSelection } from "./hooks/domSelectionTestHarness";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("DOM editing package exports", () => {
+  it.each([openStudioEdit, openTrackedStudioEdit])(
+    "tracks host history IDs until the save completes with %s",
+    async (open) => {
+      let finish!: () => void;
+      const writing = new Promise<void>((resolve) => (finish = resolve));
+      const save = open(async (editIds): Promise<RecordEditInput> => {
+        await writing;
+        return {
+          label: "Change heading",
+          files: { "index.html": { before: "One", after: "Two" } },
+          editIds,
+        };
+      });
+      const drain = flushStudioPendingEdits();
+      const drained = vi.fn();
+      void drain.then(drained);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      finish();
+      expect(drained).not.toHaveBeenCalled();
+      const entry = await save;
+      expect(entry.editIds[0]).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+      expectTypeOf(entry.editIds).toEqualTypeOf<[string, ...string[]]>();
+      await expect(drain).resolves.toEqual({ status: "clean", editIds: entry.editIds });
+    },
+  );
+
+  it("only the tracked opener asks debounced edits to commit before starting", () => {
+    const order: string[] = [];
+    const remove = addStudioPendingEditFlushListener(() => void order.push("flush"));
+    try {
+      openStudioEdit(() => order.push("inner"));
+      openTrackedStudioEdit(() => order.push("outer"));
+      expect(order).toEqual(["inner", "flush", "outer"]);
+    } finally {
+      remove();
+    }
+  });
+
   it("exposes the session and persistence hooks with their params types", () => {
     expect(typeof useDomEditSession).toBe("function");
     expect(typeof usePreviewPersistence).toBe("function");

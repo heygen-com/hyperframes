@@ -8,6 +8,7 @@ import {
   type ThumbnailSnapshot,
 } from "../lib/thumbnailScheduler";
 import { bindThumbnailPlaybackHold } from "../lib/thumbnailPlaybackHold";
+import { useMediaRevision, withoutRevision } from "../lib/mediaRevision";
 import { decodeVideoThumbnail } from "../lib/thumbnailVideoDecoder";
 import { usePlayerStore } from "../store/playerStore";
 import { ThumbnailTiles } from "./ThumbnailTiles";
@@ -48,14 +49,17 @@ function createVideoThumbnailRequest(
     sessionEpoch,
     priority,
   } = props;
+  const asked = {
+    kind: "video",
+    source: videoSrc,
+    start: sourceStart,
+    duration: sourceRangeDuration ?? duration,
+    frames: frameCount,
+  };
   return {
-    key: createThumbnailKey({
-      kind: "video",
-      source: videoSrc,
-      start: sourceStart,
-      duration: sourceRangeDuration ?? duration,
-      frames: frameCount,
-    }),
+    key: createThumbnailKey(asked),
+    source: videoSrc,
+    media: createThumbnailKey({ ...asked, source: withoutRevision(videoSrc) }),
     projectId,
     sessionEpoch,
     kind: "video" as const,
@@ -88,6 +92,9 @@ function selectThumbnailSnapshot(
   return poster;
 }
 
+const anyFailed = (...snapshots: ThumbnailSnapshot[]) =>
+  snapshots.some(({ status }) => status === "error");
+
 type VideoThumbnailRequest = ReturnType<typeof createVideoThumbnailRequest>;
 
 function useVideoThumbnailSnapshot(
@@ -99,8 +106,12 @@ function useVideoThumbnailSnapshot(
   const richSnapshot = useThumbnailLease(rich);
   const [shown, setShown] = useState({ media, request: rich });
   const settled = richSnapshot.status === "ready" || rich === null;
-  if (settled && shown.request !== rich) setShown({ media, request: rich });
-  const shownSnapshot = useThumbnailLease(shown.media === media ? shown.request : null);
+  const isNewVersion = shown.request?.source !== rich?.source;
+  const newVersionFailed = isNewVersion && anyFailed(posterSnapshot, richSnapshot);
+  const kept = newVersionFailed ? null : shown.request;
+  const next = settled ? rich : kept;
+  if (shown.request !== next) setShown({ media, request: next });
+  const shownSnapshot = useThumbnailLease(shown.media === media ? kept : null);
   return selectThumbnailSnapshot(posterSnapshot, richSnapshot, shownSnapshot);
 }
 
@@ -110,15 +121,8 @@ function useRangeHeldDuringTrim(
   > &
     Pick<VideoThumbnailProps, "sourceStart" | "sourceRangeDuration">,
 ) {
-  const {
-    videoSrc,
-    sourceStart,
-    sourceRangeDuration,
-    duration,
-    projectId,
-    sessionEpoch,
-    priority,
-  } = props;
+  const { sourceStart, sourceRangeDuration, duration, projectId, sessionEpoch, priority } = props;
+  const videoSrc = useMediaRevision(props.videoSrc);
   const range = useValueAtRest(
     useMemo(
       () => ({ sourceStart, sourceRangeDuration, duration }),
@@ -170,7 +174,7 @@ export const VideoThumbnail = memo(function VideoThumbnail({
   const snapshot = useVideoThumbnailSnapshot(
     measured ? posterRequest : null,
     measured && requestFrameCount > 1 ? richRequest : null,
-    posterRequest.key,
+    posterRequest.media,
   );
   const value = snapshot.status === "ready" ? snapshot.value : null;
   const urls =

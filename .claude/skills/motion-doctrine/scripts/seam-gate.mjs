@@ -12,7 +12,8 @@
 // Ledger schema: see references/seam-gate.md next to this skill.
 
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 
@@ -54,13 +55,91 @@ process.on("exit", () =>
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => process.exit(130));
 
 // ---------- preview server ----------
-async function httpOk(url) {
+// The preview answers only requests that carry this user's Studio key, the same one the CLI sends.
+function previewTokenPath() {
+  if (process.platform === "win32")
+    return join(
+      process.env.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local"),
+      "hyperframes",
+      "preview-token",
+    );
+  return join(homedir(), ".local", "state", "hyperframes", "auth", "preview-token");
+}
+
+function previewToken() {
+  const path = previewTokenPath();
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(2000) });
-    return r.ok;
+    const stat = statSync(path);
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) return null;
+    const token = readFileSync(path, "utf-8");
+    return /^[0-9a-f]{64}$/.test(token) ? token : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function studioKeyHeaders() {
+  const token = previewToken();
+  if (!token) return {};
+  const key = createHmac("sha256", token).update("hyperframes studio client").digest("hex");
+  return { "x-hyperframes-studio-key": key };
+}
+
+// Mirrors previewProof in packages/core/src/previewProof.ts: the answer covers the nonce, the address and the config.
+function isOwnAnswer(token, nonce, url, { proof, ...config }) {
+  const endpoint = `${url.hostname.replace(/^\[(.*)\]$/, "$1")}:${url.port || 80}`;
+  const fields = JSON.stringify(config, Object.keys(config).sort());
+  const expected = createHmac("sha256", token)
+    .update(`${nonce}\n${endpoint}\n${fields}`)
+    .digest("hex");
+  const [a, b] = [Buffer.from(expected), Buffer.from(String(proof))];
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** "own" when this user's preview answers at `origin`, "other" when something else does, "none" when nothing does yet. */
+async function whoAnswers(origin) {
+  const token = previewToken();
+  if (!token) return "none";
+  const nonce = randomBytes(16).toString("hex");
+  let reply;
+  try {
+    reply = await fetch(`${origin}/__hyperframes_config`, {
+      headers: { "x-hyperframes-nonce": nonce },
+      redirect: "manual",
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    return "none";
+  }
+  try {
+    return isOwnAnswer(token, nonce, new URL(origin), await reply.json()) ? "own" : "other";
+  } catch {
+    return "other";
+  }
+}
+
+/** `url` at the address where this user's preview answers, or null when nothing answers. Naming the address keeps
+ * later requests on the listener that was checked: "localhost" can reach another one. */
+async function ownPreviewUrl(url) {
+  const asked = new URL(url);
+  const hosts = asked.hostname === "localhost" ? ["127.0.0.1", "[::1]"] : [asked.hostname];
+  let other = false;
+  for (const host of hosts) {
+    const at = new URL(asked);
+    at.hostname = host;
+    const answer = await whoAnswers(at.origin);
+    if (answer === "own") return at.href;
+    other ||= answer === "other";
+  }
+  if (other)
+    throw new Error(`${asked.origin} is not a preview you started; use another port or --url`);
+  return null;
+}
+
+async function requireOwnPreview(url) {
+  const own = await ownPreviewUrl(url);
+  if (!own) throw new Error(`no preview of yours answers at ${new URL(url).origin}`);
+  return own;
 }
 
 async function ensureServer() {
@@ -106,20 +185,22 @@ async function ensureServer() {
         process.kill(-child.pid, "SIGTERM");
       } catch {}
     });
-    base = `http://localhost:${port}`;
     const deadline = Date.now() + 120_000;
-    while (Date.now() < deadline) {
-      if (await httpOk(base + "/api/projects")) break;
+    while (!(base = await ownPreviewUrl(`http://localhost:${port}`))) {
       if (child.exitCode !== null) throw new Error("preview server exited early");
+      if (Date.now() >= deadline) throw new Error("preview server never became ready");
       await new Promise((r) => setTimeout(r, 500));
     }
-    if (!(await httpOk(base + "/api/projects")))
-      throw new Error("preview server never became ready");
+  } else {
+    base = await requireOwnPreview(base);
   }
   base = base.replace(/\/$/, "");
   let compUrl = flag("comp-url", null);
-  if (!compUrl) {
-    const r = await fetch(base + "/api/projects");
+  if (compUrl) {
+    compUrl = await requireOwnPreview(compUrl);
+  } else {
+    const r = await fetch(base + "/api/projects", { headers: studioKeyHeaders() });
+    if (!r.ok) throw new Error(`/api/projects answered ${r.status}`);
     const j = await r.json();
     const id = j?.projects?.[0]?.id;
     if (!id) throw new Error("could not resolve project id from /api/projects");
@@ -252,12 +333,28 @@ class CDP {
   }
 }
 
+// Only the preview's own requests carry the key; fonts and other sites load untouched.
+async function sendStudioKeyToOrigin(cdp, sessionId, origin) {
+  const key = Object.entries(studioKeyHeaders());
+  if (!key.length) return;
+  cdp.listeners.push((msg) => {
+    if (msg.method !== "Fetch.requestPaused" || msg.sessionId !== sessionId) return;
+    const { requestId, request } = msg.params;
+    const headers = Object.entries(request.headers).map(([name, value]) => ({ name, value }));
+    if (new URL(request.url).origin === origin)
+      headers.push(...key.map(([name, value]) => ({ name, value })));
+    cdp.send("Fetch.continueRequest", { requestId, headers }, sessionId).catch(() => {});
+  });
+  await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${origin}/*` }] }, sessionId);
+}
+
 async function openPage(compUrl) {
   const cdp = await CDP.connect(await launchChrome());
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   await cdp.send("Page.enable", {}, sessionId);
   await cdp.send("Runtime.enable", {}, sessionId);
+  await sendStudioKeyToOrigin(cdp, sessionId, new URL(compUrl).origin);
   await cdp.send(
     "Emulation.setDeviceMetricsOverride",
     { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false },

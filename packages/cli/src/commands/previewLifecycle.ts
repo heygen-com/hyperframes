@@ -7,7 +7,6 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -21,6 +20,7 @@ import {
   type ActiveServer,
 } from "../server/portUtils.js";
 import { terminalText } from "@hyperframes/core";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
 import { windowsLocalAppData } from "../utils/windowsAppData.js";
@@ -179,19 +179,9 @@ function previewLogPath(projectDir: string, stateHome = defaultStateHome()): str
 export function writePreviewSession(session: PreviewSession, stateHome = defaultStateHome()): void {
   const path = previewSessionPath(session.projectDir, stateHome);
   mkdirSync(dirname(path), { recursive: true });
-  // Written through a temp file and renamed: every reader deletes this record
-  // when it fails to parse, so a concurrent reader catching a half-written file
-  // would destroy a live server's only ownership proof. `rename` is atomic
-  // within a directory, so a reader sees either the old record or the new one.
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, path);
-  } finally {
-    // A failed rename would otherwise orphan the temp file. The `.json` filter
-    // hides it from the lister, so it accumulates silently.
-    rmSync(temporary, { force: true });
-  }
+  // Every reader deletes a record that fails to parse, so a half-written one would lose a live server's only
+  // proof of ownership.
+  replaceFileAtomically(path, `${JSON.stringify(session, null, 2)}\n`, 0o600);
 }
 
 function readPreviewSession(

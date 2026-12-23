@@ -149,7 +149,7 @@ function jsonPayload(
 /** Under --json a bad directory answers in JSON too, not with the human error box. */
 function projectForJson(dir: string | undefined): ProjectDir | null {
   try {
-    return resolveProjectOrThrow(dir);
+    return resolveProjectOrThrow(dir, { allowEmptyIndex: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.log(JSON.stringify({ ok: false, error: { code: "invalid-project", message } }));
@@ -169,7 +169,9 @@ export default defineCommand({
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   async run({ args }) {
-    const project = args.json ? projectForJson(args.dir) : resolveProject(args.dir);
+    const project = args.json
+      ? projectForJson(args.dir)
+      : resolveProject(args.dir, { allowEmptyIndex: true });
     if (!project) return;
     const preview = await endPreviewBeforeOpening(project.dir);
     const result = openInDesktop(project.dir);

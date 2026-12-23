@@ -814,6 +814,8 @@ That writes one file: `compositions/components/motion-blur.html`.
 
 <div data-static-slot="docs" className="prose prose-gray dark:prose-invert">
 
+<div data-written-start />
+
 ## Usage
 
 Paste the snippet into your composition, then put `data-hf-motion-blur` on any element your timeline animates. Nothing else to call, and no order to get wrong.
@@ -864,6 +866,8 @@ Copies follow the real trajectory, so eased and curved motion smear correctly, a
 | `shutterPhase` | `-360` | Degrees offset of the window start from the frame time. `-360` starts the window one frame back, which with a 720° angle centres it on the frame |
 | `samplesPerFrame` | `16` | Sub-intervals of the shutter window (2–64), so `N + 1` duplicates at `1/N` opacity each. More sub-intervals close the gaps between duplicates at high speed, at the cost of one more copy of the element per frame |
 | `fps` | root `data-fps`, else `30` | Composition frame rate. Pass it explicitly when rendering with an fps override (`hyperframes render --fps`) |
+
+<div data-written-end />
 
 {/* hf:generated-footer */}
 
