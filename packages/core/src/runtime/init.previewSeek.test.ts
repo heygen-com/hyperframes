@@ -1210,18 +1210,19 @@ it.each([
   },
 );
 
+/** An iPhone moves a new clip only once it shows its first picture. */
+function firstPicture({ video, presentAt }: ReturnType<typeof decoder>) {
+  presentAt(0);
+  video.dispatchEvent(new Event("loadeddata"));
+}
+
 function playerAtSecondClip(iPhone = false) {
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
   vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
   const { main, old, next } = iPhone ? safariPlayerFilm(true) : film(false, false);
   void window.__player!.seek(6);
-  // An iPhone moves a new clip only once it shows its first picture.
-  if (iPhone)
-    for (const { video, presentAt } of next) {
-      presentAt(0);
-      video.dispatchEvent(new Event("loadeddata"));
-    }
+  if (iPhone) next.forEach(firstPicture);
   for (const video of next) video.land();
   for (const video of old) video.metadataAt(3);
   return { main, old, next };
@@ -1237,8 +1238,10 @@ it.each([
   expect(old.map(({ video }) => video.getAttribute("src"))).toEqual(["/plate.mp4", "/matte.mp4"]);
   expect(main.time?.()).toBe(6);
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  if (iPhone) firstPicture(old[0]!);
   old[0]!.land();
   expect(main.time?.()).toBe(6);
+  if (iPhone) firstPicture(old[1]!);
   old[1]!.land();
   await returned;
   expect(main.time?.()).toBe(0);

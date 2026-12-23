@@ -123,6 +123,7 @@ describe("a passed clip of a short file in the player", () => {
     window.__hfRuntimeTeardown?.();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    document.querySelector('meta[name="hyperframes-studio-preview"]')?.remove();
     Reflect.deleteProperty(window, "frameElement");
     resetRuntimeFixtureDom();
   });
