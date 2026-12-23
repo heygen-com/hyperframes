@@ -551,7 +551,7 @@ describe("applyInlineStyle keeps what the design panel tracks", () => {
   });
 
   it("does not carry style properties that the persistence sanitizer will remove", () => {
-    const host = mount('<span style="color: red; text-transform: uppercase">abc</span>');
+    const host = mount('<span style="color: red; position: relative">abc</span>');
 
     applyInlineStyle(rangeOver(host, 0, 3), { "font-weight": "700" });
 

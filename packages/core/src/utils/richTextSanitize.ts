@@ -39,6 +39,8 @@ const FORMATTING_STYLE_PROPS = new Set([
   "font-size",
   "letter-spacing",
   "line-height",
+  "text-align",
+  "text-transform",
   // Paints the glyph fill and inherits, so an ancestor that sets it wins over
   // any `color` below. The editor mirrors a run's colour into it when that is
   // happening, and stripping it here would put the colour back to invisible.
@@ -91,6 +93,8 @@ const RESOURCE_FUNCTION = /(?:url|src|image|image-set|cross-fade|element|express
 /** Kept only where the text already had them before the edit. */
 const OWN_TAGS = new Set(["S", "SUB", "SUP", "SMALL"]);
 const OWN_ATTRIBUTE = /^(?:class|title|lang|dir|data-[a-z0-9_-]+)$/;
+/** Each sets properties an edit owns, so the word keeps it only while the edit still sends it. */
+const SHORTHANDS = new Set(["all", "background", "font", "text-decoration"]);
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -100,6 +104,7 @@ interface FilmText {
   tags: Set<string>;
   classes: Set<string>;
   ids: Set<string>;
+  declarations: Set<string>;
   written: Set<Element>;
 }
 
@@ -143,7 +148,7 @@ function isElementNode(node: Node): node is Element {
  * function: active content can run before sanitization begins.
  */
 export function sanitizeRichTextChildren(parent: Element, before?: Element): void {
-  const film = before && filmTextIn(before);
+  const film = before && filmTextIn(before, parent);
   const pending: SanitizerFrame[] = Array.from(
     parent.childNodes,
     (node): SanitizerFrame => ({ phase: "visit", node }),
@@ -189,37 +194,45 @@ function unwrap(element: Element): void {
   parent.removeChild(element);
 }
 
-function filmTextIn(before: Element): FilmText {
+function filmTextIn(before: Element, edited: Element): FilmText {
+  const words = Array.from(before.querySelectorAll("*"));
   const film: FilmText = {
-    byHfId: new Map(),
-    tags: new Set(),
-    classes: new Set(),
-    ids: new Set(),
+    byHfId: numberedWords(words),
+    tags: new Set(words.map(tagOf).filter((tag) => OWN_TAGS.has(tag))),
+    classes: new Set(words.flatMap(classesOf)),
+    ids: new Set(words.map((word) => word.getAttribute("id") ?? "")),
+    declarations: new Set(words.flatMap((word) => declarationsOf(word).map(textOf))),
     written: new Set(),
   };
-  const repeated = new Set<string>();
-  for (const element of Array.from(before.querySelectorAll("*"))) {
-    const tag = element.tagName.toUpperCase();
-    if (OWN_TAGS.has(tag)) film.tags.add(tag);
-    for (const name of classesOf(element)) film.classes.add(name);
-    const id = element.getAttribute("id");
-    if (id) film.ids.add(id);
-    const hfId = element.getAttribute("data-hf-id");
-    if (!hfId) continue;
-    if (film.byHfId.has(hfId)) repeated.add(hfId);
-    film.byHfId.set(hfId, element);
-  }
-  for (const hfId of repeated) film.byHfId.delete(hfId);
+  // An id stays with its own word while that word is there.
+  for (const word of Array.from(edited.querySelectorAll("[data-hf-id]")))
+    film.ids.delete(ownWord(word, film)?.getAttribute("id") ?? "");
   return film;
 }
 
+function numberedWords(words: Element[]): Map<string, Element> {
+  const byHfId = new Map<string, Element>();
+  const repeated = new Set<string>();
+  for (const word of words) {
+    const hfId = word.getAttribute("data-hf-id");
+    if (!hfId) continue;
+    if (byHfId.has(hfId)) repeated.add(hfId);
+    byHfId.set(hfId, word);
+  }
+  for (const hfId of repeated) byHfId.delete(hfId);
+  return byHfId;
+}
+
+const tagOf = (element: Element) => element.tagName.toUpperCase();
+const ownWord = (element: Element, film: FilmText) =>
+  film.byHfId.get(element.getAttribute("data-hf-id") ?? "");
 const classesOf = (element: Element) =>
   (element.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
 
 function finish(element: Element, tag: string, film: FilmText | undefined): void {
   if (!FORMATTING_TAGS.has(tag) && !film?.tags.has(tag)) return unwrap(element);
   const kept = allowedAttributes(element);
-  const own = film?.byHfId.get(kept.get("data-hf-id") ?? "");
+  const own = film && ownWord(element, film);
   if (film && own) keepOwn(element, own, film, kept);
   else if (film) keepKnownLook(element, film, kept);
   writeAttributes(element, kept);
@@ -247,38 +260,70 @@ function writeAttributes(element: Element, kept: Map<string, string>): void {
 function keepKnownLook(element: Element, film: FilmText, kept: Map<string, string>): void {
   const classes = classesOf(element).filter((name) => film.classes.has(name));
   if (classes.length > 0) kept.set("class", classes.join(" "));
-  claimId(element.getAttribute("id"), film, kept);
+  const known = declarationsOf(element).filter((one) => film.declarations.has(textOf(one)));
+  setStyle(kept, known);
+  const id = element.getAttribute("id");
+  if (id && film.ids.delete(id)) kept.set("id", id);
 }
 
 function keepOwn(element: Element, own: Element, film: FilmText, kept: Map<string, string>): void {
-  for (const { name, value } of Array.from(own.attributes))
-    if (OWN_ATTRIBUTE.test(name)) kept.set(name, value);
   const style = own.getAttribute("style");
-  if (style !== null) {
-    const untouched = style === element.getAttribute("style");
-    kept.set("style", untouched ? style : styleOver(style, kept.get("style")));
+  if (style !== null && style === element.getAttribute("style")) kept.set("style", style);
+  else {
+    const sent = new Set(declarationsOf(element).map(({ property }) => property));
+    setStyle(
+      kept,
+      declarationsOf(own).filter(({ property }) => !SHORTHANDS.has(property) || sent.has(property)),
+    );
   }
   if (film.written.has(own)) {
     // A line break inside a word makes two of it, and only one can be the word the film knows.
     for (const name of FORMATTING_ATTRS) kept.delete(name);
+    kept.set("class", own.getAttribute("class") ?? "");
     return;
   }
   film.written.add(own);
-  claimId(own.getAttribute("id"), film, kept);
+  for (const { name, value } of Array.from(own.attributes))
+    if (name === "id" || OWN_ATTRIBUTE.test(name)) kept.set(name, value);
 }
 
-function claimId(id: string | null, film: FilmText, kept: Map<string, string>): void {
-  if (id && film.ids.delete(id)) kept.set("id", id);
+interface Declaration {
+  property: string;
+  value: string;
 }
 
-function styleOver(own: string, edited = ""): string {
-  const declarations = splitDeclarations(own);
-  if (!declarations) return own;
-  const propertyOf = (declaration: string) =>
-    declaration.slice(0, declaration.indexOf(":")).trim().toLowerCase();
-  const set = new Set((splitDeclarations(edited) ?? []).map(propertyOf));
-  const rest = declarations.filter((declaration) => !set.has(propertyOf(declaration)));
-  return [...rest.map((declaration) => declaration.trim()), edited].filter(Boolean).join("; ");
+const textOf = ({ property, value }: Declaration) => `${property}: ${value}`;
+
+/** The film's declarations, but for those the edit owns, with the edit's after them. */
+function setStyle(kept: Map<string, string>, film: Declaration[]): void {
+  const rest = film.filter(({ property }) => !FORMATTING_STYLE_PROPS.has(property)).map(textOf);
+  const style = [...rest, kept.get("style") ?? ""].filter(Boolean).join("; ");
+  if (style) kept.set("style", style);
+}
+
+const STRING_OR_COMMENT = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\/\*[\s\S]*?\*\//g;
+
+/** Every declaration as written, also those no formatting value may use; only for comparing with the film's. */
+function declarationsOf(element: Element): Declaration[] {
+  const style = (element.getAttribute("style") ?? "").replace(STRING_OR_COMMENT, (text) =>
+    text.startsWith("/*") ? " " : text,
+  );
+  const bare = style.replace(STRING_OR_COMMENT, (text) => "_".repeat(text.length));
+  const ends: number[] = [];
+  let depth = 0;
+  for (let at = 0; at < bare.length; at += 1) {
+    if (bare[at] === "(") depth += 1;
+    else if (bare[at] === ")") depth = Math.max(0, depth - 1);
+    else if (bare[at] === ";" && depth === 0) ends.push(at);
+  }
+  return [...ends, bare.length].flatMap((end, index) => {
+    const text = style.slice(index === 0 ? 0 : ends[index - 1]! + 1, end);
+    const colon = text.indexOf(":");
+    if (colon === -1) return [];
+    return [
+      { property: text.slice(0, colon).trim().toLowerCase(), value: text.slice(colon + 1).trim() },
+    ];
+  });
 }
 
 /** Keep only the allowlisted declarations, and only if their values are inert. */

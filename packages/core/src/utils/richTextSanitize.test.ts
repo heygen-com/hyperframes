@@ -316,6 +316,39 @@ describe.each(PARSERS)("an edit of text the film already styled (%s)", (_name, p
     expect(host.querySelectorAll("[data-hf-id]")).toHaveLength(1);
   });
 
+  it.each([
+    ["letter-spacing: 8px; color: red", "color: red", "color: red"],
+    ["display: inline-block; font-weight: 700", "display: inline-block", "display: inline-block"],
+    ["font: 700 40px Inter; color: red", "color: red", "color: red"],
+    ["text-transform: uppercase", "text-transform: none", "text-transform: none"],
+    ["/* brand */ color: red; opacity: 0.5", "color: blue", "opacity: 0.5; color: blue"],
+    [
+      "background-image: url(data:image/png;base64,AA); color: red",
+      "color: blue",
+      "background-image: url(data:image/png;base64,AA); color: blue",
+    ],
+  ])("takes what the edit set or removed: %s, sent as %s", (own, sent, written) => {
+    const film = `<span class="w" style="${own}" data-hf-id="hf-1">x</span>`;
+    const host = parse(edited(film, film.replace(own, sent)));
+    expect(host.firstElementChild?.getAttribute("style")).toBe(written);
+  });
+
+  it("gives both halves of a broken word the same look after a second pass, and one its timing", () => {
+    const word =
+      '<span class="hl" style="display: inline-block; color: red" data-start="1" data-hf-id="hf-1">x</span>';
+    const twice = edited(word, edited(word, `${word}<br>${word}`));
+    const halves = Array.from(parse(twice).querySelectorAll("span"));
+    expect(halves.map((half) => half.getAttribute("style"))).toEqual(
+      Array(2).fill("display: inline-block; color: red"),
+    );
+    expect(twice.match(/data-start/g)).toHaveLength(1);
+  });
+
+  it("leaves an id with its own word when a new span claims it first", () => {
+    const word = '<span class="hl" id="w" data-hf-id="hf-1">x</span>';
+    expect(edited(word, `<span id="w">y</span>${word}`)).toBe(`<span>y</span>${word}`);
+  });
+
   it("still drops a handler, even one the film has", () => {
     const film = '<span class="hl" onclick="go()" data-hf-id="hf-1">x</span>';
     expect(edited(film, film)).not.toContain("onclick");
