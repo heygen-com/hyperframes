@@ -1,10 +1,12 @@
 import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
+import { readInnerHtmlByTarget } from "../utils/sourcePatcher";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
 import { normalizeDomEditStyleValue } from "../utils/studioHelpers";
 import { injectPreviewGoogleFont, injectPreviewImportedFont } from "../utils/studioFontHelpers";
 import {
+  buildDomEditPatchTarget,
   buildDomEditRichTextPatchOperation,
   getDomEditTargetKey,
   isTextEditableSelection,
@@ -51,6 +53,17 @@ import {
   requestedOrder,
 } from "./textSaves";
 import type { UseDomSelectionReturn } from "./useDomSelectionTypes";
+
+function sameTextAsWritten(file: string, selection: DomEditSelection, drawn: string): string {
+  const written = readInnerHtmlByTarget(file, buildDomEditPatchTarget(selection));
+  return written !== undefined && textOf(written) === textOf(drawn) ? written : drawn;
+}
+
+function textOf(markup: string): string | null {
+  const page = document.createElement("template");
+  page.innerHTML = markup;
+  return page.content.textContent;
+}
 
 // ── Types ──
 
@@ -331,12 +344,22 @@ export function useDomEditTextCommits({
         },
         persist: async () => {
           const result = await claim.write(async () => {
+            let landed = html;
             const saved = await persist(selection, operations, {
               label: "Edit text",
               skipRefresh: true,
               shouldSave: claim.shouldSave,
+              onWritten: (file) => (landed = sameTextAsWritten(file, selection, html)),
             });
-            claim.landed(html);
+            if (landed !== html && claim()) {
+              if (sealed)
+                await editPreviewElement(sealed.iframe, sealed.handle, {
+                  html: landed,
+                  expect: html,
+                }).drawn;
+              else if (element.innerHTML === html) element.innerHTML = landed;
+            }
+            claim.landed(landed);
             return saved;
           });
           if (result?.changed) trackPreviewFeatureUsed("text_edit", "field");

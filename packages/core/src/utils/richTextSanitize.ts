@@ -220,6 +220,8 @@ function baseNameOf(child: ChildNode): string | null {
   return `${UNSEEN}${hashOf(isElementNode(child) ? child.outerHTML : (child.nodeValue ?? ""))}`;
 }
 
+const HALF = ":half";
+
 /** The text's children by the name an edit calls them. A script's own elements have none. */
 export function childNames(element: Element): Map<ChildNode, string> {
   const alike = new Map<string, ChildNode[]>();
@@ -239,9 +241,23 @@ export function childNames(element: Element): Map<ChildNode, string> {
 export const keptChild = (name: string | undefined): string | null =>
   name && SAFE_ATTR_VALUE.test(name) ? `<span ${KEEP}="${name}"></span>` : null;
 
+/** As `childNames`, telling the halves of a word an edit split from the copies a script made of one. */
+export function shownChildNames(element: Element): Map<ChildNode, string> {
+  const names = childNames(element);
+  const first = new Map<string, string>();
+  for (const [child, name] of names) {
+    const [, base] = /^(.+):\d+:\d+$/.exec(name) ?? [];
+    if (!base || !isElementNode(child)) continue;
+    const text = child.textContent ?? "";
+    if (!first.has(base)) first.set(base, text);
+    else if (first.get(base) !== text) names.set(child, name + HALF);
+  }
+  return names;
+}
+
 /** The child a name stands for; null for one only the preview has, undefined for one that is missing. */
 function childNamed(byName: Map<string, ChildNode>, name: string): ChildNode | null | undefined {
-  const own = byName.get(name);
+  const own = byName.get(name.endsWith(HALF) ? name.slice(0, -HALF.length) : name);
   if (own) return own;
   if (name.startsWith(UNSEEN)) return null;
   // One in the file and several in the preview: a script copied it.

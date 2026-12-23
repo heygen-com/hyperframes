@@ -14,6 +14,7 @@ import {
   findPreviewElementForSelection,
   resolveFoundSelection,
 } from "../components/editor/previewSelection";
+import { patchElementInHtml } from "@hyperframes/studio-server/source-mutation";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
 import { useDomEditTextCommits } from "./useDomEditTextCommits";
@@ -61,16 +62,20 @@ async function cardIn(mode: ParityMode, markup: string) {
     iframe = opaqueFrame();
   } else iframe = openFrame(markup);
   const card = (iframe.contentDocument ?? document).getElementById("card")!;
+  return { card, iframe, selection: await selectCard(iframe, mode) };
+}
+
+async function selectCard(iframe: HTMLIFrameElement, mode: ParityMode) {
   const found =
     mode === "sealed"
       ? await findPreviewElementForSelection(iframe, { id: "card", sourceFile: PATH }, PATH)
-      : card;
+      : iframe.contentDocument!.getElementById("card");
   const selection = await resolveFoundSelection(iframe, found!, {
     activeCompositionPath: PATH,
     isMasterView: false,
     skipSourceProbe: true,
   });
-  return { card, iframe, selection: selection! };
+  return selection!;
 }
 
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -79,6 +84,7 @@ function textCommits(
   iframe: HTMLIFrameElement,
   selection: DomEditSelection,
   persist: PersistDomEditOperations,
+  reselect?: (el: HTMLElement) => Promise<DomEditSelection>,
 ) {
   const refresh = vi.fn();
   let commits: ReturnType<typeof useDomEditTextCommits> | undefined;
@@ -91,7 +97,7 @@ function textCommits(
       domEditSelection: selection,
       applyDomSelection: vi.fn(),
       refreshDomEditSelectionFromPreview: refresh,
-      buildDomSelectionFromTarget: vi.fn(async () => null),
+      buildDomSelectionFromTarget: vi.fn(async (el: HTMLElement) => reselect?.(el) ?? null),
       persistDomEditOperations: persist,
       resolveImportedFontAsset: () => null,
       readOnlyPreview: false,
@@ -103,6 +109,46 @@ function textCommits(
 }
 
 describe.each(MODES)("text edits in a %s preview", (mode) => {
+  it("keeps both halves of a word an edit split, and a new break, through the next panel edit", async () => {
+    const page = (line: string) =>
+      `<!DOCTYPE html><html><body><h2 id="card">${line}</h2></body></html>`;
+    let file = patchElementInHtml(
+      page('Hello <span class="k">blue sky</span> world'),
+      { id: "card" },
+      [{ type: "attribute", property: "seen", value: "1" }],
+    ).html;
+    const line = () => /<h2[^>]*>(.*)<\/h2>/s.exec(file)![1]!;
+    const { card, iframe, selection } = await cardIn(mode, /<h2.*<\/h2>/s.exec(file)![0]);
+    const persist = vi.fn<PersistDomEditOperations>(async (_selection, operations, options) => {
+      const saved = patchElementInHtml(file, { id: "card" }, operations);
+      if (!saved.matched) throw new Error("not matched");
+      file = saved.html;
+      options?.onWritten?.(file);
+      return undefined;
+    });
+    const { commits } = textCommits(iframe, selection, persist, () => selectCard(iframe, mode));
+    const [, open] = /(<span[^>]*>)/.exec(card.innerHTML)!;
+    const split = card.innerHTML.replace("blue sky", `blue</span><br>${open}sky`);
+    await act(() =>
+      commits.handleDomRichTextCommit({
+        element: selection.element,
+        html: split,
+        previousHtml: card.innerHTML,
+        openedOn: selection,
+      }),
+    );
+    await settle();
+    expect(card.innerHTML).toBe(line());
+
+    const next = await selectCard(iframe, mode);
+    await act(() => commits.handleDomTextCommitForSelection(next, "Yo ", next.textFields[0]!.key));
+    await settle();
+    expect(line().replace(/ data-hf-[a-z-]+="[^"]*"/g, "")).toBe(
+      'Yo <span class="k">blue</span><br><span class="k">sky</span> world',
+    );
+    expect(card.textContent).toBe("Yo bluesky world");
+  });
+
   it("gives a selection the text fields of its element", async () => {
     const { selection } = await cardIn(
       mode,

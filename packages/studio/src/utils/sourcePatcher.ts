@@ -323,6 +323,17 @@ export function readTagAttribute(tag: string, attr: string): string | undefined 
   return value?.kind === "value" ? decodeAuthoredAttribute(value.value) : undefined;
 }
 
+export function readInnerHtmlByTarget(html: string, target: PatchTarget): string | undefined {
+  const match = findTagByTarget(html, target);
+  const tagName = match && /^<([^\s/>]+)/.exec(match.tag)?.[1];
+  if (!match || !tagName) return undefined;
+  const end = findMatchingClosingTagIndex(html, tagName, match.end + 1);
+  if (end < 0) return undefined;
+  const page = document.createElement("template");
+  page.innerHTML = html.slice(match.end + 1, end);
+  return page.innerHTML;
+}
+
 export function readTagSnippetByTarget(html: string, target: PatchTarget): string | undefined {
   const match = findTagByTarget(servedSource(html, target), target);
   return match?.tag;

@@ -1,4 +1,4 @@
-import { childNames, keptChild } from "@hyperframes/core/rich-text-sanitize";
+import { keptChild, shownChildNames } from "@hyperframes/core/rich-text-sanitize";
 import { around } from "./unlistedChildren";
 import { isClipHiddenByRuntime, PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
 import { existsInSourceFile } from "./probeSourceElement";
@@ -102,7 +102,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   const childElements = Array.from(el.children).filter(isHtmlElement).filter(isEditableTextLeaf);
 
   if (childElements.length > 0) {
-    const names = childNames(el);
+    const names = shownChildNames(el);
     const hasMixedContent = Array.from(el.childNodes).some(
       (node) => node.nodeType === 3 && node.textContent?.trim(),
     );
@@ -193,11 +193,11 @@ export function buildTextFieldChildLocator(
 
   const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
   if (hfId && field.untouched && !/["\\]/.test(hfId)) {
-    const [, at = "0", count = "1"] = /:(\d+):(\d+)"/.exec(field.untouched) ?? [];
+    const [, at = "0", count = "1"] = /:(\d+):(\d+)(?::half)?"/.exec(field.untouched) ?? [];
     return {
       childSelector: `:scope > [data-hf-id="${hfId}"]`,
       childIndex: Number(at),
-      childCount: Number(count),
+      ...(at !== "0" && { childCount: Number(count) }),
     };
   }
 

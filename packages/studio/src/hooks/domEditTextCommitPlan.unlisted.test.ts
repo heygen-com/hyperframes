@@ -187,6 +187,22 @@ describe("what the design panel does not list stays as it is", () => {
     expect(commit(line, onCopy, copyBlue)).toMatchObject({ matched: false, file: asWritten(line) });
   });
 
+  it("changes the film's own word beside a script's copy of it", () => {
+    const line = `Hello ${LISTED} world`;
+    expect(commit(line, change("blue", "green"), copyBlue).file).toBe(
+      line.replace(">blue<", ">green<"),
+    );
+  });
+
+  it("refuses rather than drop the second half of a word an edit split", () => {
+    const split = (element: HTMLElement) => {
+      const half = element.querySelector("span")!.cloneNode(true) as HTMLElement;
+      half.textContent = "sky";
+      element.querySelector("span")!.after(half);
+    };
+    expect(commit(`Hello ${LISTED} world`, change("Hello ", "New "), split).matched).toBe(false);
+  });
+
   it("keeps a break whose number is no plain word", () => {
     const line = `Hello <br data-hf-id="a.b">${LISTED}`;
     const { html } = commit(line, change("Hello ", "New "));
