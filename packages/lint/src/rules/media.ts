@@ -468,9 +468,10 @@ function timedWrapper(tag: OpenTag): TimedWrapper | null {
 
 function timedWrappersOfVideos(source: string, tags: OpenTag[]): Map<OpenTag, TimedWrapper> {
   const wrappers = new Map<OpenTag, TimedWrapper>();
+  if (!tags.some((tag) => tag.name === "video")) return wrappers;
   const openByName = new Map<string, OpenTag[]>();
   const openTimed = new Map<OpenTag, TimedWrapper>();
-  const closes = [...source.matchAll(/<\/([^\s>/]+)>/g)];
+  const closes = [...source.matchAll(/<\/([^\t\n\f\r />]+)>/g)];
   let nextClose = 0;
   for (const tag of tags) {
     for (; nextClose < closes.length && closes[nextClose]!.index < tag.index; nextClose += 1) {

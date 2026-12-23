@@ -1869,6 +1869,13 @@ describe("speed_ramp_on_non_media", () => {
     expect(good.findings.some((f) => f.code === "speed_ramp_on_non_media")).toBe(false);
   });
 
+  it("sees a wrapper closed whose name holds a no-break space, as the HTML parser reads it", async () => {
+    const { findings } = await lintHyperframeHtml(
+      '<html><body><x\u00a0y data-start="0"></x\u00a0y><video id="v" src="a.mp4" data-start="1"></video></body></html>',
+    );
+    expect(findings.map((f) => f.code)).not.toContain("video_nested_in_timed_element");
+  });
+
   it("finds the wrapper of each of 3,000 wrapped videos in one pass", async () => {
     const clip = (i: number) =>
       `<div id="w${i}" data-start="${i}" data-duration="1"><video id="v${i}" src="a.mp4" muted data-start="${i}" data-duration="1"></video></div>`;
