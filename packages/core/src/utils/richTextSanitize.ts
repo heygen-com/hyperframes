@@ -207,14 +207,17 @@ const isUnseen = (child: ChildNode) =>
 const hfIdOf = (child: ChildNode) =>
   isElementNode(child) ? child.getAttribute("data-hf-id") : null;
 
-function baseNameOf(child: ChildNode): string | null {
-  const id = hfIdOf(child);
-  if (id) return id;
-  if (!isUnseen(child)) return null;
-  const text = isElementNode(child) ? child.outerHTML : (child.nodeValue ?? "");
+function hashOf(text: string): number {
   let hash = 0;
   for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) >>> 0;
-  return `${UNSEEN}${hash}`;
+  return hash;
+}
+
+function baseNameOf(child: ChildNode): string | null {
+  const id = hfIdOf(child);
+  if (id) return SAFE_ATTR_VALUE.test(id) ? id : `id:${hashOf(id)}`;
+  if (!isUnseen(child)) return null;
+  return `${UNSEEN}${hashOf(isElementNode(child) ? child.outerHTML : (child.nodeValue ?? ""))}`;
 }
 
 /** The text's children by the name an edit calls them. A script's own elements have none. */
@@ -235,6 +238,17 @@ export function childNames(element: Element): Map<ChildNode, string> {
 /** Markup that keeps a named child of a text in place through an edit. */
 export const keptChild = (name: string | undefined): string | null =>
   name && SAFE_ATTR_VALUE.test(name) ? `<span ${KEEP}="${name}"></span>` : null;
+
+/** The child a name stands for; null for one only the preview has, undefined for one that is missing. */
+function childNamed(byName: Map<string, ChildNode>, name: string): ChildNode | null | undefined {
+  const own = byName.get(name);
+  if (own) return own;
+  if (name.startsWith(UNSEEN)) return null;
+  // One in the file and several in the preview: a script copied it.
+  const copy = /^(.+):(\d+):\d+$/.exec(name);
+  const copied = copy && byName.get(copy[1]!);
+  return copied ? (copy[2] === "0" ? copied : null) : undefined;
+}
 
 /** Whether markup leaves children to the element it is written into. */
 export const namesChildren = (markup: string) => markup.includes(`<span ${KEEP}="`);
@@ -259,11 +273,12 @@ export function setMarkupAround(element: Element, markup: string): (() => void) 
   const names = spans.map((span) => span.getAttribute(KEEP)!);
   if (new Set(names).size < names.length) return null;
   if (spans.some((span) => span.parentNode !== edited)) return null;
-  if (names.some((name) => !byName.has(name) && !name.startsWith(UNSEEN))) return null;
+  const kept = names.map((name) => childNamed(byName, name));
+  if (kept.includes(undefined)) return null;
   element.replaceChildren(...Array.from(edited.childNodes).filter((child) => !isUnseen(child)));
   return () => {
     spans.forEach((span, at) => {
-      const child = byName.get(names[at]!);
+      const child = kept[at];
       if (child) element.replaceChild(child, span);
       else span.remove();
     });
@@ -275,11 +290,18 @@ export function setMarkupAround(element: Element, markup: string): (() => void) 
 function putUnseenBack(element: Element, own: ChildNode[]): void {
   const now = Array.from(element.childNodes);
   const byId = new Map(now.map((child) => [hfIdOf(child), child]));
-  const byText = new Map(now.map((child) => [child.nodeValue, child]));
+  const once = (among: ChildNode[], text: string | null) => {
+    const same = among.filter((child) => child.nodeType === TEXT_NODE && child.nodeValue === text);
+    return same.length === 1 ? same[0] : undefined;
+  };
   const left = (child: ChildNode | undefined) => {
     if (child?.parentNode === element) return child;
     const id = child && hfIdOf(child);
-    return id ? byId.get(id) : child?.nodeType === TEXT_NODE && byText.get(child.nodeValue);
+    return id
+      ? byId.get(id)
+      : child === undefined || once(own, child.nodeValue) !== child
+        ? undefined
+        : once(now, child.nodeValue);
   };
   own.forEach((child, at) => {
     if (!isUnseen(child) || child.parentNode === element) return;

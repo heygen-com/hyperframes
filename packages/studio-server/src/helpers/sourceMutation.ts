@@ -255,6 +255,7 @@ export interface PatchOperation {
   value: string | null;
   childSelector?: string;
   childIndex?: number;
+  childCount?: number;
 }
 
 interface ResolvedPatchOperation {
@@ -265,7 +266,9 @@ interface ResolvedPatchOperation {
 function resolveOperationTarget(parent: HTMLElement, op: PatchOperation): HTMLElement | null {
   if (op.childSelector === undefined) return parent;
   try {
-    const child = parent.querySelectorAll(op.childSelector)[op.childIndex ?? 0] ?? null;
+    const found = parent.querySelectorAll(op.childSelector);
+    if (op.childCount !== undefined && op.childCount !== found.length) return null;
+    const child = found[op.childIndex ?? 0] ?? null;
     return child && isHTMLElement(child) ? child : null;
   } catch {
     return null;

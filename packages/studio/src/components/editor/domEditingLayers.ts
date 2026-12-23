@@ -175,6 +175,7 @@ export function buildDefaultDomEditTextField(base?: Partial<DomEditTextField>): 
 export interface DomEditChildLocator {
   childSelector: string;
   childIndex: number;
+  childCount?: number;
 }
 
 export function buildTextFieldChildLocator(
@@ -191,8 +192,14 @@ export function buildTextFieldChildLocator(
   if (field.sourceChildIndex == null) return null;
 
   const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
-  if (hfId && field.untouched === keptChild(hfId))
-    return { childSelector: `:scope > [data-hf-id="${hfId}"]`, childIndex: 0 };
+  if (hfId && field.untouched && !/["\\]/.test(hfId)) {
+    const [, at = "0", count = "1"] = /:(\d+):(\d+)"/.exec(field.untouched) ?? [];
+    return {
+      childSelector: `:scope > [data-hf-id="${hfId}"]`,
+      childIndex: Number(at),
+      childCount: Number(count),
+    };
+  }
 
   return {
     childSelector: `:scope > ${field.tagName}`,

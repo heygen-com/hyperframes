@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { replaceRichText } from "@hyperframes/core/rich-text-sanitize";
+import { setMarkupAround } from "@hyperframes/core/rich-text-sanitize";
 import { patchElementInHtml } from "@hyperframes/studio-server/source-mutation";
 import { describe, expect, it } from "vitest";
 import {
@@ -65,7 +65,7 @@ function commit(line: string, change: Change, live: (element: HTMLElement) => vo
   const fields = collectDomEditTextFields(element);
   const next = change(fields);
   const plan = planDomTextCommit(fields, next, next[0]?.value ?? "");
-  replaceRichText(element, plan.change);
+  setMarkupAround(element, plan.change)?.();
   const saved = patchElementInHtml(numbered, { id: "t" }, plan.operations);
   return {
     html: lineIn(saved.html),
@@ -172,6 +172,46 @@ describe("what the design panel does not list stays as it is", () => {
       element.querySelector("br")!.remove(),
     );
     expect(lacksOne.matched).toBe(false);
+  });
+
+  const copyBlue = (element: HTMLElement) =>
+    element.querySelector("span")!.after(element.querySelector("span")!.cloneNode(true));
+
+  it("keeps the line when a script copied a word, and never writes the copy into a neighbour", () => {
+    const line = `Hello ${LISTED} <span>red</span> world`;
+    expect(commit(line, change("Hello ", "New "), copyBlue).file).toBe(
+      line.replace("Hello ", "New "),
+    );
+    const onCopy: Change = (fields) =>
+      fields.map((field, at) => (at === 2 ? { ...field, value: "NEW" } : field));
+    expect(commit(line, onCopy, copyBlue)).toMatchObject({ matched: false, file: asWritten(line) });
+  });
+
+  it("keeps a break whose number is no plain word", () => {
+    const line = `Hello <br data-hf-id="a.b">${LISTED}`;
+    const { html } = commit(line, change("Hello ", "New "));
+    expect(html).toContain("<br>");
+  });
+
+  it("keeps block words through edits one after another", () => {
+    let element!: HTMLElement;
+    commit('<p class="t">Title</p><div class="s">Sub</div>', change("Title", "One"), (el) => {
+      element = el;
+    });
+    expect(element.innerHTML.replace(/ data-hf-[a-z-]+="[^"]*"/g, "")).toBe(
+      '<p class="t">One</p><div class="s">Sub</div>',
+    );
+    expect(collectDomEditTextFields(element).map(({ tagName }) => tagName)).toEqual(["p", "div"]);
+  });
+
+  it("puts a comment back between the words it stood between", () => {
+    const line = "<span>a</span> <!--n--> <span>b</span> <span>c</span> d";
+    const { file } = commit(line, change(" d", " e"), (element) =>
+      Array.from(element.childNodes)
+        .find((node) => node.nodeType === 8)!
+        .remove(),
+    );
+    expect(file.replace(/\s/g, "")).toBe(line.replace(" d", " e").replace(/\s/g, ""));
   });
 
   it.each(["<svg><path></path></svg>", "<style>i{}</style>", "<!--made-->", "<iframe></iframe>"])(
