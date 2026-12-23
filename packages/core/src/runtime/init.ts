@@ -2899,7 +2899,7 @@ export function initSandboxRuntimeModular(): void {
     if (!freesBufferedVideo(el) || mediaNearPlayhead.get(el) !== false || el.readyState === 0)
       return;
     setRuntimePreload(el, "none");
-    withoutOwnTimingRecords(el, () => releaseMedia(el, true));
+    letGo(el, true, state.currentTime);
   };
   const onMediaErrorForProxy = (event: Event) => {
     if (isMediaElement(event.currentTarget)) {
@@ -3250,6 +3250,10 @@ export function initSandboxRuntimeModular(): void {
     const span = sectionWindow(el);
     return (!span || (time >= span.start && time < span.end)) && visibleAt(el, time);
   };
+  const letGo = (el: HTMLMediaElement, whenBuffered: boolean, time: number) => {
+    const outsideItsOwnTime = !visibleForLoad(el, time, timedVisibilityAt());
+    withoutOwnTimingRecords(el, () => releaseMedia(el, whenBuffered, outsideItsOwnTime));
+  };
   const skipFarScenes = createFarSceneSkip((host) =>
     runtimeElementWindow(host, {
       timelineRegistry: window.__timelines ?? {},
@@ -3581,7 +3585,7 @@ export function initSandboxRuntimeModular(): void {
       const holdsPipeline = video
         ? decided || el.readyState > 0 || el.networkState === 2
         : wasPreloading && decided;
-      if (holdsPipeline) withoutOwnTimingRecords(el, () => releaseMedia(el, video || !loadsAhead));
+      if (holdsPipeline) letGo(el, video || !loadsAhead, time);
     } else if (!visible || decided === undefined) {
       // Not a clip a jump lands on: the media sync arms that one, and load() would undo its seek.
       if (visible) preloadMedia(el);
