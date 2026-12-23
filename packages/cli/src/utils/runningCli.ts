@@ -1,4 +1,13 @@
-import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hyperframesConfigDir } from "./configDir.js";
 
@@ -44,11 +53,19 @@ const STARTED = `started ${performance.timeOrigin}`;
 /** When the CLI process `pid` started, as it says itself; null for any other process. */
 export function runningCliStart(pid: number, dir: string = runningDir()): string | null {
   try {
-    const start = readFileSync(join(dir, String(pid)), "utf8");
-    return isAlive(pid) && start.startsWith("started ") ? start : null;
+    const file = join(dir, String(pid));
+    const beating = Date.now() - statSync(file).mtimeMs <= 3 * RUNNING_HEARTBEAT_MS;
+    const start = readFileSync(file, "utf8");
+    return beating && isAlive(pid) && start.startsWith("started ") ? start : null;
   } catch {
     return null;
   }
+}
+
+function beat(dir: string, file: string): void {
+  if (existsSync(file)) return utimesSync(file, new Date(), new Date());
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(file, STARTED, { mode: 0o600 });
 }
 
 let registered = false;
@@ -68,8 +85,7 @@ export function registerRunningCli(
     pruneExitedClis(dir, String(process.pid));
     const heartbeat = setInterval(() => {
       try {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        writeFileSync(file, STARTED, { mode: 0o600 });
+        beat(dir, file);
       } catch {
         /* best-effort */
       }

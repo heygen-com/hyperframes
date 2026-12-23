@@ -103,6 +103,7 @@ export async function testPortOnAllHosts(
 interface HyperframesConfigResponse {
   isHyperframes: boolean;
   pid?: number;
+  wrapperPid?: number;
   projectName: string;
   projectDir: string;
   serverBuildSignature?: string | null;
@@ -235,7 +236,8 @@ async function windowsListenerPid(port: number): Promise<string | null> {
     });
     for (const line of stdout.split(/\r?\n/)) {
       const columns = line.trim().split(/\s+/);
-      if (columns.length < 5 || columns[3] !== "LISTENING") continue;
+      const noForeignAddress = /^(0\.0\.0\.0|\[::\]):0$/.test(columns[2] ?? "");
+      if (columns.length < 5 || !noForeignAddress) continue;
       const local = columns[1] ?? "";
       if (local.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
       const pid = columns[4] ?? "";
@@ -269,6 +271,7 @@ export interface ActiveServer {
    * require `"os"` — see `killActiveServers`.
    */
   pidSource?: "os" | "self-reported";
+  wrapperPid?: number;
   browserGpuMode?: BrowserGpuMode;
   /** The server answered this user's preview-token challenge, so it is a preview this user started. */
   proven?: boolean;
@@ -394,6 +397,7 @@ function identityFrom(
     version: config.version,
     browserGpuMode: config.browserGpuMode,
     proven: config.proven === true,
+    ...(config.proven && config.wrapperPid && { wrapperPid: config.wrapperPid }),
     isViteStudio: config.serverBuildSignature === null,
   };
 }

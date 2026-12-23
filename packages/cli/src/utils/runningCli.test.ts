@@ -12,7 +12,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { RUNNING_STALE_MS, registerRunningCli, registeredAsRunning } from "./runningCli.js";
+import {
+  RUNNING_STALE_MS,
+  registerRunningCli,
+  registeredAsRunning,
+  runningCliStart,
+} from "./runningCli.js";
 
 let dir = "";
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -88,4 +93,13 @@ it("says when this process cannot be put on record, and never throws", () => {
   writeFileSync(notAFolder, "");
   expect(registerRunningCli(join(notAFolder, "running"))).toBe(false);
   expect(registeredAsRunning()).toBe(false);
+});
+
+it("says when a running CLI started, and nothing for a file a dead one left", () => {
+  const running = join(dir, "running");
+  registerRunningCli(running);
+  expect(runningCliStart(process.pid, running)).toBe(`started ${performance.timeOrigin}`);
+  const missedItsBeats = new Date(Date.now() - 91_000);
+  utimesSync(join(running, String(process.pid)), missedItsBeats, missedItsBeats);
+  expect(runningCliStart(process.pid, running)).toBeNull();
 });
