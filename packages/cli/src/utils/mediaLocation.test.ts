@@ -120,12 +120,16 @@ describe("withoutLocation", () => {
     }
   });
 
-  it("keeps a film's value whose name only contains the word", () => {
-    const film = Buffer.from(
-      namedMov().toString("latin1").replace("e.location", "allocation"),
-      "latin1",
-    );
-    expect(withoutLocation(film)).toEqual({ bytes: film, unread: false });
+  it("blanks a film's value under any name that says location", () => {
+    const named = (film: Buffer) =>
+      Buffer.from(
+        film.toString("latin1").replace("quicktime.location", "originalLocation.."),
+        "latin1",
+      );
+    expect(withoutLocation(named(namedMov()))).toEqual({
+      bytes: named(namedMov(true)),
+      unread: false,
+    });
   });
 
   it.each([1, 3, 4, 20])(

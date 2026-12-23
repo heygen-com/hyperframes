@@ -428,7 +428,11 @@ function inNamedValues(look: Look, data: Uint8Array, base: number, meta: Box) {
       look.step();
       const length = viewOf(data).getUint32(at - base);
       if (length < 8 || at + length > keys.end) throw new Unreadable();
-      if (/(?<!al)location/i.test(textAt(data, at - base + 8, Math.min(length - 8, 256))))
+      if (
+        textAt(data, at - base + 8, Math.min(length - 8, 256))
+          .toLowerCase()
+          .includes("location")
+      )
         places.add(number);
       at += length;
     }
