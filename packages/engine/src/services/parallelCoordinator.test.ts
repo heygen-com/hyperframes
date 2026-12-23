@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { stat } from "fs/promises";
 import { availableParallelism, tmpdir, totalmem } from "os";
 import { join } from "path";
 import { getHeapStatistics } from "v8";
@@ -108,7 +109,8 @@ describe("mergeWorkerFrames", () => {
     ).rejects.toThrow("frame_120.jpg");
     const atFailure = [reports.length, readdirSync(out).length];
     expect(reports.length).toBeLessThan(400 - 8);
-    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+    // As many file calls as moves that could still be under way.
+    for (let i = 0; i < 400; i++) await stat(worker);
     expect([reports.length, readdirSync(out).length]).toEqual(atFailure);
   });
 });

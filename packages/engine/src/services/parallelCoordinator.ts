@@ -1536,16 +1536,16 @@ export async function mergeWorkerFrames(
   const move = async () => {
     for (const path of left) {
       const target = join(outputDir, basename(path));
-      await renameUntilRefused(path, target)
-        .catch(() => {
+      try {
+        await renameUntilRefused(path, target).catch(() => {
           renameUntilRefused = rename;
           return retryWindowsHold(() => copyFile(path, target));
-        })
-        .catch((error) => {
-          failure ??= { error };
         });
+        if (!failure) onMoved?.(++moved, paths.length);
+      } catch (error) {
+        failure ??= { error };
+      }
       if (failure) return;
-      onMoved?.(++moved, paths.length);
     }
   };
   // Each stops by itself, so that nothing still moves or reports once this has failed.
