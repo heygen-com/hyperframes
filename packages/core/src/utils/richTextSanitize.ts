@@ -93,7 +93,8 @@ const RESOURCE_FUNCTION = /(?:url|src|image|image-set|cross-fade|element|express
 /** Kept only where the text already had them before the edit. */
 const OWN_TAGS = new Set(["S", "SUB", "SUP", "SMALL"]);
 const OWN_ATTRIBUTE = /^(?:class|title|lang|dir|data-[a-z0-9_-]+)$/;
-/** Each sets properties an edit owns, so the word keeps it only while the edit still sends it. */
+/** Each sets properties an edit owns, so the word keeps it only while the edit still sends it,
+ * or when it holds a variable, which a browser cannot send as single properties. */
 const SHORTHANDS = new Set(["all", "background", "font", "text-decoration"]);
 
 const ELEMENT_NODE = 1;
@@ -275,7 +276,10 @@ function keepOwnStyle(element: Element, own: Element, kept: Map<string, string>)
   if (declarations.some(isDrawnBackground)) sent.add("background");
   setStyle(
     kept,
-    declarationsOf(own).filter(({ property }) => !SHORTHANDS.has(property) || sent.has(property)),
+    declarationsOf(own).filter(
+      ({ property, value }) =>
+        !SHORTHANDS.has(property) || sent.has(property) || /\bvar\(/i.test(value),
+    ),
   );
 }
 
@@ -313,7 +317,7 @@ function setStyle(kept: Map<string, string>, film: Declaration[]): void {
 
 // A string, an unquoted url or a comment; one left open runs to the end, as in CSS.
 const OPAQUE_TEXT =
-  /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|$)|'[^'\\]*(?:\\[\s\S][^'\\]*)*(?:'|$)|url\(\s*[^"'\s)][^)]*(?:\)|$)|\/\*[\s\S]*?(?:\*\/|$)/gi;
+  /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|'[^'\\]*(?:\\[\s\S][^'\\]*)*(?:'|\\?$)|url\(\s*(?!["'\s)])[^)\\]*(?:\\[\s\S][^)\\]*)*(?:\)|\\?$)|\/\*[\s\S]*?(?:\*\/|$)/gi;
 
 /** Every declaration as written, also those no formatting value may use; only for comparing with the film's. */
 function declarationsOf(element: Element): Declaration[] {

@@ -327,6 +327,8 @@ describe.each(PARSERS)("an edit of text the film already styled (%s)", (_name, p
       "color: blue",
       "background-image: url(data:image/png;base64,AA); color: blue",
     ],
+    ["mask: url(a\\)b;c.png); color: red", "color: blue", "mask: url(a\\)b;c.png); color: blue"],
+    ["font: var(--f); color: red", "color: blue", "font: var(--f); color: blue"],
     ["--wordIndex: 2; color: red", "color: blue", "--wordIndex: 2; color: blue"],
     ["--o: {a:1;b:2}; color: red", "color: blue", "--o: {a:1;b:2}; color: blue"],
     [
@@ -381,6 +383,9 @@ it("sanitizes adversarially deep markup without recursive stack growth", () => {
 
 it.each([
   `"${'\\"'.repeat(100_000)}`,
+  `"${'\\"'.repeat(100_000)}\\`,
+  `'${"\\'".repeat(100_000)}\\`,
+  `url(a${"\\)url(a".repeat(30_000)}\\`,
   "/*".repeat(100_000),
   "url(a".repeat(50_000),
   "(".repeat(200_000),
