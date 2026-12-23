@@ -87,13 +87,35 @@ function persistedGroupOf(id: string): string | undefined {
   act(() => {
     vi.advanceTimersByTime(1000);
   });
-  const grid = JSON.stringify(readStudioUiPreferences(undefined, "p1").dockLayout?.grid);
+  const grid = JSON.stringify(readStudioUiPreferences().dockLayout?.grid);
   const groups = [...grid.matchAll(/"views":\[([^\]]*)\]/g)].map((m) => m[1]);
   return groups.find((views) => views.includes(`"${id}"`));
 }
 
+const settle = () => act(() => vi.advanceTimersByTime(1000));
+
+/** Leaves the open project the way a person does, after its layout was saved. */
+function leave() {
+  settle();
+  act(() => root?.unmount());
+  root = null;
+  document.body.innerHTML = "";
+}
+
+function closeAllBut(...kept: string[]) {
+  for (const id of PANEL_IDS.filter((id) => !kept.includes(id)))
+    act(() => useDockLayoutStore.getState().closePanel(id));
+}
+
+const openPanels = () => [...useDockLayoutStore.getState().openPanels].sort();
+
+const forgetOpenPanels = () => {
+  document.cookie = "hf-studio-open-panels=; path=/; max-age=0";
+};
+
 beforeEach(() => {
   localStorage.clear();
+  forgetOpenPanels();
   vi.useFakeTimers();
 });
 
@@ -122,18 +144,6 @@ describe("Dock on React 19", () => {
     }
     expect(host.querySelector('[data-testid="content-slideshow"]')).toBeNull();
     expect(useDockLayoutStore.getState().openPanels).toEqual(new Set(DEFAULT_OPEN));
-  });
-
-  it("persists a layout change per project and reads it back through the schema", () => {
-    mount("p1");
-    act(() => useDockLayoutStore.getState().closePanel("renders"));
-    act(() => {
-      vi.advanceTimersByTime(400);
-    });
-    const stored = readStudioUiPreferences(undefined, "p1").dockLayout;
-    const expected = DEFAULT_OPEN.filter((id) => id !== "renders");
-    expect(Object.keys(stored?.panels ?? {}).sort()).toEqual([...expected].sort());
-    expect(readStudioUiPreferences(undefined, "p2").dockLayout).toBeUndefined();
   });
 
   it("closes a panel and reopens it from the store, becoming its group's visible tab", async () => {
@@ -221,6 +231,140 @@ describe("Dock on React 19", () => {
   });
 });
 
+describe("the panels left open", () => {
+  it("are open in the next project too, also one with an older layout of its own", () => {
+    mount("p2");
+    leave();
+    const older = localStorage.getItem("hf-studio-ui-preferences");
+    localStorage.clear();
+    forgetOpenPanels();
+    localStorage.setItem("hf-studio-ui-preferences:p2", older ?? "");
+
+    mount("p1");
+    closeAllBut("preview", "timeline");
+    leave();
+    mount("p2");
+    expect(openPanels()).toEqual(["preview", "timeline"]);
+    leave();
+    mount("p3");
+    expect(openPanels()).toEqual(["preview", "timeline"]);
+  });
+
+  it("are open on another port, which starts with an empty storage", () => {
+    mount("p1");
+    closeAllBut("preview", "timeline", "layers");
+    leave();
+    localStorage.clear();
+    mount("p2");
+    expect(openPanels()).toEqual(["layers", "preview", "timeline"]);
+  });
+
+  it("win over what another port had saved before", () => {
+    mount("p1");
+    leave();
+    const thisPort = localStorage.getItem("hf-studio-ui-preferences") ?? "";
+    mount("p2");
+    closeAllBut("preview");
+    leave();
+    localStorage.setItem("hf-studio-ui-preferences", thisPort);
+    mount("p1");
+    expect(openPanels()).toEqual(["preview"]);
+  });
+
+  it("keep their places when nothing changed on another port", () => {
+    mount("p1");
+    const preview = dockApi?.getPanel("preview");
+    if (!preview) throw new Error("default layout is missing the preview");
+    act(() => dockApi?.getPanel("layers")?.api.moveTo({ group: preview.group }));
+    leave();
+    mount("p2");
+    expect(persistedGroupOf("layers")).toContain('"preview"');
+  });
+
+  it("open a project whose layout from before this was only its own", () => {
+    mount("p1");
+    closeAllBut("preview", "timeline");
+    leave();
+    const own = localStorage.getItem("hf-studio-ui-preferences") ?? "";
+    localStorage.clear();
+    forgetOpenPanels();
+    localStorage.setItem("hf-studio-ui-preferences:p1", own);
+    mount("p1");
+    expect(openPanels()).toEqual(["preview", "timeline"]);
+  });
+
+  it("come back in full after Reset layout, in every project", () => {
+    mount("p1");
+    closeAllBut("preview");
+    act(() => useDockLayoutStore.getState().resetLayout());
+    leave();
+    mount("p2");
+    expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+  });
+
+  it("leave out the slideshow panel in another project, and keep its place in its own", () => {
+    mount("deck");
+    act(() => useDockLayoutStore.getState().togglePanel("slideshow"));
+    const preview = dockApi?.getPanel("preview");
+    if (!preview) throw new Error("default layout is missing the preview");
+    act(() => dockApi?.getPanel("slideshow")?.api.moveTo({ group: preview.group }));
+    leave();
+    mount("deck");
+    expect(persistedGroupOf("slideshow")).toContain('"preview"');
+    leave();
+    mount("film");
+    expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+  });
+
+  it("are the default when the slideshow panel was the only one another project left open", () => {
+    mount("deck");
+    act(() => useDockLayoutStore.getState().togglePanel("slideshow"));
+    closeAllBut("slideshow");
+    leave();
+    mount("film");
+    expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+  });
+
+  it("stay without a side column hidden from the header, here and on another port", () => {
+    mount("p1");
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
+    leave();
+    mount("p2");
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    leave();
+    localStorage.clear();
+    mount("p2");
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    expect(openPanels()).toContain("compositions");
+  });
+
+  it("still open the dock on a page that may not use cookies", () => {
+    const refuse = () => {
+      throw new DOMException("no cookies here", "SecurityError");
+    };
+    Object.defineProperty(document, "cookie", { get: refuse, set: refuse, configurable: true });
+    try {
+      mount("p1");
+      closeAllBut("preview");
+      leave();
+      mount("p2");
+      expect(openPanels()).toEqual(["preview"]);
+    } finally {
+      Reflect.deleteProperty(document, "cookie");
+    }
+  });
+
+  it("fall back to the default when the saved layout has a panel this version lacks", () => {
+    mount("p1");
+    leave();
+    const saved = localStorage.getItem("hf-studio-ui-preferences") ?? "";
+    localStorage.setItem("hf-studio-ui-preferences", saved.replaceAll('"assets"', '"gone"'));
+    document.cookie = "hf-studio-open-panels=gone; path=/";
+    mount("p1");
+    expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+  });
+});
+
 describe("Dock wiring", () => {
   it("re-applies the side minimums when a panel is dragged to another group", () => {
     mount(null);
@@ -281,6 +425,19 @@ describe("a host's dock", () => {
     const stored = readStudioUiPreferences(undefined, "p1", "host-dock").dockLayout;
     expect(Object.keys(stored?.panels ?? {}).sort()).toEqual(["assets", "preview", "timeline"]);
     expect(readStudioUiPreferences(undefined, "p1").dockLayout).toBeUndefined();
+    expect(readStudioUiPreferences().dockLayout).toBeUndefined();
+    expect(document.cookie).not.toContain("hf-studio-open-panels");
+  });
+
+  it("opens its own default and stores nothing of Studio's, whatever Studio left open", () => {
+    mount("p1");
+    closeAllBut("preview");
+    leave();
+    const studio = [localStorage.getItem("hf-studio-ui-preferences"), document.cookie];
+    mount("p1", {}, hostDock);
+    expect(useDockLayoutStore.getState().openPanels).toEqual(new Set(panels));
+    leave();
+    expect([localStorage.getItem("hf-studio-ui-preferences"), document.cookie]).toEqual(studio);
   });
 
   it("falls back to its default when a stored layout names a panel it lacks", () => {
@@ -288,7 +445,7 @@ describe("a host's dock", () => {
     act(() => {
       vi.advanceTimersByTime(400);
     });
-    const studio = readStudioUiPreferences(undefined, "p1").dockLayout;
+    const studio = readStudioUiPreferences().dockLayout;
     act(() => root?.unmount());
     root = null;
     localStorage.setItem("host-dock:p1", JSON.stringify({ dockLayout: studio }));
