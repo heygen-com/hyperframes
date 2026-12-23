@@ -28,7 +28,8 @@ function handleFrame(
 }
 
 async function startWorker(port: MessagePort): Promise<void> {
-  const cv = await loadOpenCv();
+  // Files were verified on the main thread; abort immediately if missing so workers never stall on a download.
+  const cv = await loadOpenCv(undefined, AbortSignal.abort(new Error("OpenCV files are missing")));
   const cascades = loadFaceCascades(cv);
   port.on("message", (req: DetectRequest) => handleFrame(port, cv, cascades, req));
   port.postMessage({ type: "ready" });

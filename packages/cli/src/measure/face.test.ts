@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import {
@@ -15,6 +16,7 @@ import {
   sampleFrames,
 } from "./face.js";
 import { probeVideo, runFfmpeg } from "./media.js";
+import { OPENCV_DIR } from "./opencv.js";
 import { seedOpenCvFromCache } from "./diff.test-helpers.js";
 
 // A run with the 30 s limit that names this file fails the way execFileSync reports a run its timeout stopped.
@@ -240,6 +242,43 @@ describe.skipIf(!opencv)("faceBoxes", () => {
       stderr.mockRestore();
     }
   });
+
+  it("falls back without waiting when cache files disappear after loading and downloads stall", async () => {
+    const info = probeVideo(video);
+    const ks = [30, 45];
+    const main = await faceBoxesAt(info, ks, { workers: 0 });
+    const realWorkerUrl = pathToFileURL(join(import.meta.dirname, "faceWorker.ts")).href;
+    const stalledDownloadWorker = join(dir, "stalled-download-face-worker.ts");
+    writeFileSync(
+      stalledDownloadWorker,
+      `globalThis.fetch = ((_url, init) => new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) { reject(signal.reason); return; }
+        const hold = setInterval(() => {}, 60_000);
+        signal?.addEventListener("abort", () => { clearInterval(hold); reject(signal.reason); }, { once: true });
+      })) as typeof fetch;
+      void import(${JSON.stringify(realWorkerUrl)});\n`,
+    );
+    const backup = `${OPENCV_DIR}.bak-${process.pid}`;
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(new Error("worker hung on download")), 20_000);
+    renameSync(OPENCV_DIR, backup);
+    try {
+      const fallback = await faceBoxesAt(info, ks, {
+        workers: 2,
+        workerEntry: stalledDownloadWorker,
+        signal: limit.signal,
+      });
+      expect(fallback).toEqual(main);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("OpenCV files are missing"));
+    } finally {
+      clearTimeout(timer);
+      rmSync(OPENCV_DIR, { recursive: true, force: true });
+      renameSync(backup, OPENCV_DIR);
+      stderr.mockRestore();
+    }
+  }, 40_000);
 
   it("stops workers on abort instead of falling back to the main thread", async () => {
     const info = probeVideo(video);
