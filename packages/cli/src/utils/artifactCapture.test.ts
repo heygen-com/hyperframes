@@ -168,19 +168,24 @@ it("reads nothing while an agent's turn is open, and leaves the turn whole", asy
   expect(looks).toBe(0);
   await withOwner(f.dir, async (_, open) => expect(open?.id).toBe(id));
 });
-it("starts no history for another project that took the folder while it read", async () => {
-  const f = await leftFilm({ "a.mp4": LARGE });
-  const moved = `${f.dir}-moved`;
-  roots.push(moved);
-  await readLeftFiles(f.dir, async () => {
-    if (existsSync(moved)) return false;
-    renameSync(f.dir, moved);
-    mkdirSync(f.dir);
-    writeFileSync(join(f.dir, "index.html"), "<html>another</html>");
-    return false;
-  });
-  expect(readdirSync(f.dir)).toEqual(["index.html"]);
-});
+// Windows moves no folder while a file in it is open, and gets no reader.
+const isWindows = process.platform === "win32";
+it.skipIf(isWindows)(
+  "starts no history for another project that took the folder while it read",
+  async () => {
+    const f = await leftFilm({ "a.mp4": LARGE });
+    const moved = `${f.dir}-moved`;
+    roots.push(moved);
+    await readLeftFiles(f.dir, async () => {
+      if (existsSync(moved)) return false;
+      renameSync(f.dir, moved);
+      mkdirSync(f.dir);
+      writeFileSync(join(f.dir, "index.html"), "<html>another</html>");
+      return false;
+    });
+    expect(readdirSync(f.dir)).toEqual(["index.html"]);
+  },
+);
 it("answers as ever when no reader can be started", async () => {
   const f = await leftFilm({ "a.mp4": LARGE });
   historyDeps.startLeftReader = () => Promise.reject(new Error("EISDIR"));
