@@ -52,9 +52,9 @@ const FORMATTING_STYLE_PROPS = new Set([
 /**
  * Attributes a formatting tag may carry.
  *
- * The identity a text layer is tracked by. Everything else is dropped: a
- * contenteditable is a paste target, and an event handler or an id that
- * shadows a composition's own is not formatting.
+ * The identity a text layer is tracked by. Everything else must have been there
+ * before the edit: an event handler or an id that shadows a composition's own
+ * is not formatting.
  */
 const FORMATTING_ATTRS = new Set(["data-hf-text-key", "data-hf-id"]);
 
@@ -88,8 +88,20 @@ const OPAQUE_TAGS = new Set([
 const UNSAFE_VALUE = /javascript:|vbscript:|@import|<\//i;
 const RESOURCE_FUNCTION = /(?:url|src|image|image-set|cross-fade|element|expression)\(/i;
 
+/** Kept only where the text already had them before the edit. */
+const OWN_TAGS = new Set(["S", "SUB", "SUP", "SMALL"]);
+const OWN_ATTRIBUTE = /^(?:class|title|lang|dir|data-[a-z0-9_-]+)$/;
+
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
+
+interface FilmText {
+  byHfId: Map<string, Element>;
+  tags: Set<string>;
+  classes: Set<string>;
+  ids: Set<string>;
+  written: Set<Element>;
+}
 
 type SanitizerFrame =
   | { phase: "visit"; node: Node }
@@ -123,13 +135,15 @@ function isElementNode(node: Node): node is Element {
  *
  * The element itself is never touched, only what is inside it. Callers own the
  * element, and it is the composition's, not the editor's, to rewrite.
+ * What `before`, its copy from before the edit, held stays.
  *
  * When the children came from untrusted markup, callers must parse that markup
  * into an inert document (for example linkedom or a detached DOMParser document)
  * first. Never assign untrusted HTML to a live DOM element and then call this
  * function: active content can run before sanitization begins.
  */
-export function sanitizeRichTextChildren(parent: Element): void {
+export function sanitizeRichTextChildren(parent: Element, before?: Element): void {
+  const film = before && filmTextIn(before);
   const pending: SanitizerFrame[] = Array.from(
     parent.childNodes,
     (node): SanitizerFrame => ({ phase: "visit", node }),
@@ -139,8 +153,7 @@ export function sanitizeRichTextChildren(parent: Element): void {
   // exhaust either the server or browser call stack.
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     if (frame.phase === "sanitize") {
-      if (!FORMATTING_TAGS.has(frame.tag)) unwrap(frame.element);
-      else stripAttributes(frame.element);
+      finish(frame.element, frame.tag, film);
       continue;
     }
 
@@ -176,18 +189,96 @@ function unwrap(element: Element): void {
   parent.removeChild(element);
 }
 
-/** Leave a kept tag with a filtered style attribute and its identity, no more. */
-function stripAttributes(element: Element): void {
-  const style = element.getAttribute("style");
-  for (const name of Array.from(element.getAttributeNames())) {
-    const value = element.getAttribute(name) ?? "";
-    if (isRichTextFormattingAttribute(name, value)) continue;
-    element.removeAttribute(name);
+function filmTextIn(before: Element): FilmText {
+  const film: FilmText = {
+    byHfId: new Map(),
+    tags: new Set(),
+    classes: new Set(),
+    ids: new Set(),
+    written: new Set(),
+  };
+  const repeated = new Set<string>();
+  for (const element of Array.from(before.querySelectorAll("*"))) {
+    const tag = element.tagName.toUpperCase();
+    if (OWN_TAGS.has(tag)) film.tags.add(tag);
+    for (const name of classesOf(element)) film.classes.add(name);
+    const id = element.getAttribute("id");
+    if (id) film.ids.add(id);
+    const hfId = element.getAttribute("data-hf-id");
+    if (!hfId) continue;
+    if (film.byHfId.has(hfId)) repeated.add(hfId);
+    film.byHfId.set(hfId, element);
   }
-  if (style === null) return;
-  const safe = filterStyle(style);
-  if (safe) element.setAttribute("style", safe);
-  else element.removeAttribute("style");
+  for (const hfId of repeated) film.byHfId.delete(hfId);
+  return film;
+}
+
+const classesOf = (element: Element) =>
+  (element.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+
+function finish(element: Element, tag: string, film: FilmText | undefined): void {
+  if (!FORMATTING_TAGS.has(tag) && !film?.tags.has(tag)) return unwrap(element);
+  const kept = allowedAttributes(element);
+  const own = film?.byHfId.get(kept.get("data-hf-id") ?? "");
+  if (film && own) keepOwn(element, own, film, kept);
+  else if (film) keepKnownLook(element, film, kept);
+  writeAttributes(element, kept);
+}
+
+function allowedAttributes(element: Element): Map<string, string> {
+  const kept = new Map<string, string>();
+  for (const name of element.getAttributeNames()) {
+    const value = element.getAttribute(name) ?? "";
+    if (isRichTextFormattingAttribute(name, value)) kept.set(name, value);
+  }
+  const style = filterStyle(element.getAttribute("style") ?? "");
+  if (style) kept.set("style", style);
+  return kept;
+}
+
+function writeAttributes(element: Element, kept: Map<string, string>): void {
+  for (const name of element.getAttributeNames())
+    if (!kept.has(name)) element.removeAttribute(name);
+  for (const [name, value] of kept)
+    if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+}
+
+/** For a word the file has not numbered, or one the edit made. */
+function keepKnownLook(element: Element, film: FilmText, kept: Map<string, string>): void {
+  const classes = classesOf(element).filter((name) => film.classes.has(name));
+  if (classes.length > 0) kept.set("class", classes.join(" "));
+  claimId(element.getAttribute("id"), film, kept);
+}
+
+function keepOwn(element: Element, own: Element, film: FilmText, kept: Map<string, string>): void {
+  for (const { name, value } of Array.from(own.attributes))
+    if (OWN_ATTRIBUTE.test(name)) kept.set(name, value);
+  const style = own.getAttribute("style");
+  if (style !== null) {
+    const untouched = style === element.getAttribute("style");
+    kept.set("style", untouched ? style : styleOver(style, kept.get("style")));
+  }
+  if (film.written.has(own)) {
+    // A line break inside a word makes two of it, and only one can be the word the film knows.
+    for (const name of FORMATTING_ATTRS) kept.delete(name);
+    return;
+  }
+  film.written.add(own);
+  claimId(own.getAttribute("id"), film, kept);
+}
+
+function claimId(id: string | null, film: FilmText, kept: Map<string, string>): void {
+  if (id && film.ids.delete(id)) kept.set("id", id);
+}
+
+function styleOver(own: string, edited = ""): string {
+  const declarations = splitDeclarations(own);
+  if (!declarations) return own;
+  const propertyOf = (declaration: string) =>
+    declaration.slice(0, declaration.indexOf(":")).trim().toLowerCase();
+  const set = new Set((splitDeclarations(edited) ?? []).map(propertyOf));
+  const rest = declarations.filter((declaration) => !set.has(propertyOf(declaration)));
+  return [...rest.map((declaration) => declaration.trim()), edited].filter(Boolean).join("; ");
 }
 
 /** Keep only the allowlisted declarations, and only if their values are inert. */

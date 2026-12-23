@@ -391,8 +391,9 @@ export function patchElementInHtml(
       // can actually judge, and linkedom never runs anything it parses.
       case "rich-text":
         if (op.value != null) {
+          const before = opTarget.cloneNode(true) as Element;
           opTarget.innerHTML = op.value;
-          sanitizeRichTextChildren(opTarget);
+          sanitizeRichTextChildren(opTarget, before);
           stampNewChildIds(opTarget);
         }
         break;
