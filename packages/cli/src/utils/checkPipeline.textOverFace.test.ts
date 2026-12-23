@@ -8,6 +8,7 @@ import { createPageDriver } from "./checkBrowser.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
 import type { CheckAuditDriver, TextOverVideoCandidate } from "./checkTypes.js";
 import type { VideoInfo } from "../measure/media.js";
+import { faceDetectorLoads } from "./textOverFace.js";
 
 const mocks = vi.hoisted(() => ({
   faceBoxesAt: vi.fn(),
@@ -89,6 +90,7 @@ describe("text_over_face in the check grid", () => {
     mocks.loadFaceDetector.mockResolvedValue({});
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     mocks.faceBoxesAt.mockReset();
     mocks.loadFaceDetector.mockReset();
@@ -223,7 +225,11 @@ describe("text_over_face in the check grid", () => {
     });
 
     it("is left alone with --no-faces, and the report says so", async () => {
-      expect(await run({ faces: false }, [0, 2, 3, 9])).toMatchObject({ seen: [], found: [] });
+      expect(await run({ faces: false }, [0, 2, 3, 9])).toEqual({
+        seen: [],
+        found: [],
+        faceCheck: { ran: false, reason: "--no-faces" },
+      });
       const { faceCheck } = await runAuditGrid(
         driver({ collectTextOverVideo: async () => [title(1)] }),
         { ...OPTIONS, at: [1], faces: false },
@@ -262,7 +268,11 @@ describe("text_over_face in the check grid", () => {
     });
 
     it("is left alone when the person picked the times", async () => {
-      expect(await run({ at: [1] }, [0, 2, 3, 9])).toMatchObject({ seen: [], found: [] });
+      expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({
+        seen: [],
+        found: [],
+        faceCheck: { ran: true, candidates: 0, faces: 0 },
+      });
     });
   });
 
@@ -286,6 +296,29 @@ describe("text_over_face in the check grid", () => {
     expect(given?.aborted).toBe(false);
     stop.abort();
     expect(given?.aborted).toBe(true);
+  });
+
+  it("gives up on a detector that never answers after 30 s, and at once when the check stops", async () => {
+    vi.useFakeTimers();
+    mocks.loadFaceDetector.mockImplementation(
+      (signal: AbortSignal) =>
+        new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    let answer: boolean | undefined;
+    const silent = faceDetectorLoads().then((loads) => (answer = loads));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await silent).toBe(false);
+
+    const stop = new AbortController();
+    const stopped = faceDetectorLoads(stop.signal);
+    stop.abort();
+    expect(await stopped).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not load the detector when no text is in front of a video", async () => {

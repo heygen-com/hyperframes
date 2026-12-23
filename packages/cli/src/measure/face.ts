@@ -118,13 +118,13 @@ export async function faceBoxes(
   return faceBoxesAt(info, sampleFrames(info.fps, start, end, samples), opts);
 }
 
+export const loadFaceDetector = (signal?: AbortSignal) =>
+  loadOpenCv((m) => console.error(m), signal);
+
 /**
  * The faces of frames `ks` (ascending indices) as [x, y, w, h] shares of the frame. `minFace` is the smallest face
  * looked for as a share of the frame's height (default FACE_MIN; 0 looks down to the cascades' 20 px, for crowds).
  */
-export const loadFaceDetector = (signal?: AbortSignal) =>
-  loadOpenCv((m) => console.error(m), signal);
-
 export async function faceBoxesAt(
   info: VideoInfo,
   ks: number[],
