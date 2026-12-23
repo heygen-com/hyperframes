@@ -181,6 +181,7 @@ import {
   captureActivity,
   type MemorySampler,
   reportExtractProgress,
+  reportFilmWalkProgress,
   updateJobStatus,
   audioWaitReporter,
   AUDIO_STAGE,
@@ -3899,8 +3900,13 @@ async function executeRenderPipeline(input: {
             job.config.fps,
             probeResult.duration,
             log,
+            (done, total) => {
+              assertNotAborted();
+              reportFilmWalkProgress(job, "boxes", done, total, onProgress);
+            },
           )
         : undefined;
+    assertNotAborted();
 
     perfStages.browserProbeMs = probeResult.browserProbeMs;
     perfStages.compileMs = Date.now() - stage1Start;
