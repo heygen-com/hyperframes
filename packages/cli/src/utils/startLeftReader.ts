@@ -22,7 +22,6 @@ export function commandStarts(home: string, pid = process.pid): () => void {
   return () => rmSync(file, { force: true });
 }
 
-/** Whether any command that left files in the history at `home` still runs. */
 export function commandStillRuns(home: string): boolean {
   try {
     return readdirSync(commandsAt(home)).some(isRunning);
