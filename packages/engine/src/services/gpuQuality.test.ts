@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
-import { getCachedGpuEncoder, type GpuEncoder } from "../utils/gpuEncoder.js";
+import {
+  getCachedGpuEncoder,
+  getCachedNvencPresets,
+  type GpuEncoder,
+} from "../utils/gpuEncoder.js";
 import { buildEncoderArgs } from "./chunkEncoder.js";
 import { buildStreamingArgs } from "./streamingEncoder.js";
 
@@ -13,6 +17,7 @@ const FPS = { num: 30, den: 1 };
 const SOURCE = ["-f", "lavfi", "-t", "1"];
 const PICTURE = "testsrc2=size=1280x720:rate=30,noise=alls=20:allf=t:all_seed=1,format=yuv420p";
 const encoder: GpuEncoder = await getCachedGpuEncoder();
+const presets = encoder === "nvenc" ? await getCachedNvencPresets() : undefined;
 
 function ffmpeg(args: string[], input?: Buffer): { stdout: Buffer; stderr: string } {
   const run = spawnSync(getFfmpegBinary(), args, { input, maxBuffer: 1 << 28 });
@@ -28,8 +33,8 @@ function psnr(file: string, lossless: string): number {
   return average === "inf" ? Infinity : Number(average);
 }
 
-// Needs a machine with a GPU encoder; what the others are sent is pinned in gpuEncoder.test.ts.
-describe.skipIf(!encoder)(`a film encoded with ${encoder}`, () => {
+// Needs a machine with a GPU encoder. Apple's gets a bitrate, not a quality.
+describe.skipIf(!encoder || encoder === "videotoolbox")(`a film encoded with ${encoder}`, () => {
   let dir = "";
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-gpu-quality-"));
@@ -42,7 +47,9 @@ describe.skipIf(!encoder)(`a film encoded with ${encoder}`, () => {
   it("looks better at quality 0 than at 18, from files", () => {
     const encode = (quality: number, gpu: GpuEncoder) => {
       const file = join(dir, `files-${gpu}-${quality}.mp4`);
-      ffmpeg(buildEncoderArgs({ ...options, quality, useGpu: gpu !== null }, source, file, gpu));
+      ffmpeg(
+        buildEncoderArgs({ ...options, quality, useGpu: gpu !== null }, source, file, gpu, presets),
+      );
       return file;
     };
     const lossless = encode(0, null);
@@ -54,7 +61,10 @@ describe.skipIf(!encoder)(`a film encoded with ${encoder}`, () => {
     const frames = ffmpeg([...source, ...jpegs]).stdout;
     const encode = (quality: number, gpu: GpuEncoder) => {
       const file = join(dir, `streamed-${gpu}-${quality}.mp4`);
-      ffmpeg(buildStreamingArgs({ ...options, quality, useGpu: gpu !== null }, file, gpu), frames);
+      ffmpeg(
+        buildStreamingArgs({ ...options, quality, useGpu: gpu !== null }, file, gpu, presets),
+        frames,
+      );
       return file;
     };
     const lossless = encode(0, null);

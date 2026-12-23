@@ -170,7 +170,7 @@ export function getGpuEncoderName(encoder: GpuEncoder, codec: "h264" | "h265"): 
   }
 }
 
-/** nvenc, qsv and vaapi read 0 as "not set" and take their own default, so their best is 1. */
+/** nvenc, qsv and vaapi read 0 as "not set" and take their own default, so 0 is sent as 1. */
 export function gpuQualityArgs(
   encoder: Exclude<ConcreteGpuEncoder, "videotoolbox">,
   quality: number,
