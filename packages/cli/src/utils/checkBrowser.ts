@@ -1765,12 +1765,12 @@ async function seekGridInPage<T>(
   read: (time: number) => T,
 ): Promise<T[]> {
   const waitForCompletion = Reflect.get(window, "__hfWaitForSeekCompletion");
-  // A timer set from a message is never clamped to 4 ms, and runs after the ones the seek queued.
-  const { port1, port2 } = new MessageChannel();
-  const queuedTasks = () =>
+  // A timer set from a message is never clamped to 4 ms; its 1 ms lets the page's own short timers go first.
+  const channel = grid.runsQueuedTasks ? new MessageChannel() : undefined;
+  const queuedTasks = (ports: MessageChannel) =>
     new Promise<void>((done) => {
-      port1.onmessage = () => setTimeout(done);
-      port2.postMessage(null);
+      ports.port1.onmessage = () => setTimeout(done, 1);
+      ports.port2.postMessage(null);
     });
   const samples: T[] = [];
   const startedAt = performance.now();
@@ -1784,11 +1784,11 @@ async function seekGridInPage<T>(
         { videoFrames: grid.videoFrames, timeoutMs },
       ]);
     }
-    if (grid.runsQueuedTasks) await queuedTasks();
+    if (channel) await queuedTasks(channel);
     samples.push(read(time));
     if (performance.now() - startedAt >= (grid.yieldAfterMs ?? Infinity)) break;
   }
-  port1.close();
+  channel?.port1.close();
   return samples;
 }
 
