@@ -91,15 +91,20 @@ describe("a cut saved a millisecond apart", () => {
   });
 
   it.each([
-    ["longer than it", video("a", 0, 2)],
-    ["without a length", '<video class="a" data-start="0"></video>'],
-    ["that writes only a later end", '<video class="a" data-start="0" data-end="2"></video>'],
-    ["beside a scene", scene("x", 1.6, "<img>") + video("a", 0, 1.6)],
-  ])("holds a timed wrapper around a video %s", (_, body) => {
+    ["a video longer than it", video("a", 0, 2)],
+    ["a picture without times", "<img>"],
+    ["two videos after each other", video("a", 0, 0.8) + video("c", 0.8, 0.8)],
+    ["a video and a title that is over", video("a", 0, 1.6) + timed("h1", "title", 0, 1)],
+  ])("holds a timed wrapper around %s", (_, body) => {
     const html = scene("main", 6, timed("div", "w", 0, 1.6, 0, body) + video("b", 1.61, 1));
-    const held = closeRoundedCuts(html);
-    expect(windowOf(held, "w").end).toBe(1.61);
-    expect(held).not.toMatch(/class="x"[^>]*data-duration="1\.61"/);
+    expect(windowOf(closeRoundedCuts(html), "w").end).toBe(1.61);
+  });
+
+  it("holds a video in a wrapper with a scene, but neither the wrapper nor the scene", () => {
+    const body = scene("x", 1.6, "<img>") + video("a", 0, 1.6);
+    const film = scene("main", 6, timed("div", "w", 0, 1.6, 0, body) + video("b", 1.61, 1));
+    const held = closeRoundedCuts(film);
+    expect(["w", "x"].map((id) => windowOf(held, id).end)).toEqual([1.6, 1.6]);
   });
 
   it.each([
@@ -167,20 +172,33 @@ describe("a page that keeps its times, byte for byte", () => {
       '<div data-composition-src="x.html" data-start="0" data-duration="1.6"><img></div>' +
         video("b", 1.61, 1),
     ],
-    [
-      "a wrapper whose picture ends before it",
-      timed("div", "w", 0, 1.6, 0, video("a", 0, 1)) + video("b", 1.61, 1),
-    ],
-    [
-      "a wrapper whose picture writes only an end, before it",
-      timed("div", "w", 0, 1.6, 0, '<video data-start="0" data-end="1"></video>') +
-        video("b", 1.61, 1),
-    ],
-    [
-      "a wrapper whose picture starts after another clip",
+    ...(
+      [
+        ["whose picture ends before it", video("a", 0, 1)],
+        ["whose picture starts after it", video("a", 2, 1)],
+        ["whose picture writes only an end", '<video data-start="0" data-end="1"></video>'],
+        ["whose picture writes an end and no start", '<img data-end="1.6">'],
+        ["whose picture kept only the end it once had", '<img data-hf-authored-end="0.5">'],
+        ["with a scene mounted from a file", '<div data-composition-file="x.html"><img></div>'],
+        ["whose picture writes only a start", '<video data-start="0"></video>'],
+        ["whose picture starts after another clip", '<img data-start="t" data-duration="0.6">'],
+        ["whose title ends with it", "<img>" + timed("h1", "title", 0, 1.6)],
+        ["with a wrapper that ends with it", timed("div", "in", 0, 1.6, 0, video("a", 0, 1))],
+      ] as const
+    ).map(([name, body]) => [
+      `a wrapper ${name}`,
       '<h1 id="t" data-start="0" data-duration="1"></h1>' +
-        timed("div", "w", 0, 1.6, 0, '<img data-start="t" data-duration="0.6">') +
+        timed("div", "w", 0, 1.6, 0, body) +
         video("b", 1.61, 1),
+    ]),
+    [
+      "a wrapper in a later scene whose picture's end counts from the film's start",
+      video("base", 0, 6) +
+        scene(
+          "x",
+          4,
+          timed("div", "w", 0, 1.6, 0, '<img data-start="0" data-end="3.6">') + video("b", 1.61, 1),
+        ).replace('data-start="0"', 'data-start="2"'),
     ],
     ["a title before the next one", timed("h1", "a", 0, 0.999) + timed("h1", "b", 1, 1)],
     ["a sound that ends before a picture", timed("audio", "a", 0, 0.999) + video("b", 1, 1)],
