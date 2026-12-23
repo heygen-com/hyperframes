@@ -1,0 +1,18 @@
+All of this… is just ONE block. 🧩
+Five blocks, one feedback loop, one feedforward path, one transfer function.
+
+Six moves, always in this order:
+1. Parallel paths add: G₂ ∥ G₄ = G₂ + G₄
+2. Slide the pickoff point past G₃: the tapped signal is G₃ times bigger, so H₁ becomes H₁ / G₃
+3. Series blocks multiply: (G₂ + G₄) · G₃ = N
+4. Feedback loop: N / (1 + N·H), and N·H = (G₂ + G₄)·H₁
+5. Series with G₁
+
+T = C/R = G₁G₃(G₂ + G₄) / (1 + (G₂ + G₄)H₁)
+
+Rule of thumb: parallel adds, series multiplies, a pickoff moved past a block gets divided by that block, negative feedback divides by one plus the loop gain.
+(All feedback is negative. The result is checked against a direct solve of the signal equations.)
+
+Quiz: what does T become if G₄ = 0? 👇
+
+#controlsystems #blockdiagram #transferfunction #controlengineering #MAEAcademy
