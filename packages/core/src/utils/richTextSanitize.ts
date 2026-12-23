@@ -266,26 +266,36 @@ function keepKnownLook(element: Element, film: FilmText, kept: Map<string, strin
   if (id && film.ids.delete(id)) kept.set("id", id);
 }
 
-function keepOwn(element: Element, own: Element, film: FilmText, kept: Map<string, string>): void {
+function keepOwnStyle(element: Element, own: Element, kept: Map<string, string>): void {
   const style = own.getAttribute("style");
-  if (style !== null && style === element.getAttribute("style")) kept.set("style", style);
-  else {
-    const sent = new Set(declarationsOf(element).map(({ property }) => property));
-    setStyle(
-      kept,
-      declarationsOf(own).filter(({ property }) => !SHORTHANDS.has(property) || sent.has(property)),
-    );
-  }
+  if (style === null) return;
+  if (style === element.getAttribute("style")) return void kept.set("style", style);
+  const declarations = declarationsOf(element);
+  const sent = new Set(declarations.map(({ property }) => property));
+  if (declarations.some(isDrawnBackground)) sent.add("background");
+  setStyle(
+    kept,
+    declarationsOf(own).filter(({ property }) => !SHORTHANDS.has(property) || sent.has(property)),
+  );
+}
+
+function keepOwn(element: Element, own: Element, film: FilmText, kept: Map<string, string>): void {
+  keepOwnStyle(element, own, kept);
   if (film.written.has(own)) {
     // A line break inside a word makes two of it, and only one can be the word the film knows.
     for (const name of FORMATTING_ATTRS) kept.delete(name);
-    kept.set("class", own.getAttribute("class") ?? "");
+    const look = own.getAttribute("class");
+    if (look) kept.set("class", look);
     return;
   }
   film.written.add(own);
   for (const { name, value } of Array.from(own.attributes))
     if (name === "id" || OWN_ATTRIBUTE.test(name)) kept.set(name, value);
 }
+
+// The design panel sends a word's background as its longhands.
+const isDrawnBackground = ({ property, value }: Declaration) =>
+  property === "background-image" && !/^(?:none|initial|)$/i.test(value);
 
 interface Declaration {
   property: string;
@@ -301,28 +311,30 @@ function setStyle(kept: Map<string, string>, film: Declaration[]): void {
   if (style) kept.set("style", style);
 }
 
-const STRING_OR_COMMENT = /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\/\*[\s\S]*?\*\//g;
+// A string, an unquoted url or a comment; one left open runs to the end, as in CSS.
+const OPAQUE_TEXT =
+  /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|$)|'[^'\\]*(?:\\[\s\S][^'\\]*)*(?:'|$)|url\(\s*[^"'\s)][^)]*(?:\)|$)|\/\*[\s\S]*?(?:\*\/|$)/gi;
 
 /** Every declaration as written, also those no formatting value may use; only for comparing with the film's. */
 function declarationsOf(element: Element): Declaration[] {
-  const style = (element.getAttribute("style") ?? "").replace(STRING_OR_COMMENT, (text) =>
+  const style = (element.getAttribute("style") ?? "").replace(OPAQUE_TEXT, (text) =>
     text.startsWith("/*") ? " " : text,
   );
-  const bare = style.replace(STRING_OR_COMMENT, (text) => "_".repeat(text.length));
+  const bare = style.replace(OPAQUE_TEXT, (text) => "_".repeat(text.length));
   const ends: number[] = [];
   let depth = 0;
   for (let at = 0; at < bare.length; at += 1) {
-    if (bare[at] === "(") depth += 1;
-    else if (bare[at] === ")") depth = Math.max(0, depth - 1);
+    if ("({[".includes(bare[at]!)) depth += 1;
+    else if (")}]".includes(bare[at]!)) depth = Math.max(0, depth - 1);
     else if (bare[at] === ";" && depth === 0) ends.push(at);
   }
   return [...ends, bare.length].flatMap((end, index) => {
     const text = style.slice(index === 0 ? 0 : ends[index - 1]! + 1, end);
     const colon = text.indexOf(":");
     if (colon === -1) return [];
-    return [
-      { property: text.slice(0, colon).trim().toLowerCase(), value: text.slice(colon + 1).trim() },
-    ];
+    const name = text.slice(0, colon).trim();
+    const property = name.startsWith("--") ? name : name.toLowerCase();
+    return [{ property, value: text.slice(colon + 1).trim() }];
   });
 }
 

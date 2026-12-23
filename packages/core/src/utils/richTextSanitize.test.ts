@@ -327,6 +327,23 @@ describe.each(PARSERS)("an edit of text the film already styled (%s)", (_name, p
       "color: blue",
       "background-image: url(data:image/png;base64,AA); color: blue",
     ],
+    ["--wordIndex: 2; color: red", "color: blue", "--wordIndex: 2; color: blue"],
+    ["--o: {a:1;b:2}; color: red", "color: blue", "--o: {a:1;b:2}; color: blue"],
+    [
+      "mask: url(https://a/*x*/b.png); color: red",
+      "color: blue",
+      "mask: url(https://a/*x*/b.png); color: blue",
+    ],
+    [
+      "background: linear-gradient(red, blue); color: red",
+      "background-image: linear-gradient(red, blue); color: blue",
+      "background: linear-gradient(red, blue); color: blue",
+    ],
+    [
+      "background: linear-gradient(red, blue); color: red",
+      "background-image: none; color: red",
+      "color: red",
+    ],
   ])("takes what the edit set or removed: %s, sent as %s", (own, sent, written) => {
     const film = `<span class="w" style="${own}" data-hf-id="hf-1">x</span>`;
     const host = parse(edited(film, film.replace(own, sent)));
@@ -360,6 +377,30 @@ it("sanitizes adversarially deep markup without recursive stack growth", () => {
   const host = parseWithLinkedom(`${"<b>".repeat(depth)}x${"</b>".repeat(depth)}`);
 
   expect(() => sanitizeRichTextChildren(host)).not.toThrow();
+});
+
+it.each([
+  `"${'\\"'.repeat(100_000)}`,
+  "/*".repeat(100_000),
+  "url(a".repeat(50_000),
+  "(".repeat(200_000),
+])("reads a style that is never closed quickly", (style) => {
+  const host = parseWithLinkedom('<span data-hf-id="hf-1">x</span>');
+  const film = parseWithLinkedom('<span data-hf-id="hf-1" style="color: red">x</span>');
+  host.firstElementChild?.setAttribute("style", style);
+  const startedAt = performance.now();
+  sanitizeRichTextChildren(host, film);
+  expect(performance.now() - startedAt).toBeLessThan(2_000);
+});
+
+it("keeps a word whose style holds a very large image", () => {
+  const style = `background-image: url("data:image/png;base64,${"A".repeat(20_000_000)}"); color: red`;
+  const film = parseWithLinkedom('<span data-hf-id="hf-1">x</span>');
+  film.firstElementChild?.setAttribute("style", style);
+  const host = parseWithLinkedom('<span data-hf-id="hf-1" style="color: blue">x</span>');
+  sanitizeRichTextChildren(host, film);
+  const written = host.firstElementChild?.getAttribute("style") ?? "";
+  expect(written.endsWith('AAA"); color: blue')).toBe(true);
 });
 
 describe("isRichTextFormattingTag", () => {
