@@ -147,9 +147,10 @@ function restoreOrBuild(api: DockviewApi, projectId: string | null, options: Doc
   const saved = readSavedDock(projectId, options.panels, options.storageKey);
   const { openElsewhere } = saved;
   if (openElsewhere) {
-    buildEditLayout(api, options.dockWidth(), openElsewhere);
-    const closed = panelsInZone("center").filter((id) => !openElsewhere.includes(id));
-    for (const id of closed) closePanel(api, id);
+    const { open, hidden } = openElsewhere;
+    buildEditLayout(api, options.dockWidth(), open);
+    for (const id of panelsInZone("center")) if (!open.includes(id)) closePanel(api, id);
+    for (const id of hidden) api.getPanel(id)?.group.api.setVisible(false);
     return;
   }
   if (!restoreLayout(api, saved)) buildEditLayout(api, options.dockWidth(), options.panels);
@@ -206,7 +207,8 @@ function Root({
       const persist = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
-          saveDock(api.toJSON(), projectId, storageKey);
+          const { zonesPersonLeftVisible } = useDockLayoutStore.getState();
+          saveDock(api.toJSON(), projectId, zonesPersonLeftVisible, storageKey);
         }, PERSIST_DEBOUNCE_MS);
       };
       // dockview does not fire onDidLayoutChange for add/remove/activate,

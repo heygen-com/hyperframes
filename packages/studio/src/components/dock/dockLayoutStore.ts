@@ -30,11 +30,13 @@ export interface DockSnapshot {
 }
 
 type LastActive = Partial<Record<PanelZone, PanelId>>;
+export type ZonesPersonLeftVisible = Partial<Record<PanelZone, boolean | undefined>>;
 
 interface DockLayoutState extends DockSnapshot {
   controller: DockController | null;
   panels: readonly PanelId[];
   lastActive: LastActive;
+  zonesPersonLeftVisible: ZonesPersonLeftVisible;
   /** An activation requested before the dock mounted; Dock.Root applies it on ready. */
   pendingActivation: PanelId | null;
   attach: (controller: DockController, panels?: readonly PanelId[]) => void;
@@ -44,7 +46,7 @@ interface DockLayoutState extends DockSnapshot {
   activatePanel: (id: PanelId) => void;
   closePanel: (id: PanelId) => void;
   togglePanel: (id: PanelId) => void;
-  setZoneVisible: (zone: PanelZone, visible: boolean) => void;
+  setZoneVisible: (zone: PanelZone, visible: boolean, byStudio?: boolean) => void;
   resetLayout: () => void;
 }
 
@@ -55,9 +57,10 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   visiblePanels: new Set(PANEL_IDS),
   activePanel: null,
   lastActive: {},
+  zonesPersonLeftVisible: {},
   pendingActivation: null,
   attach: (controller, panels = PANEL_IDS) => set({ controller, panels }),
-  detach: () => set({ controller: null, lastActive: {} }),
+  detach: () => set({ controller: null, lastActive: {}, zonesPersonLeftVisible: {} }),
   sync: (snapshot) =>
     set((state) => {
       const lastActive = { ...state.lastActive };
@@ -80,6 +83,12 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
       set({ pendingActivation: id });
       return;
     }
+    set((state) => ({
+      zonesPersonLeftVisible: {
+        ...state.zonesPersonLeftVisible,
+        [PANEL_DEFINITIONS[id].zone]: undefined,
+      },
+    }));
     controller.setGroupVisible(id, true);
     controller.activate(id);
   },
@@ -89,13 +98,20 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
     if (openPanels.has(id)) closePanel(id);
     else activatePanel(id);
   },
-  setZoneVisible: (zone, visible) => {
-    const { controller, openPanels } = get();
-    for (const id of panelsInZone(zone)) {
-      if (openPanels.has(id)) controller?.setGroupVisible(id, visible);
-    }
+  setZoneVisible: (zone, visible, byStudio = false) => {
+    const { controller, openPanels, visiblePanels, zonesPersonLeftVisible } = get();
+    const open = panelsInZone(zone).filter((id) => openPanels.has(id));
+    if (open.length === 0) return;
+    const before = zonesPersonLeftVisible[zone] ?? open.some((id) => visiblePanels.has(id));
+    set({
+      zonesPersonLeftVisible: { ...zonesPersonLeftVisible, [zone]: byStudio ? before : undefined },
+    });
+    for (const id of open) controller?.setGroupVisible(id, visible);
   },
-  resetLayout: () => get().controller?.reset(),
+  resetLayout: () => {
+    set({ zonesPersonLeftVisible: {} });
+    get().controller?.reset();
+  },
 }));
 
 /** The panel of `zone` the user is looking at: the last one focused if still showing, else any showing. */

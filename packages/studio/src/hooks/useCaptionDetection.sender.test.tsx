@@ -54,6 +54,29 @@ it("does not let a foreign window trigger caption activation", () => {
   }
 });
 
+it("hides the right column itself while no caption is selected, and shows it for one", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const params = {
+    projectId: null,
+    activeCompPath: null,
+    compIdToSrc: new Map<string, string>(),
+    captionEditMode: true,
+    previewIframeRef: { current: null },
+    captionSync: { save: vi.fn(), loadOverrides: vi.fn(async () => {}) },
+    setRightCollapsed: vi.fn(),
+  };
+  function Harness({ selected }: { selected: boolean }) {
+    useCaptionDetection({ ...params, captionHasSelection: selected });
+    return null;
+  }
+  act(() => root.render(<Harness selected={false} />));
+  expect(params.setRightCollapsed).toHaveBeenLastCalledWith(true, true);
+  act(() => root.render(<Harness selected />));
+  expect(params.setRightCollapsed).toHaveBeenLastCalledWith(false);
+  act(() => root.unmount());
+});
+
 it("re-runs caption activation on the promoted iframe's document", () => {
   const host = document.createElement("div");
   const a = document.createElement("iframe");

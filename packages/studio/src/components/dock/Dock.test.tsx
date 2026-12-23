@@ -295,11 +295,14 @@ describe("the panels left open", () => {
 
   it("come back in full after Reset layout, in every project", () => {
     mount("p1");
-    closeAllBut("preview");
+    closeAllBut("preview", "design");
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", true, true));
     act(() => useDockLayoutStore.getState().resetLayout());
     leave();
     mount("p2");
     expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
   });
 
   it("leave out the slideshow panel in another project, and keep its place in its own", () => {
@@ -335,7 +338,31 @@ describe("the panels left open", () => {
     localStorage.clear();
     mount("p2");
     expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
-    expect(openPanels()).toContain("compositions");
+    expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", true));
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
+  });
+
+  it("keep a side column that only Studio hid, as it does while captions are edited", () => {
+    mount("captions");
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", false, true));
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    leave();
+    mount("film");
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
+    leave();
+    localStorage.clear();
+    mount("film");
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
+  });
+
+  it("stay without a side column the person hid, also when Studio showed it since", () => {
+    mount("p1");
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", true, true));
+    leave();
+    mount("p2");
+    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
   });
 
   it("still open the dock on a page that may not use cookies", () => {
@@ -356,10 +383,15 @@ describe("the panels left open", () => {
 
   it("fall back to the default when the saved layout has a panel this version lacks", () => {
     mount("p1");
+    closeAllBut("preview");
+    settle();
+    const older = localStorage.getItem("hf-studio-ui-preferences") ?? "";
+    act(() => useDockLayoutStore.getState().resetLayout());
     leave();
     const saved = localStorage.getItem("hf-studio-ui-preferences") ?? "";
     localStorage.setItem("hf-studio-ui-preferences", saved.replaceAll('"assets"', '"gone"'));
-    document.cookie = "hf-studio-open-panels=gone; path=/";
+    localStorage.setItem("hf-studio-ui-preferences:p1", older);
+    document.cookie = "hf-studio-open-panels=gone.preview.timeline; path=/";
     mount("p1");
     expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
   });

@@ -24,7 +24,7 @@ interface UseCaptionDetectionParams {
   captionHasSelection: boolean;
   previewIframeRef: React.MutableRefObject<HTMLIFrameElement | null>;
   captionSync: ReturnType<typeof useCaptionSync>;
-  setRightCollapsed: (collapsed: boolean) => void;
+  setRightCollapsed: (collapsed: boolean, byStudio?: boolean) => void;
 }
 
 // The parser's GROUP_SELECTOR and WORD_SELECTOR, the elements it reads.
@@ -281,7 +281,8 @@ export function useCaptionDetection({
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
     if (captionEditMode) {
-      setRightCollapsed(!captionHasSelection);
+      if (captionHasSelection) setRightCollapsed(false);
+      else setRightCollapsed(true, true);
     }
   }, [captionHasSelection, captionEditMode, setRightCollapsed]);
 }
