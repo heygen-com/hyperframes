@@ -793,9 +793,10 @@ class Engine {
     // What changed while the project was closed is one outside entry, or the closed window's.
     this.reopenClosedWindow(windows);
     this.markWentAheadBeforeReopen(pending, left, new Set(files.map((f) => f.path)));
-    const unadopted = (file: { path: string }) =>
-      left.has(file.path) && !this.tracked.has(file.path);
     await this.leaveLargeReads(files, left);
+    // A left file that came since counts as there from the start: no restore may take away what it has not seen.
+    const unadopted = ({ path }: ListedFile) =>
+      !this.tracked.has(path) && (left.has(path) || this.leftReads.has(path));
     this.adoptMediaInBackground(files.filter(unadopted), this.now());
     await this.settleAll("leave");
   }
@@ -962,8 +963,10 @@ class Engine {
     if (atMostBytes === undefined) return;
     const mayWait = (file: ListedFile) =>
       !this.standsAsRead(file, statOf(file)) &&
-      (!this.windows.length || this.notedLeft[file.path] === statOf(file));
-    const left = tooLargeToWaitFor(files.filter(mayWait), atMostBytes);
+      (this.windows.length
+        ? this.notedLeft[file.path] === statOf(file)
+        : this.tracked.has(file.path) || owed.has(file.path) || !this.names(file.path));
+    const left = tooLargeToWaitFor(files.filter(mayWait), this.windows.length ? 0 : atMostBytes);
     if (!left.length || !(await this.driveTimes.datesPromptly())) return;
     for (const file of left) this.leftReads.set(file.path, statOf(file));
     const isStartUnread = (path: string) => owed.has(path) && !this.tracked.has(path);
@@ -975,6 +978,14 @@ class Engine {
     );
     this.saveJson("left.json", this.notedLeft);
     this.outgrown = await this.readJson("outgrown.json", {});
+  }
+
+  /** Whether some version of `path` is on record, so one that comes back cannot count as there from the start. */
+  names(path: string): boolean {
+    return (
+      this.log.baseline.has(path) ||
+      this.log.entries.some((entry) => entry.files.some((file) => file.path === path))
+    );
   }
 
   /** A file left unread before that stands as it did is still the project's start; a changed or missing one starts

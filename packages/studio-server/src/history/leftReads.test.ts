@@ -307,23 +307,74 @@ it("notices a large file replaced by one of the same size and modification time"
   ).toEqual(["take.mp4"]);
 });
 
-it("reads a large file that came since before a restore, which then takes it away", async () => {
-  const film = await filmWith({});
-  const first = await open(film.projectDir, film.historyRoot, counted());
-  const edit = await change(first, you, "Edit", () => film.write("index.html", "B"));
-  await first.close();
-  place(film.projectDir, "take.mp4");
-  await untilDriveIsPast(film.projectDir, "take.mp4");
+for (const point of ["the start", "an edit"])
+  it(`going back to ${point} keeps a large file that came before it was read`, async () => {
+    const film = await filmWith({});
+    await (await open(film.projectDir, film.historyRoot, counted())).close();
+    place(film.projectDir, "holiday.mp4");
+    await untilDriveIsPast(film.projectDir, "holiday.mp4");
+    const reads = counted();
+    const second = await open(film.projectDir, film.historyRoot, reads);
+    const edit = await change(second, you, "Edit", () => film.write("index.html", "B"));
+    await change(second, you, "Again", () => film.write("index.html", "C"));
+    expect(reads.bytes()).toBeLessThan(SMALL);
+    await second.restore(point === "the start" ? START : edit.id, you);
+    expect(film.read("index.html")).toBe(point === "the start" ? "A" : "B");
+    expect(film.has("holiday.mp4")).toBe(true);
+    expect(left(second)).toEqual([]);
+  });
 
-  const reads = counted();
-  const second = await open(film.projectDir, film.historyRoot, reads);
-  expect(left(second)).toEqual(["take.mp4"]);
-  expect(reads.bytes()).toBeLessThan(SMALL);
-  const restored = await second.restore(edit.id, you);
-  expect(film.has("take.mp4")).toBe(false);
-  await second.undo(restored!.id, { who: you });
-  expect(statSync(join(film.projectDir, "take.mp4")).size).toBe(LARGE);
+it("a large file that comes back under a name on record is filed at once", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  const first = await open(film.projectDir, film.historyRoot, counted());
+  await first.readLeft();
+  rmSync(join(film.projectDir, "take.mp4"));
+  await first.checkpoint();
+  await first.close();
+  place(film.projectDir, "take.mp4", LARGE + 1);
+  await untilDriveIsPast(film.projectDir, "take.mp4");
+  const second = await open(film.projectDir, film.historyRoot, counted());
+  expect(left(second)).toEqual([]);
+  expect(second.list().at(-1)!.files).toMatchObject([{ path: "take.mp4", before: null }]);
 });
+
+it("undoing an agent's turn leaves a file under the limit that waited when the turn began", async () => {
+  const film = await filmWith({});
+  await (await open(film.projectDir, film.historyRoot, counted())).close();
+  place(film.projectDir, "clip1.mp4", LARGE - 156 * 1024 ** 2);
+  place(film.projectDir, "clip2.mp4", LARGE - 56 * 1024 ** 2);
+  await untilDriveIsPast(film.projectDir, "clip2.mp4");
+  const begin = await open(film.projectDir, film.historyRoot, counted());
+  expect(left(begin)).toEqual(["clip2.mp4"]);
+  await begin.close();
+  const startedAt = Date.now();
+  film.write("index.html", "B");
+  await untilDriveIsPast(film.projectDir, "index.html");
+  const after = await open(film.projectDir, film.historyRoot, inTurn(startedAt));
+  expect(await after.undo("turn", { who: agent })).toMatchObject({ ok: true });
+  expect(film.has("clip2.mp4")).toBe(true);
+});
+
+for (const isDeleted of [false, true])
+  it(`refuses to undo a turn that ${isDeleted ? "deleted" : "replaced"} a large file a person had just added`, async () => {
+    const film = await filmWith({});
+    await (await open(film.projectDir, film.historyRoot, counted())).close();
+    place(film.projectDir, "holiday.mp4", 2 * LARGE);
+    await untilDriveIsPast(film.projectDir, "holiday.mp4");
+    await (await open(film.projectDir, film.historyRoot, counted())).close();
+    const startedAt = Date.now();
+    if (isDeleted) rmSync(join(film.projectDir, "holiday.mp4"));
+    else place(film.projectDir, "holiday.mp4", LARGE);
+    film.write("index.html", "B");
+    await untilDriveIsPast(film.projectDir, "index.html");
+    const after = await open(film.projectDir, film.historyRoot, inTurn(startedAt));
+    const changed = after.list().flatMap((entry) => entry.files.map((file) => file.path));
+    expect(changed.sort()).toEqual(["holiday.mp4", "index.html"]);
+    const entry = after
+      .list()
+      .find(({ files }) => files.some((file) => file.path === "holiday.mp4"));
+    await expect(after.undo(entry!.id, { who: agent })).rejects.toThrow("holiday.mp4 is not kept");
+  });
 
 it("a copied project with new dates keeps its history and notices nothing changed", async () => {
   const film = await filmWith({ "take.mp4": LARGE });
