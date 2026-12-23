@@ -58,16 +58,23 @@ describe("applyRuntimeStateMessage", () => {
     expect(events).toEqual(["waiting", "playing"]);
   });
 
-  it("restarts a loop once, not again while the runtime still loads its first clip", () => {
+  it("restarts a loop once, and says it waits while the first clip still loads", () => {
     const { events, apply } = harness(false, { currentTime: 9 }, true);
     apply(false, 10);
-    expect(events).toEqual(["restart"]);
     apply(true, 10, true, 7);
-    apply(true, 10, true, 7);
-    expect(events.filter((event) => event === "restart")).toHaveLength(1);
+    expect(apply(true, 10, true, 7)).toMatchObject({ currentTime: 0, buffering: true });
+    expect(events).toEqual(["restart", "waiting"]);
     apply(true, 0.1, false, 7);
+    expect(events).toEqual(["restart", "waiting", "playing"]);
     apply(false, 10, false, 7);
-    expect(events.filter((event) => event === "restart")).toHaveLength(2);
+    expect(events.at(-1)).toBe("restart");
+  });
+
+  it("does not end a replay again while its first clip still loads", () => {
+    const { events, apply } = harness(false, { currentTime: 0, awaitingPlaySeq: 7 });
+    apply(true, 10, true, 7);
+    apply(true, 10, true, 7);
+    expect(events).toEqual(["waiting"]);
   });
 
   it("announces no playing when a pause ends the hold", () => {

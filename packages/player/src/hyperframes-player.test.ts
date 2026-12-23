@@ -305,6 +305,42 @@ describe("HyperframesPlayer parent-frame media", () => {
     expect(mockAudio.pause).toHaveBeenCalled();
   });
 
+  it("holds parent audio while a loop's first clip loads again", async () => {
+    mockAudio.play.mockImplementation(async () => {
+      mockAudio.paused = false;
+    });
+    mockAudio.pause.mockImplementation(() => {
+      mockAudio.paused = true;
+    });
+    player.setAttribute("audio-src", "tone.mp3");
+    player.setAttribute("loop", "");
+    document.body.appendChild(player);
+    player._promoteToParentProxy?.();
+    const state = (currentTime: number, more: object) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: player.iframeElement.contentWindow,
+          data: { source: "hf-preview", type: "state", isPlaying: true, currentTime, ...more },
+        }),
+      );
+    const waiting = vi.fn();
+    player.addEventListener("waiting", waiting);
+
+    Object.assign(player, { _duration: 6 });
+    player.play();
+    state(5, { playSeq: 1 });
+    state(6, { playSeq: 1, isPlaying: false, ended: true });
+    mockAudio.play.mockClear();
+    state(6, { playSeq: 2, buffering: true, ended: true });
+    state(6, { playSeq: 2, buffering: true, ended: true });
+
+    expect(mockAudio.paused).toBe(true);
+    expect(mockAudio.play).not.toHaveBeenCalled();
+    expect(waiting).toHaveBeenCalledOnce();
+    state(0.1, { playSeq: 2 });
+    expect(mockAudio.paused).toBe(false);
+  });
+
   it("holds parent audio while waiting and resumes at the runtime's time after a seek", async () => {
     const starts: number[] = [];
     const error = vi.fn();
