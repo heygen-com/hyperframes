@@ -1,3 +1,8 @@
+import {
+  CODE_LOADING_ATTRS,
+  COMPOSITION_ROOT_ATTRS,
+  SOURCE_HOST_ATTRS,
+} from "../../../core/src/compositionSource";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { parseFragment, serialize } from "parse5";
@@ -108,6 +113,28 @@ describe("captured image validation", () => {
       expect(await captureImageExtension(bytes)).toBeNull();
     });
   }
+
+  it.each([...new Set([...CODE_LOADING_ATTRS, ...SOURCE_HOST_ATTRS, ...COMPOSITION_ROOT_ATTRS])])(
+    "refuses a drawing that carries the composition attribute %s, in any case and on any element",
+    async (name) => {
+      for (const spelling of [name, name.toUpperCase()]) {
+        const inner = svg(`<g ${spelling}="assets/page.html"><path d="M0 0"/></g>`);
+        const root = Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" ${spelling}="assets/page.html"><path d="M0 0"/></svg>`,
+        );
+        for (const file of [inner, root]) {
+          expect(await captureImageExtension(file)).toBeNull();
+          expect(passiveInlineSvg(file.toString("utf8"))).toBe(false);
+        }
+      }
+    },
+  );
+
+  it("keeps a drawing with ordinary data attributes", async () => {
+    const file = svg('<g data-name="Layer 1" data-hf-id="hf-1"><path d="M0 0"/></g>');
+    expect(await captureImageExtension(file)).toBe(".svg");
+    expect(passiveInlineSvg(file.toString("utf8"))).toBe(true);
+  });
 
   it("keeps ordinary comments, a prolog and character data in a style sheet", async () => {
     const drawing =

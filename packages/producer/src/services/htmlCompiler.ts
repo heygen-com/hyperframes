@@ -71,6 +71,7 @@ import {
   assignMediaRenderIds,
   MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
+  loadsCompositionFile,
   type BundledHostCompositionIdentity,
   emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
@@ -345,7 +346,7 @@ function compositionSrcsIn(html: string): { mounts: string[]; templated: string[
   for (let next = stack.pop(); next; next = stack.pop()) {
     const [el, inTemplate] = next;
     const srcPath = el.getAttribute("data-composition-src");
-    if (srcPath && !isUnresolvedAssetPlaceholder(srcPath)) {
+    if (srcPath && loadsCompositionFile(el) && !isUnresolvedAssetPlaceholder(srcPath)) {
       (inTemplate ? templated : mounts).push(srcPath);
     }
     const childrenInTemplate = inTemplate || el.localName === "template";
@@ -1122,7 +1123,7 @@ async function parseSubCompositions(
 
   for (const el of compEls) {
     const srcPath = el.getAttribute("data-composition-src");
-    if (!srcPath) continue;
+    if (!srcPath || !loadsCompositionFile(el)) continue;
 
     const filePath = resolveCompositionFile(projectDir, srcPath, assetRoot);
     if (filePath === null || isPrivateCompositionFile(projectDir, filePath)) continue;
@@ -1406,7 +1407,9 @@ function inlineSubCompositions(
   budget.chargeElements(ENTRY_PAGE, document.querySelectorAll("*").length);
   const head = document.querySelector("head");
   const body = document.querySelector("body");
-  const hosts = Array.from(document.querySelectorAll("[data-composition-src]"));
+  const hosts = Array.from(document.querySelectorAll("[data-composition-src]")).filter(
+    loadsCompositionFile,
+  );
 
   if (!hosts.length) {
     const dropped = dropAuthoredSvgReferenceAliases(document as unknown as Document);
