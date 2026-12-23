@@ -105,7 +105,6 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   },
 }));
 
-/** A Design panel the person closed or hid stays that way until they open it again. */
 export const clickOpensDesign = ({
   openPanels,
   personHidRight,

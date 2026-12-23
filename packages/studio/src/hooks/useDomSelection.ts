@@ -50,8 +50,6 @@ function groupStillLive(
   return next.length > 0 && live.current === refreshed;
 }
 
-// ── Hook ──
-
 function showDesignFor(
   tab: RightPanelTab,
   setRightCollapsed: UseDomSelectionParams["setRightCollapsed"],
@@ -63,6 +61,8 @@ function showDesignFor(
   // flow there; yanking to Design would lose the context.
   if (tab !== "variables") setRightPanelTab("design");
 }
+
+// ── Hook ──
 
 export function useDomSelection({
   projectId,
