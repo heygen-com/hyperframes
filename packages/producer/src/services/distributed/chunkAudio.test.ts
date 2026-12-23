@@ -296,7 +296,7 @@ describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
       const split = chunksWithSubRange(CHUNKS, index, { startFrame, endFrame });
       await muxChunkWithAudio({
         videoPath,
-        audioPath: chunkAudioSource(slicedPlanDir, index, join(dir, "rebuilt.m4a")),
+        audioPath: chunkAudioSource(slicedPlanDir, index, join(dir, `rebuilt-${name}.m4a`)),
         outputPath: chunkPath,
         chunks: split.chunks,
         chunkIndex: split.index,
