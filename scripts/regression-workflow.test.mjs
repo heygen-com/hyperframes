@@ -93,7 +93,7 @@ async function runLoadStep(handler, extraEnv = {}) {
             ARTIFACT_ID: "4242",
             ARTIFACT_DIGEST: `sha256:${VALID_DIGEST}`,
             STALL_SECONDS: "1",
-            ATTEMPT_SECONDS: "3",
+            ATTEMPT_SECONDS: "5",
             DOCKER_LOADED_FILE: loadedFile,
             ...extraEnv,
           },
@@ -142,9 +142,9 @@ test("build-image passes artifact id and digest straight to shards with a bounde
   );
   assert.equal(loadStep.env?.ARTIFACT_ID, "${{ needs.build-image.outputs.artifact-id }}");
   assert.equal(loadStep.env?.ARTIFACT_DIGEST, "${{ needs.build-image.outputs.artifact-digest }}");
-  // All three attempts of 300 s have to fit.
-  assert.ok(loadStep["timeout-minutes"] >= 16);
-  assert.match(loadStep.run, /ATTEMPT_SECONDS:-300/);
+  // All three attempts of 420 s have to fit.
+  assert.ok(loadStep["timeout-minutes"] >= 22);
+  assert.match(loadStep.run, /ATTEMPT_SECONDS:-420/);
   assert.doesNotMatch(loadStep.run, /\bgh api\b/);
 });
 
@@ -200,6 +200,23 @@ test(
     assert.equal(links, 2);
     assert.match(res.stdout, /::warning::.*attempt 1 of 3/);
     assert.equal(res.loaded, "fake-docker-tar-image-payload");
+  },
+);
+
+test(
+  "an answer without a download link fails each attempt at once",
+  { skip: runtimeSkip },
+  async () => {
+    const res = await runLoadStep((_req, reply) => {
+      reply.writeHead(200);
+      reply.end();
+    });
+
+    assert.notEqual(res.code, 0);
+    assert.equal(res.signal, null);
+    // 124 is timeout's own code: the attempt hung.
+    assert.doesNotMatch(res.stdout, /exit 124/);
+    assert.match(res.stdout, /attempt 3 of 3/);
   },
 );
 
