@@ -265,6 +265,7 @@ jobs:
               - "packages/cli/src/server/**"
               - "packages/cli/src/browser/**"
               - "packages/cli/src/utils/**"
+              - "packages/cli/src/providers/vision/table.ts"
               - "packages/cli/src/whisper/modelFile.ts"
               - "packages/cli/src/ui/**"
               - "packages/cli/src/{background-removal,registry,telemetry}/**"
