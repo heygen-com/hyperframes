@@ -248,6 +248,32 @@ describe("splitting a clip that CSS animates", () => {
     expect(cut(css, PARTS).text).not.toContain("-1.3s");
   });
 
+  const STAGGER = `[data-hf-id="hf-a"] .x { animation: k 3s both; } [data-hf-id="hf-a"] .late { animation-delay: 0.2s; }`;
+  const beside = (part: string) =>
+    `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="x late"></i>${part}</div>`;
+  const TIMED = `<i class="w" data-start="4" data-duration="1"></i>`;
+
+  it.each([
+    ["a class animates", ".w { animation: k 3s both; }", `<i class="w late"></i>`],
+    [
+      "a class animates beside a part with its own start",
+      ".w { animation: k 3s both; }",
+      `<i class="w late"></i>${TIMED}`,
+    ],
+    [
+      "a copied rule leaves to its own start",
+      `[data-hf-id="hf-a"] .w { animation: k 3s both; }`,
+      `<i class="w late"></i>${TIMED}`,
+    ],
+    ["its own style animates", "", `<i class="late" style="animation-name: k"></i>`],
+  ])("keeps a delay shared with a part that starts again at the cut: one %s", (_, css, part) => {
+    expect(cut(`${STAGGER} ${css}`, beside(part)).text).not.toContain("-1.3s");
+  });
+
+  it("moves that delay when every part it styles plays on", () => {
+    expect(cut(STAGGER, beside("")).text).toContain("animation-delay: -1.3s");
+  });
+
   it("moves the delay though its rule also styles a part with no animation", () => {
     const clip = `[data-hf-id="hf-a"]`;
     const { text, id } = cut(

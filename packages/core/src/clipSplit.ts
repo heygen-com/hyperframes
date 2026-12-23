@@ -368,14 +368,19 @@ function playOnFrom(rule: postcss.Rule, startsAt: number): void {
   }
 }
 
-/** The parts of the right half a selector styles, none when one of them runs on a start of its own. */
-function partsOnClockOf({ copy, timed }: RightHalf, selector: string): Element[] {
+/** The parts of the right half a selector styles. */
+function partsOf({ copy }: RightHalf, selector: string): Element[] {
   try {
-    const parts = [copy, ...copy.querySelectorAll("*")].filter((el) => el.matches(selector));
-    return parts.every((el) => el.closest("[data-start]") === timed) ? parts : [];
+    return [copy, ...copy.querySelectorAll("*")].filter((el) => el.matches(selector));
   } catch {
     return [];
   }
+}
+
+/** Those parts, none when one of them runs on a start of its own. */
+function partsOnClockOf(right: RightHalf, selector: string): Element[] {
+  const parts = partsOf(right, selector);
+  return parts.every((el) => el.closest("[data-start]") === right.timed) ? parts : [];
 }
 
 const declares = (rule: postcss.Rule, prop: string) =>
@@ -436,6 +441,21 @@ function rulesForCopy(
   });
 }
 
+function animatedParts(
+  right: RightHalf,
+  animating: CopiedRule[],
+  plays: (rule: postcss.Rule, selector: string) => boolean,
+): AnimatedParts {
+  const all = animating.flatMap(({ rule, selectors }) =>
+    selectors.map((sel) => ({ parts: partsOf(right, sel), plays: plays(rule, sel) })),
+  );
+  const inline = partsOf(right, "[style*='animation' i]");
+  return {
+    playingOn: new Set(all.flatMap((one) => (one.plays ? one.parts : []))),
+    restarting: new Set([...inline, ...all.flatMap((one) => (one.plays ? [] : one.parts))]),
+  };
+}
+
 function parsedCss(css: string): postcss.Root | null {
   try {
     return parseCss(css);
@@ -487,16 +507,9 @@ function copyRules(
   const timed = new Set(
     sheets.flatMap(({ copied }) => copied.map(({ rule }) => rule).filter(timesItsAnimation)),
   );
-  const partsOf = (rules: CopiedRule[]) =>
-    new Set(
-      rules.flatMap(({ selectors }) => selectors.flatMap((sel) => partsOnClockOf(right, sel))),
-    );
-  const parts: AnimatedParts = {
-    playingOn: partsOf(
-      sheets.flatMap(({ copied }) => copied.filter(({ rule }) => timed.has(rule))),
-    ),
-    restarting: partsOf(animating.filter(({ rule }) => !timed.has(rule))),
-  };
+  const plays = (rule: postcss.Rule, sel: string) =>
+    timed.has(rule) && namesCopy(sel) && partsOnClockOf(right, sel).length > 0;
+  const parts = animatedParts(right, animating, plays);
   for (const { element, before, root, stale, copied } of sheets) {
     for (const rule of stale) rule.remove();
     for (const one of copied) one.rule.after(rulesForCopy(one, right, parts));
