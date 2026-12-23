@@ -421,11 +421,28 @@ describe("shadow reload readiness and failure", () => {
     act(() => usePlayerStore.setState({ isPlaying: now.isPlaying }));
 
     await act(async () => painted());
+    act(() => getApi().onShadowReadyChange(gen, true));
     expect(getApi().iframeRef.current).toBe(live);
     expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies: true }]]);
 
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it("promotes at once when a paused playhead stands between two frames", async () => {
+    const { getApi, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const wait = vi.fn(async () => {});
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    liveAdapter.seek(0.03);
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(wait).toHaveBeenCalledOnce();
     unmount(root);
   });
 

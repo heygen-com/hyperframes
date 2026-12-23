@@ -77,14 +77,14 @@ function servedFrame(answer: (kind: string, params: unknown) => unknown, opaque 
   return { iframe, frame, handed };
 }
 
-function refusingFrame() {
+function refusingFrame(accepts: (params: unknown) => boolean = () => false) {
   const frame: Record<string, unknown> = {};
   const iframe = detachedFakeIframe(frame);
   const refuse = (port: MessagePort) =>
     queueMicrotask(() => {
-      port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+      port.onmessage = (event: MessageEvent<{ id: number; kind: string; params: unknown }>) => {
         if (event.data.kind === "runtime-snapshot") return;
-        if (event.data.kind === "hello")
+        if (event.data.kind === "hello" || accepts(event.data.params))
           return port.postMessage({ v: 1, id: event.data.id, ok: true });
         const error = { code: "invalid-params", message: "bad params" };
         port.postMessage({ v: 1, id: event.data.id, ok: false, error });
@@ -584,6 +584,12 @@ describe("previewEditingClient", () => {
     const started = Date.now();
     await previewSeekPainted(opaqueFrame().iframe, 15_000);
     expect(Date.now() - started).toBeLessThan(AGENT_PROBE_MS + 500);
+  });
+
+  it("waits for everything when an older runtime refuses to leave off-screen copies out", async () => {
+    const accepts = vi.fn((params: unknown) => Object.keys(params as object).length === 0);
+    await previewSeekPainted(refusingFrame(accepts), undefined, false);
+    expect(accepts.mock.calls).toEqual([[{ offScreenCopies: false }], [{}]]);
   });
 
   it("answers at once for a frame whose load brought no runtime port", async () => {

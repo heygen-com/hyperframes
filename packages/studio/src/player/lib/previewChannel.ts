@@ -396,12 +396,23 @@ export async function previewSeekPainted(
   timeoutMs?: number,
   offScreenCopies = true,
 ) {
-  await previewRequest(
-    iframe,
-    "wait-for-seek",
-    offScreenCopies ? {} : { offScreenCopies },
-    timeoutMs,
-  );
+  if (!offScreenCopies) {
+    const answer = await previewAnswer(iframe, "wait-for-seek", { offScreenCopies }, timeoutMs);
+    const olderRuntimeRefusedTheOption = answer === PREVIEW_REJECTED;
+    if (!olderRuntimeRefusedTheOption) return;
+  }
+  await previewRequest(iframe, "wait-for-seek", {}, timeoutMs);
+}
+
+export function restoreSeekPainted(
+  iframe: HTMLIFrameElement | null,
+  timeoutMs: number,
+  offScreenCopies = false,
+): Promise<void> | undefined {
+  if (!iframe) return undefined;
+  if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, timeoutMs, offScreenCopies);
+  const win = iframe.contentWindow as IframeWindow | null;
+  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies }).catch(() => {});
 }
 
 /** The reply is frame data, so its shape is checked. */

@@ -25,9 +25,9 @@ import {
   type PreviewIframeSlot,
   type UseTimelineSyncCallbacksParams,
 } from "./useTimelineSyncCallbacks";
-import type { IframeWindow, PlaybackAdapter } from "../lib/playbackTypes";
+import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
-import { previewFrameOpaque, previewSeekPainted } from "../lib/previewChannel";
+import { previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
 import {
   onFrameRefused,
   previewErrorOrigin,
@@ -68,23 +68,12 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
     release();
   };
   setTimeout(go, STILL_RELEASE_MAX_MS);
-  void (restoreSeekPainted(iframe) ?? Promise.resolve()).then(() =>
+  void (restoreSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS) ?? Promise.resolve()).then(() =>
     requestAnimationFrame(() => requestAnimationFrame(go)),
   );
 }
 
-function restoreSeekPainted(
-  iframe: HTMLIFrameElement | null,
-  offScreenCopies = false,
-): Promise<void> | undefined {
-  if (!iframe) return undefined;
-  if (previewFrameOpaque(iframe))
-    return previewSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS, offScreenCopies);
-  const win = iframe.contentWindow as IframeWindow | null;
-  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies }).catch(() => {});
-}
-
-const PLAYHEAD_MOVED_SECONDS = 0.001;
+const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
   if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
@@ -176,7 +165,7 @@ export function useShadowPreviewReload({
   beforePromoteRef.current = beforePromote;
   const hostStepRef = useRef<{ gen: number; settled: boolean } | null>(null);
   const heldRef = useRef<HeldStill | null>(null);
-  const allCopiesGenRef = useRef(-1);
+  const allCopiesRef = useRef<{ gen: number; settled: boolean } | null>(null);
   // The newest reload asked for while a still is being taken; it starts once the still is up.
   const holdingUrlRef = useRef<string | null>(null);
   const holdTokenRef = useRef(0);
@@ -330,12 +319,23 @@ export function useShadowPreviewReload({
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
       const moved =
-        Math.abs((liveTime ?? 0) - (getAdapter(shadow)?.getTime() ?? 0)) > PLAYHEAD_MOVED_SECONDS;
+        Math.abs((liveTime ?? 0) - (getAdapter(shadow)?.getTime() ?? 0)) >
+        MORE_THAN_ONE_FRAME_SECONDS;
       const mayShowAClipThatWasOffScreen = playing || moved;
-      if (mayShowAClipThatWasOffScreen && allCopiesGenRef.current !== gen) {
-        allCopiesGenRef.current = gen;
-        const painted = restoreSeekPainted(shadow, true);
-        if (painted) return void painted.then(() => promoteWhenReadyRef.current(gen));
+      const copies = allCopiesRef.current?.gen === gen ? allCopiesRef.current : null;
+      if (copies && !copies.settled) return;
+      const painted =
+        mayShowAClipThatWasOffScreen && !copies
+          ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, true)
+          : undefined;
+      if (painted) {
+        const waiting = { gen, settled: false };
+        allCopiesRef.current = waiting;
+        void painted.then(() => {
+          waiting.settled = true;
+          promoteWhenReadyRef.current(gen);
+        });
+        return;
       }
       stopPendingShadow();
       heldRef.current = null;
@@ -381,7 +381,7 @@ export function useShadowPreviewReload({
         pendingCommitRef.current = { gen, commit };
         promoteWhenReady(gen);
       };
-      const painted = restoreSeekPainted(iframe);
+      const painted = restoreSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS);
       if (painted) void painted.then(register);
       else register();
     },
