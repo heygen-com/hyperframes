@@ -1,4 +1,5 @@
 import "./utils/hideChildConsoles.js";
+import "./utils/windowsExeSearch.js";
 import { constants, setPriority } from "node:os";
 import { withoutHyperframesOwner } from "@hyperframes/core/browser-marker";
 import { historyDeps } from "./utils/historyOwner.js";
