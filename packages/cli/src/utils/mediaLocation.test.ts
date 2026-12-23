@@ -114,8 +114,46 @@ describe("withoutLocation", () => {
   });
 
   it("keeps any other file", () => {
-    for (const file of [Buffer.alloc(0), Buffer.from("GPS"), Buffer.from("<html></html>")]) {
+    for (const text of ["", "GPS", "<html></html>", "let skip = 1;", "The free world"]) {
+      const file = Buffer.from(text);
       expect(withoutLocation(file)).toEqual({ bytes: file, unread: false });
+    }
+  });
+
+  it("keeps a film's value whose name only contains the word", () => {
+    const film = Buffer.from(
+      namedMov().toString("latin1").replace("e.location", "allocation"),
+      "latin1",
+    );
+    expect(withoutLocation(film)).toEqual({ bytes: film, unread: false });
+  });
+
+  it.each([1, 3, 4, 20])(
+    "keeps a PNG that breaks off %i bytes into the end of its block",
+    (cut) => {
+      const whole = png(exif());
+      const file = whole.subarray(0, whole.length - 12 - cut);
+      expect(withoutLocation(file)).toEqual({ bytes: file, unread: true });
+    },
+  );
+
+  it("finds it far behind the location in a PNG", () => {
+    const long = (block: Buffer) =>
+      join(
+        png(block).subarray(0, -12),
+        pngChunk("tEXt", Buffer.alloc(300_000)),
+        png(block).subarray(-12),
+      );
+    expect(withoutLocation(long(exif()))).toEqual({ bytes: long(exif(true)), unread: false });
+  });
+
+  it("says so when it cannot follow the block", () => {
+    const tooMany = exif();
+    tooMany.writeUInt16BE(500, 8);
+    const tooLong = exif();
+    tooLong.writeUInt32BE(200, 44);
+    for (const block of [tooMany, tooLong]) {
+      expect(withoutLocation(jpeg(block)).unread).toBe(true);
     }
   });
 

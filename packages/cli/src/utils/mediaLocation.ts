@@ -6,7 +6,6 @@ type Patch = { start: number; length: number; bytes?: Uint8Array };
 
 // A broken file can state any length, so one file may cost no more than this, all told.
 const MAX_READ_BYTES = 32 * 1024 * 1024;
-const PNG_TAIL_BYTES = 256 * 1024;
 const MAX_STEPS = 50_000;
 const MAX_PATCHES = 200;
 const MAX_DEPTH = 8;
@@ -28,7 +27,8 @@ const PICTURE_BRANDS = new Set([
   "avif",
   "avis",
 ]);
-const FILM_STARTS = new Set(["ftyp", "moov", "mdat", "wide", "free", "skip"]);
+const FILM_STARTS = new Set(["ftyp", "moov", "mdat"]);
+const WORD_STARTS = new Set(["wide", "free", "skip"]);
 const TYPE_BYTES: Record<number, number> = {
   1: 1,
   2: 1,
@@ -94,7 +94,7 @@ const viewOf = (data: Uint8Array) => new DataView(data.buffer, data.byteOffset, 
 const textAt = (data: Uint8Array, start: number, length: number) =>
   String.fromCharCode(...data.subarray(start, start + length));
 
-/** The file without its location, the same buffer when it has none. `unread`: it is broken or past a limit, and what
+/** The file without its location, the same bytes when it has none. `unread`: it is broken or past a limit, and what
  *  was found until then is blanked. */
 export function withoutLocation(file: Buffer): { bytes: Buffer; unread: boolean } {
   const look = new Look(file);
@@ -140,7 +140,13 @@ function kindOf(head: Uint8Array): ((look: Look) => void) | null {
   if (start.startsWith(PNG_START)) return inPng;
   if (start.startsWith("RIFF") && start.endsWith("WEBP")) return inWebp;
   if (start.slice(4, 8) === "ftyp" && PICTURE_BRANDS.has(start.slice(8, 12))) return inHeic;
-  return FILM_STARTS.has(start.slice(4, 8)) ? inFilm : null;
+  return startsFilm(start) ? inFilm : null;
+}
+
+/** "let skip" and "The free" are text: those words count only behind a small length. */
+function startsFilm(start: string): boolean {
+  const kind = start.slice(4, 8);
+  return FILM_STARTS.has(kind) || (WORD_STARTS.has(kind) && start.startsWith("\0"));
 }
 
 /** Every note stands in a segment before the picture itself. */
@@ -161,7 +167,6 @@ function inJpeg(look: Look) {
   }
 }
 
-/** The note stands before the picture or behind it, so the picture, often thousands of chunks, is not walked. */
 function inPng(look: Look) {
   for (let at = 8; at + 12 <= look.size; ) {
     const head = look.load(at, at + 8);
@@ -169,32 +174,22 @@ function inPng(look: Look) {
     const kind = textAt(head, 4, 4);
     if (kind === "eXIf") return inPngExif(look, at + 4, end);
     if (kind === "IEND") return;
-    if (kind === "IDAT") return behindPngPicture(look, at);
     at = end + 4;
   }
   throw new Unreadable();
 }
 
-/** Its checksum tells a real chunk from picture bytes that happen to spell its name. */
-function behindPngPicture(look: Look, picture: number) {
-  const from = Math.max(picture, look.size - PNG_TAIL_BYTES);
-  const tail = look.load(from, look.size);
-  const view = viewOf(tail);
-  const letters = Buffer.from(tail.buffer, tail.byteOffset, tail.length);
-  for (let at = letters.indexOf("eXIf", 4); at >= 0; at = letters.indexOf("eXIf", at + 1)) {
-    look.step();
-    const end = at + 4 + view.getUint32(at - 4);
-    if (end + 4 > tail.length) continue;
-    look.weigh(end - at);
-    if (view.getUint32(end) === crc32(tail.subarray(at, end)))
-      return inPngExif(look, from + at, from + end);
-  }
-}
-
 /** A PNG block has a checksum: a covered one needs its new one, or strict readers refuse the picture. */
 function inPngExif(look: Look, kind: number, end: number) {
+  if (end + 4 > look.size) throw new Unreadable();
   const before = look.patches.length;
-  inExif(look, kind + 4, end);
+  try {
+    inExif(look, kind + 4, end);
+  } catch (error) {
+    // Half covered, it would keep a checksum that no longer fits.
+    look.patches.length = before;
+    throw error;
+  }
   const patches = look.patches.slice(before);
   if (!patches.length) return;
   const checksum = new Uint8Array(4);
@@ -312,14 +307,18 @@ function inExif(look: Look, from: number, end: number) {
   if (!HEADERS.includes(mark)) throw new Unreadable();
   const little = mark[0] === "I";
   const view = viewOf(data);
-  const waiting = [view.getUint32(4, little)];
+  const main = view.getUint32(4, little);
+  const waiting = [main];
   const seen = new Set<number>();
   for (let table = waiting.pop(); table !== undefined; table = waiting.pop()) {
     look.step();
     if (table < 8 || table + 2 > data.length || seen.has(table)) continue;
     seen.add(table);
     const after = table + 2 + 12 * view.getUint16(table, little);
-    if (after > data.length) continue;
+    if (after > data.length) {
+      look.puzzled ||= table === main;
+      continue;
+    }
     for (let at = table + 2; at < after; at += 12) {
       look.step();
       const tag = view.getUint16(at, little);
@@ -347,6 +346,7 @@ function coverGps(look: Look, data: Uint8Array, base: number, table: number, lit
     const length =
       (TYPE_BYTES[view.getUint16(at + 2, little)] ?? 0) * view.getUint32(at + 4, little);
     const value = view.getUint32(at + 8, little);
+    look.puzzled ||= length > MAX_GPS_VALUE_BYTES;
     if (length > 4 && length <= MAX_GPS_VALUE_BYTES && value >= 8 && value + length <= data.length)
       look.cover(base + value, length);
   }
@@ -428,11 +428,7 @@ function inNamedValues(look: Look, data: Uint8Array, base: number, meta: Box) {
       look.step();
       const length = viewOf(data).getUint32(at - base);
       if (length < 8 || at + length > keys.end) throw new Unreadable();
-      if (
-        textAt(data, at - base + 8, Math.min(length - 8, 256))
-          .toLowerCase()
-          .includes("location")
-      )
+      if (/(?<!al)location/i.test(textAt(data, at - base + 8, Math.min(length - 8, 256))))
         places.add(number);
       at += length;
     }
