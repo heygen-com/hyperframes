@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPageDriver } from "./checkBrowser.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
@@ -11,10 +11,12 @@ import type { VideoInfo } from "../measure/media.js";
 
 const mocks = vi.hoisted(() => ({
   faceBoxesAt: vi.fn(),
+  loadOpenCv: vi.fn(),
   probeVideo: vi.fn(),
 }));
 
 vi.mock("../measure/face.js", () => ({ faceBoxesAt: mocks.faceBoxesAt }));
+vi.mock("../measure/opencv.js", () => ({ loadOpenCv: mocks.loadOpenCv }));
 vi.mock("../measure/media.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../measure/media.js")>()),
   probeVideo: mocks.probeVideo,
@@ -81,9 +83,13 @@ const INFO = { path: "/project/takes/take.mp4", fps: 24, frames: 216 } as VideoI
 const CENTRE_FACE = [0.4, 0.45, 0.2, 0.1125];
 
 describe("text_over_face in the check grid", () => {
+  beforeEach(() => {
+    mocks.loadOpenCv.mockResolvedValue({});
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     mocks.faceBoxesAt.mockReset();
+    mocks.loadOpenCv.mockReset();
     mocks.probeVideo.mockReset();
   });
 
@@ -220,6 +226,23 @@ describe("text_over_face in the check grid", () => {
         { kind: "none" },
       );
       expect(faceCheck).toEqual({ ran: false, reason: "--no-faces" });
+    });
+
+    it("is not looked for when the face detector cannot load", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const card = vi.fn((time: number) => (time < 5 ? [`#card-${time}`] : []));
+      expect((await run({}, [0, 2, 3, 9], card, ["#logo"])).seen).toEqual([2.5]);
+      expect(card).toHaveBeenCalled();
+
+      card.mockClear();
+      mocks.loadOpenCv.mockRejectedValue(new Error("could not download opencv.js (fetch failed)"));
+      expect((await run({}, [0, 2, 3, 9], card, ["#logo"])).seen).toEqual([]);
+      expect(card).not.toHaveBeenCalled();
+    });
+
+    it("costs no detector load when no sample had anything in front of a video", async () => {
+      await run({}, [0, 2, 3, 9]);
+      expect(mocks.loadOpenCv).not.toHaveBeenCalled();
     });
 
     it("is left alone when the person picked the times", async () => {
