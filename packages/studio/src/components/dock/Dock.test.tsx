@@ -456,49 +456,55 @@ describe("the panels left open", () => {
 describe("the right side while captions are edited", () => {
   const store = () => useDockLayoutStore.getState();
   const sees = (id: PanelId) => store().visiblePanels.has(id);
-  const captionsHide = () => act(() => store().hideRightForCaptions());
-  const captionsReturn = () => act(() => store().returnRightFromCaptions());
+  // dockview reports a changed visibility one microtask later.
+  const step = (change: () => void) =>
+    act(async () => {
+      change();
+      await Promise.resolve();
+    });
+  const captionsHide = () => step(() => store().hideRightForCaptions());
+  const captionsReturn = () => step(() => store().returnRightFromCaptions());
   const pressInspector = (hide: boolean) =>
-    act(() => {
+    step(() => {
       store().leaveRightHidden(hide);
       store().setZoneVisible("right", !hide);
     });
 
-  it("comes back after Export had shown a side the person hid", () => {
+  it("comes back after Export had shown a side the person hid", async () => {
     mount("p1");
-    pressInspector(true);
-    act(() => store().activatePanel("renders"));
-    captionsHide();
+    await pressInspector(true);
+    await step(() => store().activatePanel("renders"));
+    await captionsHide();
     expect(sees("renders")).toBe(false);
-    captionsReturn();
+    await captionsReturn();
     expect(sees("renders")).toBe(true);
   });
 
-  it("comes back with its other panels when Design was closed meanwhile", () => {
+  it("comes back with its other panels when Design was closed meanwhile", async () => {
     mount("p1");
-    captionsHide();
-    act(() => store().closePanel("design"));
-    captionsReturn();
+    await captionsHide();
+    await step(() => store().closePanel("design"));
+    await captionsReturn();
     expect(store().openPanels.has("design")).toBe(false);
     expect(["layers", "renders", "variables", "motionBlur"].some((id) => sees(id as PanelId))).toBe(
       true,
     );
   });
 
-  it("stays hidden once the person hid it with Inspector", () => {
+  it("stays hidden once the person hid it with Inspector", async () => {
     mount("p1");
-    captionsHide();
-    pressInspector(false);
-    pressInspector(true);
-    captionsReturn();
+    await captionsHide();
+    await pressInspector(false);
+    await pressInspector(true);
+    await captionsReturn();
     expect(sees("design")).toBe(false);
   });
 
-  it("is left alone when the person closed Design", () => {
+  it("is left alone when the person closed Design", async () => {
     mount("p1");
-    act(() => store().closePanel("design"));
-    act(() => store().activatePanel("layers"));
-    captionsHide();
+    await step(() => store().closePanel("design"));
+    await step(() => store().activatePanel("layers"));
+    await captionsHide();
     expect(sees("layers")).toBe(true);
   });
 });
