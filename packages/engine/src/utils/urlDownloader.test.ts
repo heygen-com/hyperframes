@@ -16,13 +16,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import {
-  _setHostClockForTests,
-  forgetHostPauses,
-  hostGate,
-  pauseHost,
-  pauseKey,
-} from "./downloadRetryWait.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -166,9 +159,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  forgetHostPauses();
   vi.mocked(sleep).mockReset();
-  _setHostClockForTests();
   vi.mocked(globalThis.setTimeout).mockRestore();
   heldDeadlines.clear();
   vi.useRealTimers();
@@ -522,340 +513,130 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("waits the host's Retry-After before asking again, and says so", async () => {
-    vi.useRealTimers();
-    const sentAt: number[] = [];
-    const fetchMock = vi.fn().mockImplementation(async () => {
-      sentAt.push(performance.now());
-      return sentAt.length === 1
-        ? new Response(null, { status: 429, headers: { "retry-after": "1" } })
-        : new Response("complete");
-    });
-    stubFetch(fetchMock);
-    const onTelemetry = vi.fn();
-
-    await downloadToTemp(
-      "https://cdn.example/clips/wait.mp4",
-      makeTempDir(),
-      5_000,
-      undefined,
-      undefined,
-      {
-        onTelemetry,
-      },
-    );
-
-    expect(sentAt[1]! - sentAt[0]!).toBeGreaterThanOrEqual(950);
-    expect(onTelemetry).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: "retrying", status: 429, waitMs: 1_000 }),
-    );
-  });
-
-  it("a cancel during the host's wait ends the download as cancelled, with no second request", async () => {
-    vi.useRealTimers();
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "5" } }));
-    stubFetch(fetchMock);
-    const cancel = new AbortController();
-    const started = performance.now();
-    setTimeout(() => cancel.abort(), 100);
-
-    await expect(
-      downloadToTemp(
-        "https://cdn.example/clips/cancel-wait.mp4",
-        makeTempDir(),
-        5_000,
-        cancel.signal,
-      ),
-    ).rejects.toMatchObject({ kind: "cancelled" } satisfies Partial<UrlDownloadError>);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(performance.now() - started).toBeLessThan(2_000);
-  });
-
-  // fails without the fix: each download asked a host that had just refused another one, so a render's clips
-  // multiplied the requests a rate-limited host saw.
-  it("a host that asked for a long wait gets no request from the next download either", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "120" } }));
-    stubFetch(fetchMock);
-
-    await expect(
-      downloadToTemp("https://cdn.example/clips/first.mp4", makeTempDir(), 1_000),
-    ).rejects.toMatchObject({ status: 429 });
-    const onTelemetry = vi.fn();
-    const held = await downloadToTemp(
-      "https://cdn.example/clips/second.mp4",
-      makeTempDir(),
-      1_000,
-      undefined,
-      undefined,
-      { onTelemetry },
-    ).catch((error: UrlDownloadError) => error);
-    expect(held).toMatchObject({ kind: "http_transient", retryable: true, status: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(onTelemetry).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: "held_back", attempt: 1, retryAfterMs: 120_000 }),
-    );
-    expect((held as UrlDownloadError).telemetry).not.toHaveProperty("finalHost");
-  });
-
-  // fails without the fix: a download asleep on a 1 s pause woke and asked a host that had since asked for a minute.
-  it("a download waiting out a short pause asks again only if no longer pause came meanwhile", async () => {
-    vi.useRealTimers();
-    const answers: ((response: Response) => void)[] = [];
-    let calls = 0;
-    const fetchMock = vi.fn().mockImplementation(() => {
-      calls += 1;
-      return calls <= 2
-        ? new Promise<Response>((resolve) => answers.push(resolve))
-        : Promise.resolve(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
-    });
-    stubFetch(fetchMock);
-    const first = downloadToTemp("https://cdn.example/clips/short.mp4", makeTempDir(), 5_000);
-    const second = downloadToTemp("https://cdn.example/clips/long.mp4", makeTempDir(), 5_000);
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-
-    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "1" } }));
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    answers[1]!(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
-
-    await expect(second).rejects.toMatchObject({ status: 429 });
-    await expect(first).rejects.toMatchObject({ kind: "http_transient", status: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("counts time held before the first request against the retry budget", async () => {
-    let now = 0;
-    _setHostClockForTests(() => now);
-    const url = "https://cdn.example/clips/held.mp4";
-    const key = pauseKey(url);
-    pauseHost(key, 7_000, { status: 429 });
-    vi.mocked(sleep).mockImplementation(async () => {
-      now += 7_000;
-      if (now < 28_000) pauseHost(key, 7_000, { status: 429 });
-    });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "3" } }))
-      .mockResolvedValue(new Response("unexpected"));
-    stubFetch(fetchMock);
-    const onTelemetry = vi.fn();
-    await expect(
-      downloadToTemp(url, makeTempDir(), 5_000, undefined, undefined, { onTelemetry }),
-    ).rejects.toMatchObject({ status: 429 });
-    expect(onTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: "held_back" }));
-    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("a host streaming a 200 response has broken its refusing streak", async () => {
-    _setHostClockForTests(() => 1_000);
-    const url = "https://cdn.example/clips/live.mp4";
-    const key = pauseKey(url);
-    pauseHost(key, 1, { status: 429 }, 0);
-    let finish!: () => void;
-    const body = new ReadableStream({
-      start(c) {
-        c.enqueue(new Uint8Array([1]));
-        finish = () => c.close();
-      },
-    });
-    stubFetch(vi.fn().mockResolvedValue(new Response(body)));
-    const pending = downloadToTemp(url, makeTempDir(), 5_000);
-    try {
-      await vi.waitFor(() => expect(body.locked).toBe(true));
-      pauseHost(key, 10, { status: 429 }, 30_000);
-      expect(hostGate(key, 30_000)).toEqual({ waitMs: 10 });
-    } finally {
-      finish();
-      await pending;
-    }
-  });
-
-  // fails without the fix: the download that used up the host's 30 s announced a retry the gate then refused.
-  it("stops asking a host that kept refusing for 30 s, and announces no retry it will not make", async () => {
-    let now = 0;
-    _setHostClockForTests(() => now);
-    const fetchMock = vi.fn().mockImplementation(async () => {
-      now += 11_000;
-      return new Response(null, { status: 429, headers: { "retry-after": "0" } });
-    });
-    stubFetch(fetchMock);
-    const onTelemetry = vi.fn();
-
-    await expect(
-      downloadToTemp("https://cdn.example/clips/one.mp4", makeTempDir(), 1_000),
-    ).rejects.toMatchObject({ status: 429 });
-    await expect(
-      downloadToTemp(
-        "https://cdn.example/clips/two.mp4",
-        makeTempDir(),
-        1_000,
-        undefined,
-        undefined,
-        {
-          onTelemetry,
-        },
-      ),
-    ).rejects.toMatchObject({ status: 429 });
-    await expect(
-      downloadToTemp("https://cdn.example/clips/three.mp4", makeTempDir(), 1_000),
-    ).rejects.toMatchObject({ status: 429 });
-
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
-    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "held_back" }));
-  });
-
-  // fails without the fix: a short Retry-After after a long one shortened the pause, and the host was asked again.
-  it("a short Retry-After after a long one does not let the host be asked again sooner", async () => {
-    const answers: ((response: Response) => void)[] = [];
-    let calls = 0;
-    const fetchMock = vi.fn().mockImplementation(() => {
-      calls += 1;
-      return calls <= 2
-        ? new Promise<Response>((resolve) => answers.push(resolve))
-        : Promise.resolve(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
-    });
-    stubFetch(fetchMock);
-    const long = downloadToTemp("https://cdn.example/clips/long-first.mp4", makeTempDir(), 5_000);
-    const short = downloadToTemp("https://cdn.example/clips/short-after.mp4", makeTempDir(), 5_000);
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-
-    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
-    await expect(long).rejects.toMatchObject({ status: 429 });
-    answers[1]!(new Response(null, { status: 429, headers: { "retry-after": "1" } }));
-    await expect(short).rejects.toMatchObject({ status: 429 });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  // fails without the fix: a download cancelled while asleep reported the host's refusal, not its cancellation.
-  it("a cancel while asleep on a pause that becomes a refusal still reports cancelled", async () => {
-    vi.useRealTimers();
-    const answers: ((response: Response) => void)[] = [];
-    let calls = 0;
-    const fetchMock = vi.fn().mockImplementation(() => {
-      calls += 1;
-      return calls <= 2
-        ? new Promise<Response>((resolve) => answers.push(resolve))
-        : Promise.resolve(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
-    });
-    stubFetch(fetchMock);
-    const cancel = new AbortController();
-    const asleep = downloadToTemp(
-      "https://cdn.example/clips/asleep.mp4",
-      makeTempDir(),
-      5_000,
-      cancel.signal,
-    ).catch((error: unknown) => error);
-    const other = downloadToTemp("https://cdn.example/clips/other.mp4", makeTempDir(), 5_000).catch(
-      (error: unknown) => error,
-    );
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-
-    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "2" } }));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    answers[1]!(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
-    await other;
-    cancel.abort();
-
-    expect(await asleep).toMatchObject({ kind: "cancelled" });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  // fails without the fix: a request sent before a long 429 succeeded after it and cleared the host's new pause.
-  it("a success from a request sent before a refusal does not clear that refusal's pause", async () => {
-    const answers: ((response: Response) => void)[] = [];
-    let calls = 0;
-    const fetchMock = vi.fn().mockImplementation(() => {
-      calls += 1;
-      return calls <= 2
-        ? new Promise<Response>((resolve) => answers.push(resolve))
-        : Promise.resolve(new Response("asked again"));
-    });
-    stubFetch(fetchMock);
-    const limited = downloadToTemp("https://cdn.example/clips/a.mp4", makeTempDir(), 5_000);
-    const earlier = downloadToTemp("https://cdn.example/clips/b.mp4", makeTempDir(), 5_000);
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-
-    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "120" } }));
-    await expect(limited).rejects.toMatchObject({ status: 429 });
-    answers[1]!(new Response("complete"));
-    await earlier;
-
-    await expect(
-      downloadToTemp("https://cdn.example/clips/c.mp4", makeTempDir(), 1_000),
-    ).rejects.toMatchObject({ status: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("a success from a request sent after the host's last refusal frees it", async () => {
-    const url = "https://cdn.example/clips/a.mp4";
-    let now = 0;
-    _setHostClockForTests(() => now);
+  it("waits out the reported delay even if the first timer wakes early", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const start = performance.now();
+    const waits: number[] = [];
     vi.mocked(sleep).mockImplementation(async (ms) => {
-      now += Number(ms);
+      waits.push(Number(ms));
+      vi.advanceTimersByTime(Number(ms) - (waits.length === 1 ? 10 : 0));
     });
+    const onTelemetry = vi.fn();
     stubFetch(
       vi
         .fn()
         .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "1" } }))
         .mockResolvedValueOnce(new Response("complete")),
     );
-    await downloadToTemp(url, makeTempDir(), 5_000);
-    expect(now).toBeGreaterThanOrEqual(1_000);
-    expect(hostGate(pauseKey(url), 0)).toEqual({ waitMs: 0 });
+    await downloadToTemp(
+      "https://cdn.example/clips/wait.mp4",
+      makeTempDir(),
+      5_000,
+      undefined,
+      undefined,
+      { onTelemetry },
+    );
+    expect(waits[0]).toBeGreaterThanOrEqual(1_000);
+    expect(waits[1]).toBe(10);
+    expect(performance.now() - start).toBe(waits[0]);
+    expect(onTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "retrying", status: 429, waitMs: waits[0] }),
+    );
   });
 
-  // fails without the fix: every download a pause held asked the host at the same instant when it ended.
-  it("downloads held by one pause do not all ask the host at the same instant", async () => {
-    let now = 0;
-    _setHostClockForTests(() => now);
-    vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(0.6);
-    const waits: number[] = [];
-    let release!: () => void;
-    const both = new Promise<void>((resolve) => (release = resolve));
-    vi.mocked(sleep).mockImplementation(async (ms) => {
-      waits.push(Number(ms));
-      if (waits.length === 2) {
-        now = Math.max(...waits);
-        release();
-      }
-      await both;
-    });
-    stubFetch(vi.fn(async () => new Response("complete")));
-    pauseHost(pauseKey("https://cdn.example/clips/a.mp4"), 300, { status: 429 });
-
-    await Promise.all([
-      downloadToTemp("https://cdn.example/clips/a.mp4", makeTempDir(), 5_000),
-      downloadToTemp("https://cdn.example/clips/b.mp4", makeTempDir(), 5_000),
-    ]);
-
-    expect(waits).toEqual([300, 900]);
-  });
-
-  it("pauses one bucket of a path-style storage host, not its sibling", async () => {
+  it("does not announce or send a retry cancelled during the wait", async () => {
+    const controller = new AbortController();
+    const retry = vi.fn();
+    const onTelemetry = vi.fn();
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "120" } }))
-      .mockResolvedValueOnce(new Response("complete"));
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "5" } }));
     stubFetch(fetchMock);
-
+    vi.mocked(sleep).mockImplementationOnce(async (_ms, _value, options) => {
+      expect(options?.signal).toBe(controller.signal);
+      controller.abort();
+      throw controller.signal.reason;
+    });
     await expect(
-      downloadToTemp("https://storage.example/hot-bucket/clip.mp4", makeTempDir(), 1_000),
-    ).rejects.toMatchObject({ status: 429 });
-    const path = await downloadToTemp(
-      "https://storage.example/other-bucket/clip.mp4",
-      makeTempDir(),
-      1_000,
-    );
-
-    expect(readFileSync(path, "utf8")).toBe("complete");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+      downloadToTemp(
+        "https://cdn.example/clips/cancel-wait.mp4",
+        makeTempDir(),
+        5_000,
+        controller.signal,
+        retry,
+        { onTelemetry },
+      ),
+    ).rejects.toMatchObject({ kind: "cancelled" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
   });
+
+  it.each([429, 503])(
+    "waits before retrying a %i even when the redirect changes folders",
+    async (status) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      vi.mocked(sleep).mockImplementation(async (ms) => {
+        vi.advanceTimersByTime(Number(ms));
+      });
+      const calls: number[] = [];
+      const start = performance.now();
+      const link = "https://links.example/go/a";
+      let folder = 0;
+      stubFetch(
+        vi.fn(async (url: string) => {
+          calls.push(performance.now() - start);
+          if (url === link)
+            return new Response(null, {
+              status: 302,
+              headers: { location: `https://media.example/${++folder}/a.mp4` },
+            });
+          return folder === 1
+            ? new Response(null, { status, headers: { "retry-after": "3" } })
+            : new Response("complete");
+        }),
+      );
+      const onTelemetry = vi.fn();
+      const path = await downloadToTemp(link, makeTempDir(), 5_000, undefined, undefined, {
+        onTelemetry,
+      });
+      expect(readFileSync(path, "utf8")).toBe("complete");
+      expect(calls).toHaveLength(4);
+      expect(calls[2]).toBeGreaterThanOrEqual(3000);
+      expect(calls[2]).toBeLessThanOrEqual(8000);
+      expect(calls[3]).toBe(calls[2]);
+      expect(onTelemetry).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: "retrying", waitMs: calls[2] }),
+      );
+    },
+  );
+
+  it.each(["separate", "shared", "absent"])(
+    "a huge Retry-After leaves the next download free with %s signals",
+    async (scope) => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, { status: 429, headers: { "retry-after": "999999999" } }),
+        )
+        .mockResolvedValueOnce(new Response("other render"));
+      stubFetch(fetchMock);
+      const first = scope === "absent" ? undefined : new AbortController().signal;
+      const second = scope === "separate" ? new AbortController().signal : first;
+      await expect(
+        downloadToTemp("https://media.example/clips/one.mp4", makeTempDir(), 1000, first),
+      ).rejects.toMatchObject({ status: 429, retryable: true });
+      const file = await downloadToTemp(
+        "https://media.example/clips/two.mp4",
+        makeTempDir(),
+        1000,
+        second,
+      );
+      expect(readFileSync(file, "utf8")).toBe("other render");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(sleep).not.toHaveBeenCalled();
+    },
+  );
 
   it("a refusal that is not pacing (404, or 500 with no Retry-After) does not hold back the next download", async () => {
     const fetchMock = vi

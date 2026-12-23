@@ -44,6 +44,8 @@
     // Run inside the arm64 video image by the lambda-arm64-image workflow.
     "packages/aws-lambda/image/smoke-video.mjs",
     "packages/studio/tests/e2e/edit-accuracy/frames-selftest.mjs",
+    // Run by hand against a running Studio (see its header).
+    "packages/studio/tests/e2e/design-panel.mjs",
     // Built as standalone IIFE for the browser-side sandbox runtime;
     // referenced by file path (not import) in build-hyperframes-runtime-artifact.ts.
     "packages/core/src/runtime/entry.ts",
@@ -89,7 +91,9 @@
     "packages/cli/src/warmCheckClient.fixture.ts",
     "packages/cli/src/browser/chromeOrphans.fixture.ts",
     "packages/cli/src/capture/publicNetwork.fixture.ts",
+    "packages/cli/src/server/historyHolder.fixture.ts",
     "packages/cli/src/registry/envProxy.fixture.ts",
+    "packages/cli/src/server/undoBesideAnotherWriter.fixture.mjs",
     "packages/cli/src/utils/commandResult.fixture.ts",
     "packages/studio-server/src/routes/recoveryDrafts.fixture.ts",
     // Test fixture worker, spawned by path via the pools' workerEntryPath

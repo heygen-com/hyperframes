@@ -1,3 +1,4 @@
+import { replaySampler } from "./restoredFrame.js";
 import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
 import { publicRequest } from "@hyperframes/engine/public-network";
@@ -43,13 +44,25 @@ import {
   createFrameComparer,
   cropFrame,
   framePixels,
+  hasEdges,
   isOneColor,
   type FramePixels,
 } from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
+import { NO_HELD_VIDEOS, holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
+import {
+  isRecord,
+  numberValue,
+  parseGeometryAnchor,
+  parseGeometryCandidate,
+  parseOverflow,
+  parseRect,
+  stringRecord,
+  stringValue,
+} from "./checkGeometryParse.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
-import type { LayoutIssue, LayoutIssueCode, LayoutRect } from "./layoutAudit.js";
+import type { LayoutIssue, LayoutIssueCode } from "./layoutAudit.js";
 import {
   type CopyWindow,
   serveStaticProjectHtml,
@@ -118,6 +131,7 @@ import type {
   RotationSample,
   RunAuditGrid,
   SeekClock,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
@@ -466,6 +480,20 @@ function withCapturePreviewMark(html: string): string {
   );
 }
 
+async function heldVideosFor(
+  projectDir: string,
+  html: string,
+  options: CheckOptions,
+  deadline: CheckDeadline | undefined,
+): Promise<HeldVideos & { copiesFirst: boolean | undefined }> {
+  const held =
+    resolveAutoProxy(projectDir, options.autoProxy) &&
+    (await holdUnplayableVideos(projectDir, html, getCompositionDuration, deadline?.progress));
+  return held
+    ? { ...held, copiesFirst: false }
+    : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
+}
+
 export async function runBrowserCheck(
   project: ProjectDir,
   options: CheckOptions,
@@ -475,6 +503,7 @@ export async function runBrowserCheck(
   prelaunched?: PrelaunchedBrowser,
 ): Promise<CheckBrowserResult> {
   const html = await loadCheckHtmlWithDeferredMedia(project.dir);
+  const held = await heldVideosFor(project.dir, html, options, deadline);
   deadline?.enter("copies");
   let mediaCopies: MediaCopyFacts | undefined;
   deadline?.keepPartial(() => (mediaCopies ? { mediaCopies } : {}));
@@ -485,7 +514,7 @@ export async function runBrowserCheck(
   } = await preResolveHostileMediaProxies(
     project.dir,
     html,
-    options.autoProxy,
+    held.copiesFirst,
     Math.min(COPY_BUDGET_MS, deadline?.remainingMs() ?? COPY_BUDGET_MS),
     (facts) => {
       mediaCopies = facts;
@@ -499,13 +528,14 @@ export async function runBrowserCheck(
     [],
     options.autoProxy,
     limits,
+    held.copiesFirst !== false,
   );
   const clock = createRuntimeClock();
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
   const helperSession =
     samplingBrowserCount(options) > 1
-      ? startHelperSession(html, server.url, options, deadline, project.dir)
+      ? startHelperSession(html, server.url, options, deadline, project.dir, held)
       : undefined;
   let openedHelper: HelperSession | undefined;
   const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
@@ -529,8 +559,12 @@ export async function runBrowserCheck(
         wireRuntimeListeners(page, drafts, clock);
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
         await deadline?.preparePage(page);
+        await held.beforeNavigate(page);
       },
-      onLoaded: () => deadline?.enter("settle"),
+      onLoaded: async (page) => {
+        deadline?.enter("settle");
+        await held.onLoaded(page);
+      },
     });
     chromeBrowser = session.browser;
     const page = session.page;
@@ -564,7 +598,15 @@ export async function runBrowserCheck(
     drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
     const settled = !session.renderReadyTimedOut;
-    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled);
+    const driver = createPageDriver(
+      page,
+      clock,
+      sampleLog,
+      project.dir,
+      settled,
+      held,
+      replaySampler(page, server.url, held, launchSettleStart),
+    );
     const result = await runGrid(
       driver,
       options,
@@ -580,6 +622,8 @@ export async function runBrowserCheck(
       readSceneStartsAlone(html, server.url, options, deadline, starts);
     drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
     helperSession?.stop();
+    for (const unread of held.unread())
+      drafts.push({ code: "video_frame_unread", severity: "warning", ...unread });
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
     const broken = await abortedImagesStillBroken(page, merged);
@@ -591,7 +635,9 @@ export async function runBrowserCheck(
       renderReadyTimedOut: session.renderReadyTimedOut,
       runtimeFindings: dropFailedProxyEchoes(
         dropMotionBlurConsoleEcho(
-          keepFailedNetworkChanges(keepBrokenImageAborts(merged, broken), unreachable),
+          held.withoutEchoes(
+            keepFailedNetworkChanges(keepBrokenImageAborts(merged, broken), unreachable),
+          ),
           blur,
         ),
         failedPaths,
@@ -676,6 +722,7 @@ function startHelperSession(
   options: CheckOptions,
   deadline: CheckDeadline | undefined,
   projectDir: string,
+  held: HeldVideos,
 ) {
   const abort = new AbortController();
   let browser: Browser | undefined;
@@ -685,6 +732,7 @@ function startHelperSession(
       browser = launched;
       deadline?.ownBrowser(launched);
     },
+    held,
   });
   return {
     opened,
@@ -703,7 +751,7 @@ async function openHelperSession(
   options: CheckOptions,
   deadline: CheckDeadline | undefined,
   projectDir: string,
-  owner: { signal: AbortSignal; onBrowser: (browser: Browser) => void },
+  owner: { signal: AbortSignal; onBrowser: (browser: Browser) => void; held: HeldVideos },
 ): Promise<HelperSession> {
   const sampleLog = sampleWindow([]);
   const clock = createRuntimeClock();
@@ -718,7 +766,9 @@ async function openHelperSession(
       wireRuntimeListeners(page, sampleLog.drafts, clock);
       await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
       await deadline?.preparePage(page);
+      await owner.held.beforeNavigate(page);
     },
+    onLoaded: owner.held.onLoaded,
   });
   await waitForPreferredSeekTarget(session.page);
   return {
@@ -728,6 +778,7 @@ async function openHelperSession(
       sampleLog,
       projectDir,
       !session.renderReadyTimedOut,
+      owner.held,
     ),
     sampleLog,
   };
@@ -776,21 +827,29 @@ export async function captureFindingCrops(
     return [path];
   });
   if (seeking.length === 0) return cropped;
-  return withFindingCapturePage(project, options, deadline, "crops", async (page, snapshotDir) => {
-    const written: string[] = [];
-    for (const request of seeking) {
-      await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
-      const canvas = await page.evaluate(() => ({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      }));
-      const region = padCropRegion(request.bbox, canvas, DEFAULT_ZOOM_PADDING_PX);
-      const buffer = await captureRegionCrop(page, region, DEFAULT_ZOOM_SCALE);
-      writeFileSync(join(snapshotDir, request.filename), buffer);
-      written.push(join(snapshotDir, request.filename));
-    }
-    return [...written, ...cropped];
-  });
+  return withFindingCapturePage(
+    project,
+    options,
+    deadline,
+    "crops",
+    async (page, snapshotDir, _server, held) => {
+      const written: string[] = [];
+      for (const request of seeking) {
+        await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
+        const canvas = await page.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }));
+        const region = padCropRegion(request.bbox, canvas, DEFAULT_ZOOM_PADDING_PX);
+        const buffer = await held.shoot(page, request.time, () =>
+          captureRegionCrop(page, region, DEFAULT_ZOOM_SCALE),
+        );
+        writeFileSync(join(snapshotDir, request.filename), buffer);
+        written.push(join(snapshotDir, request.filename));
+      }
+      return [...written, ...cropped];
+    },
+  );
 }
 
 export async function captureFindingFrames(
@@ -814,7 +873,7 @@ export async function captureFindingFrames(
     options,
     deadline,
     "frames",
-    async (page, snapshotDir, server) => {
+    async (page, snapshotDir, server, held) => {
       await inspector?.ready(server);
       deadline?.signal.throwIfAborted();
       const written: string[] = [];
@@ -822,7 +881,9 @@ export async function captureFindingFrames(
       for (const request of requests) {
         deadline?.enter("frames");
         await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
-        const buffer = await page.screenshot({ type: "png", optimizeForSpeed: true });
+        const buffer = await held.shoot(page, request.time, () =>
+          page.screenshot({ type: "png", optimizeForSpeed: true }),
+        );
         if (!request.unused) {
           writeFileSync(join(snapshotDir, request.filename), buffer);
           written.push(join(snapshotDir, request.filename));
@@ -846,10 +907,16 @@ async function withFindingCapturePage<T>(
   options: CheckOptions,
   deadline: CheckDeadline | undefined,
   what: "crops" | "frames",
-  capture: (page: Page, snapshotDir: string, server: StaticProjectServer) => Promise<T>,
+  capture: (
+    page: Page,
+    snapshotDir: string,
+    server: StaticProjectServer,
+    held: HeldVideos,
+  ) => Promise<T>,
   pageHtml?: string,
 ): Promise<T> {
   const html = pageHtml ?? (await loadCheckHtmlWithDeferredMedia(project.dir));
+  const held = await heldVideosFor(project.dir, html, options, deadline);
   const server = await serveStaticProjectHtml(
     project.dir,
     html,
@@ -857,6 +924,7 @@ async function withFindingCapturePage<T>(
     [],
     options.autoProxy,
     await copyWindows(project.dir, html, mediaUsedWindows(html).keys()),
+    held.copiesFirst !== false,
   );
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
@@ -868,13 +936,17 @@ async function withFindingCapturePage<T>(
       signal: deadline?.signal,
       onBrowser: deadline?.ownBrowser,
       onBrowserReady: deadline?.start,
-      beforeNavigate: (page) => deadline?.preparePage(page),
+      beforeNavigate: async (page) => {
+        await deadline?.preparePage(page);
+        await held.beforeNavigate(page);
+      },
+      onLoaded: held.onLoaded,
       browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
     });
     chromeBrowser = session.browser;
     await waitForPreferredSeekTarget(session.page);
     const snapshotDir = checkSnapshotDirectory(project.dir);
-    return await capture(session.page, snapshotDir, server);
+    return await capture(session.page, snapshotDir, server, held);
   } catch (error) {
     failure = { kind: "failed", error };
     throw error;
@@ -1066,7 +1138,7 @@ const IMAGE_DECODE_CAP_MS = 5000;
 const NETWORK_RECHECK_TIMEOUT_MS = 5000;
 const MAX_NETWORK_RECHECK_REDIRECTS = 5;
 const NETWORK_RECHECK_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-export const MAX_NETWORK_RECHECKS = 100;
+const MAX_NETWORK_RECHECKS = 100;
 
 function parseRecheckHttpUrl(raw: string | undefined, base?: URL): URL | undefined {
   if (!raw) return undefined;
@@ -1241,12 +1313,7 @@ async function slowSceneStartDrafts(
     bounded(helper),
   ]);
   const read = reads.filter((each): each is PageSceneStarts => each !== undefined);
-  return (await judgeSceneStarts(read, readAlone)).map((slow) => ({
-    code: "slow_scene_start",
-    severity: "warning",
-    time: slow.scene.start,
-    ...slowSceneStartMessage(slow),
-  }));
+  return (await judgeSceneStarts(read, readAlone)).map(slowSceneStartMessage);
 }
 
 /** The suspect scenes on a page of their own, each entered alone and held for its whole start window. */
@@ -1317,7 +1384,7 @@ async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
   };
 }
 
-function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
+function failWhenPageDies<T extends object>(page: Page, driver: T): T {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
       reject(new Error(`The page crashed: ${normalizeErrorMessage(error)}`)),
@@ -1335,7 +1402,7 @@ function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDrive
           }
         : member,
     ]),
-  ) as unknown as CheckAuditDriver;
+  ) as T;
 }
 
 export function createPageDriver(
@@ -1344,8 +1411,11 @@ export function createPageDriver(
   sampleLog?: SampleWindow,
   projectDir?: string,
   buildsSettled = true,
+  held: HeldVideos = NO_HELD_VIDEOS,
+  restoredFrame?: CheckAuditDriver["restoredFrame"],
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
+  let at = 0;
   return failWhenPageDies(page, {
     initialize: async (contrast) => {
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
@@ -1366,6 +1436,7 @@ export function createPageDriver(
       page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),
     findAmbiguousSelectors: (selectors) => findAmbiguousSelectors(page, selectors),
     seek: async (time, screenshotFollows) => {
+      at = time;
       clock.at(time);
       await seekCompositionTimeline(
         page,
@@ -1389,7 +1460,8 @@ export function createPageDriver(
       return issues;
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
-    captureFrame: (scope) => captureFrame(page, scope),
+    restoredFrame,
+    captureFrame: (scope) => held.shoot(page, at, () => captureFrame(page, scope)),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
     readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
@@ -1404,22 +1476,29 @@ export function createPageDriver(
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
       ? {}
-      : { collectTextOverVideo: (time) => collectTextOverVideo(page, time, projectDir) }),
+      : {
+          collectTextOverVideo: (time) =>
+            collectTextOverVideo(page, time, projectDir, "__hyperframesTextOverVideo"),
+          overlays: failWhenPageDies(page, overlayReader(page, projectDir)),
+        }),
     collectGeometryCandidates: (time, request) => collectGeometryCandidates(page, time, request),
     collectMotionFrame: (time, selectors, scopes) =>
       collectMotionFrame(page, time, selectors, scopes),
     anchorMotionIssues: (issues) => anchorLayoutIssues(page, issues),
     collectContrast: (time, annotations, skipInMotion) =>
-      collectContrast(page, time, annotations, skipInMotion),
+      collectContrast(page, time, annotations, skipInMotion, held),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
-    stageIsEmpty: async (capture) => {
+    stageLook: async (capture, onlyStage) => {
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
-      return color !== null && isOneColor(framePixels(await capture()), color);
+      if (color === null && onlyStage) return "content";
+      const pixels = framePixels(await capture());
+      if (color !== null && isOneColor(pixels, color)) return "stage";
+      return hasEdges(pixels) ? "content" : "plain";
     },
   });
 }
@@ -1603,7 +1682,7 @@ async function collectLayout(
   layout?: LayoutOptions,
 ): Promise<AnchoredLayoutIssue[]> {
   const raw = await page.evaluate(
-    (options: { time: number; tolerance: number; proseCoverageFloor?: number }) => {
+    (options: { time: number; tolerance: number } & LayoutOptions) => {
       const audit = Reflect.get(window, "__hyperframesLayoutAudit");
       if (typeof audit !== "function") return [];
       const result = Reflect.apply(audit, window, [options]);
@@ -1612,6 +1691,7 @@ async function collectLayout(
     {
       time,
       tolerance,
+      ...(layout?.faces === false ? { faces: false } : {}),
       ...(typeof layout?.proseCoverageFloor === "number"
         ? { proseCoverageFloor: layout.proseCoverageFloor }
         : {}),
@@ -1742,8 +1822,11 @@ function isolateScopePaint(
     return null;
   }
   if (!target) return null;
-  const visibility = getComputedStyle(target).visibility;
-  target.setAttribute("data-hf-capture-scope", "");
+  const next = target.nextElementSibling;
+  const drawn =
+    target instanceof HTMLVideoElement && next?.matches(".__render_frame__") ? next : null;
+  const visibility = getComputedStyle(drawn ?? target).visibility;
+  for (const el of [target, drawn]) el?.setAttribute("data-hf-capture-scope", "");
   const style = document.createElement("style");
   style.id = "__hf_capture_scope_style";
   style.textContent = `:not([data-hf-capture-scope], [data-hf-capture-scope] *) { visibility: hidden !important; }
@@ -1756,7 +1839,8 @@ function isolateScopePaint(
 
 function restoreScopePaint(): void {
   document.getElementById("__hf_capture_scope_style")?.remove();
-  document.querySelector("[data-hf-capture-scope]")?.removeAttribute("data-hf-capture-scope");
+  for (const el of document.querySelectorAll("[data-hf-capture-scope]"))
+    el.removeAttribute("data-hf-capture-scope");
 }
 
 async function collectLayoutGeometry(page: Page): Promise<string> {
@@ -1849,19 +1933,35 @@ function parseRotationSample(value: unknown, time: number): RotationSample[] {
   return [{ time, selector, cx, cy, w, h, angle }];
 }
 
+function overlayReader(page: Page, projectDir: string): OverlayReader {
+  return {
+    clipEdgesIfVideo: async () =>
+      (await page.evaluate(() => document.querySelector("video") !== null))
+        ? collectClipEdges(page)
+        : [],
+    graphicsInFront: () =>
+      page.evaluate(() => {
+        const inFront = Reflect.get(window, "__hyperframesGraphicsInFront");
+        return typeof inFront === "function" ? Reflect.apply(inFront, window, []) : [];
+      }),
+    candidates: (time) => collectTextOverVideo(page, time, projectDir, "__hyperframesOverVideoNow"),
+  };
+}
+
 async function collectTextOverVideo(
   page: Page,
   time: number,
   projectDir: string,
+  collector: "__hyperframesTextOverVideo" | "__hyperframesOverVideoNow",
 ): Promise<TextOverVideoCandidate[]> {
   const raw = await page.evaluate(
-    (options: { time: number }) => {
-      const collect = Reflect.get(window, "__hyperframesTextOverVideo");
+    (options: { time: number; collector: string }) => {
+      const collect = Reflect.get(window, options.collector);
       if (typeof collect !== "function") return [];
       const result = Reflect.apply(collect, window, [options]);
       return Array.isArray(result) ? result : [];
     },
-    { time },
+    { time, collector },
   );
   return raw.flatMap((value) => parseTextOverVideo(value, time, page.url(), projectDir));
 }
@@ -1905,6 +2005,14 @@ function parsePlacedVideo(
   };
 }
 
+function parseInFront(
+  value: Record<string, unknown>,
+): Pick<TextOverVideoCandidate, "kind" | "card"> {
+  if (stringValue(value, "kind") === "graphic") return { kind: "graphic" };
+  const card = stringValue(value, "card");
+  return card ? { kind: "text", card } : { kind: "text" };
+}
+
 function parseTextOverVideo(
   value: unknown,
   time: number,
@@ -1920,7 +2028,16 @@ function parseTextOverVideo(
     ? rawWords.flatMap((word) => parseBbox(word) ?? [])
     : [];
   if (!rect || !anchor || !video || wordRects.length === 0) return [];
-  return [{ ...anchor, text: stringValue(value, "text") ?? "", rect, wordRects, video }];
+  return [
+    {
+      ...anchor,
+      ...parseInFront(value),
+      text: stringValue(value, "text") ?? "",
+      rect,
+      wordRects,
+      video,
+    },
+  ];
 }
 
 async function collectOffPivotRotationSample(page: Page, time: number): Promise<OffPivotFrame> {
@@ -2098,6 +2215,7 @@ async function collectContrast(
   time: number,
   snapshotAnnotations?: CheckAnnotationBox[],
   skipInMotion = false,
+  held: HeldVideos = NO_HELD_VIDEOS,
 ): Promise<ContrastCapture> {
   let prepared: PreparedContrast[] = [];
   try {
@@ -2105,27 +2223,30 @@ async function collectContrast(
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
     prepared = parsePreparedContrast(raw, motion, time);
     if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
-    // Measured with the glyphs hidden, so the annotated overview below is always a second shot.
-    const { shot, region } = await measurementShot(page, prepared);
-    await restoreContrastPaint(page);
-    const pixels = shot === null ? null : framePixels(shot);
-    const measured = prepared.map((entry) => contrastEntry(entry, pixels, region));
-    const entries = measured.flat();
-    const candidates = prepared.flatMap(({ candidate, anchor }, index) =>
-      !candidate.knownBackdrop || measured[index]?.some((entry) => !entry.wcagAA) ? [anchor] : [],
-    );
-    if (!snapshotAnnotations) return { entries, candidates };
-    const overviewShot = await page.screenshot({ encoding: "base64", type: "png" });
-    if (typeof overviewShot !== "string") throw new Error("Overview screenshot was not base64");
-    // Contrast failures are only known once measurement above completes, so
-    // they're appended to the layout-derived annotations passed in by the
-    // pipeline rather than being requested up front.
-    const annotations = [
-      ...snapshotAnnotations,
-      ...contrastFailureAnnotations(entries, snapshotAnnotations.length),
-    ];
-    const pngBase64 = await captureOverviewShot(page, annotations, overviewShot);
-    return { entries, candidates, pngBase64, plainBase64: overviewShot };
+    const looks = snapshotAnnotations || prepared.some((entry) => !entry.candidate.knownBackdrop);
+    return await (looks ? held : NO_HELD_VIDEOS).shoot(page, time, async () => {
+      // Measured with the glyphs hidden, so the annotated overview below is always a second shot.
+      const { shot, region } = await measurementShot(page, prepared);
+      await restoreContrastPaint(page);
+      const pixels = shot === null ? null : framePixels(shot);
+      const measured = prepared.map((entry) => contrastEntry(entry, pixels, region));
+      const entries = measured.flat();
+      const candidates = prepared.flatMap(({ candidate, anchor }, index) =>
+        !candidate.knownBackdrop || measured[index]?.some((entry) => !entry.wcagAA) ? [anchor] : [],
+      );
+      if (!snapshotAnnotations) return { entries, candidates };
+      const overviewShot = await page.screenshot({ encoding: "base64", type: "png" });
+      if (typeof overviewShot !== "string") throw new Error("Overview screenshot was not base64");
+      // Contrast failures are only known once measurement above completes, so
+      // they're appended to the layout-derived annotations passed in by the
+      // pipeline rather than being requested up front.
+      const annotations = [
+        ...snapshotAnnotations,
+        ...contrastFailureAnnotations(entries, snapshotAnnotations.length),
+      ];
+      const pngBase64 = await captureOverviewShot(page, annotations, overviewShot);
+      return { entries, candidates, pngBase64, plainBase64: overviewShot };
+    });
   } finally {
     await restoreContrastPaint(page).catch(() => undefined);
   }
@@ -2228,26 +2349,50 @@ async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
         ? CSS.escape(value)
         : value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+    const nthOfType = (current: Element): string => {
+      const tag = escape(current.tagName.toLowerCase());
+      const siblings = current.parentElement
+        ? Array.from(current.parentElement.children).filter(
+            (item) => item.tagName === current.tagName,
+          )
+        : [];
+      return siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag;
+    };
+    const anchoredSelector = (
+      parts: string[],
+      anchorIndex: number,
+      anchorId: string,
+      full: string,
+    ): string => {
+      if (anchorIndex < 0) return full;
+      const anchored = parts.slice(parts.length - 1 - anchorIndex);
+      anchored[0] = `#${escape(anchorId)}`;
+      const selector = anchored.join(" > ");
+      try {
+        return document.querySelectorAll(selector).length === 1 ? selector : full;
+      } catch {
+        return full;
+      }
+    };
     const selectorFor = (element: Element | null, fallback: string): string => {
       if (!element) return fallback;
       if (element.id) return `#${escape(element.id)}`;
       const parts: string[] = [];
+      let anchorIndex = -1;
+      let anchorId = "";
       for (
         let current: Element | null = element;
         current && current !== document.body;
         current = current.parentElement
       ) {
-        const tag = escape(current.tagName.toLowerCase());
-        const siblings = current.parentElement
-          ? Array.from(current.parentElement.children).filter(
-              (item) => item.tagName === current?.tagName,
-            )
-          : [];
-        parts.push(
-          siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag,
-        );
+        if (anchorIndex < 0 && current.id) {
+          anchorIndex = parts.length;
+          anchorId = current.id;
+        }
+        parts.push(nthOfType(current));
       }
-      return parts.reverse().join(" > ") || fallback;
+      const full = parts.reverse().join(" > ") || fallback;
+      return anchoredSelector(parts, anchorIndex, anchorId, full);
     };
     // Part of the serialized evaluate body above; cannot delegate to Node helpers.
     // fallow-ignore-next-line complexity
@@ -2333,55 +2478,6 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
   const issue: LayoutIssue = { code, severity, time, selector, message, rect };
   assignOptionalLayoutFields(issue, value);
   return [issue];
-}
-
-export function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
-  if (!isRecord(value)) return [];
-  const rect = parseRect(Reflect.get(value, "rect"));
-  const elementRect = parseRect(Reflect.get(value, "elementRect"));
-  if (!rect || !elementRect) return [];
-  const identity = parseGeometryIdentity(value);
-  if (!identity) return [];
-  const anchor = parseGeometryAnchor(value, rect, time);
-  if (!anchor) return [];
-  const candidate: CheckGeometryCandidate = { ...identity, ...anchor, rect, elementRect };
-  const overflow = parseOverflow(Reflect.get(value, "overflow"));
-  if (overflow) candidate.overflow = overflow;
-  return [candidate];
-}
-
-function parseGeometryIdentity(
-  value: Record<string, unknown>,
-): Pick<CheckGeometryCandidate, "kind" | "tag" | "text"> | null {
-  const kindValue = Reflect.get(value, "kind");
-  const kind =
-    kindValue === "text" || kindValue === "media" || kindValue === "block" ? kindValue : null;
-  if (!kind) return null;
-  const tag = stringValue(value, "tag");
-  if (!tag) return null;
-  const text = stringValue(value, "text");
-  return text === null ? null : { kind, tag, text };
-}
-
-function parseGeometryAnchor(
-  value: Record<string, unknown>,
-  rect: LayoutRect,
-  time: number,
-): CheckAnchor | null {
-  const selector = stringValue(value, "selector");
-  if (!selector) return null;
-  const sourceFile = stringValue(value, "sourceFile");
-  if (!sourceFile) return null;
-  const dataAttributes = stringRecord(Reflect.get(value, "dataAttributes"));
-  return dataAttributes
-    ? {
-        selector,
-        sourceFile,
-        dataAttributes,
-        bbox: rectToBbox(rect),
-        time,
-      }
-    : null;
 }
 
 function assignOptionalLayoutFields(issue: LayoutIssue, value: Record<string, unknown>): void {
@@ -2485,34 +2581,6 @@ function parseBbox(value: unknown): CheckBbox | null {
     : null;
 }
 
-function parseRect(value: unknown): LayoutRect | null {
-  if (!isRecord(value)) return null;
-  const left = numberValue(value, "left");
-  const top = numberValue(value, "top");
-  const right = numberValue(value, "right");
-  const bottom = numberValue(value, "bottom");
-  const width = numberValue(value, "width");
-  const height = numberValue(value, "height");
-  return left !== null &&
-    top !== null &&
-    right !== null &&
-    bottom !== null &&
-    width !== null &&
-    height !== null
-    ? { left, top, right, bottom, width, height }
-    : null;
-}
-
-function parseOverflow(value: unknown): LayoutIssue["overflow"] | null {
-  if (!isRecord(value)) return null;
-  const overflow: LayoutIssue["overflow"] = {};
-  for (const side of ["left", "right", "top", "bottom"] as const) {
-    const amount = numberValue(value, side);
-    if (amount !== null) overflow[side] = amount;
-  }
-  return Object.keys(overflow).length > 0 ? overflow : null;
-}
-
 const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "text_box_overflow",
   "clipped_text",
@@ -2559,17 +2627,6 @@ function rgbaValue(value: unknown): [number, number, number, number] | null {
     : null;
 }
 
-function stringRecord(value: unknown): Record<string, string> | null {
-  if (!isRecord(value)) return null;
-  const record: Record<string, string> = {};
-  for (const key of Object.keys(value)) {
-    const entry = Reflect.get(value, key);
-    if (typeof entry !== "string") return null;
-    record[key] = entry;
-  }
-  return record;
-}
-
 function assignOptionalString(
   issue: LayoutIssue,
   source: Record<string, unknown>,
@@ -2577,20 +2634,6 @@ function assignOptionalString(
 ): void {
   const value = stringValue(source, key);
   if (value !== null) issue[key] = value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringValue(value: Record<string, unknown>, key: string): string | null {
-  const entry = Reflect.get(value, key);
-  return typeof entry === "string" ? entry : null;
-}
-
-function numberValue(value: Record<string, unknown>, key: string): number | null {
-  const entry = Reflect.get(value, key);
-  return typeof entry === "number" && Number.isFinite(entry) ? entry : null;
 }
 
 function booleanValue(value: Record<string, unknown>, key: string): boolean | null {

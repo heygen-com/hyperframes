@@ -119,10 +119,14 @@ npx hyperframes render --format hls --output stream
 npx hyperframes render --format hls --hls-segment-seconds 6 --output stream
 ```
 
-Segments are exactly `--hls-segment-seconds` long (default 4) except the last,
-and every segment starts on a keyframe. HLS output is SDR only, so `--hdr` is
+`--hls-segment-seconds` sets the target duration (default 4 seconds). Each video
+segment starts on a keyframe, so its duration depends on the frame rate and
+where the keyframes fall. The final segment may be shorter. Read the `#EXTINF`
+entries in `video.m3u8` for the actual durations.
+
+HLS output is SDR only, so `--hdr` is
 rejected, and `--gpu` is rejected because GPU encoders ignore the forced-keyframe
-lock that fixed-length segments depend on. Cloud rendering (`lambda`,
+lock used for HLS. Cloud rendering (`lambda`,
 `cloudrun`) does not offer HLS yet.
 
 ## Input video codecs
@@ -243,7 +247,7 @@ Docker adds startup and infrastructure overhead. It is useful for CI and repeata
 
 ## Render another composition
 
-The root `index.html` is rendered by default. To target another standalone composition:
+The root `index.html` is rendered by default. Use `--composition` with a project-relative path to render a standalone composition or a single mounted scene:
 
 ```bash
 npx hyperframes render \
@@ -251,7 +255,7 @@ npx hyperframes render \
   --output intro.mp4
 ```
 
-Nested compositions that use `<template>` wrappers should be rendered through the root composition that includes them.
+For a `<template>` scene, `index.html` must mount the file with `data-composition-src`. The command above reuses the root page’s setup, including its scripts and styles, and renders only the selected scene. The output starts at zero and uses the scene’s duration, even if the scene starts later in the root timeline.
 
 ## Batch and cloud work
 
@@ -425,6 +429,8 @@ Studio preview and the CLI commands that assemble a project, such as `validate` 
 The render server compiles each composition on its own thread and stops a compile that runs past 10 minutes, with the error code `COMPILE_TIMEOUT`. Retrying the same composition fails the same way. Real compositions compile in seconds, so this usually means a very large page or one with very many style rules or media tags. Operators can change the limit with `HYPERFRAMES_COMPILE_TIMEOUT_MS`.
 
 When a composition's own script throws while the page starts, and every script and data request it made was answered, the render server's error carries the code `COMPOSITION_SCRIPT_FAILED`. Rendering the same composition again fails the same way, so fix the script. When a script could not be loaded, or a `fetch` or XHR request failed in that render, the error gets no code, because another render can succeed once the file is reachable. A missing image or font does not change this.
+
+When the composition's own script keeps a page busy (a loop that never ends, or a timeline callback or update handler that never returns), the render stops with an error that begins "The composition's script kept the page busy". It can also say where the page was stuck and which setting decided how long it may stay busy, such as `HF_DE_STALL_MS`. A render that used several browsers has usually already tried again with one. On a slow machine, render once more with `--workers 1`. If the same step keeps stalling, check the script for an unbounded loop or a callback that never returns. The `@hf-diagnostic` line the CLI prints when its output is piped carries `CAPTURE_PAGE_BUSY` only when the busy page was the whole failure. If something else made the render fail too, such as audio that cannot be read or another page closing, the CLI uses its usual failure classification. A failure that a retry recovered from does not count.
 
 When a render is blocked only by correctness warnings that each say another try fails the same way (an audio track that cannot be read, or a full disk while mixing audio), the error carries the code `RENDER_BLOCKED`. The AWS Lambda and Cloud Run runners do not run a plan or a chunk again after this code.
 

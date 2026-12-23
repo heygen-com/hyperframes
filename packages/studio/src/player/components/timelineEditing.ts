@@ -60,6 +60,7 @@ export interface TimelineResizeInput {
   minDuration?: number;
   playbackStart?: number;
   playbackRate?: number;
+  automation?: string;
 }
 
 export interface TimelineAutoScrollBounds {

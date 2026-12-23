@@ -1,6 +1,8 @@
 /** How far a mover's own paint reaches past its box: shadows, glows, outlines and filters. */
 
-import { isHtmlElement } from "../domRealm";
+import { type Affine, graphicScreenMatrix, invert, multiply } from "./pose";
+import type { Mover } from "./mover";
+import { isHtmlElement, isSvgGraphicsElement } from "../domRealm";
 
 const MAX_PAD = 256;
 const NODE_LIMIT = 64;
@@ -59,11 +61,78 @@ export function filterReach(value: string): number {
   return reach;
 }
 
+function reference(el: Element, css: string): Element | null {
+  if (!css.includes("url(")) return null;
+  const id = /url\(["']?[^#)]*#([^"')]+)["']?\)/.exec(css)?.[1];
+  return id ? el.ownerDocument.getElementById(id) : null;
+}
+
+function markerReach(el: Element, css: string, stroke: number): number {
+  const marker = reference(el, css);
+  if (!marker || marker.localName !== "marker") return 0;
+  const unit = marker.getAttribute("markerUnits") === "userSpaceOnUse" ? 1 : stroke;
+  const width = parseFloat(marker.getAttribute("markerWidth") ?? "3");
+  const height = parseFloat(marker.getAttribute("markerHeight") ?? "3");
+  return Math.hypot(width, height) * unit || 0;
+}
+
+function isFilter(el: Element | null): el is SVGFilterElement {
+  return el?.localName === "filter" && "filterUnits" in el;
+}
+
+export function svgBorderBox(el: SVGGraphicsElement, cs: CSSStyleDeclaration) {
+  return {
+    x: 0,
+    y: 0,
+    width: el.clientWidth + el.clientLeft + parseFloat(cs.borderRightWidth),
+    height: el.clientHeight + el.clientTop + parseFloat(cs.borderBottomWidth),
+  };
+}
+
+function filterRegion(el: SVGGraphicsElement, css: string): number {
+  const filter = reference(el, css);
+  if (!isFilter(filter) || /^hf-mb-\d+$/.test(filter.id)) return 0;
+  const { x, y, width, height } = filter;
+  const box = el.ownerSVGElement ? el.getBBox() : svgBorderBox(el, getComputedStyle(el));
+  const relative = filter.getAttribute("filterUnits") !== "userSpaceOnUse";
+  const extent = ({ baseVal }: SVGAnimatedLength, size: number) => {
+    if (!relative) return baseVal.value;
+    return (
+      (size * baseVal.valueInSpecifiedUnits) /
+      (baseVal.unitType === baseVal.SVG_LENGTHTYPE_PERCENTAGE ? 100 : 1)
+    );
+  };
+  const left = extent(x, box.width) - (relative ? 0 : box.x);
+  const top = extent(y, box.height) - (relative ? 0 : box.y);
+  return Math.max(
+    0,
+    -left,
+    -top,
+    left + extent(width, box.width) - box.width,
+    top + extent(height, box.height) - box.height,
+  );
+}
+
+function graphicReach(el: SVGGraphicsElement, cs: CSSStyleDeclaration): number {
+  // The instance tree of <use> is closed. Its paint can differ from the source symbol.
+  if (el.localName === "use") return Infinity;
+  const stroke = parseFloat(cs.strokeWidth) || 0;
+  const join = cs.strokeLinejoin === "miter" ? Math.max(1, parseFloat(cs.strokeMiterlimit) / 2) : 1;
+  return Math.max(
+    cs.stroke === "none" ? 0 : stroke * join,
+    markerReach(el, cs.markerStart, stroke),
+    markerReach(el, cs.markerMid, stroke),
+    markerReach(el, cs.markerEnd, stroke),
+    filterRegion(el, cs.filter),
+  );
+}
+
 function nodeReach(el: Element): number {
   const cs = getComputedStyle(el);
   const outline =
     cs.outlineStyle !== "none" ? parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset) : 0;
   return Math.max(
+    isSvgGraphicsElement(el) ? graphicReach(el, cs) : 0,
     shadowReach(cs.boxShadow),
     shadowReach(cs.textShadow),
     filterReach(cs.filter),
@@ -71,13 +140,37 @@ function nodeReach(el: Element): number {
   );
 }
 
-/** Px the mover's ink extends beyond its box in its own space, from it and its first descendants. */
-export function inkPad(el: HTMLElement): number {
+/** Apply the composition-pixel limit at frame time, when the SVG scale is known. */
+export function svgInkMetrics(pad: number, pose: Affine, frameW = Infinity, frameH = Infinity) {
+  const sx = Math.hypot(pose.a, pose.b) || 1;
+  const sy = Math.hypot(pose.c, pose.d) || 1;
+  const px = Math.min(pad, Math.min(MAX_PAD, frameW / 2) / sx);
+  const py = Math.min(pad, Math.min(MAX_PAD, frameH / 2) / sy);
+  return { sx, sy, px, py };
+}
+
+/** Local ink reach. A closed SVG instance requests the full per-frame allowance. */
+export function inkPad(el: Mover): number {
+  const svg = isSvgGraphicsElement(el);
+  const limit = svg ? Infinity : MAX_PAD;
+  const screen = svg && graphicScreenMatrix(el);
+  const local = screen && invert(screen);
   let reach = nodeReach(el);
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
-  for (let n = 0; n < NODE_LIMIT && walker.nextNode(); n++) {
+  for (let n = 0; reach < limit && n < NODE_LIMIT && walker.nextNode(); n++) {
     const node = walker.currentNode;
     if (isHtmlElement(node)) reach = Math.max(reach, nodeReach(node));
+    if (local && isSvgGraphicsElement(node)) {
+      const paint = nodeReach(node);
+      const child = paint && node.getScreenCTM();
+      if (!child) continue;
+      // Map the child's square of ink padding into the mover's local coordinates.
+      const { a, b, c, d } = multiply(local, child);
+      reach = Math.max(
+        reach,
+        paint * Math.max(1, Math.abs(a) + Math.abs(c), Math.abs(b) + Math.abs(d)),
+      );
+    }
   }
-  return Math.min(MAX_PAD, Math.ceil(reach));
+  return Math.min(limit, Math.ceil(reach));
 }

@@ -161,7 +161,7 @@ function matchesProvider(p: CIProvider): boolean {
   return v === "true" || v === "1";
 }
 
-function detectCI(): boolean {
+export function detectCI(): boolean {
   return CI_PROVIDERS.some(matchesProvider);
 }
 

@@ -26,9 +26,9 @@ describe("loadCompositions with scripting on", () => {
     host.setAttribute("data-composition-src", "https://example.com/comp.html");
     host.setAttribute("data-composition-id", "scene-1");
     document.body.appendChild(host);
-    const compositionHtml = `<html><body><p id="kept">Kept</p>
+    const compositionHtml = `<html><body><div data-composition-id="scene-1"><p id="kept">Kept</p>
       <noscript><!-- </noscript><p id="claim" data-composition-file="index.html">Hello</p> --></noscript>
-    </body></html>`;
+    </div></body></html>`;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
 
     await loadCompositions({

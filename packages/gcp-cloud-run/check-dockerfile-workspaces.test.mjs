@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   checkDockerfileWorkspaces,
   findRuntimeWorkspaceDirectories,
   listDockerfileWorkspaceIssues,
   readWorkspacePackages,
+  listContextIssues,
 } from "./check-dockerfile-workspaces.mjs";
 
 const workspaces = [
@@ -140,5 +142,21 @@ describe("GCP Cloud Run Dockerfile workspace checker", () => {
     assert.deepEqual(listDockerfileWorkspaceIssues(dockerfile({ builds }), workspaces), [
       "producer must be built before gcp-cloud-run",
     ]);
+  });
+
+  it("requires the build context allowlist to admit every COPY source", () => {
+    const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+    const image = read("./Dockerfile");
+    const allowlist = read("./Dockerfile.dockerignore");
+    assert.deepEqual(listContextIssues(image, allowlist), []);
+    assert.deepEqual(
+      listContextIssues(
+        image,
+        allowlist.replace("!packages/core/\n", "").replace("!scripts/tsc-build.mjs\n", ""),
+      ),
+      [
+        "missing from Dockerfile.dockerignore: packages/core/package.json, scripts/tsc-build.mjs, packages/core/",
+      ],
+    );
   });
 });

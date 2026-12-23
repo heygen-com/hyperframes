@@ -19,19 +19,7 @@ import {
 import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  hostGate,
-  type HostRefusal,
-  hostIsPacing,
-  hostServed,
-  pauseClock,
-  pauseHost,
-  pauseKey,
-  rateLimitWaitMs,
-  readsRetryAfter,
-  retryAfterMs,
-  retryWaitMs,
-} from "./downloadRetryWait.js";
+import { readsRetryAfter, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { type LookupFunction } from "node:net";
 import type { buildConnector } from "undici";
@@ -87,8 +75,7 @@ export type UrlDownloadTelemetryOutcome =
   | "cache_hit"
   | "published"
   | "race_reused"
-  | "retrying"
-  | "held_back";
+  | "retrying";
 
 export interface UrlDownloadTelemetry {
   urlFingerprint: string;
@@ -1204,9 +1191,7 @@ async function fetchToPartial(
   onBodyBytes: (byteCount: number, sized: boolean) => void,
   headroom: DiskHeadroomGuard,
 ): Promise<PartialIntegrity> {
-  const startedAt = pauseClock();
   const { response, finalUrl } = await fetchWithValidatedRedirects(url, controller);
-  if (response.ok) hostServed(pauseKey(url), startedAt);
   const finalIdentity = safeDownloadUrlIdentity(finalUrl);
   const rangeDisposition = classifyRangeDisposition(response);
   if (rangeDisposition !== "none" && rangeDisposition !== "full_object_200") {
@@ -1677,9 +1662,18 @@ async function runDownloadAttempt(
   }
 }
 
-/** Waits `ms` before the next attempt; an abort ends the wait, and that attempt then reports the cancellation. */
-async function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  if (ms > 0) await sleep(ms, undefined, { signal }).catch(() => undefined);
+// A timer can wake early. Honor this download's deadline before following its redirects again.
+async function pause(ms: number, signal: AbortSignal | undefined): Promise<number> {
+  const start = performance.now();
+  const notBefore = start + ms;
+  let remaining = ms;
+  while (remaining > 0 && !signal?.aborted) {
+    await sleep(remaining, undefined, { signal }).catch((error) => {
+      if (!signal?.aborted) throw error;
+    });
+    remaining = Math.ceil(notBefore - performance.now());
+  }
+  return performance.now() - start;
 }
 
 function finalDownloadError(
@@ -1703,6 +1697,26 @@ function finalDownloadError(
   );
 }
 
+function announceRetry(
+  identity: SafeDownloadUrlIdentity,
+  failure: UrlDownloadError,
+  attempt: number,
+  waitMs: number,
+  options: UrlDownloadOptions,
+  onTransientRetry?: (error: UrlDownloadError) => void,
+): void {
+  if (failure.retryable) onTransientRetry?.(failure);
+  emitDownloadTelemetry(options, {
+    urlFingerprint: identity.urlFingerprint,
+    initialHost: identity.host,
+    attempt,
+    outcome: "retrying",
+    failureKind: failure.kind,
+    ...failure.telemetry,
+    ...(waitMs > 0 && { waitMs }),
+  });
+}
+
 async function downloadWithRetry(
   url: string,
   localPath: string,
@@ -1712,99 +1726,19 @@ async function downloadWithRetry(
   options: UrlDownloadOptions = {},
 ): Promise<string> {
   const identity = safeDownloadUrlIdentity(url);
-  const key = pauseKey(url);
-  const held = { waited: 0, spread: spreadSoHeldDownloadsDoNotAskAtOnce() };
-  let announce: (() => void) | undefined;
+  let waitedMs = 0;
   for (let attempt = 0; ; attempt += 1) {
-    await waitForHost(url, key, attempt, signal, options, held);
-    if (!signal?.aborted) announce?.();
     try {
       return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
     } catch (error) {
-      const classified = classifyDownloadFailure(error);
-      const waitMs = noteRefusal(key, classified, attempt);
-      if (waitMs === undefined) throw finalDownloadError(url, classified, attempt + 1);
-      const failedAttempt = attempt + 1;
-      // Said once the retry goes out: the gate may still hold it back.
-      announce = () => {
-        if (classified.retryable) onTransientRetry?.(classified);
-        emitDownloadTelemetry(options, {
-          urlFingerprint: identity.urlFingerprint,
-          initialHost: identity.host,
-          attempt: failedAttempt,
-          outcome: "retrying",
-          failureKind: classified.kind,
-          ...classified.telemetry,
-          ...(waitMs > 0 && { waitMs }),
-        });
-      };
+      const failure = classifyDownloadFailure(error);
+      const waitMs = retryWaitMs(failure, failure.telemetry?.retryAfterMs, attempt, waitedMs);
+      if (waitMs === undefined) throw finalDownloadError(url, failure, attempt + 1);
+      if (waitMs > 0) waitedMs += await pause(waitMs, signal);
+      if (signal?.aborted) continue;
+      announceRetry(identity, failure, attempt + 1, waitMs, options, onTransientRetry);
     }
   }
-}
-
-const spreadSoHeldDownloadsDoNotAskAtOnce = () => Math.round(Math.random() * 1_000);
-
-/** Waits out the host's pause, or fails at once with its refusal when it is paused past what we wait for. */
-async function waitForHost(
-  url: string,
-  host: string | undefined,
-  attempt: number,
-  signal: AbortSignal | undefined,
-  options: UrlDownloadOptions,
-  held: { waited: number; spread: number },
-): Promise<void> {
-  // Another download may pause the host for longer while this one sleeps: ask again after every wait.
-  for (;;) {
-    if (signal?.aborted) return;
-    const before = pauseClock();
-    const gate = hostGate(host, before, held.waited + held.spread);
-    if ("refusal" in gate) throw heldBackError(url, gate.refusal, Math.max(1, attempt), options);
-    if (gate.waitMs === 0) return;
-    await pause(gate.waitMs + held.spread, signal);
-    held.waited += pauseClock() - before;
-  }
-}
-
-function heldBackError(
-  url: string,
-  refusal: HostRefusal,
-  attempt: number,
-  options: UrlDownloadOptions,
-): UrlDownloadError {
-  const identity = safeDownloadUrlIdentity(url);
-  const telemetry: UrlDownloadTelemetry = {
-    urlFingerprint: identity.urlFingerprint,
-    initialHost: identity.host,
-    attempt,
-    outcome: "held_back",
-    failureKind: "http_transient",
-    ...(refusal.status !== undefined && { status: refusal.status }),
-    ...(refusal.retryAfterMs !== undefined && { retryAfterMs: refusal.retryAfterMs }),
-  };
-  emitDownloadTelemetry(options, telemetry);
-  return new UrlDownloadError(
-    "http_transient",
-    true,
-    `HTTP ${refusal.status ?? 429}`,
-    refusal.status,
-    telemetry,
-  );
-}
-
-/** The wait before this download's next attempt, or undefined to stop; a pacing refusal pauses its host for all. */
-function noteRefusal(
-  host: string | undefined,
-  failure: UrlDownloadError,
-  attempt: number,
-): number | undefined {
-  const hostSaid = failure.telemetry?.retryAfterMs;
-  const waitMs = retryWaitMs(failure, hostSaid, attempt);
-  if (failure.kind === "http_transient" && hostIsPacing(failure.status, hostSaid)) {
-    const pauseMs = waitMs ?? hostSaid ?? rateLimitWaitMs(attempt + 1, undefined) ?? 0;
-    pauseHost(host, pauseMs, { status: failure.status, retryAfterMs: hostSaid });
-    if ("refusal" in hostGate(host)) return undefined;
-  }
-  return waitMs;
 }
 
 async function inspectExistingFile(path: string): Promise<{

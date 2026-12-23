@@ -99,7 +99,9 @@ export type OverrideSet = Record<
  * `ok: false` — dispatch would be a no-op or error; `code` is stable for switch.
  *   Codes: E_TARGET_NOT_FOUND | E_NO_ROOT | E_NO_GSAP_TIMELINE | E_NO_GSAP_SCRIPT
  */
-export type CanResult = { ok: true } | { ok: false; code: string; message: string; hint?: string };
+export type CanResult =
+  | { ok: true; animationsLeftBehind?: string[] }
+  | { ok: false; code: string; message: string; hint?: string };
 
 // ─── Edit operations (F1: explicit target on every element op) ────────────────
 

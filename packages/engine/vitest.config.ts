@@ -5,6 +5,7 @@ import { EngineTimeSequencer } from "./scripts/engineShards";
 // runner with the ffmpeg tests got starved past vitest's hook limit on 4-core Windows.
 export default defineConfig({
   test: {
+    globalSetup: ["../../scripts/vitest-run-tmp.mjs"],
     setupFiles: ["../../scripts/vitest-file-tmp.mjs"],
     sequence: {
       sequencer: EngineTimeSequencer,

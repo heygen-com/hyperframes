@@ -125,3 +125,12 @@ export function isStylableElement(value: unknown): value is StylableElement {
       (value as NodeLike).namespaceURI === "http://www.w3.org/2000/svg")
   );
 }
+
+export function isSvgGraphicsElement(el: unknown): el is SVGGraphicsElement {
+  return (
+    isElementNode(el) &&
+    el.namespaceURI === "http://www.w3.org/2000/svg" &&
+    "getScreenCTM" in el &&
+    "getBBox" in el
+  );
+}
