@@ -11,12 +11,14 @@ import type { VideoInfo } from "../measure/media.js";
 
 const mocks = vi.hoisted(() => ({
   faceBoxesAt: vi.fn(),
-  loadOpenCv: vi.fn(),
+  loadFaceDetector: vi.fn(),
   probeVideo: vi.fn(),
 }));
 
-vi.mock("../measure/face.js", () => ({ faceBoxesAt: mocks.faceBoxesAt }));
-vi.mock("../measure/opencv.js", () => ({ loadOpenCv: mocks.loadOpenCv }));
+vi.mock("../measure/face.js", () => ({
+  faceBoxesAt: mocks.faceBoxesAt,
+  loadFaceDetector: mocks.loadFaceDetector,
+}));
 vi.mock("../measure/media.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../measure/media.js")>()),
   probeVideo: mocks.probeVideo,
@@ -84,12 +86,12 @@ const CENTRE_FACE = [0.4, 0.45, 0.2, 0.1125];
 
 describe("text_over_face in the check grid", () => {
   beforeEach(() => {
-    mocks.loadOpenCv.mockResolvedValue({});
+    mocks.loadFaceDetector.mockResolvedValue({});
   });
   afterEach(() => {
     vi.restoreAllMocks();
     mocks.faceBoxesAt.mockReset();
-    mocks.loadOpenCv.mockReset();
+    mocks.loadFaceDetector.mockReset();
     mocks.probeVideo.mockReset();
   });
 
@@ -137,9 +139,10 @@ describe("text_over_face in the check grid", () => {
         selector: "#card",
       });
       mocks.probeVideo.mockReturnValue(INFO);
-      mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) =>
-        frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] })),
-      );
+      mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) => {
+        await mocks.loadFaceDetector();
+        return frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] }));
+      });
       const result = runAuditGrid(
         driver({
           collectTextOverVideo: async (time) =>
@@ -167,8 +170,9 @@ describe("text_over_face in the check grid", () => {
         { ...OPTIONS, at: undefined, samples: 3, ...options },
         { kind: "none" },
       );
-      return result.then(({ layoutIssues }) => ({
+      return result.then(({ layoutIssues, faceCheck }) => ({
         seen,
+        faceCheck,
         found: layoutIssues.filter(({ code }) => code === "graphic_over_face"),
       }));
     };
@@ -219,7 +223,7 @@ describe("text_over_face in the check grid", () => {
     });
 
     it("is left alone with --no-faces, and the report says so", async () => {
-      expect(await run({ faces: false }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+      expect(await run({ faces: false }, [0, 2, 3, 9])).toMatchObject({ seen: [], found: [] });
       const { faceCheck } = await runAuditGrid(
         driver({ collectTextOverVideo: async () => [title(1)] }),
         { ...OPTIONS, at: [1], faces: false },
@@ -235,18 +239,30 @@ describe("text_over_face in the check grid", () => {
       expect(card).toHaveBeenCalled();
 
       card.mockClear();
-      mocks.loadOpenCv.mockRejectedValue(new Error("could not download opencv.js (fetch failed)"));
-      expect((await run({}, [0, 2, 3, 9], card, ["#logo"])).seen).toEqual([]);
+      mocks.loadFaceDetector.mockRejectedValue(
+        new Error("could not download opencv.js (fetch failed)"),
+      );
+      const { seen, faceCheck } = await run({}, [0, 2, 3, 9], card, ["#logo"]);
+      expect(seen).toEqual([]);
       expect(card).not.toHaveBeenCalled();
+      expect(faceCheck).toEqual({
+        ran: false,
+        reason: "could not download opencv.js (fetch failed)",
+      });
     });
 
-    it("costs no detector load when no sample had anything in front of a video", async () => {
-      await run({}, [0, 2, 3, 9]);
-      expect(mocks.loadOpenCv).not.toHaveBeenCalled();
+    it("is looked for without loading the detector first when no sample had anything in front of a video", async () => {
+      const loadsBefore: number[] = [];
+      const card = (time: number) => {
+        loadsBefore.push(mocks.loadFaceDetector.mock.calls.length);
+        return time < 5 ? ["#card"] : [];
+      };
+      expect((await run({}, [0, 2, 3, 9], card)).seen).toEqual([2.5]);
+      expect(loadsBefore).toEqual([0]);
     });
 
     it("is left alone when the person picked the times", async () => {
-      expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+      expect(await run({ at: [1] }, [0, 2, 3, 9])).toMatchObject({ seen: [], found: [] });
     });
   });
 

@@ -172,9 +172,9 @@ function detectorDeadline(stop?: AbortSignal): { signal: AbortSignal; clear: () 
 
 /** Whether faces can be looked for at all. A failure is reported by findTextOverFace, which meets it again. */
 export async function faceDetectorLoads(stop?: AbortSignal): Promise<boolean> {
-  const { loadOpenCv } = await import("../measure/opencv.js");
   const { signal, clear } = detectorDeadline(stop);
-  return loadOpenCv((message) => console.error(message), signal)
+  return import("../measure/face.js")
+    .then(({ loadFaceDetector }) => loadFaceDetector(signal))
     .then(
       () => true,
       () => false,
