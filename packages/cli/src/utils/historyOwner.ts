@@ -67,7 +67,6 @@ export interface Owner {
   ): Promise<{ id: string; startedAt: number }>;
   end(id: string): Promise<HistoryEntry | null>;
   window(label: string): Promise<() => Promise<void>>;
-  /** Files too large to wait for that are still to be read. */
   checkpoint(): Promise<string[]>;
   takeRead(path: string, stat: string, hash: string | null): Promise<void>;
   close(): Promise<void>;
@@ -331,7 +330,6 @@ function previewOwner(route: (path: string) => string): Owner {
       await json("/checkpoint", {}, AbortSignal.timeout(5_000));
       return [];
     },
-    // The preview reads them itself.
     takeRead: async () => {},
     close: async () => {},
   };
@@ -365,7 +363,6 @@ async function readLeftFiles(projectDir: string, left: readonly LeftFile[]): Pro
 
 const SAY_PROGRESS_EVERY_MS = 3_000;
 
-/** An undo or a restore may have to read whole large files first: it says how far it is. */
 function readingProgress() {
   let bytes = 0;
   return {

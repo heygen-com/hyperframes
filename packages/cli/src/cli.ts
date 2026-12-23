@@ -433,8 +433,8 @@ registerRootExitRequester((exitCode) => {
     presented: true,
   }).finally(async () => {
     await outputWritten();
-    // A command stopped by Ctrl-C or a signal ends at once.
-    if (exitCode < 128) await runAfterAnswer();
+    const isStoppedBySignal = exitCode >= 128;
+    if (!isStoppedBySignal) await runAfterAnswer();
     endProcess(exitCode, {
       exit: (code) => process.exit(code),
       setExitCode: (code) => {

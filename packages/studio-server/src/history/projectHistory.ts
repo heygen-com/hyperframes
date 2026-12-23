@@ -190,7 +190,6 @@ export interface ProjectHistory {
   /** Takes in every pending write and commits every open window and the outside group. */
   checkpoint(): Promise<void>;
   flush(): Promise<void>;
-  /** With readsAtMostBytes: the files not read yet, smallest first; an outgrown one took more than a whole turn. */
   leftUnread(): LeftFile[];
   readLeft(): Promise<void>;
   takeRead(path: string, stat: string, hash: string | null): Promise<void>;
@@ -585,16 +584,12 @@ class Engine {
   confirming: Promise<void> = Promise.resolve();
   closed = false;
   closing: Promise<void> | undefined;
-  /** Files a command does not wait for, smallest first, with the stat each had at the open. */
   leftReads = new Map<string, string>();
   readingLeft: string | undefined;
   /** Each left file's stat: as it was first left while the start itself is unread, else as the last open found it. */
   notedLeft: Record<string, string> = {};
-  /** Hashes read without holding the history, each good for the stat it was read at. */
   handedReads = new Map<string, { stat: string; hash: string }>();
-  /** Lets a left file's first read begin. */
   beginLeft = new Map<string, () => void>();
-  /** Left files a whole turn at reading did not finish, so the next command does not spend it again. */
   outgrown: Record<string, string> = {};
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
@@ -992,7 +987,6 @@ class Engine {
     );
   }
 
-  /** Whether some version of `path` is on record, so one that comes back cannot count as there from the start. */
   names(path: string): boolean {
     return (
       this.log.baseline.has(path) ||
@@ -1044,7 +1038,6 @@ class Engine {
     return !(await this.standsAt(join(this.dir, path), asLeft));
   }
 
-  /** Reads what the open left, smallest first. */
   async readLeft(): Promise<void> {
     for (const path of [...this.leftReads.keys()]) await this.readOneLeft(path);
   }
@@ -1054,7 +1047,6 @@ class Engine {
     await (this.adopting.get(path)?.firstTry ?? this.queue(() => this.takeInLeft(path)));
     if (this.adopting.has(path)) return;
     this.leftReads.delete(path);
-    // Saved at once, so a command stopped during the next read keeps this one.
     await this.queue(async () => this.saveAdoption());
   }
 
@@ -1090,7 +1082,6 @@ class Engine {
     }
   }
 
-  /** The files `group` began ahead of that still stand as they did then: it wrote none of them. */
   async untouchedBy(group: Group): Promise<string[]> {
     const untouched: string[] = [];
     for (const [path, was] of group.leftAt ?? []) {
@@ -1107,7 +1098,6 @@ class Engine {
     );
   }
 
-  /** So the undo of a step needs no file it left alone, read or not. */
   async forgetUntouched(group: Group): Promise<void> {
     const ahead = group.wentAheadOf;
     const untouched = (await this.untouchedBy(group)).filter((path) => ahead?.delete(path));
@@ -1577,7 +1567,6 @@ class Engine {
     return hash === null ? null : { hash, ...(proven && (await this.trustIn(abs, proven))) };
   }
 
-  /** How far a read that began at `proven` can be trusted now: not at all once the file has moved. */
   async trustIn(abs: string, { stat, settled }: ProvenStat) {
     if (!(await this.standsAt(abs, stat))) return {};
     return { read: stat, ...(settled && { settled: true as const }) };
@@ -2251,7 +2240,6 @@ class Engine {
 
   refuseUnseen(entry: HistoryEntry): void {
     const unseen = entry.wentAheadOf ?? [];
-    // A left file's first read cannot bring back what the step wrote over.
     const isSaving = (path: string) => this.adopting.has(path) && !this.leftReads.has(path);
     if (unseen.some(isSaving)) throw startingCopySaving();
     if (unseen.length)

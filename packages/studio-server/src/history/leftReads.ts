@@ -9,7 +9,6 @@ export interface LeftFile {
   isOutgrown: boolean;
 }
 
-/** The files history copies nothing of whose reads would hold the answer up, smallest first. */
 export function tooLargeToWaitFor<T extends { path: string; size: number }>(
   unread: readonly T[],
   atMostBytes: number,

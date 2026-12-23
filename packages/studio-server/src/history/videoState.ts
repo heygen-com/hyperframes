@@ -380,7 +380,6 @@ async function historyRecord<T>(home: string | null, name: string, missing: T): 
   }
 }
 
-/** What the project's history has read, and the files whose first read it still owes. */
 async function filesHistoryRead(projectDir: string, historyRoot: string | undefined) {
   const home = historyRoot
     ? await recordedHistoryDir(projectDir, historyRoot).catch(() => null)
@@ -392,7 +391,6 @@ async function filesHistoryRead(projectDir: string, historyRoot: string | undefi
 
 const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
 
-/** Path to hash; a file in `left`, or with `leavesOwed` a large one history owes its first read, goes by its stat. */
 async function fileHashes(
   dir: string,
   historyRoot: string | undefined,
@@ -424,7 +422,6 @@ const fingerprintOf = (files: Record<string, string>) =>
 export interface ArtifactCapture {
   revision: string | null;
   fingerprint: string;
-  /** Files that went by their stat, so the look after the run compares like with like. */
   unread?: readonly string[];
   historyRoot?: string;
 }
@@ -452,7 +449,6 @@ export async function beginArtifactCapture(
   };
 }
 
-/** Whether the files stand as `capture` found them, each looked at the way it was then. */
 async function inputsHeld(projectDir: string, capture: ArtifactCapture): Promise<boolean> {
   const left = new Set(capture.unread);
   const { files } = await fileHashes(projectDir, capture.historyRoot, left, false);

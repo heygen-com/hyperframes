@@ -64,7 +64,6 @@ async function datesWritesPromptly(probe: string): Promise<boolean> {
 
 export interface ProvenStat {
   stat: string;
-  /** RACY_MS past the file's last change: what the 2 s rule waits for, so one read is enough. */
   settled: boolean;
 }
 
@@ -92,16 +91,14 @@ export class DriveTimes {
     for (let look = 0; look < 2; look += 1) {
       if (look)
         await new Promise((wait) => setTimeout(wait, Math.min(short, MARGIN_MS) + MARGIN_MS / 2));
-      // One clock file: two stamps at once would each find the other's in the way.
       const stamp = this.stamping.then(() => stampThenStat(clock, absPath));
       this.stamping = stamp;
       const stamped = await stamp;
       if (!stamped || stamped[0].dev !== stamped[1].dev) return undefined;
       const [drive, file] = stamped;
-      // The change time alone: a modification time can be anything, a camera's wrong clock included.
-      const age = drive.ctimeMs - file.ctimeMs;
-      short = MARGIN_MS - age;
-      if (short <= 0) return { stat: statOf(file), settled: age >= RACY_MS };
+      const sinceChangeTime = drive.ctimeMs - file.ctimeMs;
+      short = MARGIN_MS - sinceChangeTime;
+      if (short <= 0) return { stat: statOf(file), settled: sinceChangeTime >= RACY_MS };
     }
     return undefined;
   }
