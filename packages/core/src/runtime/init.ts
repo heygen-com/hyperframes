@@ -6862,21 +6862,59 @@ export function initSandboxRuntimeModular(): void {
   const READY_AHEAD_SECONDS = 1;
   // WebKit reports a paused element as HAVE_CURRENT_DATA however much it has buffered, so its ranges count too.
   const hasDataAhead = (el: HTMLMediaElement): boolean =>
-    el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA || (isWebKit() && canResumeFrom(el));
+    el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA ||
+    (isWebKit() && !standsThoughStarted(el) && canResumeFrom(el));
   // HAVE_FUTURE_DATA can mean one frame, so a held film resumes only on the stricter reading.
   const canResumeFrom = (el: HTMLMediaElement): boolean => {
     if (el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) return true;
     const least = isWebKit()
       ? HTMLMediaElement.HAVE_CURRENT_DATA
       : HTMLMediaElement.HAVE_FUTURE_DATA;
-    return el.readyState >= least && buffersAhead(el);
+    return el.readyState >= least && buffersAhead(el, el.currentTime, secondsToStart(el));
   };
-  const buffersAhead = (el: HTMLMediaElement, from = el.currentTime): boolean => {
-    const until = Math.min(from + READY_AHEAD_SECONDS, el.duration) - 0.01;
+  const buffersAhead = (
+    el: HTMLMediaElement,
+    from = el.currentTime,
+    seconds = READY_AHEAD_SECONDS,
+  ): boolean => {
+    const until = Math.min(from + seconds, el.duration) - 0.01;
     for (let i = 0; i < el.buffered.length; i++) {
       if (el.buffered.start(i) <= from && el.buffered.end(i) >= until) return true;
     }
     return false;
+  };
+
+  // On a slow line WebKit does not move a video it was asked to play with a second buffered. The film then waits
+  // for it, and each time that happens the video needs twice as much before it is started again.
+  const STANDS_AFTER_MS = 500;
+  const LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS = 100;
+  type Start = { src: string; at: number; seenMs: number; stoodMs: number; needsSeconds: number };
+  const starts = new WeakMap<HTMLMediaElement, Start>();
+  const secondsToStart = (el: HTMLMediaElement): number => {
+    const start = starts.get(el);
+    return start?.src === el.currentSrc ? start.needsSeconds : READY_AHEAD_SECONDS;
+  };
+  const standsThoughStarted = (el: HTMLMediaElement): boolean => {
+    if (!isVideoElement(el)) return false;
+    const [now, at, before] = [performance.now(), el.currentTime, starts.get(el)];
+    const start: Start = {
+      src: el.currentSrc,
+      at,
+      seenMs: now,
+      stoodMs: 0,
+      needsSeconds: secondsToStart(el),
+    };
+    starts.set(el, start);
+    const meansToMove = !el.paused && el.playbackRate > 0 && !(at >= el.duration - 0.05);
+    if (!meansToMove || before?.src !== start.src || before.at !== at) return false;
+    const seen = el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true;
+    if (!seen) return false;
+    start.stoodMs =
+      before.stoodMs + Math.min(now - before.seenMs, LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS);
+    if (start.stoodMs < STANDS_AFTER_MS) return false;
+    start.stoodMs = 0;
+    start.needsSeconds *= 2;
+    return true;
   };
 
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
@@ -6954,7 +6992,8 @@ export function initSandboxRuntimeModular(): void {
       if (!gaveUp || (el.seeking && !seekHangs)) continue;
       const filmIsAt = mediaSourceTimeAt(clip, state.currentTime);
       const canPlay =
-        buffersAhead(el, filmIsAt) || el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA;
+        buffersAhead(el, filmIsAt, secondsToStart(el)) ||
+        el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA;
       if (canPlay) playedOnWithout.delete(el);
       else if (gaveUp.soughtAtMs !== undefined || !canResumeFrom(el)) continue;
       gaveUp.soughtAtMs = now;

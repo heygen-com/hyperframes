@@ -493,9 +493,70 @@ it("resumes for a held clip with data buffered ahead that reports only its curre
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 
   voiceReady.bufferedTo = 2;
-  playFor(1);
+  playFor(0.1);
+  voiceReady.value = 4;
+  playFor(0.9);
   expect(window.__player!.getTime()).toBeGreaterThan(0.9);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+/** An iPhone film whose video has a second buffered, is asked to play and does not move. */
+function startsButStands(prepare?: (voice: HTMLMediaElement) => void) {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+  const film = playPodcast(0, "video", "", 8, prepare);
+  film.voiceReady.value = 2;
+  film.voiceReady.bufferedTo = 1.7;
+  film.playFor(0.3);
+  expect(film.voice.paused).toBe(false);
+  return film;
+}
+
+it("on iPhone the film waits for a video that was started but stands, until it has more buffered", () => {
+  const { voice, voiceReady, states, playFor } = startsButStands();
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  const at = window.__player!.getTime();
+  expect(at).toBeLessThan(0.7);
+  playFor(3);
+  expect(window.__player!.getTime()).toBe(at);
+
+  voiceReady.bufferedTo = 2.7;
+  playFor(0.1);
+  expect(voice.paused).toBe(false);
+  voiceReady.value = 4;
+  playFor(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(at + 0.9);
+});
+
+it("on iPhone a video that never moves holds the film for 20 s at most", () => {
+  const film = startsButStands();
+  dripInto(film, 60);
+  expect(window.__player!.getTime()).toBe(10);
+});
+
+it.each<[string, (voice: HTMLMediaElement) => void]>([
+  [
+    "stands at speed 0",
+    (voice) => Object.defineProperty(voice, "playbackRate", { get: () => 0, set: () => {} }),
+  ],
+  ["is at its end", (voice) => Object.defineProperty(voice, "duration", { value: 0 })],
+  ["nobody sees", (voice) => Object.assign(voice, { checkVisibility: () => false })],
+  [
+    "moves",
+    (voice) =>
+      Object.defineProperty(voice, "currentTime", {
+        get: () => Math.max(0, (window.__player?.getTime() ?? 0) - 0.02),
+        set: () => {},
+      }),
+  ],
+])("on iPhone the film does not wait for a started video that %s", (_, prepare) => {
+  const { states, voiceReady, playFor } = startsButStands(prepare);
+  voiceReady.bufferedTo = 9;
+  const holds = states.filter(({ buffering }) => buffering).length;
+  playFor(3);
+  expect(states.filter(({ buffering }) => buffering).length).toBe(holds);
+  expect(window.__player!.getTime()).toBeGreaterThan(3);
 });
 
 it("waits for real data ahead: a starved clip reporting a little future data does not resume", () => {
