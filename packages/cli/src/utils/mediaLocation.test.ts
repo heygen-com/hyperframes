@@ -1,0 +1,152 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
+import { crc32 } from "node:zlib";
+import AdmZip from "adm-zip";
+import { describe, expect, it } from "vitest";
+import { withoutLocation } from "./mediaLocation.js";
+import { buildPublishFileMap, createPublishArchive, zipPublishFileMap } from "./publishProject.js";
+
+const u16 = (value: number) => Buffer.from([value >> 8, value & 255]);
+const u32 = (value: number, little = false) => {
+  const out = Buffer.alloc(4);
+  if (little) out.writeUInt32LE(value);
+  else out.writeUInt32BE(value);
+  return out;
+};
+const join = (...parts: (Buffer | string)[]) =>
+  Buffer.concat(
+    parts.map((part) => (typeof part === "string" ? Buffer.from(part, "latin1") : part)),
+  );
+const box = (kind: string, ...parts: (Buffer | string)[]) => {
+  const body = join(...parts);
+  return join(u32(8 + body.length), kind, body);
+};
+const PICTURE = Buffer.from(Array.from({ length: 4096 }, (_, index) => index % 251));
+
+// 12° 34' 56" as a camera keeps it, an invented location.
+const DEGREES = join(...[12, 1, 34, 1, 56, 1].map((value) => u32(value)));
+const FILM_LOCATION = "+12.5822+098.7654/";
+
+const entry = (tag: number, kind: number, count: number, value: number) =>
+  join(u16(tag), u16(kind), u32(count), u32(value));
+const table = (...entries: Buffer[]) => join(u16(entries.length), ...entries, u32(0));
+/** A rotation and a pointer to the location table, whose latitude stands behind it. `gone`: as it should come out. */
+const exif = (gone = false) =>
+  join(
+    "MM\0*",
+    u32(8),
+    table(entry(0x0112, 3, 1, 6 << 16), entry(0x8825, 4, 1, 38)),
+    gone ? Buffer.alloc(18 + DEGREES.length) : join(table(entry(2, 5, 3, 56)), DEGREES),
+  );
+
+const jpeg = (block: Buffer) =>
+  join("\xff\xd8\xff\xe1", u16(block.length + 8), "Exif\0\0", block, "\xff\xda", PICTURE);
+
+const pngChunk = (kind: string, body: Buffer) =>
+  join(u32(body.length), kind, body, u32(crc32(join(kind, body))));
+const png = (block: Buffer) =>
+  join(
+    "\x89PNG\r\n\x1a\n",
+    pngChunk("IHDR", Buffer.alloc(13)),
+    pngChunk("IDAT", PICTURE),
+    pngChunk("eXIf", block),
+    pngChunk("IEND", Buffer.alloc(0)),
+  );
+
+const riffChunk = (kind: string, body: Buffer) => join(kind, u32(body.length, true), body);
+const webp = (block: Buffer) =>
+  riffChunk("RIFF", join("WEBP", riffChunk("ANMF", PICTURE), riffChunk("EXIF", block)));
+
+const heic = (block: Buffer) => {
+  const type = box("ftyp", "heic", u32(0), "mif1heic");
+  const index = (at: number) =>
+    box(
+      "meta",
+      u32(0),
+      box("iinf", u32(0), u16(1), box("infe", "\x02\0\0\0", u16(1), u16(0), "Exif", "\0")),
+      box("iloc", u32(0), u16(0x4400), u16(1), u16(1), u16(0), u16(1), u32(at), u32(block.length)),
+    );
+  const at = type.length + index(0).length + 8;
+  return join(type, index(at), box("mdat", block, PICTURE));
+};
+
+const FILM_TYPE = box("ftyp", "qt  ", u32(0), "qt  ");
+const mov = (gone = false) => {
+  const place = gone
+    ? box("free", Buffer.alloc(4 + FILM_LOCATION.length))
+    : box("\xa9xyz", u16(FILM_LOCATION.length), u16(0), FILM_LOCATION);
+  return join(FILM_TYPE, box("mdat", PICTURE), box("moov", box("udta", place)));
+};
+/** An iPhone keeps it under a name: `keys` lists the names, `ilst` the values by number. */
+const namedMov = (gone = false) => {
+  const names = ["com.apple.quicktime.make", "com.apple.quicktime.location.ISO6709"];
+  const value = (number: number, text: string) =>
+    box(u32(number).toString("latin1"), box("data", u32(1), u32(0), text));
+  const place = gone
+    ? box("free", Buffer.alloc(16 + FILM_LOCATION.length))
+    : value(2, FILM_LOCATION);
+  const meta = box(
+    "meta",
+    box("hdlr", Buffer.alloc(24)),
+    box("keys", u32(0), u32(2), ...names.map((name) => box("mdta", name))),
+    box("ilst", value(1, "MadeCam"), place),
+  );
+  return join(FILM_TYPE, box("moov", meta), box("mdat", PICTURE));
+};
+const BROKEN_FILM = join(FILM_TYPE, u32(1_000_000), "moov", PICTURE);
+
+describe("withoutLocation", () => {
+  it.each([
+    ["JPEG", jpeg(exif()), jpeg(exif(true))],
+    ["PNG, with a new checksum", png(exif()), png(exif(true))],
+    ["animated WebP", webp(exif()), webp(exif(true))],
+    ["HEIC", heic(exif()), heic(exif(true))],
+    ["film", mov(), mov(true)],
+    ["iPhone film", namedMov(), namedMov(true)],
+  ])("blanks it in a %s and keeps every other byte", (_, before, after) => {
+    expect(withoutLocation(before)).toEqual({ bytes: after, unread: false });
+    expect(withoutLocation(after)).toEqual({ bytes: after, unread: false });
+  });
+
+  it("keeps a broken film and says it was not read", () => {
+    expect(withoutLocation(BROKEN_FILM)).toEqual({ bytes: BROKEN_FILM, unread: true });
+  });
+
+  it("keeps any other file", () => {
+    for (const file of [Buffer.alloc(0), Buffer.from("GPS"), Buffer.from("<html></html>")]) {
+      expect(withoutLocation(file)).toEqual({ bytes: file, unread: false });
+    }
+  });
+
+  it("stops at a chain of empty tables", () => {
+    const tables = Array.from({ length: 60_000 }, (_, at) => join(u16(0), u32(8 + 6 * (at + 1))));
+    expect(withoutLocation(webp(join("MM\0*", u32(8), ...tables))).unread).toBe(true);
+  });
+});
+
+describe("a published archive", () => {
+  it("leaves the location out, and the files on disk and a cloud render keep it", () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), "hf-media-location-"));
+    try {
+      const media = { "photo.jpg": jpeg(exif()), "film.mov": mov(), "broken.mov": BROKEN_FILM };
+      writeFileSync(joinPath(dir, "index.html"), '<html><img src="photo.jpg"></html>');
+      for (const [name, bytes] of Object.entries(media)) writeFileSync(joinPath(dir, name), bytes);
+
+      const published = createPublishArchive(dir);
+      const zip = new AdmZip(published.buffer);
+      expect(zip.readFile("photo.jpg")).toEqual(jpeg(exif(true)));
+      expect(zip.readFile("film.mov")).toEqual(mov(true));
+      expect(zip.readFile("broken.mov")).toEqual(BROKEN_FILM);
+      expect(published.locationUnread).toEqual(["broken.mov"]);
+
+      const render = new AdmZip(zipPublishFileMap(buildPublishFileMap(dir)).buffer);
+      for (const [name, bytes] of Object.entries(media)) {
+        expect(readFileSync(joinPath(dir, name))).toEqual(bytes);
+        expect(render.readFile(name)).toEqual(bytes);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
