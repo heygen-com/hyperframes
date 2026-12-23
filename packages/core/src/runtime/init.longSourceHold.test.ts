@@ -80,6 +80,13 @@ describe("later clips of a long file in the player on WebKit", () => {
     window.__player?.seek(21);
     expect(src("v1")).toBe(`${file}#t=50`);
   });
+
+  it("let go of the first clip too, which was opened at its in-point at once", () => {
+    window.__player?.seek(41);
+    expect(src("v0")).toBeNull();
+    window.__player?.seek(1);
+    expect(src("v0")).toBe(`${file}#t=30`);
+  });
 });
 
 describe("a passed clip of a short file in the player", () => {
@@ -151,6 +158,13 @@ describe("a passed clip of a short file in the player", () => {
     swappedElements.set(document.getElementById("v0")!, "/m/large.mov");
     window.__player?.seek(41);
     expect(src("v0")).toBe("/m/take-0.mp4");
+  });
+
+  it("keeps a src with a start mark the project wrote", () => {
+    open({ loaded: 2 });
+    document.getElementById("v0")!.setAttribute("src", "/m/take-0.mp4#t=1");
+    window.__player?.seek(41);
+    expect(src("v0")).toBe("/m/take-0.mp4#t=1");
   });
 
   it.each([

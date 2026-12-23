@@ -2,6 +2,7 @@ import { parseStrictFiniteTimingNumber, readMediaStart } from "./playbackRate";
 import {
   authoredSrcOf,
   holdsWhenIdle,
+  inPointOf,
   isHeldUntilDue,
   recordOpenedAtInPoint,
   unproxiedSrc,
@@ -228,7 +229,7 @@ const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
   inPlayerFrame(document) &&
   !servedToStudio(document) &&
   src !== null &&
-  !src.includes("#") &&
+  (!src.includes("#") || inPointOf(el)?.written === src) &&
   !el.loop &&
   !swappedElements.has(el);
 
