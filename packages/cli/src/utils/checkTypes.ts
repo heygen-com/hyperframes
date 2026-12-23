@@ -357,6 +357,8 @@ export interface CheckAuditDriver {
   ): Promise<ContrastCapture>;
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
+  /** Seeks and samples `times` inside the page. A slow page returns only the first ones, at least one. */
+  collectCraftGrid?(times: number[]): Promise<CraftFrame[]>;
   collectCraftFilm?(): Promise<CraftFilm>;
   stageLook?(
     captureOnceColourIsRead: () => Promise<string>,
