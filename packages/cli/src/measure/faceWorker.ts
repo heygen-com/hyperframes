@@ -1,16 +1,6 @@
-import { parentPort, workerData, type MessagePort } from "node:worker_threads";
-import {
-  detectFaceBoxes,
-  initOpenCvFromDir,
-  loadFaceCascades,
-  type FaceCascade,
-  type FaceCv,
-} from "./faceDetect.js";
-
-interface WorkerInit {
-  opencvDir: string;
-  cascades: readonly string[];
-}
+import { parentPort, type MessagePort } from "node:worker_threads";
+import { detectFaceBoxes, loadFaceCascades, type FaceCascade } from "./faceDetect.js";
+import { loadOpenCv, type Cv } from "./opencv.js";
 
 interface DetectRequest {
   id: number;
@@ -22,7 +12,7 @@ interface DetectRequest {
 
 function handleFrame(
   port: MessagePort,
-  cv: FaceCv,
+  cv: Cv,
   cascades: readonly FaceCascade[],
   { id, pixels, w, h, min }: DetectRequest,
 ): void {
@@ -37,16 +27,16 @@ function handleFrame(
   }
 }
 
-async function startWorker(port: MessagePort, init: WorkerInit): Promise<void> {
-  const cv = (await initOpenCvFromDir(init.opencvDir, init.cascades)) as FaceCv;
-  const cascades = loadFaceCascades(cv, init.cascades);
+async function startWorker(port: MessagePort): Promise<void> {
+  const cv = await loadOpenCv();
+  const cascades = loadFaceCascades(cv);
   port.on("message", (req: DetectRequest) => handleFrame(port, cv, cascades, req));
   port.postMessage({ type: "ready" });
 }
 
 if (parentPort) {
   const port = parentPort;
-  void startWorker(port, workerData as WorkerInit).catch((err: unknown) => {
+  void startWorker(port).catch((err: unknown) => {
     port.postMessage({
       type: "error",
       error: err instanceof Error ? err.message : String(err),

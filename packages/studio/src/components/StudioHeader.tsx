@@ -6,7 +6,6 @@ import { usePanelLayoutContext } from "../contexts/PanelLayoutContext";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { Button, buttonBase, buttonSizes, buttonVariants, cn, Tooltip } from "./ui";
 import { Dock } from "./dock/Dock";
-import { useDockLayoutStore } from "./dock/dockLayoutStore";
 import { InspectorIcon } from "./icons/InspectorIcon";
 import { OpenInDesktopButton } from "./OpenInDesktopButton";
 import { HyperframesLogo } from "./ui/HyperframesLogo";
@@ -140,13 +139,11 @@ export const StudioHeader = memo(function StudioHeader({
               onClick={() => {
                 if (shouldOpenInspector(rightCollapsed, inspectorPanelActive)) {
                   trackStudioEvent("panel_toggle", { panel: "inspector", collapsed: false });
-                  useDockLayoutStore.getState().leaveRightHidden(false);
                   setRightPanelTab("design");
                   setRightCollapsed(false);
                   return;
                 }
                 trackStudioEvent("panel_toggle", { panel: "inspector", collapsed: true });
-                useDockLayoutStore.getState().leaveRightHidden(true);
                 // Keep the current selection when collapsing the Inspector — closing
                 // the panel shouldn't deselect the element.
                 setRightCollapsed(true);

@@ -21,8 +21,8 @@ import {
   sumOf,
   type VideoInfo,
 } from "./media.js";
-import { detectFaceBoxes, FACE_CASCADES, FACE_STEP, loadFaceCascades } from "./faceDetect.js";
-import { ensureOpenCv, loadOpenCv, OPENCV_DIR } from "./opencv.js";
+import { detectFaceBoxes, FACE_STEP, loadFaceCascades } from "./faceDetect.js";
+import { loadOpenCv, type Cv } from "./opencv.js";
 
 const FACE_HOLDS = 0.25;
 const FACE_SLIDES = 0.15;
@@ -59,12 +59,12 @@ function resolveFaceWorkerEntry(override?: string): { path: string; isTs: boolea
   return { path: join(here, "faceWorker.ts"), isTs: true };
 }
 
-function spawnFaceWorker(entry: string, isTs: boolean, workerData: object): Worker {
-  if (!isTs || process.versions.bun) return new Worker(entry, { execArgv: [], workerData });
+function spawnFaceWorker(entry: string, isTs: boolean): Worker {
+  if (!isTs || process.versions.bun) return new Worker(entry, { execArgv: [] });
   const tsxApi = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
   const entryUrl = pathToFileURL(entry).href;
   const boot = `const { register } = await import(${JSON.stringify(tsxApi)}); register(); await import(${JSON.stringify(entryUrl)});`;
-  return new Worker(boot, { eval: true, execArgv: [], workerData });
+  return new Worker(boot, { eval: true, execArgv: [] });
 }
 
 type WorkerMessage =
@@ -113,10 +113,7 @@ async function detectFramesInWorkers(
 
     try {
       for (let i = 0; i < count; i++) {
-        const worker = spawnFaceWorker(entry, isTs, {
-          opencvDir: OPENCV_DIR,
-          cascades: FACE_CASCADES,
-        });
+        const worker = spawnFaceWorker(entry, isTs);
         workers.push(worker);
         worker.on("message", (msg: WorkerMessage) => {
           if (settled) return;
@@ -144,15 +141,15 @@ async function detectFramesInWorkers(
   });
 }
 
-async function detectFramesOnMain(
+function detectFramesOnMain(
+  cv: Cv,
   frames: Uint8Array[],
   w: number,
   h: number,
   min: number,
   signal?: AbortSignal,
-): Promise<number[][][]> {
-  const cv = await loadOpenCv(undefined, signal);
-  const cascades = loadFaceCascades(cv, FACE_CASCADES);
+): number[][][] {
+  const cascades = loadFaceCascades(cv);
   try {
     return frames.map((px) => {
       signal?.throwIfAborted();
@@ -252,6 +249,9 @@ export async function faceBoxes(
   return faceBoxesAt(info, sampleFrames(info.fps, start, end, samples), opts);
 }
 
+export const loadFaceDetector = (signal?: AbortSignal) =>
+  loadOpenCv((m) => console.error(m), signal);
+
 /**
  * The faces of frames `ks` (ascending indices) as [x, y, w, h] shares of the frame. `minFace` is the smallest face
  * looked for as a share of the frame's height (default FACE_MIN; 0 looks down to the cascades' 20 px, for crowds).
@@ -262,16 +262,12 @@ export async function faceBoxesAt(
   opts: {
     minFace?: number;
     signal?: AbortSignal;
-    downloadSignal?: AbortSignal;
     workers?: number;
     workerEntry?: string;
   } = {},
 ) {
-  const readySignal =
-    opts.signal && opts.downloadSignal
-      ? AbortSignal.any([opts.signal, opts.downloadSignal])
-      : (opts.downloadSignal ?? opts.signal);
-  await ensureOpenCv((m) => console.error(m), readySignal);
+  const cv = await loadFaceDetector(opts.signal);
+  opts.signal?.throwIfAborted();
   const w = Math.min(WORK_W, info.width);
   const h =
     w === info.width
@@ -303,10 +299,10 @@ export async function faceBoxesAt(
           `[hyperframes] face detection workers failed (${normalizeErrorMessage(err)}); running on main thread`,
         ),
       );
-      boxesByFrame = await detectFramesOnMain(frames, w, h, min, opts.signal);
+      boxesByFrame = detectFramesOnMain(cv, frames, w, h, min, opts.signal);
     }
   } else {
-    boxesByFrame = await detectFramesOnMain(frames, w, h, min, opts.signal);
+    boxesByFrame = detectFramesOnMain(cv, frames, w, h, min, opts.signal);
   }
   return boxesByFrame.map((boxes, i) => ({
     frame: ks[i]!,

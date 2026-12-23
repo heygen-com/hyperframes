@@ -241,26 +241,6 @@ describe.skipIf(!opencv)("faceBoxes", () => {
     }
   });
 
-  it("keeps detecting when downloadSignal aborts after OpenCV is ready", async () => {
-    const info = probeVideo(video);
-    const download = new AbortController();
-    const slowWorker = join(dir, "slow-face-worker.mjs");
-    writeFileSync(
-      slowWorker,
-      `import { parentPort } from "node:worker_threads";
-       parentPort.on("message", ({ id }) => setTimeout(() => parentPort.postMessage({ type: "result", id, boxes: [[0.1, 0.2, 0.3, 0.4]] }), 80));
-       parentPort.postMessage({ type: "ready" });\n`,
-    );
-    const pending = faceBoxesAt(info, [30, 45], {
-      workers: 2,
-      workerEntry: slowWorker,
-      downloadSignal: download.signal,
-    });
-    setTimeout(() => download.abort(new Error("download timed out")), 15);
-    const res = await pending;
-    expect(res.map((f) => f.boxes)).toEqual([[[0.1, 0.2, 0.3, 0.4]], [[0.1, 0.2, 0.3, 0.4]]]);
-  });
-
   it("stops workers on abort instead of falling back to the main thread", async () => {
     const info = probeVideo(video);
     const stalledWorker = join(dir, "stalled-face-worker.mjs");

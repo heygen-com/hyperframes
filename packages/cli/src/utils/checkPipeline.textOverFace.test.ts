@@ -2,22 +2,31 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPageDriver } from "./checkBrowser.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
 import type { CheckAuditDriver, TextOverVideoCandidate } from "./checkTypes.js";
 import type { VideoInfo } from "../measure/media.js";
+import { faceDetectorLoads, findTextOverFace } from "./textOverFace.js";
 
 const mocks = vi.hoisted(() => ({
   faceBoxesAt: vi.fn(),
+  loadFaceDetector: vi.fn(),
   probeVideo: vi.fn(),
 }));
 
-vi.mock("../measure/face.js", () => ({ faceBoxesAt: mocks.faceBoxesAt }));
+vi.mock("../measure/face.js", () => ({
+  faceBoxesAt: mocks.faceBoxesAt,
+  loadFaceDetector: mocks.loadFaceDetector,
+}));
 vi.mock("../measure/media.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../measure/media.js")>()),
   probeVideo: mocks.probeVideo,
+}));
+vi.mock("../commands/snapshotHeldVideos.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/snapshotHeldVideos.js")>()),
+  readableAsMediaWithinProbeLimit: async () => true,
 }));
 
 const SAMPLES = [1, 4, 7];
@@ -81,9 +90,14 @@ const INFO = { path: "/project/takes/take.mp4", fps: 24, frames: 216 } as VideoI
 const CENTRE_FACE = [0.4, 0.45, 0.2, 0.1125];
 
 describe("text_over_face in the check grid", () => {
+  beforeEach(() => {
+    mocks.loadFaceDetector.mockResolvedValue({});
+  });
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     mocks.faceBoxesAt.mockReset();
+    mocks.loadFaceDetector.mockReset();
     mocks.probeVideo.mockReset();
   });
 
@@ -131,9 +145,10 @@ describe("text_over_face in the check grid", () => {
         selector: "#card",
       });
       mocks.probeVideo.mockReturnValue(INFO);
-      mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) =>
-        frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] })),
-      );
+      mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) => {
+        await mocks.loadFaceDetector();
+        return frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] }));
+      });
       const result = runAuditGrid(
         driver({
           collectTextOverVideo: async (time) =>
@@ -161,8 +176,9 @@ describe("text_over_face in the check grid", () => {
         { ...OPTIONS, at: undefined, samples: 3, ...options },
         { kind: "none" },
       );
-      return result.then(({ layoutIssues }) => ({
+      return result.then(({ layoutIssues, faceCheck }) => ({
         seen,
+        faceCheck,
         found: layoutIssues.filter(({ code }) => code === "graphic_over_face"),
       }));
     };
@@ -213,7 +229,11 @@ describe("text_over_face in the check grid", () => {
     });
 
     it("is left alone with --no-faces, and the report says so", async () => {
-      expect(await run({ faces: false }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+      expect(await run({ faces: false }, [0, 2, 3, 9])).toEqual({
+        seen: [],
+        found: [],
+        faceCheck: { ran: false, reason: "--no-faces" },
+      });
       const { faceCheck } = await runAuditGrid(
         driver({ collectTextOverVideo: async () => [title(1)] }),
         { ...OPTIONS, at: [1], faces: false },
@@ -222,8 +242,41 @@ describe("text_over_face in the check grid", () => {
       expect(faceCheck).toEqual({ ran: false, reason: "--no-faces" });
     });
 
+    it("is not looked for when the face detector cannot load", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const card = vi.fn((time: number) => (time < 5 ? [`#card-${time}`] : []));
+      expect((await run({}, [0, 2, 3, 9], card, ["#logo"])).seen).toEqual([2.5]);
+      expect(card).toHaveBeenCalled();
+
+      card.mockClear();
+      mocks.loadFaceDetector.mockRejectedValue(
+        new Error("could not download opencv.js (fetch failed)"),
+      );
+      const { seen, faceCheck } = await run({}, [0, 2, 3, 9], card, ["#logo"]);
+      expect(seen).toEqual([]);
+      expect(card).not.toHaveBeenCalled();
+      expect(faceCheck).toEqual({
+        ran: false,
+        reason: "could not download opencv.js (fetch failed)",
+      });
+    });
+
+    it("is looked for without loading the detector first when no sample had anything in front of a video", async () => {
+      const loadsBefore: number[] = [];
+      const card = (time: number) => {
+        loadsBefore.push(mocks.loadFaceDetector.mock.calls.length);
+        return time < 5 ? ["#card"] : [];
+      };
+      expect((await run({}, [0, 2, 3, 9], card)).seen).toEqual([2.5]);
+      expect(loadsBefore).toEqual([0]);
+    });
+
     it("is left alone when the person picked the times", async () => {
-      expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+      expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({
+        seen: [],
+        found: [],
+        faceCheck: { ran: true, candidates: 0, faces: 0 },
+      });
     });
   });
 
@@ -247,6 +300,138 @@ describe("text_over_face in the check grid", () => {
     expect(given?.aborted).toBe(false);
     stop.abort();
     expect(given?.aborted).toBe(true);
+  });
+
+  it("gives up on a detector that never answers after 30 s, and at once when the check stops", async () => {
+    vi.useFakeTimers();
+    mocks.loadFaceDetector.mockImplementation(
+      (signal: AbortSignal) =>
+        new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    let answer: boolean | undefined;
+    const silent = faceDetectorLoads().then((loads) => (answer = loads));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await silent).toBe(false);
+
+    const stop = new AbortController();
+    const stopped = faceDetectorLoads(stop.signal);
+    stop.abort();
+    expect(await stopped).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits at most 30 s in total when the download stalls across multiple videos and says how to get it", async () => {
+    vi.useFakeTimers();
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // Mimic loadOpenCv: tried once per process, and its failure is kept for later videos.
+    let started!: () => void;
+    const detectorStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let loaded: Promise<unknown> | null = null;
+    mocks.loadFaceDetector.mockImplementation((signal?: AbortSignal) => {
+      loaded ??= new Promise((_, reject) => {
+        started();
+        if (signal?.aborted) reject(signal.reason);
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+      return loaded;
+    });
+    mocks.probeVideo.mockImplementation((path: string) => ({ ...INFO, path }));
+    mocks.faceBoxesAt.mockImplementation(
+      async (_info: VideoInfo, _frames: number[], opts?: { signal?: AbortSignal }) => {
+        await mocks.loadFaceDetector(opts?.signal);
+        return [];
+      },
+    );
+    const videoTitle = (file: string): TextOverVideoCandidate => ({
+      ...title(1),
+      video: { ...title(1).video, file },
+    });
+    const pending = findTextOverFace([
+      videoTitle("/project/takes/a.mp4"),
+      videoTitle("/project/takes/b.mp4"),
+      videoTitle("/project/takes/c.mp4"),
+    ]);
+    await detectorStarted;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(mocks.loadFaceDetector).toHaveBeenCalledTimes(1);
+    expect(mocks.loadFaceDetector.mock.calls[0]?.[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({
+      issues: [],
+      faceCheck: {
+        ran: false,
+        reason:
+          "no answer within 30 s; `hyperframes measure face <video>` downloads it with no time limit",
+      },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("in 3 of 3 video(s):"));
+  });
+
+  it("reads slow videos past 30 s and keeps going if the first fails after 35 s", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.probeVideo.mockImplementation((path: string) => ({ ...INFO, path }));
+    const videoTitle = (file: string): TextOverVideoCandidate => ({
+      ...title(1),
+      video: { ...title(1).video, file },
+    });
+    const nextGate = () => {
+      let notify!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        notify = resolve;
+      });
+      return { ready, notify };
+    };
+
+    let gate = nextGate();
+    mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) => {
+      const done = new Promise<void>((resolve) => setTimeout(resolve, 35_000));
+      gate.notify();
+      await done;
+      return frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] }));
+    });
+    const slowTwo = findTextOverFace([
+      videoTitle("/project/takes/a.mp4"),
+      videoTitle("/project/takes/b.mp4"),
+    ]);
+    await gate.ready;
+    gate = nextGate();
+    await vi.advanceTimersByTimeAsync(35_000);
+    await gate.ready;
+    await vi.advanceTimersByTimeAsync(35_000);
+    const two = await slowTwo;
+    expect(two.issues).toHaveLength(2);
+    expect(two.faceCheck).toEqual({ ran: true, candidates: 2, faces: 2 });
+
+    gate = nextGate();
+    mocks.faceBoxesAt.mockImplementation(async (info: VideoInfo, frames: number[]) => {
+      if (info.path === "/project/takes/a.mp4") {
+        const done = new Promise<void>((resolve) => setTimeout(resolve, 35_000));
+        gate.notify();
+        await done;
+        throw new Error(`could not read every frame of ${info.path}`);
+      }
+      return frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] }));
+    });
+    const three = findTextOverFace([
+      videoTitle("/project/takes/a.mp4"),
+      videoTitle("/project/takes/b.mp4"),
+      videoTitle("/project/takes/c.mp4"),
+    ]);
+    await gate.ready;
+    await vi.advanceTimersByTimeAsync(35_000);
+    const partial = await three;
+    expect(partial.issues).toHaveLength(2);
+    expect(partial.faceCheck).toEqual({ ran: true, candidates: 3, faces: 2, unreadVideos: 1 });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not load the detector when no text is in front of a video", async () => {
