@@ -84,7 +84,7 @@ function fixture(name: string, onError?: (error: Error) => void) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target: { id: "a" }, splitTime: 2, newId: "a-2" }),
     });
-  return { project, file, get, put, remove, patch, cut, cutFiles, cutOne };
+  return { project, file, app, get, put, remove, patch, cut, cutFiles, cutOne };
 }
 
 const answered = async (response: Response) => ({
@@ -385,4 +385,59 @@ describe("an element edit while Windows briefly holds the file", () => {
       expect(performance.now() - started).toBeLessThan(500);
     },
   );
+});
+
+describe("a move while Windows holds a file that names the moved one", () => {
+  const page = '<img src="sub/a.png">';
+  const setUp = () => {
+    const { project, file, app } = fixture("held.html");
+    writeFileSync(file, page);
+    writeFileSync(join(project, "sub", "a.png"), "a");
+    writeFileSync(join(project, "z.html"), page);
+    const move = () =>
+      app.request("http://localhost/projects/demo/files/sub/a.png", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newPath: "sub/b.png" }),
+      });
+    return { project, file, move };
+  };
+
+  // fails without the fix: the move slept the thread, so a holder in this process could never let go.
+  it("updates it once the hold clears, and never sleeps the thread", async () => {
+    const { project, file, move } = setUp();
+    holdFor(file, 1_500);
+    const sleeps = vi.spyOn(Atomics, "wait");
+    cleanups.push(() => sleeps.mockRestore());
+    let answer: Response | undefined;
+    const most = await mostAttemptsInOneTurn(file, async () => (answer = await move()));
+    expect(sleeps).not.toHaveBeenCalled();
+    expect(most).toBe(1);
+    expect(await answer!.json()).toMatchObject({ updatedReferences: 2, unchangedReferences: [] });
+    for (const path of [file, join(project, "z.html")])
+      expect(readFileSync(path, "utf8")).toBe('<img src="sub/b.png">');
+  }, 10_000);
+
+  it("keeps an edit made to the held file during the wait", async () => {
+    const { file, move } = setUp();
+    holdFor(file, 500);
+    const moving = move();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    writeFileSync(file, `${page}<p>new</p>`);
+    expect((await moving).status).toBe(200);
+    expect(readFileSync(file, "utf8")).toBe('<img src="sub/b.png"><p>new</p>');
+  }, 10_000);
+
+  // fails without the fix: the move answered 403 with the file moved and every later reference left as it was.
+  it("names a file held to the end as unchanged, and updates the others", async () => {
+    const { project, file, move } = setUp();
+    holdFor(file, 60_000, "EPERM");
+    const answer = await move();
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toMatchObject({
+      updatedReferences: 1,
+      unchangedReferences: ["held.html"],
+    });
+    expect(readFileSync(join(project, "z.html"), "utf8")).toBe('<img src="sub/b.png">');
+  }, 15_000);
 });

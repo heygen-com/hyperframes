@@ -789,32 +789,45 @@ function directoryReal(entry: Dirent, full: string): string | null {
  * After a rename, update all references to the old path in project files.
  * Scans HTML, CSS, JS, and JSON files for the old path and replaces it where it names that path.
  */
-function updateReferences(
+async function updateReferences(
   projectDir: string,
   oldPath: string,
   newPath: string,
   isDirectory: boolean,
-): { updated: number; unchanged: string[] } {
+): Promise<{ updated: number; unchanged: string[] }> {
   const textFiles = walkFiles(projectDir, canNameFiles);
 
   const rewrite = renameRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
   let updatedCount = 0;
   const unchanged: string[] = [];
-  for (const file of textFiles) {
-    if (!isSafePath(projectDir, file) || isPrivateProjectFile(projectDir, file)) continue;
+  const update = (file: string) => {
+    if (!isSafePath(projectDir, file) || isPrivateProjectFile(projectDir, file)) return;
     const content = readableText(file);
-    if (content === null) continue;
+    if (content === null) return;
 
     const at = projectRelativePath(projectDir, file);
     const updated = rewrite(content, at);
-    if (updated === content) continue;
+    if (updated === content) return;
     if (!isWritableProjectFile(projectDir, file)) {
       unchanged.push(at);
-      continue;
+      return;
     }
     replaceFileAtomically(file, updated, statSync(file).mode);
     updatedCount++;
+  };
+
+  // The holder can be this process, reading the file for the history: waiting must not block it.
+  let pending = textFiles;
+  for (const ms of [0, ...HELD_EDIT_WAITS]) {
+    if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+    const held: string[] = [];
+    for (const file of pending)
+      if ((await catchHeldRename(async () => update(file))) !== null) held.push(file);
+    pending = held;
+    if (held.length === 0) break;
   }
+  // The move itself is done, so a file still held is reported like one that can't be written.
+  unchanged.push(...pending.map((file) => projectRelativePath(projectDir, file)));
   return { updated: updatedCount, unchanged };
 }
 
@@ -3577,7 +3590,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     renameSync(res.absPath, newAbs);
 
     // Update references to the old path across all project files
-    const references = updateReferences(res.project.dir, res.filePath, newPath, isDirectory);
+    const references = await updateReferences(res.project.dir, res.filePath, newPath, isDirectory);
 
     return c.json({
       ok: true,
