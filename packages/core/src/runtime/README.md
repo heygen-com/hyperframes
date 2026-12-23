@@ -86,6 +86,8 @@ For a copy:
 - **End of the job.** `endCopyHold`: a served copy loads in place of the file. Any other ending gives
   the file back, except to a clip that was held until due, which stays held until it is due. A job
   whose clip now holds another source leaves that hold alone.
+- **A refreshed preview.** Studio waits until a held clip's copy is served, on screen or not, and for
+  the first frame only of a clip on screen. Both waits have the same 5 s cap.
 - **Still.** Only the owning job puts up a still, and a lighter copy's job only for a clip held when
   its copy began: the server's frame at the playhead, as the poster, asked for on the tick the clip
   comes on screen and at each copy poll. A page's own poster is never replaced. The still stays up
