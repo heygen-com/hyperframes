@@ -3277,32 +3277,34 @@ GIT_CLONE_PROTECTION_ACTIVE=0 npx skills add heygen-com/hyperframes
 ### `usage`
 
 See how much of your AI coding subscription is left — Claude Code, Codex, or
-Grok — so an agent can size a video to the allowance before it starts. The
-HyperFrames skills ask you once whether they may read it, then run it at the
-start of a video and again before rendering.
+Grok. The HyperFrames skills run it only when you ask about usage or cost.
 
 ```bash
 npx hyperframes usage
 npx hyperframes usage --json
 npx hyperframes usage --harness codex --json
-npx hyperframes usage --allow --json
-npx hyperframes usage --deny
+npx hyperframes usage --harness codex --allow --json
+npx hyperframes usage --harness codex --deny
 ```
 
 | Flag        | Description                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--harness` | `claude-code`, `codex`, or `grok`. Default: the agent running the command, detected from `CLAUDECODE`, `CODEX_THREAD_ID`, or `GROK_AGENT=1` |
 | `--json`    | Print the result as one line of JSON                                                                                                  |
-| `--allow`   | Remember that agents may read coding-tool logins (one answer covers Claude Code, Codex and Grok), then read                           |
-| `--deny`    | Remember that agents may not read coding-tool logins                                                                                  |
+| `--allow`   | Remember that agents may read the sign-in of the tool being read (`--harness` or the detected one), then read                         |
+| `--deny`    | Remember that agents may not read the sign-in of the tool being read (`--harness` or the detected one)                                |
 
-The command reads another tool's sign-in file, so who runs it matters. Typed by
-you in a terminal, with no coding agent detected, it reads right away. Run by an
-agent (a coding agent is detected from its environment variables, or the output is not a terminal), it
-reads only after a stored yes from `--allow`. Without one it prints
-`{"status":"unknown","reason":"consent_required"}` and opens nothing; after
-`--deny` the reason is `consent_denied`. The answer is kept in the settings
-root (`~/.hyperframes`), and `--allow` or `--deny` changes it at any time.
+The command reads another tool's sign-in file, so it asks first, once per tool.
+Typed by you in a terminal, with no coding agent detected, it asks before
+reading that tool's sign-in (default no) and keeps your answer. Run by an agent
+(a coding agent is detected from its environment variables, or the output is
+not a terminal), or with `--json`, it reads only after a stored yes from
+`--allow`; without one it prints
+`{"status":"unknown","reason":"consent_required"}` and opens nothing. A stored
+no holds everywhere, a terminal included: the reason is `consent_denied`. An
+older single yes is not carried over, so each tool is asked again. Answers are
+kept in the settings root (`~/.hyperframes`), and `--allow` or `--deny` changes
+one tool's at any time.
 
 ```json
 {
