@@ -1,4 +1,10 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// `disable` deletes waiting events: never the ones of the person who runs these tests.
+beforeEach(() => void vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(tmpdir(), "hf-no-settings")));
 
 const baseConfig = {
   telemetryEnabled: true,
@@ -239,4 +245,19 @@ describe("telemetry lines for people", () => {
     expect(output).toContain("12\\x07");
     expect(output).not.toContain("\u0007");
   });
+});
+
+it("disable deletes the usage events still waiting to be sent, enable keeps them", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hf-telemetry-choice-"));
+  vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
+  const kept = join(home, "unsent-events");
+  mkdirSync(kept);
+  writeFileSync(join(kept, "1-a.json"), "{}");
+  const { command } = await loadTelemetryCommand();
+
+  await runWithCapturedOutput(command, "enable");
+  expect(existsSync(kept)).toBe(true);
+  await runWithCapturedOutput(command, "disable");
+  expect(existsSync(kept)).toBe(false);
+  rmSync(home, { recursive: true, force: true });
 });

@@ -11,6 +11,7 @@ import {
   effectiveTelemetryStatus,
   type TelemetryStatusSource,
 } from "../telemetry/policy.js";
+import { dropKeptEvents } from "../telemetry/transport.js";
 import { c } from "../ui/colors.js";
 import { CliUsageError, failCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
@@ -50,6 +51,7 @@ function setTelemetryEnabled(enabled: boolean): void {
     );
     failCommand();
   }
+  if (!enabled) dropKeptEvents();
   const effective = effectiveTelemetryStatus(readConfigFresh());
   const preference = enabled ? c.success("enabled") : c.bold("disabled");
   const noun = enabled && !effective.enabled ? "Telemetry preference" : "Telemetry";

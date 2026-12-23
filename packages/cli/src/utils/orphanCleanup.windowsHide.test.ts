@@ -39,36 +39,13 @@ describe("Windows orphan-cleanup child-process options", () => {
     }
   });
 
-  it("captures the complete Windows ancestor chain with one hidden PowerShell lookup", () => {
-    execFileSyncMock.mockImplementation((_command: string, args: string[]) => {
-      if (args.includes("table")) {
-        return "400 300 444\n300 200 333\n200 1 222\n";
-      }
-      return "";
+  it("names the parent to watch without starting a process, and none that ended already", () => {
+    expect(processAncestorSnapshot(process.pid)).toEqual([{ pid: process.ppid, identity: "" }]);
+    vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
     });
-
-    expect(processAncestorSnapshot(400)).toEqual([
-      { pid: 300, identity: "windows:333" },
-      { pid: 200, identity: "windows:222" },
-    ]);
-    expect(execFileSyncMock).toHaveBeenCalledOnce();
-    expect(execFileSyncMock.mock.calls[0]?.[2]).toEqual(
-      expect.objectContaining({ windowsHide: true }),
-    );
-  });
-
-  it("keeps a Windows parent created in the same tick as its child", () => {
-    execFileSyncMock.mockImplementation(() => "400 300 333\n300 200 333\n200 1 222\n");
-
-    expect(processAncestorSnapshot(400).map((ancestor) => ancestor.pid)).toEqual([300, 200]);
-  });
-
-  it("stops the Windows ancestor chain at a parent pid reused by a later process", () => {
-    execFileSyncMock.mockImplementation(() => "400 300 444\n300 200 333\n200 999 222\n999 5 555\n");
-
-    expect(processAncestorSnapshot(400)).toEqual([
-      { pid: 300, identity: "windows:333" },
-      { pid: 200, identity: "windows:222" },
-    ]);
+    expect(processAncestorSnapshot(process.pid)).toEqual([]);
+    vi.restoreAllMocks();
+    expect(execFileSyncMock).not.toHaveBeenCalled();
   });
 });

@@ -288,6 +288,7 @@ let _printStalePinNotice: (() => void) | undefined;
 let _printSkillsUpdateNotice: (() => void) | undefined;
 let telemetryReady: Promise<void> = Promise.resolve();
 let telemetryNoticeRun = false;
+let stopSendingKept = () => {};
 
 // `events` is a telemetry-internal beacon: it self-tracks + self-flushes, so it
 // skips the per-command wrapper (no duplicate cli_command, no first-run notice
@@ -305,7 +306,9 @@ if (
     _trackCommandResult = mod.trackCommandResult;
     telemetryNoticeRun = mod.showTelemetryNotice() === true;
     mod.trackCommand(command, runId);
-    if (mod.shouldTrack()) mod.incrementCommandCount();
+    if (!mod.shouldTrack()) return mod.dropKeptEvents();
+    mod.incrementCommandCount();
+    if (!telemetryNoticeRun) stopSendingKept = mod.sendKeptEvents();
   });
 }
 
@@ -412,6 +415,7 @@ async function finalizeCli(result: CommandResult): Promise<void> {
     runId,
   });
   // No network wait: the exit handler's flushSync() delivers what is still queued.
+  stopSendingKept();
   if (result.kind !== "usage_error") printNotices();
   process.exitCode = exitCode;
 }

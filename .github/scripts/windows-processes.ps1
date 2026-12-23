@@ -1,12 +1,14 @@
-# Lists every process each CLI command starts on Windows, from the system's own process creation log.
-param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string[]]$Versions)
+# Lists every process each CLI command starts on Windows, from the system's own process creation log. The built
+# version fails when check, render or snapshot start PowerShell or Node with code as text.
+param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Built, [Parameter(Mandatory)][string]$Before)
 $ErrorActionPreference = 'Stop'
 auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable | Out-Null
 $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
 New-Item -Path $key -Force | Out-Null
 Set-ItemProperty -Path $key -Name ProcessCreationIncludeCmdLine_Enabled -Value 1 -Type DWord
 # The usage events' own helper has to show up here, and nothing may be sent from this machine.
-Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 us.i.posthog.com"
+$hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
+Add-Content $hosts "`n127.0.0.1 us.i.posthog.com"
 Remove-Item Env:CI, Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
 wevtutil sl Security /ms:268435456
 
@@ -29,13 +31,19 @@ function Run([string]$Name, [string[]]$Arguments, [string]$Dir) {
   Start-Sleep 4
   $list = @(Started $since $p.Id)
   Write-Host "`n### $Name exit=$($p.ExitCode) processes=$($list.Count)"
+  if ($p.ExitCode -ne 0) { Get-Content "$Work\out.txt", "$Work\err.txt" -Tail 12 | ForEach-Object { Write-Host "    | $_" } }
+  if ($Name -match '^built (check|render|snapshot)') {
+    $script:refused += @($list | Where-Object { $_.Name -eq 'powershell.exe' -or $_.Cmd -match 'node(\.exe)?"?\s+-(e|p)\s' })
+  }
   $list | Group-Object { "$('  ' * $_.Depth)$($_.ParentName) > $($_.Name)  " + (("$($_.Cmd)" -replace '\s+', ' ') -replace '^(.{260}).*$', '$1...') } | ForEach-Object { Write-Host ("{0,3}x {1}" -f $_.Count, $_.Name) }
 }
 
-foreach ($v in $Versions) {
-  $home1 = "$Work\cli-$v"; New-Item -ItemType Directory -Force $home1 | Out-Null
-  Push-Location $home1; npm init -y | Out-Null; npm install "hyperframes@$v" --no-audit --no-fund 2>&1 | Select-Object -Last 1; Pop-Location
-  $cli = "$home1\node_modules\hyperframes\bin\hyperframes.mjs"
+$refused = @()
+$old = "$Work\cli-$Before"; New-Item -ItemType Directory -Force $old | Out-Null
+Push-Location $old; npm init -y | Out-Null; npm install "hyperframes@$Before" --no-audit --no-fund 2>&1 | Select-Object -Last 1; Pop-Location
+$clis = [ordered]@{ $Before = "$old\node_modules\hyperframes\bin\hyperframes.mjs"; built = $Built }
+foreach ($v in $clis.Keys) {
+  $cli = $clis[$v]
   Push-Location $Work; node $cli init "film-$v" --example blank --non-interactive --skip-skills 2>&1 | Select-Object -Last 2; Pop-Location
   $dir = "$Work\film-$v"
   Copy-Item "$PSScriptRoot\..\workflows\fixtures\windows-canary.html" "$dir\index.html" -Force
@@ -47,3 +55,10 @@ foreach ($v in $Versions) {
   Run "$v preview" @($cli, 'preview', '--no-open') $dir
   Run "$v preview --stop" @($cli, 'preview', '--stop') $dir
 }
+
+# The end of a command, from its last output to its exit, with the usage events' address refused, then silent.
+foreach ($address in '127.0.0.1', '10.255.255.1') {
+  (Get-Content $hosts) -replace '^\S+ us\.i\.posthog\.com', "$address us.i.posthog.com" | Set-Content $hosts
+  foreach ($v in $clis.Keys) { node "$PSScriptRoot\windows-command-end.mjs" "$v, events to $address" $clis[$v] $Work "film-$v" }
+}
+if ($refused.Count) { $refused | ForEach-Object { Write-Host "refused: $($_.Name) $($_.Cmd)" }; throw "$($refused.Count) starts that must not be there" }

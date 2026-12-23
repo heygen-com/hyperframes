@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { HYPERFRAMES_BROWSER_MARKER_ARG } from "@hyperframes/core/browser-marker";
 import { runRenderSetupWorker } from "./cancellableProcess.js";
-import { terminateProcessTree, windowsProcessTreeKillArgs } from "./processTree.js";
+import { processIsAlive, terminateProcessTree, windowsProcessTreeKillArgs } from "./processTree.js";
 import { processReadArgs } from "./windowsProcesses.js";
 
 export { windowsProcessTreeKillArgs };
@@ -102,43 +102,16 @@ function recordsToAncestors(pid: number, records: readonly ProcessRecord[]): Pro
 }
 
 /**
- * Capture an off-Linux ancestor chain in one process-table lookup. This keeps
- * the birth token attached to every tracked PID without a PowerShell/ps spawn
- * for each ancestor.
+ * Capture the ancestor chain on macOS in one process-table lookup. This keeps
+ * the birth token attached to every tracked PID without a ps spawn for each
+ * ancestor. Linux walks /proc; Windows watches its direct parent only.
  */
 export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
   if (!Number.isInteger(pid) || pid <= 0 || process.platform === "linux") return [];
+  // Windows keeps naming a parent that ended before this process looked.
+  if (process.platform === "win32")
+    return processIsAlive(process.ppid) ? [{ pid: process.ppid, identity: "" }] : [];
   try {
-    if (process.platform === "win32") {
-      const output = execFileSync("powershell.exe", processReadArgs("table"), {
-        encoding: "utf8",
-        timeout: 2000,
-        stdio: ["pipe", "pipe", "ignore"],
-        windowsHide: true,
-      });
-      const records = output
-        .split(/\r?\n/)
-        .map((line) => line.trim().split(/\s+/))
-        .map(
-          ([processId, parentProcessId, creationDate]): ProcessRecord => ({
-            pid: Number(processId),
-            parentPid: Number(parentProcessId),
-            identity: creationDate ? `windows:${creationDate}` : "",
-            startedAt:
-              creationDate && /^\d+$/.test(creationDate) ? BigInt(creationDate) : undefined,
-          }),
-        )
-        .filter(
-          (record) =>
-            Number.isInteger(record.pid) &&
-            record.pid > 0 &&
-            Number.isInteger(record.parentPid) &&
-            record.parentPid > 0 &&
-            record.identity !== "",
-        );
-      return recordsToAncestors(pid, records);
-    }
-
     const output = execFileSync("ps", ["-axo", "pid=,ppid=,lstart="], {
       encoding: "utf8",
       timeout: 2000,

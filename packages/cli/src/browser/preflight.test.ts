@@ -14,6 +14,8 @@ import * as linuxDeps from "./linuxDeps.js";
 
 const runProcess = vi.hoisted(() => vi.fn());
 
+const fileVersion = vi.hoisted(() => vi.fn<(path: string) => Promise<number | undefined>>());
+vi.mock("../utils/windowsFileVersion.js", () => ({ windowsFileVersionMajor: fileVersion }));
 vi.mock("../utils/cancellableProcess.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/cancellableProcess.js")>();
   return {
@@ -274,11 +276,10 @@ describe("runEnvironmentChecks", () => {
     });
 
     it("reads Chrome's version from the file, never from a `--version` run that exits 21", async () => {
+      fileVersion.mockResolvedValue(131);
       runProcess.mockImplementation((binaryPath: string, args: string[]) => {
         if (binaryPath === process.execPath && args[0] === "--version")
           throw Object.assign(new Error("exit 21"), { status: 21 });
-        if (binaryPath === "powershell.exe")
-          return Promise.resolve({ stdout: "131.0.6778.85\r\n", stderr: "" });
         return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
       });
 
@@ -294,10 +295,8 @@ describe("runEnvironmentChecks", () => {
     });
 
     it("still reports Chrome usable when its version cannot be read", async () => {
-      runProcess.mockImplementation((binaryPath: string) => {
-        if (binaryPath === "powershell.exe") throw new Error("powershell unavailable");
-        return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
-      });
+      fileVersion.mockResolvedValue(undefined);
+      runProcess.mockResolvedValue({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
 
       const result = await runEnvironmentChecks({
         includeBrowser: true,

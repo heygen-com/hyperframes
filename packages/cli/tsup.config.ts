@@ -21,6 +21,7 @@ export default defineConfig({
     warmCheckClient: "src/warmCheckClient.ts",
     renderSetupWorker: "src/renderSetupWorker.ts",
     backgroundChecksWorker: "src/backgroundChecksWorker.ts",
+    autoInstall: "src/autoInstall.ts",
     sherpaWorker: "src/whisper/sherpaWorker.ts",
     faceWorker: "src/measure/faceWorker.ts",
     shaderTransitionWorker: "../producer/src/services/shaderTransitionWorker.ts",

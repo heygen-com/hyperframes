@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
 import { readConfig } from "./config.js";
 import { hostAnswers } from "../utils/hostAnswers.js";
+import { hyperframesConfigDir } from "../utils/configDir.js";
 
 // This is a public project API key — safe to embed in client-side code.
 // It only allows writing events, not reading data.
@@ -166,12 +168,14 @@ async function sendQueued(): Promise<boolean> {
 /**
  * Fire-and-forget flush for use in the `exit` event handler.
  * Spawns a detached child process that sends the HTTP request independently,
- * so the parent process exits immediately without waiting.
+ * so the parent process exits immediately without waiting. On Windows no
+ * child is started: the next command sends them.
  */
 export function flushSync(): void {
   const payload = buildPayload(eventQueue);
   if (payload == null) return;
   eventQueue = [];
+  if (process.platform === "win32") return keepForNextCommand(payload);
 
   // The batch rides in a file, not the command line: Windows caps a command line at 32,767 chars
   // and a render's batch is larger, so the spawn threw and every event was lost.
@@ -193,5 +197,60 @@ export function flushSync(): void {
     try {
       unlinkSync(file);
     } catch {}
+  }
+}
+
+const KEPT_FILES = 20;
+const KEPT_FILE_BYTES = 256 * 1024;
+const keptDir = () => hyperframesConfigDir("unsent-events");
+
+function keepForNextCommand(payload: string): void {
+  if (Buffer.byteLength(payload) > KEPT_FILE_BYTES) return;
+  try {
+    mkdirSync(keptDir(), { recursive: true, mode: 0o700 });
+    // Names start with the time, so the oldest come first.
+    const older = readdirSync(keptDir())
+      .sort()
+      .slice(0, 1 - KEPT_FILES);
+    for (const name of older) rmSync(join(keptDir(), name), { force: true });
+    writeFileSync(join(keptDir(), `${Date.now()}-${randomUUID()}.json`), payload, { mode: 0o600 });
+  } catch {
+    // expected: a home folder that cannot be written; usage events never fail a command
+  }
+}
+
+/** For a person who opted out: what earlier commands kept is never sent. */
+export function dropKeptEvents(): void {
+  try {
+    rmSync(keptDir(), { recursive: true, force: true });
+  } catch {
+    // expected: a file held open by another command; it is dropped by the next one
+  }
+}
+
+/** Sends what earlier commands kept, newest first. The answer stops it, so the end of a command never waits. */
+export function sendKeptEvents(): () => void {
+  const stop = new AbortController();
+  void sendKept(stop.signal).catch(() => {});
+  return () => stop.abort();
+}
+
+async function sendKept(signal: AbortSignal): Promise<void> {
+  const names = await readdir(keptDir()).catch(() => []);
+  const files = names
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .reverse();
+  if (files.length === 0 || !(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
+  for (const name of files) {
+    const file = join(keptDir(), name);
+    const response = await fetch(`${POSTHOG_HOST}/batch/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Connection: "close" },
+      body: await readFile(file, "utf8"),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(FLUSH_TIMEOUT_MS)]),
+    });
+    await response.body?.cancel();
+    await rm(file, { force: true });
   }
 }

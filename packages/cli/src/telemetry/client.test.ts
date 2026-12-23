@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { readFileSync, unlinkSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,7 +57,13 @@ vi.mock("node:child_process", () => ({
   spawn: (...args: unknown[]) => spawnMock(...(args as [])),
 }));
 
-const { trackEvent, flush, flushSync } = await import("./client.js");
+const { trackEvent, flush, flushSync, sendKeptEvents, dropKeptEvents } =
+  await import("./client.js");
+
+const onPlatform = (value: NodeJS.Platform) =>
+  Object.defineProperty(process, "platform", { value });
+const realPlatform = process.platform;
+afterEach(() => onPlatform(realPlatform));
 const system = await import("./system.js");
 
 type Batch = { uuid: string; event: string; properties: Record<string, unknown> }[];
@@ -283,7 +289,74 @@ describe("telemetry queue delivery", () => {
     expect(batch[0]?.event).toBe("cli_command_result");
   });
 
+  describe("on Windows", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-kept-events-"));
+    const kept = join(home, "unsent-events");
+    beforeEach(() => {
+      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
+      onPlatform("win32");
+      spawnMock.mockClear();
+    });
+    afterEach(() => {
+      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", undefined);
+      rmSync(kept, { recursive: true, force: true });
+    });
+
+    it("starts no process at the end of a command, and the next command sends its events", async () => {
+      trackEvent("cli_command", { command: "check" });
+      flushSync();
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readdirSync(kept)).toHaveLength(1);
+
+      const fetchMock = vi.fn(() => Promise.resolve(new Response("")));
+      vi.stubGlobal("fetch", fetchMock);
+      sendKeptEvents();
+      await vi.waitFor(() => expect(readdirSync(kept)).toHaveLength(0));
+      expect(sentBatch(fetchMock).map((e) => e.event)).toEqual(["cli_command"]);
+    });
+
+    it("keeps them when the command ends before they are out", async () => {
+      trackEvent("cli_command", { command: "check" });
+      flushSync();
+      const fetchMock = vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_, reject) =>
+            init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
+          ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const stop = sendKeptEvents();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      stop();
+      expect(fetchMock.mock.calls[0]![1].signal!.aborted).toBe(true);
+      expect(readdirSync(kept)).toHaveLength(1);
+    });
+
+    it("has nothing left to send once the person opted out", () => {
+      trackEvent("cli_command", { command: "check" });
+      flushSync();
+      dropKeptEvents();
+      expect(existsSync(kept)).toBe(false);
+    });
+
+    it("keeps no more than the newest twenty, and no oversized one", () => {
+      for (let i = 0; i < 25; i++) {
+        vi.setSystemTime(1_800_000_000_000 + i);
+        trackEvent("cli_command", { command: "check" });
+        flushSync();
+      }
+      vi.useRealTimers();
+      const times = readdirSync(kept).map((name) => Number(name.split("-")[0]) - 1_800_000_000_000);
+      expect(times.sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 5));
+
+      trackEvent("cli_command", { command: "x".repeat(300 * 1024) });
+      flushSync();
+      expect(readdirSync(kept)).toHaveLength(20);
+    });
+  });
+
   it("flushSync hands the queue to a detached child that reads the payload from a file", async () => {
+    onPlatform("linux");
     spawnMock.mockClear();
     trackEvent("render_complete", { quality: "draft" });
     flushSync();
@@ -310,6 +383,7 @@ describe("telemetry queue delivery", () => {
   });
 
   it("flushSync keeps a batch over the Windows 32,767-char command-line limit off the command line", () => {
+    onPlatform("linux");
     spawnMock.mockClear();
     for (let i = 0; i < 40; i += 1) trackEvent("render_observation", { note: "x".repeat(1_000) });
     flushSync();
@@ -322,6 +396,7 @@ describe("telemetry queue delivery", () => {
   });
 
   it("flushSync stays silent when the child cannot be started", () => {
+    onPlatform("linux");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     spawnMock.mockImplementationOnce(() => {
       throw new Error("spawn failed");
@@ -333,6 +408,7 @@ describe("telemetry queue delivery", () => {
   });
 
   it("flushSync stays silent when the scratch folder cannot be written", () => {
+    onPlatform("linux");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const missing = join(tmpdir(), `hf-no-such-scratch-${process.pid}`);
