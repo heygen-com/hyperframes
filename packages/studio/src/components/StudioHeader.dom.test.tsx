@@ -8,6 +8,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buttonSizes, buttonVariants } from "./ui";
+import { useDockLayoutStore } from "./dock/dockLayoutStore";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { shouldIgnorePlaybackShortcutTarget } from "../player/lib/playbackShortcuts";
 
@@ -66,7 +67,11 @@ afterEach(() => {
 });
 
 function mount(
-  props: { inspectorButtonActive?: boolean; themeToggle?: boolean } = {},
+  props: {
+    inspectorButtonActive?: boolean;
+    inspectorPanelActive?: boolean;
+    themeToggle?: boolean;
+  } = {},
 ): HTMLElement {
   const host = document.createElement("div");
   document.body.append(host);
@@ -79,7 +84,7 @@ function mount(
       handleCaptureFrameClick={vi.fn()}
       refreshCaptureFrameTime={vi.fn()}
       inspectorButtonActive={props.inspectorButtonActive ?? false}
-      inspectorPanelActive={false}
+      inspectorPanelActive={props.inspectorPanelActive ?? false}
     />
   );
   act(() =>
@@ -162,6 +167,16 @@ it("shows Inspector pressed and filled only when on", () => {
   expect(off.getAttribute("aria-pressed")).toBe("false");
   expect(hasToken(off.className, "text-accent-ink")).toBe(false);
   expect(hasToken(off.className, "bg-on")).toBe(false);
+});
+
+it.each([
+  { pressed: true, hidden: true },
+  { pressed: false, hidden: false },
+])("remembers the right side as hidden: $hidden after a click on Inspector", (state) => {
+  useDockLayoutStore.getState().leaveRightHidden(!state.hidden);
+  const host = mount({ inspectorPanelActive: state.pressed });
+  act(() => query(host, '[aria-label="Inspector"]').click());
+  expect(useDockLayoutStore.getState().personHidRight).toBe(state.hidden);
 });
 
 it("keeps Capture a real download link rather than a button", () => {

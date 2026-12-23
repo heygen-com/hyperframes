@@ -374,6 +374,34 @@ describe("the panels left open", () => {
     expect(sees("design")).toBe(true);
   });
 
+  it("keep their widths however often projects open with the right side hidden", () => {
+    const width = (id: PanelId) => dockApi?.getPanel(id)?.group.width;
+    mount("p1");
+    act(() => dockApi?.layout(1600, 900));
+    act(() => dockApi?.getPanel("assets")?.group.api.setSize({ width: 380 }));
+    const before = [width("assets"), width("design")];
+    pressInspector(true);
+    for (const project of ["p2", "p3", "p4"]) {
+      leave();
+      mount(project);
+      act(() => dockApi?.layout(1600, 900));
+    }
+    expect(width("assets")).toBe(before[0]);
+    pressInspector(false);
+    expect([width("assets"), width("design")]).toEqual(before);
+  });
+
+  it("hide the right side also when a left panel was dragged into it first", () => {
+    mount("p1");
+    const design = dockApi?.getPanel("design");
+    if (!design) throw new Error("default layout is missing design");
+    act(() => dockApi?.getPanel("assets")?.api.moveTo({ group: design.group, index: 0 }));
+    pressInspector(true);
+    leave();
+    mount("p2");
+    expect(sees("design")).toBe(false);
+  });
+
   it("stay without the right side the person hid when a click showed it for a while", () => {
     mount("p1");
     pressInspector(true);
@@ -390,10 +418,12 @@ describe("the panels left open", () => {
     Object.defineProperty(document, "cookie", { get: refuse, set: refuse, configurable: true });
     try {
       mount("p1");
-      closeAllBut("preview");
+      closeAllBut("preview", "design");
+      pressInspector(true);
       leave();
       mount("p2");
-      expect(openPanels()).toEqual(["preview"]);
+      expect(openPanels()).toEqual(["design", "preview"]);
+      expect(sees("design")).toBe(false);
     } finally {
       Reflect.deleteProperty(document, "cookie");
     }

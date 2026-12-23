@@ -20,14 +20,8 @@ export interface SavedDock {
   /** The panels last left open on any port, when they are not the ones `layout` opens. */
   openElsewhere: PanelId[] | null;
   fromAnotherProject: boolean;
-  rightHidden: boolean;
-}
-
-type GridNode = SerializedDockview["grid"]["root"];
-
-/** Studio also hides sides by itself, so that is never saved; `rightHidden` is what the person chose. */
-function withEverySideShown({ visible: _hidden, ...node }: GridNode): GridNode {
-  return Array.isArray(node.data) ? { ...node, data: node.data.map(withEverySideShown) } : node;
+  /** Null when hidden sides open as saved; else what the person chose, whatever Studio hid by itself. */
+  rightHidden: boolean | null;
 }
 
 const openIn = (layout: SerializedDockview) =>
@@ -69,7 +63,7 @@ export function readSavedDock(
   const own = readStudioUiPreferences(undefined, projectId, storageKey);
   if (!storageKey) return readSharedDock(projectId, panels, own);
   const layout = parseDockLayout(own.dockLayout, panels);
-  return { layout, openElsewhere: null, fromAnotherProject: false, rightHidden: false };
+  return { layout, openElsewhere: null, fromAnotherProject: false, rightHidden: null };
 }
 
 function readSharedDock(
@@ -105,9 +99,8 @@ export function saveDock(
     writeStudioUiPreferences({ dockLayout }, undefined, projectId, storageKey);
     return;
   }
-  const { grid } = dockLayout;
   writeStudioUiPreferences({
-    dockLayout: { ...dockLayout, grid: { ...grid, root: withEverySideShown(grid.root) } },
+    dockLayout,
     dockLayoutSavedInProject: projectId ?? "",
     dockRightHidden: rightHidden,
   });

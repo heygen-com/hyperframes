@@ -23,6 +23,7 @@ import {
   applySideMinimums,
   buildEditLayout,
   hideRightSide,
+  showEverySide,
 } from "./dockLayout";
 import { DOCK_PANEL_COMPONENT } from "./dockLayoutSchema";
 import { PROJECT_PANEL, readSavedDock, saveDock, type SavedDock } from "./savedDockLayout";
@@ -137,13 +138,15 @@ function closePanel(api: DockviewApi, id: PanelId) {
 }
 
 /** False when there is nothing to show: no layout, or one dockview cannot load. */
-function restoreLayout(api: DockviewApi, { layout, fromAnotherProject }: SavedDock): boolean {
+function restoreLayout(api: DockviewApi, saved: SavedDock): boolean {
+  const { layout, fromAnotherProject, rightHidden } = saved;
   if (!layout) return false;
   try {
     api.fromJSON(layout);
   } catch {
     return false;
   }
+  if (rightHidden !== null) showEverySide(api);
   if (fromAnotherProject) closePanel(api, PROJECT_PANEL);
   return api.panels.length > 0;
 }
@@ -204,7 +207,7 @@ function Root({
       if (root) resizeObserver.observe(root);
       const store = useDockLayoutStore.getState();
       store.attach(createController(api, options), panels);
-      store.leaveRightHidden(saved.rightHidden);
+      store.leaveRightHidden(saved.rightHidden === true);
       store.sync(snapshot(api));
       const pending = store.takePendingActivation();
       if (pending) api.getPanel(pending)?.api.setActive();
