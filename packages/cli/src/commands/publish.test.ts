@@ -177,9 +177,11 @@ describe("publish visibility messaging", () => {
     public: boolean;
     claimed?: boolean;
     inPlace?: boolean;
+    brokenFilm?: boolean;
   }): Promise<string> {
     const project = mkdtempSync(join(tmpdir(), "hf-publish-visibility-"));
     writeFileSync(join(project, "index.html"), VISIBLE_INDEX);
+    if (options.brokenFilm) writeFileSync(join(project, "film.mov"), "\0\0\0\x08ftyp\0\0\xffmoov");
     // "Updated in place" is decided by the response echoing the id the directory already
     // resolves to — no --update flag required, which is how a plain re-publish reaches it.
     const projectId = options.inPlace === true ? ensureProjectId(project) : "project-id";
@@ -218,6 +220,11 @@ describe("publish visibility messaging", () => {
       if (hint) expect(output).toContain(hint);
     },
   );
+
+  it("says how many media files may still carry a location, and nothing when there are none", async () => {
+    expect(await runPublish({ public: false, brokenFilm: true })).toContain("1 media file(s)");
+    expect(await runPublish({ public: false })).not.toContain("Location note");
+  });
 
   // A re-publish without --public sends no visibility, so the server keeps whatever the
   // project already had. Claiming "Private" here would tell someone a public link is locked
