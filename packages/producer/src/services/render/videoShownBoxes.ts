@@ -71,6 +71,7 @@ export async function measureLocalShownBoxes(
   fps: { num: number; den: number },
   duration: number,
   log: ProducerLogger,
+  onMeasured?: (done: number, total: number) => void,
 ): Promise<Map<string, ShownBox> | undefined> {
   let times: number[] = [];
   const startedAt = Date.now();
@@ -80,6 +81,7 @@ export async function measureLocalShownBoxes(
       page,
       videos.map((video) => video.id),
       times,
+      onMeasured,
     );
     await page.evaluate(() =>
       (window as { __hf?: { seek?: (t: number) => void } }).__hf?.seek?.(0),

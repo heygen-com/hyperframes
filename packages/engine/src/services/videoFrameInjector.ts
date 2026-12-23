@@ -369,8 +369,9 @@ export async function measureVideoShownBoxRanges(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
+  onMeasured?: (done: number, total: number) => void,
 ): Promise<Map<string, ShownBoxRange>> {
-  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times);
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times, onMeasured);
   if (seen.everyFullSize) return new Map();
   const fullSize = new Set(seen.fullSize);
   return new Map(
@@ -431,6 +432,7 @@ async function seekAndMeasureVideoBoxes(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
+  onMeasured: (done: number, total: number) => void = () => {},
 ): Promise<SeenVideoBoxes> {
   const boxes = new Map<string, { largest: ShownBox; smallest: ShownBox | null }>();
   const fullSize = new Set<string>();
@@ -440,6 +442,7 @@ async function seekAndMeasureVideoBoxes(
     for (const id of seen.fullSize) fullSize.add(id);
     for (const [id, box] of seen.boxes) boxes.set(id, joinBoxes(boxes.get(id), box));
     measured += seen.measured;
+    onMeasured(measured, times.length);
   }
   return { boxes: [...boxes], fullSize: [...fullSize], everyFullSize: false };
 }

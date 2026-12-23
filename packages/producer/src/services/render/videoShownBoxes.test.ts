@@ -39,11 +39,11 @@ function logger() {
 function page(ranges: unknown, error?: Error): Page {
   let calls = 0;
   return {
-    evaluate: async () => {
+    evaluate: async (_fn: unknown, _ids: unknown, times: number[] = []) => {
       calls += 1;
       if (calls > 1) return undefined; // the seek back to 0
       if (error) throw error;
-      return { boxes: ranges, fullSize: [], everyFullSize: false };
+      return { boxes: ranges, fullSize: [], everyFullSize: false, measured: times.length };
     },
   } as unknown as Page;
 }
@@ -119,6 +119,26 @@ describe("measureLocalShownBoxes", () => {
     );
     expect(boxes).toBeUndefined();
     expect(lines.find((l) => l.level === "warn")?.meta).toMatchObject({ error: "Target closed" });
+  });
+
+  it("stops at the next browser call when the render is cancelled", async () => {
+    let calls = 0;
+    const slow = {
+      evaluate: async () => {
+        calls += 1;
+        return { boxes: [], fullSize: [], everyFullSize: false, measured: 1 };
+      },
+    } as unknown as Page;
+    const progress: number[][] = [];
+    await measureLocalShownBoxes(slow, [video("clip", 0, 60)], fps, 60, logger().log, (...now) => {
+      progress.push(now);
+      if (progress.length === 2) throw new Error("render_cancelled");
+    });
+    expect(calls).toBe(2);
+    expect(progress).toEqual([
+      [1, 241],
+      [2, 241],
+    ]);
   });
 });
 
