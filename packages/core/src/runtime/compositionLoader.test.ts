@@ -490,20 +490,14 @@ describe("loadCompositions external hosts", () => {
       "a page whose id sits outside its template",
       `<div data-composition-id="x"></div><template><p>page</p><script>window.__page = 1;</script></template>`,
     ],
-  ])("mounts nothing from an .html file with no composition in it: %s", async (_, html) => {
+  ])("shows an .html file with no composition id in its content: %s", async (_, html) => {
     const host = appendExternalHost("https://example.com/page.html", "x");
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
     const onDiagnostic = vi.fn();
     const { injectedScripts } = await loadFixture({ onDiagnostic });
-    expect(host.innerHTML).toBe("");
-    expect(host.hasAttribute("data-composition-file")).toBe(false);
-    expect(injectedScripts).toHaveLength(0);
-    expect(onDiagnostic).toHaveBeenCalledWith({
-      code: "external_composition_load_failed",
-      details: expect.objectContaining({
-        errorMessage: "data-composition-src names a file with no data-composition-id element",
-      }),
-    });
+    expect(host.querySelector("p")?.textContent).toBe("page");
+    expect(injectedScripts).toHaveLength(1);
+    expect(onDiagnostic).not.toHaveBeenCalled();
   });
 
   it("leaves a drawing alone, even when it carries composition attributes", async () => {
