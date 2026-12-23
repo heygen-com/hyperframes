@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,14 +7,21 @@ import { hyperframesOwnerArgs } from "@hyperframes/core/browser-marker";
 import { recordedHistoryDir } from "@hyperframes/studio-server/history";
 import { alive } from "./projectLock.js";
 
-const COMMAND_FILE = "command.pid";
+const commandsAt = (home: string) => join(home, "commands");
 const asked = new Set<string>();
 
-/** Whether the last command that left files in the history at `home` still runs. */
+/** Several commands can run at once, so each has a file of its own. */
+export function commandStarts(home: string, pid = process.pid): () => void {
+  const file = join(commandsAt(home), String(pid));
+  mkdirSync(commandsAt(home), { recursive: true });
+  writeFileSync(file, "");
+  return () => rmSync(file, { force: true });
+}
+
+/** Whether any command that left files in the history at `home` still runs. */
 export function commandStillRuns(home: string): boolean {
   try {
-    const pid = Number(readFileSync(join(home, COMMAND_FILE), "utf8"));
-    return Number.isInteger(pid) && pid > 0 && alive(pid);
+    return readdirSync(commandsAt(home)).some((pid) => alive(Number(pid)));
   } catch {
     return false;
   }
@@ -33,8 +40,9 @@ export async function startLeftReader(projectDir: string, historyRoot: string): 
   asked.add(projectDir);
   const home = await recordedHistoryDir(projectDir, historyRoot);
   if (!home) return;
-  writeFileSync(join(home, COMMAND_FILE), String(process.pid));
+  const commandEnds = commandStarts(home);
   process.once("exit", (code) => {
+    commandEnds();
     if (code >= 128) return;
     spawn(process.execPath, [entry, ...hyperframesOwnerArgs(process.env), projectDir], {
       cwd: homedir(),

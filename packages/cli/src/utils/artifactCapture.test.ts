@@ -34,7 +34,7 @@ import {
 import { captureArtifactRevision } from "./artifactCapture.js";
 import { historyDeps, withOwner, writeTurn } from "./historyOwner.js";
 import { readLeftFiles } from "./readLeftFiles.js";
-import { mayLeaveReader } from "./startLeftReader.js";
+import { commandStarts, mayLeaveReader } from "./startLeftReader.js";
 import { consumeCommandResult } from "./commandResult.js";
 import check from "../commands/check.js";
 const roots: string[] = [];
@@ -141,11 +141,15 @@ it("rests while a command runs, then goes on, and a second reader leaves the wor
   await reading;
   expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
 });
-it("a command that leaves files says so for the reader, which rests until that command is over", async () => {
+it("rests until every command that left files is over, also when one that began later ends first", async () => {
   const f = await leftFilm({ "a.mp4": LARGE });
   const command = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
   const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
-  writeFileSync(join(home, "command.pid"), String(command.pid));
+  const secondEnds = commandStarts(home, spawnSync(process.execPath, ["-e", ""]).pid);
+  commandStarts(home, command.pid);
+  secondEnds();
+  // Killed, it could not say that it is over.
+  commandStarts(home, spawnSync(process.execPath, ["-e", ""]).pid);
   let isOver = false;
   const reading = readLeftFiles(f.dir).finally(() => (isOver = true));
   await expect.poll(() => readdirSync(home)).toContain("reader");
