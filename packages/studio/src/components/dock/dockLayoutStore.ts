@@ -36,6 +36,7 @@ interface DockLayoutState extends DockSnapshot {
   panels: readonly PanelId[];
   lastActive: LastActive;
   personHidRight: boolean;
+  captionsHidRight: boolean;
   /** An activation requested before the dock mounted; Dock.Root applies it on ready. */
   pendingActivation: PanelId | null;
   attach: (controller: DockController, panels?: readonly PanelId[]) => void;
@@ -47,6 +48,8 @@ interface DockLayoutState extends DockSnapshot {
   togglePanel: (id: PanelId) => void;
   setZoneVisible: (zone: PanelZone, visible: boolean) => void;
   leaveRightHidden: (hidden: boolean) => void;
+  hideRightForCaptions: () => void;
+  returnRightFromCaptions: () => void;
   resetLayout: () => void;
 }
 
@@ -58,9 +61,10 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   activePanel: null,
   lastActive: {},
   personHidRight: false,
+  captionsHidRight: false,
   pendingActivation: null,
   attach: (controller, panels = PANEL_IDS) => set({ controller, panels }),
-  detach: () => set({ controller: null, lastActive: {} }),
+  detach: () => set({ controller: null, lastActive: {}, captionsHidRight: false }),
   sync: (snapshot) =>
     set((state) => {
       const lastActive = { ...state.lastActive };
@@ -98,9 +102,21 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
       if (openPanels.has(id)) controller?.setGroupVisible(id, visible);
     }
   },
-  leaveRightHidden: (hidden) => set({ personHidRight: hidden }),
+  leaveRightHidden: (hidden) => set({ personHidRight: hidden, captionsHidRight: false }),
+  hideRightForCaptions: () => {
+    const { panels, openPanels, visiblePanels, setZoneVisible } = get();
+    if (panels.includes("design") && !openPanels.has("design")) return;
+    if (!panelsInZone("right").some((id) => visiblePanels.has(id))) return;
+    set({ captionsHidRight: true });
+    setZoneVisible("right", false);
+  },
+  returnRightFromCaptions: () => {
+    if (!get().captionsHidRight) return;
+    set({ captionsHidRight: false });
+    get().setZoneVisible("right", true);
+  },
   resetLayout: () => {
-    set({ personHidRight: false });
+    set({ personHidRight: false, captionsHidRight: false });
     get().controller?.reset();
   },
 }));

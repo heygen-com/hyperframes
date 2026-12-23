@@ -453,6 +453,56 @@ describe("the panels left open", () => {
   });
 });
 
+describe("the right side while captions are edited", () => {
+  const store = () => useDockLayoutStore.getState();
+  const sees = (id: PanelId) => store().visiblePanels.has(id);
+  const captionsHide = () => act(() => store().hideRightForCaptions());
+  const captionsReturn = () => act(() => store().returnRightFromCaptions());
+  const pressInspector = (hide: boolean) =>
+    act(() => {
+      store().leaveRightHidden(hide);
+      store().setZoneVisible("right", !hide);
+    });
+
+  it("comes back after Export had shown a side the person hid", () => {
+    mount("p1");
+    pressInspector(true);
+    act(() => store().activatePanel("renders"));
+    captionsHide();
+    expect(sees("renders")).toBe(false);
+    captionsReturn();
+    expect(sees("renders")).toBe(true);
+  });
+
+  it("comes back with its other panels when Design was closed meanwhile", () => {
+    mount("p1");
+    captionsHide();
+    act(() => store().closePanel("design"));
+    captionsReturn();
+    expect(store().openPanels.has("design")).toBe(false);
+    expect(["layers", "renders", "variables", "motionBlur"].some((id) => sees(id as PanelId))).toBe(
+      true,
+    );
+  });
+
+  it("stays hidden once the person hid it with Inspector", () => {
+    mount("p1");
+    captionsHide();
+    pressInspector(false);
+    pressInspector(true);
+    captionsReturn();
+    expect(sees("design")).toBe(false);
+  });
+
+  it("is left alone when the person closed Design", () => {
+    mount("p1");
+    act(() => store().closePanel("design"));
+    act(() => store().activatePanel("layers"));
+    captionsHide();
+    expect(sees("layers")).toBe(true);
+  });
+});
+
 describe("Dock wiring", () => {
   it("re-applies the side minimums when a panel is dragged to another group", () => {
     mount(null);

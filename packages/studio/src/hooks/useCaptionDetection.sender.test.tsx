@@ -63,20 +63,23 @@ it("hides and shows the right side by the selected caption, but not once Design 
     projectId: null,
     activeCompPath: null,
     compIdToSrc: new Map<string, string>(),
-    captionEditMode: true,
     previewIframeRef: { current: null },
     captionSync: { save: vi.fn(), loadOverrides: vi.fn(async () => {}) },
     setRightCollapsed,
   };
-  function Harness({ selected }: { selected: boolean }) {
-    useCaptionDetection({ ...params, captionHasSelection: selected });
+  function Harness({ selected, editing = true }: { selected: boolean; editing?: boolean }) {
+    useCaptionDetection({ ...params, captionEditMode: editing, captionHasSelection: selected });
     return null;
   }
   try {
     act(() => root.render(<Harness selected={false} />));
-    expect(setRightCollapsed).toHaveBeenLastCalledWith(true);
+    expect(useDockLayoutStore.getState().captionsHidRight).toBe(true);
     act(() => root.render(<Harness selected />));
     expect(setRightCollapsed).toHaveBeenLastCalledWith(false);
+    act(() => root.render(<Harness selected={false} />));
+    expect(useDockLayoutStore.getState().captionsHidRight).toBe(true);
+    act(() => root.render(<Harness selected={false} editing={false} />));
+    expect(useDockLayoutStore.getState().captionsHidRight).toBe(false);
     setRightCollapsed.mockClear();
     useDockLayoutStore.setState({ openPanels: new Set(["preview", "layers"]) });
     act(() => root.render(<Harness selected={false} />));

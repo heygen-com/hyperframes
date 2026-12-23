@@ -281,8 +281,11 @@ export function useCaptionDetection({
 
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
+    const dock = useDockLayoutStore.getState();
+    if (captionEditMode && !captionHasSelection) return dock.hideRightForCaptions();
+    dock.returnRightFromCaptions();
     if (captionEditMode && clickOpensDesign(useDockLayoutStore.getState())) {
-      setRightCollapsed(!captionHasSelection);
+      setRightCollapsed(false);
     }
   }, [captionHasSelection, captionEditMode, setRightCollapsed]);
 }

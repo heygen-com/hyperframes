@@ -188,5 +188,7 @@ describe("useRightPanelIntent", () => {
     seed({ visible: [], lastActive: { right: "design" } });
     const view = mountHook(useRightPanelIntent, undefined);
     expect(view.value()).toEqual({ panel: "design", designOpensOnClick: true });
+    act(() => useDockLayoutStore.setState({ openPanels: new Set<PanelId>(["preview", "layers"]) }));
+    expect(view.value()).toMatchObject({ designOpensOnClick: false });
   });
 });
