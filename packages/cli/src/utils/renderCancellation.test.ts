@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createRenderCancellationScope,
   renderCancellationAdvice,
@@ -32,6 +32,31 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
     expect(cancellation.signal.aborted).toBe(false);
     expect(isAlive).toHaveBeenCalledTimes(1);
     expect(lookupIdentity).toHaveBeenCalledTimes(alive ? 1 : 0);
+    cancellation.dispose();
+  });
+
+  it("ends a Windows render whose parent ended, though a process it started got the parent's number", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const platform = process.platform;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    onTestFinished(() => {
+      Object.defineProperty(process, "platform", { value: platform });
+      kill.mockRestore();
+    });
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const { startingParentAlive } = await import("./startingParent.js");
+    const { createRenderCancellationScope: open } = await import("./renderCancellation.js");
+    const cancellation = open({ signalTarget: { on: vi.fn(), off: vi.fn() }, detached: false });
+    vi.advanceTimersByTime(2_000);
+    expect(cancellation.signal.aborted).toBe(false);
+
+    kill.mockImplementationOnce(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    startingParentAlive();
+    vi.advanceTimersByTime(2_000);
+    expect(cancellation.signal.aborted).toBe(true);
     cancellation.dispose();
   });
 
