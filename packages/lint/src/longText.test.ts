@@ -10,29 +10,37 @@ const film = ({ script = "", css = "", attrs = "" }) =>
   <script>const tl = gsap.timeline({ paused: true }); tl.to("#p", { x: 1, duration: 1 }, 0);
   ${script}; window.__timelines = { root: tl };</script></body></html>`;
 
+// Where a film can hold a long run of one character, each as the text around that run.
+const PLACES: Record<string, (run: string) => Parameters<typeof film>[0]> = {
+  "a string": (run) => ({ script: `const a = "${run}"` }),
+  "a script": (run) => ({ script: run }),
+  "a function's parameter": (run) => ({
+    script: `gsap.set("#p", { x: function (a = ${run}) { return 1 } })`,
+  }),
+  "an import": (run) => ({ script: `import ${run}` }),
+  "a tween's target": (run) => ({ script: `tl.to("${run}", { x: 1 }, 0)` }),
+  "a tween's value": (run) => ({ script: `gsap.set("#p", { x: 1, y: "${run}" })` }),
+  "the timelines": (run) => ({ script: `window.__timelines = { root: tl, k: "${run}" }` }),
+  "a CSS value": (run) => ({ css: `.a { --v: "${run}" }` }),
+  "a transition": (run) => ({ css: `.a { transition: opacity ${run} }` }),
+  "a font name": (run) => ({ css: `@font-face { font-family: "${run}"; src: url(a.woff2) }` }),
+  "an attribute": (run) => ({ attrs: ` data-x="${run}"` }),
+  "an inline style": (run) => ({ attrs: ` style="filter: ${run}"` }),
+};
+const RUNS = [" ", "\n", "\t", "x", "$a", "0", "'", '"', ",", "function "];
+
 describe("a film with a very long unbroken text", () => {
-  // Each took 15 s or more while the time grew with the square of the length; now all take well under one.
-  it.each([
-    ["letters in a script", { script: `const a = "${"x".repeat(LONG)}"` }],
-    ["dollar signs in a script", { script: `const a = "${"$".repeat(LONG)}"` }],
-    [
-      "letters in a tween's value",
-      { script: `gsap.set("#p", { x: 1, y: "${"x".repeat(LONG)}" })` },
-    ],
-    [
-      "letters beside a registered timeline",
-      { script: `window.__timelines = { root: tl, k: "${"x".repeat(LONG)}" }` },
-    ],
-    ["blank lines in a style", { css: `.a { --v: "${"\n".repeat(LONG)}" }` }],
-    ["spaces in an attribute", { attrs: ` data-x="${" ".repeat(LONG)}"` }],
-  ])(
-    "is linted quickly: %s",
-    async (_, parts) => {
-      const startedAt = performance.now();
-      await lintHyperframeHtml(film(parts));
-      expect(performance.now() - startedAt).toBeLessThan(5_000);
+  // Each slow search took from 1 s to a minute here while its time grew with the square of the length.
+  it.each(Object.entries(PLACES))(
+    "is linted quickly with one in %s",
+    async (_, place) => {
+      for (const run of RUNS) {
+        const startedAt = performance.now();
+        await lintHyperframeHtml(film(place(run.repeat(LONG / run.length))));
+        expect(performance.now() - startedAt, JSON.stringify(run)).toBeLessThan(5_000);
+      }
     },
-    60_000,
+    300_000,
   );
 
   it("still reads an attribute list with and without a closing slash", () => {

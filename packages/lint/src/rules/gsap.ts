@@ -917,8 +917,7 @@ function sliceExpression(source: string, start: number): string {
 type ParsedFunctionValue = { firstParam: string | null; body: string };
 
 function normalizeFirstParam(raw: string): string | null {
-  let param = raw.trim().replace(/=.*$/, "").trim();
-  param = param.replace(/\s*:\s*[\w$|<>,\s[\].]+$/, "").trim();
+  const param = (raw.split(/[=:]/)[0] ?? "").trim();
   if (!param || /^[[{]/.test(param)) return null;
   if (!/^[A-Za-z_$][\w$]*$/.test(param)) return null;
   return param;
@@ -928,7 +927,7 @@ function normalizeFirstParam(raw: string): string | null {
 function parseFunctionValueSource(code: string): ParsedFunctionValue | null {
   const src = code.trim();
   const match =
-    src.match(/^(?:async\s+)?function\s*[\w$]*\s*\(([^)]*)\)/) ??
+    src.match(/^(?:async\s+)?function(?:\s+[\w$]+)?\s*\(([^)]*)\)/) ??
     src.match(/^(?:async\s*)?\(([^)]*)\)\s*=>/) ??
     src.match(/^(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>/);
   if (!match) return null;
@@ -1090,11 +1089,13 @@ function resolveScriptElementTokens(
     for (const token of targetedSelectorTokens(match[3] ?? "")) add(match[1] ?? "", token);
   }
   for (const match of source.matchAll(
-    /\b([A-Za-z_$][\w$]*)\.setAttribute\(\s*(["'])class\2\s*,\s*(["'])([^"'`]*)\3/g,
+    /(?<![\w$])([A-Za-z_$][\w$]*)\.setAttribute\(\s*(["'])class\2\s*,\s*(["'])([^"'`]*)\3/g,
   )) {
     for (const cls of (match[4] ?? "").split(/\s+/).filter(Boolean)) add(match[1] ?? "", `.${cls}`);
   }
-  for (const match of source.matchAll(/\b([A-Za-z_$][\w$]*)\.className\s*=\s*(["'])([^"'`]*)\2/g)) {
+  for (const match of source.matchAll(
+    /(?<![\w$])([A-Za-z_$][\w$]*)\.className\s*=\s*(["'])([^"'`]*)\2/g,
+  )) {
     for (const cls of (match[3] ?? "").split(/\s+/).filter(Boolean)) add(match[1] ?? "", `.${cls}`);
   }
   return tokensByVar;
@@ -1132,7 +1133,7 @@ function gsapDasharrayValueLooksMultiComponent(valueSource: string): boolean {
 /** Byte ranges of every function body (declarations, expressions, block arrows). */
 function collectFunctionBodyRanges(source: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
-  const openerPatterns = [/\bfunction\b[^{;()]*\([^)]*\)\s*\{/g, /=>\s*\{/g];
+  const openerPatterns = [/\bfunction\b(?:(?!\bfunction\b)[^{;()])*\([^)]*\)\s*\{/g, /=>\s*\{/g];
   for (const pattern of openerPatterns) {
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(source)) !== null) {
@@ -2635,13 +2636,14 @@ export const gsapRules: LintRule<LintContext>[] = [
   // gsap_group_selector_keyframes
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
-    const pattern = /\.(?:to|from|fromTo)\(\s*["']([^"']+,\s*[^"']+)["']\s*,\s*\{[^}]*keyframes/g;
+    const pattern = /\.(?:to|from|fromTo)\(\s*["']([^"']+)["']\s*,\s*\{[^}]*keyframes/g;
     for (const { match, snippet } of scanScriptsForRegexMatches(scripts, pattern, {
       stripComments: true,
       contextBefore: 20,
       contextAfter: 40,
     })) {
       const selector = match[1]!;
+      if (!selector.slice(1, -1).includes(",")) continue;
       const count = selector.split(",").length;
       findings.push({
         code: "gsap_group_selector_keyframes",
@@ -2698,7 +2700,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       const reported = new Set<string>();
 
       const writerPattern =
-        /\b[\w$]+\.(set|to|fromTo)\s*\(\s*(?:(["'])([^"'`]+)\2|([A-Za-z_$][\w$]*))\s*,\s*\{/g;
+        /(?<![\w$])[\w$]+\.(set|to|fromTo)\s*\(\s*(?:(["'])([^"'`]+)\2|([A-Za-z_$][\w$]*))\s*,\s*\{/g;
       let match: RegExpExecArray | null;
       while ((match = writerPattern.exec(source)) !== null) {
         const method = match[1] ?? "";
@@ -2885,9 +2887,9 @@ export const gsapRules: LintRule<LintContext>[] = [
       // GSAP attr plugin (`gsap.set(wire, { attr: { d: "..." } })`). Both count,
       // with the same lexical-order semantics.
       const dAssignments = [
-        ...[...source.matchAll(/\b([A-Za-z_$][\w$]*)\.setAttribute\(\s*["']d["']\s*,/g)].map(
-          (m) => ({ varName: m[1] ?? "", index: m.index ?? 0 }),
-        ),
+        ...[
+          ...source.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\.setAttribute\(\s*["']d["']\s*,/g),
+        ].map((m) => ({ varName: m[1] ?? "", index: m.index ?? 0 })),
         ...[
           ...source.matchAll(
             /\.(?:set|to|fromTo)\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*\{[^{}]*\battr\s*:\s*\{[^{}]*\bd\s*:/g,
@@ -2896,7 +2898,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       ];
       const reported = new Set<string>();
 
-      const measurePattern = /\b([A-Za-z_$][\w$]*)\.getTotalLength\s*\(/g;
+      const measurePattern = /(?<![\w$])([A-Za-z_$][\w$]*)\.getTotalLength\s*\(/g;
       let match: RegExpExecArray | null;
       while ((match = measurePattern.exec(source)) !== null) {
         const varName = match[1] ?? "";
