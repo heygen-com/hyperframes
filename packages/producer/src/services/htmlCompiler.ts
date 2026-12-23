@@ -3742,6 +3742,19 @@ export async function discoverVideoVisibilityFromTimeline(
         seekTl(0);
       };
 
+      // A scene's CSS fade stands still during a call but would run on between two, and with it the
+      // opacity the walk reads. Setting its time makes the pause count from here, not the next frame.
+      const held = new Set<Animation>();
+      const holdFades = () => {
+        for (const fade of entries.flatMap(({ sceneEl }) => sceneEl.getAnimations())) {
+          if (fade.playState !== "running") continue;
+          const at = fade.currentTime;
+          fade.pause();
+          fade.currentTime = at;
+          held.add(fade);
+        }
+      };
+
       const walk = walkFilm();
       let walked = 0;
       (window as unknown as FilmWalkWindow).__hfFilmWalk = (turnMs) => {
@@ -3749,10 +3762,12 @@ export async function discoverVideoVisibilityFromTimeline(
         do {
           if (walk.next().done) {
             delete (window as unknown as FilmWalkWindow).__hfFilmWalk;
+            for (const fade of held) if (fade.playState === "paused") fade.play();
             return { walked, results };
           }
           walked += 1;
         } while (new Event("turn").timeStamp - startedAt < turnMs);
+        holdFades();
         return { walked };
       };
       return true;

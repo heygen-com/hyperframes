@@ -3137,7 +3137,7 @@ describe("walks over a long film", () => {
   });
 
   it("finds when a video is on screen in short browser calls, with progress", async () => {
-    const scene = { opacity: "0" };
+    const scene = { opacity: "0", getAnimations: () => [] };
     const video = { id: "v", closest: () => scene };
     const { page, calls } = open(
       () => 25,
