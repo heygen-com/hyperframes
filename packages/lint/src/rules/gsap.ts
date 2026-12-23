@@ -658,7 +658,9 @@ function extractStandaloneGsapTransformCalls(script: string): GsapTransformCall[
     const method = match[1] ?? "set";
     const selector = match[3] ?? "";
     const propsBody = match[4] ?? "";
-    const properties = [...propsBody.matchAll(/([A-Za-z_$][\w$]*)\s*:/g)].map((m) => m[1] ?? "");
+    const properties = [...propsBody.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*:/g)].map(
+      (m) => m[1] ?? "",
+    );
     calls.push({ method, selector, properties, raw: truncateSnippet(match[0]) ?? match[0] });
   }
   return calls;

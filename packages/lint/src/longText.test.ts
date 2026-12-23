@@ -15,6 +15,14 @@ describe("a film with a very long unbroken text", () => {
   it.each([
     ["letters in a script", { script: `const a = "${"x".repeat(LONG)}"` }],
     ["dollar signs in a script", { script: `const a = "${"$".repeat(LONG)}"` }],
+    [
+      "letters in a tween's value",
+      { script: `gsap.set("#p", { x: 1, y: "${"x".repeat(LONG)}" })` },
+    ],
+    [
+      "letters beside a registered timeline",
+      { script: `window.__timelines = { root: tl, k: "${"x".repeat(LONG)}" }` },
+    ],
     ["blank lines in a style", { css: `.a { --v: "${"\n".repeat(LONG)}" }` }],
     ["spaces in an attribute", { attrs: ` data-x="${" ".repeat(LONG)}"` }],
   ])(
