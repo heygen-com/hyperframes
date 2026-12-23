@@ -4,7 +4,7 @@
  * The legacy `POST /v3/assets` path proxies bytes through the API and is
  * capped at 32 MB in-memory. This module implements the three-step
  * direct-to-S3 flow the CLI now uses instead, lifting the practical
- * per-project ceiling to 2 GiB (the direct-upload cap enforced by the
+ * per-project ceiling to 3 GiB (the direct-upload cap enforced by the
  * signed presigned URL):
  *
  *   1. `client.createAssetUpload({filename, content_type, size_bytes,

@@ -4,7 +4,11 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+  return {
+    ...actual,
+    renameSync: vi.fn(actual.renameSync),
+    readFileSync: vi.fn(actual.readFileSync),
+  };
 });
 
 import * as fs from "node:fs";
@@ -84,7 +88,7 @@ function fixture(name: string, onError?: (error: Error) => void) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target: { id: "a" }, splitTime: 2, newId: "a-2" }),
     });
-  return { project, file, get, put, remove, patch, cut, cutFiles, cutOne };
+  return { project, file, adapter, app, get, put, remove, patch, cut, cutFiles, cutOne };
 }
 
 const answered = async (response: Response) => ({
@@ -225,7 +229,7 @@ describe.runIf(process.platform === "win32")("a file another program holds open 
 function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
   const platform = process.platform;
   const realRenameSync = vi.mocked(fs.renameSync).getMockImplementation()!;
-  const releaseAt = Date.now() + ms;
+  let releaseAt = Date.now() + ms;
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
   vi.mocked(fs.renameSync).mockImplementation((from, to) => {
     if (to === file && Date.now() < releaseAt) {
@@ -237,6 +241,7 @@ function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
     Object.defineProperty(process, "platform", { value: platform, configurable: true });
     vi.mocked(fs.renameSync).mockImplementation(realRenameSync);
   });
+  return () => (releaseAt = 0);
 }
 
 /** The most rename attempts onto `file` in one event-loop turn while `work` ran. A retry that blocks the process makes
@@ -385,4 +390,158 @@ describe("an element edit while Windows briefly holds the file", () => {
       expect(performance.now() - started).toBeLessThan(500);
     },
   );
+});
+
+describe("a move while Windows holds a file that names the moved one", () => {
+  const page = '<img src="sub/a.png">';
+  const setUp = () => {
+    const { project, file, adapter, app } = fixture("held.html");
+    writeFileSync(file, page);
+    writeFileSync(join(project, "sub", "a.png"), "a");
+    writeFileSync(join(project, "z.html"), page);
+    const move = (from = "sub/a.png", to = "sub/b.png") =>
+      app.request(`http://localhost/projects/demo/files/${from}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newPath: to }),
+      });
+    /** Once the first move has met the hold. */
+    const refused = () =>
+      vi.waitFor(() =>
+        expect(vi.mocked(fs.renameSync).mock.calls.some(([, to]) => to === file)).toBe(true),
+      );
+    vi.mocked(fs.renameSync).mockClear();
+    return { project, file, adapter, app, move, refused };
+  };
+
+  // The holder can be this process, reading the file for the history: asleep, it could never let go.
+  it("updates it once the hold clears, and never sleeps the thread", async () => {
+    const { project, file, move } = setUp();
+    holdFor(file, 1_500);
+    const sleeps = vi.spyOn(Atomics, "wait");
+    cleanups.push(() => sleeps.mockRestore());
+    let answer: Response | undefined;
+    const most = await mostAttemptsInOneTurn(file, async () => (answer = await move()));
+    expect(sleeps).not.toHaveBeenCalled();
+    expect(most).toBe(1);
+    expect(await answer!.json()).toMatchObject({ updatedReferences: 2, unchangedReferences: [] });
+    for (const path of [file, join(project, "z.html")])
+      expect(readFileSync(path, "utf8")).toBe('<img src="sub/b.png">');
+  }, 10_000);
+
+  it("keeps an edit made to the held file during the wait", async () => {
+    const { file, move, refused } = setUp();
+    const release = holdFor(file, 60_000);
+    const moving = move();
+    await refused();
+    writeFileSync(file, `${page}<p>new</p>`);
+    release();
+    expect((await moving).status).toBe(200);
+    expect(readFileSync(file, "utf8")).toBe('<img src="sub/b.png"><p>new</p>');
+  }, 10_000);
+
+  it.each([
+    ["on to a third name", "sub/c.png"],
+    ["back again", "sub/a.png"],
+  ])(
+    "lets a second move, %s, wait for the first",
+    async (_, last) => {
+      const { file, move, refused } = setUp();
+      const release = holdFor(file, 60_000);
+      const first = move();
+      await refused();
+      const second = move("sub/b.png", last);
+      await new Promise((resolve) => setImmediate(resolve));
+      release();
+      expect([(await first).status, (await second).status]).toEqual([200, 200]);
+      expect(readFileSync(file, "utf8")).toBe(`<img src="${last}">`);
+    },
+    10_000,
+  );
+
+  it("stays ahead of a second move when an edit begun before it is held too", async () => {
+    const { project, file, adapter, app, move, refused } = setUp();
+    const other = join(project, "z.html");
+    writeFileSync(other, `${page}<p id="gone">tag</p>`);
+    let begin!: () => void;
+    const begun = new Promise<void>((resolve) => (begin = resolve));
+    const resolveProject = adapter.resolveProject;
+    adapter.resolveProject = async (id) => {
+      adapter.resolveProject = resolveProject;
+      await begun;
+      return resolveProject(id);
+    };
+    const edit = app.request(
+      "http://localhost/projects/demo/file-mutations/remove-elements/z.html",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targets: [{ id: "gone" }] }),
+      },
+    );
+    await vi.waitFor(() => expect(adapter.resolveProject).toBe(resolveProject));
+    const releaseFile = holdFor(file, 60_000);
+    const releaseOther = holdFor(other, 60_000);
+    const first = move();
+    await refused();
+    begin();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseOther();
+    // Unqueued, the edit ends here and takes the first move's place in the queue with it.
+    await Promise.race([edit, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    const second = move("sub/b.png", "sub/c.png");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseFile();
+    const answers = await Promise.all([first, second, edit]);
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
+    for (const path of [file, other])
+      expect(readFileSync(path, "utf8")).toContain('src="sub/c.png"');
+    expect(readFileSync(other, "utf8")).not.toContain("tag");
+  }, 20_000);
+
+  it("waits for a file it may not even read for a moment", async () => {
+    const { project, file, move } = setUp();
+    const release = holdFor(file, 60_000);
+    const read = vi.mocked(fs.readFileSync).getMockImplementation()!;
+    let refusals = 3;
+    vi.mocked(fs.readFileSync).mockImplementation(((path: string, options: "utf8") => {
+      if (path === file && refusals-- > 0)
+        throw Object.assign(new Error("EBUSY: the file is held"), { code: "EBUSY" });
+      return read(path, options);
+    }) as typeof fs.readFileSync);
+    cleanups.push(() => void vi.mocked(fs.readFileSync).mockImplementation(read));
+    release();
+    expect(await (await move()).json()).toMatchObject({ updatedReferences: 2 });
+    for (const path of [file, join(project, "z.html")])
+      expect(readFileSync(path, "utf8")).toBe('<img src="sub/b.png">');
+  }, 10_000);
+
+  it.skipIf(process.getuid?.() === 0)(
+    "names a read-only file as unchanged at once, without waiting for it",
+    async () => {
+      const { file, move } = setUp();
+      holdFor(file, 0);
+      chmodSync(file, 0o444);
+      const waits = vi.spyOn(globalThis, "setTimeout");
+      cleanups.push(() => waits.mockRestore());
+      const answer = await move();
+      expect(await answer.json()).toMatchObject({
+        updatedReferences: 1,
+        unchangedReferences: ["held.html"],
+      });
+      expect(waits.mock.calls.filter(([, ms]) => ms === 10)).toEqual([]);
+    },
+  );
+
+  it("names a file held to the end as unchanged, and updates the others", async () => {
+    const { project, file, move } = setUp();
+    holdFor(file, 60_000, "EPERM");
+    const answer = await move();
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toMatchObject({
+      updatedReferences: 1,
+      unchangedReferences: ["held.html"],
+    });
+    expect(readFileSync(join(project, "z.html"), "utf8")).toBe('<img src="sub/b.png">');
+  }, 15_000);
 });

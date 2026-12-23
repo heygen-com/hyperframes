@@ -2,6 +2,7 @@ import type { ExpectedOutputDimensions } from "./render/outputDimensions.js";
 import {
   DISABLE_FRAME_RATE_LIMIT_FLAG,
   audioFailureDiagnostics,
+  CaptureFailure,
   cpuBudget,
   type VideoEncoderSettings,
   isPageBusyOnly,
@@ -122,6 +123,7 @@ import {
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
+  redactCaptureWarnings,
   isMemoryExhaustionError,
   isTransientBrowserError,
   isDrawElementVerificationError,
@@ -190,6 +192,7 @@ import {
   buildRenderErrorDetails,
   cleanWorkDirExcept,
   hasNonEmptyFile,
+  removeIntermediate,
 } from "./render/cleanup.js";
 import { describeMissingPath, type MissingPathFacts } from "./render/missingPath.js";
 import { publishRenderFailure } from "./render/renderEventPublisher.js";
@@ -910,8 +913,9 @@ export type ProgressCallback = (job: RenderJob, message: string) => void | Promi
 export class RenderQualityError extends Error {
   /** Set only when rendering it again fails the same way: its own script threw, or every warning says so. */
   readonly code?: "COMPOSITION_SCRIPT_FAILED" | "RENDER_BLOCKED";
+  readonly warnings: readonly RenderWarning[];
 
-  constructor(readonly warnings: readonly RenderWarning[]) {
+  constructor(warnings: readonly RenderWarning[]) {
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
         warnings
@@ -919,6 +923,7 @@ export class RenderQualityError extends Error {
           .join("\n"),
     );
     this.name = "RenderQualityError";
+    this.warnings = redactCaptureWarnings(warnings);
     const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
     if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
       this.code = "COMPOSITION_SCRIPT_FAILED";
@@ -1144,6 +1149,19 @@ export function findMissingFrameRanges(
   return ranges;
 }
 
+function framesFirst(ranges: FrameRange[], frames: FrameRange, rangeStart: number): FrameRange[] {
+  const clip = (from: number, to: number) =>
+    ranges
+      .map((range) => ({
+        startFrame: Math.max(range.startFrame, from),
+        endFrame: Math.min(range.endFrame, to),
+      }))
+      .filter((range) => range.startFrame < range.endFrame);
+  const [from, to] = [frames.startFrame - rangeStart, frames.endFrame - rangeStart];
+  return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
+}
+
+/** Batches of at most `maxWorkers` tasks that capture `ranges`; the frames of `startWith` come first. */
 export function buildMissingFrameRetryBatches(
   ranges: FrameRange[],
   maxWorkers: number,
@@ -1151,6 +1169,7 @@ export function buildMissingFrameRetryBatches(
   attempt: number,
   rangeStart: number = 0,
   stride: number = 1,
+  startWith?: FrameRange,
 ): WorkerTask[][] {
   const workersPerBatch = Math.max(1, Math.floor(maxWorkers));
   const batches: WorkerTask[][] = [];
@@ -1168,7 +1187,9 @@ export function buildMissingFrameRetryBatches(
         else spans.set(frame % stride, { first: frame, last: frame });
       }
     }
-    const strided = [...spans.values()];
+    const startResidue = startWith && (startWith.startFrame - rangeStart) % stride;
+    const goesFirst = (span: { first: number }) => Number(span.first % stride === startResidue);
+    const strided = [...spans.values()].sort((a, b) => goesFirst(b) - goesFirst(a));
     for (let i = 0; i < strided.length; i += workersPerBatch) {
       const batchIndex = batches.length;
       batches.push(
@@ -1190,9 +1211,10 @@ export function buildMissingFrameRetryBatches(
   // `WorkerTask`'s per-frame time math lands on the page's actual virtual
   // clock, and propagate `outputFrameOffset` so the retry captures back at
   // the same local file name `findMissingFrameRanges` was looking for.
-  for (let i = 0; i < ranges.length; i += workersPerBatch) {
+  const ordered = startWith ? framesFirst(ranges, startWith, rangeStart) : ranges;
+  for (let i = 0; i < ordered.length; i += workersPerBatch) {
     const batchIndex = batches.length;
-    const batch = ranges.slice(i, i + workersPerBatch).map((range, workerId) => ({
+    const batch = ordered.slice(i, i + workersPerBatch).map((range, workerId) => ({
       workerId,
       startFrame: rangeStart + range.startFrame,
       endFrame: rangeStart + range.endFrame,
@@ -1439,6 +1461,12 @@ function countFrameRanges(ranges: FrameRange[]): number {
   return ranges.reduce((sum, range) => sum + (range.endFrame - range.startFrame), 0);
 }
 
+/** The frames given to the worker whose failure stopped the pool. */
+function stoppedWorkerFrames(error: unknown): FrameRange | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof CaptureFailure ? cause.workerDiagnostics[0] : undefined;
+}
+
 /** Never reused in a process: a writer left from an abandoned capture cannot land in a later capture's folders. */
 let nextCaptureAttemptDir = 0;
 
@@ -1480,6 +1508,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
   let missingRanges: FrameRange[] | null = null;
+  let startWith: FrameRange | undefined;
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
@@ -1508,6 +1537,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           attempt,
           rangeStart,
           options.interleaveFrames ? options.initialWorkerCount : 1,
+          startWith,
         )
       : [
           (options.interleaveFrames ? distributeFramesInterleaved : distributeFrames)(
@@ -1524,8 +1554,11 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
     // exactly one attempt's perf; a retry reports only the final attempt's set.
     options.dedupPerfs.length = 0;
     let attemptSignal = options.abortSignal;
+    // The engine shortens this when it runs fewer browsers than asked for.
+    let poolTasks: WorkerTask[] = [];
     try {
       for (const tasks of batches) {
+        poolTasks = tasks;
         attemptSignal = options.openAttempt?.(options.abortSignal) ?? options.abortSignal;
         const capturedBeforeBatch = countCapturedFrames(
           options.totalFrames,
@@ -1716,6 +1749,25 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         );
         currentWorkers = nextWorkers;
         missingRanges = remaining;
+        attempt++;
+        continue;
+      }
+
+      // Browsers sharing the CPUs can push a slow page past the limit: blame the page only when busy alone.
+      if (options.allowRetry && poolTasks.length > 1 && isPageBusyOnly(error)) {
+        options.log.warn(
+          "[Render] The composition's script kept the page busy beside other browsers; retrying missing frames with one worker.",
+          {
+            fromWorkers: poolTasks.length,
+            toWorkers: 1,
+            missingFrames: remainingCount,
+            error: failure.message,
+          },
+        );
+        currentWorkers = 1;
+        missingRanges = remaining;
+        // A page stuck for good then fails before the other missing frames are redone.
+        startWith = stoppedWorkerFrames(error);
         attempt++;
         continue;
       }
@@ -3799,6 +3851,7 @@ async function executeRenderPipeline(input: {
           staticDedupMemo,
           recordReferenceBackground,
           onSetupPassed,
+          onProgress,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
       // slow probe (~64s SwiftShader warm-up on Windows was the reported
@@ -4212,7 +4265,7 @@ async function executeRenderPipeline(input: {
       throw new Error("File server failed to initialize before frame capture");
     }
 
-    const framesDir = join(workDir, "captured-frames");
+    let framesDir = join(workDir, "captured-frames");
     if (!existsSync(framesDir)) mkdirSync(framesDir, { recursive: true });
 
     updateJobStatus(job, "rendering", "Checking browser GPU", 25, onProgress, {
@@ -5636,7 +5689,7 @@ async function executeRenderPipeline(input: {
         /** Points the render at the checkpoints of one capture policy and reuses the valid ones it will match. */
         const openSegmentCache = async (forcedScreenshot: boolean): Promise<void> => {
           segmentPlanHash = segmentCacheHash(forcedScreenshot);
-          if (segmentDir) rmSync(segmentDir, { recursive: true, force: true });
+          if (segmentDir) removeIntermediate(segmentDir, log);
           segmentCacheDir = segmentDirFor(projectDir, segmentPlanHash);
           segmentDir = openSegmentRun(segmentCacheDir);
           segmentManifest = emptySegmentManifest();
@@ -5677,7 +5730,7 @@ async function executeRenderPipeline(input: {
             candidateSegments = toRun === undefined ? kept : new Set<number>();
             for (const { index, path } of existing.completed) {
               if (!kept.has(index) && dirname(path) === segmentDir) {
-                rmSync(path, { force: true });
+                removeIntermediate(path, log);
               }
             }
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
@@ -5691,6 +5744,11 @@ async function executeRenderPipeline(input: {
           }
           reclaimEndedSegmentRuns(segmentCacheDir);
         };
+        /** The manifest first: a segment that then can't be removed is in no list a later resume reads. */
+        const dropSegments = (): void => {
+          writeSegmentManifest(segmentCacheDir, emptySegmentManifest(), manifestKey);
+          removeIntermediate(segmentDir, log);
+        };
         /** Keeps the candidates captured in `modes`; the others leave the manifest and the disk. */
         const keepCandidatesFor = (modes: SegmentModes): ReadonlySet<number> => {
           const matches = (entry: SegmentModes) => segmentModeKey(entry) === segmentModeKey(modes);
@@ -5700,7 +5758,7 @@ async function executeRenderPipeline(input: {
               !matches(entry) &&
               dirname(entry.path) === segmentDir
             )
-              rmSync(entry.path, { force: true });
+              removeIntermediate(entry.path, log);
           }
           segmentManifest.completed = segmentManifest.completed.filter(
             (entry) => !candidateSegments.has(entry.index) || matches(entry),
@@ -5842,7 +5900,7 @@ async function executeRenderPipeline(input: {
             `${why}; retrying with a fresh screenshot session`,
           );
           // This attempt's segments were never self-verified; the retry keeps only its own policy's checkpoints.
-          rmSync(segmentDir, { recursive: true, force: true });
+          dropSegments();
           startFreshAttempt();
           await switchToScreenshotRetry(
             replanAfterFailure(capturePlan, {
@@ -5890,7 +5948,7 @@ async function executeRenderPipeline(input: {
           // Only after a successful capture: a failure leaves the directory
           // in place, because that is exactly what --resume reads next time.
           if (job.config.keepSegments !== true) {
-            rmSync(segmentDir, { recursive: true, force: true });
+            removeIntermediate(segmentDir, log);
           }
         } else {
           // Only the first segment's encoder can fail to spawn this way, so
@@ -6291,9 +6349,11 @@ async function executeRenderPipeline(input: {
             "drawElement capture failed; retrying with a fresh screenshot session",
           );
           // The failed attempt's frames are untrusted BUT satisfy the
-          // completeness check — wipe them so the retry re-captures everything
-          // instead of silently keeping damaged files.
-          rmSync(framesDir, { recursive: true, force: true });
+          // completeness check, so the retry captures into its own folder:
+          // it then re-captures everything even if a damaged file can't be removed.
+          removeIntermediate(framesDir, log);
+          framesDir = join(workDir, "retry", "captured-frames");
+          encodeInput.framesDir = framesDir;
           mkdirSync(framesDir, { recursive: true });
           resetCaptureAttemptProgress(job);
           startFreshAttempt();
@@ -6399,7 +6459,7 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
-    if (!job.config.debug) rmSync(framesDir, { recursive: true, force: true });
+    if (!job.config.debug) removeIntermediate(framesDir, log);
     const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
@@ -6444,7 +6504,7 @@ async function executeRenderPipeline(input: {
       observability.checkpoint("assemble", `skipped for ${outputFormat}`);
     }
 
-    await artifactTransaction.validate(
+    const missingFrame = await artifactTransaction.validate(
       buildArtifactExpectation({
         outputFormat,
         durationSeconds: job.duration,
@@ -6455,6 +6515,16 @@ async function executeRenderPipeline(input: {
       }),
       { signal: executionSignal },
     );
+    if (missingFrame) {
+      updateCaptureObservability({ missingFrame, missingFrameEncoder: videoEncoder?.codec });
+      log.warn("[Render] The video is one frame short of the plan.", {
+        plannedFrames: captureTotalFrames,
+        countedFrames: captureTotalFrames - 1,
+        missingFrame,
+        encoder: videoEncoder?.codec,
+        capturePath: captureObservability.capturePath,
+      });
+    }
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();
       assertNotAborted();

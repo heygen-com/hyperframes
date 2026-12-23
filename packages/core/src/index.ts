@@ -103,6 +103,7 @@ export {
   getDefaultStageZoom,
 } from "./core.types";
 
+export { durationToFrameCount } from "./fps";
 export { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "./distributedFps";
 
 // Templates
@@ -175,6 +176,7 @@ export {
   shouldClampResolvedMediaDuration,
   MEDIA_DURATION_CLAMP_EPSILON_SECONDS,
 } from "./compiler/timingCompiler";
+export { closeRoundedCuts } from "./compiler/roundedCuts";
 
 export {
   AUDIO_GROUP_RENDER_ID_ATTR,

@@ -3,6 +3,7 @@
 // This branch only repointed the scaffolded npm scripts; the refactor is its
 // own task.
 // fallow-ignore-file complexity
+import { fileId } from "@hyperframes/core/file-id";
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
@@ -78,7 +79,7 @@ import {
 } from "@hyperframes/parsers";
 import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { cliSourced } from "../utils/sourceTag.js";
-import { shellArg } from "../utils/shellArg.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 function resolveScaffoldTemplateId(exampleFlag: string | undefined, hasMediaFile: boolean): string {
   const example = exampleFlag === "agent" ? "blank" : exampleFlag;
@@ -336,8 +337,7 @@ const MEDIA_THE_SCAFFOLD_NEVER_WRITES =
 
 function fileOnDisk(path: string): string | undefined {
   try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
+    return fileId(statSync(path, { bigint: true })) ?? undefined;
   } catch {
     return undefined;
   }
@@ -347,12 +347,13 @@ function holdsFilesBesideProjectConfigOrSources(
   dir: string,
   sources: (string | undefined)[] = [],
 ): boolean {
-  const kept = new Set(
-    sources.flatMap((s) => (s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s) ? [fileOnDisk(s)] : [])),
-  );
-  kept.delete(undefined);
+  const media = sources.filter((s): s is string => !!s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s));
+  const keptPaths = new Set(media.map((s) => resolve(s)));
+  const keptFiles = new Set(media.map(fileOnDisk));
+  keptFiles.delete(undefined);
   const isKeptSource = (name: string) =>
-    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) && kept.has(fileOnDisk(resolve(dir, name)));
+    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) &&
+    (keptPaths.has(resolve(dir, name)) || keptFiles.has(fileOnDisk(resolve(dir, name))));
   return (
     existsSync(dir) &&
     readdirSync(dir).some((name) => name !== "hyperframes.json" && !isKeptSource(name))
@@ -562,10 +563,12 @@ async function finishScaffold(destDir: string, templateId: string, tailwind: boo
 }
 
 async function patchTranscript(dir: string, transcriptPath: string): Promise<void> {
-  const { loadTranscript, patchCaptionHtml } = await import("../whisper/normalize.js");
+  const { loadTranscript, patchCaptionHtml, captionPatchLines } =
+    await import("../whisper/normalize.js");
   const { words } = loadTranscript(transcriptPath);
   if (words.length === 0) return;
-  patchCaptionHtml(dir, words);
+  for (const line of captionPatchLines(words.length, patchCaptionHtml(dir, words)))
+    console.log(c.dim(terminalText(line)));
 }
 
 async function refuseInteractive(path: string): Promise<void> {
@@ -980,7 +983,7 @@ export default defineCommand({
       const template = args.template;
       printFailureLine(() =>
         c.error(
-          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --example ${shellArg(template) ?? "<example>"}`,
+          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --example ${wordArg(template, "<example>")}`,
         ),
       );
       failUsage();
@@ -989,7 +992,7 @@ export default defineCommand({
       const legacy = args["video-legacy"];
       printFailureLine(() =>
         c.error(
-          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --video ${shellArg(legacy) ?? "<file>"}`,
+          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --video ${pathArg(legacy) ?? "<file>"}`,
         ),
       );
       failUsage();
@@ -1164,7 +1167,7 @@ export default defineCommand({
         await keepSkillsCurrent(destDir, false);
       }
 
-      const shownName = shellArg(name);
+      const shownName = pathArg(name);
       const inFolder = (command: string) =>
         shownName === null
           ? c.accent(command)

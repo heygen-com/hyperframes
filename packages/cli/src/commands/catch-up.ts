@@ -73,7 +73,7 @@ export default defineCommand({
     json: { type: "boolean", description: "Output as JSON", default: false },
   },
   run({ args }) {
-    const project = resolveProject(args.dir);
+    const project = resolveProject(args.dir, { allowEmptyIndex: true });
     const seen = readSeen(project.dir);
     if (!seen.at) return printNotHandedOver(project.name, project.dir, args.json);
     const checking = Date.now();

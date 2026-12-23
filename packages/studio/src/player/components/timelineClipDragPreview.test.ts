@@ -1,3 +1,4 @@
+import { sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../store/playerStore";
 import {
@@ -982,6 +983,49 @@ describe("computeResizePreview — clips that run past their source", () => {
 
   it("still stops a clip that fits its source at the source end", () => {
     expect(trimEnd(bed({ duration: 20 }), 30).previewDuration).toBe(30);
+  });
+});
+
+describe("computeResizePreview on a clip with a speed ramp", () => {
+  const lane = speedPresetLane("bullet", 10);
+  const ramped: TimelineElement = {
+    ...clip("ramped", 0, 4, 10, 0),
+    playbackStart: 5,
+    sourceDuration: 100,
+    automation: JSON.stringify({ version: 1, lanes: [lane] }),
+  };
+  const trim = (
+    element: TimelineElement,
+    edge: "start" | "end",
+    seconds: number,
+    snapTo?: number,
+  ) =>
+    computeResizePreview(
+      {
+        element,
+        edge,
+        originClientX: 0,
+        previewStart: element.start,
+        previewDuration: element.duration,
+        started: true,
+      },
+      seconds * 50,
+      {
+        scroll: fakeScroll(),
+        pps: 50,
+        buildSnapTargets: () => (snapTo === undefined ? [] : [{ time: snapTo, type: "clip-edge" }]),
+      },
+    );
+
+  it("starts the media at the ramp's place when the edge snaps", () => {
+    const { previewStart, previewPlaybackStart } = trim(ramped, "start", 4.95, 9);
+    expect(previewStart).toBe(9);
+    expect(previewPlaybackStart).toBeCloseTo(5 + sourceTimeAt(lane, 5), 6);
+  });
+
+  it("lets the end grow until the ramp has used up the source", () => {
+    const sourceDuration = 5 + sourceTimeAt(lane, 12);
+    expect(trim({ ...ramped, sourceDuration }, "end", 30).previewDuration).toBeCloseTo(12, 2);
   });
 });
 

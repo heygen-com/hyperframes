@@ -1,0 +1,161 @@
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Page } from "puppeteer-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { findFFmpeg } from "../browser/ffmpeg.js";
+import { findSystemBrowser } from "../browser/manager.js";
+import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
+import { createPageDriver } from "./checkBrowser.js";
+import { framePixels } from "./framePixels.js";
+import { holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
+import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
+import { serveStaticProjectHtml } from "./staticProjectServer.js";
+
+const ffmpeg = findFFmpeg();
+const chrome = [process.env.HYPERFRAMES_BROWSER_PATH, process.env.PUPPETEER_EXECUTABLE_PATH].find(
+  (path) => path && existsSync(path),
+);
+const runs =
+  !!ffmpeg &&
+  !!(chrome ?? findSystemBrowser()) &&
+  (process.platform !== "win32" || process.env.HYPERFRAMES_BROWSER_TESTS === "1");
+
+// MPEG-4 Part 2: a codec no Chrome decodes and every FFmpeg encodes. The clip is white, the page behind it black.
+const film = (video: string) => `<!doctype html><html><body style="margin:0;background:#000">
+<div id="root" data-composition-id="main" data-start="0" data-duration="4" data-width="640" data-height="360"
+  style="position:relative;width:640px;height:360px;background:#000">
+  <video ${video} src="clip.mp4" data-start="0" data-duration="4" muted style="position:absolute;inset:0;width:640px;height:360px"></video>
+  <h1 id="title" data-start="0" data-duration="4" style="position:absolute;left:80px;top:140px;margin:0;color:#ddd;font:600 48px sans-serif">Readable</h1>
+</div>
+<script>
+  window.__timelines = { main: { pause() {}, time: () => 0, duration: () => 4, seek() {} } };
+</script></body></html>`;
+
+/** Runs `use` on the film in `dir`, opened as check opens it, with its unplayable clip held. */
+async function onHeldPage(dir: string, use: (held: HeldVideos, page: Page) => Promise<void>) {
+  const html = film('id="clip"');
+  const held = (await holdUnplayableVideos(dir, html, async () => 4))!;
+  const server = await serveStaticProjectHtml(dir, html, undefined, [], false);
+  const { browser, page } = await openSettledCompositionPage(html, server.url, {
+    renderReadyTimeoutMs: 1_000,
+    renderReadyWarningSuffix: "",
+    beforeNavigate: held.beforeNavigate,
+    onLoaded: held.onLoaded,
+  });
+  try {
+    await use(held, page);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+}
+
+describe.runIf(runs)("a video Chrome cannot play", () => {
+  let dir = "";
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-check-held-"));
+    writeFileSync(join(dir, "index.html"), film('id="clip"'));
+    const made = spawnSync(
+      ffmpeg!,
+      ["-v", "error", "-f", "lavfi", "-i", "color=white:s=640x360:r=30:d=4"].concat([
+        ...["-c:v", "mpeg4", "-pix_fmt", "yuv420p", join(dir, "clip.mp4")],
+      ]),
+    );
+    expect(made.status, String(made.stderr)).toBe(0);
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  // fails without the fix: check made a browser copy of the whole clip first, and gave up on it after 2 minutes.
+  it("is seen by the contrast pass with no browser copy made", async () => {
+    const project = { dir, name: "held", indexPath: join(dir, "index.html") };
+    const report = await runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, samples: 2 });
+    const contrast = report.contrast.findings.map(({ code, selector }) => `${code} ${selector}`);
+    expect(contrast).toContain("contrast_aa_failure #title");
+    expect(existsSync(join(dir, ".transcode-cache"))).toBe(false);
+  }, 120_000);
+
+  it("is on the page only while a picture is taken", async () => {
+    await onHeldPage(dir, async (held, page) => {
+      const markup = () => page.evaluate(() => document.getElementById("root")!.innerHTML);
+      const before = await markup();
+      const shot = await held.shoot(page, 1, () => page.screenshot({ encoding: "base64" }));
+      expect([...framePixels(shot).data.subarray(0, 3)].every((value) => value > 230)).toBe(true);
+      expect(await markup()).toBe(before);
+      // fails without the fix: the rule that hides all but the scope hid the drawn frame with its <video>.
+      const driver = createPageDriver(page, undefined, undefined, dir, true, held);
+      await driver.seek(1, true);
+      const scoped = framePixels(await driver.captureFrame("#clip")).data;
+      expect([...scoped.subarray(0, 4)].every((value) => value > 230)).toBe(true);
+      expect(held.unread()).toEqual([]);
+    });
+  }, 120_000);
+
+  const checked = async (name: string, html: string, clips: Record<string, string>) => {
+    const own = mkdtempSync(join(dir, `${name}-`));
+    for (const [to, from] of Object.entries(clips)) copyFileSync(from, join(own, to));
+    writeFileSync(join(own, "index.html"), html);
+    const project = { dir: own, name, indexPath: join(own, "index.html") };
+    return runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, samples: 2 });
+  };
+
+  // fails without the fix: with the film's other video drawn, the page had no way to ask for this one's copy.
+  it("leaves a video only a script names to its browser copy", async () => {
+    const clip = join(dir, "clip.mp4");
+    const second = `<video id="late" data-start="0" data-duration="4" muted style="position:absolute;left:0;top:0;width:640px;height:360px"></video>`;
+    const html = film('id="clip"')
+      .replace('width:640px;height:360px"></video>', 'width:10px;height:10px"></video>' + second)
+      .replace("<script>", '<script>document.getElementById("late").src = "late.mp4";');
+    const report = await checked("late", html, { "clip.mp4": clip, "late.mp4": clip });
+    const contrast = report.contrast.findings.map(({ code, selector }) => `${code} ${selector}`);
+    expect(contrast).toContain("contrast_aa_failure #title");
+  }, 120_000);
+
+  // fails without the fix: each look at the file added two warnings, all at 0 s, naming this computer's folders.
+  it("is named once when its file cannot be read", async () => {
+    const broken = join(dir, "broken.mp4");
+    const whole = readFileSync(join(dir, "clip.mp4"));
+    const media = whole.indexOf("mdat") + 4;
+    writeFileSync(broken, whole.fill(0, media, whole.indexOf("moov") - 4));
+    const report = await checked("broken", film('id="clip"'), { "clip.mp4": broken });
+    const unread = report.runtime.findings.filter(({ code }) => code === "video_frame_unread");
+    expect(unread).toHaveLength(1);
+    expect(unread[0]!.message).toContain("A frame of clip.mp4 could not be read");
+    expect(unread[0]!.message).not.toContain(dir);
+  }, 120_000);
+
+  // fails without the fix: FFmpeg gives no frame and no error for a file cut off after its header, so nothing was said.
+  it("is named when its file holds no frame", async () => {
+    const own = mkdtempSync(join(dir, "header-"));
+    const whole = join(own, "whole.mp4");
+    const copied = [
+      "-v",
+      "error",
+      "-i",
+      join(dir, "clip.mp4"),
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+    ];
+    expect(spawnSync(ffmpeg!, [...copied, whole]).status).toBe(0);
+    const bytes = readFileSync(whole);
+    writeFileSync(join(own, "clip.mp4"), bytes.subarray(0, bytes.indexOf("mdat") + 4));
+    await onHeldPage(own, async (held, page) => {
+      await held.shoot(page, 1, async () => undefined);
+      expect(held.unread().map(({ time }) => time)).toEqual([1]);
+    });
+  }, 120_000);
+
+  it("keeps its browser copy when nothing names it for the drawing", async () => {
+    expect(await holdUnplayableVideos(dir, film(""), async () => 4)).toBeUndefined();
+  });
+});

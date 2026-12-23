@@ -1,0 +1,48 @@
+name: Deprecate old MCP registry entry
+
+# One-off: marks the old registry listing io.github.heygen-com/hyperframes 1.0.0 as deprecated, pointing to
+# com.heygen/hyperframes (published by publish-mcp-registry.yml). The io.github.heygen-com/* namespace is granted
+# by the registry's GitHub OIDC login, so this job needs id-token: write and no secret.
+# Delete this file after the run.
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deprecate:
+    if: github.ref == 'refs/heads/main'
+    # Admits main only and asks for a reviewer before the job can mint an OIDC token. Its key is not read here.
+    environment: mcp-registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.9
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Log in to the MCP registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Deprecate io.github.heygen-com/hyperframes 1.0.0
+        run: ./mcp-publisher status --status deprecated --message "Moved to com.heygen/hyperframes" io.github.heygen-com/hyperframes 1.0.0

@@ -58,10 +58,13 @@ export function transitionLabelsForDocument(
   for (const [timelineId, timeline] of Object.entries(timelines) as Array<
     [string, TimelineWithLabels | undefined]
   >) {
-    const scope = compositionRegisteredAs(doc, timelineId);
-    for (const label of Object.keys(labelsOf(timeline))) {
+    const transitions = Object.keys(labelsOf(timeline)).flatMap((label) => {
       const pair = transitionParts(label);
-      if (!pair) continue;
+      return pair ? [{ label, pair }] : [];
+    });
+    if (transitions.length === 0) continue;
+    const scope = compositionRegisteredAs(doc, timelineId);
+    for (const { label, pair } of transitions) {
       const outgoing = findTimedElementWithin(doc, scope, pair[0]);
       const incoming = findTimedElementWithin(doc, scope, pair[1]);
       if (outgoing && incoming) {

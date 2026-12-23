@@ -116,7 +116,7 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
     const { allowed, warn } = ownOnly(dir);
     expect(allowed()).toBe(false);
     const line = String(warn.mock.calls[0]?.[0] ?? "");
-    expect(line).toContain("has no received-files record and is not one you made on this machine");
+    expect(line).toContain("This project is not one you made on this machine");
     expect(line).toContain(`hyperframes render ${shellArg(dir)} --include-outside-files`);
     for (const ref of ["../outside/pic.png", "../../outside/clip.mp4", "../outside/bg.png"]) {
       expect(line).toContain(ref);
@@ -170,8 +170,17 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("keeps outside files for a project off the list whose record lists only media", () => {
-    expect(ownOnly(project(received("assets/in.png"))).allowed()).toBe(true);
+  // Reproduce: ship a folder with an empty .hyperframes/received-files.json and render it.
+  it.each([
+    ["no files", received()],
+    ["only media", received("assets/in.png")],
+  ])("asks the list whatever record the folder came with: one that lists %s", (_, record) => {
+    const dir = project(record);
+    const { allowed, warn } = ownOnly(dir);
+    expect(allowed()).toBe(false);
+    expect(warn.mock.calls[0]?.[0]).toContain("is not one you made on this machine");
+    addOwnProject(dir);
+    expect(allowed()).toBe(true);
   });
 
   it("refuses outside files for a project on the list whose record lists a received entry", () => {
