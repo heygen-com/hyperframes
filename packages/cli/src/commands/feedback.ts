@@ -12,6 +12,7 @@ import {
   trackRenderFeedback,
 } from "../telemetry/events.js";
 import { shouldTrack } from "../telemetry/client.js";
+import { CONSENT_REQUIRED_HINT, effectiveTelemetryStatus } from "../telemetry/policy.js";
 import { getDoctorSummary } from "../telemetry/feedback.js";
 import { readConfig, type LastCheckRecord, type RecentRenderRecord } from "../telemetry/config.js";
 import { createPublishArchive, publishProjectArchive } from "../utils/publishProject.js";
@@ -48,13 +49,23 @@ export const examples: Example[] = [
   ],
 ];
 
+function sayTextGoesToHeyGen(): void {
+  if (process.stdout.isTTY) console.log(c.dim("What you wrote is sent to HeyGen."));
+}
+
 function normalizeComment(raw?: string): string | undefined {
   return raw || undefined;
+}
+
+function sayHowToEnableWhereConsentIsRequired(): void {
+  if (effectiveTelemetryStatus(readConfig()).source === "consent_required")
+    console.log(c.dim(CONSENT_REQUIRED_HINT));
 }
 
 async function reportSearchMiss(rawWanted?: string, rawTier?: string): Promise<void> {
   if (!shouldTrack()) {
     console.log(c.dim("Telemetry is disabled. Nothing sent."));
+    sayHowToEnableWhereConsentIsRequired();
     return;
   }
   const wanted = normalizeComment(rawWanted);
@@ -63,6 +74,7 @@ async function reportSearchMiss(rawWanted?: string, rawTier?: string): Promise<v
     failUsage();
   }
   const tier = normalizeComment(rawTier);
+  sayTextGoesToHeyGen();
   trackCatalogSearchMiss({ wanted, tier });
   // Ack before the forward, which is best-effort and bounded, so the
   // reporter is never left waiting on it.
@@ -289,9 +301,55 @@ function trackFeedback(report: {
   trackRenderFeedback({ rating, comment, ...keys });
 }
 
+/** The older line puts the query straight after the flag; a word anywhere else is a mistake, never a dropped query. */
+function followsSearchMiss(rawArgs: readonly string[], query: string): boolean {
+  const at = rawArgs.indexOf("--search-miss");
+  let words = "";
+  for (let next = at + 1; at >= 0 && next < rawArgs.length && words.length < query.length; next++) {
+    words = words ? `${words} ${rawArgs[next]}` : rawArgs[next]!;
+    if (words === query) return true;
+  }
+  return false;
+}
+
+interface SearchMissArgs {
+  query?: unknown;
+  "search-miss"?: unknown;
+  wanted?: string;
+  tier?: string;
+}
+
+/** Sends a search miss, or refuses a loose word; false when neither applies. */
+async function reportedSearchMiss(
+  args: SearchMissArgs,
+  rawArgs: readonly string[],
+): Promise<boolean> {
+  const query = args.query === undefined || args.query === "" ? undefined : String(args.query);
+  // A search miss is a different report from a rating: it names a gap in the
+  // catalog rather than scoring an experience, so it carries no rating and
+  // must not land in the same number.
+  if (args["search-miss"] && (query === undefined || followsSearchMiss(rawArgs, query))) {
+    await reportSearchMiss(args.wanted, args.tier);
+    return true;
+  }
+  if (query === undefined) return false;
+  console.error(
+    c.error(
+      `Unexpected argument '${terminalText(query)}': ${args["search-miss"] ? "quote all the words of --wanted" : "quote your words, or put them in --comment"}`,
+    ),
+  );
+  return failUsage();
+}
+
 export default defineCommand({
   meta: { name: "feedback", description: "Submit feedback about your experience" },
   args: {
+    query: {
+      type: "positional",
+      required: false,
+      description:
+        "Only with --search-miss (the older form; never sent). Describe the gap with --wanted",
+    },
     rating: {
       type: "string",
       // Optional: --search-miss and a lone --comment are reports with no
@@ -341,11 +399,8 @@ export default defineCommand({
       default: false,
     },
   },
-  async run({ args }) {
-    // A search miss is a different report from a rating: it names a gap in the
-    // catalog rather than scoring an experience, so it carries no rating and
-    // must not land in the same number.
-    if (args["search-miss"]) return reportSearchMiss(args.wanted, args.tier);
+  async run({ args, rawArgs }) {
+    if (await reportedSearchMiss(args, rawArgs)) return;
 
     const comment = normalizeComment(args.comment);
     const rating = reportRating(args.rating, comment, args["file-issue"] === true);
@@ -358,6 +413,7 @@ export default defineCommand({
 
     if (!shouldTrack()) {
       console.log(c.dim("Telemetry is disabled. Feedback not sent."));
+      sayHowToEnableWhereConsentIsRequired();
       return;
     }
 
@@ -376,6 +432,7 @@ export default defineCommand({
     });
     const envWithJoinKeys = doctorSummary ? `${doctorSummary} ${joinKeys}` : joinKeys;
 
+    if (comment) sayTextGoesToHeyGen();
     trackFeedback({
       rating,
       comment,

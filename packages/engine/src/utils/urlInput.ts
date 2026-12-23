@@ -144,6 +144,17 @@ async function startProxyFor(args: readonly string[], proxied: readonly number[]
 export const ffmpegInputIndexes = (args: readonly string[]): number[] =>
   args.flatMap((arg, at) => (arg === "-i" && at + 1 < args.length ? [at + 1] : []));
 
+export function redactUrlQueriesDeep(value: unknown): unknown {
+  if (typeof value === "string") return redactUrlQueryStrings(value);
+  if (Array.isArray(value)) return value.map(redactUrlQueriesDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactUrlQueriesDeep(item)]),
+    );
+  }
+  return value;
+}
+
 /** A signed URL grants access until it expires: strip query strings from every string field of an error and its causes. */
 export function redactUrlQueriesInError<T>(error: T): T {
   if (!(error instanceof Error)) return error;

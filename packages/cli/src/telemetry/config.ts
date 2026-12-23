@@ -449,13 +449,25 @@ function parseDeRouterBreaker(value: unknown): DeRouterBreaker | undefined {
   return parsed.strike || parsed.trip ? parsed : undefined;
 }
 
+type TelemetryConsent = "yes" | "no";
+
+const USAGE_HARNESSES = ["claude-code", "codex", "grok"] as const;
+export type UsageHarness = (typeof USAGE_HARNESSES)[number];
+type HarnessUsageConsent = Partial<Record<UsageHarness, boolean>>;
+
 export interface HyperframesConfig {
   /** Has the user agreed to download the on-device search model? Undefined means never asked. */
   localEmbeddingEnabled?: boolean;
-  /** May an agent-run `usage` read another tool's sign-in file? Undefined means never asked. */
+  /** Superseded by `harnessUsageConsent`; still read (a no holds) and kept on disk, never written. */
   harnessUsageAllowed?: boolean;
+  /** Per coding tool: may `usage` read its sign-in? A tool with no entry was never asked. */
+  harnessUsageConsent?: HarnessUsageConsent;
   /** Whether anonymous telemetry is enabled (default: true in production) */
   telemetryEnabled: boolean;
+  /** The explicit answer `telemetry enable`/`disable` records; where consent is required, only "yes" sends. */
+  telemetryConsent?: TelemetryConsent;
+  /** Whether the notice that usage data is off until a yes has been shown */
+  telemetryConsentNoticeShown?: boolean;
   /** Stable anonymous identifier — no PII, just a random UUID */
   anonymousId: string;
   /** Whether the first-run telemetry notice has been shown */
@@ -752,6 +764,9 @@ function passthroughFields(parsed: Partial<HyperframesConfig>): Partial<Hyperfra
     skillsOutdated: stringList(parsed.skillsOutdated),
     localEmbeddingEnabled: consentFrom(parsed.localEmbeddingEnabled),
     harnessUsageAllowed: consentFrom(parsed.harnessUsageAllowed),
+    harnessUsageConsent: usageConsentFrom(parsed.harnessUsageConsent),
+    telemetryConsent: telemetryConsentFrom(parsed.telemetryConsent),
+    telemetryConsentNoticeShown: parsed.telemetryConsentNoticeShown === true ? true : undefined,
   };
 }
 
@@ -918,6 +933,8 @@ export function writeConfigWithResult(config: HyperframesConfig): ConfigWriteRes
         ...config,
         localEmbeddingEnabled: localModelConsentOnDisk(),
         harnessUsageAllowed: consentOnDisk("harnessUsageAllowed", undefined),
+        harnessUsageConsent: usageConsentOnDisk(),
+        telemetryConsent: telemetryConsentOnDisk(),
       }),
     );
   } catch (error) {
@@ -971,19 +988,79 @@ function consentFrom(value: unknown): boolean | undefined {
   return value === undefined ? undefined : value === true;
 }
 
+function usageConsentFrom(value: unknown): HarnessUsageConsent | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const answers: HarnessUsageConsent = {};
+  for (const harness of USAGE_HARNESSES) {
+    const answer = consentFrom(Reflect.get(value, harness));
+    if (answer !== undefined) answers[harness] = answer;
+  }
+  return Object.keys(answers).length > 0 ? answers : undefined;
+}
+
+function usageConsentOnDisk(): HarnessUsageConsent | undefined {
+  try {
+    return usageConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).harnessUsageConsent);
+  } catch {
+    return undefined;
+  }
+}
+
 function localModelConsentOnDisk(): boolean | undefined {
   return consentOnDisk("localEmbeddingEnabled");
 }
 
-/** Store the person's answer for agent-run `usage`; false when it could not be saved. */
-export function setHarnessUsageAllowed(next: boolean): boolean {
+/** Store the answer for one coding tool's sign-in; false when it could not be saved. */
+export function setHarnessUsageConsent(harness: UsageHarness, next: boolean): boolean {
   try {
-    return withConfigLock(
-      () => persistConfig({ ...readConfigFresh(), harnessUsageAllowed: next }).ok,
-    );
+    return withConfigLock(() => {
+      const config = readConfigFresh();
+      return persistConfig({
+        ...config,
+        // An older CLI only knows the single answer: drop its yes so it stops reading every tool.
+        harnessUsageAllowed:
+          config.harnessUsageAllowed === true ? undefined : config.harnessUsageAllowed,
+        harnessUsageConsent: { ...config.harnessUsageConsent, [harness]: next },
+      }).ok;
+    });
   } catch (error) {
     warnSettingsLockedOnce(error);
     return false;
+  }
+}
+
+/** The stored answer for one tool: its own, else a no from the older single answer; a single yes never carries over. */
+export function harnessUsageAnswer(harness: UsageHarness): boolean | undefined {
+  const { harnessUsageConsent, harnessUsageAllowed } = readConfig();
+  return harnessUsageConsent?.[harness] ?? (harnessUsageAllowed === false ? false : undefined);
+}
+
+/** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
+export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
+  try {
+    return withConfigLock(() =>
+      persistConfig({
+        ...readConfigFresh(),
+        telemetryEnabled: enabled,
+        telemetryConsent: enabled ? "yes" : "no",
+        ...(enabled ? { telemetryNoticeShown: true } : {}),
+      }),
+    );
+  } catch (error) {
+    warnSettingsLockedOnce(error);
+    return { ok: false, error: normalizeErrorMessage(error) };
+  }
+}
+
+function telemetryConsentFrom(value: unknown): TelemetryConsent | undefined {
+  return value === "yes" || value === "no" ? value : undefined;
+}
+
+function telemetryConsentOnDisk(): TelemetryConsent | undefined {
+  try {
+    return telemetryConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).telemetryConsent);
+  } catch {
+    return undefined;
   }
 }
 

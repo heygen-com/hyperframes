@@ -1,12 +1,16 @@
 ---
-title: "Turn a GitHub PR into a video"
+title: "Turn a GitHub pull request into a video: changelog, feature reveal or fix"
 sidebarTitle: "PR to video"
-description: "Paste a pull request link and get a short video of what changed and why it matters, for users, reviewers or social."
+description: "Paste a GitHub pull request link and get a short video of what changed and why it matters, as a changelog, feature reveal, fix or refactor, for users, reviewers or social."
 ---
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
 
-Give it a pull request link. The agent reads the diff, the commits and who worked on it, then explains the change.
+To turn a GitHub pull request into a short video, paste its link into the [HyperFrames Studio app](/studio-app), or give
+it to your own agent with the HyperFrames skills. The agent reads the diff, the commits and who worked on it, then
+explains the change as a changelog, a feature reveal, a fix or a refactor. With the HyperFrames skills, the agent takes
+the version from the first release published after the merge; with no release yet, it shows the `package.json` version
+marked as unreleased, and with neither, only the pull request link.
 
 <DocsVideo
     title="A pull request explained with code and before-and-after behavior"

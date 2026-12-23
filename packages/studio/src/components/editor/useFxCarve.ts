@@ -32,6 +32,7 @@ import { type HfAutomation } from "@hyperframes/core/audio-automation";
 import { trackCarveChanged } from "./audioFxTelemetry.js";
 import type { DomEditSelection } from "./domEditingTypes";
 import { usePlayerStore } from "../../player";
+import { inStudioEdit, openTrackedStudioEdit } from "../../utils/studioPendingEdits";
 import { dropCarveOutput, resolveCarveVoices, withoutCarveLanes } from "./carveOutput.js";
 import { carveLanes, measureCarve, mintCarveNodes } from "./useFxCarveNodes.js";
 import { readClipClock } from "./clipAudioClock.js";
@@ -74,6 +75,12 @@ function carveNeedsReanalysis(
   return (
     before.sources.join("\0") !== after.sources.join("\0") || before.strength !== after.strength
   );
+}
+
+interface CarveWrites {
+  quiet: (attr: string, value: string | null) => void | Promise<void>;
+  automation: (next: HfAutomation) => void;
+  autoGroup: ((clipIds: readonly string[], groupId: string) => Promise<void>) | undefined;
 }
 
 export function useFxCarve(
@@ -202,12 +209,15 @@ export function useFxCarve(
    * commit, which does not exist yet.
    */
   // fallow-ignore-next-line complexity
-  const setCarve = async (nextRaw: HfCarveSettings | null): Promise<void> => {
+  const carveInEdit = async (
+    nextRaw: HfCarveSettings | null,
+    write: CarveWrites,
+  ): Promise<void> => {
     const doc = element.element?.ownerDocument;
     // Plural voiceover ⇒ carve targets a group, always — auto-created here if
     // picking the second voice clip is what just named it. Not unconditionally
     // awaited: see resolveNextCarveSettings's own contract.
-    const resolved = resolveNextCarveSettings(nextRaw, doc, onAutoGroupCarveSources);
+    const resolved = resolveNextCarveSettings(nextRaw, doc, write.autoGroup);
     const next = isPromiseLike(resolved) ? await resolved : resolved;
     if (next === CARVE_ABORTED) return;
     // Which of the carve's settings moved. One event per change with the action
@@ -219,11 +229,23 @@ export function useFxCarve(
       sourceCount: next?.sources.length,
     });
     const generatedOutputStands = Boolean(next?.enabled) && (next?.sources.length ?? 0) > 0;
-    if (!generatedOutputStands) await dropCarveOutput(chain, automation, onSetAttributeQuiet);
-    await onSetAttributeQuiet(HF_AUDIO_CARVE_ATTR, next ? JSON.stringify(next) : null);
+    if (!generatedOutputStands) await dropCarveOutput(chain, automation, write.quiet);
+    await write.quiet(HF_AUDIO_CARVE_ATTR, next ? JSON.stringify(next) : null);
 
-    if (carveNeedsReanalysis(carve, next)) await analyse(next);
+    if (carveNeedsReanalysis(carve, next)) await analyse(next, write);
   };
+
+  const setCarve = (nextRaw: HfCarveSettings | null): Promise<void> =>
+    openTrackedStudioEdit((editIds) =>
+      carveInEdit(nextRaw, {
+        quiet: (attr, value) => inStudioEdit(editIds, () => onSetAttributeQuiet(attr, value)),
+        automation: (next) => inStudioEdit(editIds, () => writeAutomation(next)),
+        autoGroup:
+          onAutoGroupCarveSources &&
+          ((clipIds, groupId) =>
+            inStudioEdit(editIds, () => onAutoGroupCarveSources(clipIds, groupId))),
+      }),
+    );
 
   // Voice resolution, measurement, node-minting and lane-building are already
   // their own functions (resolveCarveVoices, measureCarve, mintCarveNodes,
@@ -271,19 +293,20 @@ export function useFxCarve(
    */
   const persistMeasuredCarve = async (
     measured: NonNullable<Awaited<ReturnType<typeof measureCarve>>>,
+    write: CarveWrites,
   ): Promise<void> => {
     const { bands, carved, duck, voiceMix, sampleRate } = measured;
     const { next, carvedNodes, duckNode } = mintCarveNodes(chain, carved, duck);
-    await onSetAttributeQuiet(HF_AUDIO_FX_ATTR, serializeAudioFxChain(next));
+    await write.quiet(HF_AUDIO_FX_ATTR, serializeAudioFxChain(next));
 
     const lanes = carveLanes(carvedNodes, duckNode, duck, voiceMix, bands, sampleRate);
     const carriedOver = withoutCarveLanes(automation, chain);
     if (lanes.length > 0 || carriedOver.lanes.length !== automation.lanes.length) {
-      writeAutomation({ version: 1, lanes: [...carriedOver.lanes, ...lanes] });
+      write.automation({ version: 1, lanes: [...carriedOver.lanes, ...lanes] });
     }
   };
 
-  const analyse = async (active: HfCarveSettings | null = carve): Promise<void> => {
+  const analyse = async (active: HfCarveSettings | null, write: CarveWrites): Promise<void> => {
     if (!active?.sources.length) return;
     const doc = element.element?.ownerDocument;
     if (!doc) return;
@@ -316,7 +339,7 @@ export function useFxCarve(
         usePlayerStore.getState().timelineProjectId,
       );
       if (!measured) return;
-      await persistMeasuredCarve(measured);
+      await persistMeasuredCarve(measured, write);
     } catch {
       // Leave the chain as it was; the button simply re-enables.
     } finally {

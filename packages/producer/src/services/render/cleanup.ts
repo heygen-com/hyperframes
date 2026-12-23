@@ -1,11 +1,10 @@
-/** Error-detail construction shared by render failure paths. */
-
-import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { freemem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { type SubTimelineWaitOutcome } from "@hyperframes/engine";
 import type { HdrDiagnostics, RenderJob } from "../renderOrchestrator.js";
+import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import type { RenderObservabilitySummary } from "./observability.js";
 import type { MissingPathFacts } from "./missingPath.js";
@@ -54,6 +53,25 @@ export function hasNonEmptyFile(filePath: string): boolean {
   }
 }
 
+export const RETRIED_REMOVAL = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
+
+/** Removes a render's own intermediate path early, to save disk; a sync client or scanner may still hold it. */
+export function removeIntermediate(path: string, log: ProducerLogger = defaultLogger): void {
+  try {
+    rmSync(toWin32LongPath(path), RETRIED_REMOVAL);
+  } catch (error) {
+    log.warn("[Render] could not remove an intermediate path; continuing", {
+      path,
+      error: normalizeErrorMessage(error),
+    });
+  }
+}
+
+export function emptyFolderOrThrow(dir: string): void {
+  rmSync(toWin32LongPath(dir), RETRIED_REMOVAL);
+  mkdirSync(toWin32LongPath(dir), { recursive: true });
+}
+
 /** Remove everything in `workDir` (including its owner record) except `keepFilePath`. */
 export function cleanWorkDirExcept(workDir: string, keepFilePath: string): void {
   if (resolve(dirname(keepFilePath)) !== resolve(workDir)) return;
@@ -71,12 +89,7 @@ export function cleanWorkDirExcept(workDir: string, keepFilePath: string): void 
         : entry === keepName;
     if (sameName) continue;
     try {
-      rmSync(toWin32LongPath(join(workDir, entry)), {
-        recursive: true,
-        force: true,
-        maxRetries: 3,
-        retryDelay: 100,
-      });
+      rmSync(toWin32LongPath(join(workDir, entry)), RETRIED_REMOVAL);
     } catch {
       // Best-effort removal of sibling temp entries so the kept file and dispose() never fail.
     }

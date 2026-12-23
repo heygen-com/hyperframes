@@ -1,4 +1,4 @@
-import { cloneCaptureWarnings } from "@hyperframes/engine";
+import { redactCaptureWarnings } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import type { ProgressCallback, RenderJob } from "../renderOrchestrator.js";
 import { updateJobStatus } from "./shared.js";
@@ -8,7 +8,7 @@ const FLUSH_TIMEOUT_MS = 10_000;
 function snapshotJob(job: RenderJob): RenderJob {
   return {
     ...job,
-    warnings: cloneCaptureWarnings(job.warnings),
+    warnings: redactCaptureWarnings(job.warnings),
   };
 }
 

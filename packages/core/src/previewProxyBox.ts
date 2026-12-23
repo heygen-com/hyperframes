@@ -24,6 +24,7 @@ export const PREVIEW_PROXY_STILL_PARAM = "hf-proxy-still";
 export const PREVIEW_PROXY_PROGRESS_HEADER = "X-HF-Proxy-Progress";
 export const PREVIEW_PROXY_PRIORITY_HEADER = "X-HF-Proxy-Priority";
 export const PREVIEW_PROXY_REV_HEADER = "X-HF-Copy-Rev";
+export const PREVIEW_PROXY_ERROR_HEADER = "X-HF-Copy-Error";
 
 export type ProxyPriorityHint = {
   priority?: boolean;

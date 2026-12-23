@@ -340,6 +340,7 @@ Full documentation: [hyperframes.heygen.com/introduction](https://hyperframes.he
 - [Catalog](https://hyperframes.heygen.com/catalog/blocks/data-chart?utm_source=github&utm_medium=readme)
 - [Examples](https://hyperframes.heygen.com/examples?utm_source=github&utm_medium=readme)
 - [AWS Lambda rendering](https://hyperframes.heygen.com/deploy/aws-lambda?utm_source=github&utm_medium=readme)
+- [Privacy and telemetry](https://hyperframes.heygen.com/privacy?utm_source=github&utm_medium=readme)
 
 ## Community
 

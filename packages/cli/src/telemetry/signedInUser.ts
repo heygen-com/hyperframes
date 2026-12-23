@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { credentialPath } from "../auth/paths.js";
+import { usableUsername } from "../auth/telemetryIdentity.js";
 
 let cached: { path: string; mtimeMs: number; username: string | undefined } | undefined;
 
@@ -8,8 +9,7 @@ function usernameOf(parsed: unknown): string | undefined {
   const { user, api_key, oauth } = parsed as { user?: unknown; api_key?: unknown; oauth?: unknown };
   if (!api_key && !oauth) return undefined;
   if (!user || typeof user !== "object") return undefined;
-  const name = (user as { username?: unknown }).username;
-  return typeof name === "string" && name.trim() ? name : undefined;
+  return usableUsername((user as { username?: unknown }).username);
 }
 
 /** The signed-in HeyGen username, put on every event so each row joins across projects by itself. */

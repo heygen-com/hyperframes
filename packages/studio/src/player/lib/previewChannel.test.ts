@@ -586,6 +586,18 @@ describe("previewEditingClient", () => {
     expect(Date.now() - started).toBeLessThan(AGENT_PROBE_MS + 500);
   });
 
+  it("leaves off-screen copies out only for a runtime that says it can", async () => {
+    const asked = async (hello: object) => {
+      const { iframe, handed } = servedFrame((kind) => (kind === "hello" ? hello : {}));
+      await previewSeekPainted(iframe, undefined, false);
+      return handed.mock.calls.filter(([kind]) => kind === "wait-for-seek");
+    };
+    expect(await asked({ accepts: ["off-screen-copies"] })).toEqual([
+      ["wait-for-seek", { offScreenCopies: false }],
+    ]);
+    expect(await asked({ accepts: ["draft-chrome"] })).toEqual([["wait-for-seek", {}]]);
+  });
+
   it("answers at once for a frame whose load brought no runtime port", async () => {
     const { iframe } = opaqueFrame();
     const started = Date.now();

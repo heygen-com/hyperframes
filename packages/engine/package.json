@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/engine",
-  "version": "0.10.49",
+  "version": "0.10.65",
   "description": "Seekable web page to video rendering engine (Puppeteer + FFmpeg)",
   "repository": {
     "type": "git",
@@ -138,7 +138,7 @@
     "@hyperframes/parsers": "workspace:^",
     "@hyperframes/share": "workspace:^",
     "hono": "^4.13.16",
-    "linkedom": "^0.18.12",
+    "linkedom": "0.18.12",
     "puppeteer": "~25.13.0",
     "puppeteer-core": "^25.13.0",
     "undici": "8.13.0"

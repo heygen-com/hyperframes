@@ -1,7 +1,15 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PINNED_SHELL_DIGESTS,
   chromeMajorCeiling,
@@ -51,6 +59,42 @@ describe.skipIf(process.platform === "win32")("shellStarts", () => {
 });
 
 describe("isPinnedHeadlessShell", () => {
+  let cache: string;
+  beforeEach(() => {
+    cache = mkdtempSync(join(tmpdir(), "hf-shell-verdicts-"));
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+    vi.doUnmock("node:fs");
+    vi.resetModules();
+    rmSync(cache, { recursive: true, force: true });
+  });
+
+  /** A new process's view of the module, with the folder's digest pinned or not, counting files it opens to hash. */
+  async function freshRun(folder: string, digest: string | undefined) {
+    vi.resetModules();
+    const opened: string[] = [];
+    vi.doMock("node:fs", async (load) => {
+      const fs = await load<typeof import("node:fs")>();
+      const openSync = ((path: string, ...rest: unknown[]) => {
+        if (String(path).startsWith(folder)) opened.push(String(path));
+        return (fs.openSync as (...args: unknown[]) => number)(path, ...rest);
+      }) as typeof fs.openSync;
+      return { ...fs, default: { ...fs, openSync }, openSync };
+    });
+    const run = await import("./chromeHostCeiling");
+    if (digest) (run.PINNED_SHELL_DIGESTS[managedChromeVersion("linux")] as string[]).push(digest);
+    return { run, opened };
+  }
+
+  /** Files written just now are racily clean, so no verdict is kept until the clock has moved past them. */
+  function afterTheRacyWindow(): void {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10_000);
+  }
+
   function shellFolder(): { folder: string; shell: string } {
     const folder = mkdtempSync(join(tmpdir(), "hf-pinned-shell-"));
     mkdirSync(join(folder, "locales"));
@@ -99,6 +143,79 @@ describe("isPinnedHeadlessShell", () => {
       rmSync(folder, { recursive: true, force: true });
     }
   });
+
+  /** Guards the speed-up: a later run must not rehash an unchanged pinned folder it already checked. */
+  it("reuses a pinned verdict saved by an earlier run while the folder is unchanged", async () => {
+    const { folder, shell } = shellFolder();
+    try {
+      const digest = headlessShellDigest(folder);
+      afterTheRacyWindow();
+      const first = await freshRun(folder, digest);
+      expect(first.run.isPinnedHeadlessShell(shell)).toBe(true);
+      expect(first.opened.length).toBeGreaterThan(0);
+      const second = await freshRun(folder, digest);
+      expect(second.run.isPinnedHeadlessShell(shell)).toBe(true);
+      expect(second.opened).toEqual([]);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  /** Guards against trusting a saved verdict after a same-size file swap moved the folder's stamps. */
+  it("rehashes and refuses once a file changes after the verdict was saved", async () => {
+    const { folder, shell } = shellFolder();
+    try {
+      const digest = headlessShellDigest(folder);
+      afterTheRacyWindow();
+      expect((await freshRun(folder, digest)).run.isPinnedHeadlessShell(shell)).toBe(true);
+      writeFileSync(join(folder, "libEGL.so"), "a library it LOADS");
+      vi.setSystemTime(Date.now() + 10_000);
+      const later = await freshRun(folder, digest);
+      expect(later.run.isPinnedHeadlessShell(shell)).toBe(false);
+      expect(later.opened.length).toBeGreaterThan(0);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  /** Guards against a saved verdict outliving its build being dropped from the pinned list. */
+  it("refuses a saved verdict whose digest is no longer pinned", async () => {
+    const { folder, shell } = shellFolder();
+    try {
+      const digest = headlessShellDigest(folder);
+      afterTheRacyWindow();
+      expect((await freshRun(folder, digest)).run.isPinnedHeadlessShell(shell)).toBe(true);
+      expect((await freshRun(folder, undefined)).run.isPinnedHeadlessShell(shell)).toBe(false);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  /** Guards against a damaged or shared saved file skipping the hash: either one means a full check. */
+  it.skipIf(process.platform === "win32")(
+    "hashes again when the saved file is damaged or writable by others",
+    async () => {
+      const { folder, shell } = shellFolder();
+      const saved = join(cache, "chrome", "pinned-shells.json");
+      try {
+        const digest = headlessShellDigest(folder);
+        afterTheRacyWindow();
+        expect((await freshRun(folder, digest)).run.isPinnedHeadlessShell(shell)).toBe(true);
+        const good = readFileSync(saved, "utf8");
+        writeFileSync(saved, "{not json");
+        const damaged = await freshRun(folder, digest);
+        expect(damaged.run.isPinnedHeadlessShell(shell)).toBe(true);
+        expect(damaged.opened.length).toBeGreaterThan(0);
+        writeFileSync(saved, good);
+        chmodSync(saved, 0o666);
+        const shared = await freshRun(folder, digest);
+        expect(shared.run.isPinnedHeadlessShell(shell)).toBe(true);
+        expect(shared.opened.length).toBeGreaterThan(0);
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")("refuses a folder with a link in it", () => {
     const { folder, shell } = shellFolder();

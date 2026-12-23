@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { readJsonFileText } from "../utils/jsonFlag.js";
-import { extname, join } from "node:path";
+import { basename, extname, join, relative, sep } from "node:path";
 import { parseExpressionAt, tokenizer } from "acorn";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { Tokenizer, type Token } from "parse5";
@@ -231,6 +231,15 @@ function srtCueText(cue: string): string {
   return text + cue.slice(offset);
 }
 
+function stripSrtOverrides(cue: string): string {
+  return cue
+    .replace(
+      /\{(?:\\(?:an[1-9]|[bius][01]|pos\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)))+\}/g,
+      "",
+    )
+    .trim();
+}
+
 function parseSrt(content: string): Word[] {
   // SRT doesn't have word-level timestamps — parse as phrase-level entries.
   // Each cue becomes one "word" entry (the full phrase).
@@ -246,7 +255,12 @@ function parseSrt(content: string): Word[] {
     const [startStr, endStr] = timeLine.split("-->").map((s) => s.trim());
     if (!startStr || !endStr) continue;
 
-    const text = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" ")).trim();
+    const written = lines.slice(lines.indexOf(timeLine) + 1).join(" ");
+    const cue = srtCueText(written).trim();
+    const stripped = stripSrtOverrides(cue);
+    const stoodInTheFile = srtCueText(stripSrtOverrides(written)).trim() === stripped;
+    const createsMarkup = stripSrtOverrides(srtCueText(stripped)) !== stripped;
+    const text = stoodInTheFile && !createsMarkup ? stripped : cue;
     if (!text) continue;
 
     words.push({
@@ -268,8 +282,28 @@ function decodeVttText(text: string): string {
 
 function parseVtt(content: string): Word[] {
   const body = content.replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n/, "");
-  // VTT is structurally similar to SRT (without numeric indices)
-  const blocks = body.trim().split(/\n\n+/);
+  function isTimingLine(line: string): boolean {
+    const match =
+      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t].*)?$/.exec(
+        line,
+      );
+    if (!match || line.indexOf("-->") !== line.lastIndexOf("-->")) return false;
+    return parseVttTimestamp(match[2]!) > parseVttTimestamp(match[1]!);
+  }
+  // Treat padded lines as separators only before a cue, optionally with an identifier.
+  const blocks = body
+    .trim()
+    .split("\n")
+    .map((line, index, lines) => {
+      if (!/^[ \t]+$/.test(line)) return line;
+      const next = lines[index + 1] ?? "";
+      const isIdentifier = next.trim() !== "" && !next.includes("-->");
+      return isTimingLine(next) || (isIdentifier && isTimingLine(lines[index + 2] ?? ""))
+        ? ""
+        : line;
+    })
+    .join("\n")
+    .split(/\n\n+/);
   const words: Word[] = [];
 
   for (const block of blocks) {
@@ -390,7 +424,11 @@ function breaksCue(
 ): boolean {
   const nextLength = current.text.length + 1 + text.length;
   const gap = word.start - current.end;
-  return nextLength > maxChars || gap > maxGap;
+  const joined = joinTokens(current.text, text);
+  const separator = joined.slice(current.text.length, joined.length - text.length);
+  const joiningMakesMarkup =
+    srtCueText(joined) !== srtCueText(current.text) + separator + srtCueText(text);
+  return nextLength > maxChars || gap > maxGap || joiningMakesMarkup;
 }
 
 /** Map each entry to its own cue (used when entries are already phrase-level). */
@@ -612,14 +650,23 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
   return { words, format };
 }
 
-function findCaptionArray(source: string, name: "script" | "TRANSCRIPT"): string | undefined {
-  const prefix = `const ${name} = `;
+type CaptionArray = { keyword: "const" | "var"; name: "script" | "TRANSCRIPT" | "WORDS" };
+const CAPTION_ARRAYS: CaptionArray[] = [
+  { keyword: "const", name: "script" },
+  { keyword: "const", name: "TRANSCRIPT" },
+  { keyword: "var", name: "WORDS" },
+  { keyword: "var", name: "TRANSCRIPT" },
+];
+
+function findCaptionArray(source: string, { keyword, name }: CaptionArray): string | undefined {
+  const prefix = `${keyword} ${name} = `;
   const start = source.indexOf(`${prefix}[`);
   if (start < 0) return undefined;
 
   try {
     const array = parseExpressionAt(source, start + prefix.length, { ecmaVersion: "latest" });
     if (array.type !== "ArrayExpression") return undefined;
+    if (keyword === "var" && !isTimedWordList(array)) return undefined;
     const terminator = tokenizer(source.slice(array.end), { ecmaVersion: "latest" }).getToken();
     if (terminator.type.label !== ";") return undefined;
     return source.slice(start, array.end + terminator.end);
@@ -628,13 +675,97 @@ function findCaptionArray(source: string, name: "script" | "TRANSCRIPT"): string
   }
 }
 
-export function patchCaptionHtml(dir: string, words: Word[]): void {
-  if (words.length === 0) return;
+/** caption-camera-follow's `var WORDS` is untimed lines: a transcript would not fit it. */
+function isTimedWordList(array: { elements: Array<unknown> }): boolean {
+  const first = array.elements[0] as
+    | { type: string; properties?: Array<{ key?: { name?: string; value?: unknown } }> }
+    | null
+    | undefined;
+  if (first?.type !== "ObjectExpression") return false;
+  const keys = new Set(first.properties?.map((p) => p.key?.name ?? p.key?.value));
+  return keys.has("start") && keys.has("end");
+}
+
+export type CaptionPatch = {
+  /** Files whose caption words were replaced, relative to the project folder. */
+  filled: string[];
+  /** Caption components `transcribe` cannot fill, with why. */
+  skipped: { file: string; reason: string }[];
+};
+
+/** What to print after a transcript went into a project: the files filled, those skipped, or that there was nothing. */
+export function captionPatchLines(
+  wordCount: number,
+  { filled, skipped }: CaptionPatch,
+  verb: "transcribed" | "imported" = "transcribed",
+): string[] {
+  const lines: string[] = [];
+  if (filled.length === 0) {
+    lines.push(
+      skipped.length > 0
+        ? `${verb} ${wordCount} words; no caption component here can be filled automatically: add one that can with hyperframes add caption-<style>`
+        : `${verb} ${wordCount} words; no captions composition to fill: add one with hyperframes add caption-<style>`,
+    );
+  } else {
+    lines.push(`filled the words in ${filled.join(", ")} (words already there are replaced)`);
+  }
+  for (const { file, reason } of skipped)
+    lines.push(`not filled: ${file}, ${reason}; write its words by hand`);
+  return lines;
+}
+
+/** Some components clamp every word to `var DURATION = 8;`: a longer transcript raises it to the last word's end. */
+function coverTranscript(source: string, words: Word[]): string {
+  const lastEnd = Math.ceil(Math.max(...words.map((w) => w.end)));
+  return source.replace(/\bvar DURATION = (\d+(?:\.\d+)?);/, (line, seconds) =>
+    Number(seconds) < lastEnd ? `var DURATION = ${lastEnd};` : line,
+  );
+}
+
+function skipReason(source: string): string {
+  if (/\bvar W = \[/.test(source)) return "its line layout is written for the demo words";
+  if (/\bvar WORDS = \[/.test(source)) return "its words are untimed lines";
+  return "it has no word list transcribe can fill";
+}
+
+const isCaptionComponent = (file: string, source: string) =>
+  basename(file).startsWith("caption-") || source.includes('data-composition-id="caption-');
+
+type DomNode = {
+  nodeName: string;
+  textContent: string | null;
+  childNodes?: Iterable<DomNode>;
+  content?: DomNode;
+};
+
+/** The text of every script in document order, including those inside `<template>` (the parser keeps them in `.content`). */
+function scriptBlocks(html: string): string[] {
+  const blocks: string[] = [];
+  const collect = (parent: DomNode) => {
+    for (const node of parent.childNodes ?? []) {
+      if (node.nodeName === "SCRIPT") blocks.push(node.textContent ?? "");
+      else collect(node.nodeName === "TEMPLATE" && node.content ? node.content : node);
+    }
+  };
+  collect(parseHTML(html).document as unknown as DomNode);
+  return blocks;
+}
+
+/** Fills every caption array under `dir` with the transcript and reports what it filled and what it had to skip. */
+export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
+  const result: CaptionPatch = { filled: [], skipped: [] };
+  if (words.length === 0) return result;
 
   // Indent to 10 spaces to match typical composition script indentation
-  const wordsJson = JSON.stringify(words, null, 2)
-    .replace(/</g, "\\u003c")
-    .replace(/\n/g, "\n          ");
+  const indent = (json: string) => json.replace(/</g, "\\u003c").replace(/\n/g, "\n          ");
+  const wordsJson = indent(JSON.stringify(words, null, 2));
+  const timedJson = indent(
+    JSON.stringify(
+      words.map(({ text, start, end }) => ({ text, start, end })),
+      null,
+      2,
+    ),
+  );
 
   let htmlFiles: string[];
   try {
@@ -642,23 +773,33 @@ export function patchCaptionHtml(dir: string, words: Word[]): void {
       .filter((e) => e.isFile() && e.name.endsWith(".html"))
       .map((e) => join(e.parentPath, e.name));
   } catch {
-    return;
+    return result;
   }
 
   for (const file of htmlFiles) {
-    let content = readFileSync(file, "utf-8");
-    const scriptBlocks = content.match(/<script>[\s\S]*?<\/script>/g) ?? [];
-    let scriptMatch: string | undefined;
-    let transcriptMatch: string | undefined;
-    for (const block of scriptBlocks) {
-      scriptMatch = scriptMatch ?? findCaptionArray(block, "script");
-      transcriptMatch = transcriptMatch ?? findCaptionArray(block, "TRANSCRIPT");
+    const content = readFileSync(file, "utf-8");
+    const found = firstCaptionArray(scriptBlocks(content));
+    const shown = relative(dir, file).split(sep).join("/");
+    if (!found) {
+      if (isCaptionComponent(file, content))
+        result.skipped.push({ file: shown, reason: skipReason(content) });
+      continue;
     }
-    const match = scriptMatch ?? transcriptMatch;
-    if (match) {
-      const varName = scriptMatch ? "script" : "TRANSCRIPT";
-      content = content.replace(match, () => `const ${varName} = ${wordsJson};`);
-      replaceFileAtomically(file, content);
+    const { keyword, name } = found.target;
+    const json = keyword === "const" ? wordsJson : timedJson;
+    const filled = content.replace(found.match, () => `${keyword} ${name} = ${json};`);
+    replaceFileAtomically(file, keyword === "var" ? coverTranscript(filled, words) : filled);
+    result.filled.push(shown);
+  }
+  return result;
+}
+
+function firstCaptionArray(blocks: string[]): { target: CaptionArray; match: string } | undefined {
+  for (const target of CAPTION_ARRAYS) {
+    for (const block of blocks) {
+      const match = findCaptionArray(block, target);
+      if (match) return { target, match };
     }
   }
+  return undefined;
 }

@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import { useThumbnailLease } from "../../hooks/useThumbnailLease";
 import { useThumbnailStripSize } from "../../hooks/useThumbnailStripSize";
 import { createThumbnailKey, type ThumbnailPriority } from "../lib/thumbnailScheduler";
+import { useMediaRevision } from "../lib/mediaRevision";
 import { decodeImageThumbnail } from "../lib/thumbnailImageDecoder";
 import { ThumbnailTiles } from "./ThumbnailTiles";
 import { computeThumbnailStrip } from "./thumbnailUtils";
@@ -18,14 +19,15 @@ export interface ImageThumbnailProps {
 
 /** A scheduler-backed still-image strip. Mounting is the sole work trigger. */
 export const ImageThumbnail = memo(function ImageThumbnail({
-  imageSrc,
+  imageSrc: file,
   label,
   labelColor,
-  projectId = imageSrc,
+  projectId = file,
   sessionEpoch = 0,
   priority = "visible",
   rich = false,
 }: ImageThumbnailProps) {
+  const imageSrc = useMediaRevision(file);
   const [container, setContainerRef, watchGap] = useThumbnailStripSize();
   const request = useMemo(
     () => ({
