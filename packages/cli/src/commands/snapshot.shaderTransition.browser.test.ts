@@ -124,7 +124,7 @@ it("draws both scenes of a shader transition, video included, and nothing of it 
 it("lists each scene once in and outside a transition", async () => {
   const dir = shaderFilm();
   const file = join(dir, "elements.json");
-  await snapshotAt(dir, ["1.4", "3"], { elements: file });
+  await snapshotAt(dir, ["1.4", "3"], { elements: file, angle: "front" });
 
   const listed = readFileSync(file, "utf8");
   expect(listed.match(/"#v"/g)).toHaveLength(2);

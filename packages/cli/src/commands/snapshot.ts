@@ -1450,8 +1450,8 @@ async function captureSnapshotsFrom(
         },
         onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
       });
-    const overlayTiltsWithStage = opts.angle ? "as-preview" : "as-render";
-    let opened = await openPage(overlayTiltsWithStage);
+    const stageIsTilted = opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0);
+    let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
     const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
     if (needsPreview && !opened.renderReadyTimedOut) {
       await opened.browser.close().catch(() => {});
@@ -1580,10 +1580,9 @@ async function captureSnapshotsFrom(
 
       // Orthogonal camera (FINDING [10]) — re-applied after each seek inside the
       // loop, since renderSeek may touch the stage's inline transform.
-      const cameraExpr =
-        opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0)
-          ? `(${orbitStageSource()})(${JSON.stringify(opts.angle)})`
-          : null;
+      const cameraExpr = stageIsTilted
+        ? `(${orbitStageSource()})(${JSON.stringify(opts.angle)})`
+        : null;
 
       const snapshotDir = opts.outputDir ?? artifactDirectory(projectDir, "snapshots");
       if (!projectFolder(projectDir, snapshotDir))
