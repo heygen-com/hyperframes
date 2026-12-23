@@ -816,7 +816,7 @@ async function updateReferences(
     updatedCount++;
   };
 
-  // The holder can be this process, reading the file for the history: waiting must not block it.
+  // The holder can be this process, reading for the history: never block it.
   let pending = textFiles;
   for (const ms of [0, ...HELD_EDIT_WAITS]) {
     if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
@@ -826,7 +826,6 @@ async function updateReferences(
     pending = held;
     if (held.length === 0) break;
   }
-  // The move itself is done, so a file still held is reported like one that can't be written.
   unchanged.push(...pending.map((file) => projectRelativePath(projectDir, file)));
   return { updated: updatedCount, unchanged };
 }

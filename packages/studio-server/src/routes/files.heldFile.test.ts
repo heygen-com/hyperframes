@@ -403,7 +403,6 @@ describe("a move while Windows holds a file that names the moved one", () => {
     return { project, file, move };
   };
 
-  // fails without the fix: the move slept the thread, so a holder in this process could never let go.
   it("updates it once the hold clears, and never sleeps the thread", async () => {
     const { project, file, move } = setUp();
     holdFor(file, 1_500);
@@ -428,7 +427,6 @@ describe("a move while Windows holds a file that names the moved one", () => {
     expect(readFileSync(file, "utf8")).toBe('<img src="sub/b.png"><p>new</p>');
   }, 10_000);
 
-  // fails without the fix: the move answered 403 with the file moved and every later reference left as it was.
   it("names a file held to the end as unchanged, and updates the others", async () => {
     const { project, file, move } = setUp();
     holdFor(file, 60_000, "EPERM");
