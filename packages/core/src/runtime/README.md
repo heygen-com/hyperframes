@@ -68,11 +68,11 @@ A held clip has no `src`, so it downloads and decodes nothing, while readers sti
 (`unproxiedSrc`). Each row is the one place that takes or ends that hold; a change to any of them
 updates this table.
 
-| Hold                | Taken by                                                                            | Ended by                                                      | While held                                                        |
-| ------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Until due           | `preloadMedia.ts` `holdUntilDue`: a long idle source, or a half loaded one let go   | `giveBackWhenDue`: the clip is due, unless a copy hold has it | nothing loads                                                     |
-| For a copy          | `mediaProxy.ts` `holdForCopy`: the copy job, for a file too large for the shown box | `decideFileTurn` or `endCopyHold`, see below                  | frame captures wait for the copy (5 s cap); stills below          |
-| For a capture still | `holdForCaptureStill`: a one-shot capture page                                      | never: the file is not decoded there                          | `standInCaptureStill` sets the server's frame as poster each pass |
+| Hold                | Taken by                                                                                                                                                                       | Ended by                                                      | While held                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Until due           | `preloadMedia.ts` `holdUntilDue`: a long idle source, a half loaded one let go, or on iPhone one not loading yet when play touches every clip, as Safari would load each whole | `giveBackWhenDue`: the clip is due, unless a copy hold has it | nothing loads                                                     |
+| For a copy          | `mediaProxy.ts` `holdForCopy`: the copy job, for a file too large for the shown box                                                                                            | `decideFileTurn` or `endCopyHold`, see below                  | frame captures wait for the copy (5 s cap); stills below          |
+| For a capture still | `holdForCaptureStill`: a one-shot capture page                                                                                                                                 | never: the file is not decoded there                          | `standInCaptureStill` sets the server's frame as poster each pass |
 
 For a copy:
 

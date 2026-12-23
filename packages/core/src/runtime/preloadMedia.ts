@@ -249,6 +249,13 @@ function holdUntilDue(el: HTMLMediaElement): void {
   stopMediaDownload(el);
 }
 
+export function holdIfPlayLoadsIt(el: HTMLMediaElement): void {
+  const parked = el.networkState === 1 && el.readyState === 0;
+  if (!parked || el.querySelector("source")) return;
+  if (!el.hasAttribute("data-start") || !lengthIsAuthored(el)) return;
+  if (loadsAgainOnRelease(el, el.getAttribute("src"))) holdUntilDue(el);
+}
+
 export const comesBackWhenDue = (el: Element) => isHeldUntilDue(el) && !heldForCopy.has(el);
 
 export function giveBackWhenDue(el: HTMLMediaElement): void {

@@ -185,6 +185,75 @@ describe("a passed clip of a short file in the player", () => {
     expect(src("v0")).toBe("/m/take-0.mp4");
   });
 
+  /** Presses play with each video in the given state, and tells what each was touched with. */
+  function press(states: Record<string, { networkState: number; readyState: number }>) {
+    const touched: Record<string, string | null> = {};
+    for (const [id, state] of Object.entries(states)) {
+      const video = document.getElementById(id) as HTMLVideoElement;
+      for (const [name, value] of Object.entries(state))
+        Object.defineProperty(video, name, { value, configurable: true });
+      video.play = vi.fn(() => ((touched[id] = src(id)), Promise.resolve()));
+    }
+    window.__player?.play();
+    return touched;
+  }
+  const PARKED = { networkState: 1, readyState: 0 };
+  const LOADING = { networkState: 2, readyState: 0 };
+
+  it("is touched without its file when play is pressed, which Safari would load whole", () => {
+    open();
+    expect(press({ v1: LOADING, v2: PARKED })).toEqual({ v1: "/m/take-1.mp4", v2: null });
+    expect(unproxiedSrc(document.getElementById("v2")!)).toBe("/m/take-2.mp4");
+    window.__player?.seek(41);
+    expect(src("v2")).toBe("/m/take-2.mp4");
+  });
+
+  it("is touched without it on every play, and gets it back on a jump while the film plays", () => {
+    vi.useFakeTimers();
+    open();
+    press({ v1: LOADING, v2: PARKED });
+    window.__player?.pause();
+    expect(press({ v2: PARKED })).toEqual({ v2: null });
+    window.__player?.seek(41, { keepPlaying: true });
+    expect(src("v2")).toBe("/m/take-2.mp4");
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["on a page outside the player", { framed: false }, PARKED],
+    ["once it knows its first picture", {}, { networkState: 1, readyState: 2 }],
+    ["when it loops", { attrs: "loop" }, PARKED],
+  ])("is touched with its file %s", (_, how, state) => {
+    open(how);
+    expect(press({ v2: state })).toEqual({ v2: "/m/take-2.mp4" });
+  });
+
+  it("is touched with its file in a scene that alone says when it plays, as nothing would give it back", () => {
+    open();
+    const scene = document.createElement("div");
+    scene.innerHTML = `<div data-composition-id="scene" data-start="40" data-duration="4"></div>`;
+    const video = document.getElementById("v2")!;
+    video.removeAttribute("data-start");
+    video.replaceWith(scene.firstElementChild!);
+    document.querySelector('[data-composition-id="scene"]')!.append(video);
+    expect(press({ v2: PARKED })).toEqual({ v2: "/m/take-2.mp4" });
+  });
+
+  it("is touched with its file when it is a sound", () => {
+    open({
+      voice: `<audio id="a2" src="/m/voice.m4a" data-start="40" data-duration="4" data-track-index="1"></audio>`,
+    });
+    expect(press({ a2: PARKED, v2: PARKED })).toEqual({ a2: "/m/voice.m4a", v2: null });
+  });
+
+  it("is touched with its file when nothing says how long it plays, or it lists its sources", () => {
+    open();
+    document.getElementById("v1")!.removeAttribute("data-duration");
+    document.getElementById("v2")!.append(document.createElement("source"));
+    expect(press({ v1: PARKED, v2: PARKED })).toEqual({ v1: "/m/take-1.mp4", v2: "/m/take-2.mp4" });
+    expect(document.querySelectorAll("#v2 source").length).toBe(1);
+  });
+
   it("keeps a src with a start mark the project wrote", () => {
     open({ loaded: 2 });
     document.getElementById("v0")!.setAttribute("src", "/m/take-0.mp4#t=1");
