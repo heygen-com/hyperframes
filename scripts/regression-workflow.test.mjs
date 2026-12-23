@@ -246,11 +246,13 @@ test(
 );
 
 test(
-  "fails the step when streamed bytes do not match artifact-digest",
+  "streamed bytes that do not match artifact-digest fail the step at once, without another attempt",
   { skip: runtimeSkip },
   async () => {
+    let links = 0;
     const res = await runLoadStep((req, reply) => {
       if (req.url === "/repos/heygen-com/hyperframes/actions/artifacts/4242/zip") {
+        links += 1;
         reply.writeHead(302, { Location: `http://${req.headers.host}/blob` });
         reply.end();
         return;
@@ -266,5 +268,7 @@ test(
 
     assert.notEqual(res.code, 0);
     assert.match(res.stdout, /digest mismatch/i);
+    assert.equal(links, 1);
+    assert.doesNotMatch(res.stdout, /attempt 1 of 3/);
   },
 );
