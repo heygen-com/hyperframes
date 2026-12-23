@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { parseAutomation } from "@hyperframes/core/audio-automation";
+import { parseRateLane, sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyTimelineMoveAttributes,
@@ -10,8 +12,10 @@ import {
   persistTimelineBatchEdit,
   persistTimelineEdit,
   readTargetAttribute,
+  requirePatchTarget,
   type PersistTimelineBatchChange,
 } from "./timelineEditingHelpers";
+import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
 import { patchIframeDomTiming } from "./previewTimingPatch";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { parseTimelineFromDOM } from "../player/lib/timelineDOM";
@@ -209,12 +213,55 @@ describe("buildTimelineResizeTimingPatch — source in-point read as playback re
   });
 });
 
+describe("buildTimelineResizeTimingPatch with automation", () => {
+  const lanes = [
+    speedPresetLane("bullet", 10),
+    {
+      target: "volume",
+      points: [
+        { t: 0, v: 0 },
+        { t: 4, v: 1 },
+      ],
+    },
+  ];
+  const automation = JSON.stringify({ version: 1, lanes });
+  const source = `<div id="root"><video id="a" data-start="5" data-duration="10" data-media-start="1" data-automation='${automation}'></video></div>`;
+  const trim = (start: number) => {
+    const element = el({ id: "a", tag: "video", domId: "a", start: 5, duration: 10 });
+    const host = document.createElement("div");
+    const updates = { start, duration: 15 - start, playbackStart: undefined };
+    host.innerHTML = buildTimelineResizeTimingPatch(source, { id: "a" }, element, updates);
+    const video = host.querySelector("#a")!;
+    const written = video.getAttribute("data-automation")!;
+    return { written, mediaStart: Number(video.getAttribute("data-media-start")) };
+  };
+
+  it("keeps the ramp and the volume where they were in the film", () => {
+    const { written, mediaStart } = trim(8);
+    expect(mediaStart).toBeCloseTo(1 + sourceTimeAt(lanes[0]!, 3), 3);
+    for (const t of [0, 1, 3, 6])
+      expect(mediaStart + sourceTimeAt(parseRateLane(written)!, t)).toBeCloseTo(
+        1 + sourceTimeAt(lanes[0]!, t + 3),
+        3,
+      );
+    expect(parseAutomation(written).lanes[1]!.points).toEqual([
+      { t: 0, v: 0.75 },
+      { t: 1, v: 1 },
+    ]);
+  });
+
+  it("leaves the lanes as written when only the end moves", () => {
+    expect(trim(5).written).toBe(automation);
+  });
+});
+
 describe("persistTimelineBatchEdit", () => {
   const SOURCE = `<div id="root"><video id="a" class="clip" data-start="1" data-track-index="0"></video><video id="b" class="clip" data-start="2" data-track-index="1"></video></div>`;
 
   function batchInput(changes: PersistTimelineBatchChange[], writes: Array<[string, string]>) {
     return {
       projectId: "p1",
+      editIds: ["edit-id"] as string[],
       activeCompPath: "index.html",
       label: "Move timeline clips",
       changes,
@@ -284,6 +331,7 @@ describe("persistTimelineBatchEdit", () => {
     stubReadFileContent(SOURCE);
     const recordEdit = vi.fn(async () => {});
     await persistTimelineBatchEdit({
+      editIds: ["edit-id"],
       ...batchInput([moveMember("a", 3, 0, 0), moveMember("b", 4, 1, 1)], []),
       recordEdit,
     });
@@ -370,6 +418,7 @@ describe("persistTimelineEdit", () => {
     const pending = new Set<string>();
     const element = el({ id, tag: "video", domId: id, start: 1, duration: 3 });
     const done = persistTimelineEdit({
+      editIds: ["edit-id"],
       projectId: "p1",
       element,
       activeCompPath: "index.html",
@@ -417,6 +466,7 @@ describe("persistTimelineEdit", () => {
     const recordEdit = vi.fn(async () => {});
     const element = el({ id: "a", tag: "video", domId: "a", start: 1, duration: 3 });
     await persistTimelineEdit({
+      editIds: ["edit-id"],
       projectId: "p1",
       element,
       activeCompPath: "index.html",
@@ -463,6 +513,25 @@ describe("deleteSelectedKeyframes", () => {
     expect(options[0]).not.toHaveProperty("softReload");
     expect(options[1]).not.toHaveProperty("softReload");
     expect(options[2]).not.toHaveProperty("skipReload");
+  });
+
+  it("settles only after every removal's write has settled", async () => {
+    usePlayerStore.setState({
+      selectedElementId: "card",
+      selectedKeyframes: new Set(["card:10", "card:50"]),
+    });
+    let finish!: () => void;
+    const writing = new Promise<void>((resolve) => (finish = resolve));
+    let settled = false;
+    const done = deleteSelectedKeyframes({
+      selectedGsapAnimations: [{ id: "card-position", keyframes: {} }],
+      handleGsapRemoveKeyframe: () => writing,
+    }).then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await done;
+    expect(settled).toBe(true);
   });
 
   it("deletes two expanded lanes through their own animation and tween percentages", () => {
@@ -672,5 +741,28 @@ describe("persistElementAttribute — unwind value", () => {
     // First the optimistic write, then the unwind — back to what the FILE said.
     expect(patched).toEqual(["0.9", "0.25"]);
     fetchSpy.mockRestore();
+  });
+});
+
+describe("requirePatchTarget", () => {
+  // fails without the fix: a clip with no handle threw Studio's internal words, shown raw in the toast.
+  it("refuses a clip with nothing to find it by, in words a person can act on", () => {
+    let refused: unknown;
+    try {
+      requirePatchTarget({ id: "clip-9" });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).message).toBe("Ask the agent to change this clip.");
+    expect(studioSaveErrorKey(refused)).toBe("unaddressable");
+  });
+
+  it("returns the target of a clip it can find", () => {
+    expect(requirePatchTarget({ id: "clip-9", hfId: "hf-9" })).toEqual({
+      hfId: "hf-9",
+      selector: undefined,
+      selectorIndex: undefined,
+    });
   });
 });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-segmented-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+import { PageScriptBusyError, isPageBusyOnly } from "@hyperframes/engine";
 import { createCapturePlan } from "../capturePlan.js";
 import { segmentOutputPath } from "../segmentPlan.js";
 import { runCaptureSegmentedStage } from "./captureSegmentedStage.js";
@@ -273,11 +274,94 @@ function fakeStageInput(overrides: { totalFrames: number }) {
 
 describe("segmentOutputPath", () => {
   it("zero-pads so lexical order equals frame order", () => {
-    expect(segmentOutputPath("/w/segments", 7)).toBe("/w/segments/segment_00007.mp4");
+    expect(segmentOutputPath("/w/segments", 7, ".mp4")).toBe("/w/segments/segment_00007.mp4");
   });
 });
 
 describe("runCaptureSegmentedStage", () => {
+  it.each(["mov", "webm"])(
+    "uses the resolved %s container for capture, retry, manifest and concat",
+    async (format) => {
+      const segmentDir = join(fixtureRoot, `container-${format}`);
+      const expected = [
+        join(segmentDir, `segment_00000.${format}`),
+        join(segmentDir, `segment_00001.${format}`),
+      ];
+      const spawned: string[] = [];
+      const removed: string[] = [];
+      const completed: string[] = [];
+      let failed = false;
+      let nextSession = 0;
+      const concat = mock(async () => ({ success: true as const }));
+      const input = fakeStageInput({ totalFrames: 4 });
+      const result = await runCaptureSegmentedStage({
+        ...input,
+        outputFormat: format,
+        videoOnlyPath: join(fixtureRoot, `video-only.${format}`),
+        segmentFrames: 2,
+        segmentDir,
+        sessionFactory: { create: async () => fakeSession(nextSession++) },
+        onSegmentComplete: (entry) => completed.push(entry.path),
+        deps: {
+          spawnEncoder: mock(async (path: string) => {
+            spawned.push(path);
+            return okEncoder();
+          }),
+          captureFrame: mock(async (_session: unknown, frame: number) => {
+            if (frame === 2 && !failed) {
+              failed = true;
+              throw new Error("Protocol error (Page.captureScreenshot): Target closed");
+            }
+            return { buffer: Buffer.alloc(1) };
+          }),
+          removeFile: (path) => removed.push(path),
+          closeSession: mock(async () => {}),
+          concat,
+        },
+      });
+      expect(result.success).toBe(true);
+      if (!result.success) throw new Error("Expected segmented capture to complete");
+      expect(spawned).toEqual([expected[0], expected[1], expected[1]]);
+      expect(removed).toEqual([expected[1]!]);
+      expect(completed).toEqual(expected);
+      expect(result.segmentPaths).toEqual(expected);
+      expect(concat).toHaveBeenCalledWith(
+        expected,
+        join(fixtureRoot, `video-only.${format}`),
+        undefined,
+        input.cfg,
+      );
+    },
+  );
+
+  it.each(["mov", "webm"])(
+    "resumes completed %s segments without capturing again",
+    async (format) => {
+      const segmentDir = join(fixtureRoot, `resume-${format}`);
+      const concat = mock(async () => ({ success: true as const }));
+      const create = mock(async () => fakeSession(0));
+      const input = fakeStageInput({ totalFrames: 2 });
+      const result = await runCaptureSegmentedStage({
+        ...input,
+        outputFormat: format,
+        videoOnlyPath: join(fixtureRoot, `video-only.${format}`),
+        segmentFrames: 1,
+        segmentDir,
+        completedSegments: new Set([0, 1]),
+        sessionFactory: { create },
+        deps: { concat },
+      });
+      expect(result.success).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+      expect(concat).toHaveBeenCalledWith(
+        [join(segmentDir, `segment_00000.${format}`), join(segmentDir, `segment_00001.${format}`)],
+        join(fixtureRoot, `video-only.${format}`),
+        undefined,
+        input.cfg,
+      );
+    },
+  );
+
   it("spawns one encoder per segment, writes every frame once in order, then concats", async () => {
     const written: Array<{ segment: string; frame: number }> = [];
     const encoders: string[] = [];
@@ -313,9 +397,9 @@ describe("runCaptureSegmentedStage", () => {
     expect(result.encodeMs).toBe(15);
     expect(result.encoderDrainWaitMs).toBe(6);
     expect(encoders).toEqual([
-      segmentOutputPath(join(fixtureRoot, "segments"), 0),
-      segmentOutputPath(join(fixtureRoot, "segments"), 1),
-      segmentOutputPath(join(fixtureRoot, "segments"), 2),
+      segmentOutputPath(join(fixtureRoot, "segments"), 0, ".mp4"),
+      segmentOutputPath(join(fixtureRoot, "segments"), 1, ".mp4"),
+      segmentOutputPath(join(fixtureRoot, "segments"), 2, ".mp4"),
     ]);
     // Every frame exactly once, in order, across the segment boundaries.
     expect(written.map((w) => w.frame)).toEqual([0, 1, 2, 3, 4, 5, 6]);
@@ -404,14 +488,17 @@ describe("runCaptureSegmentedStage", () => {
     expect(result.success).toBe(true);
     // Segment 0's frames are not re-captured, and no encoder is spawned for it.
     expect(captured).toEqual([3, 4, 5, 6, 7, 8]);
-    expect(spawned).toEqual([segmentOutputPath(stableDir, 1), segmentOutputPath(stableDir, 2)]);
+    expect(spawned).toEqual([
+      segmentOutputPath(stableDir, 1, ".mp4"),
+      segmentOutputPath(stableDir, 2, ".mp4"),
+    ]);
     expect(completed).toEqual([1, 2]);
     // The skipped segment is still concatenated, in order.
     expect(concat).toHaveBeenCalledWith(
       [
-        segmentOutputPath(stableDir, 0),
-        segmentOutputPath(stableDir, 1),
-        segmentOutputPath(stableDir, 2),
+        segmentOutputPath(stableDir, 0, ".mp4"),
+        segmentOutputPath(stableDir, 1, ".mp4"),
+        segmentOutputPath(stableDir, 2, ".mp4"),
       ],
       join(fixtureRoot, "video-only.mp4"),
       undefined,
@@ -438,7 +525,7 @@ describe("runCaptureSegmentedStage", () => {
     // The probe handed in by the orchestrator is still closed on this path.
     expect(closeSession).toHaveBeenCalledWith(input.probeSession);
     expect(concat).toHaveBeenCalledWith(
-      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i)),
+      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i, ".mp4")),
       join(fixtureRoot, "video-only.mp4"),
       undefined,
       expect.anything(),
@@ -492,7 +579,7 @@ describe("runCaptureSegmentedStage", () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(captureFrame).not.toHaveBeenCalled();
     expect(concat).toHaveBeenCalledWith(
-      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i)),
+      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i, ".mp4")),
       join(fixtureRoot, "video-only.mp4"),
       undefined,
       expect.anything(),
@@ -620,6 +707,30 @@ describe("runCaptureSegmentedStage", () => {
     // The orchestrator falls through to the streaming plan on this result and
     // must not hand it the same session: the stage's finally has closed it.
     expect(closeCaptureSession.mock.calls.map((c) => c[0])).toContain(input.probeSession);
+  });
+
+  it("keeps a segment encoder failure when the page goes busy during close", async () => {
+    const input = fakeStageInput({ totalFrames: 2 });
+    await expect(
+      runCaptureSegmentedStage({
+        ...input,
+        segmentFrames: 2,
+        deps: {
+          captureFrame: async () => ({ buffer: Buffer.alloc(4) }),
+          spawnEncoder: async () => ({
+            writeFrame: async () => true,
+            close: async () => {
+              Object.assign(input.probeSession, {
+                pageUnresponsive: new PageScriptBusyError(5_000),
+              });
+              return { success: false, durationMs: 1, fileSize: 0, error: "disk full" };
+            },
+            getExitStatus: () => "error" as const,
+            getExitError: () => "disk full",
+          }),
+        },
+      }),
+    ).rejects.toThrow(/disk full/);
   });
 
   it("throws when a later encoder fails to close cleanly", async () => {
@@ -786,7 +897,7 @@ describe("runCaptureSegmentedStage", () => {
     // Segment 1 restarts from its first frame on the fresh session.
     expect(captured).toEqual([0, 1, 2, 3]);
     // The partial segment file is deleted so a later resume cannot see it.
-    expect(removed).toEqual([segmentOutputPath(join(fixtureRoot, "retry"), 1)]);
+    expect(removed).toEqual([segmentOutputPath(join(fixtureRoot, "retry"), 1, ".mp4")]);
     expect(next).toBe(2);
   });
 
@@ -1031,9 +1142,43 @@ describe("runCaptureSegmentedStage", () => {
     expect(perWorkerSessions.size).toBe(3);
     const concatInputs = concat.mock.calls[0]?.[0];
     expect(concatInputs).toEqual(
-      Array.from({ length: 7 }, (_, i) => segmentOutputPath(stableDir, i)),
+      Array.from({ length: 7 }, (_, i) => segmentOutputPath(stableDir, i, ".mp4")),
     );
   });
+
+  for (const phase of ["open", "capture"]) {
+    for (const other of [0, 1, null]) {
+      it(`reports a busy page only when every segment worker was busy at ${phase} (other: ${other})`, async () => {
+        const failure = (id: number) =>
+          id === other ? new Error("disk is full") : new PageScriptBusyError(5_000);
+        const caught = await runCaptureSegmentedStage({
+          ...fakeStageInput({ totalFrames: 6 }),
+          probeSession: null,
+          segmentFrames: 3,
+          segmentDir: join(fixtureRoot, `busy-${phase}-${other}`),
+          workerCount: 2,
+          sessionFactoryForWorker: (id: number) => ({
+            create: async () => {
+              if (phase === "open") throw failure(id);
+              return fakeSession(id);
+            },
+          }),
+          deps: {
+            spawnEncoder: async () => okEncoder(),
+            captureFrame: async (session: unknown) => {
+              throw failure((session as { id: number }).id);
+            },
+            closeSession: async () => {},
+          },
+        }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(isPageBusyOnly(caught)).toBe(other === null);
+        if (other !== null) expect(String(caught)).toContain("disk is full");
+      });
+    }
+  }
 
   // fails without the fix: the session that opened was closed before its mode was recorded.
   it("names the mode of a session that opened when another worker's failed to", async () => {
@@ -1660,7 +1805,7 @@ describe("runCaptureSegmentedStage with segmentVideoFrames", () => {
 
     expect(events).toEqual([
       "concat",
-      ...[0, 1, 2].map((i) => `remove ${segmentOutputPath(segmentDir, i)}`),
+      ...[0, 1, 2].map((i) => `remove ${segmentOutputPath(segmentDir, i, ".mp4")}`),
     ]);
   });
 
@@ -1677,7 +1822,7 @@ describe("runCaptureSegmentedStage with segmentVideoFrames", () => {
       deps: stageDeps({ removeFile: (path: string) => removed.push(path) }),
     });
 
-    expect(removed).toEqual([0, 1].map((i) => segmentOutputPath(segmentDir, i)));
+    expect(removed).toEqual([0, 1].map((i) => segmentOutputPath(segmentDir, i, ".mp4")));
   });
 
   it("a failed join removes no segment files", async () => {
@@ -1736,13 +1881,13 @@ describe("runCaptureSegmentedStage with segmentVideoFrames", () => {
         spawnEncoder: loggingEncoder([]),
         removeFile: (path: string) => {
           attempted.push(path);
-          if (path === segmentOutputPath(segmentDir, 0)) throw new Error("EPERM");
+          if (path === segmentOutputPath(segmentDir, 0, ".mp4")) throw new Error("EPERM");
         },
       }),
     });
 
     expect(result.success).toBe(true);
-    expect(attempted).toEqual([0, 1, 2].map((i) => segmentOutputPath(segmentDir, i)));
+    expect(attempted).toEqual([0, 1, 2].map((i) => segmentOutputPath(segmentDir, i, ".mp4")));
     expect(warnings).toEqual(["[Render] could not remove a joined segment file"]);
   });
 

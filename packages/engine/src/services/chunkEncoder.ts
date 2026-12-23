@@ -17,6 +17,8 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -72,8 +74,14 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.typ
 
 export const ENCODER_PRESETS = {
   draft: { preset: "ultrafast", quality: 28, codec: "h264" as const },
-  standard: { preset: "medium", quality: 18, codec: "h264" as const },
+  standard: { preset: "faster", quality: 18, codec: "h264" as const },
   high: { preset: "fast", quality: 15, codec: "h264" as const },
+};
+
+const H265_PRESETS: Record<keyof typeof ENCODER_PRESETS, string> = {
+  draft: "fast",
+  standard: "medium",
+  high: ENCODER_PRESETS.high.preset,
 };
 
 export type ChromaSubsampling = "420" | "444";
@@ -134,6 +142,7 @@ export interface MuxVideoWithAudioOptions extends Partial<
 async function shouldCopyAacSidecar(
   audioPath: string,
   options: MuxVideoWithAudioOptions | undefined,
+  signal?: AbortSignal,
 ) {
   if (options?.audioCodec === "aac" || isAacSidecar(audioPath)) return true;
 
@@ -141,11 +150,19 @@ async function shouldCopyAacSidecar(
   if (KNOWN_NON_AAC_AUDIO_EXTENSIONS.has(audioExtension)) return false;
 
   try {
-    const metadata = options?.audioContainer
-      ? await extractAudioMetadata(audioPath, { inputContainer: options.audioContainer })
+    const probeOptions =
+      options?.audioContainer || signal
+        ? {
+            ...(options?.audioContainer && { inputContainer: options.audioContainer }),
+            ...(signal && { signal }),
+          }
+        : undefined;
+    const metadata = probeOptions
+      ? await extractAudioMetadata(audioPath, probeOptions)
       : await extractAudioMetadata(audioPath);
     return metadata.audioCodec === "aac";
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     // Preserve the pre-existing fallback for invalid or unprobeable sidecars:
     // let the final ffmpeg transcode path surface the actionable mux error.
     return false;
@@ -191,6 +208,7 @@ export function getEncoderPreset(
   hdr?: { transfer: HdrTransfer },
   proresProfile: ProresProfile = "4444",
   chromaSubsampling: ChromaSubsampling = "420",
+  codec?: "h264" | "h265",
 ): EncoderPreset {
   const base = ENCODER_PRESETS[quality];
   if (format === "webm") {
@@ -207,14 +225,20 @@ export function getEncoderPreset(
   }
   if (hdr) {
     return {
-      preset: base.preset === "ultrafast" ? "fast" : base.preset,
+      preset: H265_PRESETS[quality],
       quality: base.quality,
       codec: "h265",
       pixelFormat: "yuv420p10le",
       hdr,
     };
   }
-  return { ...base, pixelFormat: chromaSubsampling === "444" ? "yuv444p" : "yuv420p" };
+  const effectiveCodec = codec ?? base.codec;
+  return {
+    preset: effectiveCodec === "h265" ? H265_PRESETS[quality] : base.preset,
+    quality: base.quality,
+    codec: effectiveCodec,
+    pixelFormat: chromaSubsampling === "444" ? "yuv444p" : "yuv420p",
+  };
 }
 
 // Re-export GPU utilities so existing consumers that import from chunkEncoder still work.
@@ -884,7 +908,7 @@ export async function muxVideoWithAudio(
   const outputExtension = extname(outputPath).toLowerCase();
   const isWebm = outputExtension === ".webm";
   const isMov = outputExtension === ".mov";
-  const shouldCopyAudio = isWebm ? false : await shouldCopyAacSidecar(audioPath, config);
+  const shouldCopyAudio = isWebm ? false : await shouldCopyAacSidecar(audioPath, config, signal);
   const args = [
     ...(config?.videoInputArgs ?? ["-i", videoPath]),
     ...localContainerInputArgs(config?.audioContainer),
@@ -1110,11 +1134,25 @@ export async function packageHls(
   };
 }
 
+function moveWithoutSecondCopy(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch {
+    // Rename cannot cross filesystems (EXDEV); copy, then drop the source.
+    copyFileSync(from, to);
+    try {
+      rmSync(from, { force: true });
+    } catch {
+      // The output is complete; a source that cannot be removed is only a leftover.
+    }
+  }
+}
+
 export async function applyFaststart(
   inputPath: string,
   outputPath: string,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">> & { consumeInput?: boolean },
   fps?: Fps,
   onSecondsWritten?: (seconds: number) => void,
 ): Promise<MuxResult> {
@@ -1122,7 +1160,10 @@ export async function applyFaststart(
   // WebM and MOV don't need it — skip the re-mux.
   if (/\.(webm|mov)$/i.test(outputPath)) {
     if (inputPath !== outputPath) {
-      copyFileSync(toWin32LongPath(inputPath), toWin32LongPath(outputPath));
+      const from = toWin32LongPath(inputPath);
+      const to = toWin32LongPath(outputPath);
+      if (config?.consumeInput) moveWithoutSecondCopy(from, to);
+      else copyFileSync(from, to);
     }
     return { success: true, outputPath, durationMs: 0 };
   }

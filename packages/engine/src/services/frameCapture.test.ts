@@ -358,6 +358,34 @@ describe("classifyPageError", () => {
     expect(session.scriptLoadCauses?.map((cause) => cause.origin)).toEqual(["remote", "remote"]);
   });
 
+  it("forwards page console lines and page errors without URL queries", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { session, pageListeners } = await listenedSession();
+      const gif =
+        "https://cdn.example.com/media/g.gif?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+      pageListeners.get("console")?.({
+        type: () => "warn",
+        text: () =>
+          `[hyperframes] unreadable GIF: ${gif}, a GIF set by a script or a variable that this page cannot read`,
+        location: () => ({ url: "" }),
+      });
+      pageListeners.get("pageerror")?.(new Error(`Error: could not load ${gif} for the scene`));
+
+      const shown = [
+        ...stderr.mock.calls.map((call) => call.join(" ")),
+        ...session.browserConsoleBuffer,
+      ];
+      expect(shown).toHaveLength(4);
+      for (const line of shown) {
+        expect(line).toContain("https://cdn.example.com/media/g.gif?…");
+        expect(line).not.toMatch(/Signature=SIGVALUE|Key-Pair-Id=K|Expires=1767/);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("still fails fast on a blocked integrity check whose URL is long", async () => {
     const { session, pageListeners } = await listenedSession();
     const url = `https://cdn.example.com/lib.js?signature=${"s".repeat(1_900)}`;
@@ -972,6 +1000,29 @@ describe("pollHfReady", () => {
     await expect(pollHfReady(page, 60_000)).rejects.toThrow(startupError);
   });
 
+  it("codes a composition-script startup throw as COMPOSITION_SCRIPT_FAILED and leaves runtime throws uncoded", async () => {
+    const compositionError =
+      "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
+      "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)].";
+    const page = {
+      evaluate: async (expr: unknown) =>
+        String(expr).includes("__hfStartupError") ? compositionError : null,
+    } as unknown as Parameters<typeof pollHfReady>[0];
+
+    const caught = await pollHfReady(page, 60_000).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error & { code?: string }).code).toBe("COMPOSITION_SCRIPT_FAILED");
+
+    const runtimeOnly = "HyperFrames runtime failed: TypeError: boom";
+    const runtimePage = {
+      evaluate: async (expr: unknown) =>
+        String(expr).includes("__hfStartupError") ? runtimeOnly : null,
+    } as unknown as Parameters<typeof pollHfReady>[0];
+    const runtimeCaught = await pollHfReady(runtimePage, 60_000).catch((error: unknown) => error);
+    expect(runtimeCaught).toBeInstanceOf(Error);
+    expect((runtimeCaught as Error & { code?: string }).code).toBeUndefined();
+  });
+
   describe("when one answer from the page outlasts the timeout", () => {
     const TIMEOUT_MS = 45_000;
     const notReadyDiag = {
@@ -1023,6 +1074,54 @@ describe("pollHfReady", () => {
         "runtime failed",
       );
     });
+  });
+
+  it("backs off adaptively from 10ms up to intervalMs instead of sleeping the full interval on fast readiness", async () => {
+    vi.useFakeTimers();
+    try {
+      const pollTimes: number[] = [];
+      const start = Date.now();
+      const page = {
+        evaluate: async () => {
+          const elapsed = Date.now() - start;
+          pollTimes.push(elapsed);
+          return elapsed >= 25;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+
+      const done = pollHfReady(page, 5_000);
+      await vi.advanceTimersByTimeAsync(150);
+      await done;
+
+      // Polls at 0ms, 10ms, 30ms — resolves at 30ms instead of waiting 100ms.
+      expect(pollTimes).toEqual([0, 10, 30]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps adaptive backoff at intervalMs for slow-booting pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const pollTimes: number[] = [];
+      const start = Date.now();
+      const page = {
+        evaluate: async () => {
+          const elapsed = Date.now() - start;
+          pollTimes.push(elapsed);
+          return elapsed >= 250;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+
+      const done = pollHfReady(page, 5_000);
+      await vi.advanceTimersByTimeAsync(400);
+      await done;
+
+      // 0 -> +10 (10) -> +20 (30) -> +40 (70) -> +80 (150) -> +100 (250)
+      expect(pollTimes).toEqual([0, 10, 30, 70, 150, 250]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

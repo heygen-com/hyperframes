@@ -5,12 +5,12 @@
  * Auto-detects optimal worker count based on CPU/memory.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { join, resolve } from "path";
-import { getHeapStatistics } from "v8";
 
 import {
   createCaptureSession,
@@ -32,22 +32,18 @@ import { retainCapturePerf } from "./pageTextBounds.js";
 import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
-import { ABSOLUTE_MAX_WORKERS } from "../utils/workerLimits.js";
-import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
+import { MIN_WORKERS, calculateOptimalWorkers, workersWithinMemory } from "./workerSizing.js";
+import type { EngineConfig } from "../config.js";
 import { assertSwiftShader, NoWebGlContextError } from "../utils/assertSwiftShader.js";
 import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
-import {
-  cpuBudget,
-  getCgroupCpuLimit,
-  getSystemTotalMb,
-  hostCpuCount,
-  usableCpuCount,
-} from "./systemMemory.js";
+import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
+  causedByStop,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
 import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
@@ -141,68 +137,21 @@ export interface ParallelWorkerPhaseDiagnostic {
   readStep?: () => string | undefined;
 }
 
-export interface WorkerSizingConfig extends Partial<
-  Pick<
-    EngineConfig,
-    "concurrency" | "coresPerWorker" | "minParallelFrames" | "largeRenderThreshold"
-  >
-> {
-  /**
-   * Relative per-frame capture cost for auto worker sizing. Values above 1
-   * represent compositions that put more CPU pressure on each Chrome worker
-   * than a plain DOM screenshot. Explicit --workers requests ignore this hint.
-   */
-  captureCostMultiplier?: number;
-  /** CPU cores and browser memory one worker used at calibration, frames drawn. They only raise the contention cap. */
-  measuredCoresPerWorker?: number;
-  measuredBrowserRssMb?: number;
-  /** macOS, hardware GPU, screenshot frames written to disk (not streamed through this process). */
-  appleGpuDiskCapture?: boolean;
-}
+export {
+  calculateOptimalWorkers,
+  computeWorkerSizing,
+  type WorkerSizing,
+  type WorkerSizingBound,
+  type WorkerSizingConfig,
+} from "./workerSizing.js";
 
 type WorkerBrowserPoolDecision = {
   parallel?: boolean;
 };
 
-// System-memory budget per parallel worker. Each worker is a full Chrome
-// process (SwiftShader compositor + raster threads) plus its share of parent-
-// process frame buffering — the old 256MB figure was ~6× under a measured
-// Chrome-under-capture RSS and let memory-constrained hosts overcommit (wild
-// 16GB black-slab report; 0.7.66 heap-OOM report on 24GB with 6 auto workers).
-const MEMORY_PER_WORKER_MB = 1536;
-/** Share of the machine's (or container's) memory the capture browsers may take together. */
-const WORKER_MEMORY_SHARE = 0.5;
 /** Share of total memory the capture browsers may reach together before the pool stops itself. */
 const CAPTURE_MEMORY_STOP_SHARE = 0.75;
-// Parent-process V8 heap the coordinator itself needs regardless of worker
-// count (compile artifacts, puppeteer sessions, encoder state).
-const HEAP_RESERVED_MB = 1024;
-// Parent heap per worker, by --trace-gc in a 10 GB container (10-28): 21 MB on a short film, 228 MB on a 1080×1920
-// video-heavy one (427 → 1,110 MB from 1 to 4 workers). 320 keeps 1.4× over that; `--workers N` still overrides.
-const HEAP_PER_WORKER_MB = 320;
-// The desktop app keeps the old figure: its 4,192 MB heap is where 5 workers ran out (#5149). A packaged app runs the
-// CLI on its own plain Node, so it is known by the client tag it sets on every CLI call, or by Electron itself.
-const DESKTOP_HEAP_PER_WORKER_MB = 640;
-const inDesktopApp = () =>
-  Boolean(process.versions.electron) || /^desktop\//.test(process.env.HYPERFRAMES_CLIENT ?? "");
-// Apple-GPU disk capture measured ~15-25 MB parent heap per worker; 14 cores kept gaining to 8.
-const APPLE_DISK_HEAP_PER_WORKER_MB = 128;
-const APPLE_DISK_CORES_PER_WORKER = 1.75;
-const APPLE_DISK_MAX_WORKERS = 8;
-const MIN_WORKERS = 1;
 const MAX_WORKER_DIAGNOSTIC_LINES = 8;
-// `auto` concurrency picks this many workers as the upper bound. Bumped
-// from a hardcoded 6 → CPU-scaled value (floor(cpuCount/8), floor at 6,
-// ceiling at 16) in hf#732 follow-up. Rationale: the prior fixed cap of 6
-// left ~90 cores idle on the validation host and forced users to pass
-// `--workers N` to opt in. Now `auto` matches what a thoughtful operator
-// would pick by hand. The /8 divisor leaves headroom for each Chrome
-// worker's SwiftShader compositor + the shader-blend thread pool, both of
-// which are themselves CPU-heavy.
-function defaultSafeMaxWorkers(): number {
-  return Math.max(6, Math.min(16, Math.floor(usableCpuCount() / 8)));
-}
-const MIN_FRAMES_PER_WORKER = 30;
 
 // Every parallel worker gets its own browser: pages in one browser share six
 // connections to the file server, which a media-heavy page holds (#5548), and
@@ -322,196 +271,17 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
+  errors.filter(
+    ({ failure }) =>
+      failure?.kind !== "cancelled" || (signal && !causedByStop(failure.cause, signal)),
+  );
+
+export function formatPoolFailure(errors: WorkerResult[], causes = ownFailures(errors)): string {
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
   return `${causes.map(formatWorkerFailure).join("; ")} (${peers} stopped after this failure)`;
-}
-
-/** Which constraint produced the final auto-sized worker count. */
-export type WorkerSizingBound =
-  | "explicit"
-  | "too_few_frames"
-  | "cpu"
-  | "memory"
-  | "frames"
-  | "max_workers"
-  | "min_parallel_floor"
-  | "contention"
-  | "heap";
-
-/**
- * Full provenance of a worker-sizing decision. Threaded into render
- * observability/telemetry so fleet data can answer "why N workers?" and
- * "would the heap budget have prevented this OOM?" without a repro.
- */
-export interface WorkerSizing {
-  workers: number;
-  boundBy: WorkerSizingBound;
-  cpuBasedWorkers: number;
-  memoryBasedWorkers: number;
-  frameBasedWorkers: number;
-  effectiveMaxWorkers: number;
-  /**
-   * How many workers the parent process's V8 heap can feed (see
-   * HEAP_PER_WORKER_MB); auto sizing never exceeds it.
-   */
-  heapBasedWorkers: number;
-  /** V8 `heap_size_limit` for the parent process, MB. */
-  heapLimitMb: number;
-  totalMemoryMb: number;
-  cpuCount: number;
-  captureCostMultiplier: number;
-  /** true when the chosen count exceeds the heap budget (only an explicit request can). */
-  exceedsHeapAdvisory: boolean;
-}
-
-/**
- * Compute the auto worker count together with the full sizing provenance.
- * `calculateOptimalWorkers` is the thin legacy wrapper returning `.workers`.
- */
-// The branch count is the decision provenance itself — each if records WHICH
-// constraint bound, which is the entire point of the function.
-// fallow-ignore-next-line complexity
-export function computeWorkerSizing(
-  totalFrames: number,
-  requested?: number,
-  config?: WorkerSizingConfig,
-): WorkerSizing {
-  const cpuCount = usableCpuCount();
-  // Use total memory instead of free memory — macOS reports misleadingly low
-  // freemem() because it aggressively caches files in "inactive" memory that
-  // is immediately reclaimable.
-  const totalMemoryMb = getSystemTotalMb();
-  const heapLimitMb = Math.round(getHeapStatistics().heap_size_limit / (1024 * 1024));
-  const appleDisk = config?.appleGpuDiskCapture === true;
-  const heapBasedWorkers = Math.max(
-    1,
-    Math.floor(
-      (heapLimitMb - HEAP_RESERVED_MB) /
-        (appleDisk
-          ? APPLE_DISK_HEAP_PER_WORKER_MB
-          : inDesktopApp()
-            ? DESKTOP_HEAP_PER_WORKER_MB
-            : HEAP_PER_WORKER_MB),
-    ),
-  );
-  // A CPU quota (docker --cpus) bounds workers at its whole CPUs: at 3.5, 3 beat 2 and 4 (johnny, 10-28).
-  const cpuQuota = getCgroupCpuLimit();
-  const cpuBasedWorkers = Math.max(
-    1,
-    cpuQuota === null ? cpuCount - 2 : Math.min(cpuCount - 2, Math.floor(cpuQuota)),
-  );
-  const memoryBasedWorkers = Math.max(
-    1,
-    Math.floor((totalMemoryMb * WORKER_MEMORY_SHARE) / MEMORY_PER_WORKER_MB),
-  );
-  const frameBasedWorkers = Math.floor(totalFrames / MIN_FRAMES_PER_WORKER);
-  const captureCostMultiplier = Math.max(1, config?.captureCostMultiplier ?? 1);
-
-  const base = {
-    cpuBasedWorkers,
-    memoryBasedWorkers,
-    frameBasedWorkers,
-    heapBasedWorkers,
-    heapLimitMb,
-    totalMemoryMb,
-    cpuCount,
-    captureCostMultiplier,
-  };
-  const finish = (workers: number, boundBy: WorkerSizingBound, effectiveMaxWorkers: number) => ({
-    workers,
-    boundBy,
-    effectiveMaxWorkers,
-    ...base,
-    exceedsHeapAdvisory: workers > heapBasedWorkers,
-  });
-
-  if (requested !== undefined) {
-    return finish(
-      Math.max(MIN_WORKERS, Math.min(ABSOLUTE_MAX_WORKERS, requested)),
-      "explicit",
-      ABSOLUTE_MAX_WORKERS,
-    );
-  }
-
-  // Resolve effective values: config overrides → DEFAULT_CONFIG fallback.
-  const effectiveMaxWorkers = (() => {
-    const concurrency = config?.concurrency ?? DEFAULT_CONFIG.concurrency;
-    if (concurrency !== "auto") {
-      return Math.max(MIN_WORKERS, Math.min(ABSOLUTE_MAX_WORKERS, Math.floor(concurrency)));
-    }
-    return appleDisk
-      ? Math.max(defaultSafeMaxWorkers(), APPLE_DISK_MAX_WORKERS)
-      : defaultSafeMaxWorkers();
-  })();
-  const configuredCoresPerWorker = config?.coresPerWorker ?? DEFAULT_CONFIG.coresPerWorker;
-  const effectiveCoresPerWorker =
-    appleDisk && configuredCoresPerWorker === DEFAULT_CONFIG.coresPerWorker
-      ? APPLE_DISK_CORES_PER_WORKER
-      : configuredCoresPerWorker;
-  const effectiveMinParallelFrames = config?.minParallelFrames ?? DEFAULT_CONFIG.minParallelFrames;
-  const effectiveLargeRenderThreshold =
-    config?.largeRenderThreshold ?? DEFAULT_CONFIG.largeRenderThreshold;
-
-  if (totalFrames < MIN_FRAMES_PER_WORKER * 2) {
-    return finish(1, "too_few_frames", effectiveMaxWorkers);
-  }
-
-  const optimal = Math.min(cpuBasedWorkers, memoryBasedWorkers, frameBasedWorkers);
-  const optimalBound: WorkerSizingBound =
-    optimal === cpuBasedWorkers ? "cpu" : optimal === memoryBasedWorkers ? "memory" : "frames";
-  const minWorkersForJob = totalFrames >= effectiveMinParallelFrames ? 2 : MIN_WORKERS;
-  let finalWorkers = Math.max(minWorkersForJob, Math.min(effectiveMaxWorkers, optimal));
-  let boundBy: WorkerSizingBound =
-    finalWorkers === optimal
-      ? optimalBound
-      : finalWorkers === effectiveMaxWorkers && effectiveMaxWorkers < optimal
-        ? "max_workers"
-        : "min_parallel_floor";
-
-  // Adaptive scaling: cap workers for large or expensive renders to prevent
-  // CPU contention. Each Chrome process (with SwiftShader) is CPU-heavy; too
-  // many concurrent captures can starve the compositor and surface as CDP
-  // protocol timeouts. Scale proportionally to CPU count and composition cost.
-  const weightedFrames = totalFrames * captureCostMultiplier;
-  const contentionThreshold = Math.max(
-    effectiveMinParallelFrames,
-    Math.floor(effectiveLargeRenderThreshold / 3),
-  );
-  if (totalFrames >= effectiveLargeRenderThreshold || weightedFrames >= contentionThreshold) {
-    const weightedCoresPerWorker = effectiveCoresPerWorker * captureCostMultiplier;
-    // Cost can't tell one thread from every core, so a page that measured few cores gets back workers it took away.
-    const cpuScaledMax = Math.max(
-      MIN_WORKERS,
-      Math.floor(cpuCount / weightedCoresPerWorker),
-      workersWithinMemory(
-        Math.ceil(cpuBudget() / Math.max(1, config?.measuredCoresPerWorker ?? Infinity)),
-        config?.measuredBrowserRssMb,
-      ),
-    );
-    if (finalWorkers > cpuScaledMax) {
-      finalWorkers = cpuScaledMax;
-      boundBy = "contention";
-    }
-  }
-
-  if (finalWorkers > heapBasedWorkers) {
-    finalWorkers = heapBasedWorkers;
-    boundBy = "heap";
-  }
-
-  return finish(finalWorkers, boundBy, effectiveMaxWorkers);
-}
-
-export function calculateOptimalWorkers(
-  totalFrames: number,
-  requested?: number,
-  config?: WorkerSizingConfig,
-): number {
-  return computeWorkerSizing(totalFrames, requested, config).workers;
 }
 
 export function distributeFrames(
@@ -581,17 +351,6 @@ export function distributeFramesInterleaved(
     });
   }
   return tasks;
-}
-
-/** Workers whose browsers fit the memory share, at the RSS one browser measured with the page loaded. */
-function workersWithinMemory(
-  requested: number,
-  browserRssMb: number | undefined,
-  totalMemoryMb: number = getSystemTotalMb(),
-): number {
-  if (browserRssMb === undefined || browserRssMb <= 0) return requested;
-  const fit = Math.floor((totalMemoryMb * WORKER_MEMORY_SHARE) / browserRssMb);
-  return Math.max(MIN_WORKERS, Math.min(requested, fit));
 }
 
 /**
@@ -690,7 +449,7 @@ export function withParallelWorkerDeadline<T>(
 ): Promise<T> {
   if (signal?.aborted) {
     promise.catch(() => {});
-    return Promise.reject(new Error("Parallel worker cancelled"));
+    return Promise.reject(new Error("Parallel worker cancelled", { cause: signal.reason }));
   }
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -700,7 +459,7 @@ export function withParallelWorkerDeadline<T>(
     };
     const onAbort = () => {
       cleanup();
-      reject(new Error("Parallel worker cancelled"));
+      reject(new Error("Parallel worker cancelled", { cause: signal?.reason }));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     if (timeoutMs > 0) {
@@ -741,6 +500,23 @@ function resolveParallelWorkerTimeoutMs(enabled: boolean): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 }
 
+function createStepBoxReader(box: { current?: string }): () => string | undefined {
+  return () => box.current;
+}
+
+function createSessionStepReader(session: CaptureSession): {
+  readStep: () => string | undefined;
+  detach: () => void;
+} {
+  let active: CaptureSession | undefined = session;
+  return {
+    readStep: () => active?.captureStep,
+    detach: () => {
+      active = undefined;
+    },
+  };
+}
+
 // fallow-ignore-next-line complexity
 async function captureFrameRange(
   session: CaptureSession,
@@ -757,6 +533,7 @@ async function captureFrameRange(
   diagnosticFor: (phase: ParallelWorkerPhase, frameIndex?: number) => ParallelWorkerPhaseDiagnostic,
   onWorkerPhase: ((diagnostic: ParallelWorkerPhaseDiagnostic) => void) | undefined,
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
+  readStep?: () => string | undefined,
 ): Promise<number> {
   let framesCaptured = 0;
   const outputOffset = task.outputFrameOffset ?? 0;
@@ -766,7 +543,7 @@ async function captureFrameRange(
     frameIndex: number,
     operation: () => Promise<T>,
   ): Promise<T> => {
-    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep: () => session.captureStep };
+    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep };
     if (framesCaptured === 0) onWorkerPhase?.(diagnostic);
     onWorkerOperation?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
@@ -795,7 +572,7 @@ async function captureFrameRange(
     const dbgWin = 40 * stride;
     let prev: { idx: number; encodeResult: Promise<Buffer> } | null = null;
     for (const i of taskFrameIndices(task)) {
-      if (signal?.aborted) throw new Error("Parallel worker cancelled");
+      if (signal?.aborted) throw new Error("Parallel worker cancelled", { cause: signal?.reason });
       const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
       if (dbg && i < task.startFrame + dbgWin) {
         console.error(`[par:w${task.workerId}] +${Date.now() - dbgT0}ms produce ${i} start`);
@@ -843,7 +620,7 @@ async function captureFrameRange(
     return framesCaptured;
   }
   for (const i of taskFrameIndices(task)) {
-    if (signal?.aborted) throw new Error("Parallel worker cancelled");
+    if (signal?.aborted) throw new Error("Parallel worker cancelled", { cause: signal?.reason });
     const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
     const fileFrameIdx = i - outputOffset;
 
@@ -973,7 +750,7 @@ async function psnrForDiskSample(
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
-        `frame ${idx}): ${err instanceof Error ? err.message : String(err)}`,
+        `frame ${idx}): ${terminalText(err instanceof Error ? err.message : String(err))}`,
     );
     return null;
   };
@@ -1059,6 +836,7 @@ async function executeWorkerTask(
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
   dropToOneWorker?: () => boolean,
+  skipGpuCheck?: boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -1067,6 +845,7 @@ async function executeWorkerTask(
   if (!existsSync(task.outputDir)) mkdirSync(task.outputDir, { recursive: true });
 
   let session: CaptureSession | null = null;
+  let stepReader: ReturnType<typeof createSessionStepReader> | null = null;
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
   let frameCaptureMode: CaptureSession["captureMode"] | undefined;
@@ -1129,34 +908,34 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    let initStep: string | undefined;
+    const initStep: { current?: string } = {};
     await runPhase(
       "session_init",
       async () => {
         // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-          initStep = "GPU check";
+        if (!skipGpuCheck && shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep.current = "GPU check";
           await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
         }
-        initStep = "page load";
+        initStep.current = "page load";
         await initializeSession(activeSession);
         captureMode = activeSession.captureMode;
         launchCaptureMode = activeSession.launchCaptureMode;
         if (onLoaded) {
-          initStep = "memory fit";
+          initStep.current = "memory fit";
           await onLoaded(activeSession);
         }
         if (preparation) {
-          initStep = "session preparation";
+          initStep.current = "session preparation";
           await preparation.prepare(activeSession, task.workerId);
         }
         prepared = true;
         if (gate) {
-          initStep = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          initStep.current = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
           await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
         }
       },
-      () => initStep,
+      createStepBoxReader(initStep),
     );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
@@ -1164,6 +943,7 @@ async function executeWorkerTask(
       () =>
         `[par:w${task.workerId}] init done (mode=${session?.captureMode} workerEncode=${session?.workerEncodeEnabled === true})`,
     );
+    stepReader = createSessionStepReader(activeSession);
     framesCaptured = await captureFrameRange(
       activeSession,
       task,
@@ -1178,6 +958,7 @@ async function executeWorkerTask(
       diagnosticFor,
       onWorkerPhase,
       onWorkerOperation,
+      stepReader.readStep,
     );
 
     await verifyDiskDrawElementSamples(activeSession, task, Boolean(onFrameBuffer));
@@ -1235,6 +1016,7 @@ async function executeWorkerTask(
       failure,
     };
   } finally {
+    stepReader?.detach();
     onCaptureEnded?.();
     if (session) await closeCaptureSession(session).catch(() => {});
   }
@@ -1296,6 +1078,7 @@ export interface ParallelCaptureHooks {
   onSessionUnprepared?: (workerId: number) => void;
   /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 interface SessionPreparation {
@@ -1509,7 +1292,7 @@ async function measureDrawnRssMb(
     join(workDir, "memory-probe"),
     { ...options, onMemorySample: undefined },
     null,
-    { ...config, enableBrowserPool: false },
+    { ...config, enableBrowserPool: false, staticFrameDedup: false },
   );
   const measured = launch.then(async (session) => {
     await initializeSession(session);
@@ -1539,9 +1322,11 @@ function parallelKnownBrowserRssMb(
   hooks: ParallelCaptureHooks | undefined,
   config: Partial<EngineConfig> | undefined,
 ): number | undefined {
-  return !hooks?.verifyFirstSession && config?.allowNoWebGlFallback !== true
-    ? hooks?.knownBrowserRssMb
-    : undefined;
+  const needsWorker0GpuCheck =
+    config?.allowNoWebGlFallback === true &&
+    shouldVerifyWorkerGpu(0, config) &&
+    hooks?.knownSoftwareGpuVerified !== true;
+  return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
 }
 
 export async function executeParallelCapture(
@@ -1567,32 +1352,24 @@ export async function executeParallelCapture(
 
   for (const task of tasks) workerProgress.set(task.workerId, 0);
 
+  const reportProgress = (
+    extra: { landedFrame?: LandedFrame; latestWorkerPhase?: ParallelWorkerPhaseDiagnostic } = {},
+  ) =>
+    onProgress?.({
+      totalFrames,
+      capturedFrames: Array.from(workerProgress.values()).reduce((a, b) => a + b, 0),
+      activeWorkers: tasks.length,
+      workerProgress: new Map(workerProgress),
+      ...extra,
+    });
   const onFrameCaptured = (workerId: number, _frameIndex: number, landedFrame?: LandedFrame) => {
     const current = workerProgress.get(workerId) || 0;
     workerProgress.set(workerId, current + 1);
-
-    if (onProgress) {
-      const capturedFrames = Array.from(workerProgress.values()).reduce((a, b) => a + b, 0);
-      onProgress({
-        totalFrames,
-        capturedFrames,
-        activeWorkers: tasks.length,
-        workerProgress: new Map(workerProgress),
-        ...(landedFrame && { landedFrame }),
-      });
-    }
+    reportProgress(landedFrame && { landedFrame });
   };
   const onWorkerPhase = (diagnostic: ParallelWorkerPhaseDiagnostic) => {
     workerPhases.set(diagnostic.workerId, diagnostic);
-    if (!onProgress) return;
-    const capturedFrames = Array.from(workerProgress.values()).reduce((a, b) => a + b, 0);
-    onProgress({
-      totalFrames,
-      capturedFrames,
-      activeWorkers: tasks.length,
-      workerProgress: new Map(workerProgress),
-      latestWorkerPhase: diagnostic,
-    });
+    reportProgress({ latestWorkerPhase: diagnostic });
   };
 
   const parallel = tasks.length > 1;
@@ -1663,6 +1440,7 @@ export async function executeParallelCapture(
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
       () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      hooks?.knownSoftwareGpuVerified === true,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );
@@ -1697,7 +1475,8 @@ export async function executeParallelCapture(
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const errorMessages = formatPoolFailure(errors);
+    const causes = ownFailures(errors, workerSignal);
+    const errorMessages = formatPoolFailure(errors, causes);
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
@@ -1710,6 +1489,10 @@ export async function executeParallelCapture(
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
+      pageBusy:
+        !poolReason &&
+        causes.length > 0 &&
+        causes.every((result) => isPageBusyOnly(result.failure)),
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),

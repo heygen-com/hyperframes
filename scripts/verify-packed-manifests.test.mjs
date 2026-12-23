@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 import {
@@ -16,12 +25,17 @@ import {
   listPackedExportContracts,
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
+  listUndeclaredPackageImports,
   listPackedRemoteCssUrls,
   listPackedTestFiles,
+  mapWithConcurrency,
+  measureDirectoryBytes,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
+  runConsumerChecks,
   verifyCliLicense,
+  verifyPackedWorkspace,
 } from "./verify-packed-manifests.mjs";
 
 const TSC = join(import.meta.dirname, "..", "node_modules", "typescript", "bin", "tsc");
@@ -329,6 +343,43 @@ describe("packed manifest verifier", () => {
     );
   });
 
+  // fails without the fix: a published entry imported the S3 SDK, which its manifest listed only as a dev dependency.
+  it("names each statically imported package the packed JavaScript uses without declaring it, while skipping lazy dynamic imports", () => {
+    withPackedFiles(
+      {
+        "dist/s3.js": [
+          'import { S3Client } from "@aws-sdk/client-s3";',
+          'import { readFile } from "node:fs/promises";',
+          'import { join } from "path";',
+          'import { core } from "@hyperframes/core/fonts";',
+          'import { self } from "@hyperframes/producer/s3";',
+          'import { lazy } from "./lazy.js";',
+          'const optional = await import("sharp");',
+          'const lazyCloud = await import("@hyperframes/aws-lambda/sdk");',
+          'const lazyBrowser = await import("puppeteer");',
+          "",
+        ].join("\n"),
+        "dist/lazy.js": 'export { vi } from "vitest";\n',
+      },
+      ["dist/s3.js", "dist/lazy.js"],
+      (tarball, packedFiles) => {
+        const manifest = {
+          name: "@hyperframes/producer",
+          dependencies: { "@hyperframes/core": "0.10.25" },
+          peerDependencies: { sharp: "*" },
+          devDependencies: { "@aws-sdk/client-s3": "^3", vitest: "^3" },
+        };
+        assert.deepEqual(listUndeclaredPackageImports(tarball, packedFiles, manifest), [
+          "dist/s3.js:1 imports @aws-sdk/client-s3",
+          "dist/lazy.js:1 imports vitest",
+        ]);
+        manifest.peerDependencies["@aws-sdk/client-s3"] = "^3";
+        manifest.optionalDependencies = { vitest: "^3" };
+        assert.deepEqual(listUndeclaredPackageImports(tarball, packedFiles, manifest), []);
+      },
+    );
+  });
+
   it("passes explicit relative JavaScript imports whose target is packed", () => {
     withPackedFiles(
       {
@@ -482,37 +533,44 @@ const server = createServer((req, res) => {
 server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
 `;
 
-function packTarball(dir, name, version) {
+function packTarball(dir, name, version, dependencies = {}) {
   const pkgDir = join(dir, `${name}-${version}`, "package");
   mkdirSync(pkgDir, { recursive: true });
-  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version }));
+  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version, dependencies }));
   const file = join(dir, `${name}-${version}.tgz`);
   execFileSync("tar", ["-czf", file, "-C", dirname(pkgDir), "package"]);
   return readFileSync(file);
 }
 
-/** `versions`: version -> { daysOld, served }; a version not served lists but its tarball 404s. */
-async function withRegistry(name, versions, run) {
+/** `versions`: version -> { daysOld, served, dependencies }; a version not served lists but its tarball 404s. */
+function withRegistry(name, versions, run) {
+  return withPackages({ [name]: versions }, run);
+}
+
+/** `packages`: name -> versions, as `withRegistry` takes them. */
+async function withPackages(packages, run) {
   const dir = mkdtempSync(join(tmpdir(), "fake-registry-"));
   const tarballs = {};
-  const packument = { name, "dist-tags": {}, versions: {}, time: {} };
-  for (const [version, { daysOld, served }] of Object.entries(versions)) {
-    const tgz = packTarball(dir, name, version);
-    const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
-    const path = `${name}/-/${name}-${version}.tgz`;
-    if (served) tarballs[path] = tgz;
-    packument.versions[version] = {
-      name,
-      version,
-      dist: { tarball: `{{origin}}/${path}`, integrity },
-    };
-    packument.time[version] = new Date(Date.now() - daysOld * 86_400_000).toISOString();
-    packument["dist-tags"].latest = version;
+  const packuments = {};
+  for (const [name, versions] of Object.entries(packages)) {
+    const packument = { name, "dist-tags": {}, versions: {}, time: {} };
+    for (const [version, { daysOld, served, dependencies = {} }] of Object.entries(versions)) {
+      const tgz = packTarball(dir, name, version, dependencies);
+      const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+      const path = `${name}/-/${name}-${version}.tgz`;
+      if (served) tarballs[path] = tgz;
+      packument.versions[version] = {
+        name,
+        version,
+        dependencies,
+        dist: { tarball: `{{origin}}/${path}`, integrity },
+      };
+      packument.time[version] = new Date(Date.now() - daysOld * 86_400_000).toISOString();
+      packument["dist-tags"].latest = version;
+    }
+    packuments[name] = JSON.stringify(packument);
   }
-  const worker = new Worker(REGISTRY, {
-    eval: true,
-    workerData: { packuments: { [name]: JSON.stringify(packument) }, tarballs },
-  });
+  const worker = new Worker(REGISTRY, { eval: true, workerData: { packuments, tarballs } });
   try {
     const port = await new Promise((resolve) => worker.once("message", resolve));
     return await run(`http://127.0.0.1:${port}`, dir);
@@ -543,6 +601,38 @@ describe("ageBlockedPackages", () => {
     const unpaired = `error: No version matching "^1.1.0" found for specifier "fake-dep" (blocked by minimum-release-age: 86400 seconds)\n`;
     assert.equal(ageBlockedPackages(unpaired), null);
     assert.equal(ageBlockedPackages("error: fake-dep@^9.0.0 failed to resolve\n"), null);
+  });
+
+  it("adds a package that only the allowed ones pulled in", () => {
+    const first =
+      blockedBy("^3.1193.0", "@aws-sdk/core", "@aws-sdk/core", "^3.1193.0") +
+      blockedBy("^3.1193.0", "@aws-sdk/client-s3", "@aws-sdk/client-s3", "^3.1193.0");
+    const allowed = ageBlockedPackages(first);
+    assert.deepEqual(allowed, ["@aws-sdk/core", "@aws-sdk/client-s3"]);
+    const second = blockedBy(
+      "^3.1193.0",
+      "@aws-sdk/token-providers",
+      "@aws-sdk/token-providers",
+      "^3.1193.0",
+    );
+    assert.deepEqual(ageBlockedPackages(second, allowed), [
+      "@aws-sdk/core",
+      "@aws-sdk/client-s3",
+      "@aws-sdk/token-providers",
+    ]);
+  });
+
+  it("names none when bun blocks only packages already allowed", () => {
+    const again = blockedBy("^3.1193.0", "@aws-sdk/core", "@aws-sdk/core", "^3.1193.0");
+    assert.equal(ageBlockedPackages(again, ["@aws-sdk/core"]), null);
+  });
+
+  it("lists each package once", () => {
+    const stderr =
+      blockedBy("^1.1.0", "fake-dep", "fake-dep", "^1.1.0") +
+      blockedBy("^1.1.0", "fake-dep", "fake-dep", "^1.1.0") +
+      blockedBy("^2.0.1", "@scope/pkg", "@scope/pkg", "^2.0.1");
+    assert.deepEqual(ageBlockedPackages(stderr, ["@scope/pkg"]), ["@scope/pkg", "fake-dep"]);
   });
 });
 
@@ -585,6 +675,19 @@ describe("packed consumer install", () => {
     }
   });
 
+  it("allows a fresh package that only an allowed fresh package pulls in", async () => {
+    const fresh = { daysOld: 1 / 24, served: true };
+    const packages = {
+      "fake-dep": { "1.1.0": { ...fresh, dependencies: { "fake-inner": "^2.0.0" } } },
+      "fake-inner": { "2.0.0": fresh },
+    };
+    const installed = await withPackages(packages, (registry, dir) => {
+      install(registry, dir, { "fake-dep": "^1.1.0" });
+      return existsSync(join(dir, "consumer", "node_modules", "fake-inner", "package.json"));
+    });
+    assert.equal(installed, true);
+  });
+
   it("still fails on a package the registry does not have", async () => {
     const versions = { "1.0.0": { daysOld: 10, served: true } };
     await withRegistry("fake-dep", versions, (registry, dir) =>
@@ -603,5 +706,181 @@ describe("keepPackedTarballs", () => {
     assert.deepEqual(readdirSync(to), ["a-1.0.0.tgz"]);
     assert.equal(readFileSync(join(to, "a-1.0.0.tgz"), "utf8"), "a");
     rmSync(from, { recursive: true, force: true });
+  });
+});
+
+describe("verifyPackedWorkspace extract-once path", () => {
+  function packFixture(files) {
+    const dir = mkdtempSync(join(tmpdir(), "hyperframes-verify-ws-"));
+    const packageDir = join(dir, "package");
+    mkdirSync(packageDir, { recursive: true });
+    for (const [file, source] of Object.entries(files)) {
+      mkdirSync(dirname(join(packageDir, file)), { recursive: true });
+      writeFileSync(join(packageDir, file), source, "utf8");
+    }
+    const tarball = join(dir, "pkg.tgz");
+    execFileSync("tar", ["-czf", tarball, "-C", dir, "package"]);
+    return { dir, tarball };
+  }
+
+  // fails without the fix: verifyPackedWorkspace ran `tar -xOf` twice per JS file plus once per CSS file.
+  it("extracts a tarball once instead of spawning tar per JS and CSS file, while preserving all checks", () => {
+    const manifest = {
+      name: "@hyperframes/example",
+      version: "1.0.0",
+      main: "./dist/index.js",
+      exports: { ".": { import: "./dist/index.js" } },
+      dependencies: { dep: "^1.0.0" },
+    };
+    const { dir, tarball } = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": 'import "./a.js";\nimport "dep";\nexport const ok = 1;\n',
+      "dist/a.js": 'import "./b.js";\nexport const a = 1;\n',
+      "dist/b.js": 'import "./c.js";\nexport const b = 2;\n',
+      "dist/c.js": 'import "./d.js";\nexport const c = 3;\n',
+      "dist/d.js": "export const d = 4;\n",
+      "dist/x.css": '.x { background: url("./local.png"); }\n',
+      "dist/y.css": ".y { color: red; }\n",
+    });
+    const shimDir = mkdtempSync(join(tmpdir(), "hyperframes-tar-count-"));
+    const prevPath = process.env.PATH ?? "";
+    try {
+      let calls = [];
+      if (process.platform !== "win32") {
+        const realTar = execFileSync("which", ["tar"], { encoding: "utf8" }).trim();
+        const log = join(shimDir, "tar.log");
+        const shim = join(shimDir, "tar");
+        const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+        writeFileSync(shim, `#!/bin/sh\necho "$1" >> ${q(log)}\nexec ${q(realTar)} "$@"\n`);
+        chmodSync(shim, 0o755);
+        process.env.PATH = `${shimDir}${delimiter}${prevPath}`;
+        const parsed = verifyPackedWorkspace("packages/example", manifest, tarball);
+        assert.equal(parsed.name, "@hyperframes/example");
+        calls = readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean);
+        assert.deepEqual(calls, ["-tf", "-xzf"]);
+      } else {
+        const parsed = verifyPackedWorkspace("packages/example", manifest, tarball);
+        assert.equal(parsed.name, "@hyperframes/example");
+      }
+    } finally {
+      process.env.PATH = prevPath;
+      rmSync(shimDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const badRelative = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": 'import "./missing.js";\n',
+    });
+    const badPkg = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": 'import "undeclared-pkg";\n',
+    });
+    const badCss = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": "export const ok = 1;\n",
+      "dist/style.css": 'body { background: url("https://cdn.example/bg.png"); }\n',
+    });
+    try {
+      assert.throws(
+        () => verifyPackedWorkspace("packages/example", manifest, badRelative.tarball),
+        /imports missing \.\/missing\.js/,
+      );
+      assert.throws(
+        () => verifyPackedWorkspace("packages/example", manifest, badPkg.tarball),
+        /imports undeclared-pkg/,
+      );
+      assert.throws(
+        () => verifyPackedWorkspace("packages/example", manifest, badCss.tarball),
+        /loads https:\/\/cdn\.example\/bg\.png/,
+      );
+    } finally {
+      rmSync(badRelative.dir, { recursive: true, force: true });
+      rmSync(badPkg.dir, { recursive: true, force: true });
+      rmSync(badCss.dir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: verify-packed-manifests packed 15 packages and ran 5 consumer checks serially.
+  it("runs bounded parallel workers in input order and settles in-flight work on failure", async () => {
+    let active = 0;
+    let peak = 0;
+    const output = await mapWithConcurrency([1, 2, 3, 4, 5, 6], 3, async (item) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 10 + (6 - item) * 2));
+      active -= 1;
+      return item * 10;
+    });
+    assert.deepEqual(output, [10, 20, 30, 40, 50, 60]);
+    assert.equal(peak, 3);
+
+    let siblingFinished = false;
+    await assert.rejects(
+      mapWithConcurrency([1, 2, 3], 2, async (item) => {
+        if (item === 1) throw new Error("pack failed");
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        siblingFinished = true;
+        return item;
+      }),
+      /pack failed/,
+    );
+    assert.equal(siblingFinished, true, "in-flight workers must settle before rejecting");
+  });
+
+  it("measures extracted directory byte totals matching tar -xOf", () => {
+    const { dir, tarball } = packFixture({
+      "package.json": JSON.stringify({ name: "@hyperframes/size-check", version: "1.0.0" }),
+      "dist/index.js": "export const hello = 'world';\n",
+      "dist/nested/data.txt": "0123456789abcdef",
+    });
+    const extracted = mkdtempSync(join(tmpdir(), "hyperframes-size-extract-"));
+    try {
+      execFileSync("tar", ["-xzf", tarball, "-C", extracted]);
+      const expected = execFileSync("tar", ["-xOf", tarball]).length;
+      assert.equal(measureDirectoryBytes(join(extracted, "package")), expected);
+    } finally {
+      rmSync(extracted, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs independent consumer checks concurrently and waits for all to settle on error", async () => {
+    let active = 0;
+    let peak = 0;
+    const results = await runConsumerChecks([
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return "a";
+      },
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return "b";
+      },
+    ]);
+    assert.deepEqual(results, ["a", "b"]);
+    assert.equal(peak, 2);
+
+    let siblingSettled = false;
+    await assert.rejects(
+      runConsumerChecks([
+        async () => {
+          throw new Error("tsc failed");
+        },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          siblingSettled = true;
+          return "ok";
+        },
+      ]),
+      /tsc failed/,
+    );
+    assert.equal(siblingSettled, true);
   });
 });

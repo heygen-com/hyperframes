@@ -121,9 +121,9 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     });
   });
 
-  it("a delete that lands names the clip and the undo key, as the ripple toast does", async () => {
+  it("a first ripple delete raises one notice that says so, later deletes the short one", async () => {
     const showToast = vi.fn();
-    const { b, getHook } = mountDeleteHarness({
+    const { elements, b, getHook } = mountDeleteHarness({
       handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
       showToast,
     });
@@ -131,10 +131,15 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     await act(async () => {
       await getHook().handleTimelineElementDelete(b);
     });
+    await act(async () => {
+      await getHook().handleTimelineElementDelete(elements[0]);
+    });
 
     const undo = keyHint("undo");
-    expect(showToast.mock.calls[0]).toEqual([`Deleted hf-b. Undo (${undo}) restores it.`, "info"]);
-    expect(showToast.mock.calls[1]?.[0]).toContain(`Undo (${undo}) restores it`);
+    expect(showToast.mock.calls).toEqual([
+      [`Deleted hf-b. Ripple closed the gap. Undo (${undo}) restores it.`, "info"],
+      [`Deleted hf-a. Undo (${undo}) restores it.`, "info"],
+    ]);
   });
 
   // editHistory.ts's coalescing keeps the LAST recordEdit call's label, so the
@@ -644,11 +649,7 @@ describe("useTimelineDeleteOps: live preview", () => {
 
   // fails without the fix: the deleted clip's selection outline stayed until Studio re-read the preview, which a
   // sealed preview answers frames later (R77: outline gone at 128-228 ms after the clip, against 91-111 unsealed).
-  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => {})),
-    );
+  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", async () => {
     const preview = document.implementation.createHTMLDocument();
     preview.documentElement.innerHTML = html;
     const iframe = { contentDocument: preview } as unknown as HTMLIFrameElement;
@@ -689,9 +690,10 @@ describe("useTimelineDeleteOps: live preview", () => {
     }
     mountReactHarness(<Harness />);
 
-    void hook!.handleTimelineElementDelete(elements[1]);
+    const deleting = hook!.handleTimelineElementDelete(elements[1]);
 
     expect(preview.querySelector('[data-hf-id="hf-b"]')).toBeNull();
     expect(applyMarqueeSelection).toHaveBeenCalledExactlyOnceWith([deleted], "subtract");
+    await act(() => deleting);
   });
 });

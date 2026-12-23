@@ -465,13 +465,27 @@ describe("runAudioStage", () => {
     {
       thrown: new AudioFxRenderError("Audio FX failed for track bgm: browser crashed"),
       retryable: true,
+      owner: "system",
     },
-    { thrown: new AudioFxRenderError("Not a WAV file: bgm.wav", false), retryable: false },
-  ])("keeps an FX rejection's own retry class: $thrown.message", async ({ thrown, retryable }) => {
-    processCompositionAudioMock.mockRejectedValue(thrown);
-    const result = await runAudioStage(makeInput());
-    expect(result.audioFailures?.[0]?.retryable).toBe(retryable);
-  });
+    {
+      thrown: new AudioFxRenderError("Not a WAV file: bgm.wav", false),
+      retryable: false,
+      owner: "system",
+    },
+    {
+      thrown: new AudioFxRenderError("Chain exceeds maximum of 64 nodes", false, "user"),
+      retryable: false,
+      owner: "user",
+    },
+  ])(
+    "keeps an FX rejection's own retry and owner class: $thrown.message",
+    async ({ thrown, retryable, owner }) => {
+      processCompositionAudioMock.mockRejectedValue(thrown);
+      const result = await runAudioStage(makeInput());
+      expect(result.audioFailures?.[0]?.retryable).toBe(retryable);
+      expect(result.audioFailures?.[0]?.owner).toBe(owner);
+    },
+  );
 
   it("bounds the synthesised failure's detail", async () => {
     // `detail` is contractually bounded diagnostic text; an ffmpeg-flavoured

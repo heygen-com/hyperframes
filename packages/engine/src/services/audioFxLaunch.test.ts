@@ -124,4 +124,86 @@ describe("audio effects browser launch", () => {
     ).rejects.toThrow(AudioFxRenderError);
     expect(acquire).not.toHaveBeenCalled();
   });
+
+  it("refuses chains over the node limit as non-retryable user errors on both paths", async () => {
+    acquire.mockClear();
+    acquire.mockRejectedValue(new Error("should not launch Chrome"));
+    dir = mkdtempSync(join(tmpdir(), "hf-fx-limit-"));
+    const input = join(dir, "in.wav");
+    writeWav(input, new Float32Array(480), 48000, 1, true);
+
+    for (const type of ["truepeak", "peaking"] as const) {
+      const chain = {
+        version: 1 as const,
+        nodes: Array.from({ length: 65 }, (_, i) => ({ type, id: `n${i}`, params: {} })),
+      };
+      const err = await applyAudioFxChain(input, chain, join(dir, `${type}.wav`), {
+        trackId: type,
+      }).catch((caught: unknown) => caught);
+      expect(err).toBeInstanceOf(AudioFxRenderError);
+      expect((err as AudioFxRenderError).retryable).toBe(false);
+      expect((err as AudioFxRenderError & { owner?: string }).owner).toBe("user");
+    }
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("refuses chains over the work budget before processing or launching Chrome", async () => {
+    acquire.mockClear();
+    acquire.mockRejectedValue(new Error("should not launch Chrome"));
+    dir = mkdtempSync(join(tmpdir(), "hf-fx-budget-"));
+    const input = join(dir, "in.wav");
+    writeWav(input, new Float32Array(4800), 48000, 1, true);
+    const chain = {
+      version: 1 as const,
+      nodes: [
+        { type: "gain" as const, id: "g1", params: { gain: 0 } },
+        { type: "gain" as const, id: "g2", params: { gain: 0 } },
+      ],
+    };
+
+    for (const streaming of [undefined, { aboveBytes: 1 }]) {
+      const err = await applyAudioFxChain(input, chain, join(dir, "out.wav"), {
+        trackId: "budget",
+        maxWorkNodeFrames: 5000,
+        ...(streaming ? { streaming } : {}),
+      }).catch((caught: unknown) => caught);
+      expect(err).toBeInstanceOf(AudioFxRenderError);
+      expect((err as AudioFxRenderError).retryable).toBe(false);
+      expect((err as AudioFxRenderError).owner).toBe("user");
+    }
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("aborts an in-process streamed render mid-window without blocking timers", async () => {
+    acquire.mockClear();
+    dir = mkdtempSync(join(tmpdir(), "hf-fx-mid-abort-"));
+    const input = join(dir, "in.wav");
+    const samples = Float32Array.from({ length: 48_000 * 6 * 2 }, (_, i) =>
+      Math.sin((2 * Math.PI * 440 * i) / 48_000),
+    );
+    writeWav(input, samples, 48_000, 2, true);
+    const chain = {
+      version: 1 as const,
+      nodes: Array.from({ length: 16 }, (_, i) => ({
+        type: "truepeak" as const,
+        id: `tp${i}`,
+        params: { ceiling: -1, lookahead: 3, release: 50 },
+      })),
+    };
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 0);
+    const err = await applyAudioFxChain(input, chain, join(dir, "out.wav"), {
+      trackId: "streamed-abort",
+      signal: ac.signal,
+      streaming: {
+        aboveBytes: 1,
+        segmentSeconds: 6,
+        prerollSeconds: 0.02,
+        postrollSeconds: 0.02,
+      },
+    }).catch((caught: unknown) => caught);
+    expect(err).toBeInstanceOf(AudioFxRenderError);
+    expect((err as Error).message).toMatch(/cancelled/i);
+    expect(acquire).not.toHaveBeenCalled();
+  });
 });

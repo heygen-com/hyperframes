@@ -285,7 +285,25 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 ## Document, CSS and scripts
 
-Source: `packages/lint/src/rules/core.ts`.
+Sources: `packages/lint/src/rules/core.ts`, `packages/lint/src/rules/rootPaths.ts` and `packages/lint/src/rules/sandboxedReads.ts`.
+
+### `import_map_invalid`
+
+**Warning.** The browser ignores an import map when its contents are invalid JSON.
+
+**Fix:** Use double quotes for property names and strings. Remove comments and trailing commas.
+
+### `root_path_missing_in_preview`
+
+**Warning.** A literal root-relative path in `fetch()`, `new URL()`, or a linked stylesheet can resolve during render but miss the project subpath in Studio preview.
+
+**Fix:** Make the path relative to the file that resolves it. For example, use `data/words.json` from the project entry page or `../assets/bg.png` from `styles/main.css`.
+
+### `sandboxed_preview_read`
+
+**Warning.** A script reads `localStorage`, `sessionStorage`, `document.cookie`, or a property of the page around the film, such as `window.parent.document`. Studio's preview keeps the film apart from that page, so the read throws a `SecurityError` and stops the script. Render still works. A read inside `try` with a `catch` is not reported, nor is one in a function that is only called from inside such a `try`, nor one in a callback of a promise chain that ends in `.catch()`. Each kind of read is reported once per file, so check for others of the same kind.
+
+**Fix:** Keep the value in a JavaScript variable, because a film starts fresh each time it plays. For a setting or a value from outside, declare it in `data-composition-variables` and read it with `window.__hyperframes.getVariables()`. To send a message to the page around the film, use `window.parent.postMessage()`, which is allowed. If the film can do without the value, wrap the read in `try`/`catch` with a fallback.
 
 ### `host_missing_composition_id`
 
@@ -471,7 +489,7 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 ### `gsap_function_value_hazard`
 
-**Error / warning.** A function-valued tween var reads transform-sensitive geometry, measures layout at tween init, or accesses its first parameter (which is a number, not the element). Error for transform-sensitive reads and bad member access, warning otherwise.
+**Error / warning.** A function-valued tween var reads transform-sensitive geometry, reads computed style or layout at tween init, or accesses its first parameter (which is a number, not the element). Error for transform-sensitive geometry reads and bad member access, warning for non-geometry computed style or transform-invariant layout reads.
 
 **Fix:** Compute the value once at build time and pass a constant; for per-element logic use the second parameter: `(index, target) => ...`.
 
@@ -535,6 +553,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Move the `window.__timelines[id] = tl` assignment to the end of the async build callback, after the tweens are added.
 
+### `gsap_timeline_registered_behind_network_fetch`
+
+**Warning.** A GSAP timeline is first registered after an awaited `fetch()` or D3 data request, in its promise callback, or in a local helper called from those paths. A slow or failed request can leave the timeline unavailable during preview or render.
+
+**Fix.** Prepare the data before rendering. Build and register the paused timeline synchronously.
+
 ### `gsap_timeline_return_used_as_tween`
 
 **Error.** Code captures the return of `tl.to()`/`tl.from()`/`tl.set()` expecting the tween, but those methods return the timeline itself — so a later `kill()` or overwrite hits the whole timeline.
@@ -559,11 +583,23 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Define the variable in CSS, declare it in `data-composition-variables`, or add a `var(--x, #fff)` fallback.
 
+### `gsap_vars_array`
+
+**Error.** A `set`, `to`, `from` or `fromTo` call on `gsap` or a timeline gets its settings as an array, for example `gsap.set(el, [{ opacity: 0 }])`. GSAP reads the array index as a CSS property named `"0"`. While the element has no inline style this only logs a warning, but once it has any inline style the write throws, the script stops before the timeline is registered, and the composition cannot render. Array targets such as `gsap.set([a, b], { opacity: 0 })` and arrays inside the settings object such as `keyframes: [...]` are fine. The rule checks calls on `gsap`, `window.gsap` and on names that the script only ever binds to a timeline; calls on a property such as `this.tl` or `scene.tl` are not checked.
+
+**Fix:** Pass one settings object: write `{ opacity: 0 }`, not `[{ opacity: 0 }]`. Don't just drop the brackets around anything other than an object: GSAP reads a bare number such as `0.5` as a duration. For steps in sequence, use `keyframes: [...]` inside one settings object, or write one tween per step.
+
 ### `missing_gsap_plugin`
 
 **Error.** A tween uses a plugin-specific property such as `motionPath`, but the plugin is not loaded and registered, so core GSAP ignores the property.
 
 **Fix:** Load the plugin before the animation script and register it with `gsap.registerPlugin(...)`, or express the motion with core `x`/`y` tweens.
+
+### `gsap_loaded_after_use`
+
+**Error.** An inline script calls GSAP synchronously before its script has loaded. A later script tag, or one marked `async` or `defer`, cannot guarantee GSAP is ready for that call.
+
+**Fix:** Load GSAP with a blocking script before the inline call. A composition that inherits an already-loaded GSAP instance from its host can use that instance.
 
 ### `missing_gsap_script`
 
@@ -599,13 +635,41 @@ Or keep the element `visibility: hidden` until its draw tween starts.
 
 **Fix:** Assign the path's `d` synchronously at build time (top level, before measuring), or author a static `d` attribute in the HTML.
 
+## Animation performance
+
+Source: `packages/lint/src/rules/performance.ts`. `slow_scene_start` is the exception: `hyperframes check` measures it in a browser, and `hyperframes lint` never reports it.
+
+### `slow_scene_start`
+
+**Error from 1 second, warning over 300 ms.** Reported only by `hyperframes check`. During browser playback checks, a scene's own scripts blocked the page for this long in the first two seconds after entering it. Move expensive setup to load time, register readiness with `window.__hf.buildReady`, and reuse the result. The check skips WebGL compositions on software graphics and excludes framework work.
+
+### `perf_svg_sampling`
+
+**Error.** An animation callback samples many points along the same SVG path on every frame. Store the points in local coordinates once and recompute when the path changes. Filling a variable only while it is empty, such as `if (!points) points = sample(path)`, counts as storing them, and so does `if (stale) { points = sample(path); stale = false; }`. One sample per path per frame, such as the moving tip of each pen, is fine.
+
+### `perf_svg_stroke_setup`
+
+**Error.** A composition with at least 1,000 paths sets up individual `fromTo` stroke offsets in a path loop. On the first long seek, GSAP may read thousands of computed styles. For normalized paths with a known start, set `path.style.strokeDashoffset = "1"` and use `tl.to(path.style, { strokeDashoffset: 0, duration }, start)`. Compare a cold seek, a backward seek and a frame partway through a stroke.
+
+### `perf_layout_loop`
+
+**Error.** An animation loop writes a style that affects geometry before reading layout in the same iteration. Read the rectangles together, calculate the next positions, then write the styles together. Writing `transform` does not count.
+
+### `perf_reparse_loop`
+
+**Error.** A frame loop uses `innerHTML +=`, which rebuilds the subtree on each pass. Create nodes once and update their text or transforms.
+
+### `perf_canvas_readback`
+
+**Error.** A frame loop calls `getImageData(0, 0, canvas.width, canvas.height)` for each item. Share one buffer per frame or read only the needed region.
+
 ## Media elements
 
 Source: `packages/lint/src/rules/media.ts`.
 
 ### `audio_attribute_unreadable`
 
-**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
 
 **Fix:** Write it as `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute.
 
@@ -680,7 +744,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `duplicate_media_discovery_risk`
 
-**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice.
+**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice. Media without its own `data-start` is not compared: it plays when the scene around it does, so one image can appear in several scenes.
 
 **Fix:** Remove the duplicated media nodes so discovery sees one.
 
@@ -701,6 +765,12 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 **Error.** The element has `crossorigin`, which forces a CORS-checked fetch; if the host omits CORS headers, the load fails silently in the browser editor preview (blank media) while renders still work.
 
 **Fix:** Remove `crossorigin` unless you read the media back through canvas, WebGL or WebAudio from a host known to send CORS headers.
+
+### `media_invalid_data_volume`
+
+**Warning.** A `<video>`, `<audio>` or `<hf-audio-group>` has a `data-volume` that is not a number, or is outside 0 to 3.98 (+12 dB). The runtime clamps an out-of-range value to the nearest end of that range and plays a non-number at the number it starts with, or at `1` if it does not start with one, so `data-volume="80"` (meant as 80%) plays at +12 dB and `data-volume="loud"` plays at the source level. The message says what the element plays at.
+
+**Fix:** Write a linear gain from `0` (silence) to `3.98` (+12 dB), where `1` is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.
 
 ### `media_missing_data_start`
 
@@ -748,7 +818,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 **Warning.** A nested media element's `data-start` is ambiguous: composition-local or a legacy root-global timestamp, and the two read as different frames.
 
-**Fix:** Keep `data-start` composition-local, or mark the legacy basis with `data-hf-media-start-basis="global"`; otherwise convert to local time.
+**Fix:** Add `data-hf-media-start-basis="local"` to mark a nonzero composition-local `data-start` explicitly, or `data-hf-media-start-basis="global"` for a legacy root-global timestamp.
 
 ### `placeholder_media_url`
 
@@ -934,6 +1004,14 @@ Source: `packages/lint/src/rules/adapters.ts`.
 **Error.** The composition uses Three.js but no Three.js script is loaded, so the 3D scene will not render.
 
 **Fix:** Add the Three.js `<script>` tag before the Three.js code.
+
+## Shaders
+
+### `shader_unbounded_cosine_pow`
+
+**Warning.** Lint detects a static GLSL pattern where `1.0 - dot(...)` can give `pow` a negative base if the dot product exceeds one.
+
+**Fix:** Clamp the dot product at both ends, for example `pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), exponent)`.
 
 ## Linked clips
 

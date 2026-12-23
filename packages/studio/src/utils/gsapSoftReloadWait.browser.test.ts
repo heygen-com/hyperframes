@@ -16,6 +16,8 @@ import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
+const GSAP_SOURCE = readFileSync(require.resolve("gsap/dist/gsap.min.js"), "utf8");
+const RUNTIME_SOURCE = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
 // A srcdoc preview has no origin of its own, so its plugin comes from a configured mirror, as Studio configures one.
 const STUDIO_MARK =
   '<meta name="hyperframes-studio-preview" content="1" />' +
@@ -56,8 +58,6 @@ function timeline(key: "main" | "other", name: string, x: number, motion = false
 
 /** A Studio preview page with two timelines, "main" (`main`'s script tag) and "other", GSAP and the runtime inline. */
 function previewHtml(main = `<script>${timeline("main", "file", 120)}</script>`): string {
-  const gsap = readFileSync(require.resolve("gsap/dist/gsap.min.js"), "utf8");
-  const runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
   const box = (id: string, track: number, style: string) =>
     `<div id="${id}" class="clip box" data-start="0" data-duration="4" data-track-index="${track}" style="${style}"></div>`;
   return `<!doctype html><html><head><meta charset="UTF-8" />${STUDIO_MARK}
@@ -68,8 +68,8 @@ function previewHtml(main = `<script>${timeline("main", "file", 120)}</script>`)
       ${box("target", 1, "left: 100px; top: 100px")}${box("b", 2, "left: 600px; top: 100px")}
       <div id="c" data-hf-id="c" class="clip box" data-start="0" data-duration="4" data-track-index="3" style="left: 0px; top: 500px"></div>
     </div>
-    <script>${gsap}</script>${main}<script>${timeline("other", "file", 120)}</script>
-    <script>${runtime}</script></body></html>`;
+    <script>${GSAP_SOURCE}</script>${main}<script>${timeline("other", "file", 120)}</script>
+    <script>${RUNTIME_SOURCE}</script></body></html>`;
 }
 
 const openPreview = (mode: string) => openSharedPreview(browser, studioBundle, previewHtml(), mode);

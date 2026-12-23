@@ -449,11 +449,19 @@ function parseDeRouterBreaker(value: unknown): DeRouterBreaker | undefined {
   return parsed.strike || parsed.trip ? parsed : undefined;
 }
 
+type TelemetryConsent = "yes" | "no";
+
 export interface HyperframesConfig {
   /** Has the user agreed to download the on-device search model? Undefined means never asked. */
   localEmbeddingEnabled?: boolean;
+  /** May an agent-run `usage` read another tool's sign-in file? Undefined means never asked. */
+  harnessUsageAllowed?: boolean;
   /** Whether anonymous telemetry is enabled (default: true in production) */
   telemetryEnabled: boolean;
+  /** The explicit answer `telemetry enable`/`disable` records; where consent is required, only "yes" sends. */
+  telemetryConsent?: TelemetryConsent;
+  /** Whether the notice that usage data is off until a yes has been shown */
+  telemetryConsentNoticeShown?: boolean;
   /** Stable anonymous identifier — no PII, just a random UUID */
   anonymousId: string;
   /** Whether the first-run telemetry notice has been shown */
@@ -749,6 +757,9 @@ function passthroughFields(parsed: Partial<HyperframesConfig>): Partial<Hyperfra
     skillsInstalled: stringList(parsed.skillsInstalled),
     skillsOutdated: stringList(parsed.skillsOutdated),
     localEmbeddingEnabled: consentFrom(parsed.localEmbeddingEnabled),
+    harnessUsageAllowed: consentFrom(parsed.harnessUsageAllowed),
+    telemetryConsent: telemetryConsentFrom(parsed.telemetryConsent),
+    telemetryConsentNoticeShown: parsed.telemetryConsentNoticeShown === true ? true : undefined,
   };
 }
 
@@ -911,7 +922,12 @@ export function writeConfigWithResult(config: HyperframesConfig): ConfigWriteRes
   try {
     // The consent answer changes only through updateLocalModelConsent; a copy read earlier must not undo one.
     return withConfigLock(() =>
-      persistConfig({ ...config, localEmbeddingEnabled: localModelConsentOnDisk() }),
+      persistConfig({
+        ...config,
+        localEmbeddingEnabled: localModelConsentOnDisk(),
+        harnessUsageAllowed: consentOnDisk("harnessUsageAllowed", undefined),
+        telemetryConsent: telemetryConsentOnDisk(),
+      }),
     );
   } catch (error) {
     warnSettingsLockedOnce(error);
@@ -965,11 +981,59 @@ function consentFrom(value: unknown): boolean | undefined {
 }
 
 function localModelConsentOnDisk(): boolean | undefined {
+  return consentOnDisk("localEmbeddingEnabled");
+}
+
+/** Store the person's answer for agent-run `usage`; false when it could not be saved. */
+export function setHarnessUsageAllowed(next: boolean): boolean {
   try {
-    return consentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).localEmbeddingEnabled);
+    return withConfigLock(
+      () => persistConfig({ ...readConfigFresh(), harnessUsageAllowed: next }).ok,
+    );
+  } catch (error) {
+    warnSettingsLockedOnce(error);
+    return false;
+  }
+}
+
+/** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
+export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
+  try {
+    return withConfigLock(() =>
+      persistConfig({
+        ...readConfigFresh(),
+        telemetryEnabled: enabled,
+        telemetryConsent: enabled ? "yes" : "no",
+        ...(enabled ? { telemetryNoticeShown: true } : {}),
+      }),
+    );
+  } catch (error) {
+    warnSettingsLockedOnce(error);
+    return { ok: false, error: normalizeErrorMessage(error) };
+  }
+}
+
+function telemetryConsentFrom(value: unknown): TelemetryConsent | undefined {
+  return value === "yes" || value === "no" ? value : undefined;
+}
+
+function telemetryConsentOnDisk(): TelemetryConsent | undefined {
+  try {
+    return telemetryConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).telemetryConsent);
+  } catch {
+    return undefined;
+  }
+}
+
+function consentOnDisk(
+  key: "localEmbeddingEnabled" | "harnessUsageAllowed",
+  unreadable: false | undefined = false,
+): boolean | undefined {
+  try {
+    return consentFrom(JSON.parse(readFileSync(configFile(), "utf-8"))[key]);
   } catch (error) {
     // A settings file that exists but cannot be read may hold a no; only a missing one was never asked.
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : false;
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : unreadable;
   }
 }
 

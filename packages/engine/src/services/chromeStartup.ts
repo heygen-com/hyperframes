@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import type { Browser } from "puppeteer-core";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ const WINDOWS_EXITS: ReadonlyArray<readonly [number, string]> = [
   [0xc0000142, "0xC0000142: a DLL failed to initialise, often security software blocking it."],
   [0xc0000022, "0xC0000022: access denied, often antivirus or a policy blocking the executable."],
   [0xc000007b, "0xC000007B: the executable and a DLL do not match (32-bit and 64-bit)."],
+  [0x80000003, "0x80000003: Chrome stopped itself on purpose because an internal check failed."],
 ];
 
 /** Names an exit code the way a person can act on it; undefined when it has no name. */
@@ -102,6 +104,50 @@ export async function diagnoseChromeStartup(
   } finally {
     removeTreeBestEffort(profile);
   }
+}
+
+const KEPT_STDERR_CHARS = 4000;
+
+interface KeptLaunch {
+  stderr: string;
+  executablePath: string;
+  args: readonly string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+const keptLaunches = new WeakMap<Browser, KeptLaunch>();
+
+// Nothing else drains a launched Chrome's stderr, and a full pipe would stall it.
+export function keepChromeLaunch(browser: Browser, env?: NodeJS.ProcessEnv): void {
+  const child = browser.process?.();
+  if (!child?.stderr) return;
+  const kept: KeptLaunch = {
+    stderr: "",
+    executablePath: child.spawnfile,
+    args: child.spawnargs.slice(1),
+    env,
+  };
+  child.stderr.on("data", (chunk: Buffer) => {
+    kept.stderr = (kept.stderr + chunk.toString()).slice(-KEPT_STDERR_CHARS);
+  });
+  keptLaunches.set(browser, kept);
+}
+
+export async function explainChromeExit(
+  browser: Browser,
+  { exitCode, signalCode }: { exitCode: number | null; signalCode: NodeJS.Signals | null },
+  platform: NodeJS.Platform = process.platform,
+): Promise<string> {
+  const kept = keptLaunches.get(browser);
+  if (!kept) return "";
+  const lines = tail(kept.stderr);
+  const diedOnItsOwn = exitCode !== null && exitCode !== 0 && signalCode === null;
+  const alone =
+    diedOnItsOwn &&
+    (await diagnoseChromeStartup(kept.executablePath, kept.args, { env: kept.env, platform }));
+  return [nameChromeExit(exitCode, platform), lines && `stderr:\n${lines}`, alone]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** The launch error, with the startup diagnosis appended; the original stays as `cause`. */

@@ -63,7 +63,8 @@ function readBasePosition(element: HTMLElement, gsap: IframeGsap | null): BasePo
 
   if (gsap) {
     baseOpacity = Number(gsap.getProperty(element, "opacity")) || 1;
-    baseScale = Number(gsap.getProperty(element, "scaleX")) || 1;
+    const scale = Number(gsap.getProperty(element, "scaleX"));
+    baseScale = Number.isFinite(scale) ? scale : 1;
     baseX = Number(gsap.getProperty(element, "x")) || 0;
     baseY = Number(gsap.getProperty(element, "y")) || 0;
   }

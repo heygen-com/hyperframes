@@ -114,6 +114,7 @@ var __dirname = __hf_dirname(__filename);`,
         "./public-network",
         "./shader-transitions",
         "./system-memory",
+        "./worker-sizing",
         "./wsl-host",
       ]),
     };

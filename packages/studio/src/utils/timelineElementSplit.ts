@@ -1,7 +1,11 @@
 import { SPLIT_BOUNDARY_EPSILON_S } from "@hyperframes/core/composition-contract";
 import type { TimelineElement } from "../player/store/playerStore";
 
-export { buildPatchTarget, readFileContent } from "../hooks/timelineEditingHelpers";
+export {
+  buildPatchTarget,
+  readFileContent,
+  requirePatchTarget,
+} from "../hooks/timelineEditingHelpers";
 export { SPLIT_BOUNDARY_EPSILON_S };
 
 /**

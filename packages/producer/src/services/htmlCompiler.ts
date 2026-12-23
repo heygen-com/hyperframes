@@ -40,6 +40,7 @@ import {
 } from "./htmlTagScans.js";
 import {
   COMPOSITION_SOURCE_URL,
+  closeRoundedCuts,
   compileTimingAttrs,
   injectDurations,
   extractResolvedMedia,
@@ -49,6 +50,7 @@ import {
   parseStrictFiniteTimingNumber,
   readMediaStart,
   redactTelemetryString,
+  redactUrlQueryStrings,
   resolveNaturalMediaTimelineDurationFromValues,
   rewriteAssetPath,
   rewriteAssetPaths,
@@ -67,6 +69,7 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
   emitScopedCompositionRuntimeScript,
@@ -920,7 +923,7 @@ async function resolveMediaDuration(
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${src}) is a text document, not a media ` +
+          `[compile] Audio "${elementIdentity}" (${redactUrlQueryStrings(src)}) is a text document, not a media ` +
             "file, so the element is dropped from the render. Point it at a rendered media file.",
         );
       }
@@ -973,7 +976,7 @@ async function compileHtmlFile(
   run?: CompileRun,
   assetRoot?: string,
 ): Promise<{ html: string; unresolvedCompositions: UnresolvedElement[] }> {
-  const { html: staticCompiled, unresolved } = compileTimingAttrs(html);
+  const { html: staticCompiled, unresolved } = compileTimingAttrs(closeRoundedCuts(html));
 
   const mediaUnresolved = unresolved.filter(
     (el) => (el.tagName === "video" || el.tagName === "audio") && el.src,
@@ -1047,7 +1050,7 @@ async function compileHtmlFile(
       // ponytail: top-level only — sub-composition audio still gets clamped;
       // thread `log` through parseSubCompositions to warn for it too.
       log?.warn(
-        `[compile] Audio "${r.id}" (${r.src}) is ${r.maxDuration.toFixed(2)}s but its ` +
+        `[compile] Audio "${r.id}" (${redactUrlQueryStrings(r.src)}) is ${r.maxDuration.toFixed(2)}s but its ` +
           `data-duration is ${r.duration.toFixed(2)}s, so the slot is shortened to the media ` +
           `length. Set data-duration to ~${r.maxDuration.toFixed(2)}s, trim data-media-start, ` +
           `or use a longer/looping source if that isn't intended.`,
@@ -1417,7 +1420,12 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    return { html: emitted || dropped ? document.toString() : html, variablesByComp: {} };
+    assignMediaRenderIds(document as unknown as Document);
+    const stamped = document.querySelector(`[${MEDIA_RENDER_ID_ATTR}]`) !== null;
+    return {
+      html: emitted || dropped || stamped ? document.toString() : html,
+      variablesByComp: {},
+    };
   }
 
   const readOnce = new Map<string, string | null>();
@@ -1864,7 +1872,9 @@ export async function inlineExternalScripts(
             const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
             if (!standIn) throw error;
             defaultLogger.warn(
-              `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              redactUrlQueryStrings(
+                `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              ),
             );
             return standIn;
           },
@@ -1911,15 +1921,17 @@ export async function inlineExternalScripts(
       }
       inlineScript.textContent = `/* inlined: ${src} */\n${safeText}\n//# sourceURL=${new URL(src).href}\n`;
       el.replaceWith(inlineScript);
-      defaultLogger.debug(`[Compiler] Inlined CDN script: ${src}`);
+      defaultLogger.debug(`[Compiler] Inlined CDN script: ${redactUrlQueryStrings(src)}`);
     } else {
       // A verified mismatch must never fall back to an executable external tag:
       // browser support for integrity metadata (including casing) can differ.
       if (download.reason instanceof ScriptIntegrityError) throw download.reason;
       defaultLogger.warn(
-        `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
-          `The render may fail if this script is required (e.g. GSAP). ` +
-          `Consider bundling it locally in your project.`,
+        redactUrlQueryStrings(
+          `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
+            `The render may fail if this script is required (e.g. GSAP). ` +
+            `Consider bundling it locally in your project.`,
+        ),
       );
     }
   }
@@ -3095,15 +3107,22 @@ async function compileWithAssets(
     )
       continue;
     advised.add(videoPath);
-    const reencode = `ffmpeg -i "${video.src}" -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
+    if (options.abortSignal?.aborted) continue;
+    const reencode = `ffmpeg -i <this video> -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
+    const advisorySignal = options.abortSignal
+      ? AbortSignal.any([options.abortSignal, AbortSignal.timeout(30_000)])
+      : AbortSignal.timeout(30_000);
     (async () => {
-      const metadata = await withMediaProbeSlot(() => extractMediaMetadata(videoPath));
+      const metadata = await withMediaProbeSlot(() =>
+        extractMediaMetadata(videoPath, { signal: advisorySignal }),
+      );
+      if (advisorySignal.aborted) return;
       const analysis = await withMediaProbeSlot(() =>
-        analyzeKeyframeIntervals(videoPath, metadata),
+        analyzeKeyframeIntervals(videoPath, metadata, advisorySignal),
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(
-          `[Compiler] WARNING: Video "${video.id}" has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
+          `[Compiler] WARNING: Video "${video.id}" (${video.src}) has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
             `Long GOPs can make preview seeking slower; rendering is unaffected. If preview seeking is slow, re-encode with: ${reencode}`,
         );
       }
@@ -3111,7 +3130,7 @@ async function compileWithAssets(
         // defaultLogger (stderr), not console.info (stdout) — matches the sibling
         // warning above; a stdout line here corrupts `check --json` / `validate --json`.
         defaultLogger.warn(
-          `[Compiler] Video "${video.id}" is variable frame rate (VFR); ` +
+          `[Compiler] Video "${video.id}" (${video.src}) is variable frame rate (VFR); ` +
             `the engine will normalize it to CFR before frame extraction. ` +
             `If rendering feels slow on this video, pre-encode once with: ${reencode}`,
         );

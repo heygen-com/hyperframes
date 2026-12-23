@@ -1,0 +1,97 @@
+{
+  "demo": true,
+  "name": "Mina",
+  "period": "2026",
+  "scope": "Fictional sample · June 2026",
+  "timezone": "Local time",
+  "prompts": 120,
+  "chats": 17,
+  "activeDays": 12,
+  "hours": [
+    2,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    5,
+    9,
+    11,
+    19,
+    10,
+    6,
+    6,
+    4,
+    10,
+    6,
+    8,
+    3,
+    5,
+    6,
+    6,
+    3
+  ],
+  "busiestDate": "2026-06-22",
+  "onBusiestDate": 31,
+  "repeated": [
+    {
+      "text": "play it",
+      "count": 9
+    },
+    {
+      "text": "again",
+      "count": 7
+    },
+    {
+      "text": "faster",
+      "count": 4
+    },
+    {
+      "text": "more drums",
+      "count": 3
+    },
+    {
+      "text": "one more",
+      "count": 2
+    }
+  ],
+  "favorite": "play it",
+  "favoriteAside": "Nine times. The neighbors know it by heart.",
+  "memoryDate": "June 22",
+  "memorySetup": "One alarm. Four requests.",
+  "memoryPayoff": "So I gave the snooze button a drum solo.",
+  "memoryProp": "clock",
+  "styleProp": "clock",
+  "persona": "The Remixer",
+  "why": "Even the kitchen timer got a synth part.",
+  "evidence": {
+    "stats": "Fictional demonstration data",
+    "favorite": "Fictional repeated phrase",
+    "memory": "Fictional four play requests in one alarm project",
+    "why": "Fictional prompt-level count for drums",
+    "tokens": "Fictional usage record",
+    "moods": "Fictional quotes for a style preview"
+  },
+  "surface": "claude",
+  "sunny": {
+    "day": "June 3",
+    "quote": "perfect. one more?",
+    "tag": "A perfect score. A surprise encore."
+  },
+  "spicy": {
+    "day": "June 8",
+    "quote": "the drums sound terrible",
+    "tag": "I broke it to the drummer gently."
+  },
+  "tokens": 1239567,
+  "tokenDate": "June 19",
+  "tokenJoke": "The drum solo was only eight bars.",
+  "tokenScope": "Input, output, cache reads and writes",
+  "term": "drums",
+  "termCount": 26,
+  "termAside": "They got their own solo.",
+  "memoryStamp": "play it",
+  "memoryRepeats": 4
+}

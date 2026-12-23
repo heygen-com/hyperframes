@@ -189,7 +189,7 @@ function rejectedMixFailure(err: unknown, detail: string): AudioProcessingFailur
   return {
     stage: "internal",
     reason: "internal",
-    owner: "system",
+    owner: err instanceof AudioFxRenderError ? err.owner : "system",
     retryable: err instanceof AudioFxRenderError ? err.retryable : true,
     detail: detail.slice(0, 2_000),
   };

@@ -2218,7 +2218,7 @@ describe("final video frame timestamp probes", () => {
     expect(calls[1]?.args).not.toContain("-read_intervals");
   });
 
-  it("does not share a caller-cancellable probe across render consumers", async () => {
+  it("shares one probe across render consumers, and stopping one render leaves the other's probe running", async () => {
     type KillableFakeProc = FakeProc & { kill: (signal?: NodeJS.Signals) => boolean };
     const processes: KillableFakeProc[] = [];
     const spawn = () => {
@@ -2252,15 +2252,14 @@ describe("final video frame timestamp probes", () => {
       metadata,
       secondController.signal,
     );
-    await vi.waitFor(() => expect(processes).toHaveLength(2));
 
     firstController.abort();
-    await expect(first).rejects.toThrow(/ffprobe abort/);
-    expect(processes[0]?.kill).toHaveBeenCalledWith("SIGTERM");
-    expect(processes[1]?.kill).not.toHaveBeenCalled();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(processes).toHaveLength(1);
+    expect(processes[0]?.kill).not.toHaveBeenCalled();
 
-    processes[1]?.stdout.emit("data", Buffer.from("2.000000\n"));
-    processes[1]?.emit("close", 0, null);
+    processes[0]?.stdout.emit("data", Buffer.from("2.000000\n"));
+    processes[0]?.emit("close", 0, null);
     await expect(second).resolves.toBe(2);
 
     expect(secondController.signal.aborted).toBe(false);
@@ -2589,5 +2588,118 @@ describe("a video whose headers state no duration", () => {
       vi.resetModules();
       vi.doUnmock("child_process");
     }
+  });
+});
+
+describe("extractAudioMetadata local PCM WAV fast path", () => {
+  it("reads intact PCM WAV headers without spawning ffprobe, and falls back when byteRate is misstated", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "hf-wav-fast-probe-"));
+    const intactPath = resolve(dir, "intact.wav");
+    const badRatePath = resolve(dir, "bad-rate.wav");
+    const dataBytes = 48_000 * 2;
+    const wav = Buffer.alloc(44 + dataBytes);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(36 + dataBytes, 4);
+    wav.write("WAVE", 8, "ascii");
+    wav.write("fmt ", 12, "ascii");
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48_000, 24);
+    wav.writeUInt32LE(96_000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36, "ascii");
+    wav.writeUInt32LE(dataBytes, 40);
+    writeFileSync(intactPath, wav);
+
+    const badWav = Buffer.from(wav);
+    badWav.writeUInt32LE(192_000, 28);
+    writeFileSync(badRatePath, badWav);
+
+    const { spawn, calls } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [
+            {
+              codec_type: "audio",
+              codec_name: "pcm_s16le",
+              sample_rate: "48000",
+              channels: 1,
+              bits_per_sample: 16,
+              bit_rate: "1536000",
+              duration: "0.500000",
+            },
+          ],
+          format: { duration: "0.500000", bit_rate: "1536000" },
+        }),
+      },
+      NO_DECODED_FRAMES,
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractAudioMetadata: mocked } = await import("./ffprobe.js");
+    try {
+      const intact = await mocked(intactPath);
+      expect(calls).toHaveLength(0);
+      expect(intact).toMatchObject({
+        durationSeconds: 1,
+        streamDurationSeconds: 1,
+        sampleRate: 48_000,
+        channels: 1,
+        audioCodec: "pcm_s16le",
+        misstatedByteRate: false,
+        audioStream: 0,
+      });
+
+      const bad = await mocked(badRatePath);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(bad.misstatedByteRate).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      vi.resetModules();
+      vi.doUnmock("child_process");
+    }
+  });
+});
+
+describe("metadata probe cache AsyncLocalStorage retention", () => {
+  it("drops settled probe promises so cached metadata does not retain the caller AsyncLocalStorage store", async () => {
+    const { AsyncLocalStorage } = await import("node:async_hooks");
+    const { setFlagsFromString } = await import("node:v8");
+    const { runInNewContext } = await import("node:vm");
+    const { readMetadataCache, writeMetadataCache } = await import("./ffprobe.js");
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+
+    const als = new AsyncLocalStorage<{ marker: string }>();
+    const cache = new Map<
+      string,
+      Parameters<typeof writeMetadataCache<{ duration: number }>>[0] extends Map<string, infer V>
+        ? V
+        : never
+    >();
+
+    let storeRef!: WeakRef<{ marker: string }>;
+    const populate = async () => {
+      const store = { marker: "render-job-context" };
+      storeRef = new WeakRef(store);
+      await als.run(store, async () => {
+        const probe = Promise.resolve({ duration: 12.5 });
+        writeMetadataCache(cache, "/tmp/clip.mp4", "id-1", probe);
+        await probe;
+      });
+    };
+    await populate();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+
+    expect(storeRef.deref()).toBeUndefined();
+    expect(await readMetadataCache(cache, "/tmp/clip.mp4", "id-1")).toEqual({ duration: 12.5 });
   });
 });

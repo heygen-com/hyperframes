@@ -355,10 +355,10 @@ function buildMissingCompositionEntry(params: {
   fallbackIndex: number;
   resolveEnd: (refId: string, visiting: ReadonlySet<string>) => number | null;
   masterTime: ReturnType<typeof createRuntimeStartTimeResolver>;
+  transitionLabels: ReadonlyMap<Element, string>;
 }): TimelineElement | null {
   const { doc, iframeWin, element, compositionId, rootDuration, fallbackIndex } = params;
-  const { resolveEnd, masterTime } = params;
-  const transitionLabels = transitionLabelsForDocument(doc, iframeWin.__timelines);
+  const { resolveEnd, masterTime, transitionLabels } = params;
   const timing = readClipTiming(element, {
     resolveReferenceEnd: (refId) => resolveEnd(refId, new Set([compositionId])),
   });
@@ -435,6 +435,7 @@ export function buildMissingCompositionElements(
   const missing: TimelineElement[] = [];
 
   let resolveEnd: ReturnType<typeof createReferenceEndResolver> | undefined;
+  let transitionLabels: ReadonlyMap<Element, string> | undefined;
   const masterTime = createRuntimeStartTimeResolver({
     timelineRegistry: iframeWin.__timelines,
     includeAuthoredTimingAttrs: true,
@@ -448,6 +449,7 @@ export function buildMissingCompositionElements(
     if (existingIds.has(el.id) || existingIds.has(compId)) continue;
     if (isMountedCompositionRoot(el)) continue;
     resolveEnd ??= createReferenceEndResolver(createTimedElementLookup(doc), iframeWin);
+    transitionLabels ??= transitionLabelsForDocument(doc, iframeWin.__timelines);
     const entry = buildMissingCompositionEntry({
       doc,
       iframeWin,
@@ -457,6 +459,7 @@ export function buildMissingCompositionElements(
       fallbackIndex: missing.length,
       resolveEnd,
       masterTime,
+      transitionLabels,
     });
     if (entry) missing.push(entry);
   }

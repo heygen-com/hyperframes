@@ -55,6 +55,7 @@ import {
 } from "@hyperframes/engine";
 import {
   MEDIA_RENDER_ID_ATTR,
+  durationToFrameCount,
   fpsToNumber,
   normalizeRateSpec,
   readMediaStart,
@@ -76,6 +77,7 @@ import {
 import {
   closeFileServerSafely,
   createFileServer,
+  type FileServerOptions,
   type FileServerHandle,
   VIRTUAL_TIME_SHIM,
 } from "../../fileServer.js";
@@ -106,6 +108,7 @@ export interface ProbeStageInput {
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
   onSetupPassed?: CaptureOptions["onSetupPassed"];
+  onMissingFile?: FileServerOptions["onMissingFile"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -127,16 +130,6 @@ export interface ProbeStageInput {
   deviceScaleFactor: number;
   subTimelineWaitMemo: SubTimelineWaitMemo;
   staticDedupMemo?: StaticDedupMemo;
-}
-
-const FRAME_BOUNDARY_EPSILON = 1e-3;
-
-function durationToFrameCount(duration: number, fps: number): number {
-  const rawFrameCount = duration * fps;
-  const nearestFrame = Math.round(rawFrameCount);
-  return Math.abs(rawFrameCount - nearestFrame) <= FRAME_BOUNDARY_EPSILON
-    ? nearestFrame
-    : Math.ceil(rawFrameCount);
 }
 
 export interface ProbeStageResult {
@@ -282,6 +275,7 @@ export async function probeVideoHold(
   html: string,
   projectDir: string,
   compiledDir: string,
+  signal?: AbortSignal,
 ): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
   const { document } = parseHTML(html);
   const bound = new Set<string>();
@@ -292,10 +286,10 @@ export async function probeVideoHold(
   }
   const hints = await Promise.all(
     videos.map(async ({ id, src }): Promise<CaptureVideoMetadataHint | null> => {
-      if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
+      if (signal?.aborted || bound.has(id) || /^https?:\/\//i.test(src)) return null;
       try {
         const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > 0 && height > 0 ? { id, width, height } : null;
       } catch {
         return null;
@@ -638,6 +632,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         captureOverrides: cfg.captureOverrides,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
+        onMissingFile: input.onMissingFile,
       });
       assertNotAborted();
 
@@ -646,13 +641,16 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // reads the result rather than re-deriving it, so the two cannot disagree about what
       // is on disk.
       const motionBlur = job.config.motionBlur;
+      const videoHold = await probeVideoHold(
+        composition.videos,
+        compiled.html,
+        projectDir,
+        join(workDir, "compiled"),
+        abortSignal,
+      );
+      if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
-        ...(await probeVideoHold(
-          composition.videos,
-          compiled.html,
-          projectDir,
-          join(workDir, "compiled"),
-        )),
+        ...videoHold,
         recordReferenceBackground: input.recordReferenceBackground,
         onSetupPassed: input.onSetupPassed,
         width,
@@ -1118,7 +1116,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
   const browserProbeMs = Date.now() - probeStart;
 
   const duration = composition.duration;
-  const totalFrames = durationToFrameCount(duration, fpsToNumber(job.config.fps));
+  const totalFrames = durationToFrameCount(duration, job.config.fps);
 
   if (duration <= 0) {
     // Gather diagnostics to help users understand why the render would produce a black video.

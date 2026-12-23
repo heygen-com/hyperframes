@@ -1,7 +1,9 @@
 // Studio's page in real Chrome around a preview frame: the Studio bundle, the frame's replies held or answered
 // by the test, and the MotionPath plugin request held until released.
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Browser, Frame, HTTPRequest, Page } from "puppeteer-core";
 import { build } from "esbuild";
@@ -27,8 +29,21 @@ export type Studio = typeof import("../src/utils/gsapSoftReload") & {
   watchPreviewFrame: typeof import("../src/player/lib/bridgePlayback").watchPreviewFrame;
 };
 
+export const BUNDLE_CACHE_DIR_ENV = "HF_STUDIO_BUNDLE_CACHE_DIR";
+const memoryBundleCache = new Map<string, string>();
+
 /** Studio's preview code, bundled for the page as `window.hfStudio`; `extra` adds export lines. */
 export async function buildStudioBundle(extra: string[] = []): Promise<string> {
+  const cacheKey = createHash("sha256").update(extra.join("\n")).digest("hex");
+  const inMemory = memoryBundleCache.get(cacheKey);
+  if (inMemory !== undefined) return inMemory;
+  const cacheDir = process.env[BUNDLE_CACHE_DIR_ENV];
+  const cachedPath = cacheDir ? join(cacheDir, `${cacheKey}.js`) : null;
+  if (cachedPath && existsSync(cachedPath)) {
+    const cached = readFileSync(cachedPath, "utf8");
+    memoryBundleCache.set(cacheKey, cached);
+    return cached;
+  }
   const out = await build({
     stdin: {
       contents: [
@@ -56,7 +71,14 @@ export async function buildStudioBundle(extra: string[] = []): Promise<string> {
     plugins: [emptyNodeBuiltins],
     define: { "import.meta.env": "{}" },
   });
-  return out.outputFiles[0]!.text;
+  const text = out.outputFiles[0]!.text;
+  memoryBundleCache.set(cacheKey, text);
+  if (cachedPath) {
+    const tmpPath = `${cachedPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    writeFileSync(tmpPath, text);
+    renameSync(tmpPath, cachedPath);
+  }
+  return text;
 }
 
 /** Studio's end of the editing port keeps the frame's replies while `__hold` is set, to deliver them later. */

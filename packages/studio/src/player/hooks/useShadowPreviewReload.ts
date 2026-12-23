@@ -28,7 +28,12 @@ import {
 import type { IframeWindow, PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
 import { previewFrameOpaque, previewSeekPainted } from "../lib/previewChannel";
-import { previewFirstErrorFrom } from "../lib/bridgePlayback";
+import {
+  onFrameRefused,
+  previewErrorOrigin,
+  previewFirstErrorFrom,
+  type PreviewErrorOrigin,
+} from "../lib/bridgePlayback";
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
@@ -37,6 +42,7 @@ import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
 import { stageUnseen } from "./stageUnseen";
+import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
@@ -74,25 +80,20 @@ function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | u
   return win?.__hfWaitForSeekCompletion?.().catch(() => {});
 }
 
-function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
-  let origin: unknown = null;
-  if (iframe && previewFrameOpaque(iframe)) origin = previewFirstErrorFrom(iframe);
-  else if (iframe?.contentDocument) {
-    const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
-      STUDIO_PREVIEW_ERROR_KINDS
-    ];
-    origin = Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null;
-  }
-  return typeof origin === "string" ? ` Its first page error came from: ${origin}.` : "";
+function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
+  if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
+  if (!iframe?.contentDocument) return null;
+  const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
+    STUDIO_PREVIEW_ERROR_KINDS
+  ];
+  return previewErrorOrigin(
+    Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null,
+  );
 }
 
 function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
   const root = iframe.getRootNode();
   return root instanceof ShadowRoot ? root.host : null;
-}
-
-function isDocumentHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
 type UseShadowPreviewReloadParams = Omit<
@@ -107,8 +108,8 @@ type UseShadowPreviewReloadParams = Omit<
   getAdapter: (overrideIframe?: HTMLIFrameElement | null) => PlaybackAdapter | null;
   /** Runs right after a shadow becomes the live iframe (iframeRef already points at it). */
   onPromoted?: () => void;
-  /** A shadow that never became ready was dropped; the live preview is unchanged. */
-  onReloadFailed?: (message: string) => void;
+  /** A shadow that never became ready was dropped. `errorFrom` says whose script threw first, if one did. */
+  onReloadFailed?: (message: string, errorFrom: PreviewErrorOrigin | null) => void;
   /** Puts the promoted document at the live frame's time, playing if the live frame was. */
   handOverPlayback: (time: number, playing: boolean) => void;
   /** Covers the stage with the live frame so a reload holds one page; returns what drops it, null keeps two pages. */
@@ -147,9 +148,9 @@ export function useShadowPreviewReload({
   onReloadFailedRef.current = onReloadFailed;
   const handOverPlaybackRef = useRef(handOverPlayback);
   handOverPlaybackRef.current = handOverPlayback;
-  const readyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const stopReadyTimerRef = useRef<() => void>(() => {});
   const budgetsSpentRef = useRef(0);
-  // The shadow still owed a wait budget, so a hidden tab can resume it when it becomes visible.
+  // The shadow still owed a wait budget, so a host step or a reattached frame can arm it again.
   const budgetGenRef = useRef<number | null>(null);
   const shadowFrameLeftPageRef = useRef(false);
   const cancelPendingLoadRef = useRef<() => void>(() => {});
@@ -199,7 +200,7 @@ export function useShadowPreviewReload({
   }, [iframeRef]);
 
   const stopPendingShadow = useCallback(() => {
-    clearTimeout(readyTimerRef.current);
+    stopReadyTimerRef.current();
     budgetGenRef.current = null;
     shadowFrameLeftPageRef.current = false;
     cancelPendingLoadRef.current();
@@ -213,7 +214,6 @@ export function useShadowPreviewReload({
     (gen: number, cause: string) => {
       if (gen !== shadowGenRef.current) return;
       const shadow = shadowIframeRef.current;
-      const sealed = shadow !== null && previewFrameOpaque(shadow);
       const waitingFor = !shadowPlayerReachable(shadow)
         ? "the page and its runtime to load"
         : pendingCommitRef.current?.gen === gen
@@ -223,7 +223,7 @@ export function useShadowPreviewReload({
             : "its timeline to be ready";
       const got = pageGotTo(shadow);
       const errorFrom = firstErrorFrom(shadow);
-      const retryAfterMs = sealed ? undefined : pageRetryAfterMs(shadow);
+      const retryAfterMs = pageRetryAfterMs(shadow);
       shadowGenRef.current += 1;
       const failedGen = shadowGenRef.current;
       stopPendingShadow();
@@ -240,8 +240,9 @@ export function useShadowPreviewReload({
       const refused = refusedPreviewStatus(cause);
       const askingAgain = retry.afterFailure(cause, failedGen, retryAfterMs) === "asking-again";
       const notAFailureYet = askingAgain || (refused !== null && refused < 500);
-      (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${errorFrom}`);
-      if (!askingAgain) onReloadFailedRef.current?.(message);
+      const blame = errorFrom ? ` Its first page error came from: ${errorFrom}.` : "";
+      (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${blame}`);
+      if (!askingAgain) onReloadFailedRef.current?.(message, errorFrom);
     },
     [stopPendingShadow, retry, isRefreshingRef, pendingSeekRef, restoreLive],
   );
@@ -253,7 +254,7 @@ export function useShadowPreviewReload({
 
   const waitThenRetry = useCallback(
     (gen: number, why: string, wait: (retry: () => void) => () => void) => {
-      clearTimeout(readyTimerRef.current);
+      stopReadyTimerRef.current();
       budgetGenRef.current = null;
       stopHoldRef.current();
       logReload("shadow-held", { gen, why });
@@ -304,7 +305,7 @@ export function useShadowPreviewReload({
       const step = beforePromoteRef.current;
       if (step && hostStepRef.current?.gen !== gen) {
         hostStepRef.current = { gen, settled: false };
-        clearTimeout(readyTimerRef.current);
+        stopReadyTimerRef.current();
         void hostStepWithin(step, shadow).then(() => {
           if (hostStepRef.current?.gen !== gen) return;
           hostStepRef.current = { gen, settled: true };
@@ -400,6 +401,15 @@ export function useShadowPreviewReload({
     },
     [onShadowIframeLoad, failShadow],
   );
+  const failShadowRef = useRef(failShadow);
+  const shadowFrameGenRef = useRef(0);
+  failShadowRef.current = failShadow;
+  useMountEffect(() =>
+    onFrameRefused((iframe, refusal) => {
+      if (iframe === shadowIframeRef.current)
+        failShadowRef.current(shadowFrameGenRef.current, refusal.message);
+    }),
+  );
 
   // The Player reports whether loaders (shader transition, assets) are cleared right now.
   const onShadowReadyChange = useCallback(
@@ -413,26 +423,10 @@ export function useShadowPreviewReload({
 
   const armReadyTimer = useCallback(
     (gen: number) => {
-      clearTimeout(readyTimerRef.current);
-      if (isDocumentHidden() || shadowFrameLeftPageRef.current) return;
-      let drew = false;
-      let starved = false;
-      requestAnimationFrame(() => {
-        if (!starved) drew = true;
-        else if (budgetGenRef.current === gen) armReadyTimerRef.current(gen);
-      });
-      readyTimerRef.current = setTimeout(() => {
+      stopReadyTimerRef.current();
+      if (shadowFrameLeftPageRef.current) return;
+      const spent = () => {
         if (gen !== shadowGenRef.current) return;
-        if (!drew) {
-          starved = true;
-          logReload("shadow-starved", { gen });
-          return;
-        }
-        if (stageUnseen(iframeRef.current)) {
-          logReload("shadow-unseen", { gen });
-          armReadyTimerRef.current(gen);
-          return;
-        }
         const frame = shadowIframeRef.current;
         if (frame && !frame.isConnected) {
           shadowFrameLeftPageRef.current = true;
@@ -451,17 +445,22 @@ export function useShadowPreviewReload({
           return;
         }
         failShadow(gen, READY_TIMEOUT_CAUSE);
-      }, SHADOW_READY_TIMEOUT_MS);
+      };
+      stopReadyTimerRef.current = seenTimeout(SHADOW_READY_TIMEOUT_MS, spent, (why) =>
+        logReload(`shadow-${why}`, { gen }),
+      );
     },
-    [failShadow, iframeRef],
+    [failShadow],
   );
   const armReadyTimerRef = useRef(armReadyTimer);
   armReadyTimerRef.current = armReadyTimer;
 
-  const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null) => {
-    shadowIframeRef.current = node;
+  const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null, frameGen?: number) => {
     if (node) noteFrameAdded(node);
     if (node) hyperframesPlayerOf(node)?.toggleAttribute("inert", true);
+    if (frameGen != null && frameGen !== shadowGenRef.current) return;
+    shadowIframeRef.current = node;
+    shadowFrameGenRef.current = shadowGenRef.current;
     const gen = budgetGenRef.current;
     if (!node || !shadowFrameLeftPageRef.current || gen == null || gen !== shadowGenRef.current)
       return;
@@ -554,20 +553,11 @@ export function useShadowPreviewReload({
     setPreviewReloading(false);
   }, [retry, stopPendingShadow, isRefreshingRef, pendingSeekRef, dropRestoring]);
 
-  // Hiding the tab pauses the budget; showing it again restarts the full budget for a pending shadow.
   useMountEffect(() => {
     mountedRef.current = true;
-    const onVisibilityChange = () => {
-      if (isDocumentHidden()) {
-        clearTimeout(readyTimerRef.current);
-        return;
-      }
-      const gen = budgetGenRef.current;
-      if (gen != null && gen === shadowGenRef.current) armReadyTimerRef.current(gen);
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const forgetStage = setPreviewStageUnseen(() => stageUnseen(iframeRef.current));
     return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      forgetStage();
       mountedRef.current = false;
       retry.cancel();
       stopPendingShadow();

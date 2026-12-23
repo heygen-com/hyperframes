@@ -13,6 +13,7 @@ import { collectRuntimeTimelinePayload } from "./timeline";
 import { TYPEGPU_PRESENT_HEARTBEAT_MS } from "./adapters/typegpu";
 import { WebAudioTransport } from "./webAudioTransport";
 import { bytesOfSource } from "./preloadMedia";
+import { hasPendingSeekCompletion, registerSeekCompletion } from "./adapters/seek-dispatch";
 import type { RuntimeTimelineChildLike, RuntimeTimelineLike } from "./types";
 import {
   registerRuntimeDataHandler,
@@ -23,6 +24,9 @@ import gsap from "gsap";
 
 // Importing gsap installs it on window; a test opts in by setting window.gsap itself.
 delete window.gsap;
+// A sleeping ticker wakes on the next tween with the frame function then installed, and under a synchronous stub
+// it requests its next tick inside the current one forever. Kept awake, it stays on the timer it started with.
+gsap.config({ autoSleep: 0 });
 
 it("schedules WebAudio element gain from author volume without bridge volume", () => {
   const source = readFileSync("src/runtime/init.ts", "utf8");
@@ -4455,6 +4459,109 @@ describe("initSandboxRuntimeModular", () => {
     }
   });
 
+  it("ignores the async media-metadata duration rebind on a still-capture page once renderSeek has started", async () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const video = document.createElement("video");
+    video.setAttribute("data-start", "0");
+    document.body.appendChild(video);
+
+    (
+      window as unknown as {
+        gsap?: { timeline: () => ReturnType<typeof createPaddableMockTimeline> };
+      }
+    ).gsap = {
+      timeline: () => createPaddableMockTimeline(0),
+    };
+    window.__timelines = { main: createMockTimeline(0) };
+    // A still-capture page (check / snapshot / validate / compare) sets this
+    // before navigation (openSettledCompositionPage); no export render-seek
+    // config is present, exactly as on a real check page. Once the sweep has
+    // started driving frames with renderSeek, a metadata rebind racing the
+    // sweep would rewind the scene timelines to 0 between the seek and the
+    // read, so the rebind must be ignored.
+    window.__HF_REPLAY_SKIPPED_FRAMES = true;
+
+    const postMessageSpy = vi.spyOn(window, "postMessage");
+
+    try {
+      initSandboxRuntimeModular();
+
+      // The check sweep has claimed the timeline and is now driving frames
+      // deterministically (window.__hf.seek(t) -> player.renderSeek(t)).
+      window.__player?.renderSeek(0);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // A clip's metadata resolves late, mid-sweep.
+      Object.defineProperty(video, "duration", { value: 12, configurable: true });
+      video.dispatchEvent(new Event("loadedmetadata"));
+
+      // Clears init.ts's internal METADATA_REBIND_DEBOUNCE_MS (100ms, not exported).
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const rebindMessages = postMessageSpy.mock.calls
+        .map(([message]) => message as { code?: string } | undefined)
+        .filter((message) => message?.code === "timeline_rebind_after_media_metadata");
+      expect(rebindMessages).toHaveLength(0);
+    } finally {
+      delete (window as { gsap?: unknown }).gsap;
+    }
+  });
+
+  it("still applies the media-metadata duration rebind on a still-capture page before any renderSeek", async () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const video = document.createElement("video");
+    video.setAttribute("data-start", "0");
+    document.body.appendChild(video);
+
+    (
+      window as unknown as {
+        gsap?: { timeline: () => ReturnType<typeof createPaddableMockTimeline> };
+      }
+    ).gsap = {
+      timeline: () => createPaddableMockTimeline(0),
+    };
+    window.__timelines = { main: createMockTimeline(0) };
+    // The flag is set, but no seek has claimed the timeline yet: the
+    // self-correction must still fire, as on a Studio preview page.
+    window.__HF_REPLAY_SKIPPED_FRAMES = true;
+
+    const postMessageSpy = vi.spyOn(window, "postMessage");
+
+    try {
+      initSandboxRuntimeModular();
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      Object.defineProperty(video, "duration", { value: 12, configurable: true });
+      video.dispatchEvent(new Event("loadedmetadata"));
+
+      // Clears init.ts's internal METADATA_REBIND_DEBOUNCE_MS (100ms, not exported).
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const rebindMessages = postMessageSpy.mock.calls
+        .map(([message]) => message as { code?: string } | undefined)
+        .filter((message) => message?.code === "timeline_rebind_after_media_metadata");
+      expect(rebindMessages).toHaveLength(1);
+    } finally {
+      delete (window as { gsap?: unknown }).gsap;
+    }
+  });
+
   it("keeps a root rebound during playback paused on GSAP's ticker", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     let nowMs = 1000;
@@ -4905,6 +5012,18 @@ describe("initSandboxRuntimeModular", () => {
     await Promise.resolve();
 
     expect(window.__renderReady).toBe(true);
+  });
+
+  // fails without the fix: a never-loaded video's frame wait outlived teardown and held the next timeline post.
+  it("forgets the seeks a torn-down composition still waits on", () => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true"></div>`;
+    window.__timelines = { main: createMockTimeline(10) };
+    initSandboxRuntimeModular();
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+
+    window.__hfRuntimeTeardown?.();
+
+    expect(hasPendingSeekCompletion()).toBe(false);
   });
 
   it("drops motion-blur filters and its window api on teardown", () => {
@@ -5993,6 +6112,89 @@ describe("initSandboxRuntimeModular", () => {
     window.__player?.pause();
     raf.step(16);
     expect(redrawAnimated).toHaveBeenCalledTimes(1);
+  });
+
+  it("defers video color-grading redraws on export renderSeek and flushes before seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080"></div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const runtime = (
+      window as Window & {
+        __hf?: {
+          colorGrading?: {
+            redraw: (options?: { skipVideos?: boolean }) => number;
+            flushDeferredVideos: () => number;
+          };
+        };
+      }
+    ).__hf?.colorGrading;
+    if (!runtime) throw new Error("Expected color grading runtime");
+    const redraw = vi.spyOn(runtime, "redraw");
+    const flushDeferredVideos = vi.spyOn(runtime, "flushDeferredVideos");
+
+    window.__player?.renderSeek?.(0.5);
+    expect(redraw).toHaveBeenLastCalledWith({ skipVideos: false });
+
+    (
+      window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+    ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+    try {
+      window.__player?.renderSeek?.(1.0);
+      expect(redraw).toHaveBeenLastCalledWith({ skipVideos: true });
+      await window.__hfWaitForSeekCompletion?.();
+      expect(flushDeferredVideos).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
+  });
+
+  it("defers hf-seek during export renderSeek when video exists and flushes once on reseek or seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080">
+        <video id="clip" src="clip.mp4" muted></video>
+      </div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const times: number[] = [];
+    const onSeek = (event: Event) => {
+      times.push((event as CustomEvent<{ time: number }>).detail.time);
+    };
+    window.addEventListener("hf-seek", onSeek);
+
+    try {
+      window.__player?.renderSeek?.(0.5);
+      expect(times).toEqual([0.5]);
+
+      (
+        window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+      ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.0);
+      expect(times).toEqual([]);
+      expect(window.__hfThreeTime).toBe(1.0);
+      expect(window.__hfTypegpuTime).toBe(1.0);
+
+      window.__hfReseekGpu?.(1.0);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.0]);
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.5);
+      expect(times).toEqual([]);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.5]);
+    } finally {
+      window.removeEventListener("hf-seek", onSeek);
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
   });
 
   it("keeps a usable bound timeline when the registry entry is replaced", () => {

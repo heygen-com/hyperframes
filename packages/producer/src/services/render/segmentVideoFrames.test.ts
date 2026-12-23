@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  existsSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
@@ -8,6 +16,9 @@ import { createSegmentVideoFrames } from "./segmentVideoFrames.js";
 
 const root = mkdtempSync(join(tmpdir(), "hf-segment-video-frames-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+// A read-only folder refuses the removal of its files; root and Windows ignore the mode.
+const CANNOT_HOLD = process.platform === "win32" || process.getuid?.() === 0;
 
 const metadata = {
   durationSeconds: 4,
@@ -183,6 +194,19 @@ describe("createSegmentVideoFrames", () => {
     workerFrames.release();
     expect(existsSync(folder)).toBe(false);
     expect(() => workerFrames.release()).not.toThrow();
+  });
+
+  it.skipIf(CANNOT_HOLD)("release does not throw when a folder can't be removed", async () => {
+    const { dir, workerFrames } = setup();
+    await workerFrames.prepare(slice(2, 60, 75));
+    const clip = join(dir, "segment-frames", "segment_00002", "clip");
+    chmodSync(clip, 0o555);
+    try {
+      expect(() => workerFrames.release()).not.toThrow();
+      expect(existsSync(clip)).toBe(true);
+    } finally {
+      chmodSync(clip, 0o755);
+    }
   });
 
   it("a video that was fully extracted is served from its existing frames and never extracted again", async () => {

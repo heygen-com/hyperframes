@@ -4,12 +4,12 @@ import type { Example } from "./_examples.js";
 import { failCaught } from "../utils/jsonError.js";
 
 export const examples: Example[] = [
-  ["Add a block to the current project", "hyperframes add claude-code-window"],
-  ["Add a component effect", "hyperframes add shader-wipe"],
+  ["Add a block to the current project", "hyperframes add code-shader-dissolve"],
+  ["Add a component effect", "hyperframes add directional-wipe"],
   ["Add all HTML-in-Canvas blocks", "hyperframes add html-in-canvas"],
   ["Add all caption blocks", "hyperframes add captions"],
-  ["Target a specific project directory", "hyperframes add shader-wipe --dir ./my-video"],
-  ["Skip the clipboard copy (CI/headless)", "hyperframes add shader-wipe --no-clipboard"],
+  ["Target a specific project directory", "hyperframes add directional-wipe --dir ./my-video"],
+  ["Skip the clipboard copy (CI/headless)", "hyperframes add directional-wipe --no-clipboard"],
 ];
 
 import { existsSync, readFileSync } from "node:fs";
@@ -58,6 +58,7 @@ import {
 import { readJsonFlag } from "../utils/jsonFlag.js";
 import { trackRegistryItemAdded } from "../telemetry/events.js";
 import { withCliWrites } from "../utils/cliWrites.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 // ── Target-path resolution ──────────────────────────────────────────────────
 // `registry-item.json` files specify `target` paths relative to the project
@@ -547,7 +548,7 @@ async function resolveInstallItems(
 function assertNotExample(item: RegistryItem, resolved: RegistryItem[]): void {
   if (item.type === "hyperframes:example") {
     throw new AddError(
-      `"${item.name}" is an example — use \`hyperframes init <dir> --example ${item.name}\` instead.`,
+      `"${item.name}" is an example — use \`hyperframes init <dir> --example ${wordArg(item.name, "<example>")}\` instead.`,
       "example-type",
     );
   }
@@ -697,7 +698,7 @@ export default defineCommand({
     name: {
       type: "positional",
       description:
-        "Registry item name or tag. Single items install directly (e.g. shader-wipe). " +
+        "Registry item name or tag. Single items install directly (e.g. directional-wipe). " +
         "If the name matches a tag instead, all blocks with that tag are installed (e.g. html-in-canvas, captions). " +
         "Give several names to install each of them in one call.",
       required: true,
@@ -744,7 +745,7 @@ export default defineCommand({
     if (!existsSync(projectDir)) {
       failCaught(
         new Error(
-          `Project folder not found: ${projectDir}. --dir is the project root, not where the block lands (that is its compositions/ folder), and it must already exist. Create one with \`hyperframes init ${JSON.stringify(args.dir)}\`.`,
+          `Project folder not found: ${projectDir}. --dir is the project root, not where the block lands (that is its compositions/ folder), and it must already exist. Create one with \`hyperframes init ${pathArg(String(args.dir)) ?? "<dir>"}\`.`,
         ),
         json,
         c.error,

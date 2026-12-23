@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig } from "vitest/config";
@@ -23,13 +23,30 @@ if (process.platform === "win32") {
   process.env.FONTCONFIG_FILE = file;
 }
 
+// Node picks studio-server's built files; tests run every entry it exports from the source it names.
+function studioServerSource() {
+  const pkg = resolve(__dirname, "../studio-server");
+  const { exports } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf-8")) as {
+    exports: Record<string, string | { import?: string }>;
+  };
+  return Object.entries(exports).flatMap(([entry, target]) =>
+    typeof target === "object" && target.import
+      ? [
+          {
+            find: new RegExp(
+              `^@hyperframes/studio-server${entry.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+            ),
+            replacement: resolve(pkg, target.import),
+          },
+        ]
+      : [],
+  );
+}
+
 export default defineConfig({
   resolve: {
     alias: [
-      {
-        find: /^@hyperframes\/studio-server\/history$/,
-        replacement: resolve(__dirname, "../studio-server/src/history/index.ts"),
-      },
+      ...studioServerSource(),
       // Resolve the bare @hyperframes/core entry to TypeScript source, not built
       // dist. The published dist intentionally omits runtime/entry.ts, so the
       // dist build of loadHyperframeRuntimeSource() returns null — which makes
@@ -62,6 +79,7 @@ export default defineConfig({
     // hang. Prefer this one config knob over per-test/per-hook timeout bandaids.
     testTimeout: 20_000,
     hookTimeout: 30_000,
+    globalSetup: ["../../scripts/vitest-run-tmp.mjs"],
     setupFiles: ["../../scripts/vitest-file-tmp.mjs", "./scripts/test-file-home.mjs"],
     sequence: {
       sequencer: CliTimeSequencer,
@@ -80,6 +98,7 @@ export default defineConfig({
             "src/**/*.{browser,chromium}.test.ts",
             "src/**/{chromeOrphans,launch,checkDeadline,warmCheck}.process.test.ts",
             "src/cli.agentMode.test.ts",
+            "src/timeline/timeline.e2e.test.ts",
           ],
           sequence: { groupOrder: 1 },
         },
@@ -97,13 +116,13 @@ export default defineConfig({
           sequence: { groupOrder: 2 },
         },
       },
-      // Spawns the CLI over and over (72 s alone on a Windows runner): beside the audio and ffmpeg files in its
-      // shard it starved them past their 20 s limits, and its own --help cases timed out.
+      // Spawns the CLI over and over: beside the audio and ffmpeg files in its shard it starved them past their
+      // 20 s limits, and its own --help cases timed out.
       {
         extends: true,
         test: {
           name: "spawn",
-          include: ["src/cli.agentMode.test.ts"],
+          include: ["src/cli.agentMode.test.ts", "src/timeline/timeline.e2e.test.ts"],
           fileParallelism: false,
           sequence: { groupOrder: 3 },
         },

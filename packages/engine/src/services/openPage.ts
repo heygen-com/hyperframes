@@ -1,4 +1,5 @@
 import type { Browser, Dialog, Page } from "puppeteer-core";
+import { explainChromeExit } from "./chromeStartup.js";
 
 const EXIT_STATUS_WAIT_MS = 500;
 
@@ -16,11 +17,11 @@ function exitReason(browser: Browser, exit?: ExitStatus): string {
 export class PageTabLostError extends Error {
   readonly browserRunning: boolean;
 
-  constructor(browser: Browser, exit?: ExitStatus) {
+  constructor(browser: Browser, exit?: ExitStatus, explained = "") {
     super(
       browser.connected
         ? "Chrome closed the render page's tab while opening it, twice; the browser is still running"
-        : exitReason(browser, exit),
+        : [exitReason(browser, exit), explained].filter(Boolean).join("\n"),
     );
     this.name = "PageTabLostError";
     this.browserRunning = browser.connected;
@@ -89,7 +90,15 @@ export async function openPage(browser: Browser): Promise<Page> {
   const page =
     (await newLivePage(browser)) ?? (browser.connected ? await newLivePage(browser) : undefined);
   if (page) return page;
-  throw new PageTabLostError(browser, await waitForExitStatus(browser));
+  const exit = await waitForExitStatus(browser);
+  const status = exit ?? browser.process();
+  const explained = browser.connected
+    ? ""
+    : await explainChromeExit(browser, {
+        exitCode: status?.exitCode ?? null,
+        signalCode: status?.signalCode ?? null,
+      });
+  throw new PageTabLostError(browser, exit, explained);
 }
 
 export async function openFilmPage(browser: Browser): Promise<Page> {

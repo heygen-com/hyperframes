@@ -38,7 +38,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -73,6 +72,7 @@ import {
   type GifEncodeArgsInput,
 } from "./gifEncodeArgs.js";
 import { reportEncodeProgress, updateJobStatus } from "../shared.js";
+import { removeIntermediate } from "../cleanup.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import { frameFileExtension } from "@hyperframes/engine";
 
@@ -255,7 +255,7 @@ async function encodeGifFromDir(
     };
   } finally {
     // The GIF palette is a temp file; remove it after success or any encode failure.
-    rmSync(input.palettePath, { force: true });
+    removeIntermediate(input.palettePath);
   }
 }
 

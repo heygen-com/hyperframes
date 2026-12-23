@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { link, lstat, readdir, rename, stat, unlink } from "node:fs/promises";
-import { type Stats } from "node:fs";
+import { type BigIntStats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
 import { copyLockOwners, processIsAlive } from "./proxyLock.js";
@@ -46,7 +47,7 @@ interface CacheEntry {
   size: number;
   modifiedAt: number;
   changedAt: number;
-  ino: number;
+  found: BigIntStats;
 }
 
 type Protected = NonNullable<ProxyCacheCleanupOptions["protectedPaths"]>;
@@ -122,15 +123,15 @@ async function readCacheFiles(cacheDir: string): Promise<CacheEntry[]> {
   for (const dirent of await readdir(cacheDir, { withFileTypes: true })) {
     if (!dirent.isFile()) continue;
     const path = join(cacheDir, dirent.name);
-    const found = await stat(path).catch(missingAsUndefined);
+    const found = await stat(path, { bigint: true }).catch(missingAsUndefined);
     if (!found) continue;
     files.push({
       path,
       name: dirent.name,
-      size: found.size,
-      modifiedAt: found.mtimeMs,
-      changedAt: found.ctimeMs,
-      ino: found.ino,
+      size: Number(found.size),
+      modifiedAt: Number(found.mtimeMs),
+      changedAt: Number(found.ctimeMs),
+      found,
     });
   }
   return files;
@@ -162,20 +163,17 @@ function sortCacheFiles(
   return { entries, staleTemps };
 }
 
-const sameFile = (now: Stats | undefined, entry: CacheEntry): boolean =>
-  now?.ino === entry.ino && now.size === entry.size && now.mtimeMs === entry.modifiedAt;
-
 const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
   isLeftoverName(entry.name)
     ? leftoverIsDead(entry, ownership)
     : !ownership.protectedPaths.has(entry.path);
 
 type Outcome = "removed" | "kept" | "gone" | "moved";
-type Folder = { path: string; dev: number; ino: number };
+type Folder = { path: string; found: BigIntStats };
 
-const isSameFolder = async ({ path, dev, ino }: Folder): Promise<boolean> => {
-  const now = await lstat(path).catch(missingAsUndefined);
-  return !!now?.isDirectory() && now.dev === dev && now.ino === ino;
+const isSameFolder = async ({ path, found }: Folder): Promise<boolean> => {
+  const now = await lstat(path, { bigint: true }).catch(missingAsUndefined);
+  return !!now?.isDirectory() && compareFiles(now, found) !== "different";
 };
 
 async function unlinkStagedOnRestore(stagedPath: string): Promise<void> {
@@ -215,9 +213,9 @@ async function dryRunOutcome(
   ownership: Ownership,
   folder: Folder,
 ): Promise<Outcome> {
-  const now = await stat(entry.path).catch(missingAsUndefined);
+  const now = await stat(entry.path, { bigint: true }).catch(missingAsUndefined);
   if (!now) return (await isSameFolder(folder)) ? "gone" : "moved";
-  if (!sameFile(now, entry) || !isFree(entry, ownership)) return "kept";
+  if (!unchangedFile(now, entry.found) || !isFree(entry, ownership)) return "kept";
   return "removed";
 }
 
@@ -243,18 +241,18 @@ async function verifyStagedEntry(
   folder: Folder,
 ): Promise<Outcome | null> {
   let folderMatches: boolean;
-  let now: Stats | undefined;
+  let now: BigIntStats | undefined;
   try {
     [folderMatches, now] = await Promise.all([
       isSameFolder(folder),
-      stat(stagedPath).catch(missingAsUndefined),
+      stat(stagedPath, { bigint: true }).catch(missingAsUndefined),
     ]);
   } catch (error) {
     await restoreWithoutOverwrite(stagedPath, entry.path).catch(() => {});
     throw error;
   }
   if (!now) return folderMatches ? "gone" : "moved";
-  if (!folderMatches || !sameFile(now, entry) || !isFree(entry, ownership)) {
+  if (!folderMatches || !unchangedFile(now, entry.found) || !isFree(entry, ownership)) {
     await restoreWithoutOverwrite(stagedPath, entry.path);
     return folderMatches ? "kept" : "moved";
   }
@@ -359,12 +357,12 @@ export async function cleanupProxyCache(
   }
   sweeping = true;
   try {
-    const found = await lstat(cacheDir).catch(missingAsUndefined);
+    const found = await lstat(cacheDir, { bigint: true }).catch(missingAsUndefined);
     if (!found?.isDirectory()) {
       return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     }
     const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
-    const folder = { path: cacheDir, dev: found.dev, ino: found.ino };
+    const folder = { path: cacheDir, found };
     const files = await readCacheFiles(cacheDir).catch(async (error: unknown) => {
       if (await isSameFolder(folder)) throw error;
       return null;

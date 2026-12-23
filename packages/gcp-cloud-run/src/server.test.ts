@@ -29,6 +29,7 @@ import {
   type PlanV2Manifest,
   publishPlanV2FromExecutionPlan,
 } from "@hyperframes/producer/distributed";
+import { resolveRestrictPageNetwork } from "../../engine/src/config.js";
 import { recomputePlanHashFromPlanDir } from "../../producer/src/services/render/stages/freezePlan.js";
 import { asStorage, FakeGcs } from "./__fixtures__/fakeGcs.js";
 import type { CloudRunEvent, PlanEvent, RenderChunkEvent } from "./events.js";
@@ -443,6 +444,84 @@ describe("dispatch", () => {
     expect(retry.CaptureMode).toBe("beginframe");
     expect(gcs.objects.get(retry.ChunkGcsUri)?.toString()).toBe("beginframe bytes");
   });
+  it("stages same-basename chunks at distinct local paths", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, "gs://b/sites/v2/project.tar.gz");
+    const root = mkTmp("hf-v2-chunks-");
+    const planV2WithPublisher = async (
+      _projectDir: string,
+      _config: unknown,
+      publisher: PlanV2ArtifactPublisher,
+    ): Promise<PlanV2Manifest> => {
+      const v1Dir = join(root, "v1");
+      makeMinimalV1PlanDir(v1Dir, true);
+      const planJson = JSON.parse(readFileSync(join(v1Dir, "plan.json"), "utf8"));
+      planJson.chunkCount = 2;
+      planJson.totalFrames = 60;
+      writeFileSync(
+        join(v1Dir, "meta", "chunks.json"),
+        JSON.stringify([
+          { index: 0, startFrame: 0, endFrame: 30 },
+          { index: 1, startFrame: 30, endFrame: 60 },
+        ]),
+      );
+      planJson.planHash = recomputePlanHashFromPlanDir(v1Dir);
+      writeFileSync(join(v1Dir, "plan.json"), JSON.stringify(planJson));
+      return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+    };
+    let stagedPaths: string[] = [];
+    let staged: string[] = [];
+    const assemble = async (
+      _planDir: string,
+      chunkPaths: string[],
+      _audio: string | null,
+      finalOutput: string,
+    ): Promise<AssembleResult> => {
+      stagedPaths = [...chunkPaths];
+      staged = chunkPaths.map((path) => readFileSync(path, "utf8"));
+      writeFileSync(finalOutput, "v2-output");
+      return { framesEncoded: 60, fileSize: 9 };
+    };
+    const deps = depsWith(gcs, { planV2WithPublisher, assemble });
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/v2/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/v2/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
+      throw new Error("expected v2 plan result");
+    }
+    const chunks = ["a", "b"].map((prefix, index) => {
+      const uri = `gs://b/${prefix}/chunks/0000.mp4`;
+      gcs.seed(uri, Buffer.from(`CHUNK-${index}`));
+      return uri;
+    });
+    await dispatch(
+      {
+        Action: "assemble",
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
+        ChunkResults: chunks.map((ChunkGcsUri, ChunkIndex) => ({
+          ChunkIndex,
+          Attempt: "AbCdEf",
+          CaptureMode: "beginframe",
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+          ChunkGcsUri,
+        })),
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/v2/output.mp4",
+        Format: "mp4",
+      },
+      deps,
+    );
+    expect(new Set(stagedPaths).size).toBe(2);
+    expect(staged).toEqual(["CHUNK-0", "CHUNK-1"]);
+  });
 
   it("two attempts of one chunk that draw the same attempt id each keep their own bytes", async () => {
     const gcs = new FakeGcs();
@@ -597,6 +676,45 @@ describe("bucket allowlist guard", () => {
     } finally {
       if (prev === undefined) delete process.env.HYPERFRAMES_RENDER_BUCKET;
       else process.env.HYPERFRAMES_RENDER_BUCKET = prev;
+    }
+  });
+});
+
+describe("render page address rules", () => {
+  const unknownAction = { Action: "nope" } as unknown as CloudRunEvent;
+  const before = process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+  afterEach(() => {
+    if (before === undefined) delete process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+    else process.env.PRODUCER_RESTRICT_PAGE_NETWORK = before;
+  });
+
+  // Guards: a service whose image or deploy never set the variable rendering with the rules off.
+  it("are on for a direct dispatch call and for an HTTP request when the variable is unset or blank", async () => {
+    delete process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+    await dispatch(unknownAction, depsWith(new FakeGcs())).catch(() => undefined);
+    expect(process.env.PRODUCER_RESTRICT_PAGE_NETWORK).toBe("true");
+    expect(resolveRestrictPageNetwork()).toBe(true);
+
+    process.env.PRODUCER_RESTRICT_PAGE_NETWORK = " ";
+    const app = createApp(depsWith(new FakeGcs()));
+    await app.request("/", { method: "POST", body: JSON.stringify(unknownAction) });
+    expect(resolveRestrictPageNetwork()).toBe(true);
+  });
+
+  // Guards: the opt-out being overridden, or a service running with the rules off and no line saying so.
+  it("stay off when the variable says off, and the service says so once", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      process.env.PRODUCER_RESTRICT_PAGE_NETWORK = "false";
+      await dispatch(unknownAction, depsWith(new FakeGcs())).catch(() => undefined);
+      await dispatch(unknownAction, depsWith(new FakeGcs())).catch(() => undefined);
+      expect(resolveRestrictPageNetwork()).toBe(false);
+      const said = logged.mock.calls.filter(([line]) =>
+        String(line).includes('"event":"page_network_unrestricted"'),
+      );
+      expect(said).toHaveLength(1);
+    } finally {
+      logged.mockRestore();
     }
   });
 });

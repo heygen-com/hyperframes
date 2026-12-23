@@ -31,11 +31,13 @@ it("shows a page that names the GSAP CDN script without the page making a reques
   }
 });
 
-// fails without the fix: plain browser.newPage() hides earlier tabs so their requestAnimationFrame stops firing.
-it("keeps concurrent openTestPage windows visible and ticking requestAnimationFrame together", async () => {
+// fails without the fix: plain browser.newPage() opens a tab in the active window and hides an open page.
+it("keeps concurrent openTestPage and browser.newPage pages visible and ticking requestAnimationFrame together", async () => {
   const browser = await launchTestChrome();
   try {
-    const pages = await Promise.all([openTestPage(browser), openTestPage(browser)]);
+    const first = await openTestPage(browser);
+    const second = await browser.newPage();
+    const pages = [first, second];
     const visibility = await Promise.all(
       pages.map((page) => page.evaluate(() => document.visibilityState)),
     );

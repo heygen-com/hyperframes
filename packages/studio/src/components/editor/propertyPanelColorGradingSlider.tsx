@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Minus, Plus, RotateCcw, Settings } from "../../icons/SystemIcons";
 import { LABEL } from "./propertyPanelHelpers";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
+import { useDelayedStudioEdit } from "../../hooks/useDelayedStudioEdit";
 
 const SLIDER_THUMB_SIZE = 10;
 const SLIDER_THUMB_RADIUS = SLIDER_THUMB_SIZE / 2;
@@ -63,17 +64,10 @@ export function ColorGradingSliderControl({
   const track = useTrackDesignInput();
   const [draftState, setDraftState] = useState<{ value: number; source: number } | null>(null);
   const [inputDraft, setInputDraft] = useState<{ value: string; source: number } | null>(null);
-  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const delayedCommit = useDelayedStudioEdit("drop");
   const interactionChangedRef = useRef(false);
   const valueRef = useRef(value);
   valueRef.current = value;
-
-  useEffect(
-    () => () => {
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    },
-    [],
-  );
 
   const clampDraft = useCallback(
     (nextValue: number) => clampNumber(nextValue, min, max),
@@ -94,25 +88,24 @@ export function ColorGradingSliderControl({
   const commitDraft = useCallback(
     (nextValue: number) => {
       const clamped = setLocalDraft(nextValue);
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
       if (interactionChangedRef.current) {
         interactionChangedRef.current = false;
         track("slider", label);
       }
-      if (clamped !== valueRef.current) onCommit(clamped);
+      delayedCommit.commit(() => (clamped !== valueRef.current ? onCommit(clamped) : undefined));
     },
-    [label, onCommit, setLocalDraft, track],
+    [delayedCommit, label, onCommit, setLocalDraft, track],
   );
 
   const scheduleCommit = useCallback(
     (nextValue: number) => {
       const clamped = setLocalDraft(nextValue);
-      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = setTimeout(() => {
-        if (clamped !== valueRef.current) onCommit(clamped);
-      }, 40);
+      delayedCommit.schedule(
+        () => (clamped !== valueRef.current ? onCommit(clamped) : undefined),
+        40,
+      );
     },
-    [onCommit, setLocalDraft],
+    [delayedCommit, onCommit, setLocalDraft],
   );
 
   const draft = draftState?.source === value ? draftState.value : value;

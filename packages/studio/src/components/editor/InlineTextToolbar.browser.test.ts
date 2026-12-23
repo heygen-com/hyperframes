@@ -9,6 +9,8 @@ import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const WORDS = "Launch day news";
+// The first test pays Chrome's cold start; a toolbar that never shows still fails at puppeteer's 30 s default.
+const BOLD = '[data-inline-text-toolbar] [aria-label="Bold"]';
 let browser: Browser;
 let bundle: string;
 
@@ -31,11 +33,7 @@ async function boldMiddleWord(mode: string) {
       getSelection()!.removeAllRanges();
       getSelection()!.addRange(range);
     });
-    const bold = await studio
-      .waitForSelector('[data-inline-text-toolbar] [aria-label="Bold"]', { timeout: 5_000 })
-      .catch(() => null);
-    if (!bold) return { toolbar: false, saved: null };
-    await bold.click();
+    await (await studio.waitForSelector(BOLD))!.click();
     await frame.waitForFunction(() => document.querySelector("#t span") !== null);
     await studio.evaluate(() => (window as unknown as Editing).__text.controls().commit());
     await studio.waitForFunction(() => {
@@ -43,7 +41,7 @@ async function boldMiddleWord(mode: string) {
       return text.writes.length > 0 && !text.pending();
     });
     const saved = await studio.evaluate(() => (window as unknown as Editing).__text.saved());
-    return { toolbar: true, saved };
+    return saved;
   } finally {
     await studio.close();
   }
@@ -52,12 +50,9 @@ async function boldMiddleWord(mode: string) {
 it.each(MODES)(
   "words selected in a %s text edit show the toolbar, and Bold saves one span",
   async (mode) => {
-    expect(await boldMiddleWord(mode)).toEqual({
-      toolbar: true,
-      saved: expect.stringMatching(
-        /^Launch <span data-hf-id="[\w-]+" style="font-weight: 700;?">day<\/span> news$/,
-      ),
-    });
+    expect(await boldMiddleWord(mode)).toMatch(
+      /^Launch <span data-hf-id="[\w-]+" style="font-weight: 700;?">day<\/span> news$/,
+    );
   },
 );
 
@@ -95,11 +90,7 @@ it("unsealed words selected before the toolbar effect attaches still show the to
       });
     });
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-    const bold = await studio
-      .waitForSelector('[data-inline-text-toolbar] [aria-label="Bold"]', { timeout: 5_000 })
-      .catch(() => null);
-    expect(Boolean(bold)).toBe(true);
-    await bold!.click();
+    await (await studio.waitForSelector(BOLD))!.click();
     await frame.waitForFunction(() => document.querySelector("#t span") !== null);
   } finally {
     await studio.close();
