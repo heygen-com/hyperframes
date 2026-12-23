@@ -516,6 +516,23 @@ describe("a move while Windows holds a file that names the moved one", () => {
       expect(readFileSync(path, "utf8")).toBe('<img src="sub/b.png">');
   }, 10_000);
 
+  it.skipIf(process.getuid?.() === 0)(
+    "names a read-only file as unchanged at once, without waiting for it",
+    async () => {
+      const { file, move } = setUp();
+      holdFor(file, 0);
+      chmodSync(file, 0o444);
+      const waits = vi.spyOn(globalThis, "setTimeout");
+      cleanups.push(() => waits.mockRestore());
+      const answer = await move();
+      expect(await answer.json()).toMatchObject({
+        updatedReferences: 1,
+        unchangedReferences: ["held.html"],
+      });
+      expect(waits.mock.calls.filter(([, ms]) => ms === 10)).toEqual([]);
+    },
+  );
+
   it("names a file held to the end as unchanged, and updates the others", async () => {
     const { project, file, move } = setUp();
     holdFor(file, 60_000, "EPERM");
