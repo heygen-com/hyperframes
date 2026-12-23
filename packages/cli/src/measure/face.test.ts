@@ -238,6 +238,23 @@ describe.skipIf(!opencv)("faceBoxes", () => {
       expect(stderr).toHaveBeenCalledWith(
         expect.stringContaining("[hyperframes] face detection workers failed (boom)"),
       );
+
+      const dyingWorker = join(dir, "dying-face-worker.ts");
+      writeFileSync(
+        dyingWorker,
+        `void import("node:worker_threads").then(({ parentPort }) => {
+          const post = parentPort!.postMessage.bind(parentPort);
+          let results = 0;
+          parentPort!.postMessage = (message: { type: string }) => {
+            if (message.type === "result" && ++results === 2) process.exit(3);
+            post(message);
+          };
+          return import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "faceWorker.ts")).href)});
+        });\n`,
+      );
+      const halfway = await faceBoxesAt(info, ks, { workers: 2, workerEntry: dyingWorker });
+      expect(halfway).toEqual(main);
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("exited with code 3"));
     } finally {
       stderr.mockRestore();
     }
@@ -297,15 +314,31 @@ describe.skipIf(!opencv)("faceBoxes", () => {
 
 describe("faceWorkerCount", () => {
   it("always leaves at least two cores free, caps at four, and skips single-frame runs", () => {
-    expect(faceWorkerCount(10, 1)).toBe(0);
-    expect(faceWorkerCount(10, 2)).toBe(0);
-    expect(faceWorkerCount(10, 3)).toBe(0);
-    expect(faceWorkerCount(1, 4)).toBe(0);
-    expect(faceWorkerCount(2, 4)).toBe(2);
-    expect(faceWorkerCount(10, 4)).toBe(2);
-    expect(faceWorkerCount(10, 5)).toBe(3);
-    expect(faceWorkerCount(10, 6)).toBe(4);
-    expect(faceWorkerCount(10, 64)).toBe(4);
-    expect(faceWorkerCount(3, 64)).toBe(3);
+    expect(faceWorkerCount(10, 1, 16_000)).toBe(0);
+    expect(faceWorkerCount(10, 2, 16_000)).toBe(0);
+    expect(faceWorkerCount(10, 3, 16_000)).toBe(0);
+    expect(faceWorkerCount(1, 4, 16_000)).toBe(0);
+    expect(faceWorkerCount(2, 4, 16_000)).toBe(2);
+    expect(faceWorkerCount(10, 4, 16_000)).toBe(2);
+    expect(faceWorkerCount(10, 5, 16_000)).toBe(3);
+    expect(faceWorkerCount(10, 6, 16_000)).toBe(4);
+    expect(faceWorkerCount(10, 64, 16_000)).toBe(4);
+    expect(faceWorkerCount(3, 64, 16_000)).toBe(3);
+  });
+
+  it("starts only as many workers as fit in memory beside the browser", () => {
+    expect(faceWorkerCount(10, 64, 900)).toBe(0);
+    expect(faceWorkerCount(10, 64, 1_300)).toBe(0);
+    expect(faceWorkerCount(10, 64, 1_312)).toBe(2);
+    expect(faceWorkerCount(10, 64, 2_112)).toBe(4);
+  });
+
+  it.skipIf(process.platform === "darwin")("counts a container's memory limit", () => {
+    const limit = vi.spyOn(process, "availableMemory").mockReturnValue(600 * 1024 ** 2);
+    try {
+      expect(faceWorkerCount(10, 64)).toBe(0);
+    } finally {
+      limit.mockRestore();
+    }
   });
 });

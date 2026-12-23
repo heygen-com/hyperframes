@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { terminalLines } from "@hyperframes/core/terminal-text";
+import { getAvailableMemoryMb } from "@hyperframes/engine/system-memory";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
@@ -41,12 +42,24 @@ const MAX_FACE_WORKERS = 4;
 // Always leave at least two cores free for the browser and the rest of the host.
 const FREE_CORES = 2;
 const MIN_WORKER_FRAMES = 2;
+// Measured about 300 MB per worker: each loads its own OpenCV. The reserve is for the browser still running.
+const WORKER_MB = 400;
+const RESERVE_MB = 512;
+
+/** Memory workers may take. A container's limit counts; macOS is left to vm_stat, its free memory reads far too low. */
+function freeMemoryMb(): number {
+  const free = getAvailableMemoryMb();
+  if (process.platform === "darwin") return free;
+  return Math.min(free, process.availableMemory() / 1024 ** 2);
+}
 
 export function faceWorkerCount(
   frameCount: number,
   availableCpus = os.availableParallelism(),
+  freeMb = freeMemoryMb(),
 ): number {
-  const cap = Math.min(MAX_FACE_WORKERS, availableCpus - FREE_CORES);
+  const fitting = Math.floor((freeMb - RESERVE_MB) / WORKER_MB);
+  const cap = Math.min(MAX_FACE_WORKERS, availableCpus - FREE_CORES, fitting);
   if (cap < 2 || frameCount < MIN_WORKER_FRAMES) return 0;
   return Math.min(cap, frameCount);
 }
