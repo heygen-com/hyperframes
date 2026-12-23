@@ -84,12 +84,12 @@ describe.skipIf(onWindows)("the owner of a lock on Windows, with a stand-in for 
     expect(life.answers).not.toHaveBeenCalled();
   });
 
-  it("takes over a lock from before the boot that has no answering owner on record", async () => {
-    windowsWhere(true);
+  it("keeps a live pid's lock that looks older than the boot, as a corrected clock makes it", async () => {
+    windowsWhere(false);
     const { home, file } = lockHeldBy(OTHER);
     const beforeBoot = new Date(Date.now() - uptime() * 1000 - HOUR);
     utimesSync(file, beforeBoot, beforeBoot);
-    await expectTaken(home);
+    await expectHeld(home);
   });
 
   it.each([
@@ -108,10 +108,11 @@ describe.skipIf(onWindows)("the owner of a lock on Windows, with a stand-in for 
 
 describe.runIf(onWindows)("the owner of a lock on Windows", () => {
   const PIPE = `const start = Math.ceil(performance.timeOrigin);
-    require("node:net").createServer((s) => s.destroy()).listen("\\\\\\\\.\\\\pipe\\\\hyperframes-" + process.pid + "-" + start, () => console.log(start));`;
+    const block = () => process.argv[1] === "blocked" && Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    require("node:net").createServer((s) => s.destroy()).listen("\\\\\\\\.\\\\pipe\\\\hyperframes-" + process.pid + "-" + start, () => process.stdout.write(start + "\\n", block));`;
 
-  async function owner() {
-    const child = spawn(process.execPath, ["-e", PIPE], {
+  async function owner(...how: "blocked"[]) {
+    const child = spawn(process.execPath, ["-e", PIPE, ...how], {
       stdio: ["ignore", "pipe", "inherit"],
       windowsHide: true,
     });
@@ -131,6 +132,12 @@ describe.runIf(onWindows)("the owner of a lock on Windows", () => {
   it("is free when its pid belongs to another process now", async () => {
     const { pid, start } = await owner();
     await expectTaken(lockHeldBy(pid, `${Number(start) - HOUR} answers`).home);
+  });
+
+  it("holds while its process is too busy to answer, however many ask", async () => {
+    const { pid, start } = await owner("blocked");
+    const asked = Array.from({ length: 8 }, () => stillAnswers(pid, start));
+    expect(await Promise.all(asked)).toEqual(asked.map(() => true));
   });
 
   it("answers for this process while it holds a lock", async () => {

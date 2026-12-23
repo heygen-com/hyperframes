@@ -119,8 +119,8 @@ async function holdsLock(file: string, pid: number): Promise<boolean> {
     const recorded = await recordedStart(file, pid);
     const answers = recorded?.match(START_OF_ANSWERING_OWNER)?.[1];
     if (answers) return stillAnswers(pid, answers);
-    // Written by an older version, or where no pipe could be opened.
-    return createdBeforeLock(file, recorded, pid === process.pid ? Number(ownStart) : null);
+    // An older version's owner, or one without a pipe: its age is unknown, and a corrected clock can fake an old lock.
+    return pid !== process.pid || createdBeforeLock(file, recorded, Number(ownStart));
   }
   const recorded = await recordedStart(file, pid);
   if (recorded !== null) {

@@ -671,7 +671,7 @@ jobs:
       - name: Verify who owns a project's history on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/history/ownerLock --maxWorkers=2'
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/history/ownerLock src/history/windowsProcessLife --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks
