@@ -64,13 +64,8 @@ export interface PageCompositorInstallOptions {
   width: number;
   height: number;
   defaultDuration: number;
-  /** The time of the composition that holds the scenes, when that is not the film's: a sub-composition's own. */
+  /** The time of the composition that holds the scenes; the film's when left out. */
   ownTime?: () => number;
-}
-
-interface PageCompositor {
-  prepare: () => Promise<boolean>;
-  resolve: () => boolean;
 }
 
 interface ResolvedTransition {
@@ -80,6 +75,7 @@ interface ResolvedTransition {
   fromSceneId: string;
   toSceneId: string;
   prog: WebGLProgram;
+  part: PageCompositorInstallOptions;
 }
 
 export const PAGE_COMPOSITOR_CANVAS_ID = "__hf-page-side-compositor";
@@ -167,15 +163,16 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     );
     return false;
   }
+  // One compositor draws for every composition on the page: Chrome drops WebGL contexts beyond 16.
+  const onPage = window as Window & {
+    __hf_add_page_transitions?: (part: PageCompositorInstallOptions) => boolean;
+  };
+  if (onPage.__hf_add_page_transitions) return onPage.__hf_add_page_transitions(options);
 
-  const { scenes, transitions, accentColors, width, height, defaultDuration, ownTime } = options;
-  const onPage = window as Window & { __hf_page_compositors?: Map<string, PageCompositor> };
-  const compositors = (onPage.__hf_page_compositors ??= new Map());
-  const installedAs = scenes.join(" ");
-  if (compositors.has(installedAs)) return true;
+  const { width, height } = options;
 
   const glCanvas = document.createElement("canvas");
-  glCanvas.id = PAGE_COMPOSITOR_CANVAS_ID + (compositors.size > 0 ? `-${compositors.size}` : "");
+  glCanvas.id = PAGE_COMPOSITOR_CANVAS_ID;
   glCanvas.width = width;
   glCanvas.height = height;
   glCanvas.style.cssText =
@@ -192,45 +189,51 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
   const quadBuf = setupQuad(gl);
 
   const programs = new Map<string, WebGLProgram>();
-  for (const t of transitions) {
-    // CSS crossfade entries (shader undefined) carry no program. Use a
-    // strict undefined check so a misconfigured empty string still fails
-    // loudly through the createProgram path below.
-    if (t.shader === undefined) continue;
-    if (programs.has(t.shader)) continue;
-    try {
-      programs.set(t.shader, createProgram(gl, getFragSource(t.shader)));
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(`[HyperShader] page-side compositor: failed to compile "${t.shader}":`, err);
+  const programFor = (shader: string): WebGLProgram | undefined => {
+    if (!programs.has(shader)) {
+      try {
+        programs.set(shader, createProgram(gl, getFragSource(shader)));
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(`[HyperShader] page-side compositor: failed to compile "${shader}":`, err);
+      }
     }
-  }
+    return programs.get(shader);
+  };
 
   const resolved: ResolvedTransition[] = [];
-  for (let i = 0; i < transitions.length; i++) {
-    const t = transitions[i];
-    if (!t) continue;
-    // CSS-only transitions stay on the GSAP opacity timeline; the page-
-    // side compositor only handles shader entries. Index i is preserved
-    // so subsequent shader transitions still pair with the right scenes.
-    if (t.shader === undefined) continue;
-    const fromSceneId = scenes[i];
-    const toSceneId = scenes[i + 1];
-    const prog = programs.get(t.shader);
-    if (!fromSceneId || !toSceneId || !prog) continue;
-    resolved.push({
-      time: t.time,
-      duration: t.duration ?? defaultDuration,
-      shader: t.shader,
-      fromSceneId,
-      toSceneId,
-      prog,
-    });
-  }
-  if (resolved.length === 0) {
+  const addTransitions = (part: PageCompositorInstallOptions): boolean => {
+    const { scenes, transitions, defaultDuration } = part;
+    if (resolved.some((t) => t.part.scenes.join() === scenes.join())) return true;
+    const before = resolved.length;
+    for (const [i, t] of transitions.entries()) {
+      // CSS-only transitions (no shader) stay on the GSAP opacity timeline. Index i is
+      // preserved so later shader transitions still pair with the right scenes. The strict
+      // check lets a misconfigured empty string fail loudly in createProgram.
+      if (t.shader === undefined) continue;
+      const fromSceneId = scenes[i];
+      const toSceneId = scenes[i + 1];
+      const prog = programFor(t.shader);
+      if (!fromSceneId || !toSceneId || !prog) continue;
+      const duration = t.duration ?? defaultDuration;
+      resolved.push({
+        time: t.time,
+        duration,
+        shader: t.shader,
+        fromSceneId,
+        toSceneId,
+        prog,
+        part,
+      });
+    }
+    return resolved.length > before;
+  };
+  if (!addTransitions(options)) {
     glCanvas.remove();
     return false;
   }
+
+  onPage.__hf_add_page_transitions = addTransitions;
 
   const fromTex = createTexture(gl);
   const toTex = createTexture(gl);
@@ -261,13 +264,38 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     staging.appendChild(frame);
   };
 
-  function findActive(time: number): ResolvedTransition | null {
+  function ownTimeOf(part: PageCompositorInstallOptions, filmTime: number): number {
+    const own = part.ownTime?.() ?? filmTime;
+    const onlyRoundedDifferently = Math.abs(own - filmTime) < 1e-3;
+    return onlyRoundedDifferently ? filmTime : own;
+  }
+
+  function findActive(
+    filmTime: number,
+  ): { transition: ResolvedTransition; progress: number } | null {
     for (const t of resolved) {
       const holder = document.getElementById(t.fromSceneId)?.parentElement;
-      const onScreen = holder?.checkVisibility?.({ visibilityProperty: true }) !== false;
-      if (onScreen && time >= t.time && time < t.time + t.duration) return t;
+      // A sub-composition's time rests at its start or end while it is off screen.
+      if (holder && getComputedStyle(holder).visibility === "hidden") continue;
+      const since = ownTimeOf(t.part, filmTime) - t.time;
+      // GSAP rounds a timeline's length to 1e-7, so its time can stop just short of the end.
+      if (since >= 0 && since < t.duration - 1e-6) {
+        return { transition: t, progress: since / t.duration };
+      }
     }
     return null;
+  }
+
+  /** Keeps the full-frame overlay inside the sub-composition whose scenes it shows. */
+  function clipToPart(scene: Element): void {
+    const part = scene.parentElement?.closest("[data-composition-id]");
+    const nested = part?.parentElement?.closest("[data-composition-id]");
+    if (!part || !nested) {
+      glCanvas.style.clipPath = "none";
+      return;
+    }
+    const { left, top, right, bottom } = part.getBoundingClientRect();
+    glCanvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px)`;
   }
 
   let currentActive: ResolvedTransition | null = null;
@@ -370,7 +398,7 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     ] as const;
     try {
       for (const [ctx, child] of staged) {
-        ctx.fillStyle = options.bgColor;
+        ctx.fillStyle = active.part.bgColor;
         ctx.fillRect(0, 0, width, height);
         ctx.drawElementImage(child, 0, 0, width, height);
       }
@@ -396,10 +424,12 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
         fromTex,
         toTex,
         currentProgress,
-        accentColors,
+        active.part.accentColors,
         width,
         height,
       );
+      const scene = document.getElementById(active.fromSceneId);
+      if (scene) clipToPart(scene);
       glCanvas.style.display = "block";
     } catch (err) {
       // eslint-disable-next-line no-console
@@ -410,15 +440,10 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     return true;
   }
 
-  compositors.set(installedAs, { prepare: prepareComposite, resolve: resolveComposite });
-  pWin.__hf_page_composite_resolve = () =>
-    [...compositors.values()].map((one) => one.resolve()).includes(true);
+  pWin.__hf_page_composite_resolve = resolveComposite;
   (
     pWin as unknown as { __hf_page_composite_prepare?: () => Promise<boolean> }
-  ).__hf_page_composite_prepare = async () => {
-    const prepared = await Promise.all([...compositors.values()].map((one) => one.prepare()));
-    return prepared.includes(true);
-  };
+  ).__hf_page_composite_prepare = prepareComposite;
 
   type HfWindow = Window & {
     __hf?: { seek?: (t: number) => unknown };
@@ -431,18 +456,15 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     const wrapped = (time: number): unknown => {
       pWin.__hf_page_composite_pending = false;
       const result = originalSeek.call(hfWin.__hf, time);
-      const own = ownTime?.() ?? time;
-      const onlyRoundedDifferently = Math.abs(own - time) < 1e-3;
-      const now = onlyRoundedDifferently ? time : own;
-      const active = findActive(now);
-      currentActive = active;
+      const active = findActive(time);
+      currentActive = active?.transition ?? null;
       if (!active) {
         glCanvas.style.display = "none";
         while (fromStaging.firstChild) fromStaging.removeChild(fromStaging.firstChild);
         while (toStaging.firstChild) toStaging.removeChild(toStaging.firstChild);
         return result;
       }
-      currentProgress = (now - active.time) / active.duration;
+      currentProgress = active.progress;
       pWin.__hf_page_composite_pending = true;
 
       return result;

@@ -254,7 +254,10 @@ describe("readTransitionRanges", () => {
       },
     });
     vi.stubGlobal("document", {
-      getElementById: (id: string) => ({ closest: () => parts[id] }),
+      getElementById: (id: string) => ({
+        closest: () => ({ start: 7 }),
+        parentElement: { closest: () => parts[id] },
+      }),
     });
     const page = { evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg) };
 

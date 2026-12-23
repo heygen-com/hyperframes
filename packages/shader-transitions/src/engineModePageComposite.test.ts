@@ -20,6 +20,7 @@ function stubBrowser(win: Record<string, unknown>, doc: Record<string, unknown>)
   win.document = doc;
   vi.stubGlobal("window", win);
   vi.stubGlobal("document", doc);
+  vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
 }
 
 describe("isPageSideCompositingSupported", () => {
@@ -216,6 +217,9 @@ describe("page-side compositor scene copies", () => {
     getAttribute() {
       return null;
     }
+    closest() {
+      return null;
+    }
     hasAttribute(name: string) {
       return this.attributes.has(name);
     }
@@ -271,6 +275,8 @@ describe("page-side compositor scene copies", () => {
       form?: Form;
       /** Seconds into the film at which the part that holds the scenes starts. */
       startsAt?: number;
+      /** Where the part's own timeline ends, as GSAP rounds it. */
+      endsAt?: number;
       /** A second part with the same transition, starting here. */
       laterPartAt?: number;
     } = {},
@@ -378,7 +384,7 @@ describe("page-side compositor scene copies", () => {
         width: 640,
         height: 360,
         defaultDuration: 0.85,
-        ownTime: () => filmTime - startsAt,
+        ownTime: () => Math.min(opts.endsAt ?? Infinity, filmTime - startsAt),
       });
       startPolling?.();
     };
@@ -466,11 +472,20 @@ describe("page-side compositor scene copies", () => {
     expect(await composite(3.2)).toBe(true);
   });
 
-  it("draws the transitions of every part that has its own", async () => {
-    const { composite } = installTransparentInsetFilm({ laterPartAt: 5 });
+  it("ends the last transition although the timeline's length is rounded below its end", async () => {
+    const { composite, overlay } = installTransparentInsetFilm({ endsAt: 1.5999999 });
+    expect(await composite(1.2)).toBe(true);
+    expect(await composite(4)).toBe(false);
+    expect(overlay().style.display).toBe("none");
+  });
+
+  it("draws the transitions of every part with one WebGL canvas", async () => {
+    const { canvases, composite, overlay } = installTransparentInsetFilm({ laterPartAt: 5 });
     expect(await composite(1.2)).toBe(true);
     expect(await composite(3)).toBe(false);
     expect(await composite(6.2)).toBe(true);
+    expect(overlay().style.display).toBe("block");
+    expect(canvases.filter((c) => c.id === PAGE_COMPOSITOR_CANVAS_ID)).toHaveLength(1);
   });
 
   it("does not draw a finished transition again when another effect asks for a composite", async () => {

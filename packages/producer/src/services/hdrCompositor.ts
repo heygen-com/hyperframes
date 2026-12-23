@@ -161,11 +161,12 @@ export async function readTransitionRanges(
     await page.evaluate((): unknown => window.__hf?.transitions ?? []),
     warn,
   );
-  // Each entry counts from its own composition's start; a sub-composition starts later than the film.
+  // Each entry counts from the start of the composition around its scenes; a scene can be a host itself.
   const starts = await page.evaluate(
     (sceneIds: string[]) =>
       sceneIds.map((id) => {
-        const composition = document.getElementById(id)?.closest("[data-composition-id]");
+        const aroundScene = document.getElementById(id)?.parentElement;
+        const composition = aroundScene?.closest("[data-composition-id]");
         return (composition && window.__hf?.clipWindow?.(composition)?.start) || 0;
       }),
     meta.map((t) => t.fromScene),
