@@ -360,12 +360,19 @@ function shouldAssignRuntimeCompositionId(host: Element): boolean {
   return isMountedInlineCompositionHost(host);
 }
 
+function loadsCompositionFile(element: Element): boolean {
+  return (
+    element.hasAttribute(COMPOSITION_SRC_ATTR) &&
+    element.namespaceURI !== "http://www.w3.org/2000/svg"
+  );
+}
+
 function getTrackedCompositionHosts(): Element[] {
   const hosts = Array.from(
     document.querySelectorAll<Element>("[data-composition-src], [data-composition-id]"),
   );
   return hosts.filter((host) => {
-    if (host.hasAttribute("data-composition-src")) return true;
+    if (loadsCompositionFile(host)) return true;
     return hasMatchingInlineTemplate(host);
   });
 }
@@ -756,7 +763,7 @@ async function mountExternalCompositions(
   cleanupDetachedScopedVariables();
   if (trackedHosts.length === 0) return [];
   const hostIdentityByElement = assignRuntimeCompositionIds(trackedHosts, new Set());
-  const hosts = trackedHosts.filter((host) => host.hasAttribute(COMPOSITION_SRC_ATTR));
+  const hosts = trackedHosts.filter(loadsCompositionFile);
 
   const mounted = await Promise.all(
     hosts.map(async (host): Promise<MountedComposition | null> => {
@@ -830,7 +837,6 @@ async function mountExternalCompositions(
           throw new Error(`HTTP ${response.status}`);
         }
         const html = await response.text();
-        host.setAttribute("data-composition-file", src);
         const parser = new DOMParser();
         const doc = parser.parseFromString(html, "text/html");
         dropAuthoredSvgReferenceAliases(doc);
@@ -840,6 +846,10 @@ async function mountExternalCompositions(
         const content =
           (authoredCompositionId ? mountTemplateContent(doc, authoredCompositionId) : null) ??
           sceneOrFirstTemplateContent(doc);
+        if (!(content ?? doc).querySelector("[data-composition-id]")) {
+          throw new Error("data-composition-src names a file with no data-composition-id element");
+        }
+        host.setAttribute("data-composition-file", src);
         const sourceNode = content ?? doc.body;
         return await mount({
           host,
