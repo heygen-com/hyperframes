@@ -148,6 +148,8 @@ function isStalePrePlayState(
 ): boolean {
   const awaitingSeq = current.awaitingPlaySeq ?? 0;
   if (!awaitingSeq) return false;
+  const loadsItsRestart = completedPlayback && data.buffering === true;
+  if (loadsItsRestart) return true;
   if (typeof data.playSeq === "number") return data.playSeq < awaitingSeq;
   return !data.isPlaying && !completedPlayback && (current.awaitingPlayUntilMs ?? 0) > now;
 }
