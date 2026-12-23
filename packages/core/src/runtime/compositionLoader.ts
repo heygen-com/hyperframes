@@ -840,9 +840,6 @@ async function mountExternalCompositions(
         const content =
           (authoredCompositionId ? mountTemplateContent(doc, authoredCompositionId) : null) ??
           sceneOrFirstTemplateContent(doc);
-        if (!(content ?? doc.body).querySelector("[data-composition-id]")) {
-          throw new Error("data-composition-src names a file with no data-composition-id element");
-        }
         host.setAttribute("data-composition-file", src);
         const sourceNode = content ?? doc.body;
         return await mount({
