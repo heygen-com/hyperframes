@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -95,7 +95,7 @@ vi.mock("node:child_process", () => ({
   spawn: (...args: unknown[]) => spawnMock(...(args as [])),
 }));
 
-const { trackEvent, flush, flushSync, sendKeptEvents, dropKeptEvents } =
+const { trackEvent, flush, flushSync, sendKeptEvents, sendKeptFromBackground, dropKeptEvents } =
   await import("./client.js");
 
 const onPlatform = (value: NodeJS.Platform) =>
@@ -381,6 +381,27 @@ describe("telemetry queue delivery", () => {
       await vi.waitFor(() => expect(readdirSync(kept)).toHaveLength(0));
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(posts.bodies).toHaveLength(1);
+    });
+
+    it.each([
+      ["the quick lookup gets no answer", { answers: false, proxied: false }],
+      ["only a proxy reaches out", { answers: true, proxied: true }],
+    ])("sends them from the background check where %s", async (_where, { answers, proxied }) => {
+      endCommand("check");
+      Object.assign(dns, { answers, probes: 0 });
+      proxy.set = proxied;
+      onTestFinished(() => void (dns.answers = true));
+      sendKeptEvents();
+      const offline = vi.fn(() => Promise.reject(new Error("offline")));
+      vi.stubGlobal("fetch", offline);
+      await expect(sendKeptFromBackground()).rejects.toThrow("offline");
+      expect(readdirSync(kept)).toHaveLength(1);
+
+      const online = vi.fn(() => Promise.resolve(new Response("")));
+      vi.stubGlobal("fetch", online);
+      await sendKeptFromBackground();
+      expect(sentBatch(online)[0]?.properties.command).toBe("check");
+      expect([readdirSync(kept), posts.bodies]).toEqual([[], []]);
     });
 
     it("leaves a file it cannot read, and sends the others", async () => {
