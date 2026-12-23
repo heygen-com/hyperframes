@@ -1740,12 +1740,13 @@ interface DenseGridConfig {
   skipDraws: boolean;
   videoFrames: boolean;
   timeoutMs: number;
+  runsQueuedTasks?: boolean;
   yieldAfterMs?: number;
 }
 
 function denseGridConfig(
   times: number[],
-  options: Pick<DenseGridConfig, "skipDraws" | "yieldAfterMs">,
+  options: Pick<DenseGridConfig, "skipDraws" | "runsQueuedTasks" | "yieldAfterMs">,
 ): DenseGridConfig {
   return {
     times,
@@ -1757,13 +1758,20 @@ function denseGridConfig(
   };
 }
 
-// Never yields to the renderer between samples, so it paints no frame for them.
+// Yields to the renderer only for `runsQueuedTasks`, so other grids paint no frame for their samples.
 async function seekGridInPage<T>(
   grid: DenseGridConfig,
   seek: typeof seekInPage,
   read: (time: number) => T,
 ): Promise<T[]> {
   const waitForCompletion = Reflect.get(window, "__hfWaitForSeekCompletion");
+  // A timer set from a message is never clamped to 4 ms, and runs after the ones the seek queued.
+  const { port1, port2 } = new MessageChannel();
+  const queuedTasks = () =>
+    new Promise<void>((done) => {
+      port1.onmessage = () => setTimeout(done);
+      port2.postMessage(null);
+    });
   const samples: T[] = [];
   const startedAt = performance.now();
   for (const time of grid.times) {
@@ -1776,9 +1784,11 @@ async function seekGridInPage<T>(
         { videoFrames: grid.videoFrames, timeoutMs },
       ]);
     }
+    if (grid.runsQueuedTasks) await queuedTasks();
     samples.push(read(time));
     if (performance.now() - startedAt >= (grid.yieldAfterMs ?? Infinity)) break;
   }
+  port1.close();
   return samples;
 }
 
@@ -1846,7 +1856,11 @@ const CRAFT_YIELD_MS = 1_000;
 
 async function collectLeadingCraftFrames(page: Page, times: number[]): Promise<CraftFrame[]> {
   if (times.length === 0) return [];
-  const grid = denseGridConfig(times, { skipDraws: false, yieldAfterMs: CRAFT_YIELD_MS });
+  const grid = denseGridConfig(times, {
+    skipDraws: false,
+    runsQueuedTasks: true,
+    yieldAfterMs: CRAFT_YIELD_MS,
+  });
   const rawSamples = (await page.evaluate(
     `(${craftGridInPage})(${JSON.stringify(grid)}, ${seekGridInPage}, ${seekInPage})`,
   )) as unknown[];

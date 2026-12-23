@@ -933,9 +933,11 @@ async function collectCraftFrames(
       : await seekCraftFrame(driver, times[0]!);
     if (taken.length === 0) throw new Error(`no craft frame at ${times[0]}s`);
     frames.push(...taken);
-    at = picks[taken.length - 1]!;
     progress();
-    report("craft", at + 1, craftTimes.length);
+    for (const index of picks.slice(0, taken.length)) {
+      report("craft", index + 1, craftTimes.length);
+      at = index;
+    }
   }
   return frames;
 }

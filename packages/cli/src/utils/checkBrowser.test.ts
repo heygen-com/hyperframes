@@ -529,12 +529,17 @@ it.each([
   const craftSamples: number[] = [];
   const craftCoverFlags: boolean[] = [];
   const craftTimeouts: number[] = [];
+  const redrawsSeen: number[] = [];
+  let redraws = 0;
   const sampleTimes: number[] = [];
   const injectScript = page.addScriptTag;
   page.addScriptTag = vi.fn(async (arg: { content: string }) => {
     await injectScript(arg);
     Reflect.set(window, "__hfWaitForSeekCompletion", ({ timeoutMs }: { timeoutMs: number }) => {
-      if (inCraftBatch) craftTimeouts.push(timeoutMs);
+      if (inCraftBatch) {
+        craftTimeouts.push(timeoutMs);
+        setTimeout(() => (redraws += 1));
+      }
       now += jumpMs;
       return Promise.resolve();
     });
@@ -543,6 +548,7 @@ it.each([
       const time = Number((idx * 0.125).toFixed(3));
       craftSamples.push(evaluateCalls);
       craftCoverFlags.push(Boolean(withCover));
+      redrawsSeen.push(redraws);
       sampleTimes.push(time);
       if (time === 2.5) onConsole(fakeConsoleMessage("error", "thrown during craft at 2.5"));
       return {
@@ -573,6 +579,11 @@ it.each([
     expect(craftCoverFlags[0]).toBe(true);
     expect(craftCoverFlags.slice(1).every((flag) => !flag)).toBe(true);
     expect(craftTimeouts).toHaveLength(craftSamples.length);
+    expect(redrawsSeen).toEqual(craftSamples.map((_, index) => index + 1));
+    const quarter = Math.ceil(craftSamples.length / 4);
+    expect(stderr).toHaveBeenCalledWith(
+      `[hyperframes] check: craft ${quarter}/${craftSamples.length}`,
+    );
     expect(new Set(craftTimeouts)).toEqual(new Set([SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS]));
     expect(result.runtimeFindings).toContainEqual(
       expect.objectContaining({
