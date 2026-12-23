@@ -18,7 +18,12 @@ import { installDockAccessibility } from "./dockAccessibility";
 import { DockStripActions } from "./DockStripActions";
 import { DockTab } from "./DockTab";
 import { installTabFill } from "./dockTabFill";
-import { addRegisteredPanel, applySideMinimums, buildEditLayout } from "./dockLayout";
+import {
+  addRegisteredPanel,
+  applySideMinimums,
+  buildEditLayout,
+  hideRightSide,
+} from "./dockLayout";
 import { DOCK_PANEL_COMPONENT } from "./dockLayoutSchema";
 import { PROJECT_PANEL, readSavedDock, saveDock, type SavedDock } from "./savedDockLayout";
 import { useDockLayoutStore, type DockController, type DockSnapshot } from "./dockLayoutStore";
@@ -143,14 +148,12 @@ function restoreLayout(api: DockviewApi, { layout, fromAnotherProject }: SavedDo
   return api.panels.length > 0;
 }
 
-function restoreOrBuild(api: DockviewApi, projectId: string | null, options: DockOptions) {
-  const saved = readSavedDock(projectId, options.panels, options.storageKey);
+function restoreOrBuild(api: DockviewApi, saved: SavedDock, options: DockOptions) {
   const { openElsewhere } = saved;
   if (openElsewhere) {
-    const { open, hidden } = openElsewhere;
-    buildEditLayout(api, options.dockWidth(), open);
-    for (const id of panelsInZone("center")) if (!open.includes(id)) closePanel(api, id);
-    for (const id of hidden) api.getPanel(id)?.group.api.setVisible(false);
+    buildEditLayout(api, options.dockWidth(), openElsewhere);
+    const closed = panelsInZone("center").filter((id) => !openElsewhere.includes(id));
+    for (const id of closed) closePanel(api, id);
     return;
   }
   if (!restoreLayout(api, saved)) buildEditLayout(api, options.dockWidth(), options.panels);
@@ -189,8 +192,10 @@ function Root({
     ({ api }: DockviewReadyEvent) => {
       disposeRef.current();
       const options = { panels, storageKey, dockWidth };
-      restoreOrBuild(api, projectId, options);
+      const saved = readSavedDock(projectId, panels, storageKey);
+      restoreOrBuild(api, saved, options);
       applySideMinimums(api, dockWidth());
+      if (saved.rightHidden) hideRightSide(api);
       const root = api.groups[0]?.element.closest<HTMLElement>(".hf-dock");
       const disposeAccessibility = root ? installDockAccessibility(api, root) : () => {};
       const disposeTabFill = root ? installTabFill(api, root) : () => {};
@@ -199,6 +204,7 @@ function Root({
       if (root) resizeObserver.observe(root);
       const store = useDockLayoutStore.getState();
       store.attach(createController(api, options), panels);
+      store.leaveRightHidden(saved.rightHidden);
       store.sync(snapshot(api));
       const pending = store.takePendingActivation();
       if (pending) api.getPanel(pending)?.api.setActive();
@@ -207,8 +213,8 @@ function Root({
       const persist = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
-          const { zonesPersonLeftVisible } = useDockLayoutStore.getState();
-          saveDock(api.toJSON(), projectId, zonesPersonLeftVisible, storageKey);
+          const { personHidRight } = useDockLayoutStore.getState();
+          saveDock(api.toJSON(), projectId, personHidRight, storageKey);
         }, PERSIST_DEBOUNCE_MS);
       };
       // dockview does not fire onDidLayoutChange for add/remove/activate,

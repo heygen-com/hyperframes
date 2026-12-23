@@ -43,7 +43,7 @@ export function usePanelLayout(initialState?: InitialPanelLayoutState) {
         state.activatePanel("slideshow");
       });
     }
-    if (rightCollapsed != null) store.setZoneVisible("right", !rightCollapsed, true);
+    if (rightCollapsed != null) store.setZoneVisible("right", !rightCollapsed);
     return () => unsubscribe();
   }, [controller]);
 
@@ -58,13 +58,13 @@ export function usePanelLayout(initialState?: InitialPanelLayoutState) {
     if (tabForPanel(shown) !== tab) trackStudioEvent("tab_switch", { panel: "right_panel", tab });
   }, []);
 
-  const setRightCollapsed = useCallback((collapsed: boolean, byStudio = false) => {
+  const setRightCollapsed = useCallback((collapsed: boolean) => {
     const store = useDockLayoutStore.getState();
     if (!collapsed && visiblePanelInZone("right", store.lastActive, store.visiblePanels) === null) {
       store.activatePanel("design");
       return;
     }
-    store.setZoneVisible("right", !collapsed, byStudio);
+    store.setZoneVisible("right", !collapsed);
   }, []);
 
   return useStableHandlers(

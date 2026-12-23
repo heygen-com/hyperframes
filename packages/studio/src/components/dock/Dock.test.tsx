@@ -8,7 +8,7 @@ import * as dockLayout from "./dockLayout";
 import { Dock } from "./Dock";
 import { parseDockLayout } from "./dockLayoutSchema";
 import { useDockLayoutStore } from "./dockLayoutStore";
-import { PANEL_IDS } from "./panelRegistry";
+import { PANEL_IDS, type PanelId } from "./panelRegistry";
 import { readStudioUiPreferences } from "../../utils/studioUiPreferences";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -296,8 +296,8 @@ describe("the panels left open", () => {
   it("come back in full after Reset layout, in every project", () => {
     mount("p1");
     closeAllBut("preview", "design");
+    act(() => useDockLayoutStore.getState().leaveRightHidden(true));
     act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
-    act(() => useDockLayoutStore.getState().setZoneVisible("right", true, true));
     act(() => useDockLayoutStore.getState().resetLayout());
     leave();
     mount("p2");
@@ -328,41 +328,59 @@ describe("the panels left open", () => {
     expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
   });
 
-  it("stay without a side column hidden from the header, here and on another port", () => {
+  const sees = (id: PanelId) => useDockLayoutStore.getState().visiblePanels.has(id);
+  const store = () => useDockLayoutStore.getState();
+  const pressInspector = (hide: boolean) =>
+    act(() => {
+      store().leaveRightHidden(hide);
+      store().setZoneVisible("right", !hide);
+    });
+  const splitRightSide = () => {
+    const design = dockApi?.getPanel("design");
+    if (!design) throw new Error("default layout is missing design");
+    act(() => dockApi?.getPanel("layers")?.api.moveTo({ group: design.group, position: "bottom" }));
+  };
+
+  it("stay without the right side the person hid, here and on another port, until shown again", () => {
     mount("p1");
-    act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
+    splitRightSide();
+    pressInspector(true);
     leave();
     mount("p2");
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    expect([sees("design"), sees("layers"), sees("compositions")]).toEqual([false, false, true]);
     leave();
     localStorage.clear();
     mount("p2");
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    expect([sees("design"), sees("compositions")]).toEqual([false, true]);
     expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
-    act(() => useDockLayoutStore.getState().setZoneVisible("right", true));
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
+    pressInspector(false);
+    leave();
+    mount("p1");
+    expect(sees("design")).toBe(true);
   });
 
-  it("keep a side column that only Studio hid, as it does while captions are edited", () => {
+  it("keep a right side that only Studio hid, as it does while captions are edited", () => {
     mount("captions");
-    act(() => useDockLayoutStore.getState().setZoneVisible("right", false, true));
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    splitRightSide();
+    act(() => store().setZoneVisible("right", false));
     leave();
     mount("film");
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
+    expect([sees("design"), sees("layers")]).toEqual([true, true]);
+    for (const id of ["design", "layers"] as const)
+      expect(dockApi?.getPanel(id)?.group.width).toBeGreaterThan(0);
     leave();
     localStorage.clear();
     mount("film");
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(true);
+    expect(sees("design")).toBe(true);
   });
 
-  it("stay without a side column the person hid, also when Studio showed it since", () => {
+  it("stay without the right side the person hid when a click showed it for a while", () => {
     mount("p1");
-    act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
-    act(() => useDockLayoutStore.getState().setZoneVisible("right", true, true));
+    pressInspector(true);
+    act(() => store().activatePanel("design"));
     leave();
     mount("p2");
-    expect(useDockLayoutStore.getState().visiblePanels.has("design")).toBe(false);
+    expect(sees("design")).toBe(false);
   });
 
   it("still open the dock on a page that may not use cookies", () => {

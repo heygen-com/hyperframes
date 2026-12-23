@@ -46,7 +46,8 @@ export interface StudioUiPreferences {
   theme?: StudioTheme;
   /** The dock's serialized panel tree; parsed by `parseDockLayout` on read. */
   dockLayout?: SerializedDockview;
-  dockLayoutSavedInProject?: string | undefined;
+  dockLayoutSavedInProject?: string;
+  dockRightHidden?: boolean;
   linkedSelectionEnabled?: boolean;
   syncIndicatorsVisible?: boolean;
 }
@@ -158,6 +159,9 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     }
     const dockLayout = parseDockLayout(parsed.dockLayout);
     if (dockLayout) preferences.dockLayout = dockLayout;
+    if (typeof parsed.dockRightHidden === "boolean") {
+      preferences.dockRightHidden = parsed.dockRightHidden;
+    }
     if (typeof parsed.dockLayoutSavedInProject === "string") {
       preferences.dockLayoutSavedInProject = parsed.dockLayoutSavedInProject;
     }
