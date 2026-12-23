@@ -621,6 +621,8 @@ export async function prebakeStaticSoftwareBlurs(
     if (found.length === 0) return { bakedCount: 0, elapsedMs: performance.now() - start };
     ahead = await openPage();
     const keys = await run(ahead, { step: "verify" });
+    await ahead.close().catch(() => {});
+    ahead = undefined;
     const baked = await run(page, { step: "bake", keys });
     const bakedCount = baked.length;
     const elapsedMs = performance.now() - start;

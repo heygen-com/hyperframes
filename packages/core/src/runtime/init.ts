@@ -535,18 +535,22 @@ function flattenCachedGsapElements(root: ParentNode): void {
   }
 }
 
-// Mid-tween, GSAP's default force3D writes translate3d, and Chrome snaps a crop edge on it to whole pixels. A write put
-// off (lazy) puts a later from()'s start value on screen early. Runs as GSAP's bundle assigns window.gsap, before a
-// composition's set() or from() parses an element. Chains to an accessor already there (the early stub).
+// GSAP puts a tween's first write off (lazy), so a later from()'s start value could land over an earlier move at the
+// next seek. Not sooner than the first play: a script measuring while it builds would read the start positions.
+export function stopPutOffWrites(timeline: RuntimeTimelineLike): void {
+  const all = window.gsap?.globalTimeline ?? timeline;
+  for (const tween of all.getChildren?.(true, true, false) ?? []) {
+    const { vars } = tween as { vars?: { lazy?: boolean } };
+    if (vars) vars.lazy ??= false;
+  }
+}
+
+// Mid-tween, GSAP's default force3D writes translate3d, and Chrome snaps a crop edge on it to whole pixels.
+// Runs at script evaluation, as GSAP's bundle assigns window.gsap and before a composition's set() or from() parses
+// an element: force3D off, and tweens numbered by write order. Chains to an accessor already there (the early stub).
 export function installFlatGsapTransforms(): void {
   const flatten = (g: Window["gsap"]) => {
     g?.config?.({ force3D: false });
-    g?.defaults?.({ lazy: false });
-    // Tweens made before the runtime loaded.
-    for (const tween of g?.globalTimeline?.getChildren?.(true, true, false) ?? []) {
-      const { vars } = tween as { vars?: { lazy?: boolean } };
-      if (vars) vars.lazy ??= false;
-    }
     if (g && typeof document !== "undefined") flattenCachedGsapElements(document);
     stampAuthoredOrder(g);
   };
@@ -2354,6 +2358,7 @@ export function initSandboxRuntimeModular(): void {
     }
     // Repair keyframe inner-timeline eases before any prime render (see helper above).
     repairKeyframeInnerEase(state.capturedTimeline);
+    stopPutOffWrites(state.capturedTimeline);
     const boundDuration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
     if (boundDuration <= 0) {
       // No resolvable duration (e.g. a set()-only timeline, or one whose

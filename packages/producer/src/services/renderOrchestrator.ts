@@ -4028,16 +4028,17 @@ async function executeRenderPipeline(input: {
       if (failed || !probeSession) {
         log.info(`[Render] Video layer passthrough off: ${failed ?? "probe_page"}`);
       } else {
+        const planPage = await createStaticVerificationPage(probeSession);
         videoLayerPlan = await planVideoLayerPassthrough({
           videos: composition.videos,
           duration: probeResult.duration,
           fps: job.config.fps,
           canvas: { width, height },
-          page: probeSession.page,
+          page: planPage,
           projectDir,
           compiledDir: join(workDir, "compiled"),
           signal: executionSignal,
-        });
+        }).finally(() => planPage.close().catch(() => {}));
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
