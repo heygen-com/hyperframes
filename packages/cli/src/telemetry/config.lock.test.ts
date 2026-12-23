@@ -180,6 +180,14 @@ describe("config writes across processes", () => {
     expect(onDisk.commandCount).toBe(early.commandCount + 1);
   });
 
+  it("drops an older single yes once one tool has its own answer", async () => {
+    const { setHarnessUsageConsent } = await import("./config.js");
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({ harnessUsageAllowed: true }));
+    expect(setHarnessUsageConsent("codex", false)).toBe(true);
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.harnessUsageAllowed).toBeUndefined();
+  });
+
   it("never lets a copy read before `telemetry enable` take the yes back", async () => {
     const { readConfig, setTelemetryChoice, writeConfig } = await import("./config.js");
     const early = readConfig();

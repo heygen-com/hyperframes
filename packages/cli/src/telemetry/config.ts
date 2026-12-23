@@ -1017,6 +1017,9 @@ export function setHarnessUsageConsent(harness: UsageHarness, next: boolean): bo
       const config = readConfigFresh();
       return persistConfig({
         ...config,
+        // An older CLI only knows the single answer: drop its yes so it stops reading every tool.
+        harnessUsageAllowed:
+          config.harnessUsageAllowed === true ? undefined : config.harnessUsageAllowed,
         harnessUsageConsent: { ...config.harnessUsageConsent, [harness]: next },
       }).ok;
     });

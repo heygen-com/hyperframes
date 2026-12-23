@@ -58,8 +58,10 @@ function toolOf(harness: string): Tool | undefined {
 }
 
 function refusalDetail(reason: string, harness: string): string {
-  return reason === CONSENT_REQUIRED
-    ? `: no stored yes for ${toolLabel(harness)}, so its sign-in was not read`
+  if (reason === CONSENT_REQUIRED)
+    return `: no stored yes for ${toolLabel(harness)}, so its sign-in was not read`;
+  return reason === REFUSAL.false
+    ? `: you said no for ${toolLabel(harness)}; --allow with --harness changes it`
     : "";
 }
 
