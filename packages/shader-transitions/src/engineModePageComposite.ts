@@ -138,6 +138,25 @@ function holdAnimations(liveRoot: Element, copyRoot: Element, pairs: Array<[Elem
   }
 }
 
+/** An element's corner radii as `round` takes them, in pixels on screen: percentages and scaling applied. */
+export function cornersOnScreen(el: HTMLElement): string {
+  const style = getComputedStyle(el);
+  if (style.overflowX === "visible") return "0px";
+  const { width, height } = el.getBoundingClientRect();
+  const onScreen = (radius: string, size: number, sizeOnScreen: number) =>
+    `${((parseFloat(radius) || 0) * sizeOnScreen) / (radius.endsWith("%") ? 100 : size || 1)}px`;
+  const corners = [
+    style.borderTopLeftRadius,
+    style.borderTopRightRadius,
+    style.borderBottomRightRadius,
+    style.borderBottomLeftRadius,
+  ].map((corner) => {
+    const [across = "0px", down = across] = corner.split(" ");
+    return [onScreen(across, el.offsetWidth, width), onScreen(down, el.offsetHeight, height)];
+  });
+  return `${corners.map(([across]) => across).join(" ")} / ${corners.map(([, down]) => down).join(" ")}`;
+}
+
 export function isPageSideCompositingSupported(): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
   if (!captureForm()) return false;
@@ -288,15 +307,14 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
 
   /** Keeps the full-frame overlay inside the sub-composition whose scenes it shows. */
   function clipToPart(scene: Element): void {
-    const part = scene.parentElement?.closest("[data-composition-id]");
+    const part = scene.parentElement?.closest<HTMLElement>("[data-composition-id]");
     const nested = part?.parentElement?.closest("[data-composition-id]");
     if (!part || !nested) {
       glCanvas.style.clipPath = "none";
       return;
     }
     const { left, top, right, bottom } = part.getBoundingClientRect();
-    const corners = getComputedStyle(part).borderRadius || "0px";
-    glCanvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px round ${corners})`;
+    glCanvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px round ${cornersOnScreen(part)})`;
   }
 
   let currentActive: ResolvedTransition | null = null;

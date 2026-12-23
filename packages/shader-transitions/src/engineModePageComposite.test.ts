@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIP_HIDDEN_ATTR } from "@hyperframes/core/runtime/clip-reveal";
 import {
+  cornersOnScreen,
   installPageSideCompositor,
   isPageSideCompositingSupported,
   PAGE_COMPOSITOR_BUILD_CANARY,
@@ -537,6 +538,41 @@ describe("page-side compositor scene copies", () => {
     const drawn = calls.find((c) => c.op === "drawElementImage")?.canvas;
     expect(calls.some((c) => c.canvas === drawn && c.op === "clearRect")).toBe(true);
     expect(overlay().style.display).toBe("none");
+  });
+});
+
+describe("cornersOnScreen", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // 320x180, shown at half its size.
+  const el = {
+    offsetWidth: 320,
+    offsetHeight: 180,
+    getBoundingClientRect: () => ({ width: 160, height: 90 }),
+  } as unknown as HTMLElement;
+  const corners = (radius: string, overflowX = "hidden") => {
+    vi.stubGlobal("getComputedStyle", () => ({
+      overflowX,
+      borderTopLeftRadius: radius,
+      borderTopRightRadius: "0px",
+      borderBottomRightRadius: radius,
+      borderBottomLeftRadius: "0px",
+    }));
+    return cornersOnScreen(el);
+  };
+
+  it("scales pixel radii with the element", () => {
+    expect(corners("60px 20px")).toBe("30px 0px 30px 0px / 10px 0px 10px 0px");
+  });
+
+  it("counts percentages from the element", () => {
+    expect(corners("10%")).toBe("16px 0px 16px 0px / 9px 0px 9px 0px");
+  });
+
+  it("stays square where the element does not cut its content", () => {
+    expect(corners("60px", "visible")).toBe("0px");
   });
 });
 
