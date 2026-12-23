@@ -251,6 +251,59 @@ describe("loadTranscript", () => {
     expect(wordsToCues(words).map(({ text }) => text)).toEqual(["This is <i>really</i> good"]);
   });
 
+  it("shows the markup of one tag spread over two words, and loses no text", () => {
+    const words = ["<font", 'color="red">hi</font>'].map((text, i) => ({
+      id: `w${i}`,
+      text,
+      start: i,
+      end: i + 1,
+    }));
+
+    const again = loadTranscript(tmpFile("spread.srt", formatSrt(words))).words;
+
+    expect(again.map(({ text }) => text)).toEqual(["<font", 'color="red">hi']);
+  });
+
+  it.each(["{\\an8}", "<i>{\\an8}</i>"])("leaves out a caption that is only %j", (payload) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    expect(loadTranscript(tmpFile("instruction.srt", source)).words).toEqual([]);
+  });
+
+  it.each([
+    ["{\\an8}위쪽 자막", "위쪽 자막"],
+    ["<i>{\\pos(20,40)\\b1}Hello{\\b0}</i> {world}", "Hello {world}"],
+    ["{\\an8 unfinished", "{\\an8 unfinished"],
+    ["{\\an8}2 < 3 &amp; 4", "2 < 3 &amp; 4"],
+    ["e^{{\\i1}\\pi i{\\i0}} + 1 = 0", "e^{\\pi i} + 1 = 0"],
+    ["{{\\b1}\\n{\\b0}}", "{\\n}"],
+    ["{\\pi} {\\notAnOverride} {\\an99}", "{\\pi} {\\notAnOverride} {\\an99}"],
+  ])("removes complete ASS override blocks from SRT text %j", (payload, expected) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    const { words } = loadTranscript(tmpFile("overrides.srt", source));
+    expect(loadTranscript(tmpFile("export.srt", formatSrt(words))).words).toEqual(words);
+    expect(words).toEqual([{ id: "w0", text: expected, start: 1, end: 3 }]);
+  });
+
+  it.each([
+    "{{\\b1}\\an8{\\b0}}",
+    "x<{\\i1}y{\\i0} and z>0",
+    "<{\\i1}Hello{\\i0}>",
+    "2 <{\\i1}x{\\i0} && y > 3",
+  ])("preserves %j when removing overrides would create markup", (payload) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    const { words } = loadTranscript(tmpFile("literal.srt", source));
+    expect(words[0]?.text).toBe(payload);
+    expect(loadTranscript(tmpFile("again.srt", formatSrt(words))).words).toEqual(words);
+  });
+
+  it.each([
+    ["Use {<i>\\an8</i>} here", "Use {\\an8} here"],
+    ["{<i>\\b1</i>}", "{\\b1}"],
+  ])("keeps braces that only read as an override without their HTML: %j", (payload, expected) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    expect(loadTranscript(tmpFile("inside.srt", source)).words[0]?.text).toBe(expected);
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500

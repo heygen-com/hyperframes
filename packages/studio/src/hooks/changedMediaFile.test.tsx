@@ -308,6 +308,21 @@ it("waits with a change of a folder for a file still being written in it", async
   expect(asked().sound).toHaveLength(2);
 });
 
+it("shows a swapped folder once while a long recording is still written into it", async () => {
+  await mount();
+  vi.clearAllMocks();
+  await act(async () => announceExternalFileChange({ path: "assets" }));
+  const askedAt: number[] = [];
+  for (let ms = 0; ms < 30_000; ms += 300) {
+    await act(async () => announceExternalFileChange({ path: "assets/day/take.mov" }));
+    await pass(300);
+    if (asked().image.length > askedAt.length) askedAt.push(ms + 300);
+  }
+  expect(askedAt).toHaveLength(1);
+  expect(askedAt[0]).toBeLessThanOrEqual(6300);
+  expect(asked().sound).toHaveLength(2);
+});
+
 it("shows a finished file while another is still being written", async () => {
   await mount();
   vi.clearAllMocks();
