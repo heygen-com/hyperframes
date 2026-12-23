@@ -50,6 +50,13 @@ afterEach(() => {
   vi.mocked(findPreviewServerForProject).mockClear();
 });
 
+it("opens the history of a project whose index.html was emptied, so it can be brought back", async () => {
+  vi.stubEnv("HYPERFRAMES_NO_PREVIEW_DISCOVERY", "1");
+  const dir = historyProject();
+  writeFileSync(join(dir, "index.html"), "");
+  expect(await withOwner(dir, async (_owner, _turn, projectDir) => projectDir)).toBe(dir);
+});
+
 describe("preview discovery for history", () => {
   it("HYPERFRAMES_NO_PREVIEW_DISCOVERY=1 opens history directly without probing a port", async () => {
     vi.stubEnv("HYPERFRAMES_NO_PREVIEW_DISCOVERY", "1");

@@ -134,6 +134,15 @@ export function trackStudioEvent(event: string, properties: EventProperties = {}
   }
 }
 
+/** Sending may have been turned off since these events were queued: drop them. */
+function dropQueue(): void {
+  queue = [];
+  if (flushTimer) {
+    clearInterval(flushTimer);
+    flushTimer = null;
+  }
+}
+
 /** The queue, shaped for PostHog's batch endpoint — shared by both drain paths. */
 function drainBatch() {
   const batch = queue.map((e) => ({
@@ -148,6 +157,7 @@ function drainBatch() {
 
 async function flushEvents(): Promise<void> {
   if (queue.length === 0) return;
+  if (!browserTelemetryAllowed()) return dropQueue();
 
   const batch = drainBatch();
 
@@ -179,6 +189,7 @@ export function flushViaBeacon(): void {
     flushTimer = null;
   }
   if (queue.length === 0) return;
+  if (!browserTelemetryAllowed()) return dropQueue();
   const batch = drainBatch();
   const body = JSON.stringify({ api_key: POSTHOG_API_KEY, batch });
   try {

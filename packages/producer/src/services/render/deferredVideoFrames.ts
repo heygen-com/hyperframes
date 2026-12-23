@@ -1,4 +1,3 @@
-import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   createFrameLookupTable,
@@ -12,6 +11,7 @@ import {
   type VideoElement,
 } from "@hyperframes/engine";
 import { resolveRenderFpsConfig } from "../fileServer.js";
+import { emptyFolderOrThrow } from "./cleanup.js";
 
 function contiguousRuns(sortedIndexes: readonly number[]): FrameRange[] {
   const runs: FrameRange[] = [];
@@ -146,8 +146,7 @@ export async function extractAllDeferredFrames(
         signal: input.signal,
         maxTransientRetries: input.maxTransientRetries,
         onRetry: () => {
-          rmSync(video.outputDir, { recursive: true, force: true });
-          mkdirSync(video.outputDir, { recursive: true });
+          emptyFolderOrThrow(video.outputDir);
         },
       },
     );

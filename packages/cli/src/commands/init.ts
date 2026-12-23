@@ -79,7 +79,7 @@ import {
 } from "@hyperframes/parsers";
 import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { cliSourced } from "../utils/sourceTag.js";
-import { shellArg } from "../utils/shellArg.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 function resolveScaffoldTemplateId(exampleFlag: string | undefined, hasMediaFile: boolean): string {
   const example = exampleFlag === "agent" ? "blank" : exampleFlag;
@@ -563,10 +563,12 @@ async function finishScaffold(destDir: string, templateId: string, tailwind: boo
 }
 
 async function patchTranscript(dir: string, transcriptPath: string): Promise<void> {
-  const { loadTranscript, patchCaptionHtml } = await import("../whisper/normalize.js");
+  const { loadTranscript, patchCaptionHtml, captionPatchLines } =
+    await import("../whisper/normalize.js");
   const { words } = loadTranscript(transcriptPath);
   if (words.length === 0) return;
-  patchCaptionHtml(dir, words);
+  for (const line of captionPatchLines(words.length, patchCaptionHtml(dir, words)))
+    console.log(c.dim(terminalText(line)));
 }
 
 async function refuseInteractive(path: string): Promise<void> {
@@ -981,7 +983,7 @@ export default defineCommand({
       const template = args.template;
       printFailureLine(() =>
         c.error(
-          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --example ${shellArg(template) ?? "<example>"}`,
+          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --example ${wordArg(template, "<example>")}`,
         ),
       );
       failUsage();
@@ -990,7 +992,7 @@ export default defineCommand({
       const legacy = args["video-legacy"];
       printFailureLine(() =>
         c.error(
-          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --video ${shellArg(legacy) ?? "<file>"}`,
+          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --video ${pathArg(legacy) ?? "<file>"}`,
         ),
       );
       failUsage();
@@ -1165,7 +1167,7 @@ export default defineCommand({
         await keepSkillsCurrent(destDir, false);
       }
 
-      const shownName = shellArg(name);
+      const shownName = pathArg(name);
       const inFolder = (command: string) =>
         shownName === null
           ? c.accent(command)

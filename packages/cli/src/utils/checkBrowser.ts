@@ -131,6 +131,7 @@ import type {
   RotationSample,
   RunAuditGrid,
   SeekClock,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
@@ -1383,7 +1384,7 @@ async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
   };
 }
 
-function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
+function failWhenPageDies<T extends object>(page: Page, driver: T): T {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
       reject(new Error(`The page crashed: ${normalizeErrorMessage(error)}`)),
@@ -1401,7 +1402,7 @@ function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDrive
           }
         : member,
     ]),
-  ) as unknown as CheckAuditDriver;
+  ) as T;
 }
 
 export function createPageDriver(
@@ -1475,7 +1476,11 @@ export function createPageDriver(
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
       ? {}
-      : { collectTextOverVideo: (time) => collectTextOverVideo(page, time, projectDir) }),
+      : {
+          collectTextOverVideo: (time) =>
+            collectTextOverVideo(page, time, projectDir, "__hyperframesTextOverVideo"),
+          overlays: failWhenPageDies(page, overlayReader(page, projectDir)),
+        }),
     collectGeometryCandidates: (time, request) => collectGeometryCandidates(page, time, request),
     collectMotionFrame: (time, selectors, scopes) =>
       collectMotionFrame(page, time, selectors, scopes),
@@ -1483,6 +1488,11 @@ export function createPageDriver(
     collectContrast: (time, annotations, skipInMotion) =>
       collectContrast(page, time, annotations, skipInMotion, held),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
+    collectLeadingCraftFrames: async (times) => {
+      const frames = await collectLeadingCraftFrames(page, times);
+      clock.during([times[0] ?? 0, times[frames.length - 1] ?? 0]);
+      return frames;
+    },
     collectCraftFilm: () => collectCraftFilm(page),
     stageLook: async (capture, onlyStage) => {
       const color = rgbaValue(
@@ -1498,11 +1508,7 @@ export function createPageDriver(
   });
 }
 
-async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> {
-  const raw = await page.evaluate((withCover: boolean) => {
-    const sample = Reflect.get(window, "__hyperframesCraftSample");
-    return typeof sample === "function" ? Reflect.apply(sample, window, [{ withCover }]) : null;
-  }, time <= 1e-3);
+function parseCraftFrame(raw: unknown, time: number): CraftFrame {
   const record = isRecord(raw) ? raw : {};
   const parts = Reflect.get(record, "parts");
   const coveredBy = stringValue(record, "coveredBy");
@@ -1515,6 +1521,14 @@ async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> 
     ...(coveredBy ? { coveredBy } : {}),
     signature: stringValue(record, "signature") ?? "",
   };
+}
+
+async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> {
+  const raw = await page.evaluate((withCover: boolean) => {
+    const sample = Reflect.get(window, "__hyperframesCraftSample");
+    return typeof sample === "function" ? Reflect.apply(sample, window, [{ withCover }]) : null;
+  }, time <= 1e-3);
+  return parseCraftFrame(raw, time);
 }
 
 async function collectCraftFilm(page: Page): Promise<CraftFilm> {
@@ -1677,7 +1691,7 @@ async function collectLayout(
   layout?: LayoutOptions,
 ): Promise<AnchoredLayoutIssue[]> {
   const raw = await page.evaluate(
-    (options: { time: number; tolerance: number; proseCoverageFloor?: number }) => {
+    (options: { time: number; tolerance: number } & LayoutOptions) => {
       const audit = Reflect.get(window, "__hyperframesLayoutAudit");
       if (typeof audit !== "function") return [];
       const result = Reflect.apply(audit, window, [options]);
@@ -1686,6 +1700,7 @@ async function collectLayout(
     {
       time,
       tolerance,
+      ...(layout?.faces === false ? { faces: false } : {}),
       ...(typeof layout?.proseCoverageFloor === "number"
         ? { proseCoverageFloor: layout.proseCoverageFloor }
         : {}),
@@ -1718,63 +1733,111 @@ function followSampleTimeMarkers(page: Page, setTime: (time: number) => void): v
   });
 }
 
+interface DenseGridConfig {
+  times: number[];
+  marker: string;
+  fallback: boolean;
+  skipDraws: boolean;
+  videoFrames: boolean;
+  timeoutMs: number;
+  runsQueuedTasks?: boolean;
+  yieldAfterMs?: number;
+}
+
+function denseGridConfig(
+  times: number[],
+  options: Pick<DenseGridConfig, "skipDraws" | "runsQueuedTasks" | "yieldAfterMs">,
+): DenseGridConfig {
+  return {
+    times,
+    marker: SAMPLE_TIME_MARKER,
+    fallback: DENSE_GEOMETRY_SEEK_OPTIONS.fallbackToBridgeAndTimelines,
+    videoFrames: DENSE_GEOMETRY_SEEK_OPTIONS.waitForVideoFrames,
+    timeoutMs: SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS,
+    ...options,
+  };
+}
+
+// Yields to the renderer only for `runsQueuedTasks`, so other grids paint no frame for their samples.
+async function seekGridInPage<T>(
+  grid: DenseGridConfig,
+  seek: typeof seekInPage,
+  read: (time: number) => T,
+): Promise<T[]> {
+  const waitForCompletion = Reflect.get(window, "__hfWaitForSeekCompletion");
+  // A timer set from a message is never clamped to 4 ms; its 1 ms lets the page's own short timers go first.
+  const channel = grid.runsQueuedTasks ? new MessageChannel() : undefined;
+  const queuedTasks = (ports: MessageChannel) =>
+    new Promise<void>((done) => {
+      ports.port1.onmessage = () => setTimeout(done, 1);
+      ports.port2.postMessage(null);
+    });
+  const samples: T[] = [];
+  const startedAt = performance.now();
+  for (const time of grid.times) {
+    console.debug(`${grid.marker}${time}`);
+    seek(time, grid.fallback, false, grid.skipDraws);
+    if (typeof waitForCompletion === "function") {
+      const spent = grid.yieldAfterMs === undefined ? performance.now() - startedAt : 0;
+      const timeoutMs = Math.max(0, grid.timeoutMs - spent);
+      await Reflect.apply(waitForCompletion, window, [
+        { videoFrames: grid.videoFrames, timeoutMs },
+      ]);
+    }
+    if (channel) await queuedTasks(channel);
+    samples.push(read(time));
+    if (performance.now() - startedAt >= (grid.yieldAfterMs ?? Infinity)) break;
+  }
+  channel?.port1.close();
+  return samples;
+}
+
 interface OverlapGridSample {
   raw: unknown[];
   anchors: CheckAnchor[];
 }
 
-// Never yields to the renderer between samples, so it paints no frame for them.
 async function overlapGridInPage(
-  grid: {
-    times: number[];
-    marker: string;
-    fallback: boolean;
-    skipDraws: boolean;
-    videoFrames: boolean;
-    timeoutMs: number;
-  },
+  grid: DenseGridConfig,
+  seekGrid: typeof seekGridInPage,
   seek: typeof seekInPage,
   anchors: typeof anchorsInPage,
 ): Promise<OverlapGridSample[]> {
   const audit = Reflect.get(window, "__hyperframesOverlapAudit");
-  const waitForCompletion = Reflect.get(window, "__hfWaitForSeekCompletion");
-  const samples: OverlapGridSample[] = [];
-  const deadline = performance.now() + grid.timeoutMs;
-  for (const time of grid.times) {
-    console.debug(`${grid.marker}${time}`);
-    seek(time, grid.fallback, false, grid.skipDraws);
-    if (typeof waitForCompletion === "function") {
-      const timeoutMs = Math.max(0, deadline - performance.now());
-      await Reflect.apply(waitForCompletion, window, [
-        { videoFrames: grid.videoFrames, timeoutMs },
-      ]);
-    }
+  const zero = { x: 0, y: 0, width: 0, height: 0 };
+  return seekGrid(grid, seek, (time) => {
     const result: unknown =
       typeof audit === "function" ? Reflect.apply(audit, window, [{ time }]) : [];
     const raw = Array.isArray(result) ? result : [];
-    const zero = { x: 0, y: 0, width: 0, height: 0 };
     const requests = raw.map((issue) => ({
       selector: String(Reflect.get(Object(issue), "selector")),
       time,
       bbox: zero,
     }));
-    samples.push({ raw, anchors: anchors(requests) });
-  }
-  return samples;
+    return { raw, anchors: anchors(requests) };
+  });
+}
+
+async function craftGridInPage(
+  grid: DenseGridConfig,
+  seekGrid: typeof seekGridInPage,
+  seek: typeof seekInPage,
+): Promise<unknown[]> {
+  const sample = Reflect.get(window, "__hyperframesCraftSample");
+  return seekGrid(grid, seek, (time) =>
+    typeof sample === "function"
+      ? Reflect.apply(sample, window, [{ withCover: time <= 1e-3 }])
+      : null,
+  );
 }
 
 async function collectOverlapGrid(page: Page, times: number[]): Promise<AnchoredLayoutIssue[][]> {
   if (times.length === 0) return [];
-  const grid = {
-    times,
-    marker: SAMPLE_TIME_MARKER,
-    fallback: DENSE_GEOMETRY_SEEK_OPTIONS.fallbackToBridgeAndTimelines,
+  const grid = denseGridConfig(times, {
     skipDraws: DENSE_GEOMETRY_SEEK_OPTIONS.skipWebglDraws,
-    videoFrames: DENSE_GEOMETRY_SEEK_OPTIONS.waitForVideoFrames,
-    timeoutMs: SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS,
-  };
+  });
   const samples = (await page.evaluate(
-    `(${overlapGridInPage})(${JSON.stringify(grid)}, ${seekInPage}, ${anchorsInPage})`,
+    `(${overlapGridInPage})(${JSON.stringify(grid)}, ${seekGridInPage}, ${seekInPage}, ${anchorsInPage})`,
   )) as OverlapGridSample[];
   return samples.map(({ raw, anchors }) =>
     raw.flatMap((value, index) =>
@@ -1786,6 +1849,22 @@ async function collectOverlapGrid(page: Page, times: number[]): Promise<Anchored
       })),
     ),
   );
+}
+
+/** One slow jump may take almost the whole protocol timeout, so no batch starts another after this. */
+const CRAFT_YIELD_MS = 1_000;
+
+async function collectLeadingCraftFrames(page: Page, times: number[]): Promise<CraftFrame[]> {
+  if (times.length === 0) return [];
+  const grid = denseGridConfig(times, {
+    skipDraws: false,
+    runsQueuedTasks: true,
+    yieldAfterMs: CRAFT_YIELD_MS,
+  });
+  const rawSamples = (await page.evaluate(
+    `(${craftGridInPage})(${JSON.stringify(grid)}, ${seekGridInPage}, ${seekInPage})`,
+  )) as unknown[];
+  return rawSamples.map((raw, index) => parseCraftFrame(raw, times[index] ?? 0));
 }
 
 async function captureFrame(page: Page, scope?: string): Promise<string> {
@@ -1927,19 +2006,35 @@ function parseRotationSample(value: unknown, time: number): RotationSample[] {
   return [{ time, selector, cx, cy, w, h, angle }];
 }
 
+function overlayReader(page: Page, projectDir: string): OverlayReader {
+  return {
+    clipEdgesIfVideo: async () =>
+      (await page.evaluate(() => document.querySelector("video") !== null))
+        ? collectClipEdges(page)
+        : [],
+    graphicsInFront: () =>
+      page.evaluate(() => {
+        const inFront = Reflect.get(window, "__hyperframesGraphicsInFront");
+        return typeof inFront === "function" ? Reflect.apply(inFront, window, []) : [];
+      }),
+    candidates: (time) => collectTextOverVideo(page, time, projectDir, "__hyperframesOverVideoNow"),
+  };
+}
+
 async function collectTextOverVideo(
   page: Page,
   time: number,
   projectDir: string,
+  collector: "__hyperframesTextOverVideo" | "__hyperframesOverVideoNow",
 ): Promise<TextOverVideoCandidate[]> {
   const raw = await page.evaluate(
-    (options: { time: number }) => {
-      const collect = Reflect.get(window, "__hyperframesTextOverVideo");
+    (options: { time: number; collector: string }) => {
+      const collect = Reflect.get(window, options.collector);
       if (typeof collect !== "function") return [];
       const result = Reflect.apply(collect, window, [options]);
       return Array.isArray(result) ? result : [];
     },
-    { time },
+    { time, collector },
   );
   return raw.flatMap((value) => parseTextOverVideo(value, time, page.url(), projectDir));
 }
@@ -1983,6 +2078,14 @@ function parsePlacedVideo(
   };
 }
 
+function parseInFront(
+  value: Record<string, unknown>,
+): Pick<TextOverVideoCandidate, "kind" | "card"> {
+  if (stringValue(value, "kind") === "graphic") return { kind: "graphic" };
+  const card = stringValue(value, "card");
+  return card ? { kind: "text", card } : { kind: "text" };
+}
+
 function parseTextOverVideo(
   value: unknown,
   time: number,
@@ -1998,7 +2101,16 @@ function parseTextOverVideo(
     ? rawWords.flatMap((word) => parseBbox(word) ?? [])
     : [];
   if (!rect || !anchor || !video || wordRects.length === 0) return [];
-  return [{ ...anchor, text: stringValue(value, "text") ?? "", rect, wordRects, video }];
+  return [
+    {
+      ...anchor,
+      ...parseInFront(value),
+      text: stringValue(value, "text") ?? "",
+      rect,
+      wordRects,
+      video,
+    },
+  ];
 }
 
 async function collectOffPivotRotationSample(page: Page, time: number): Promise<OffPivotFrame> {

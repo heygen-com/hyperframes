@@ -45,6 +45,7 @@ import {
   useInspectorState,
 } from "./hooks/useStudioContextValue";
 import type { DomEditSelection } from "./components/editor/domEditing";
+import { exportOnceSaved } from "./components/renders/exportOnceSaved";
 import { StudioHeader } from "./components/StudioHeader";
 import { useGestureCommit } from "./hooks/useGestureCommit";
 import { useGestureTrailOverlay } from "./hooks/useGestureTrailOverlay";
@@ -459,10 +460,10 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     [toolbarSession, timelineEditing.handleTimelineElementSplit],
   );
   const handleExport = useCallback(() => {
-    void previewPersistence
-      .waitForPendingDomEditSaves()
-      .then(() => renderQueue.startRender(undefined));
-  }, [previewPersistence, renderQueue]);
+    void exportOnceSaved(previewPersistence.waitForPendingDomEditSaves, showToast, () =>
+      renderQueue.startRender(undefined),
+    );
+  }, [previewPersistence, renderQueue, showToast]);
   const clearConsoleErrors = useCallback(() => setConsoleErrors(null), [setConsoleErrors]);
   const panels = useStudioSidePanels(
     {
