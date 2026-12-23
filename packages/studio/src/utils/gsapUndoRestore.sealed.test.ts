@@ -20,6 +20,7 @@ import { applyUndoRestoreToPreview } from "./gsapUndoRestore";
 import { applySoftReload } from "./gsapSoftReload";
 import { SAVED_STATE_DEADLINE_MS } from "./sealedPreviewLedger";
 import { onPreviewRestoredInPlace } from "../player/sceneSwap";
+import { isPreviewChanging } from "../player/previewReloading";
 
 const page = (body: string) => `<html><body>${body}</body></html>`;
 const box = (left: number) => `<div data-hf-id="box" style="left: ${left}px">t</div>`;
@@ -52,6 +53,20 @@ beforeEach(() => {
 });
 
 describe("undo on a sealed preview", () => {
+  it.each([
+    ["moves an element", box(90), box(0), { applied: true }],
+    ["changes the script", script("{ x: 9 }"), script("{ x: 1 }"), { result: "applied" }],
+  ])("counts as changing until the frame has drawn it when it %s", async (_, was, is, reply) => {
+    let answer: (reply: unknown) => void = () => {};
+    channel.request.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    expect(undo(was, is).strategy).toBe("soft");
+    await settled();
+    expect(isPreviewChanging()).toBe(true);
+    answer(reply);
+    await settled();
+    expect(isPreviewChanging()).toBe(false);
+  });
+
   it("sends the restored attributes to the frame instead of reloading", async () => {
     channel.request.mockResolvedValue({ applied: true });
     const { reload, strategy, iframe } = undo(box(90), box(0));
@@ -232,6 +247,8 @@ describe("undo on a sealed preview", () => {
     late[0]!(null);
     await settled();
     expect(reload).toHaveBeenCalledTimes(reloads);
+    late.at(-1)!({ result: "applied" });
+    await settled();
   });
 
   it("reloads when the frame cannot re-run the changed script", async () => {

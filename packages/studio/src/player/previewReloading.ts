@@ -42,12 +42,16 @@ export function previewReloadBegun(): void {
 }
 
 /** A script write, scene swap or history step counts from its send until its preview update is applied, or it fails. */
-export async function whileScriptWrites<T>(write: () => Promise<T>): Promise<T> {
+export function whileScriptWrites<T>(write: () => Promise<T>): Promise<T> {
   changes += 1;
+  return whilePreviewApplies(write);
+}
+
+export async function whilePreviewApplies<T>(apply: () => Promise<T>): Promise<T> {
   scriptWrites += 1;
   noteIdle();
   try {
-    return await write();
+    return await apply();
   } finally {
     scriptWrites -= 1;
     noteIdle();
