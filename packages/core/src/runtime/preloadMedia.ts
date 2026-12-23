@@ -6,6 +6,7 @@ import {
   recordOpenedAtInPoint,
   unproxiedSrc,
   heldForCopy,
+  swappedElements,
 } from "./proxySrc";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { readMediaRenderId } from "./renderFrameSibling";
@@ -133,8 +134,8 @@ function wholeFileBuffered(media: HTMLMediaElement): boolean {
 
 export function releaseMedia(media: HTMLMediaElement, whenBuffered = false): void {
   if (media.querySelector("source") || (!whenBuffered && wholeFileBuffered(media))) return;
-  if (holdsWhenIdle(media)) return holdUntilDue(media);
   const src = media.getAttribute("src");
+  if (holdsWhenIdle(media) || loadsAgainOnRelease(media, src)) return holdUntilDue(media);
   if (src === null || servedToStudio(document)) {
     stopMediaDownload(media);
     if (src !== null) media.setAttribute("src", src);
@@ -221,7 +222,17 @@ function openAtInPoint(el: HTMLMediaElement): void {
   el.setAttribute("src", written);
 }
 
-// WebKit opens the file for any clip that has a src, whatever its preload: a later clip of a long file has none.
+// WebKit opens the file for any clip that has a src, whatever its preload: one let go with its src would load again.
+// A swapped-in copy keeps its src, as the hold gives back the original.
+const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
+  isWebKit() &&
+  inPlayerFrame(document) &&
+  src !== null &&
+  !src.includes("#") &&
+  !el.loop &&
+  !swappedElements.has(el);
+
+// A later clip of a long file has no src for the same reason.
 function holdUntilDue(el: HTMLMediaElement): void {
   const authored = unproxiedSrc(el);
   if (authored === null) return;

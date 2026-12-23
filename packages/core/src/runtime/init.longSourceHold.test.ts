@@ -81,3 +81,74 @@ describe("later clips of a long file in the player on WebKit", () => {
     expect(src("v1")).toBe(`${file}#t=50`);
   });
 });
+
+describe("a passed clip of a short file in the player", () => {
+  const CHROME = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36";
+  const src = (id: string) => document.getElementById(id)!.getAttribute("src");
+
+  /** Three clips, 20 seconds apart, on iPhone in the player unless said otherwise. */
+  function open({ agent = IPHONE, framed = true, attrs = "", loaded = 0 } = {}) {
+    resetRuntimeFixtureDom();
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+    const frame = document.createElement("iframe");
+    if (framed) frame.setAttribute("data-hf-player-frame", "");
+    Object.defineProperty(window, "frameElement", { value: frame, configurable: true });
+    // As in a page that may not fetch: nobody knows how long the files are.
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("blocked")));
+    document.body.innerHTML =
+      `<div data-composition-id="main" data-root="true" data-start="0" data-duration="60" data-width="1920" data-height="1080">` +
+      [0, 20, 40]
+        .map(
+          (start, i) =>
+            `<video id="v${i}" src="/m/take-${i}.mp4" data-start="${start}" data-duration="4" data-track-index="0" ${attrs}></video>`,
+        )
+        .join("") +
+      `</div>`;
+    for (const video of document.querySelectorAll("video")) {
+      video.load = vi.fn();
+      Object.defineProperty(video, "duration", { value: 4 });
+      Object.defineProperty(video, "buffered", {
+        value: { length: 1, start: () => 0, end: () => loaded },
+      });
+    }
+    window.__timelines = { main: createMockTimeline(60) };
+    initSandboxRuntimeModular();
+  }
+
+  afterEach(() => {
+    window.__hfRuntimeTeardown?.();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(window, "frameElement");
+    resetRuntimeFixtureDom();
+  });
+
+  it("stays without its src on Safari, which would load it again, and gets it back on a seek back", () => {
+    open({ loaded: 2 });
+    window.__player?.seek(41);
+    expect([src("v0"), src("v2")]).toEqual([null, "/m/take-2.mp4"]);
+    expect(unproxiedSrc(document.getElementById("v0")!)).toBe("/m/take-0.mp4");
+    window.__player?.seek(1);
+    expect(src("v0")).toBe("/m/take-0.mp4");
+    window.__player?.seek(41);
+    expect(src("v0")).toBeNull();
+  });
+
+  it("gets its src back at its in-point", () => {
+    open({ loaded: 2, attrs: 'data-media-start="1"' });
+    window.__player?.seek(41);
+    window.__player?.seek(1);
+    expect(src("v0")).toBe("/m/take-0.mp4#t=1");
+  });
+
+  it.each([
+    ["once all of it is loaded", { loaded: 4 }],
+    ["on Chrome, which doesn't load it again", { loaded: 2, agent: CHROME }],
+    ["on a page outside the player", { loaded: 2, framed: false }],
+    ["when it loops", { loaded: 2, attrs: "loop" }],
+  ])("keeps its src %s", (_, how) => {
+    open(how);
+    window.__player?.seek(41);
+    expect(src("v0")).toBe("/m/take-0.mp4");
+  });
+});
