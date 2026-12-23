@@ -9,6 +9,8 @@ export const ownStart = String(Math.ceil(performance.timeOrigin));
 
 let answering: Promise<boolean> | undefined;
 
+const pipeIsGone = (error: NodeJS.ErrnoException) => error.code === "ENOENT";
+
 /** Opens a pipe Windows closes when this process ends, however it ends. False where none can be opened. */
 export function answerWhileAlive(): Promise<boolean> {
   if (!HAS_PIPES) return Promise.resolve(false);
@@ -22,7 +24,6 @@ export function answerWhileAlive(): Promise<boolean> {
   }));
 }
 
-/** Whether the process that opened its pipe as `pid` at `start` still runs. Only a missing pipe says no. */
 export function stillAnswers(pid: number, start: string): Promise<boolean> {
   return new Promise((resolve) => {
     const asking = connect(pipeOf(pid, start));
@@ -32,6 +33,6 @@ export function stillAnswers(pid: number, start: string): Promise<boolean> {
     };
     asking.setTimeout(ANSWER_MS, () => settle(true));
     asking.once("connect", () => settle(true));
-    asking.on("error", (error: NodeJS.ErrnoException) => settle(error.code !== "ENOENT"));
+    asking.on("error", (error) => settle(!pipeIsGone(error)));
   });
 }
