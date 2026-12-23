@@ -427,6 +427,26 @@ export function reportStageFramesProgress(
   );
 }
 
+const lastMoveReportAt = new WeakMap<RenderJob, number>();
+
+/** After capture: the workers' frames brought into one folder. */
+export function reportFramesMoved(
+  job: RenderJob,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  reportThrottled(
+    lastMoveReportAt,
+    job,
+    `Collecting frame ${done}/${total}`,
+    70,
+    onProgress,
+    done === total,
+    { code: "capture", done: total, total },
+  );
+}
+
 const lastEncodeReportAt = new WeakMap<RenderJob, number>();
 
 /** Frames ffmpeg has encoded, from where capture left the bar up to 90%; same cadence as capture. */

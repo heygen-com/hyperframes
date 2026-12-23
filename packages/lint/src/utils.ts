@@ -59,7 +59,7 @@ const TIMELINE_REGISTRY_OBJECT_OPEN_PATTERN = /window\.__timelines\s*=\s*\{/i;
 // A single object-literal entry whose value is an identifier (real timeline registration),
 // e.g. `main: tl` or `"comp-1": tl`. Captures the key in group 1 (quoted) or 2 (bare).
 const TIMELINE_REGISTRY_OBJECT_ENTRY_PATTERN =
-  /(?:["']([^"']+)["']|([A-Za-z_$][\w$]*))\s*:\s*[A-Za-z_$][\w$]*/g;
+  /(?:["']([^"']+)["']|(?<![\w$])([A-Za-z_$][\w$]*))\s*:\s*[A-Za-z_$][\w$]*/g;
 
 export function parseHtmlStructure(source: string): {
   tags: OpenTag[];
@@ -105,7 +105,7 @@ export function parseHtmlStructure(source: string): {
         const rawAttrs = origin
           ? source.slice(origin.nameEnd, parser.endIndex)
           : raw.slice(name.length + 1, -1);
-        const attrs = rawAttrs.replace(/\s*\/$/, "");
+        const attrs = rawAttrs.endsWith("/") ? rawAttrs.slice(0, -1).trimEnd() : rawAttrs;
         const tag = { raw, name, attrs, index };
         tags.push(tag);
         const sameNameStack = openTagsByName.get(name) ?? [];

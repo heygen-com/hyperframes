@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { stat } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
@@ -356,6 +365,132 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       rmSync(workDir, { recursive: true, force: true });
       rmSync(framesDir, { recursive: true, force: true });
     }
+  });
+
+  describe("moving the workers' frames into one folder", () => {
+    type Progress = (progress: { landedFrame?: { index: number; path: string } }) => void;
+    type Land = (task: number, frame: number, body?: string) => string;
+
+    /** One capture of 4 frames by 2 workers; `draw` lands them and looks around while capture still runs. */
+    async function captureWith(
+      draw: (land: Land, framesDir: string) => Promise<void>,
+      cfg: Partial<EngineConfig> = {},
+    ) {
+      const workDir = mkdtempSync(join(tmpdir(), "hf-early-move-work-"));
+      const framesDir = mkdtempSync(join(tmpdir(), "hf-early-move-frames-"));
+      made.push(workDir, framesDir);
+      const actual =
+        await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+      vi.mocked(mergeWorkerFrames).mockImplementation(actual.mergeWorkerFrames);
+      vi.mocked(executeParallelCapture).mockImplementationOnce(
+        async (_url, _dir, tasks, _opts, _hook, _signal, onProgress) => {
+          await draw((task, frame, body = "drawn frame") => {
+            const { outputDir } = tasks[task]!;
+            mkdirSync(outputDir, { recursive: true });
+            const path = join(outputDir, formatCaptureFrameName(frame, "jpg"));
+            writeFileSync(path, body);
+            (onProgress as Progress)({ landedFrame: { index: frame, path } });
+            return path;
+          }, framesDir);
+          return [];
+        },
+      );
+      const onFramesMoved = vi.fn();
+      const result = await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 4,
+        initialWorkerCount: 2,
+        allowRetry: false,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: cfg as EngineConfig,
+        log: makeLog(),
+        dedupPerfs: [],
+        onFramesMoved,
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      const frames = readdirSync(framesDir).sort();
+      const read = (frame: number) =>
+        readFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "utf8");
+      return { result, frames, read, onFramesMoved };
+    }
+    const name = (frame: number) => formatCaptureFrameName(frame, "jpg");
+    /** Any move started before has run by now: file calls are taken in order. */
+    const fileWorkDone = async (dir: string) => {
+      for (let i = 0; i < 20; i++) await stat(dir);
+    };
+    const made: string[] = [];
+    afterEach(() => {
+      for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("moves a frame as soon as it is drawn, not all of them after the last one", async () => {
+      let gone = false;
+      const run = await captureWith(async (land, framesDir) => {
+        const first = land(0, 0);
+        await vi.waitFor(() => expect(existsSync(join(framesDir, name(0)))).toBe(true));
+        gone = !existsSync(first);
+        for (const [task, frame] of [
+          [0, 1],
+          [1, 2],
+          [1, 3],
+        ] as const)
+          land(task, frame);
+      });
+      expect(gone).toBe(true);
+      expect([run.result, run.frames]).toEqual([undefined, [0, 1, 2, 3].map(name)]);
+      expect(run.onFramesMoved.mock.calls.at(-1)).toEqual([4, 4]);
+    });
+
+    it("leaves drawElement's frames with their worker until capture ends, and reports their move", async () => {
+      let stayed = false;
+      const run = await captureWith(
+        async (land, framesDir) => {
+          const paths = [land(0, 0), land(0, 1), land(1, 2), land(1, 3)];
+          await fileWorkDone(framesDir);
+          stayed = paths.every((path) => existsSync(path));
+        },
+        { useDrawElement: true },
+      );
+      expect(stayed).toBe(true);
+      expect([run.result, run.frames]).toEqual([undefined, [0, 1, 2, 3].map(name)]);
+      expect(run.onFramesMoved.mock.calls).toEqual([1, 2, 3, 4].map((done) => [done, 4]));
+    });
+
+    it("has no move under way any more when a stopped capture ends", async () => {
+      const paths: string[] = [];
+      const stopped = new Error("stopped");
+      const run = await captureWith(async (land) => {
+        paths.push(land(0, 0), land(1, 2));
+        throw stopped;
+      });
+      expect(run.result).toBe(stopped);
+      expect(run.frames).toEqual([0, 2].map(name));
+      expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFramesMoved).not.toHaveBeenCalled();
+    });
+
+    it("does not let an abandoned worker's late frame replace one already there", async () => {
+      let late: Land | undefined;
+      const run = await captureWith(async (land) => {
+        late = land;
+        for (const [task, frame] of [
+          [0, 0],
+          [0, 1],
+          [1, 2],
+          [1, 3],
+        ] as const)
+          land(task, frame);
+      });
+      const path = late!(0, 0, "late frame");
+      await fileWorkDone(tmpdir());
+      expect([run.read(0), existsSync(path)]).toEqual(["drawn frame", true]);
+    });
   });
 
   it("never lets a writer left from an abandoned capture overwrite a later capture's frame", async () => {
