@@ -20,9 +20,16 @@ vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
 const configRead = vi.hoisted(() => ({ failOnce: false }));
-const optedOut = vi.hoisted(() => ({ meanwhile: false }));
+const settings = join(tmpdir(), `hf-settings-${process.pid}.json`);
+const proxy = vi.hoisted(() => ({ set: false }));
+vi.mock("@hyperframes/core/env-proxy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hyperframes/core/env-proxy")>()),
+  fetchGoesThroughEnvProxy: () => proxy.set,
+}));
 vi.mock("./config.js", () => ({
-  readConfigFresh: () => ({ telemetryEnabled: !optedOut.meanwhile }),
+  get CONFIG_PATH() {
+    return settings;
+  },
   readConfig: () => {
     if (configRead.failOnce) {
       configRead.failOnce = false;
@@ -325,10 +332,12 @@ describe("telemetry queue delivery", () => {
       onPlatform("win32");
       spawnMock.mockClear();
       Object.assign(posts, { bodies: [], answers: true });
-      optedOut.meanwhile = false;
+      proxy.set = false;
+      writeFileSync(settings, '{"telemetryEnabled":true}');
     });
     afterEach(() => {
       vi.stubEnv("HYPERFRAMES_CONFIG_DIR", undefined);
+      rmSync(settings, { force: true });
       rmSync(kept, { recursive: true, force: true });
     });
 
@@ -362,8 +371,17 @@ describe("telemetry queue delivery", () => {
       expect(readdirSync(kept)).toHaveLength(1);
     });
 
+    it("sends nothing behind a proxy, which only a request that can hold the command would take", async () => {
+      endCommand("check");
+      proxy.set = true;
+      sendKeptEvents();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(posts.bodies).toEqual([]);
+      expect(readdirSync(kept)).toHaveLength(1);
+    });
+
     it("keeps nothing when the person opted out while the command ran", () => {
-      optedOut.meanwhile = true;
+      writeFileSync(settings, '{"telemetryEnabled":false}');
       endCommand("check");
       expect(existsSync(kept)).toBe(false);
     });
