@@ -2,6 +2,7 @@ import { parseStrictFiniteTimingNumber, readMediaStart } from "./playbackRate";
 import {
   authoredSrcOf,
   holdsWhenIdle,
+  inPointOf,
   isHeldUntilDue,
   recordOpenedAtInPoint,
   unproxiedSrc,
@@ -229,7 +230,7 @@ const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
   inPlayerFrame(document) &&
   !servedToStudio(document) &&
   src !== null &&
-  !src.includes("#") &&
+  (!src.includes("#") || inPointOf(el)?.written === src) &&
   !el.loop &&
   !swappedElements.has(el);
 
@@ -242,7 +243,8 @@ function holdUntilDue(el: HTMLMediaElement): void {
 
 export function holdIfPlayLoadsIt(el: HTMLMediaElement): void {
   const parked = el.networkState === 1 && el.readyState === 0;
-  if (!parked || !isVideoElement(el) || !lengthIsAuthored(el) || el.querySelector("source")) return;
+  if (!parked || !isVideoElement(el) || el.querySelector("source")) return;
+  if (!el.hasAttribute("data-start") || !lengthIsAuthored(el)) return;
   if (loadsAgainOnRelease(el, el.getAttribute("src"))) holdUntilDue(el);
 }
 

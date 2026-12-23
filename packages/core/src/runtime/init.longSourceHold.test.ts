@@ -80,6 +80,13 @@ describe("later clips of a long file in the player on WebKit", () => {
     window.__player?.seek(21);
     expect(src("v1")).toBe(`${file}#t=50`);
   });
+
+  it("let go of the first clip too, which was opened at its in-point at once", () => {
+    window.__player?.seek(41);
+    expect(src("v0")).toBeNull();
+    window.__player?.seek(1);
+    expect(src("v0")).toBe(`${file}#t=30`);
+  });
 });
 
 describe("a passed clip of a short file in the player", () => {
@@ -196,12 +203,30 @@ describe("a passed clip of a short file in the player", () => {
     expect(press({ v2: state })).toEqual({ v2: "/m/take-2.mp4" });
   });
 
+  it("is touched with its file in a scene that alone says when it plays, as nothing would give it back", () => {
+    open();
+    const scene = document.createElement("div");
+    scene.innerHTML = `<div data-composition-id="scene" data-start="40" data-duration="4"></div>`;
+    const video = document.getElementById("v2")!;
+    video.removeAttribute("data-start");
+    video.replaceWith(scene.firstElementChild!);
+    document.querySelector('[data-composition-id="scene"]')!.append(video);
+    expect(press({ v2: PARKED })).toEqual({ v2: "/m/take-2.mp4" });
+  });
+
   it("is touched with its file when nothing says how long it plays, or it lists its sources", () => {
     open();
     document.getElementById("v1")!.removeAttribute("data-duration");
     document.getElementById("v2")!.append(document.createElement("source"));
     expect(press({ v1: PARKED, v2: PARKED })).toEqual({ v1: "/m/take-1.mp4", v2: "/m/take-2.mp4" });
     expect(document.querySelectorAll("#v2 source").length).toBe(1);
+  });
+
+  it("keeps a src with a start mark the project wrote", () => {
+    open({ loaded: 2 });
+    document.getElementById("v0")!.setAttribute("src", "/m/take-0.mp4#t=1");
+    window.__player?.seek(41);
+    expect(src("v0")).toBe("/m/take-0.mp4#t=1");
   });
 
   it.each([
