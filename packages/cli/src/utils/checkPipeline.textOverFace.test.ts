@@ -8,7 +8,7 @@ import { createPageDriver } from "./checkBrowser.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
 import type { CheckAuditDriver, TextOverVideoCandidate } from "./checkTypes.js";
 import type { VideoInfo } from "../measure/media.js";
-import { faceDetectorLoads } from "./textOverFace.js";
+import { faceDetectorLoads, findTextOverFace } from "./textOverFace.js";
 
 const mocks = vi.hoisted(() => ({
   faceBoxesAt: vi.fn(),
@@ -23,6 +23,10 @@ vi.mock("../measure/face.js", () => ({
 vi.mock("../measure/media.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../measure/media.js")>()),
   probeVideo: mocks.probeVideo,
+}));
+vi.mock("../commands/snapshotHeldVideos.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/snapshotHeldVideos.js")>()),
+  readableAsMediaWithinProbeLimit: async () => true,
 }));
 
 const SAMPLES = [1, 4, 7];
@@ -318,6 +322,115 @@ describe("text_over_face in the check grid", () => {
     const stopped = faceDetectorLoads(stop.signal);
     stop.abort();
     expect(await stopped).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("waits at most 30 s in total when the download stalls across multiple videos and says how to get it", async () => {
+    vi.useFakeTimers();
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // Mimic loadOpenCv: tried once per process, and its failure is kept for later videos.
+    let started!: () => void;
+    const detectorStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let loaded: Promise<unknown> | null = null;
+    mocks.loadFaceDetector.mockImplementation((signal?: AbortSignal) => {
+      loaded ??= new Promise((_, reject) => {
+        started();
+        if (signal?.aborted) reject(signal.reason);
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+      return loaded;
+    });
+    mocks.probeVideo.mockImplementation((path: string) => ({ ...INFO, path }));
+    mocks.faceBoxesAt.mockImplementation(
+      async (_info: VideoInfo, _frames: number[], opts?: { signal?: AbortSignal }) => {
+        await mocks.loadFaceDetector(opts?.signal);
+        return [];
+      },
+    );
+    const videoTitle = (file: string): TextOverVideoCandidate => ({
+      ...title(1),
+      video: { ...title(1).video, file },
+    });
+    const pending = findTextOverFace([
+      videoTitle("/project/takes/a.mp4"),
+      videoTitle("/project/takes/b.mp4"),
+      videoTitle("/project/takes/c.mp4"),
+    ]);
+    await detectorStarted;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(mocks.loadFaceDetector).toHaveBeenCalledTimes(1);
+    expect(mocks.loadFaceDetector.mock.calls[0]?.[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({
+      issues: [],
+      faceCheck: {
+        ran: false,
+        reason:
+          "no answer within 30 s; `hyperframes measure face <video>` downloads it with no time limit",
+      },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("in 3 of 3 video(s):"));
+  });
+
+  it("reads slow videos past 30 s and keeps going if the first fails after 35 s", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.probeVideo.mockImplementation((path: string) => ({ ...INFO, path }));
+    const videoTitle = (file: string): TextOverVideoCandidate => ({
+      ...title(1),
+      video: { ...title(1).video, file },
+    });
+    const nextGate = () => {
+      let notify!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        notify = resolve;
+      });
+      return { ready, notify };
+    };
+
+    let gate = nextGate();
+    mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) => {
+      const done = new Promise<void>((resolve) => setTimeout(resolve, 35_000));
+      gate.notify();
+      await done;
+      return frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] }));
+    });
+    const slowTwo = findTextOverFace([
+      videoTitle("/project/takes/a.mp4"),
+      videoTitle("/project/takes/b.mp4"),
+    ]);
+    await gate.ready;
+    gate = nextGate();
+    await vi.advanceTimersByTimeAsync(35_000);
+    await gate.ready;
+    await vi.advanceTimersByTimeAsync(35_000);
+    const two = await slowTwo;
+    expect(two.issues).toHaveLength(2);
+    expect(two.faceCheck).toEqual({ ran: true, candidates: 2, faces: 2 });
+
+    gate = nextGate();
+    mocks.faceBoxesAt.mockImplementation(async (info: VideoInfo, frames: number[]) => {
+      if (info.path === "/project/takes/a.mp4") {
+        const done = new Promise<void>((resolve) => setTimeout(resolve, 35_000));
+        gate.notify();
+        await done;
+        throw new Error(`could not read every frame of ${info.path}`);
+      }
+      return frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] }));
+    });
+    const three = findTextOverFace([
+      videoTitle("/project/takes/a.mp4"),
+      videoTitle("/project/takes/b.mp4"),
+      videoTitle("/project/takes/c.mp4"),
+    ]);
+    await gate.ready;
+    await vi.advanceTimersByTimeAsync(35_000);
+    const partial = await three;
+    expect(partial.issues).toHaveLength(2);
+    expect(partial.faceCheck).toEqual({ ran: true, candidates: 3, faces: 2, unreadVideos: 1 });
     expect(vi.getTimerCount()).toBe(0);
   });
 
