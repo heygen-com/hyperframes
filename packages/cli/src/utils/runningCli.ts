@@ -1,8 +1,8 @@
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hyperframesConfigDir } from "./configDir.js";
 
-/** One empty file per live CLI process, named by pid; the background installer waits until none is alive. */
+/** One file per live CLI process, named by pid; the background installer waits until none is alive. */
 export const runningDir = () => hyperframesConfigDir("running");
 const RUNNING_HEARTBEAT_MS = 30_000;
 export const RUNNING_STALE_MS = 10 * 60_000;
@@ -39,6 +39,18 @@ function pruneExitedClis(dir: string, own: string): void {
   }
 }
 
+const STARTED = `started ${performance.timeOrigin}`;
+
+/** When the CLI process `pid` started, as it says itself; null for any other process. */
+export function runningCliStart(pid: number, dir: string = runningDir()): string | null {
+  try {
+    const start = readFileSync(join(dir, String(pid)), "utf8");
+    return isAlive(pid) && start.startsWith("started ") ? start : null;
+  } catch {
+    return null;
+  }
+}
+
 let registered = false;
 
 /** Whether this process is on record as running, so an installer would wait for it to exit. */
@@ -52,12 +64,12 @@ export function registerRunningCli(
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, String(process.pid));
-    writeFileSync(file, "", { mode: 0o600 });
+    writeFileSync(file, STARTED, { mode: 0o600 });
     pruneExitedClis(dir, String(process.pid));
     const heartbeat = setInterval(() => {
       try {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
-        writeFileSync(file, String(Date.now()), { mode: 0o600 });
+        writeFileSync(file, STARTED, { mode: 0o600 });
       } catch {
         /* best-effort */
       }
