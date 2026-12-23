@@ -62,9 +62,8 @@ export function shownBoxTimes(
 }
 
 /**
- * The box to extract each video at: the largest it is drawn at, plus headroom when it moves. Undefined when
- * the measure fails, and every video then keeps its full size. Seeks ahead, so it needs a page of its own:
- * a page that has been ahead can draw earlier frames differently.
+ * The box to extract each video at: the largest it is drawn at, plus headroom when it moves; undefined (full size)
+ * when the measure fails. Seeks ahead, so `openPage` opens one that never renders.
  */
 export async function measureLocalShownBoxes(
   openPage: () => Promise<Page>,

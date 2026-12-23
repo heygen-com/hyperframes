@@ -535,17 +535,15 @@ function flattenCachedGsapElements(root: ParentNode): void {
   }
 }
 
-// GSAP puts a tween's first write off (lazy), so a later from()'s start value could land over an earlier move at the
-// next seek. Not sooner than the first play: a script measuring while it builds would read the start positions.
+// A put-off (lazy) write lands over an earlier move at the next seek. Building scripts may still measure before it.
 export function stopPutOffWrites(timeline: RuntimeTimelineLike): void {
   for (const tween of timeline.getChildren?.(true, true, false) ?? []) {
-    // `timeline` holds the steps of keyframes and staggers.
-    const { vars, timeline: steps } = tween as {
+    const { vars, timeline: keyframesOrStagger } = tween as {
       vars?: { lazy?: boolean };
       timeline?: RuntimeTimelineLike;
     };
     if (vars) vars.lazy ??= false;
-    if (steps) stopPutOffWrites(steps);
+    if (keyframesOrStagger) stopPutOffWrites(keyframesOrStagger);
   }
 }
 

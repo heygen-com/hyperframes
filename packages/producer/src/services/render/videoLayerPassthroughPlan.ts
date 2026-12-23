@@ -74,10 +74,7 @@ export function inspectVideoLayout(
   return { fit: fitStyle === "cover" ? "cover" : "fill" };
 }
 
-/**
- * Checks, at sampled times, that the video fills the canvas with nothing painting under or around it.
- * Seeks ahead, so `page` must not be the one that renders.
- */
+/** Checks, on a page that never renders, that the video fills the canvas with nothing painting under or around it. */
 async function probeVideoLayout(
   page: ProbePage,
   videoId: string,

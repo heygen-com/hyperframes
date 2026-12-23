@@ -66,7 +66,6 @@ interface PagePrebakeLimits {
   maxPixels: number;
 }
 
-/** `find` and `verify` return the keys of still blurs; `bake` bakes those in `keys` and returns the baked ones. */
 type PrebakeStep = { step: "find" | "verify" } | { step: "bake"; keys: string[] };
 
 /** Browser-executed routine; self-contained because Puppeteer serializes only this function body. */
@@ -592,10 +591,7 @@ async function prebakeStaticBlursInPage(
   return (todo.step === "verify" ? verifyStaticAcrossTimeline(found) : found).map((c) => c.key);
 }
 
-/**
- * Pre-bake static, empty, large-radius `filter: blur(...)` layers onto canvases once at init. Whether a layer
- * stays still is read on a page of its own: a page that has been ahead can draw earlier frames differently.
- */
+/** Pre-bake static, empty, large-radius `filter: blur(...)` layers at init; only `openPage` is seeked. */
 export async function prebakeStaticSoftwareBlurs(
   session: CaptureSession,
   page: Page,
