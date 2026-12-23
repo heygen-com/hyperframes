@@ -32,9 +32,11 @@ import check from "../commands/check.js";
 const roots: string[] = [];
 const originalRoot = historyDeps.historyRoot;
 const originalFindServer = historyDeps.findServer;
+const originalReadLeftAtMostMs = historyDeps.readLeftAtMostMs;
 afterEach(() => {
   historyDeps.historyRoot = originalRoot;
   historyDeps.findServer = originalFindServer;
+  historyDeps.readLeftAtMostMs = originalReadLeftAtMostMs;
   consumeCommandResult();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -89,6 +91,7 @@ it("answers before a large file beside the film is read, then reads it for the n
   const revisionWhileInTurn = await captureArtifactRevision(f.dir);
   // The turn's own large file is read with it, never left to be filed as somebody else's.
   expect(revisionWhileInTurn.unread).toBeUndefined();
+  historyDeps.readLeftAtMostMs = 60_000;
   await writeTurn(f.dir, null);
   truncateSync(large, 301 * 1024 ** 2);
   const first = await captureArtifactRevision(f.dir);

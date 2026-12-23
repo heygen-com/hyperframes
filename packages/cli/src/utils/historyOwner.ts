@@ -87,6 +87,7 @@ export const historyDeps = {
   turnIdleMs: MAX_WINDOW_IDLE_MS,
   ownerWaitMs: undefined as number | undefined,
   previewAnswerMs: 5_000,
+  readLeftAtMostMs: 3_000,
   now: () => Date.now(),
 };
 
@@ -343,13 +344,11 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
-const READ_LEFT_AT_MOST_MS = 3_000;
-
 const FILES_HASHES_ONLY = { ownerWaitMs: 0, readsAtMostBytes: 0 };
 
 /** Reads without holding the history, so the next command can have it, and files each hash as it is done. */
 async function readLeftFiles(projectDir: string, left: readonly LeftFile[]): Promise<void> {
-  const stop = AbortSignal.timeout(READ_LEFT_AT_MOST_MS);
+  const stop = AbortSignal.timeout(historyDeps.readLeftAtMostMs);
   for (const [turn, { path, stat }] of left.entries()) {
     const hash = await hashFile(join(projectDir, path), undefined, stop).catch(() => null);
     const hadTheWholeTurn = turn === 0 && stop.aborted;
