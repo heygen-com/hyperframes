@@ -12,13 +12,13 @@ HyperFrames skill set itself.
 ## To make or edit videos, install the full skills
 
 The HyperFrames skills carry the render contract, scripts and references a video needs, in a folder per skill. Install
-them into the project:
+the core set for all your projects (in your home folder):
 
 ```bash
 npx hyperframes skills update
 ```
 
-or with the skills CLI:
+or into this project only, with the skills CLI:
 
 ```bash
 npx skills add heygen-com/hyperframes
