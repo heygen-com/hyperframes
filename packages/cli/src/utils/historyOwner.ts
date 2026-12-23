@@ -17,6 +17,9 @@ import {
   type UndoMode,
   isHistoryId,
   recordedHistoryDir,
+  hashFile,
+  READ_BEFORE_ANSWER_BYTES,
+  type LeftFile,
 } from "@hyperframes/studio-server/history";
 
 import { afterAnswer } from "./afterAnswer.js";
@@ -66,7 +69,7 @@ export interface Owner {
   window(label: string): Promise<() => Promise<void>>;
   /** Files too large to wait for that are still to be read. */
   checkpoint(): Promise<string[]>;
-  readLeft(atMostMs: number): Promise<void>;
+  takeRead(path: string, stat: string, hash: string | null): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -329,7 +332,7 @@ function previewOwner(route: (path: string) => string): Owner {
       return [];
     },
     // The preview reads them itself.
-    readLeft: async () => {},
+    takeRead: async () => {},
     close: async () => {},
   };
 }
@@ -344,8 +347,21 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
 
 const READ_LEFT_AT_MOST_MS = 3_000;
 
-const readLeftFiles = (projectDir: string) =>
-  withOwner(projectDir, (owner) => owner.readLeft(READ_LEFT_AT_MOST_MS), { ownerWaitMs: 0 });
+const FILES_HASHES_ONLY = { ownerWaitMs: 0, readsAtMostBytes: 0 };
+
+/** Reads without holding the history, so the next command can have it, and files each hash as it is done. */
+async function readLeftFiles(projectDir: string, left: readonly LeftFile[]): Promise<void> {
+  const stop = AbortSignal.timeout(READ_LEFT_AT_MOST_MS);
+  for (const [turn, { path, stat }] of left.entries()) {
+    const hash = await hashFile(join(projectDir, path), undefined, stop).catch(() => null);
+    const hadTheWholeTurn = turn === 0 && stop.aborted;
+    // An open now would cut an agent's turn in two.
+    if (await readTurn(projectDir)) return;
+    if (hash !== null || hadTheWholeTurn)
+      await withOwner(projectDir, (owner) => owner.takeRead(path, stat, hash), FILES_HASHES_ONLY);
+    if (stop.aborted) return;
+  }
+}
 
 const SAY_PROGRESS_EVERY_MS = 3_000;
 
@@ -372,11 +388,12 @@ function readingProgress() {
 async function directOwner(
   projectDir: string,
   ownerWaitMs = historyDeps.ownerWaitMs,
+  readsAtMostBytes = READ_BEFORE_ANSWER_BYTES,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   let turn: Turn | null = null;
   const progress = readingProgress();
   const history = await openProjectHistory({
-    leavesLargeReads: true,
+    readsAtMostBytes,
     onHashProgress: progress.onBytes,
     projectDir,
     historyRoot: historyDeps.historyRoot,
@@ -430,12 +447,12 @@ async function directOwner(
       },
       checkpoint: async () => {
         await history.checkpoint();
-        return history.leftUnread().paths;
+        return history.leftUnread().map((file) => file.path);
       },
-      readLeft: (atMostMs) => history.readLeft(atMostMs),
+      takeRead: (path, stat, hash) => history.takeRead(path, stat, hash),
       close: () => {
-        if (history.leftUnread().worthATurn)
-          afterAnswer(projectDir, () => readLeftFiles(projectDir));
+        const left = history.leftUnread().filter((file) => !file.isOutgrown);
+        if (left.length) afterAnswer(projectDir, () => readLeftFiles(projectDir, left));
         return history.close();
       },
     },
@@ -446,6 +463,7 @@ async function directOwner(
 async function connect(
   projectDir: string,
   ownerWaitMs?: number,
+  readsAtMostBytes?: number,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   const route = await previewHistoryRoute(projectDir, historyDeps);
   if (route) {
@@ -461,17 +479,17 @@ async function connect(
     if (status !== 404 && status !== 401)
       return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
-  return directOwner(projectDir, ownerWaitMs);
+  return directOwner(projectDir, ownerWaitMs, readsAtMostBytes);
 }
 
 /** Runs `task` with the project's history. ponytail: with no preview, a command mid-turn splits the turn in two. */
 export async function withOwner<T>(
   dir: string | undefined,
   task: (owner: Owner, turn: Turn | null, projectDir: string) => Promise<T>,
-  { ownerWaitMs }: { ownerWaitMs?: number } = {},
+  { ownerWaitMs, readsAtMostBytes }: { ownerWaitMs?: number; readsAtMostBytes?: number } = {},
 ): Promise<T> {
   const { dir: projectDir } = resolveProject(dir, { allowEmptyIndex: true });
-  const { owner, turn } = await connect(projectDir, ownerWaitMs);
+  const { owner, turn } = await connect(projectDir, ownerWaitMs, readsAtMostBytes);
   try {
     return await task(owner, turn, projectDir);
   } finally {

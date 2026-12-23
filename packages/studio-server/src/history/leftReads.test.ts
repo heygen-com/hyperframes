@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import {
+  cpSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -12,7 +15,7 @@ import { afterEach, expect, it } from "vitest";
 import { START } from "./historyLog";
 import { READ_BEFORE_ANSWER_BYTES, tooLargeToWaitFor } from "./leftReads";
 import type { ProjectHistory } from "./projectHistory";
-import { beginArtifactCapture } from "./videoState";
+import { beginArtifactCapture, recordArtifact } from "./videoState";
 import {
   agent,
   change,
@@ -32,7 +35,7 @@ const SMALL = 5 * 1024 ** 2;
 function counted() {
   let total = 0;
   return {
-    leavesLargeReads: true,
+    readsAtMostBytes: READ_BEFORE_ANSWER_BYTES,
     onHashProgress: (bytes: number) => void (total = bytes),
     bytes: () => total,
   };
@@ -43,6 +46,8 @@ const place = (projectDir: string, path: string, size = LARGE) => {
   writeFileSync(join(projectDir, path), "");
   truncateSync(join(projectDir, path), size);
 };
+const left = (history: ProjectHistory) => history.leftUnread().map((file) => file.path);
+const sha256Of = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const latest = (history: ProjectHistory) => history.peek(history.list().at(-1)?.id ?? START)!;
 const savedReads = (historyRoot: string) =>
   JSON.parse(readFileSync(statCacheOf(historyRoot), "utf8")) as Record<string, { hash: string }>;
@@ -67,7 +72,10 @@ it("waits for the smallest files up to the limit in all, and never for one past 
     file("c.mp4", third + 2),
     file("page.html", 1),
   ];
-  expect(tooLargeToWaitFor(files).map(({ path }) => path)).toEqual(["c.mp4", "huge.mp4"]);
+  expect(tooLargeToWaitFor(files, READ_BEFORE_ANSWER_BYTES).map(({ path }) => path)).toEqual([
+    "c.mp4",
+    "huge.mp4",
+  ]);
 });
 
 it("a command's edit is recorded and undone without reading a large file beside it", async () => {
@@ -75,7 +83,7 @@ it("a command's edit is recorded and undone without reading a large file beside 
   const reads = counted();
   const history = await open(film.projectDir, film.historyRoot, reads);
   const edit = await change(history, agent, "Grade", () => film.write("index.html", "B"));
-  expect(history.leftUnread()).toEqual({ paths: ["take.mp4"], worthATurn: true });
+  expect(left(history)).toEqual(["take.mp4"]);
   await history.close();
 
   const again = await open(film.projectDir, film.historyRoot, reads);
@@ -122,7 +130,7 @@ it("reads each file once in all", async () => {
   const reads = counted();
   const second = await open(film.projectDir, film.historyRoot, reads);
   await second.readLeft();
-  expect(second.leftUnread().paths).toEqual([]);
+  expect(left(second)).toEqual([]);
   await second.close();
   expect(reads.bytes()).toBeGreaterThan(2 * LARGE);
   expect(reads.bytes()).toBeLessThan(2 * LARGE + SMALL);
@@ -134,25 +142,123 @@ it("reads each file once in all", async () => {
   expect(none.bytes()).toBeLessThan(SMALL);
 });
 
-it("a command stopped during one read keeps the read it finished before", async () => {
-  const film = await filmWith({ "b.mp4": LARGE, "c.mp4": 64 * LARGE });
+it("saves each file as soon as it is read, for a command stopped during the next", async () => {
+  const film = await filmWith({ "b.mp4": LARGE, "c.mp4": LARGE + 1 });
+  const reads = counted();
+  const history = await open(film.projectDir, film.historyRoot, reads);
+  const [b] = history.leftUnread();
+  await history.takeRead(b!.path, b!.stat, sha256Of(join(film.projectDir, "b.mp4")));
+  expect(Object.keys(savedReads(film.historyRoot))).toContain("b.mp4");
+  expect(left(history)).toEqual(["c.mp4"]);
+  expect(reads.bytes()).toBeLessThan(SMALL);
+});
+
+it("takes no hash for a file that changed since it was read", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
   const history = await open(film.projectDir, film.historyRoot, counted());
-  const reading = history.readLeft(4000);
-  await expect
-    .poll(() => history.leftUnread().paths, { interval: 5, timeout: 4000 })
-    .toEqual(["c.mp4"]);
-  // Well before the timer that would save it anyway.
-  await expect
-    .poll(() => Object.keys(savedReads(film.historyRoot)), { interval: 5, timeout: 1000 })
-    .toContain("b.mp4");
-  await reading;
-  expect(history.leftUnread().paths).toEqual(["c.mp4"]);
+  const [take] = history.leftUnread();
+  place(film.projectDir, "take.mp4", LARGE + 1);
+  await history.takeRead(take!.path, take!.stat, "a".repeat(64));
+  expect(left(history)).toEqual(["take.mp4"]);
+});
+
+for (const isDeleted of [false, true])
+  for (const isEditedFirst of [false, true])
+    it(`files the change to a large file ${isDeleted ? "deleted" : "replaced"} before its first read${isEditedFirst ? ", after an edit" : ""}, and restores nothing past it`, async () => {
+      const film = await filmWith({ "take.mp4": 2 * LARGE });
+      const first = await open(film.projectDir, film.historyRoot, counted());
+      if (isEditedFirst) await change(first, agent, "Edit", () => film.write("index.html", "B"));
+      await first.close();
+      if (isDeleted) rmSync(join(film.projectDir, "take.mp4"));
+      else place(film.projectDir, "take.mp4", LARGE);
+      film.write("index.html", "C");
+      await untilDriveIsPast(film.projectDir, "index.html");
+
+      const second = await open(film.projectDir, film.historyRoot, counted());
+      await expect(second.restore(START, you)).rejects.toThrow("take.mp4 is not kept");
+      const changed = second.list().flatMap((entry) => entry.files.map((file) => file.path));
+      expect(changed).toContain("take.mp4");
+      expect(film.read("index.html")).toBe("C");
+    });
+
+const inTurn = (startedAt: number) => ({
+  ...counted(),
+  closedWindow: {
+    id: "turn",
+    who: agent,
+    label: "Turn",
+    startedAt,
+    lastWriteAt: startedAt,
+    lastWriteFileTime: startedAt,
+    idleMs: 60_000,
+  },
+});
+
+it("files a large file replaced or added in an agent's turn to that turn", async () => {
+  const film = await filmWith({ "take.mp4": 2 * LARGE });
+  await (await open(film.projectDir, film.historyRoot, counted())).close();
+  const startedAt = Date.now();
+  place(film.projectDir, "take.mp4", LARGE);
+  place(film.projectDir, "new.mp4", LARGE);
+  await untilDriveIsPast(film.projectDir, "new.mp4");
+  const after = await open(film.projectDir, film.historyRoot, inTurn(startedAt));
+  const [entry] = after.list();
+  expect(entry).toMatchObject({ id: "turn", who: agent });
+  expect(entry!.files.map((file) => file.path)).toEqual(["new.mp4", "take.mp4"]);
+});
+
+it("undoing an agent's turn leaves the large files a person added or replaced before it", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  const first = await open(film.projectDir, film.historyRoot, counted());
+  await first.readLeft();
+  await first.close();
+  place(film.projectDir, "take.mp4", LARGE + 1);
+  place(film.projectDir, "holiday.mp4", LARGE);
+  await untilDriveIsPast(film.projectDir, "holiday.mp4");
+  await (await open(film.projectDir, film.historyRoot, counted())).close();
+  const startedAt = Date.now();
+  film.write("index.html", "B");
+  await untilDriveIsPast(film.projectDir, "index.html");
+
+  const after = await open(film.projectDir, film.historyRoot, inTurn(startedAt));
+  expect(after.list().map((entry) => entry.files.map((file) => file.path))).toEqual([
+    ["index.html"],
+  ]);
+  expect(await after.undo("turn", { who: agent })).toMatchObject({ ok: true });
+  expect(film.read("index.html")).toBe("A");
+  expect(statSync(join(film.projectDir, "take.mp4")).size).toBe(LARGE + 1);
+  expect(film.has("holiday.mp4")).toBe(true);
+  await after.readLeft();
+  expect(after.list().at(-1)).toMatchObject({ who: { kind: "outside" } });
+});
+
+it("a command killed during its edit leaves no false change to a large file beside it", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  const history = await open(film.projectDir, film.historyRoot, counted());
+  await history.beginWindow(agent, "Killed");
+  const killedAt = `${film.historyRoot}-killed`;
+  cpSync(film.historyRoot, killedAt, { recursive: true });
+  await history.close();
+  rmSync(film.historyRoot, { recursive: true });
+  renameSync(killedAt, film.historyRoot);
+  for (const home of readdirSync(film.historyRoot))
+    for (const name of readdirSync(join(film.historyRoot, home)))
+      if (name.startsWith("owner")) rmSync(join(film.historyRoot, home, name), { recursive: true });
+
+  film.write("index.html", "B");
+  const next = await open(film.projectDir, film.historyRoot, counted());
+  await next.readLeft();
+  await next.checkpoint();
+  const changed = next.list().flatMap((entry) => entry.files.map((file) => file.path));
+  expect(changed).toEqual(["index.html"]);
+  await next.restore(START, you);
+  expect(film.read("index.html")).toBe("A");
 });
 
 it("reads a file that stood still for a while only once in the app too", async () => {
   const film = await filmWith({ "take.mp4": SMALL });
   await pause(2100);
-  const reads = { ...counted(), leavesLargeReads: false, confirmAfterMs: 1 };
+  const reads = { ...counted(), readsAtMostBytes: undefined, confirmAfterMs: 1 };
   const history = await open(film.projectDir, film.historyRoot, reads);
   await expect
     .poll(() => savedReads(film.historyRoot)["take.mp4"], { timeout: 5000 })
@@ -162,15 +268,15 @@ it("reads a file that stood still for a while only once in the app too", async (
   expect(reads.bytes()).toBeLessThan(2 * SMALL);
 });
 
-it("does not spend the next command's time on a file one whole turn could not finish", async () => {
-  const film = await filmWith({ "take.mp4": 64 * LARGE });
+it("does not offer the next command a file one whole turn could not finish", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
   const first = await open(film.projectDir, film.historyRoot, counted());
-  await first.readLeft(50);
-  expect(first.leftUnread()).toEqual({ paths: ["take.mp4"], worthATurn: false });
+  const [take] = first.leftUnread();
+  expect(take!.isOutgrown).toBe(false);
+  await first.takeRead(take!.path, take!.stat, null);
   await first.close();
-
   const second = await open(film.projectDir, film.historyRoot, counted());
-  expect(second.leftUnread()).toEqual({ paths: ["take.mp4"], worthATurn: false });
+  expect(second.leftUnread()).toEqual([{ ...take, isOutgrown: true }]);
 });
 
 it("notices a large file replaced by one of the same size and modification time", async () => {
@@ -189,7 +295,7 @@ it("notices a large file replaced by one of the same size and modification time"
   await untilDriveIsPast(film.projectDir, "take.mp4");
 
   const second = await open(film.projectDir, film.historyRoot, counted());
-  expect(second.leftUnread().paths).toEqual(["take.mp4"]);
+  expect(left(second)).toEqual(["take.mp4"]);
   await second.readLeft();
   await second.checkpoint();
   expect(latest(second)["take.mp4"]).not.toBe(before);
@@ -211,7 +317,7 @@ it("reads a large file that came since before a restore, which then takes it awa
 
   const reads = counted();
   const second = await open(film.projectDir, film.historyRoot, reads);
-  expect(second.leftUnread().paths).toEqual(["take.mp4"]);
+  expect(left(second)).toEqual(["take.mp4"]);
   expect(reads.bytes()).toBeLessThan(SMALL);
   const restored = await second.restore(edit.id, you);
   expect(film.has("take.mp4")).toBe(false);
@@ -240,7 +346,7 @@ it("ties no report to a version while a large file is unread, and still sees the
   const film = await filmWith({ "take.mp4": LARGE });
   const history = await open(film.projectDir, film.historyRoot, counted());
   await history.checkpoint();
-  const { paths } = history.leftUnread();
+  const paths = left(history);
   await history.close();
   const capture = await beginArtifactCapture(film.projectDir, film.historyRoot, paths);
   expect(capture).toMatchObject({ revision: null, unread: ["take.mp4"] });
@@ -248,9 +354,12 @@ it("ties no report to a version while a large file is unread, and still sees the
   const later = await open(film.projectDir, film.historyRoot, counted());
   await later.readLeft();
   await later.close();
-  const after = await beginArtifactCapture(film.projectDir, film.historyRoot, capture.unread);
-  expect(after.fingerprint).toBe(capture.fingerprint);
+  const image = join(film.projectDir, ".hyperframes", "frame.png");
+  writeFileSync(image, "image");
+  const artifact = { kind: "snapshot", id: "a", scope: "full", image } as const;
+  const [record] = await recordArtifact(film.projectDir, capture, artifact);
+  expect(record).toMatchObject({ revision: null, attribution: "unversioned" });
   truncateSync(join(film.projectDir, "take.mp4"), LARGE + 1);
-  const changed = await beginArtifactCapture(film.projectDir, film.historyRoot, capture.unread);
-  expect(changed.fingerprint).not.toBe(capture.fingerprint);
+  const [changed] = await recordArtifact(film.projectDir, capture, { ...artifact, id: "b" });
+  expect(changed!.attribution).toBe("inputs-changed");
 });

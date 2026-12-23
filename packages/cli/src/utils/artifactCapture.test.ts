@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -85,12 +86,31 @@ it("answers before a large file beside the film is read, then reads it for the n
   const large = join(f.dir, "unused.mp4");
   writeFileSync(large, "");
   truncateSync(large, 300 * 1024 ** 2);
+  const revisionWhileInTurn = await captureArtifactRevision(f.dir);
+  // The turn's own large file is read with it, never left to be filed as somebody else's.
+  expect(revisionWhileInTurn.unread).toBeUndefined();
+  await writeTurn(f.dir, null);
+  truncateSync(large, 301 * 1024 ** 2);
   const first = await captureArtifactRevision(f.dir);
   expect(first).toMatchObject({ revision: null, unread: ["unused.mp4"] });
   await runAfterAnswer();
   const second = await captureArtifactRevision(f.dir);
   expect(second.unread).toBeUndefined();
   expect(second.revision).toBe(f.state().currentRevision);
+});
+it("leaves an agent's turn whole: no reading after the answer while one is open", async () => {
+  const f = await fixture();
+  await writeTurn(f.dir, null);
+  const large = join(f.dir, "unused.mp4");
+  writeFileSync(large, "");
+  truncateSync(large, 300 * 1024 ** 2);
+  await captureArtifactRevision(f.dir);
+  const who = { kind: "agent", name: "bot" } as const;
+  const id = randomUUID();
+  const turn = { id, who, label: "Turn", startedAt: Date.now(), lastWriteAt: Date.now() };
+  await writeTurn(f.dir, { ...turn, via: "direct", parts: [] });
+  await runAfterAnswer();
+  await withOwner(f.dir, async (_, open) => expect(open?.id).toBe(id));
 });
 it("does not assign results when inputs change during capture", async () => {
   const f = await fixture();

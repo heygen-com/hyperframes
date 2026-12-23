@@ -32,7 +32,7 @@ export interface BlobStore {
   put(absPath: string, pin?: boolean, onRead?: () => void): Promise<string | null>;
   unpin(hash: string): void;
   pinned(): Iterable<string>;
-  reference(absPath: string, signal?: AbortSignal): Promise<string>;
+  reference(absPath: string): Promise<string>;
   referenceUnlessWriting(absPath: string): Promise<string | null>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
@@ -355,7 +355,7 @@ export async function openBlobStore(
       }
       return null;
     },
-    reference: (absPath, signal) => hashFile(absPath, onBytes, signal),
+    reference: (absPath) => hashFile(absPath, onBytes),
     referenceUnlessWriting: (absPath) => hashUnlessMoved(absPath, onBytes),
     has: (hash) => sizes.has(hash) || asideSizes.has(hash),
     read: (hash) => readChecked(pathOf(hash), hash),
