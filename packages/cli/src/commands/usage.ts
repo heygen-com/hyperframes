@@ -6,7 +6,7 @@ import type { Example } from "./_examples.js";
 export const examples: Example[] = [
   ["Read the current harness's remaining subscription usage", "hyperframes usage"],
   ["Read Codex's usage as JSON", "hyperframes usage --harness codex --json"],
-  ["Let agents read this tool's usage from now on", "hyperframes usage --allow"],
+  ["Let agents read Codex's usage from now on", "hyperframes usage --harness codex --allow"],
 ];
 
 export default defineCommand({
