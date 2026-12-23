@@ -27,40 +27,25 @@ it("renders no empty frame at a rounded cut in a nested scene", async () => {
   }
 });
 
-it.each([
-  ["holds everything a scene shows with it when the next one starts a rounding later", "", "1.61"],
-  [
-    "ends a scene on time over a video that plays on",
-    '<video src="base.mp4" muted data-start="0" data-duration="6"></video>',
-    "1.6",
-  ],
-])("%s", async (_, base, end) => {
-  const dir = mkdtempSync(join(tmpdir(), "hf-render-held-scene-"));
+it("ends a scene from its own file on time when the next one starts a rounding later", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-render-scene-end-"));
   try {
     const root = (id: string, duration: number, body: string) =>
       `<div data-composition-id="${id}" data-width="320" data-height="180" data-start="0" data-duration="${duration}">${body}</div>`;
     const host = (id: string, start: number, duration: number) =>
       `<div data-composition-id="${id}" data-composition-src="${id}.html" data-start="${start}" data-duration="${duration}"></div>`;
-    const image = (duration: number) =>
-      `<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-start="0" data-duration="${duration}">`;
-    const box = '<p data-start="0" data-duration="1.6"></p>';
     const page = join(dir, "index.html");
-    const film = root("main", 6, base + host("inset", 1, 1.6) + host("caption", 2.61, 1));
+    const film = root("main", 6, host("inset", 1, 1.6) + host("caption", 2.61, 1));
     writeFileSync(page, `<html><body>${film}</body></html>`);
     writeFileSync(
       join(dir, "inset.html"),
-      `<template>${root("inset", 1.6, image(1.6) + box)}</template>`,
+      `<template>${root("inset", 1.6, "<p>Hello</p>")}</template>`,
     );
-    writeFileSync(
-      join(dir, "caption.html"),
-      `<template>${root("caption", 1, "<p>Hi</p>")}</template>`,
-    );
+    const words = root("caption", 1, "<p>Hi</p>");
+    writeFileSync(join(dir, "caption.html"), `<template>${words}</template>`);
 
     const { html } = await compileForRender(dir, page, join(dir, "downloads"));
-    const lengthOf = (tag: RegExp) => html.match(tag)?.[1];
-    expect(lengthOf(/data-composition-id="inset"[^>]*data-duration="([^"]*)"/)).toBe(end);
-    expect(lengthOf(/<img[^>]*data-duration="([^"]*)"/)).toBe(end);
-    expect(lengthOf(/<p data[^>]*data-duration="([^"]*)"/)).toBe(end);
+    expect(html).toMatch(/data-composition-id="inset"[^>]*data-duration="1\.6"/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

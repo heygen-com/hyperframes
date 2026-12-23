@@ -83,48 +83,6 @@ describe("a cut saved a millisecond apart", () => {
     }
   });
 
-  it("holds a scene's clip with it when the scene comes from its own file, two files deep too", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
-    try {
-      const host = (id: string, start: number, duration: number) =>
-        `<div class="h-${id}" data-composition-id="${id}" data-composition-src="${id}.html" data-start="${start}" data-duration="${duration}"></div>`;
-      const write = (name: string, html: string) => writeFileSync(join(dir, name), html);
-      write(
-        "index.html",
-        `<html><body>${scene("main", 6, host("near", 1, 1.6) + host("far", 3, 1.6) + video("b", 2.61, 0.3) + video("c", 4.61, 1))}</body></html>`,
-      );
-      write(
-        "near.html",
-        `<template>${scene("near", 1.6, video("a", 0, 1.6) + timed("h1", "title", 0, 1.6))}</template>`,
-      );
-      write("far.html", `<template>${scene("far", 1.6, host("deep", 0, 1.6))}</template>`);
-      write("deep.html", `<template>${scene("deep", 1.6, video("d", 0, 1.6))}</template>`);
-      const html = await bundleToSingleHtml(dir, { staticGuard: false });
-      const ends = ["a", "title", "h-deep", "d"].map((id) => windowOf(html, id).end);
-      expect(ends).toEqual([1.61, 1.61, 1.61, 1.61]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("holds it across two roundings in a row in a scene from its own file too", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
-    try {
-      const host =
-        '<div class="inner" data-composition-id="inner" data-composition-src="inner.html" data-start="0" data-duration="2.86"></div>';
-      const film = scene("main", 6, host + video("b", 2.87, 2.8));
-      writeFileSync(join(dir, "index.html"), `<html><body>${film}</body></html>`);
-      writeFileSync(
-        join(dir, "inner.html"),
-        `<template>${scene("inner", 2.86, video("a", 0, 2.85))}</template>`,
-      );
-      const html = await bundleToSingleHtml(dir, { staticGuard: false });
-      expect(["inner", "a"].map((id) => windowOf(html, id).end)).toEqual([2.87, 2.87]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("holds the last clip until its scene ends", () => {
     const html = closeRoundedCuts(
       scene("main", 7, video("a", 0, 5.667) + video("b", 5.667, 1.332)),
@@ -132,33 +90,30 @@ describe("a cut saved a millisecond apart", () => {
     expect(windowOf(html, "b").end).toBeCloseTo(7, 9);
   });
 
-  it("holds it with its scene when the scene is held for the next clip", () => {
-    const deep = (end: number, body: string) => scene("deep", end, body);
-    const inner = scene("inner", 2.866, deep(2.866, video("a", 0, 2.866)));
-    const held = closeRoundedCuts(scene("main", 6, inner + video("b", 2.867, 2.8)));
-    const ends = ["inner", "deep", "a"].map((id) => windowOf(held, id).end);
-    expect(ends).toEqual([2.867, 2.867, 2.867]);
-    expect(upAt(held, 86)).toEqual(["a"]);
+  it.each([
+    ["longer than it", video("a", 0, 2)],
+    ["without a length", '<video class="a" data-start="0"></video>'],
+    ["beside a scene", scene("x", 1.6, "<img>") + video("a", 0, 1.6)],
+  ])("holds a timed wrapper around a video %s", (_, body) => {
+    const html = scene("main", 6, timed("div", "w", 0, 1.6, 0, body) + video("b", 1.61, 1));
+    const held = closeRoundedCuts(html);
+    expect(windowOf(held, "w").end).toBe(1.61);
+    expect(held).not.toMatch(/class="x"[^>]*data-duration="1\.61"/);
   });
 
   it.each([
-    ["after it in the page", (inner: string, speaker: string) => inner + speaker],
-    [
-      "before it, with a higher z-index",
-      (inner: string, speaker: string) =>
-        speaker.replace("<video", '<video style="top: 0; z-index: 5"') + inner,
-    ],
-  ])("holds a scene under a small video that plays on top: %s", (_, order) => {
-    const first = scene("inner", 2.866, timed("p", "a", 0, 2.866));
-    const page = order(first, video("speaker", 0, 6)) + video("b", 2.867, 2.8);
-    const held = closeRoundedCuts(scene("main", 6, page));
-    expect(["inner", "a"].map((id) => windowOf(held, id).end)).toEqual([2.867, 2.867]);
+    ["a scene", 'data-composition-id="inner"'],
+    ["a scene that waits for its file", 'data-composition-src="inner.html"'],
+  ])("does the same when the next clip is %s", (_, kind) => {
+    const next = `<div ${kind} data-start="2.867" data-duration="2"></div>`;
+    const held = closeRoundedCuts(scene("main", 6, video("a", 1.433, 1.433) + next));
+    expect(windowOf(held, "a").end).toBeCloseTo(2.867, 9);
   });
 
-  it("holds it across two roundings in a row, to its scene and on to the next one", () => {
-    const inner = scene("inner", 2.86, video("a", 0, 2.85));
+  it("holds it in its scene at most until the scene ends, not until the next one", () => {
+    const inner = scene("inner", 2.86, video("a", 0, 2.85) + video("late", 2.865, 1));
     const held = closeRoundedCuts(scene("main", 6, inner + video("b", 2.87, 2.8)));
-    expect(["inner", "a"].map((id) => windowOf(held, id).end)).toEqual([2.87, 2.87]);
+    expect(["inner", "a"].map((id) => windowOf(held, id).end)).toEqual([2.86, 2.86]);
   });
 
   it("holds it in a scene that writes no start of its own", () => {
@@ -197,21 +152,29 @@ describe("a page that keeps its times, byte for byte", () => {
       "a mark of its own",
       '<p data-hf-cut-mark="99"><img></p>' + timed("h1", "a", 0, 1.999) + timed("h1", "b", 2, 1),
     ],
+    ["a scene before the next one", scene("x", 1.6, video("a", 0, 1.6)) + video("b", 1.61, 1)],
     [
-      "a scene that ends over a video that plays on",
-      video("base", 0, 6) +
-        scene("x", 1.6, video("a", 0, 1.6)) +
-        scene("y", 1, "").replace('start="0', 'start="1.61'),
+      "a scene over a video",
+      video("base", 0, 6) + scene("x", 1.6, timed("p", "a", 0, 1.6)) + video("b", 1.61, 1),
     ],
     [
-      "a scene over a video that comes later in the page with a lower z-index",
-      scene("x", 1.6, "").replace("<div", '<div style="z-index:2"') +
-        video("base", 0, 6).replace("<video", '<video style="z-index:1"') +
+      "a scene in a timed wrapper",
+      timed("div", "w", 0, 1.6, 0, scene("x", 1.6, "<img>")) + video("b", 1.61, 1),
+    ],
+    [
+      "a scene that waits for its file",
+      '<div data-composition-src="x.html" data-start="0" data-duration="1.6"><img></div>' +
         video("b", 1.61, 1),
     ],
     [
-      "the same in a timed wrapper",
-      video("base", 0, 6) + timed("div", "w", 0, 1.6, 0, scene("x", 1.6, "")) + video("b", 1.61, 1),
+      "a wrapper whose picture ends before it",
+      timed("div", "w", 0, 1.6, 0, video("a", 0, 1)) + video("b", 1.61, 1),
+    ],
+    [
+      "a wrapper whose picture starts after another clip",
+      '<h1 id="t" data-start="0" data-duration="1"></h1>' +
+        timed("div", "w", 0, 1.6, 0, '<img data-start="t" data-duration="0.6">') +
+        video("b", 1.61, 1),
     ],
     ["a title before the next one", timed("h1", "a", 0, 0.999) + timed("h1", "b", 1, 1)],
     ["a sound that ends before a picture", timed("audio", "a", 0, 0.999) + video("b", 1, 1)],

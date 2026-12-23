@@ -10,7 +10,7 @@ const LONGEST_ROUNDING_SECONDS = 0.0105;
 const SAME_TIME_SECONDS = 1e-6;
 const MARK = "data-hf-cut-mark";
 const PICTURES = "video, img";
-const SCENE = "[data-composition-id]";
+const SCENE = "[data-composition-id], [data-composition-src]";
 
 type OpeningTag = ReturnType<typeof scanHtmlOpeningTags>[number];
 interface Timed {
@@ -22,8 +22,7 @@ interface Timed {
 /**
  * Rounded times can leave a gap no one cut: 1.433 + 1.433 ends at 2.866, the next clip starts at 2.867, and the frame
  * at 2.86667 is black. The earlier clip then lasts until the next one in its scene, on any track, or the scene's end.
- * Not a scene over a video that plays on: past its end it can be empty, and would cover it. A scene from its own file
- * waits until that file is in the page, and what it shows is held with it.
+ * A scene keeps its times: held past its end it can be empty, and would cover a video that plays on below it.
  */
 export function closeRoundedCuts(html: string): string {
   const spans = scanHtmlOpeningTags(html).filter((span) => span.closed);
@@ -40,54 +39,44 @@ export function closeRoundedCuts(html: string): string {
   if (gapsAfter(timed, edges, SAME_TIME_SECONDS).size === 0) return html;
 
   const followed = referredNames(spans);
-  // Outer scenes come first, so a clip that ends with its scene follows the scene's new end.
-  const heldUntil = new Map<Timed, number>();
-  const edits = clipsByScene(html, timed).flatMap((scene) => {
-    const until = scene.root && heldUntil.get(scene.root);
-    const sceneEnd = scene.root && until ? until - scene.root.start : scene.end;
+  const edits = picturesByScene(html, timed).flatMap((scene) =>
     // A clip that starts relative to this one would move along with its end.
-    return [...heldInScene(scene, sceneEnd)].flatMap(([clip, next]) => {
-      if (namesOf(clip.span).some((name) => followed.has(name))) return [];
-      heldUntil.set(clip, next);
-      return lastingUntil(clip, next);
-    });
-  });
+    [...heldInScene(scene, ({ span }) => namesOf(span).some((name) => followed.has(name)))].flatMap(
+      ([clip, next]) => lastingUntil(clip, next),
+    ),
+  );
   return spliced(html, edits);
 }
 
-function heldInScene(scene: Scene, sceneEnd: number): Map<Timed, number> {
-  const { clips, others, end } = scene;
-  const cuts = gapsAfter(clips, [...clips.map(({ start }) => start), end]);
-  const held = new Map([...cuts].filter(([clip, until]) => mayBeHeld(clip, until, scene)));
-  for (const [other, until] of gapsAfter(others, [end])) held.set(other, until);
-  if (sceneEnd === end) return held;
-  for (const clip of [...clips, ...others]) {
-    const until = held.get(clip) ?? endOf(clip);
-    if (Math.abs(until - end) < SAME_TIME_SECONDS) held.set(clip, sceneEnd);
+function heldInScene(
+  { pictures, starts, end }: Scene,
+  isFollowed: (clip: Timed) => boolean,
+): Map<Timed, number> {
+  const clips = [...pictures.values()];
+  const held = gapsAfter(clips, [...starts, end]);
+  // Inner ones first: a wrapper lasts longer only if a picture in it is still up by then.
+  for (const [element, clip] of [...pictures].reverse()) {
+    const until = held.get(clip);
+    if (until === undefined) continue;
+    const isUp = (inner: Element) => {
+      if (inner.matches(SCENE)) return false;
+      const timed = pictures.get(inner);
+      if (!timed) return !(inner.hasAttribute("data-start") && inner.hasAttribute("data-duration"));
+      const last = held.get(timed) ?? endOf(timed);
+      return timed.start < endOf(clip) && last > until - SAME_TIME_SECONDS;
+    };
+    if (isFollowed(clip) || !hasPictureThat(isUp, element)) held.delete(clip);
   }
   return held;
 }
 
-function mayBeHeld(clip: Timed, until: number, { clips, withScene }: Scene): boolean {
-  return !withScene.has(clip) || (!isNotInPageYet(clip) && !isOverVideo(clip, until, clips));
+function hasPictureThat(isUp: (inner: Element) => boolean, wrapper: Element): boolean {
+  const isUpInside = (inner: Element | null): boolean =>
+    inner === null || inner === wrapper || (isUp(inner) && isUpInside(inner.parentElement));
+  return wrapper.matches(PICTURES) || [...wrapper.querySelectorAll(PICTURES)].some(isUpInside);
 }
 
 const endOf = ({ start, duration }: Timed) => start + duration;
-
-const isNotInPageYet = ({ span }: Timed) => read(span, "data-composition-src") !== null;
-
-const layerOf = ({ span }: Timed) =>
-  Number(/(?:^|;)\s*z-index\s*:\s*(-?\d+)/i.exec(read(span, "style") ?? "")?.[1] ?? 0);
-
-function isOverVideo(clip: Timed, until: number, clips: readonly Timed[]): boolean {
-  const paintOrder = (other: Timed) =>
-    layerOf(other) - layerOf(clip) || other.span.start - clip.span.start;
-  const playsThrough = (other: Timed) =>
-    other.start < endOf(clip) + SAME_TIME_SECONDS && endOf(other) > until - SAME_TIME_SECONDS;
-  return clips.some(
-    (other) => other.span.name === "video" && paintOrder(other) < 0 && playsThrough(other),
-  );
-}
 
 interface Edit {
   at: number;
@@ -147,8 +136,8 @@ function gapsAfter(
   return gaps;
 }
 
-/** The page's timed elements that show something, each with its clip. */
-function shownClips(html: string, timed: readonly Timed[]): Map<Element, Timed> {
+/** The page's timed elements that show a picture, each with its clip. */
+function pictureClips(html: string, timed: readonly Timed[]): Map<Element, Timed> {
   const marks = timed.map(({ span }, i) => {
     const at = span.start + 1 + span.name.length;
     return { at, end: at, text: ` ${MARK}="${i}"` };
@@ -158,44 +147,36 @@ function shownClips(html: string, timed: readonly Timed[]): Map<Element, Timed> 
   const elements = [document, ...templates].flatMap((scope) => [
     ...(scope?.querySelectorAll(`[${MARK}]`) ?? []),
   ]);
+  const showsPicture = (element: Element) =>
+    element.matches(`${PICTURES}, ${SCENE}`) || element.querySelector(`${PICTURES}, ${SCENE}`);
   return new Map(
     elements.flatMap((element) => {
       const clip = timed[Number(element.getAttribute(MARK))];
-      return clip && !element.matches("audio") ? [[element, clip] as const] : [];
+      return clip && showsPicture(element) ? [[element, clip] as const] : [];
     }),
   );
 }
 
-const showsPicture = (element: Element) =>
-  element.matches(`${PICTURES}, ${SCENE}`) || element.querySelector(PICTURES) !== null;
-
 interface Scene {
-  root?: Timed | null;
-  clips: Timed[];
-  others: Timed[];
-  withScene: Set<Timed>;
+  pictures: Map<Element, Timed>;
+  starts: number[];
   end: number;
 }
 
-const emptyScene = (root: Element | null, shown: ReadonlyMap<Element, Timed>): Scene => ({
-  root: root && shown.get(root),
-  clips: [],
-  others: [],
-  withScene: new Set(),
-  end:
-    parseStrictFiniteTimingNumber(root?.getAttribute("data-duration")) ?? Number.POSITIVE_INFINITY,
-});
-
 /** Those clips by composition: every start in one counts from the same moment. */
-function clipsByScene(html: string, timed: readonly Timed[]): Scene[] {
-  const shown = shownClips(html, timed);
+function picturesByScene(html: string, timed: readonly Timed[]): Scene[] {
   const scenes = new Map<Element | null, Scene>();
-  for (const [element, clip] of shown) {
-    const root = element.parentElement?.closest(SCENE) ?? null;
-    const scene = scenes.get(root) ?? emptyScene(root, shown);
+  for (const [element, clip] of pictureClips(html, timed)) {
+    const root = element.parentElement?.closest("[data-composition-id]") ?? null;
+    const length = parseStrictFiniteTimingNumber(root?.getAttribute("data-duration"));
+    const scene: Scene = scenes.get(root) ?? {
+      pictures: new Map(),
+      starts: [],
+      end: length ?? Number.POSITIVE_INFINITY,
+    };
+    scene.starts.push(clip.start);
+    if (!element.matches(SCENE)) scene.pictures.set(element, clip);
     scenes.set(root, scene);
-    (showsPicture(element) ? scene.clips : scene.others).push(clip);
-    if (element.matches(SCENE) || element.querySelector(SCENE)) scene.withScene.add(clip);
   }
   return [...scenes.values()];
 }

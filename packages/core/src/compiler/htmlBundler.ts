@@ -1713,7 +1713,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   }
 
   assignMediaRenderIds(document);
-  return closeRoundedCuts(document.toString());
+  return document.toString();
 }
 
 /**
