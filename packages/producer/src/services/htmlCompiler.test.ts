@@ -3026,6 +3026,92 @@ h1 { font-size: 2rem; }`;
   });
 });
 
+describe("walks over a long film", () => {
+  class TestAudioElement {
+    id = "music";
+    dataset = { start: "0", duration: "60", volume: "0.5" };
+    volume = 0.5;
+  }
+  const saved = new Map<string, unknown>();
+  const stand = (name: string, value: unknown) => {
+    saved.set(name, Reflect.get(globalThis, name));
+    Reflect.set(globalThis, name, value);
+  };
+  afterEach(() => {
+    for (const [name, value] of saved) Reflect.set(globalThis, name, value);
+    saved.clear();
+  });
+
+  /** A page of one root timeline; `seeks` holds how many each browser call made. */
+  function open(onSeek: (time: number) => void, elements: Record<string, unknown>) {
+    const seeks: number[] = [];
+    stand("window", {
+      __timelines: {
+        root: {
+          totalTime: (time: number) => {
+            seeks[seeks.length - 1]! += 1;
+            onSeek(time);
+          },
+        },
+      },
+      getComputedStyle: (el: { opacity: string }) => el,
+    });
+    stand("document", {
+      querySelector: () => ({ getAttribute: () => "root" }),
+      ...elements,
+    });
+    stand("HTMLAudioElement", TestAudioElement);
+    stand("HTMLVideoElement", class {});
+    return {
+      seeks,
+      page: (betweenCalls = () => {}) =>
+        ({
+          evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+            betweenCalls();
+            seeks.push(0);
+            return fn(arg);
+          },
+        }) as unknown as Parameters<typeof discoverAudioVolumeAutomationFromTimeline>[0],
+    };
+  }
+
+  it("reads volume changes in many browser calls, with progress, and keeps what the page does between them out", async () => {
+    const audio = new TestAudioElement();
+    const { page, seeks } = open((time) => time >= 30 && (audio.volume = 0.2), {
+      getElementById: () => audio,
+    });
+    const walked: number[] = [];
+
+    const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+      page(() => (audio.volume = 0.9)),
+      ["music"],
+      60,
+      10,
+      (done, total) => walked.push(done / total),
+    );
+
+    expect(automation?.keyframes.map(({ volume }) => volume)).toEqual([0.5, 0.5, 0.2, 0.2]);
+    expect(seeks.filter((count) => count > 0).length).toBeGreaterThan(3);
+    expect(Math.max(...seeks)).toBeLessThan(601);
+    expect(walked).toEqual([...walked].sort((a, b) => a - b));
+    expect(walked.at(-1)).toBe(1);
+  });
+
+  it("finds when a video is on screen in many browser calls", async () => {
+    const scene = { opacity: "0" };
+    const video = { id: "v", closest: () => scene };
+    const { page, seeks } = open((time) => (scene.opacity = time >= 12 && time < 40 ? "1" : "0"), {
+      querySelectorAll: () => [video],
+    });
+
+    const [found] = await discoverVideoVisibilityFromTimeline(page(), 60);
+
+    expect(found?.visibleStart).toBeCloseTo(12, 1);
+    expect(found?.visibleEnd).toBeCloseTo(40, 1);
+    expect(seeks.filter((count) => count > 0).length).toBeGreaterThan(3);
+  });
+});
+
 describe("discoverAudioVolumeAutomationFromTimeline", () => {
   it("treats trailing-garbage duration as unknown instead of truncating automation sampling", async () => {
     class TestAudioElement {

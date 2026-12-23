@@ -88,11 +88,12 @@ import {
   BROWSER_MEDIA_EPSILON,
   noteCaptureActivity,
   projectBrowserEndToCompositionTimeline,
+  reportVolumeWalkProgress,
   resolveBrowserMediaEnd,
   writeCompiledArtifacts,
   type CompositionMetadata,
 } from "../shared.js";
-import type { RenderConfig, RenderJob } from "../../renderOrchestrator.js";
+import type { ProgressCallback, RenderConfig, RenderJob } from "../../renderOrchestrator.js";
 import { isActionableProbeFailure } from "./probeFailures.js";
 import {
   dropMediaOutsideProject,
@@ -130,6 +131,7 @@ export interface ProbeStageInput {
   deviceScaleFactor: number;
   subTimelineWaitMemo: SubTimelineWaitMemo;
   staticDedupMemo?: StaticDedupMemo;
+  onProgress?: ProgressCallback;
 }
 
 export interface ProbeStageResult {
@@ -1029,6 +1031,10 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
             composition.audios.map((audio) => audio.id),
             composition.duration,
             fpsToNumber(job.config.fps),
+            (done, total) => {
+              assertNotAborted();
+              reportVolumeWalkProgress(job, done, total, input.onProgress);
+            },
           ),
         );
         assertNotAborted();

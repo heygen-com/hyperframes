@@ -352,6 +352,28 @@ export function reportFrameProgress(
   });
 }
 
+const lastVolumeWalkReportAt = new WeakMap<RenderJob, number>();
+
+/** Pictures of the film looked at for volume changes, 5% to 10%. */
+export function reportVolumeWalkProgress(
+  job: RenderJob,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  if (total <= 0) return;
+  reportThrottled(
+    lastVolumeWalkReportAt,
+    job,
+    "Reading volume changes",
+    5 + (5 * done) / total,
+    onProgress,
+    done === total,
+    { code: "compile", done: Math.floor(done), total: Math.ceil(total) },
+    "preprocessing",
+  );
+}
+
 const lastExtractReportAt = new WeakMap<RenderJob, number>();
 
 /** Frames ffmpeg has written for the source videos, 10% to 20%. */
