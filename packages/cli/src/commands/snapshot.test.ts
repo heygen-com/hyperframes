@@ -66,6 +66,12 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
   };
 });
 
+vi.mock("../capture/renderTransitions.js", () => ({
+  drawTransitionsAsRender: async () => undefined,
+  onlyPreviewShowsTransitions: async () => false,
+  seekTransitions: async () => undefined,
+}));
+
 vi.mock("../utils/staticProjectServer.js", () => ({
   serveStaticProjectHtml: vi.fn(async () => ({
     url: "http://127.0.0.1:1",
