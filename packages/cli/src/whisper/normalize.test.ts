@@ -241,6 +241,16 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it("joins words that carry their own formatting as before", () => {
+    const words = ["This", "is", "<i>really</i>", "good"].map((text, i) => ({
+      text,
+      start: i / 2,
+      end: (i + 1) / 2,
+    }));
+
+    expect(wordsToCues(words).map(({ text }) => text)).toEqual(["This is <i>really</i> good"]);
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500
