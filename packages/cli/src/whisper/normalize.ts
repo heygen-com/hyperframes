@@ -410,7 +410,9 @@ function breaksCue(
 ): boolean {
   const nextLength = current.text.length + 1 + text.length;
   const gap = word.start - current.end;
-  return nextLength > maxChars || gap > maxGap;
+  const joined = joinTokens(current.text, text);
+  const readsAsMarkup = srtCueText(joined) !== joined;
+  return nextLength > maxChars || gap > maxGap || readsAsMarkup;
 }
 
 /** Map each entry to its own cue (used when entries are already phrase-level). */

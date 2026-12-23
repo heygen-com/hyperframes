@@ -225,6 +225,23 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it("keeps neighbouring captions apart when joining them would read as markup", () => {
+    const words = [
+      { id: "w0", text: "index<length", start: 1, end: 3 },
+      { id: "w1", text: "count>0", start: 3, end: 4 },
+      { id: "w2", text: "Then", start: 4, end: 4.4 },
+      { id: "w3", text: "stop", start: 4.4, end: 5 },
+    ];
+
+    const again = loadTranscript(tmpFile("compared.srt", formatSrt(words))).words;
+
+    expect(again.map(({ text, start, end }) => [text, start, end])).toEqual([
+      ["index<length", 1, 3],
+      ["count>0", 3, 4],
+      ["Then stop", 4, 5],
+    ]);
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500
