@@ -105,7 +105,7 @@ export function parseHtmlStructure(source: string): {
         const rawAttrs = origin
           ? source.slice(origin.nameEnd, parser.endIndex)
           : raw.slice(name.length + 1, -1);
-        const attrs = rawAttrs.replace(/\s*\/$/, "");
+        const attrs = rawAttrs.endsWith("/") ? rawAttrs.slice(0, -1).trimEnd() : rawAttrs;
         const tag = { raw, name, attrs, index };
         tags.push(tag);
         const sameNameStack = openTagsByName.get(name) ?? [];
