@@ -9,7 +9,7 @@ import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile, rename } from "fs/promises";
-import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
+import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { basename, join, resolve } from "path";
 
 import {
@@ -1537,7 +1537,7 @@ export async function mergeWorkerFrames(
       const target = join(outputDir, basename(path));
       await renameUntilRefused(path, target).catch(() => {
         renameUntilRefused = rename;
-        return copyFile(path, target);
+        return retryWindowsHold(() => copyFile(path, target));
       });
       onMoved?.(++moved, paths.length);
     }

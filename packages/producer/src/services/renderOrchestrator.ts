@@ -1623,7 +1623,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           let inPlace = capturedBeforeBatch;
           const allDrawn = inPlace + recorded.size >= options.totalFrames;
           const countMoved = () => {
-            if (allDrawn) options.onFramesMoved?.(++inPlace, options.totalFrames);
+            inPlace = Math.min(inPlace + 1, options.totalFrames);
+            if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));
           await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
