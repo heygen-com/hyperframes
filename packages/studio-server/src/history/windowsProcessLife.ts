@@ -5,7 +5,6 @@ const ANSWER_MS = 1_000;
 const HAS_PIPES = process.platform === "win32";
 const pipeOf = (pid: number, start: string) => `\\\\.\\pipe\\hyperframes-${pid}-${start}`;
 
-/** Just after this process (or worker thread) was created. */
 export const ownStart = String(Math.ceil(performance.timeOrigin));
 
 let answering: Promise<boolean> | undefined;
