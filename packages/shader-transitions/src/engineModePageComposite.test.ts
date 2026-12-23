@@ -479,6 +479,11 @@ describe("page-side compositor scene copies", () => {
     expect(overlay().style.display).toBe("none");
   });
 
+  it("starts a transition although the timeline's time is rounded below its start", async () => {
+    const { composite } = installTransparentInsetFilm({ startsAt: 2.00000004 });
+    expect(await composite(2.75)).toBe(true);
+  });
+
   it("draws the transitions of every part with one WebGL canvas", async () => {
     const { canvases, composite, overlay } = installTransparentInsetFilm({ laterPartAt: 5 });
     expect(await composite(1.2)).toBe(true);

@@ -2252,7 +2252,6 @@ export function init(config: HyperShaderConfig): GsapTimeline {
 function addToPageTransitions(scenes: string[], transitions: TransitionConfig[]): void {
   const hf = (globalThis as { __hf?: { transitions?: HfTransitionMeta[] } }).__hf;
   if (!hf) return;
-  const listedElsewhere = (hf.transitions ?? []).filter((t) => !scenes.includes(t.fromScene));
   const own = transitions.map((t, i) => ({
     time: t.time,
     duration: t.duration ?? DEFAULT_DURATION,
@@ -2261,11 +2260,13 @@ function addToPageTransitions(scenes: string[], transitions: TransitionConfig[])
     fromScene: scenes[i] ?? "",
     toScene: scenes[i + 1] ?? "",
   }));
-  hf.transitions = [...listedElsewhere, ...own];
+  const listedAgain = (t: HfTransitionMeta) =>
+    own.some((o) => o.fromScene === t.fromScene && o.toScene === t.toScene);
+  hf.transitions = [...(hf.transitions ?? []).filter((t) => !listedAgain(t)), ...own];
 }
 
 function filmSize(): { width: number; height: number } {
-  const film = document.querySelector("[data-composition-id][data-width]");
+  const film = document.querySelector("[data-composition-id]");
   const size = (attribute: string) => Number(film?.getAttribute(attribute));
   return { width: size("data-width") || 1920, height: size("data-height") || 1080 };
 }

@@ -278,9 +278,9 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
       // A sub-composition's time rests at its start or end while it is off screen.
       if (holder && getComputedStyle(holder).visibility === "hidden") continue;
       const since = ownTimeOf(t.part, filmTime) - t.time;
-      // GSAP rounds a timeline's length to 1e-7, so its time can stop just short of the end.
-      if (since >= 0 && since < t.duration - 1e-6) {
-        return { transition: t, progress: since / t.duration };
+      // GSAP rounds times to 1e-7, so they can fall just short of the start or the end.
+      if (since >= -1e-6 && since < t.duration - 1e-6) {
+        return { transition: t, progress: Math.max(0, since / t.duration) };
       }
     }
     return null;
@@ -295,7 +295,8 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
       return;
     }
     const { left, top, right, bottom } = part.getBoundingClientRect();
-    glCanvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px)`;
+    const corners = getComputedStyle(part).borderRadius || "0px";
+    glCanvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px round ${corners})`;
   }
 
   let currentActive: ResolvedTransition | null = null;

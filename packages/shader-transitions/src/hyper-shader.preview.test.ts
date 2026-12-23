@@ -132,10 +132,12 @@ describe("the page's transition list", () => {
     part(["a1", "a2"], 1);
     part(["b1", "b2"], 2);
     part(["b1", "b2"], 3);
+    part(["a2", "a1"], 4);
 
     expect(hf.transitions?.map((t) => [t.fromScene, t.time])).toEqual([
       ["a1", 1],
       ["b1", 3],
+      ["a2", 4],
     ]);
   });
 });
