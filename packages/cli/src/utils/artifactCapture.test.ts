@@ -9,6 +9,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
@@ -181,9 +182,11 @@ it.skipIf(isWindows)(
       renameSync(f.dir, moved);
       mkdirSync(f.dir);
       writeFileSync(join(f.dir, "index.html"), "<html>another</html>");
+      // Still the same file at its path, so it is read to the end.
+      symlinkSync(join(moved, "a.mp4"), join(f.dir, "a.mp4"));
       return false;
     });
-    expect(readdirSync(f.dir)).toEqual(["index.html"]);
+    expect(readdirSync(f.dir).sort()).toEqual(["a.mp4", "index.html"]);
   },
 );
 it("answers as ever when no reader can be started", async () => {
