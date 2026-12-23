@@ -376,19 +376,27 @@ describe("the panels left open", () => {
 
   it("keep their widths however often projects open with the right side hidden", () => {
     const width = (id: PanelId) => dockApi?.getPanel(id)?.group.width;
-    mount("p1");
-    act(() => dockApi?.layout(1600, 900));
-    act(() => dockApi?.getPanel("assets")?.group.api.setSize({ width: 380 }));
-    const before = [width("assets"), width("design")];
-    pressInspector(true);
-    for (const project of ["p2", "p3", "p4"]) {
-      leave();
-      mount(project);
-      act(() => dockApi?.layout(1600, 900));
+    const sized = (["clientWidth", "offsetWidth", "clientHeight", "offsetHeight"] as const).map(
+      (side) =>
+        vi
+          .spyOn(HTMLElement.prototype, side, "get")
+          .mockReturnValue(side.endsWith("Width") ? 1600 : 900),
+    );
+    try {
+      mount("p1");
+      act(() => dockApi?.getPanel("assets")?.group.api.setSize({ width: 380 }));
+      const before = [width("assets"), width("design")];
+      pressInspector(true);
+      for (const project of ["p2", "p3", "p4"]) {
+        leave();
+        mount(project);
+      }
+      expect(width("assets")).toBe(before[0]);
+      pressInspector(false);
+      expect([width("assets"), width("design")]).toEqual(before);
+    } finally {
+      for (const spy of sized) spy.mockRestore();
     }
-    expect(width("assets")).toBe(before[0]);
-    pressInspector(false);
-    expect([width("assets"), width("design")]).toEqual(before);
   });
 
   it("hide the right side also when a left panel was dragged into it first", () => {
@@ -507,6 +515,15 @@ describe("a host's dock", () => {
     expect(readStudioUiPreferences(undefined, "p1").dockLayout).toBeUndefined();
     expect(readStudioUiPreferences().dockLayout).toBeUndefined();
     expect(document.cookie).not.toContain("hf-studio-open-panels");
+  });
+
+  it("opens a side that was hidden as hidden again", () => {
+    mount("p1", {}, hostDock);
+    act(() => useDockLayoutStore.getState().setZoneVisible("right", false));
+    leave();
+    mount("p1", {}, hostDock);
+    expect(useDockLayoutStore.getState().openPanels).toEqual(new Set(panels));
+    expect(useDockLayoutStore.getState().visiblePanels.has("renders")).toBe(false);
   });
 
   it("opens its own default and stores nothing of Studio's, whatever Studio left open", () => {
