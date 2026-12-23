@@ -116,7 +116,8 @@ describe("what the design panel does not list stays as it is", () => {
     });
     element.replaceChildren(...words.flatMap((span, at) => (at ? [" ", span] : [span])));
   };
-  const words = (html: string) => html.replace(/<[^>]+>/g, "").trim();
+  const words = (html: string) =>
+    new DOMParser().parseFromString(html, "text/html").body.textContent!.trim();
 
   it("keeps the words of a line a script split", () => {
     const { file } = commit("Hello big world", (fields) => fields.slice(1), splitIntoWords);
@@ -173,6 +174,12 @@ describe("what the design panel does not list stays as it is", () => {
     );
     expect(lostOne.matched).toBe(false);
     expect(words(lostOne.file)).toBe("Hi one two end");
+
+    const lostOneCopiedTwo = commit(line, change("two", "NEW"), (element) => {
+      const [one, two] = element.querySelectorAll("span");
+      one!.replaceWith(two!.cloneNode(true), two!.cloneNode(true));
+    });
+    expect(lostOneCopiedTwo.matched).toBe(false);
   });
 
   it("keeps two breaks with the same number, and refuses when the preview lacks one", () => {

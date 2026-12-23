@@ -265,7 +265,7 @@ interface ResolvedPatchOperation {
 
 function sameChildMeant({ childIndex, childCount }: PatchOperation, inFile: number): boolean {
   if (childCount === undefined || childCount === inFile) return true;
-  const previewHoldsCopiesBehindIt = !childIndex && childCount > inFile;
+  const previewHoldsCopiesBehindIt = !childIndex && inFile === 1 && childCount > 1;
   return previewHoldsCopiesBehindIt;
 }
 
