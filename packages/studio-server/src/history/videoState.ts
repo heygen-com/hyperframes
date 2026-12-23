@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readFile, rename, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { pinProjectRecord } from "../helpers/safePath.js";
 import { listProjectFilesAsync } from "../helpers/projectSignature.js";
-import { readId } from "./historyId.js";
+import { readId, recordedHistoryDir } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import {
   planArtifactCleanup,
@@ -21,6 +21,8 @@ import {
   type SnapshotRun,
 } from "./snapshotRuns.js";
 import type { HistoryEntry, HistoryWho, HistoryTarget } from "./historyLog.js";
+import { hashFile } from "./blobStore.js";
+import { statOf, type Tracked } from "./trackedFiles.js";
 
 export interface FileVersion {
   hash: string;
@@ -91,6 +93,13 @@ function statePath(dir: string): string {
   if (!path) throw new Error("Video state must stay inside the project.");
   return path;
 }
+
+function backupPath(dir: string): string {
+  const path = pinProjectRecord(dir, ".hyperframes/video-state.json.bak");
+  if (!path) throw new Error("Video state backup must stay inside the project.");
+  return path;
+}
+
 const collection = (): ArtifactCollection => ({ latest: null, revisions: {}, unversioned: [] });
 const emptyState = (): VideoState => ({
   version: 1,
@@ -103,33 +112,171 @@ const emptyState = (): VideoState => ({
   snapshots: collection(),
 });
 
-async function readState(dir: string): Promise<VideoState> {
-  let text: string;
-  try {
-    text = await readFile(statePath(dir), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
-    throw error;
-  }
-  const state: VideoState = JSON.parse(text);
+function parseVideoState(text: string): VideoState {
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object")
+    throw new SyntaxError("Video state must be an object.");
+  const state = parsed as VideoState;
   if (state.version !== 1 || !state.checks || !state.snapshots || !state.revisions || !state.files)
     throw new Error("Unsupported video-state schema.");
   return state;
 }
 
-const STATE_WAIT_MS = 5000;
-
-async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
-  let state: VideoState;
+async function readValidBackup(dir: string): Promise<VideoState | null> {
+  const path = backupPath(dir);
+  let text: string;
   try {
-    state = await readState(dir);
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    return parseVideoState(text);
+  } catch {
+    return null;
+  }
+}
+
+async function readState(dir: string): Promise<VideoState> {
+  let text: string;
+  try {
+    text = await readFile(statePath(dir), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return (await readValidBackup(dir)) ?? emptyState();
+    throw error;
+  }
+  try {
+    return parseVideoState(text);
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    await rename(statePath(dir), `${statePath(dir)}.invalid-${randomUUID()}`);
-    state = emptyState();
+    return (await readValidBackup(dir)) ?? emptyState();
   }
+}
+
+const STATE_WAIT_MS = 5000;
+
+type RecoveryKind = "missing-backup" | "corrupt-backup" | "corrupt-empty" | null;
+
+async function readStateForRewrite(
+  dir: string,
+  path: string,
+): Promise<{
+  state: VideoState;
+  previousGoodText: string | null;
+  damagedRaw: Buffer | null;
+  recovery: RecoveryKind;
+}> {
+  let raw: Buffer;
+  try {
+    raw = await readFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const restored = await readValidBackup(dir);
+    return {
+      state: restored ?? emptyState(),
+      previousGoodText: null,
+      damagedRaw: null,
+      recovery: restored ? "missing-backup" : null,
+    };
+  }
+  const text = raw.toString("utf8");
+  try {
+    return {
+      state: parseVideoState(text),
+      previousGoodText: text,
+      damagedRaw: null,
+      recovery: null,
+    };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const restored = await readValidBackup(dir);
+    return {
+      state: restored ?? emptyState(),
+      previousGoodText: null,
+      damagedRaw: raw,
+      recovery: restored ? "corrupt-backup" : "corrupt-empty",
+    };
+  }
+}
+
+const IGNORED_FILE_SYNC_CODES = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EROFS"]);
+
+async function syncParentDirBestEffort(dir: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let dirHandle: FileHandle | undefined;
+  try {
+    dirHandle = await open(dir, "r");
+    await dirHandle.sync().catch(() => undefined);
+  } catch {
+    return;
+  } finally {
+    await dirHandle?.close().catch(() => undefined);
+  }
+}
+
+async function writeDamagedCopy(damaged: string, damagedRaw: Buffer): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  let created = false;
+  try {
+    handle = await open(damaged, "wx", 0o644);
+    created = true;
+    await handle.writeFile(damagedRaw);
+    await handle.sync().catch((error: NodeJS.ErrnoException) => {
+      if (!IGNORED_FILE_SYNC_CODES.has(error.code ?? "")) throw error;
+    });
+    await handle.close();
+    handle = undefined;
+    await syncParentDirBestEffort(dirname(damaged));
+    return true;
+  } catch {
+    if (handle) await handle.close().catch(() => undefined);
+    if (created) await unlink(damaged).catch(() => undefined);
+    return false;
+  }
+}
+
+function logRecoveryWarning(
+  damagedPath: string | null,
+  keptDamaged: boolean,
+  recovery: RecoveryKind,
+): void {
+  if (!recovery) return;
+  if (recovery === "missing-backup") {
+    console.warn(
+      terminalText(
+        "[hyperframes] video-state.json was missing; restored from video-state.json.bak",
+      ),
+    );
+    return;
+  }
+  const kept =
+    keptDamaged && damagedPath
+      ? `kept damaged copy at ${damagedPath}`
+      : `could not keep damaged copy at ${damagedPath ?? "unknown"}`;
+  const outcome =
+    recovery === "corrupt-backup"
+      ? "restored from video-state.json.bak"
+      : "started fresh (no valid backup)";
+  console.warn(
+    terminalText(`[hyperframes] video-state.json was unreadable; ${kept} and ${outcome}`),
+  );
+}
+
+async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
+  const path = statePath(dir);
+  const bak = backupPath(dir);
+  const { state, previousGoodText, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
-  await replaceFileAtomicallyAsync(statePath(dir), JSON.stringify(state, null, 2) + "\n", 0o644);
+  if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
+  const damagedPath = damagedRaw !== null ? `${path}.invalid-${randomUUID()}` : null;
+  const keptDamaged =
+    damagedPath !== null && damagedRaw !== null
+      ? await writeDamagedCopy(damagedPath, damagedRaw)
+      : false;
+  await replaceFileAtomicallyAsync(path, JSON.stringify(state, null, 2) + "\n", 0o644);
+  logRecoveryWarning(damagedPath, keptDamaged, recovery);
 }
 
 async function updateState(dir: string, update: (state: VideoState) => void): Promise<void> {
@@ -224,14 +371,32 @@ function dropArtifactsOfGoneRevisions(state: VideoState): void {
   }
 }
 
-async function fileHashes(dir: string): Promise<Record<string, string>> {
+async function filesHistoryRead(
+  projectDir: string,
+  historyRoot: string | undefined,
+): Promise<Map<string, Tracked>> {
+  if (!historyRoot) return new Map();
+  try {
+    const home = await recordedHistoryDir(projectDir, historyRoot);
+    if (!home) return new Map();
+    return new Map(Object.entries(JSON.parse(await readFile(join(home, "stat.json"), "utf8"))));
+  } catch {
+    return new Map();
+  }
+}
+
+const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
+
+async function fileHashes(dir: string, historyRoot?: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  for (const { path } of (await listProjectFilesAsync(dir)).sort((a, b) =>
+  const read = await filesHistoryRead(dir, historyRoot);
+  for (const file of (await listProjectFilesAsync(dir)).sort((a, b) =>
     a.path.localeCompare(b.path),
   )) {
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(join(dir, path))) hash.update(chunk);
-    files[path] = hash.digest("hex");
+    const known = file.size > READ_IN_FULL_UP_TO_BYTES ? read.get(file.path) : undefined;
+    const now = statOf(file);
+    const isUnchanged = known?.stat === now || known?.read === now;
+    files[file.path] = isUnchanged ? known!.hash : await hashFile(join(dir, file.path));
   }
   return files;
 }
@@ -239,10 +404,14 @@ async function fileHashes(dir: string): Promise<Record<string, string>> {
 export interface ArtifactCapture {
   revision: string | null;
   fingerprint: string;
+  historyRoot?: string;
 }
 
-export async function beginArtifactCapture(projectDir: string): Promise<ArtifactCapture> {
-  const files = await fileHashes(projectDir);
+export async function beginArtifactCapture(
+  projectDir: string,
+  historyRoot?: string,
+): Promise<ArtifactCapture> {
+  const files = await fileHashes(projectDir, historyRoot);
   const state = await readState(projectDir);
   const matches =
     state.historyId !== null &&
@@ -255,6 +424,7 @@ export async function beginArtifactCapture(projectDir: string): Promise<Artifact
   return {
     revision: matches ? state.currentRevision : null,
     fingerprint: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    ...(historyRoot && { historyRoot }),
   };
 }
 
@@ -283,7 +453,7 @@ export async function recordArtifacts(
         .digest("hex"),
     );
   }
-  const after = await beginArtifactCapture(projectDir);
+  const after = await beginArtifactCapture(projectDir, capture.historyRoot);
   const unchanged = after.fingerprint === capture.fingerprint;
   let cleanup: SnapshotRun[] = [];
   await updateState(projectDir, (state) => {
@@ -401,7 +571,7 @@ export async function recordRenderSuccess(
     (outputFile.isFile() && outputFile.size === 0)
   )
     throw new Error("Render output is missing or empty.");
-  const after = capture ? await beginArtifactCapture(projectDir) : null;
+  const after = capture ? await beginArtifactCapture(projectDir, capture.historyRoot) : null;
   const record: RenderRecord = {
     id: randomUUID(),
     completedAt: Date.now(),

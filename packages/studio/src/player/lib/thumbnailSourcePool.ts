@@ -1,5 +1,17 @@
 import type { Input, InputVideoTrack } from "mediabunny";
-import { mediaUrlSourceOptions, selfContainedFormats } from "./mediaFetch";
+import {
+  PREVIEW_PROXY_PARAM,
+  previewCopyAddress,
+  quantizePreviewProxyBox,
+} from "@hyperframes/core/preview-quality";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+  waitForCopy,
+} from "./mediaFetch";
+import { TIMELINE_VIEWPORT_BUDGETS } from "./timelineViewportBudgets";
 
 export interface SourceInfo {
   aspect: number;
@@ -69,6 +81,7 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
     if (entry.disposed) throw abortError();
   };
   live();
+  configureMediabunnyLogging(mediabunny);
   const options = mediaUrlSourceOptions("thumbnail");
   const input = new mediabunny.Input({
     source: new mediabunny.UrlSource(source, options),
@@ -79,6 +92,9 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   const track = await input.getPrimaryVideoTrack();
   live();
   if (!track) throw new Error("Video source has no decodable video track");
+  const decodes = await track.canDecode();
+  live();
+  if (!decodes) return openCopy(source, pooled);
   const [displayWidth, displayHeight] = await Promise.all([
     track.getDisplayWidth(),
     track.getDisplayHeight(),
@@ -91,6 +107,25 @@ async function open(source: string, pooled: () => PooledSource): Promise<OpenedS
   live();
   const info = { aspect: displayWidth / displayHeight, metadataDuration };
   return { mediabunny, track, info, etag: options.etagOf() };
+}
+
+async function openCopy(source: string, pooled: () => PooledSource): Promise<OpenedSource> {
+  pooled().input?.dispose();
+  pooled().input = null;
+  if (new URL(source, globalThis.location.href).searchParams.has(PREVIEW_PROXY_PARAM)) {
+    throw new Error("Video source's preview copy cannot be decoded");
+  }
+  const smallestBoxHoldingAThumbnail = quantizePreviewProxyBox(
+    TIMELINE_VIEWPORT_BUDGETS.posterMaxPhysicalWidth,
+    TIMELINE_VIEWPORT_BUDGETS.posterMaxPhysicalHeight,
+  );
+  const copy = previewCopyAddress(source, globalThis.location.href, {
+    box: smallestBoxHoldingAThumbnail,
+  });
+  if (!(await waitForCopy(copy, () => !pooled().disposed))) {
+    throw new Error("Video source cannot be decoded and its preview copy was not made");
+  }
+  return open(copy, pooled);
 }
 
 function pooledSource(source: string, version: string | undefined): PooledSource {
@@ -160,6 +195,7 @@ export async function acquireThumbnailSource(
   } catch (error) {
     // Timed out still waiting: the open made no progress in the job's whole run.
     release(!isAbortError(error) || timedOut(signal));
+    if (!signal.aborted) reportMediaFetchFailure(error);
     throw error;
   }
 }

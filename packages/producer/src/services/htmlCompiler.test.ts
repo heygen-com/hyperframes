@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -31,6 +30,7 @@ import {
   discoverAudioVolumeAutomationFromTimeline,
   discoverVideoVisibilityFromTimeline,
   inlineExternalScripts,
+  isOperatorMirrorGsapUrl,
   localizeRemoteMediaSources,
   localizeRemoteImageSources,
   localizeRemoteFontFaces,
@@ -449,6 +449,120 @@ describe("inlineExternalScripts", () => {
       if (previous === undefined) delete process.env.HYPERFRAMES_GSAP_BASE_URL;
       else process.env.HYPERFRAMES_GSAP_BASE_URL = previous;
     }
+  });
+
+  const MIRROR_ROOT = "http://127.0.0.1:8080/vendor/npm";
+
+  async function withMirror<T>(
+    respond: (url: string) => Response,
+    run: (asked: string[]) => Promise<T>,
+    env: Record<string, string | undefined> = {},
+  ): Promise<T> {
+    const asked: string[] = [];
+    const record = mock(async (url: string | URL | Request) => {
+      asked.push(String(url instanceof Request ? url.url : url));
+      return respond(String(url));
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = record as unknown as typeof fetch;
+    _setDownloadFetchForTests(record);
+    const vars = { HYPERFRAMES_GSAP_BASE_URL: MIRROR_ROOT, ...env };
+    const previous = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
+    for (const [key, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    try {
+      return await run(asked);
+    } finally {
+      globalThis.fetch = originalFetch;
+      _setDownloadFetchForTests();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  it("never requests other paths under a loopback mirror from Node", async () => {
+    const others = [
+      `${MIRROR_ROOT}/private/config.json`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/..%2f..%2fadmin.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.js?token=1`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.js#x`,
+      `${MIRROR_ROOT}/gsap@latest/dist/gsap.min.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/sub/x.js`,
+      `${MIRROR_ROOT}/gsap@3.15.0/dist/gsap.min.json`,
+      `${MIRROR_ROOT}/left-pad@1.0.0/dist/index.js`,
+    ];
+    await withMirror(
+      () => new Response("window.fromMirror = 1;"),
+      async (asked) => {
+        const result = await inlineExternalScripts(
+          others.map((src) => `<script src="${src}"></script>`).join(""),
+        );
+        expect(asked).toEqual([]);
+        expect(result).not.toContain("window.fromMirror");
+      },
+    );
+  });
+
+  it("recognises only the GSAP files the compiler names under the mirror", () => {
+    const mirror = `${MIRROR_ROOT}/`;
+    for (const file of ["gsap.min.js", "CustomEase.min.js", "MotionPathPlugin.min.js", "gsap.js"]) {
+      expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/${file}`, mirror)).toBe(true);
+    }
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/gsap.min.js`, undefined)).toBe(false);
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0/dist/%2e%2e/x.js`, mirror)).toBe(false);
+    expect(isOperatorMirrorGsapUrl(`${mirror}gsap@3.15.0\\dist\\gsap.min.js`, mirror)).toBe(false);
+    expect(
+      isOperatorMirrorGsapUrl(
+        "http://127.0.0.1:8081/vendor/npm/gsap@3.15.0/dist/gsap.min.js",
+        mirror,
+      ),
+    ).toBe(false);
+  });
+
+  it("stops reading a mirror script once it passes the size limit", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    const src = `${MIRROR_ROOT}/gsap@3.15.0/dist/Oversized.min.js`;
+    await withMirror(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulled += 1;
+              if (pulled > 64) controller.close();
+              else controller.enqueue(chunk);
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      async (asked) => {
+        const result = await inlineExternalScripts(`<script src="${src}"></script>`);
+        expect(asked).toEqual([src]);
+        expect(cancelled).toBe(true);
+        expect(pulled).toBeLessThan(24);
+        expect(result).toContain(`src="${src}"`);
+      },
+    );
+  });
+
+  it("refuses a non-public mirror when the render network is restricted", async () => {
+    const src = `${MIRROR_ROOT}/gsap@3.15.0/dist/CustomEase.min.js`;
+    await withMirror(
+      () => new Response("window.fromMirror = 1;"),
+      async (asked) => {
+        const result = await inlineExternalScripts(`<script src="${src}"></script>`);
+        expect(asked).toEqual([]);
+        expect(result).not.toContain("window.fromMirror");
+      },
+      { PRODUCER_RESTRICT_PAGE_NETWORK: "true" },
+    );
   });
 
   it("checks every redirect of a CDN script before following it", async () => {
@@ -1304,6 +1418,27 @@ describe("detectRenderModeHints", () => {
       expect(document.querySelector(".fragment-title")?.textContent).toBe("Bare fragment");
       expect(result.html).toContain("rgb(12, 34, 56)");
       expect(result.html).toContain("window.__fragmentLoaded = true");
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: with no <head> to move them into, every scene's styles were dropped from the page.
+  it("compileForRender keeps a scene's styles when the root page has no <head>", async () => {
+    const projectDir = makeSubCompProject(
+      "hf-headless-root-",
+      [{ id: "intro", src: "compositions/intro.html" }],
+      {
+        "intro.html": `<template><style>.scene-title { color: rgb(12, 34, 56); }</style><div data-composition-id="intro" data-width="100" data-height="100"><div class="scene-title">Scene</div></div></template>`,
+      },
+    );
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(indexPath, readFileSync(indexPath, "utf8").replace("<head></head>", ""));
+    try {
+      const result = await compileForRender(projectDir, indexPath, projectDir);
+      const { document } = parseHTML(result.html);
+      expect(document.querySelector(".scene-title")?.textContent).toBe("Scene");
+      expect(document.querySelector("head")?.textContent).toContain("rgb(12, 34, 56)");
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }
@@ -2891,6 +3026,138 @@ h1 { font-size: 2rem; }`;
   });
 });
 
+describe("walks over a long film", () => {
+  class TestAudioElement {
+    dataset = { start: "0", duration: "60", volume: "0.5" };
+    volume = 0.5;
+    constructor(readonly id: string) {}
+  }
+  const saved = new Map<string, unknown>();
+  const stand = (name: string, value: unknown) => {
+    if (!saved.has(name)) saved.set(name, Reflect.get(globalThis, name));
+    Reflect.set(globalThis, name, value);
+  };
+  afterEach(() => {
+    for (const [name, value] of saved) Reflect.set(globalThis, name, value);
+    saved.clear();
+  });
+
+  /** A page whose seeks take `seekMs`; `calls` holds how long each browser call lasted. */
+  function open(
+    seekMs: (time: number) => number,
+    onSeek: (time: number) => void,
+    elements: Record<string, unknown>,
+  ) {
+    const calls: number[] = [];
+    let now = 0;
+    let at = 0;
+    const timeline = {
+      time: () => at,
+      totalTime: (time: number) => {
+        now += seekMs(time);
+        // As GSAP does: a seek to where it already is draws nothing.
+        if (time !== at) onSeek(time);
+        at = time;
+      },
+    };
+    stand("window", {
+      __timelines: { root: timeline },
+      getComputedStyle: (el: { opacity: string }) => el,
+    });
+    stand("document", { querySelector: () => ({ getAttribute: () => "root" }), ...elements });
+    stand("HTMLAudioElement", TestAudioElement);
+    stand("HTMLVideoElement", class {});
+    stand(
+      "Event",
+      class {
+        timeStamp = now;
+      },
+    );
+    const page = (betweenCalls: (tl: typeof timeline) => void = () => {}) =>
+      ({
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+          betweenCalls(timeline);
+          const startedAt = now;
+          const answer = fn(arg);
+          calls.push(now - startedAt);
+          return answer;
+        },
+      }) as unknown as Parameters<typeof discoverAudioVolumeAutomationFromTimeline>[0];
+    return { calls, page };
+  }
+
+  it("reads volume changes in short browser calls, also when the film turns slow half way", async () => {
+    const audio = new TestAudioElement("music");
+    const { page, calls } = open(
+      (time) => (time < 30 ? 0.01 : 25),
+      (time) => (audio.volume = time >= 30 ? 0.2 : 0.5),
+      { getElementById: () => audio },
+    );
+    const walked: number[] = [];
+
+    const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+      page(),
+      ["music"],
+      60,
+      30,
+      (done, total) => walked.push(done / total),
+    );
+
+    expect(automation?.keyframes.map(({ volume }) => volume)).toEqual([0.5, 0.5, 0.2, 0.2]);
+    expect(Math.max(...calls)).toBeLessThan(1_100);
+    expect(walked).toEqual([...walked].sort((a, b) => a - b));
+    expect(walked.length).toBeGreaterThan(20);
+    expect(walked.at(-1)).toBe(1);
+  });
+
+  it("keeps out of the volumes what the page does between two calls", async () => {
+    const read = async (betweenCalls?: Parameters<ReturnType<typeof open>["page"]>[0]) => {
+      const clips = new Map(["a", "b"].map((id) => [id, new TestAudioElement(id)]));
+      for (const clip of clips.values()) clip.volume = 0.2;
+      // One picture a call, so there is a gap between every two, also between the clips.
+      const { page } = open(
+        () => 1_000,
+        // The film's own changes end at 10 s, so nothing after that would set a volume right again.
+        (time) => time <= 10 && clips.forEach((clip) => (clip.volume = 0.2 + time / 100)),
+        { getElementById: (id: string) => clips.get(id) },
+      );
+      clips.get("b")!.dataset.duration = "30";
+      return discoverAudioVolumeAutomationFromTimeline(page(betweenCalls), ["a", "b"], 60, 1);
+    };
+
+    const undisturbed = await read();
+    const disturbed = await read((timeline) => {
+      timeline.totalTime(0);
+      const clip = document.getElementById("a") as HTMLAudioElement;
+      clip.volume = 0.9;
+    });
+
+    expect(undisturbed.map(({ id }) => id)).toEqual(["a", "b"]);
+    expect(disturbed).toEqual(undisturbed);
+  });
+
+  it("finds when a video is on screen in short browser calls, with progress", async () => {
+    const scene = { opacity: "0", getAnimations: () => [] };
+    const video = { id: "v", closest: () => scene };
+    const { page, calls } = open(
+      () => 25,
+      (time) => (scene.opacity = time >= 12 && time < 40 ? "1" : "0"),
+      { querySelectorAll: () => [video] },
+    );
+    const walked: number[] = [];
+
+    const [found] = await discoverVideoVisibilityFromTimeline(page(), 60, (done, total) =>
+      walked.push(done / total),
+    );
+
+    expect(found?.visibleStart).toBeCloseTo(12, 1);
+    expect(found?.visibleEnd).toBeCloseTo(40, 1);
+    expect(Math.max(...calls)).toBeLessThan(1_500);
+    expect(walked.length).toBeGreaterThan(10);
+    expect(walked.at(-1)).toBe(1);
+  });
+});
+
 describe("discoverAudioVolumeAutomationFromTimeline", () => {
   it("treats trailing-garbage duration as unknown instead of truncating automation sampling", async () => {
     class TestAudioElement {
@@ -3038,6 +3305,64 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
       ]);
       expect(seekCalls.length).toBeGreaterThan(0);
       expect(seekCalls.every((call) => call.suppressEvents === true)).toBe(true);
+    } finally {
+      globalThis.window = previousWindow;
+      globalThis.document = previousDocument;
+      globalThis.HTMLAudioElement = previousAudioElement;
+      globalThis.HTMLVideoElement = previousVideoElement;
+    }
+  });
+
+  // Fails without the fix: every clip walks the timeline alone, so eight clips cost eight walks.
+  it("walks the timeline twice for clips that share one window", async () => {
+    class TestAudioElement {
+      dataset = { start: "0", duration: "2", volume: "1" };
+      volume = 1;
+      constructor(public id: string) {}
+    }
+    class TestVideoElement {}
+
+    const ids = Array.from({ length: 8 }, (_, index) => `clip-${index}`);
+    const elements = new Map(ids.map((id) => [id, new TestAudioElement(id)]));
+    let seeks = 0;
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    const previousAudioElement = globalThis.HTMLAudioElement;
+    const previousVideoElement = globalThis.HTMLVideoElement;
+
+    globalThis.window = {
+      __timelines: {
+        root: {
+          totalTime: (time: number) => {
+            seeks += 1;
+            for (const el of elements.values()) el.volume = time < 1 ? 1 : 0.5;
+          },
+        },
+      },
+    } as any;
+    globalThis.document = {
+      querySelector: () => ({ getAttribute: () => "root" }),
+      getElementById: (id: string) => elements.get(id) ?? null,
+    } as any;
+    globalThis.HTMLAudioElement = TestAudioElement as any;
+    globalThis.HTMLVideoElement = TestVideoElement as any;
+
+    try {
+      const page = {
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+      } as any;
+
+      const [alone] = await discoverAudioVolumeAutomationFromTimeline(page, ["clip-0"], 2, 10);
+      const rewind = 1;
+      const seeksPerWalk = seeks - rewind;
+      seeks = 0;
+
+      const all = await discoverAudioVolumeAutomationFromTimeline(page, ids, 2, 10);
+
+      expect(seeksPerWalk).toBeGreaterThan(1);
+      expect(seeks).toBe(2 * seeksPerWalk + rewind);
+      expect(all.map((entry) => entry.id)).toEqual(ids);
+      for (const entry of all) expect(entry.keyframes).toEqual(alone!.keyframes);
     } finally {
       globalThis.window = previousWindow;
       globalThis.document = previousDocument;
@@ -3819,6 +4144,56 @@ describe("duplicate media ids across nested compositions", () => {
         el.getAttribute("data-hf-render-id"),
       ),
     ).toEqual(["clip", "clip__hf2"]);
+  });
+
+  function writeSinglePageProject(body: string): { projectDir: string; indexPath: string } {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-single-page-ids-"));
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(
+      indexPath,
+      `<!doctype html><html><head></head><body><div id="stage" data-composition-id="main" data-width="640" data-height="360" data-duration="6">${body}</div></body></html>`,
+    );
+    return { projectDir, indexPath };
+  }
+
+  function renderIdsOf(html: string): (string | null)[] {
+    const { document } = parseHTML(html);
+    return Array.from(document.querySelectorAll("video")).map((el) =>
+      el.getAttribute("data-hf-render-id"),
+    );
+  }
+
+  it("keeps two same-id videos distinct on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>` +
+        `<video id="clip" src="" data-start="3" data-duration="3" data-track-index="1"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+    expect(compiled.html.match(/ id="clip"/g)).toHaveLength(2);
+  });
+
+  it("repairs colliding stamps on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" data-hf-render-id="clip" src="" data-start="0" data-duration="3"></video>` +
+        `<video id="clip" data-hf-render-id="clip" src="" data-start="3" data-duration="3"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+  });
+
+  it("stamps a lone video on a hostless page with its own id", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip"]);
   });
 });
 

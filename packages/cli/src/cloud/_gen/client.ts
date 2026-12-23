@@ -6,6 +6,7 @@
  */
 import type {
   AbortAssetUploadResponse,
+  AvatarLookItem,
   BackgroundRemovalJob,
   CompleteAssetUploadRequest,
   CompleteAssetUploadResponse,
@@ -450,6 +451,34 @@ export class HyperframesCloudClient {
     });
   }
 
+  async listAvatarLooks(args: {
+    group_id?: string;
+    avatar_type?: "studio_avatar" | "digital_twin" | "photo_avatar";
+    ownership?: "public" | "private";
+    limit?: number;
+    token?: string;
+    signal?: AbortSignal;
+  }): Promise<{ data?: Array<AvatarLookItem>; has_more?: boolean; next_token?: string | null }> {
+    const query: Record<string, string | number | undefined> = {
+      group_id: args.group_id,
+      avatar_type: args.avatar_type,
+      ownership: args.ownership,
+      limit: args.limit,
+      token: args.token,
+    };
+    return await this.request<{
+      data?: Array<AvatarLookItem>;
+      has_more?: boolean;
+      next_token?: string | null;
+    }>({
+      method: "GET",
+      path: "/v3/avatars/looks",
+      query,
+      unwrapData: false,
+      signal: args.signal,
+    });
+  }
+
   async listVoicesV3(args: {
     type?: "public" | "private";
     engine?: string;
@@ -482,12 +511,14 @@ export class HyperframesCloudClient {
 
   async createSpeechV3(args: {
     body: CreateSpeechV3Request;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<CreateSpeechV3ResponseData> {
     return await this.request<CreateSpeechV3ResponseData>({
       method: "POST",
       path: "/v3/voices/speech",
       body: args.body,
+      idempotencyKey: args.idempotencyKey,
       signal: args.signal,
     });
   }

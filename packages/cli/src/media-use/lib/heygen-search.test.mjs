@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { HEYGEN_CLIENT_SOURCE_HEADERS } from "../../audio/scripts/lib/heygen.mjs";
 import { HEYGEN_CLIENT_SOURCE_ARGV } from "./heygen-cli.mjs";
-import { heygenSearch } from "./heygen-search.mjs";
+import { heygenSearch, heygenSounds } from "./heygen-search.mjs";
 
 test("tags HeyGen searches with the shared media-use client source", () => {
   const dir = mkdtempSync(join(tmpdir(), "media-use-heygen-search-"));
@@ -74,4 +74,40 @@ printf '%s\\n' '{"error":{"message":"no match for \\u001b]0;title\\u0007\\r\\noc
   assert.deepEqual(errors, [
     "media-use: `heygen audio sounds list` error: no match for \\x1b]0;title\\x07\nocean",
   ]);
+});
+
+test("heygenSounds keeps only playable rows from the heygen CLI, and none playable is a miss", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "media-use-heygen-sounds-"));
+  const saved = Object.fromEntries(
+    [
+      "PATH",
+      "HEYGEN_API_KEY",
+      "HYPERFRAMES_API_KEY",
+      "HEYGEN_ACCESS_TOKEN",
+      "HYPERFRAMES_CONFIG_DIR",
+    ].map((name) => [name, process.env[name]]),
+  );
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const name of ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY", "HEYGEN_ACCESS_TOKEN"])
+    delete process.env[name];
+  process.env.HYPERFRAMES_CONFIG_DIR = dir;
+  process.env.PATH = `${dir}:${saved.PATH ?? ""}`;
+  const answer = (rows) => {
+    writeFileSync(
+      join(dir, "heygen"),
+      `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ data: rows })}'\n`,
+    );
+    chmodSync(join(dir, "heygen"), 0o755);
+  };
+  const good = { id: "c", audio_url: "https://cdn.heygen.test/c.mp3" };
+  answer([{ id: "a" }, { id: "b", audio_url: "https://" }, good]);
+  assert.deepEqual(await heygenSounds("rain", { type: "sound_effects" }), [good]);
+  answer([{ id: "a" }, { id: "b", audio_url: "https://" }]);
+  assert.equal(await heygenSounds("rain", { type: "sound_effects" }), null);
 });

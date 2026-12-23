@@ -11,9 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  assetDropWarning,
   downloadAndRewriteFonts,
   downloadAssets,
   isPrivateUrl,
+  noDrops,
   safeFetch,
   toStandaloneSvg,
 } from "./assetDownloader.js";
@@ -980,5 +982,21 @@ describe("downloadAssets without sharp", () => {
       ).rejects.toThrow("sharp is not installed");
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("assetDropWarning", () => {
+  // fails without the fix: one 404 favicon was reported as a truncated capture.
+  it("does not call a capture truncated when assets only failed to load", () => {
+    const warning = assetDropWarning({ ...noDrops(), unavailable: 1 });
+    expect(warning).toContain("1 referenced asset(s) are not in this capture (1 unavailable)");
+    expect(warning).not.toMatch(/cut this capture short|truncated/);
+  });
+
+  it("says a limit cut the capture short when one did", () => {
+    const warning = assetDropWarning({ ...noDrops(), "budget-exhausted": 2, unavailable: 1 });
+    expect(warning).toContain("3 referenced asset(s)");
+    expect(warning).toContain("2 budget-exhausted, 1 unavailable");
+    expect(warning).toContain("cut this capture short");
   });
 });

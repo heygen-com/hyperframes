@@ -16,10 +16,10 @@ import {
   resolveTweenStart,
 } from "../../utils/globalTimeCompiler";
 import type { TimelinePropertyGroupKeyframeToggle } from "./timelineCallbacks";
-import { getTimelinePropertyLanes } from "./TimelinePropertyLanes";
 import { groupLabel, valuesAt, valuesBefore, type LaneValues } from "./trackHeaderLaneValues";
 
-export type TimelinePropertyLane = ReturnType<typeof getTimelinePropertyLanes>[number];
+export type { TimelinePropertyLane } from "./TimelinePropertyLanes";
+import type { TimelinePropertyLane } from "./TimelinePropertyLanes";
 export type KeyframeNavigationState = ReturnType<
   typeof getKeyframeNavigationState<TimelinePropertyLane["keyframes"][number]>
 >;

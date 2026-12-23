@@ -24,6 +24,7 @@ import {
 } from "../utils/publishProject.js";
 import { bakeMediaProxies } from "../utils/publishProxyBake.js";
 import type { ResolvedCredential } from "../auth/resolver.js";
+import { resolveProject } from "../utils/project.js";
 import { resolveAutoProxy } from "../utils/projectConfig.js";
 import {
   ensureProjectId,
@@ -37,6 +38,7 @@ import { cliSourced } from "../utils/sourceTag.js";
 import { type LeftOutReference, outsideFilesNotice } from "../utils/leftOutReference.js";
 import { trackUploadLeftOut } from "../telemetry/uploadLeftOut.js";
 import { confirmOutsideFiles, stageWithOutsideFileApproval } from "../utils/outsideFileApproval.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   ["Publish the current project privately to a stable URL", "hyperframes publish"],
@@ -57,12 +59,12 @@ function describeTeamProject(team: TeamProject): string {
 }
 
 export function unlinkedTeamProjectError(team: TeamProject): CliUsageError {
-  const space = team.spaceId ? ` --space ${shownId(team.spaceId)}` : "";
+  const space = team.spaceId ? ` --space ${wordArg(team.spaceId, "<space id>")}` : "";
   return new CliUsageError(
     `.hyperframes/project.json names ${describeTeamProject(team)}, but this machine has not published this folder to it, so --yes will not update it.`,
     {
       code: "publish_target_unconfirmed",
-      hint: `To update that project, run again with --update ${shownId(team.projectId)}${space}. To publish this folder as its own project, delete .hyperframes/project.json and run again.`,
+      hint: `To update that project, run again with --update ${wordArg(team.projectId, "<project id>")}${space}. To publish this folder as its own project, delete .hyperframes/project.json and run again.`,
     },
   );
 }
@@ -135,6 +137,7 @@ export default defineCommand({
     const dir = resolve(rawArg ?? ".");
     const indexPath = join(dir, "index.html");
     if (existsSync(indexPath)) {
+      resolveProject(dir);
       const lintResult = await lintProject(dir);
       const definitiveEntryMismatch = hasDefinitiveEntryMismatch(lintResult);
       if (lintResult.totalErrors > 0 || lintResult.totalWarnings > 0) {
@@ -152,10 +155,10 @@ export default defineCommand({
         console.log(c.error("  Aborting publish because the default index.html entry is blank."));
         if (candidate && posix.basename(candidate) === "index.html") {
           const candidateDir = posix.dirname(candidate);
-          const target = `<project>/${terminalText(candidateDir)}`;
+          const target = pathArg(`./${candidateDir}`) ?? "<its folder>";
           console.log(
             c.dim(
-              `  Move or mount the authored file, or publish its directory directly: hyperframes publish ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
+              `  Move or mount the authored file, or publish its directory directly, from the project folder: hyperframes publish ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
             ),
           );
         } else if (candidate) {

@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,6 +10,7 @@ import { createDomEditSaveQueue } from "../utils/domEditSaveQueue";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { useDomEditCommits } from "./useDomEditCommits";
+import { UUID_PATTERN } from "../utils/trackedClaim.testUtils";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -355,6 +355,7 @@ describe("useDomEditCommits z-index reorder persistence", () => {
             { file: "index.html", id: "b" },
             { file: "index.html", id: "c" },
           ],
+          editIds: [expect.stringMatching(UUID_PATTERN)],
         });
         // FIX: a z-only reorder must NOT remount the preview iframe ("the blink").
         // The live DOM + store already hold the final state and the server matched
@@ -896,6 +897,7 @@ describe("useDomEditCommits rich-text persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringMatching(/Couldn't save "Hero title"/),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
       );
     } finally {
       warnSpy.mockRestore();
@@ -957,6 +959,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringMatching(/Couldn't save "Hero title": Couldn't find this element/),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
       );
       expect(element.style.getPropertyValue("color")).toBe("red");
       expect(trackStudioEvent).toHaveBeenCalledWith(
@@ -1039,6 +1042,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       expect(element.style.getPropertyValue("color")).toBe("red");
     } finally {
@@ -1316,6 +1320,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringContaining("Failed to read index.html (503)"),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "http" }),
       );
     } finally {
       cleanup();
@@ -1494,6 +1499,7 @@ describe("useDomEditCommits style persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       await vi.waitFor(() => expect(rendered.reloadPreview).toHaveBeenCalledTimes(1));
       expect(rendered.recordEdit).not.toHaveBeenCalled();
@@ -1525,6 +1531,7 @@ describe("useDomEditCommits attribute persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         expect.stringMatching(/Couldn't save "Hero title": Couldn't find this element/),
         "error",
+        expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
       );
       expect(element.getAttribute("data-volume")).toBeNull();
     } finally {
@@ -1547,6 +1554,7 @@ describe("useDomEditCommits attribute persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       expect(element.getAttribute("data-volume")).toBe("0.5");
     } finally {
@@ -1651,6 +1659,7 @@ describe("useDomEditCommits attribute persist handling", () => {
       expect(rendered.showToast).toHaveBeenCalledWith(
         'Couldn\'t save "Hero title": network down',
         "error",
+        expect.objectContaining({ operation: "element", error_key: "network" }),
       );
       expect(element.getAttribute("muted")).toBeNull();
     } finally {

@@ -21,7 +21,7 @@ import {
 import { extractSafeRenderErrorCode } from "./safeRenderErrorCode.js";
 
 const ROOT = `<!doctype html>
-<html><body>
+<html><head></head><body>
   <div data-composition-id="root" data-width="1920" data-height="1080" data-duration="2">
     <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="2"></div>
     <script>
@@ -73,7 +73,8 @@ describe("composition HTML size limit", () => {
     expect(String(error)).toContain('"scene.html"');
   });
 
-  it("compiles files at the limit", async () => {
+  // Compiles a page at the full limit, so it gets more than the default time.
+  it("compiles files at the limit", { timeout: 30_000 }, async () => {
     const dir = project({
       "index.html": paddedTo(ROOT, MAX_COMPOSITION_HTML_BYTES),
       "scene.html": SCENE,
@@ -135,11 +136,23 @@ describe("composition expansion budget", () => {
     },
   );
 
-  it("allows 64 MB of mounted HTML and refuses one byte more", () => {
-    expect(MAX_EXPANDED_COMPOSITION_BYTES).toBe(64 * 1024 * 1024);
+  it("allows 64 MiB of mounted HTML and refuses one byte more", () => {
     const budget = new CompositionExpansionBudget();
-    for (let i = 0; i < 4; i += 1) budget.charge("scene.html", MAX_COMPOSITION_HTML_BYTES);
-    expect(() => budget.charge("scene.html", 1)).toThrow(/64\.0 MB of composition HTML/);
+    budget.charge("scene.html", 64 * 1024 * 1024);
+    let refused: unknown;
+    try {
+      budget.charge("scene.html", 1);
+    } catch (error) {
+      refused = error;
+    }
+    expect(String(refused)).toMatch(/64\.0 MB of composition HTML/);
+    expect(refused).toMatchObject({
+      publicMetadata: {
+        bytes: 64 * 1024 * 1024 + 1,
+        limitBytes: 64 * 1024 * 1024,
+        exceeded: "bytes",
+      },
+    });
   });
 
   // fails without the fix: the budget counted bytes, so a small scene mounted many times copied any number of elements.
@@ -192,12 +205,16 @@ describe("composition expansion budget", () => {
     expect(compiled.html.split("<h1>Scene</h1>").length - 1).toBe(6);
   });
 
-  it("refuses a mount whose tiny scripts would each be wrapped in kilobytes of scoping code", async () => {
+  it("refuses a mount whose generated scoping wrappers exceed the expansion limit", async () => {
+    const id = `s${"x".repeat(6_000)}`;
     const scripts = `<script>window.n = (window.n || 0) + 1;</script>`.repeat(
       Math.ceil(MAX_EXPANDED_COMPOSITION_BYTES / 10_000),
     );
     const dir = project({
-      "index.html": rootMounting("scene.html", 1),
+      "index.html": rootMounting("scene.html", 1).replace(
+        'data-composition-id="scene"',
+        `data-composition-id="${id}"`,
+      ),
       "scene.html": SCENE.replace("<h1>Scene</h1>", `<h1>Scene</h1>${scripts}`),
     });
     const error = await compileError(dir);

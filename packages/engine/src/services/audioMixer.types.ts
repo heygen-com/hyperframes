@@ -104,6 +104,7 @@ export interface AudioProcessingFailure {
   elementId?: string;
   /** Bounded diagnostic text; never includes the authored source URL/path. */
   detail: string;
+  cause?: unknown;
 }
 
 export interface MixResult {

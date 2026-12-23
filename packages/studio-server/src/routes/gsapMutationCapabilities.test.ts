@@ -35,7 +35,7 @@ describe("GSAP writer capability matrix", () => {
     ).toEqual(operations);
   });
 
-  it("keeps the Acorn dispatcher free of Recast and gates hold sync with the selected writer", () => {
+  it("keeps the Acorn dispatcher free of Recast, gates hold sync with the selected writer, and leaves cuts to the split", () => {
     const acornBody = source.slice(
       source.indexOf("function executeGsapMutationAcorn"),
       source.indexOf("async function executeGsapMutationRecast"),
@@ -45,7 +45,7 @@ describe("GSAP writer capability matrix", () => {
       source.indexOf("function executeGsapMutationAcorn"),
     );
     const atomicCutHelperBody = source.slice(
-      source.indexOf("async function foldAtomicCutFile"),
+      source.indexOf("function foldAtomicCutFile"),
       source.indexOf("function registerFileRoutes"),
     );
     expect(acornBody).not.toContain("loadGsapParser");
@@ -56,13 +56,9 @@ describe("GSAP writer capability matrix", () => {
     expect(mutationHelperBody).toContain(
       "(await loadGsapParser()).syncPositionHoldsBeforeKeyframes",
     );
-    expect(atomicCutHelperBody).toContain('writer === "acorn"');
-    expect(atomicCutHelperBody).toContain(
-      "? syncPositionHoldsBeforeKeyframes(script, block.scriptText)",
-    );
-    expect(atomicCutHelperBody).toContain(
-      "(await loadGsapParser()).syncPositionHoldsBeforeKeyframes(script, block.scriptText)",
-    );
+    // A cut's tweens are split by core's split itself; a second pass here would split them twice.
+    expect(atomicCutHelperBody).not.toContain("executeGsapMutation");
+    expect(atomicCutHelperBody).not.toContain("syncPositionHoldsBeforeKeyframes");
   });
 
   it("renders every classified operation and names the behavioral-only ops", () => {

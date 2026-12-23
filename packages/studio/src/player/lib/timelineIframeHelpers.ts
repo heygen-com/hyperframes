@@ -25,7 +25,11 @@ import {
   type PreviewTarget,
 } from "./timelineElementHelpers";
 import { postRuntimeControlMessage } from "./runtimeProtocol";
-import { transitionLabelsForDocument } from "@hyperframes/core/studio-preview-mark";
+import {
+  findPageCompositionRoot,
+  isMountedCompositionRoot,
+  transitionLabelsForDocument,
+} from "@hyperframes/core/studio-preview-mark";
 
 // ---------------------------------------------------------------------------
 // Viewport / DOM normalisation
@@ -351,10 +355,10 @@ function buildMissingCompositionEntry(params: {
   fallbackIndex: number;
   resolveEnd: (refId: string, visiting: ReadonlySet<string>) => number | null;
   masterTime: ReturnType<typeof createRuntimeStartTimeResolver>;
+  transitionLabels: ReadonlyMap<Element, string>;
 }): TimelineElement | null {
   const { doc, iframeWin, element, compositionId, rootDuration, fallbackIndex } = params;
-  const { resolveEnd, masterTime } = params;
-  const transitionLabels = transitionLabelsForDocument(doc, iframeWin.__timelines);
+  const { resolveEnd, masterTime, transitionLabels } = params;
   const timing = readClipTiming(element, {
     resolveReferenceEnd: (refId) => resolveEnd(refId, new Set([compositionId])),
   });
@@ -424,14 +428,14 @@ export function buildMissingCompositionElements(
   rootDuration: number,
 ): { missing: TimelineElement[]; updatedEls: TimelineElement[]; patched: boolean } {
   const existingIds = new Set(currentEls.map((e) => e.id));
-  const rootComp = doc.querySelector("[data-composition-id]");
-  const rootCompId = rootComp?.getAttribute("data-composition-id");
+  const rootComp = findPageCompositionRoot(doc);
   // Use [data-composition-id][data-start] — the composition loader strips
   // data-composition-src after loading, so we can't rely on it.
   const hosts = doc.querySelectorAll("[data-composition-id][data-start]");
   const missing: TimelineElement[] = [];
 
   let resolveEnd: ReturnType<typeof createReferenceEndResolver> | undefined;
+  let transitionLabels: ReadonlyMap<Element, string> | undefined;
   const masterTime = createRuntimeStartTimeResolver({
     timelineRegistry: iframeWin.__timelines,
     includeAuthoredTimingAttrs: true,
@@ -441,9 +445,11 @@ export function buildMissingCompositionElements(
   for (const host of hosts) {
     const el = host as HTMLElement;
     const compId = el.getAttribute("data-composition-id");
-    if (!compId || compId === rootCompId) continue;
+    if (!compId || el === rootComp) continue;
     if (existingIds.has(el.id) || existingIds.has(compId)) continue;
+    if (isMountedCompositionRoot(el)) continue;
     resolveEnd ??= createReferenceEndResolver(createTimedElementLookup(doc), iframeWin);
+    transitionLabels ??= transitionLabelsForDocument(doc, iframeWin.__timelines);
     const entry = buildMissingCompositionEntry({
       doc,
       iframeWin,
@@ -453,6 +459,7 @@ export function buildMissingCompositionElements(
       fallbackIndex: missing.length,
       resolveEnd,
       masterTime,
+      transitionLabels,
     });
     if (entry) missing.push(entry);
   }

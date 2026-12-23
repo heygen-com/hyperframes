@@ -83,6 +83,7 @@ jobs:
               - "packages/engine/**"
               - "Dockerfile*"
               - ".github/workflows/regression.yml"
+              - ".github/actions/buildkit-builder/**"
       # Bin-pack the shard matrix from recorded per-fixture timings rather than
       # a hand-written list. Fails if any fixture on disk is neither scheduled
       # nor explicitly excluded, so a new fixture cannot silently never run.
@@ -104,11 +105,62 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/preflight
 
+  build-image:
+    name: Build test Docker image
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.upload-image.outputs.artifact-id }}
+      artifact-digest: ${{ steps.upload-image.outputs.artifact-digest }}
+    steps:
+      # Dockerfile.test.dockerignore excludes packages/producer/tests, so no LFS download is needed here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 3
+
+      - name: Set up Docker Buildx
+        uses: ./.github/actions/buildkit-builder
+
+      - name: Build and export test Docker image
+        # Normal duration is ~1.5-2 min; fail fast instead of hanging on a bad tarball.
+        timeout-minutes: 20
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.test
+          tags: hyperframes-producer:test
+          outputs: type=docker,dest=${{ runner.temp }}/regression-image.tar
+          cache-from: type=gha,scope=regression-test-image
+          # Single writer on main pushes so cache exports never collide or evict the 10 GB cache.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=regression-test-image' || '' }}
+
+      - name: Compress test Docker image
+        env:
+          IMAGE_TAR: ${{ runner.temp }}/regression-image.tar
+          IMAGE_ZST: ${{ runner.temp }}/regression-test-image
+        run: |
+          command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+          zstd -1 -T0 --rm "${IMAGE_TAR:?}" -o "${IMAGE_ZST:?}"
+          ls -lh "${IMAGE_ZST:?}"
+
+      # Unzipped, so each shard streams it into docker load instead of downloading the whole file first.
+      - name: Upload test Docker image
+        id: upload-image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/regression-test-image
+          archive: false
+          retention-days: 1
+
   regression-shards:
-    needs: [changes, preflight]
+    needs: [changes, preflight, build-image]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: true
       # Bin-packed at run time from packages/producer/tests/shard-schedule.json.
@@ -135,30 +187,51 @@ jobs:
             fi
           done
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-        with:
-          # Docker Hub rate-limits anonymous pulls from shared runners; pull through Google's mirror.
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Build test Docker image (cached)
-        # Normal duration is ~3 min; a bun install that errors and hangs
-        # instead of exiting (run 35468046055) otherwise runs unbounded until
-        # someone notices and cancels it. Fail fast so a shard fails, not stalls.
-        timeout-minutes: 20
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: Dockerfile.test
-          load: true
-          tags: hyperframes-producer:test
-          cache-from: type=gha,scope=regression-test-image
-          # One writer: the first shard of a main push. Every shard rebuilds the same layers with
-          # different digests, so each export added ~1.3 GB and evicted the rest of the 10 GB cache.
-          cache-to: ${{ github.event_name == 'push' && strategy.job-index == 0 && 'type=gha,mode=max,scope=regression-test-image' || '' }}
+      # download-artifact took 111 s for the 1.8 GB image and docker load then took 51 s more; streamed, they overlap.
+      # An attempt gets 420 s: good loads took up to 275 s, and a load can hang without tripping the stall limit.
+      - name: Load test Docker image
+        timeout-minutes: 23
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build-image.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.build-image.outputs.artifact-digest }}
+        run: |
+          command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+          : "${ARTIFACT_ID:?missing build-image artifact-id output}"
+          : "${ARTIFACT_DIGEST:?missing build-image artifact-digest output}"
+          load_image() {
+            expected="${ARTIFACT_DIGEST#sha256:}"
+            url=$(curl -fsS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")
+            # Checked here: inside the pipeline below an empty link would leave tee waiting for a reader.
+            : "${url:?the artifact API answered without a download link}"
+            tmp_dir=$(mktemp -d)
+            sha_pid=""
+            trap '[ -n "$sha_pid" ] && kill "$sha_pid" 2>/dev/null || true; rm -rf "${tmp_dir:?}"' EXIT
+            mkfifo "$tmp_dir/stream.fifo"
+            sha256sum < "$tmp_dir/stream.fifo" > "$tmp_dir/digest" &
+            sha_pid=$!
+            curl -fsSL --connect-timeout 15 --speed-time "${STALL_SECONDS:-30}" --speed-limit 1024 "$url" \
+              | tee "$tmp_dir/stream.fifo" | zstd -dc | docker load
+            wait "$sha_pid"
+            sha_pid=""
+            actual=$(awk '{print $1}' "$tmp_dir/digest")
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::artifact digest mismatch: expected $expected, got ${actual:-empty}"
+              exit 110
+            fi
+          }
+          export -f load_image
+          for attempt in 1 2 3; do
+            status=0
+            timeout --kill-after=10 "${ATTEMPT_SECONDS:-420}" bash -eo pipefail -c load_image || status=$?
+            [ "$status" -ne 0 ] || exit 0
+            # A new link serves the same artifact, so a wrong digest is final. 110 is only used for it.
+            [ "$status" -ne 110 ] || exit 110
+            echo "::warning::loading the test image failed (exit $status) on attempt $attempt of 3"
+          done
+          exit "$status"
 
       - name: "Run regression shard: ${{ matrix.shard }} (${{ matrix.mode }})"
         run: |

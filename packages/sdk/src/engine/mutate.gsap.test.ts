@@ -102,6 +102,58 @@ describe("validateOp with GSAP script", () => {
     if (!r.ok) expect(r.code).toBe("E_TARGET_NOT_FOUND");
   });
 
+  const helperScript = (calls: string) => `var tl = gsap.timeline({ paused: true });
+function show(p) { tl.to("[data-hf-id=\\"hf-box\\"]", { x: 100 }, p); }
+${calls}
+window.__timelines["t"] = tl;`;
+  const helperTweenId = (seconds: number) => `[data-hf-id="hf-box"]-to-${seconds * 1000}-position`;
+
+  it("setGsapTween → ok:true for a tween a helper builds once", () => {
+    const r = validateOp(fresh(helperScript("show(2);")), {
+      type: "setGsapTween",
+      animationId: helperTweenId(2),
+      properties: { duration: 3 },
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("setGsapTween → E_TARGET_SHARED for a tween made by a helper called twice", () => {
+    const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
+      type: "setGsapTween",
+      animationId: helperTweenId(2),
+      properties: { duration: 3 },
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.code).toBe("E_TARGET_SHARED");
+      expect(r.message).toContain(
+        "made by code that runs more than once (a helper or a loop); edit it in the script",
+      );
+    }
+  });
+
+  it("unrollDynamicAnimations → ok:true for a loop's shared tween", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+["[data-hf-id=\\"hf-box\\"]", "#b"].forEach(function (sel) { tl.to(sel, { x: 100 }, 1); });
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: "#b-to-1000-position",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("unrollDynamicAnimations → E_TARGET_SHARED for a tween made by a helper called twice", () => {
+    const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
+      type: "unrollDynamicAnimations",
+      animationId: helperTweenId(2),
+      elements: [{ selector: '[data-hf-id="hf-box"]', keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_SHARED");
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });
@@ -650,7 +702,7 @@ window.__timelines["t"] = tl;`;
     expect(newScript).toContain("#hero-2");
   });
 
-  it("spanning tween produces fromTo on new element", () => {
+  it("copies a spanning tween to the new element with its own timing", () => {
     const parsed = freshSplit();
     const result = applyOp(parsed, {
       type: "splitAnimations",
@@ -661,8 +713,8 @@ window.__timelines["t"] = tl;`;
       elementDuration: 4,
     });
     const newScript = String(result.forward[0]?.value ?? "");
-    expect(newScript).toContain(".fromTo(");
-    expect(newScript).toContain("#hero-2");
+    expect(newScript).toContain('tl.to("#hero", { x: 200, duration: 4 }, 0)');
+    expect(newScript).toContain('tl.to("#hero-2", { x: 200, duration: 4 }, 0)');
   });
 
   it("no-op when originalId not found", () => {
@@ -1104,6 +1156,66 @@ window.__timelines["t"] = tl;</script>
     expect(script).toContain('tl.to("#side", { y: 1, duration: 0.5 });');
   });
 
+  it("moving a clip by the gap between two of its tweens moves each one once", () => {
+    const parsed = timingDoc(
+      `data-start="7" data-duration="4"`,
+      `tl.to("#box", { opacity: 1, duration: 0.3 }, 7.5);
+tl.to("#box", { opacity: 0, duration: 0.3 }, 9.5);`,
+    );
+    applyOp(parsed, { type: "setTiming", target: "hf-box", start: 9 });
+    expect(getScript(parsed)).toContain(`tl.to("#box", { opacity: 1, duration: 0.3 }, 9.5);
+tl.to("#box", { opacity: 0, duration: 0.3 }, 11.5);`);
+  });
+
+  it("moving a clip with its length unchanged keeps each tween's length as written", () => {
+    const parsed = timingDoc(
+      `data-start="2" data-duration="4"`,
+      `const D = 0.33333; tl.to("#box", { x: 1, duration: D }, 2);`,
+    );
+    applyOp(parsed, { type: "setTiming", target: "hf-box", start: 5, duration: 4 });
+    expect(getScript(parsed)).toContain('tl.to("#box", { x: 1, duration: D }, 5);');
+  });
+
+  it("moving or trimming a clip rewrites the helper call that times its tween", () => {
+    const doc = () =>
+      timingDoc(
+        `data-start="10" data-duration="8"`,
+        `function explode(sel, t, dur) { tl.to(sel, { opacity: 0, duration: dur }, t); }
+explode("#box", 17, 1);
+explode("#other", 17, 1);`,
+      );
+    const moved = doc();
+    applyOp(moved, { type: "setTiming", target: "hf-box", start: 12 });
+    expect(getScript(moved)).toContain('explode("#box", 19, 1);\nexplode("#other", 17, 1);');
+    const trimmed = doc();
+    applyOp(trimmed, { type: "setTiming", target: "hf-box", duration: 4 });
+    expect(getScript(trimmed)).toContain('explode("#box", 13.5, 0.5);\nexplode("#other", 17, 1);');
+  });
+
+  it("moving a clip leaves times the script counts as it runs", () => {
+    const script = `let t = 0.8;
+for (const c of steps) { tl.set("#box", { textContent: prompt.slice(0, c) }, t); t += 0.05; }`;
+    const parsed = timingDoc(`data-start="0" data-duration="4"`, script);
+    applyOp(parsed, { type: "setTiming", target: "hf-box", start: 2 });
+    expect(getScript(parsed)).toContain(script);
+  });
+
+  it("moving two clips at once carries each one's tweens by its own distance", () => {
+    const parsed =
+      parseMutable(`<div data-hf-id="hf-stage" data-hf-root style="width: 1280px; height: 720px">
+  <div id="a" data-hf-id="hf-a" data-start="1" data-duration="3"></div>
+  <div id="b" data-hf-id="hf-b" data-start="5" data-duration="3"></div>
+  <script>var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 1, duration: 1 }, 1);
+tl.to('[data-hf-id="hf-b"]', { x: 1, duration: 1 }, 5.5);
+window.__timelines["t"] = tl;</script>
+</div>`);
+    applyOp(parsed, { type: "setTiming", target: ["hf-a", "hf-b"], start: 10 });
+    const script = getScript(parsed);
+    expect(script).toContain('tl.to("#a", { x: 1, duration: 1 }, 10);');
+    expect(script).toContain(`tl.to('[data-hf-id="hf-b"]', { x: 1, duration: 1 }, 10.5);`);
+  });
+
   it("moving a clip syncs the timeline script even when a config script comes first", () => {
     const parsed =
       parseMutable(`<div data-hf-id="hf-stage" data-hf-root style="width: 1280px; height: 720px">
@@ -1228,4 +1340,17 @@ describe("addWithKeyframes / replaceWithKeyframes — handler self-guards", () =
     });
     expect(right.forward.length).toBeGreaterThan(0);
   });
+});
+
+it("removes tweens targeting nested template content with its wrapper", () => {
+  const parsed = parseMutable(`<div data-composition-id="main" data-hf-id="stage">
+    <div data-hf-id="wrapper">
+      <div data-composition-id="scene"></div>
+      <template id="scene-template"><div data-composition-id="scene" data-hf-id="hf-box"></div></template>
+    </div>
+    <script>${GSAP_SCRIPT}</script>
+  </div>`);
+  const { forward } = applyOp(parsed, { type: "removeElement", target: "wrapper" });
+  expect(forward[0]?.op).toBe("remove");
+  expect(getScript(parsed)).not.toContain("hf-box");
 });

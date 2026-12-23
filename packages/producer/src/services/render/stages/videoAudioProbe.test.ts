@@ -10,10 +10,9 @@ import type { ProducerLogger } from "../../../logger.js";
 import { createRenderJob } from "../../renderOrchestrator.js";
 import { collectRenderMedia } from "../../renderMediaCollector.js";
 import { appendVideoAudioFromProbe, runExtractVideosStage } from "./extractVideosStage.js";
+import { NO_FFMPEG } from "../../../__test_utils__/ffmpeg.js";
 
-const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
-
-describe.skipIf(!HAS_FFMPEG)("appendVideoAudioFromProbe", () => {
+describe.skipIf(NO_FFMPEG)("appendVideoAudioFromProbe", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-video-audio-probe-"));
@@ -90,7 +89,7 @@ describe.skipIf(!HAS_FFMPEG)("appendVideoAudioFromProbe", () => {
     }
   });
 
-  const remoteSrc = "https://media.probe.example/talk.mp4";
+  const remoteSrc = "https://media.probe-fixture.com/talk.mp4";
   const remoteComposition = (attrs = 'data-has-audio="true"') => {
     const composition =
       collectRenderMedia(`<div data-composition-id="root" data-start="0" data-duration="2">

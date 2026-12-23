@@ -58,7 +58,7 @@ function session() {
   return createCaptureSession(
     "http://localhost:0",
     dir,
-    { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg" },
+    { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg", requiresWebGpu: false },
     null,
     { forceScreenshot: true },
   );

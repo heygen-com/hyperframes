@@ -83,6 +83,18 @@ describe("RenderRequest", () => {
       parseRenderRequest({ ...value, options: { ...value.options, strictVariables: "yes" } }),
     ).toThrow(/strictVariables must be a boolean/);
   });
+  it("takes a range with only a start, its end left undefined as an optional field allows", () => {
+    const { engineConfig, ...options } = request().options;
+    const made = createRenderRequest({
+      projectDir: "/project",
+      outputPath: "/output/video.mp4",
+      engineConfig,
+      options: { ...options, range: { startSeconds: 1, endSeconds: undefined } },
+    });
+    expect(made.options.range).toEqual({ startSeconds: 1 });
+    expect(renderConfigFromRequest(made).range).toEqual({ startSeconds: 1 });
+  });
+
   it("carries a range into the local render config, and refuses a malformed one", () => {
     const value = request();
     value.options.range = { startSeconds: 2.5, endSeconds: 4 };
@@ -320,6 +332,48 @@ describe("RenderRequest", () => {
         }),
       ).toThrow("Engine config");
     }
+  });
+
+  it("parses an engine snapshot written before vp9Deadline existed, with the preset's deadline", () => {
+    const value = request();
+    const { vp9Deadline: _added, ...before } = value.options.engineConfig;
+    const wire = JSON.stringify({ ...value, options: { ...value.options, engineConfig: before } });
+    expect(parseRenderRequest(wire).options.engineConfig.vp9Deadline).toBe("auto");
+
+    const distributed = distributedConfigFromRequest(value);
+    (distributed as { engineConfig: unknown }).engineConfig = before;
+    const reversed = renderRequestFromDistributedConfig({
+      projectDir: value.projectDir,
+      outputPath: value.outputPath,
+      config: distributed,
+    });
+    expect(reversed.options.engineConfig.vp9Deadline).toBe("auto");
+  });
+
+  it("parses an engine snapshot written before windowsBeginFrame existed, with it off", () => {
+    const value = request();
+    const { windowsBeginFrame: _added, ...before } = value.options.engineConfig;
+    const wire = JSON.stringify({ ...value, options: { ...value.options, engineConfig: before } });
+
+    const parsed = parseRenderRequest(wire);
+    expect(parsed.options.engineConfig.windowsBeginFrame).toBe(false);
+    expect(renderConfigFromRequest(parsed).producerConfig?.windowsBeginFrame).toBe(false);
+
+    const distributed = distributedConfigFromRequest(value);
+    (distributed as { engineConfig: unknown }).engineConfig = before;
+    const reversed = renderRequestFromDistributedConfig({
+      projectDir: value.projectDir,
+      outputPath: value.outputPath,
+      config: distributed,
+    });
+    expect(reversed.options.engineConfig.windowsBeginFrame).toBe(false);
+
+    expect(() =>
+      parseRenderRequest({
+        ...value,
+        options: { ...value.options, engineConfig: { ...before, windowsBeginFrame: "on" } },
+      }),
+    ).toThrow("Engine config windowsBeginFrame must be a boolean");
   });
 
   it("accepts fractional coresPerWorker snapshots from the canonical resolver", () => {

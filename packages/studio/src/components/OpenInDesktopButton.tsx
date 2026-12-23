@@ -1,9 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStudioShellContext } from "../contexts/StudioContext";
 import { useFileManagerContextOptional } from "../contexts/FileManagerContext";
+import { usePlayerStore } from "../player";
 import { resolveTabId } from "../telemetry/tabId";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { trackStudioEvent } from "../utils/studioTelemetry";
+import { DesktopAppCard } from "./desktop-card/DesktopAppCard";
+import { DesktopInstallPill } from "./desktop-card/DesktopInstallPill";
+import {
+  canShowDesktopUpsell,
+  closeDesktopCard,
+  launchDesktopDownload,
+  maybeAutoOpenDesktopCard,
+  openDesktopCard,
+  resolveDownloadOs,
+  setDesktopCardRoute,
+  useDesktopCardStore,
+} from "./desktop-card/desktopCardStore";
 import {
   GuideCard,
   Swap,
@@ -18,36 +31,22 @@ import { FrameyGlyph } from "./FrameyGlyph";
 import { Button, Popover, cn } from "./ui";
 
 // "Install the desktop app": the preview server (`/api/open-in-desktop`) says whether to show it, whether the app is
-// here and whether it takes the project. With the app ready a press opens the project in it; otherwise the press
-// opens a card where Framey walks through download, install and open.
+// here and whether it takes the project. With the app ready a press opens the project in it; otherwise in the header
+// it renders the glowing "Make editing easier" pill and 5-scene Desktop card (with once-a-week auto-open after
+// watching or exporting).
 const ROUTE = "/api/open-in-desktop";
-/** How far the pupils travel towards the pointer, in the glyph's own units. */
 const GAZE = 2.2;
-/** Long enough for the flight to finish before the label comes back. */
 const OPENING_MS = 1600;
-/** While the card is open and the app is not here yet, how often to ask the preview server again. */
 const POLL_MS = 2000;
-/** After this long without the app turning up, the card asks whether the download finished. */
 const SLOW_MS = 60_000;
 
 type OpenResult = { opened: true } | { opened: false; reason: string; downloadUrl: string };
-
 type Eligibility = "open_in_app" | "download" | "no_app_for_platform";
-
-/** Every Guide step change, for the funnel: never a download counted as an install. */
 type GuideStep = "opened" | "closed" | "download_opened" | "install_detected";
-
-/** The download, tagged with this page's telemetry `tab_id` so a later install can be matched to the press. */
-const withCta = (url: string): string => {
-  const tagged = new URL(url);
-  tagged.searchParams.set("hf_cta", resolveTabId());
-  return tagged.toString();
-};
 
 const eligibilityOf = (route: DesktopRoute): Eligibility =>
   route.handoff ? "open_in_app" : route.downloadUrl ? "download" : "no_app_for_platform";
 
-/** The preview server's answer, or null when there is none (the desktop's own Studio, or no server). */
 async function readRoute(placement: DesktopCtaPlacement): Promise<DesktopRoute | null> {
   const res = await studioApiFetch(ROUTE);
   if (!res.ok) return null;
@@ -72,7 +71,6 @@ async function readRoute(placement: DesktopCtaPlacement): Promise<DesktopRoute |
   };
 }
 
-/** Null hides the button: no route, or nothing here to open or download. `setRoute` takes a fresher answer. */
 function useDesktopRoute(placement: DesktopCtaPlacement) {
   const [route, setRoute] = useState<DesktopRoute | null>(null);
   useEffect(() => {
@@ -84,17 +82,32 @@ function useDesktopRoute(placement: DesktopCtaPlacement) {
           eligibility: eligibilityOf(answered),
           ...answered.context,
         });
-        if (answered.handoff || answered.downloadUrl) setRoute(answered);
+        if (answered.handoff || answered.downloadUrl) {
+          setRoute(answered);
+          if (placement === "header") setDesktopCardRoute(answered);
+        } else if (placement === "header") {
+          setDesktopCardRoute(null);
+        }
       })
       .catch(() => {});
     return () => {
       live = false;
+      if (placement === "header") {
+        closeDesktopCard();
+        setDesktopCardRoute(null);
+      }
     };
   }, [placement]);
-  return [route, setRoute] as const;
+  const updateRoute = useCallback(
+    (next: DesktopRoute) => {
+      setRoute(next);
+      if (placement === "header") setDesktopCardRoute(next);
+    },
+    [placement],
+  );
+  return [route, updateRoute] as const;
 }
 
-/** One impression per page, once the button is on screen. */
 function useImpression(anchor: React.RefObject<HTMLElement | null>, route: DesktopRoute | null) {
   const shown = route !== null;
   const routeRef = useRef(route);
@@ -120,7 +133,6 @@ function useImpression(anchor: React.RefObject<HTMLElement | null>, route: Deskt
   }, [anchor, shown]);
 }
 
-/** Framey looks at the pointer: one listener, one write per frame, no re-render. */
 function useGaze(
   anchor: React.RefObject<HTMLElement | null>,
   eye: React.RefObject<SVGGElement | null>,
@@ -146,7 +158,6 @@ function useGaze(
   }, [anchor, eye]);
 }
 
-/** While the card is open and the app is not here, ask the preview server again; stops on close or once found. */
 function useInstallWatch(
   watching: boolean,
   placement: DesktopCtaPlacement,
@@ -168,15 +179,94 @@ function useInstallWatch(
   }, [watching, placement, onAnswer]);
 }
 
+function didPlaybackReachEnd(
+  wasPlaying: boolean,
+  prevTime: number,
+  next: { isPlaying: boolean; currentTime: number; duration: number },
+): boolean {
+  if (!wasPlaying || next.duration <= 0) return false;
+  if (!next.isPlaying) return Math.max(next.currentTime, prevTime) >= next.duration - 0.15;
+  return next.duration > 1 && prevTime >= next.duration - 0.25 && next.currentTime < 0.25;
+}
+
+function completedRenderIds(rawJobs: unknown): Set<string> {
+  const jobs = (rawJobs ?? []) as ReadonlyArray<{ id?: string; status?: string }>;
+  const ids = new Set<string>();
+  for (const job of jobs) {
+    if (job.status === "complete" && typeof job.id === "string") ids.add(job.id);
+  }
+  return ids;
+}
+
+function hasUnseenId(next: Set<string>, known: Set<string>): boolean {
+  for (const id of next) {
+    if (!known.has(id)) return true;
+  }
+  return false;
+}
+
+/** Auto-open the Desktop card (at most once a week) when playback finishes or an export completes. */
+function useAutoOpenTriggers(enabled: boolean): void {
+  const shell = useStudioShellContext();
+  const rawJobs = shell.renderQueue?.jobs;
+  const knownCompleted = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let wasPlaying = usePlayerStore.getState().isPlaying;
+    let prevTime = usePlayerStore.getState().currentTime;
+    return usePlayerStore.subscribe((next) => {
+      const reachedEnd = didPlaybackReachEnd(wasPlaying, prevTime, next);
+      wasPlaying = next.isPlaying;
+      prevTime = next.currentTime;
+      if (reachedEnd) maybeAutoOpenDesktopCard("auto_watch");
+    });
+  }, [enabled]);
+
+  useEffect(() => {
+    const completedIds = completedRenderIds(rawJobs);
+    const prev = knownCompleted.current;
+    knownCompleted.current = completedIds;
+    if (enabled && prev !== null && hasUnseenId(completedIds, prev)) {
+      maybeAutoOpenDesktopCard("auto_export");
+    }
+  }, [enabled, rawJobs]);
+}
+
+function useShowcaseOpenTelemetry(
+  active: boolean,
+  route: DesktopRoute | null,
+  open: boolean,
+  source: string,
+): void {
+  const prevOpen = useRef(false);
+  useEffect(() => {
+    if (!active || !route) {
+      if (prevOpen.current && route) {
+        trackStudioEvent("desktop_cta_guide", { step: "closed", ...route.context, source });
+      }
+      prevOpen.current = false;
+      return;
+    }
+    if (open === prevOpen.current) return;
+    prevOpen.current = open;
+    trackStudioEvent("desktop_cta_guide", {
+      step: open ? "opened" : "closed",
+      ...route.context,
+      source,
+    });
+  }, [active, route, open, source]);
+}
+
 const LOOK =
   "hf-framey-trigger gap-1.5 border border-accent/40 bg-accent/10 pl-1 font-semibold text-text-0 enabled:hover:bg-accent/20 hover:bg-accent/20";
 const LOOK_FAILED = "border-danger/45 bg-danger/8 text-danger-ink enabled:hover:bg-danger/14";
 
-/** The guide's state and the two actions that move it: the download and the hand-off. */
 function useGuide(
   route: DesktopRoute | null,
   setRoute: (route: DesktopRoute) => void,
   placement: DesktopCtaPlacement,
+  showcaseOpen: boolean,
 ) {
   const { showToast } = useStudioShellContext();
   const [cardOpen, setCardOpen] = useState(false);
@@ -186,7 +276,6 @@ function useGuide(
   const [slow, setSlow] = useState(false);
   const [arrived, setArrived] = useState(false);
   const installed = route?.context.app_installed === true;
-  // The funnel counts one install per page, even if the app is removed and found again.
   const installCounted = useRef(false);
 
   const onAnswer = useCallback(
@@ -200,7 +289,7 @@ function useGuide(
     },
     [setRoute],
   );
-  useInstallWatch(cardOpen && route !== null && !installed, placement, onAnswer);
+  useInstallWatch((cardOpen || showcaseOpen) && route !== null && !installed, placement, onAnswer);
 
   useEffect(() => {
     if (!downloaded || installed) return;
@@ -227,18 +316,7 @@ function useGuide(
   };
 
   const download = () => {
-    if (!route.downloadUrl) return;
-    trackStudioEvent("toolbar_action", { action: "get_desktop_app", ...context });
-    const tab = window.open(withCta(route.downloadUrl), "_blank");
-    if (!tab) {
-      showToast(`Get the HyperFrames desktop app at ${route.downloadUrl}`, "info");
-      outcome("failed", "download_tab_blocked");
-      return;
-    }
-    tab.opener = null;
-    setDownloaded(true);
-    outcome("sent_to_download");
-    guideStep("download_opened");
+    if (launchDesktopDownload(route, undefined, showToast)) setDownloaded(true);
   };
 
   const landed = async (result: OpenResult) => {
@@ -250,10 +328,15 @@ function useGuide(
       return;
     }
     outcome("failed", result.reason);
-    // The app is gone: back to the download. Anything else: say so where the person is, with a way through.
-    if (result.reason === "not-installed")
+    if (result.reason === "not-installed") {
       setRoute({ ...route, handoff: false, context: { ...context, app_installed: false } });
-    else setFailed(true);
+      if (placement === "header") {
+        openDesktopCard(0, "header");
+        return;
+      }
+    } else {
+      setFailed(true);
+    }
     showCard(true);
   };
 
@@ -281,30 +364,72 @@ function useGuide(
   };
 
   const progress: Progress = { route, opening, failed, downloaded, slow, arrived };
-  return { progress, cardOpen, showCard, download, open };
+  return { progress, cardOpen, showCard, download, open, guideStep };
 }
 
-export function OpenInDesktopButton({
-  placement = "header",
+function HeaderShowcaseTrigger({
+  placement,
+  route,
+  triggerRef,
 }: {
-  placement?: DesktopCtaPlacement;
-} = {}) {
-  const projectDir = useFileManagerContextOptional()?.projectDir ?? null;
-  const [route, setRoute] = useDesktopRoute(placement);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const eye = useRef<SVGGElement>(null);
-  useGaze(trigger, eye);
-  useImpression(trigger, route);
-  const guide = useGuide(route, setRoute, placement);
-  if (!guide) return null;
-  const { progress, cardOpen, showCard, download, open } = guide;
+  placement: DesktopCtaPlacement;
+  route: DesktopRoute;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const { showToast } = useStudioShellContext();
+  const store = useDesktopCardStore();
+  const { key: osKey, label: osLabel } = resolveDownloadOs(route.context.os);
+
+  return (
+    <>
+      <DesktopInstallPill
+        ref={triggerRef}
+        open={store.open}
+        testId={`${placement}-open-in-desktop`}
+        onClick={() => (store.open ? closeDesktopCard() : openDesktopCard(0, "header"))}
+      />
+      <DesktopAppCard
+        open={store.open}
+        initialScene={store.scene}
+        openSeq={store.openSeq}
+        anchorRef={triggerRef}
+        osKey={osKey}
+        osLabel={osLabel}
+        downloaded={store.downloaded}
+        onDownload={() => launchDesktopDownload(route, store.source, showToast)}
+        onClose={closeDesktopCard}
+      />
+    </>
+  );
+}
+
+function GuidePopoverTrigger({
+  placement,
+  projectDir,
+  triggerRef,
+  eyeRef,
+  progress,
+  cardOpen,
+  showCard,
+  download,
+  open,
+}: {
+  placement: DesktopCtaPlacement;
+  projectDir: string | null;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  eyeRef: React.RefObject<SVGGElement | null>;
+  progress: Progress;
+  cardOpen: boolean;
+  showCard: (next: boolean) => void;
+  download: () => void;
+  open: () => Promise<void>;
+}) {
   const label = labelOf(progress);
   const waiting = isWaiting(progress);
 
   return (
     <Popover
       open={cardOpen}
-      // With the app ready the press is the hand-off itself; everything else opens the card.
       onOpenChange={(next) => {
         if (next && progress.route.handoff && !progress.failed) return void open();
         showCard(next);
@@ -315,7 +440,7 @@ export function OpenInDesktopButton({
       className="w-[360px] overflow-hidden p-0"
       trigger={
         <Button
-          ref={trigger}
+          ref={triggerRef}
           variant="ghost"
           data-testid={`${placement}-open-in-desktop`}
           data-opening={progress.opening || undefined}
@@ -327,7 +452,7 @@ export function OpenInDesktopButton({
           }
           className={cn(LOOK, progress.failed && LOOK_FAILED)}
           icon={
-            <FrameyGlyph size={24} className="hf-framey" eyeRef={eye} mood={moodOf(progress)} />
+            <FrameyGlyph size={24} className="hf-framey" eyeRef={eyeRef} mood={moodOf(progress)} />
           }
         >
           <Swap value={label}>{label}</Swap>
@@ -346,5 +471,49 @@ export function OpenInDesktopButton({
         onOpen={() => void open()}
       />
     </Popover>
+  );
+}
+
+function useShowcaseState(placement: DesktopCtaPlacement, route: DesktopRoute | null) {
+  const store = useDesktopCardStore();
+  const useShowcase = placement === "header" && canShowDesktopUpsell(route);
+  useAutoOpenTriggers(useShowcase);
+  useShowcaseOpenTelemetry(useShowcase, route, store.open, store.source);
+  return { useShowcase, showcaseOpen: useShowcase && store.open };
+}
+
+export function OpenInDesktopButton({
+  placement = "header",
+}: {
+  placement?: DesktopCtaPlacement;
+} = {}) {
+  const projectDir = useFileManagerContextOptional()?.projectDir ?? null;
+  const [route, setRoute] = useDesktopRoute(placement);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const eye = useRef<SVGGElement>(null);
+
+  useGaze(trigger, eye);
+  useImpression(trigger, route);
+  const { useShowcase, showcaseOpen } = useShowcaseState(placement, route);
+
+  const guide = useGuide(route, setRoute, placement, showcaseOpen);
+  if (!guide) return null;
+
+  if (useShowcase && route && !guide.progress.failed) {
+    return <HeaderShowcaseTrigger placement={placement} route={route} triggerRef={trigger} />;
+  }
+
+  return (
+    <GuidePopoverTrigger
+      placement={placement}
+      projectDir={projectDir}
+      triggerRef={trigger}
+      eyeRef={eye}
+      progress={guide.progress}
+      cardOpen={guide.cardOpen}
+      showCard={guide.showCard}
+      download={guide.download}
+      open={guide.open}
+    />
   );
 }

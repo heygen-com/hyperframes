@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume.js";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   attachElementFxChain,
@@ -255,6 +256,8 @@ export class WebAudioTransport {
   private _failedSrcs = new Set<string>();
   private _mediaElementSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   private _handedOver = new Set<HTMLMediaElement>();
+  /** Where each element ever captured sends its sound now; capture takes its native output for good. */
+  private _captureOut = new WeakMap<HTMLMediaElement, "graph" | "direct" | "none">();
   private _activeSources: ScheduledSource[] = [];
   private _masterGain: GainNode | null = null;
   /** Where the master bus chain lands; the program meter taps here. */
@@ -570,6 +573,7 @@ export class WebAudioTransport {
         } catch {
           // Already torn down.
         }
+        this._captureOut.set(el, "none");
         this._mediaElementSources.delete(el);
         reportWebAudioMediaRoute(el, route);
         return null;
@@ -584,6 +588,7 @@ export class WebAudioTransport {
     }
     const sourceNode = this._ctx.createMediaElementSource(el);
     this._mediaElementSources.set(el, sourceNode);
+    this._captureOut.set(el, "none");
     if (!el.paused) this._playingCaptured.add(el);
     el.addEventListener("play", () => {
       this._playingCaptured.add(el);
@@ -624,6 +629,7 @@ export class WebAudioTransport {
       const sourceNode = this.acquireMediaElementSource(el);
       if (!sourceNode) return null;
       sourceNode.disconnect();
+      this._captureOut.set(el, "none");
 
       const safeRate = normalizeRate(rate);
       const gainNode = this._ctx.createGain();
@@ -676,7 +682,8 @@ export class WebAudioTransport {
       // Chrome applies HTMLMediaElement.volume before MediaElementAudioSource.
       // Keep that upstream stage at unity so the existing downstream gain is
       // the single owner of author × user volume and automation.
-      el.volume = 1;
+      setRuntimeVolume(el, 1);
+      this._captureOut.set(el, "graph");
       this._activeSources.push(scheduled);
       this._paused = false;
       return scheduled;
@@ -1220,7 +1227,11 @@ export class WebAudioTransport {
   private reconnectHandedOver(): void {
     for (const el of this._handedOver) {
       try {
-        if (this._ctx) this._mediaElementSources.get(el)?.connect(this._ctx.destination);
+        const node = this._mediaElementSources.get(el);
+        if (this._ctx && node) {
+          node.connect(this._ctx.destination);
+          this._captureOut.set(el, "direct");
+        }
       } catch (err) {
         swallow("webAudioTransport.reconnectHandedOver", err);
       }
@@ -1253,9 +1264,13 @@ export class WebAudioTransport {
     }
     if (isBufferSource(source)) source.el.muted = source.priorMuted;
     else {
-      source.el.volume = source.priorVolume;
+      setRuntimeVolume(source.el, source.priorVolume);
+      this._captureOut.set(source.el, "none");
       // Captured, it has no native output; outside a play it sounds through the destination.
-      if (this._ctx && keepsSounding) source.sourceNode.connect(this._ctx.destination);
+      if (this._ctx && keepsSounding) {
+        source.sourceNode.connect(this._ctx.destination);
+        this._captureOut.set(source.el, "direct");
+      }
     }
   }
 
@@ -1284,7 +1299,7 @@ export class WebAudioTransport {
     for (const source of this._activeSources) {
       if (source.el !== el) continue;
       try {
-        if (source.sourceKind === "media-element") source.el.volume = 1;
+        if (source.sourceKind === "media-element") setRuntimeVolume(source.el, 1);
         source.gainNode.gain.value = clampAudioGain(source.fades ? unfadedVolume : volume);
         source.clipGainNode.gain.value = clampAudioGain(clipGain);
       } catch (err) {
@@ -1318,6 +1333,19 @@ export class WebAudioTransport {
     return !this._paused && this._activeSources.some((source) => source.el === el);
   }
 
+  /** The graph this element's sound depends on, whether anything carries it to the output, and whether a decoded
+   *  buffer plays it in the element's place. */
+  graphFor(
+    el: HTMLMediaElement,
+  ): { context: AudioContext; routed: boolean; buffered: boolean } | null {
+    if (!this._ctx) return null;
+    if (this.ownsElement(el)) return { context: this._ctx, routed: true, buffered: true };
+    const out = this._captureOut.get(el);
+    return out === undefined
+      ? null
+      : { context: this._ctx, routed: out !== "none", buffered: false };
+  }
+
   destroy(): void {
     this._fetches.abort();
     this._fetches = new AbortController();
@@ -1330,6 +1358,7 @@ export class WebAudioTransport {
     this._bufferCache.clear();
     this._failedSrcs.clear();
     this._mediaElementSources = new WeakMap();
+    this._captureOut = new WeakMap();
     this._playingCaptured.clear();
     this._suspendPending = false;
     if (this._restTimer !== null) wallClearTimeout(this._restTimer);

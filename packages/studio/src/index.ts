@@ -20,6 +20,10 @@ export type { Combo } from "@hyperframes/core/key-combo";
 export type { StudioKeyAction, StudioKeys } from "./player/components/studioShortcuts";
 export { ShortcutsButton } from "./player/components/ShortcutsPanel";
 export { dispatchLinkShortcut } from "./hooks/linkShortcuts";
+export { onSealedCanvasCancel } from "./components/editor/useSealedCanvasKeys";
+export { onPreviewRequestMiss } from "./player/lib/previewChannel";
+export { setPreviewPageAwaited, type PreviewPageAwaited } from "./player/hooks/shadowPagePhase";
+export type { PreviewRequestMiss } from "./player/lib/previewChannel";
 export type { LinkShortcutCallbacks } from "./hooks/linkShortcuts";
 export type { ShortcutsButtonProps } from "./player/components/ShortcutsPanel";
 export type { ShortcutHint, ShortcutSection } from "./player/components/studioShortcuts";
@@ -45,11 +49,20 @@ export {
   liveTime,
   formatTime,
 } from "./player";
+export {
+  buildTimelineElementsFromClips,
+  clipTreeParentMap,
+  collectSubCompositionDomChildren,
+  syncManifestTimeline,
+} from "./player/hooks/timelineSyncHydration";
+export type { ClipManifestClip } from "./player/lib/playbackTypes";
+export type { DomClipChild } from "./player/store/playerStore";
 export { usePreviewIframeStore } from "./player/store/previewIframeStore";
 export {
+  frameStyleValue,
   previewAuthoredStyles,
   previewComputedStylesOfEvery,
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewEditingClient,
   previewFontFaces,
   previewFrameOpaque,
@@ -61,6 +74,7 @@ export {
   previewGeometry,
   previewLayers,
   previewPointerTargets,
+  watchPreviewPointer,
   queryPreviewElements,
   type PreviewElement,
   type PreviewElementEdit,
@@ -218,8 +232,8 @@ export { useElementPicker } from "./hooks/useElementPicker";
 export type { PickedElement } from "./hooks/useElementPicker";
 
 // Utilities
-export { resolveSourceFile, applyPatch } from "./utils/sourcePatcher";
-export type { PatchOperation } from "./utils/sourcePatcher";
+export { resolveSourceFile, applyPatch, applyPatchByTarget } from "./utils/sourcePatcher";
+export type { PatchOperation, PatchTarget } from "./utils/sourcePatcher";
 export { parseStyleString, mergeStyleIntoTag, findElementBlock } from "./utils/htmlEditor";
 
 // Timeline editing: Studio's own hand-edit path, undo/redo, the
@@ -232,9 +246,17 @@ export type {
   TimelineZIndexReorderCommit,
   UseTimelineEditingOptions,
 } from "./hooks/useTimelineEditingTypes";
-// A host's own waitForPendingDomEditSaves must also call this, or undo/redo
-// can race a write still in flight (see useTrackPendingTimelineEdit.ts).
-export { flushStudioPendingEdits } from "./utils/studioPendingEdits";
+export type { RecordEditInput } from "./utils/studioFileHistory";
+// Only openTrackedStudioEdit starts older debounced saves. Neither opener waits.
+// Before ordered edits, await a clean flushStudioPendingEdits; before undo/redo, one with onlyCurrent.
+export {
+  flushStudioPendingEdits,
+  inStudioEdit,
+  openStudioEdit,
+  openTrackedStudioEdit,
+} from "./utils/studioPendingEdits";
+export type { StudioEditIds } from "./utils/studioPendingEdits";
+export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
 export { setStudioTextEditAway } from "./hooks/textEditAway";
@@ -254,7 +276,11 @@ export { useProjectFileWriter } from "./hooks/useProjectFileWriter";
 export type { UseProjectFileWriterOptions } from "./hooks/useProjectFileWriter";
 // A host's writeProjectFile throws this on a 409; catch it to know when
 // to show ExternalFileConflictBanner.
-export { StudioFileConflictError } from "./utils/studioSaveDiagnostics";
+export {
+  StudioFileConflictError,
+  type StudioSaveErrorKey,
+  type StudioToastFailure,
+} from "./utils/studioSaveDiagnostics";
 export { ExternalFileConflictBanner } from "./components/ExternalFileConflictBanner";
 export type {
   ExternalFileChangeCoordinatorHandle,
@@ -265,6 +291,11 @@ export type { TimelinePaneProps } from "./components/nle/TimelinePane";
 export { TimelineEditProvider } from "./contexts/TimelineEditContext";
 export type { TimelineEditCallbacks } from "./player/components/timelineCallbacks";
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
+export {
+  getTimelineEditCapabilities,
+  UNADDRESSABLE_CLIP,
+  type TimelineEditCapabilities,
+} from "./player/components/timelineEditCapabilities";
 export { TimelineToolbar } from "./components/TimelineToolbar";
 export type { TimelineToolbarProps } from "./components/TimelineToolbar";
 export { TimelineHistoryButtons } from "./components/TimelineHistoryButtons";

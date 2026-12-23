@@ -25,7 +25,7 @@ export function clipFolder(prefix: string): {
     const out = join(dir, name);
     execFileSync(ffmpeg!, [
       ...["-hide_banner", "-loglevel", "error", "-y", ...args],
-      ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "0", out],
+      ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "0", out],
     ]);
     return out;
   };
@@ -58,7 +58,7 @@ export function seedOpenCvFromCache(): boolean {
  *  copy it downloads, except on CI, where the opencv-test-cache action fills the machine's cache before the tests. */
 export function loadOpenCvFirst(): void {
   beforeAll(async () => {
-    if (!seedOpenCvFromCache() && process.env.CI)
+    if (!seedOpenCvFromCache() && process.env.HF_TEST_ON_CI)
       throw new Error(
         `opencv.js is not in ${machineOpenCv}: on CI the opencv-test-cache action puts it there`,
       );

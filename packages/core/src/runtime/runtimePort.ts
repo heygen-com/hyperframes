@@ -74,16 +74,15 @@ function bound(port: MessagePort): PortMethods | null {
   throw new Error("not a runtime port");
 }
 
-/** Null when the browser's own port methods could not be read at load: the agent then never connects. */
-export function createRuntimeChannel(): { port1: MessagePort; port2: MessagePort } | null {
-  if (!native || !NativeMessageChannel || !(native.eventData || standIns)) return null;
+/** A channel made with the browser's own constructor and getters read at load; null when they could not be read. */
+export function openRuntimeChannel(): { keep: MessagePort; give: MessagePort } | null {
+  if (!NativeMessageChannel || (!native && !standIns)) return null;
   const channel = new NativeMessageChannel();
   return {
-    port1: channelPort(channel, native.port1, "port1"),
-    port2: channelPort(channel, native.port2, "port2"),
+    keep: channelPort(channel, native?.port1 ?? null, "port1"),
+    give: channelPort(channel, native?.port2 ?? null, "port2"),
   };
 }
-
 export function postOnPort(port: MessagePort, message: unknown, transfer?: Transferable[]): void {
   const methods = bound(port);
   if (methods) apply(methods.post, port, [message, transfer ?? []]);

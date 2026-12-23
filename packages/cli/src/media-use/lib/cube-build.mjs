@@ -135,6 +135,53 @@ export function buildCube(params = {}, size = DEFAULT_SIZE) {
   return `${lines.join("\n")}\n`;
 }
 
+// Colour words, as a small push toward that hue (RGB offsets). Cool hues tint the shadows and warm hues
+// the highlights, the usual split-tone; one hue alone tints both. "blue" and "golden" stay on the
+// white-balance rule below, which already reads them.
+const COLOR_TONES = {
+  teal: [-0.05, 0.03, 0.05],
+  cyan: [-0.05, 0.03, 0.06],
+  aqua: [-0.05, 0.03, 0.06],
+  turquoise: [-0.05, 0.04, 0.04],
+  green: [-0.03, 0.06, -0.03],
+  emerald: [-0.04, 0.05, -0.01],
+  purple: [0.03, -0.04, 0.06],
+  violet: [0.03, -0.04, 0.06],
+  magenta: [0.06, -0.05, 0.04],
+  pink: [0.06, -0.02, 0.03],
+  red: [0.07, -0.02, -0.03],
+  orange: [0.07, 0.03, -0.05],
+  amber: [0.07, 0.03, -0.05],
+  gold: [0.06, 0.04, -0.05],
+  yellow: [0.05, 0.05, -0.05],
+  sepia: [0.05, 0.02, -0.04],
+};
+const COOL_TONES = new Set([
+  "teal",
+  "cyan",
+  "aqua",
+  "turquoise",
+  "green",
+  "emerald",
+  "purple",
+  "violet",
+]);
+
+function splitToneFromWords(text) {
+  const named = Object.keys(COLOR_TONES).filter((word) =>
+    new RegExp(`\\b${word}(?:d?ish)?\\b`).test(text),
+  );
+  if (named.length === 0) return null;
+  const cool = named.find((word) => COOL_TONES.has(word));
+  const warm = named.find((word) => !COOL_TONES.has(word));
+  return {
+    shadows: COLOR_TONES[cool ?? warm],
+    highlights: COLOR_TONES[warm ?? cool],
+    intensity: 1,
+    balance: 0.5,
+  };
+}
+
 export function paramsFromIntent(intent) {
   const text = String(intent ?? "").toLowerCase();
   const params = {};
@@ -172,8 +219,13 @@ export function paramsFromIntent(intent) {
     params.vibrance = 0.12;
     matched = true;
   }
-  if (/\b(muted|desaturated|washed)\b/.test(text)) {
+  if (/\b(muted|desaturated|washed|sepia)\b/.test(text)) {
     params.saturation = Math.min(params.saturation ?? 0, -0.16);
+    matched = true;
+  }
+  const splitTone = splitToneFromWords(text);
+  if (splitTone) {
+    params.splitTone = splitTone;
     matched = true;
   }
 

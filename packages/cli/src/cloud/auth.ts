@@ -36,8 +36,8 @@ export async function resolveCloudAuthHeaders(): Promise<Record<string, string>>
 }
 
 /**
- * Return the base URL the cloud client should hit. Honors
- * `HEYGEN_API_URL` (matches `auth/client.ts:apiBaseUrl`).
+ * Return the base URL the cloud client (and the v3 media routes) should hit: `auth/client.ts:heygenApiBase`, the
+ * same answer the credential resolver reads, so a host app's key only goes to its gateway (`HEYGEN_API_BASE`).
  */
 export function resolveCloudBaseUrl(): string {
   return apiBaseUrl();

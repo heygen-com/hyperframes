@@ -1,3 +1,4 @@
+import { clickOpensDesign, useDockLayoutStore } from "../components/dock/dockLayoutStore";
 import { useLivePreviewIframe } from "../player/store/previewIframeStore";
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { useEffect, useRef } from "react";
@@ -196,7 +197,7 @@ export function useCaptionDetection({
       const captionState = useCaptionStore.getState();
       // `dismissed` = user explicitly exited caption editing; don't re-trap them.
       if (captionState.isEditMode || captionState.dismissed || activating) {
-        return;
+        return false;
       }
 
       const iframe = previewIframeRef.current;
@@ -211,7 +212,7 @@ export function useCaptionDetection({
           .finally(() => {
             activating = false;
           });
-        return;
+        return true;
       }
       let doc: Document | null = null;
       let win: Window | null = null;
@@ -219,12 +220,12 @@ export function useCaptionDetection({
         doc = iframe?.contentDocument ?? null;
         win = iframe?.contentWindow ?? null;
       } catch {
-        return;
+        return true;
       }
-      if (!doc || !win) return;
+      if (!doc || !win) return true;
 
       const groups = doc.querySelectorAll(".caption-group");
-      if (groups.length === 0) return;
+      if (groups.length === 0) return true;
 
       const hostSrcs = [
         ...doc.querySelectorAll("[data-composition-src], [data-composition-file]"),
@@ -237,7 +238,7 @@ export function useCaptionDetection({
         ? captionComp.getAttribute("data-composition-id") || ""
         : null;
       const captionSrcPath = pickCaptionSource(hostSrcs, captionCompId);
-      if (!captionSrcPath) return;
+      if (!captionSrcPath) return true;
 
       activating = true;
       const frameDoc = doc;
@@ -251,14 +252,21 @@ export function useCaptionDetection({
       }).finally(() => {
         activating = false;
       });
+      return true;
     };
 
+    let checkedOnState = false;
     const handleMessage = (e: MessageEvent) => {
       if (!e.source || e.source !== previewIframeRef.current?.contentWindow) return;
       const data = e.data;
-      if (data?.source === "hf-preview" && (data?.type === "state" || data?.type === "timeline")) {
+      if (data?.source !== "hf-preview") return;
+      if (data?.type === "timeline") {
         if (!acceptStudioRuntimeMessage(data)) return;
+        checkedOnState = false;
         tryActivateCaptions();
+      } else if (data?.type === "state" && !checkedOnState) {
+        if (!acceptStudioRuntimeMessage(data)) return;
+        checkedOnState = tryActivateCaptions();
       }
     };
 
@@ -273,8 +281,11 @@ export function useCaptionDetection({
 
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
-    if (captionEditMode) {
-      setRightCollapsed(!captionHasSelection);
+    const dock = useDockLayoutStore.getState();
+    if (captionEditMode && !captionHasSelection) return dock.hideRightForCaptions();
+    dock.returnRightFromCaptions();
+    if (captionEditMode && clickOpensDesign(useDockLayoutStore.getState())) {
+      setRightCollapsed(false);
     }
   }, [captionHasSelection, captionEditMode, setRightCollapsed]);
 }

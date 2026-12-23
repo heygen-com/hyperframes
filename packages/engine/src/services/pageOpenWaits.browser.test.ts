@@ -1,0 +1,156 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { listenOnLoopback } from "./__fixtures__/loopback.js";
+import { resolveHeadlessShellPath } from "./browserManager.js";
+import {
+  type CaptureSession,
+  closeCaptureSession,
+  createCaptureSession,
+  initializeSession,
+} from "./frameCapture.js";
+
+const chromePath = resolveHeadlessShellPath();
+const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
+const READY_MS = 2_000;
+const FONT = fileURLToPath(
+  new URL(
+    "../../../producer/tests/heygen-promo-preview-assets/src/TT_Norms_Pro_Bold.woff2",
+    import.meta.url,
+  ),
+);
+const PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+const film = (head: string, body: string) =>
+  `<!doctype html><html><head>${head}</head><body><h1>film</h1>${body}` +
+  `<script>window.__hf = { duration: 1, seek() {} }</script></body></html>`;
+const image = `<img src="/picture.gif">`;
+const slowFont = (family: string, url: string) =>
+  `<script>const face = new FontFace("${family}", "url(${url})"); ` +
+  `document.fonts.add(face); face.load().catch(() => {})</script>`;
+const cssFont = (family: string, url: string) =>
+  `<style>@font-face { font-family: "${family}"; src: url("${url}") format("woff2"); } ` +
+  `h1 { font-family: "${family}"; }</style>`;
+const fontStates = `[...document.fonts].map((face) => face.status).join()`;
+
+describe.skipIf(!hasBrowser)("a page that never answers one of the waits before capture", () => {
+  let server: Server;
+  let origin: string;
+  let outputDir: string;
+  let html = "";
+  // Held open for the whole file: the pool closes a browser when its last session ends, so every case
+  // would otherwise start Chrome again.
+  let keepsBrowser: CaptureSession | undefined;
+  const newSession = () =>
+    createCaptureSession(
+      origin,
+      outputDir,
+      { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
+      null,
+      { forceScreenshot: true, enableBrowserPool: true, playerReadyTimeout: READY_MS },
+    );
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      if (req.url?.startsWith("/never.woff2")) return;
+      if (req.url === "/late.woff2") {
+        setTimeout(() => res.end(readFileSync(FONT)), READY_MS / 4);
+        return;
+      }
+      if (!req.url?.startsWith("/index.html")) {
+        res.writeHead(200, { "content-type": "image/gif" });
+        return void res.end(Buffer.from(PIXEL.split(",")[1] ?? "", "base64"));
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(html);
+    });
+    origin = await listenOnLoopback(server);
+    outputDir = mkdtempSync(join(tmpdir(), "hf-page-open-"));
+    keepsBrowser = await newSession();
+  }, 120_000);
+  afterAll(async () => {
+    if (keepsBrowser) await closeCaptureSession(keepsBrowser);
+    server?.closeAllConnections();
+    server?.close();
+    if (outputDir) rmSync(outputDir, { recursive: true, force: true });
+  });
+
+  async function open(page: string, read = "undefined") {
+    html = page;
+    const session = await newSession();
+    try {
+      await initializeSession(session);
+      return { warnings: session.warnings, read: await session.page.evaluate(read) };
+    } finally {
+      await closeCaptureSession(session);
+    }
+  }
+
+  it("opens without a warning when every image decodes", async () => {
+    expect((await open(film("", image))).warnings).toEqual([]);
+  }, 60_000);
+
+  it("captures with a font that arrives within the ready limit", async () => {
+    const opened = await open(film(slowFont("Late", "/late.woff2"), image), fontStates);
+    expect(opened).toEqual({ warnings: [], read: "loaded" });
+  }, 60_000);
+
+  const neverDecodes = `<script>HTMLImageElement.prototype.decode = () => new Promise(() => {})</script>`;
+  const noFonts = `<script>Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) } })</script>`;
+  it.each([
+    [
+      "the font that never arrives",
+      film(slowFont("Never Font", "/never.woff2"), image),
+      "The font Never Font",
+    ],
+    ["no font when the page cannot list them", film(noFonts, image), "A font"],
+    ["the picture that never decodes", film(neverDecodes, image), "The picture picture.gif"],
+    [
+      "no picture when it has no file name",
+      film(neverDecodes, `<img src="${PIXEL}">`),
+      "A picture",
+    ],
+  ])(
+    "stops and names %s",
+    async (_name, page, what) => {
+      await expect(open(page)).rejects.toMatchObject({
+        name: "PageNotReadyError",
+        message: `${what} didn't load, so the export stopped.`,
+      });
+    },
+    60_000,
+  );
+
+  it.each([
+    [
+      "the stylesheet font that never arrives, with its host and without its query",
+      () => film(cssFont("Css Font", `${origin}/never.woff2?key=hidden`), image),
+      () => `font=Css Font status=loading host=${new URL(origin).host}`,
+    ],
+    [
+      "no font when the page cannot list them",
+      () => film(noFonts, image),
+      () => "no font loading or failed",
+    ],
+  ])(
+    "logs %s when the font wait runs out",
+    async (_name, page, logged) => {
+      // Guards the timeout log line: without it a font failure gives no clue which font or host stalled.
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await expect(open(page())).rejects.toMatchObject({ name: "PageNotReadyError" });
+        const lines = warn.mock.calls.map((call) => String(call[0]));
+        const line = lines.find((text) => text.includes("font wait ran out"));
+        expect(line).toContain(logged());
+        expect(line).not.toContain("hidden");
+      } finally {
+        warn.mockRestore();
+      }
+    },
+    60_000,
+  );
+});

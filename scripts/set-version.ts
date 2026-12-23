@@ -19,6 +19,7 @@ import { join, posix } from "path";
 import { execFileSync } from "child_process";
 import { pathToFileURL } from "url";
 import { CLI_SEMVER_PATTERN } from "./cli-options.ts";
+import { classify, RELEASE_NOTES } from "./ci/release-only-diff.mjs";
 
 const PACKAGES = [
   "packages/share",
@@ -40,6 +41,7 @@ const PACKAGES = [
 
 const PLUGINS = [
   ".claude-plugin/plugin.json",
+  "skills/.claude-plugin/plugin.json",
   ".codex-plugin/plugin.json",
   ".cursor-plugin/plugin.json",
   "plugin.json",
@@ -140,11 +142,17 @@ function createReleaseCommitAndTag(version: string, skipMonotonicityCheck: boole
   }
 
   const allowedPaths = releaseAllowedPaths(version);
-  assertNoUnexpectedChanges(collectChangedPaths(), allowedPaths);
+  const changedPaths = collectChangedPaths();
+  assertNoUnexpectedChanges(changedPaths, allowedPaths);
 
   // Pass git arguments as an array (execFileSync, no shell) so the interpolated
   // version and paths can never be interpreted as shell commands.
-  const pathsToAdd = allowedPaths.filter((path) => existsSync(join(ROOT, path)));
+  const pathsToAdd = [
+    ...new Set([
+      ...allowedPaths.filter((path) => existsSync(join(ROOT, path))),
+      ...changedPaths.filter((path) => RELEASE_NOTES.test(path)),
+    ]),
+  ];
   execFileSync("git", ["add", ...pathsToAdd], { cwd: ROOT, stdio: "inherit" });
   execFileSync("git", ["commit", "-m", `chore: release v${version}`], {
     cwd: ROOT,
@@ -169,12 +177,12 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function tagReachableFromHead(tag: string): boolean {
-  // `merge-base --is-ancestor` exits 0 when v<tag> is an ancestor of HEAD, 1
+export function tagReachableFrom(tag: string, ref = "HEAD"): boolean {
+  // `merge-base --is-ancestor` exits 0 when v<tag> is an ancestor of `ref`, 1
   // otherwise. Orphan tags (abandoned release attempts on dead branches) are
   // NOT ancestors, so they return false and are ignored by the guard below.
   try {
-    execFileSync("git", ["merge-base", "--is-ancestor", `v${tag}`, "HEAD"], {
+    execFileSync("git", ["merge-base", "--is-ancestor", `v${tag}`, ref], {
       cwd: ROOT,
       stdio: "ignore",
     });
@@ -218,7 +226,7 @@ function assertTagMonotonicity(version: string) {
     .filter((t) => t && !t.includes("-"))
     .map((t) => t.replace(/^v/, ""));
 
-  const blocking = findBlockingTags(stableVersions, version, tagReachableFromHead);
+  const blocking = findBlockingTags(stableVersions, version, (tag) => tagReachableFrom(tag));
   if (blocking.length === 0) return;
 
   const existing = blocking[0];
@@ -351,7 +359,7 @@ export function splitNulList(output: string): string[] {
 
 export function findUnexpectedChanges(changedPaths: string[], allowedPaths: string[]): string[] {
   const allowed = new Set(allowedPaths);
-  return changedPaths.filter((path) => !allowed.has(path));
+  return changedPaths.filter((path) => !allowed.has(path) && !RELEASE_NOTES.test(path));
 }
 
 function assertNoUnexpectedChanges(changedPaths: string[], allowedPaths: string[]) {
@@ -363,6 +371,26 @@ function assertNoUnexpectedChanges(changedPaths: string[], allowedPaths: string[
     console.error("Commit or stash these before releasing.");
     process.exit(1);
   }
+}
+
+export function stablePrCommand(version: string, cwd = ROOT) {
+  const command = `gh pr create --base main --head release/v${version}`;
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    // Include changes already on the branch before the version bump.
+    const base = git("merge-base", "refs/remotes/origin/main", "HEAD").trim();
+    const paths = splitNulList(git("diff", "--name-only", "-z", "--no-renames", base, "HEAD"));
+    const read = (ref: string) => (path: string) => git("show", `${ref}:${path}`);
+    if (classify(paths, read(base), read("HEAD")).releaseOnly) {
+      return `${command} --title 'chore: release v${version}' --body '## No visible change
+
+Only manifest versions and release notes change.'`;
+    }
+  } catch {
+    // Without the base or complete history, leave the declaration to the maintainer.
+  }
+  return `${command} --fill`;
 }
 
 function printReleaseNextSteps(version: string) {
@@ -380,15 +408,13 @@ function printReleaseNextSteps(version: string) {
     console.log(`\nStable releases publish from a reviewed release PR, NOT a tag push.`);
     console.log(`\nDo NOT push the local tag. Run:`);
     console.log(`  git push origin HEAD:refs/heads/release/v${version}`);
-    console.log(`  gh pr create --base main --head release/v${version} --fill`);
-    // Every release bumps packages/studio and packages/player, which the
-    // captures gate watches, so it asks a version bump for before/after media.
-    // Its own hatch covers this: the watched diff is 4 lines of package.json.
-    console.log(
-      `\nThe PR body needs a '## No visible change' section — a release bumps` +
-        `\npackages/studio and packages/player, so scripts/check-pr-captures.mjs` +
-        `\notherwise demands before/after captures for a version bump.`,
-    );
+    const command = stablePrCommand(version);
+    console.log(`  ${command}`);
+    if (command.endsWith("--fill")) {
+      console.log(
+        "Review the PR body and add captures or a '## No visible change' section as appropriate.",
+      );
+    }
     console.log(
       `\nMerging that PR publishes: the workflow checks out the merge SHA, creates` +
         `\nthe v${version} tag there, publishes npm, and cuts the GitHub release.` +

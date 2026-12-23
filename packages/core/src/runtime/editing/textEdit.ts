@@ -5,8 +5,8 @@ import { EDITING_ELEMENT_HANDLE, type EditingElementHandle } from "../editingEle
 import { elementForHandle } from "../editingHandles";
 import { isDomNode, isStylableElement, type StylableElement } from "../domRealm";
 import { sanitizeRichTextChildren } from "../../utils/richTextSanitize";
-import { openTextEdits, isTextMarkup, MAX_EDIT_VALUE } from "./editElement";
-import { isEditableText } from "./textMarkup";
+import { openTextEdits, isTextMarkup } from "./editElement";
+import { isEditableText, MAX_TEXT_MARKUP } from "./textMarkup";
 import {
   caretBoxIn,
   caretColorOf,
@@ -179,7 +179,7 @@ export function textEditAwayEvent(data: unknown, version: number): TextEditAwayE
 }
 
 const isValue = (value: unknown) =>
-  value === null || (typeof value === "string" && value.length <= MAX_EDIT_VALUE);
+  value === null || (typeof value === "string" && value.length <= MAX_TEXT_MARKUP);
 const isTextMarkupOrNull = (value: unknown): value is string | null =>
   value === null || (typeof value === "string" && isTextMarkup(value));
 
@@ -403,14 +403,18 @@ function passAway(element: Editable, post: (away: Omit<TextEditAwayEvent, "handl
     keys: { shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey },
   });
   const afterTheBlurThatSaves = (send: () => void) => view?.setTimeout(send);
+  let menuPostedOnPress = false;
   const onPress = (event: PointerEvent) => {
-    if (event.button !== 0 || element.contains(event.target as Node)) return;
-    const message = away(event, 0);
+    if ((event.button !== 0 && event.button !== 2) || element.contains(event.target as Node))
+      return;
+    menuPostedOnPress = event.button === 2;
+    const message = away(event, menuPostedOnPress ? 2 : 0);
     afterTheBlurThatSaves(() => post(message));
   };
   const onMenu = (event: MouseEvent) => {
     event.preventDefault();
-    post(away(event, 2));
+    if (menuPostedOnPress) menuPostedOnPress = false;
+    else post(away(event, 2));
   };
   doc.addEventListener("pointerdown", onPress, true);
   doc.addEventListener("contextmenu", onMenu, true);

@@ -62,10 +62,13 @@ vi.mock("node:fs", async () => {
 vi.mock("./privateProjectFile.js", async () => {
   const { win32 } = await vi.importActual<typeof import("node:path")>("node:path");
   return {
-    receivedRecordStatus: (projectDir: string) => ({
-      path: win32.join(projectDir, ".hyperframes", "received-files.json"),
-      listed: [win32.join(projectDir, "index.html")],
-    }),
+    *receivedRecordStatusSteps(projectDir: string) {
+      yield* [];
+      return {
+        path: win32.join(projectDir, ".hyperframes", "received-files.json"),
+        listed: [win32.join(projectDir, "index.html")],
+      };
+    },
     linksOutside: (projectDir: string, path: string) => {
       disk.touched.push(path);
       const rel = win32.relative(projectDir, path);

@@ -2,12 +2,14 @@
 // Ported from the Studio's viral-clone media.mjs and tool.mjs.
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { deflateSync } from "node:zlib";
+import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
+import { extractMajorVersion } from "../browser/preflight.js";
 import { recordFolder } from "../utils/projectRecords.js";
 
 const MAX_BUFFER = 1 << 30;
@@ -56,11 +58,14 @@ export function sumOf(terms: string[]): string {
   return `(${sumOf(terms.slice(0, half))})+(${sumOf(terms.slice(half))})`;
 }
 
+const STDERR_KEPT_OFF_THE_JSON_OUTPUT: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
+
 /** Runs ffmpeg and returns its stdout; `input` is piped to stdin. */
 export function runFfmpeg(args: string[], input?: Buffer, cwd?: string, timeout?: number): Buffer {
   return execFileSync(ffmpegBin(), [...FFMPEG_QUIET, ...args], {
     maxBuffer: MAX_BUFFER,
     windowsHide: true,
+    stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT,
     ...(input ? { input } : {}),
     ...(cwd ? { cwd } : {}),
     ...(timeout ? { timeout } : {}),
@@ -151,9 +156,33 @@ export function probeSeconds(path: string): number {
       "--",
       path,
     ],
-    { maxBuffer: MAX_BUFFER, windowsHide: true },
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: STDERR_KEPT_OFF_THE_JSON_OUTPUT },
   ).toString();
   return Number(text) || 0;
+}
+
+/** The kind of each stream in a file, in order: video, audio, subtitle, data, attachment. */
+export function streamTypes(path: string): string[] {
+  const bin = ffprobeBin();
+  return execFileSync(
+    bin,
+    [
+      "-v",
+      "error",
+      ...mediaInputArgs(bin, path),
+      "-show_entries",
+      "stream=codec_type",
+      "-of",
+      "csv=p=0",
+      "--",
+      path,
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  )
+    .toString()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 /**
@@ -355,17 +384,154 @@ export function readClip(clip: Clip, opts: Omit<ReadOptions, "start" | "seconds"
   return decode(clip.input, filters, w, h, gray, limit);
 }
 
+type PickOptions = Omit<ReadOptions, "start" | "seconds" | "fps" | "limit">;
+
 /** The frame shown at `t`, picked by its index: seeking by time can land a frame early or late. */
-export function readFrameAt(
+export function readFrameAt(info: VideoInfo, t: number, opts: PickOptions = {}): Frames {
+  return readPicked(info, [Math.min(info.frames - 1, frameAt(t, info.fps))], opts);
+}
+
+export function runsOf(ks: number[]): [first: number, last: number][] {
+  const out: [number, number][] = [];
+  for (const k of ks) {
+    const last = out.at(-1);
+    if (last && k === last[1] + 1) last[1] = k;
+    else out.push([k, k]);
+  }
+  return out;
+}
+
+export function readPicked(info: VideoInfo, ascending: number[], opts: PickOptions = {}): Frames {
+  const runs = runsOf(ascending);
+  const sought = readBySeeking(info, runs, opts);
+  if (sought) return sought;
+  const expr = sumOf(runs.map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)));
+  return readSelected(info, [], expr, ascending.length, opts);
+}
+
+function readSelected(
   info: VideoInfo,
-  t: number,
-  opts: Omit<ReadOptions, "start" | "seconds" | "fps"> = {},
+  seek: string[],
+  expr: string,
+  limit: number,
+  opts: PickOptions,
 ): Frames {
-  const k = Math.min(info.frames - 1, frameAt(t, info.fps));
-  return readClip(
-    { ...videoClip(info.path, 0, undefined, info), filters: [`select=eq(n\\,${k})`] },
-    { ...opts, limit: 1 },
+  const clip = videoClip(info.path, 0, undefined, info);
+  const input = [...seek, ...clip.input, ...passThrough(ffmpegBin())];
+  return readClip({ ...clip, input, filters: [`select=${expr}`] }, { ...opts, limit });
+}
+
+const syncFlags = new Map<string, string>();
+
+/** Keeps ffmpeg from filling the gaps between picked frames. 5.1 added `-fps_mode`, 9.0 removed `-vsync`. */
+export function passThrough(bin: string): string[] {
+  let flag = syncFlags.get(bin);
+  if (!flag) {
+    const said = execFileSync(bin, ["-version"], { windowsHide: true, stdio: "pipe" }).toString();
+    const [firstLine = ""] = said.split("\n", 1); // The next lines name the compiler's version.
+    flag = (extractMajorVersion(firstLine) ?? 9) < 9 ? "-vsync" : "-fps_mode";
+    syncFlags.set(bin, flag);
+  }
+  return [flag, "passthrough"];
+}
+
+const WORTH_A_SEEK_S = 2;
+/** Packets come in decode order: this many more hold every frame shown before the last pick. */
+const REORDER = 64;
+
+/**
+ * The runs read by one seek each, or undefined where reading through is as fast or a seek missed: a file without an
+ * index (MPEG-TS) can land late, so each run keeps only frames inside its own times and must find them all.
+ */
+export function readBySeeking(
+  info: VideoInfo,
+  runs: [first: number, last: number][],
+  opts: PickOptions = {},
+): Frames | undefined {
+  const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
+  if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
+  try {
+    const listed = trustedTimes(info, runs.at(-1)![1]);
+    if (!listed) return undefined;
+    const { times, start } = listed;
+    const before = (k: number) => {
+      if (k === 0) return times[0]! - 1;
+      return k < times.length ? (times[k - 1]! + times[k]!) / 2 : times[k - 1]! + 1;
+    };
+    const parts: Frames[] = [];
+    for (const [a, b] of runs) {
+      if (info.codec === "h264" && !landsOnWholePicture(info.path, before(a))) return undefined;
+      const seek = ["-copyts", "-ss", String(Math.max(0, before(a) - start))];
+      const inside = `between(t\\,${before(a)}\\,${before(b + 1)})`;
+      const part = readSelected(info, seek, inside, b - a + 1, opts);
+      if (part.frames.length !== b - a + 1) return undefined;
+      parts.push(part);
+    }
+    return { ...parts[0]!, frames: parts.flatMap((part) => part.frames) };
+  } catch {
+    return undefined; // Reading through answers instead, or fails with the reason.
+  }
+}
+
+/** The clip's frame times up to frame `last` at least, or undefined where an index in them may name another frame. */
+function trustedTimes(info: VideoInfo, last: number) {
+  const near = frameTimes(info.path, last + 1 + REORDER);
+  if (!near.seekable) return undefined;
+  if (!near.whole && !near.dropped && apart(near.times, 0.6 / info.avgFps)) return near;
+  const all = near.whole ? near : frameTimes(info.path);
+  return all.times.length === info.frames && apart(all.times, 0.1 / info.avgFps) ? all : undefined;
+}
+
+/** H.264 with intra-refresh marks places to start that are P frames, built up over the frames after them. */
+function landsOnWholePicture(path: string, at: number): boolean {
+  const out = execFileSync(
+    ffprobeBin(),
+    [
+      ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
+      ...["-select_streams", "v:0", "-show_entries", "frame=pict_type", "-of", "csv=p=0"],
+      ...["-read_intervals", `${Math.max(0, at)}%+#1`, "--", path],
+    ],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
   );
+  return out.toString().startsWith("I");
+}
+
+/** Hidden frames, fields and overlapping cuts put two packets at about one time, which shifts every later index. */
+const apart = (times: number[], least: number): boolean =>
+  times.every((time, k) => k === 0 || time - times[k - 1]! >= least);
+
+/** When each frame is shown, in order, from the first `most` packets; `dropped` when some of those are never shown. */
+function frameTimes(path: string, most?: number) {
+  const out = execFileSync(
+    ffprobeBin(),
+    [
+      ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
+      ...[
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time,flags:format=start_time,format_name",
+      ],
+      ...(most ? ["-read_intervals", `%+#${most}`] : []),
+      ...["-of", "json", "--", path],
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const read: {
+    packets?: { pts_time?: string; flags?: string }[];
+    format?: { start_time?: string; format_name?: string };
+  } = JSON.parse(out.toString());
+  const packets = read.packets ?? [];
+  const times = packets
+    .filter(({ flags }) => !flags?.includes("D"))
+    .map(({ pts_time }) => Number(pts_time))
+    .sort((a, b) => a - b);
+  const start = Number(read.format?.start_time ?? 0) || 0;
+  const dropped = times.length < packets.length;
+  const hasIndex = !read.format?.format_name?.startsWith("mpeg");
+  const startsOnKeyframe = !!packets[0]?.flags?.includes("K");
+  const seekable = hasIndex && startsOnKeyframe;
+  return { times, start, dropped, seekable, whole: !most || packets.length < most };
 }
 
 /** Frames of one ROI of a video file as raw RGB (or grey) bytes. */
@@ -413,8 +579,55 @@ export function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
   return s / (a.length || 1);
 }
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Buffer {
+  const chunk = Buffer.allocUnsafe(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, 4, "ascii");
+  chunk.set(data, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+  return chunk;
+}
+
+function encodePng(px: Uint8Array, w: number, h: number, gray: boolean): Buffer {
+  const rowBytes = w * (gray ? 1 : 3);
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || px.length < h * rowBytes)
+    throw new Error(`invalid PNG buffer: ${px.length} bytes for ${w}x${h}`);
+  const raw = Buffer.alloc(h * (rowBytes + 1));
+  for (let y = 0; y < h; y++)
+    raw.set(px.subarray(y * rowBytes, (y + 1) * rowBytes), y * (rowBytes + 1) + 1);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = gray ? 0 : 2;
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 /** Writes raw RGB (or grey) bytes as an image; the extension picks the format. */
 export function writeImage(path: string, px: Uint8Array, w: number, h: number, gray = false) {
+  if (extname(path).toLowerCase() === ".png") {
+    assertLiteralMediaOutput(path);
+    replaceFileAtomically(path, encodePng(px, w, h, gray));
+    return path;
+  }
   const header = Buffer.from(`${gray ? "P5" : "P6"}\n${w} ${h}\n255\n`);
   return ffmpegToFile(
     ["-y", "-f", gray ? "pgm_pipe" : "ppm_pipe", "-i", "-", "-frames:v", "1"],

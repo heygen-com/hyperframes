@@ -11,7 +11,9 @@ import { spawn, type ChildProcess } from "child_process";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ffmpegInputIndexes, withPublicOnlyProxy } from "./urlInput.js";
+import { ifMatchArgs, sourceRefusalWatcher } from "./sourceEtags.js";
 import { trackChildProcess } from "./processTracker.js";
+import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import {
   ManagedChildProcess,
   type ManagedChildProcessOutcome,
@@ -213,11 +215,37 @@ export function withFfmpegProgress<T>(onProgress: () => void, work: () => Promis
   return progressListener.run(onProgress, work);
 }
 
-export async function runFfmpeg(args: string[], opts?: RunFfmpegOptions): Promise<RunFfmpegResult> {
-  if (opts?.signal?.aborted) return { ...ABORTED_BEFORE_START };
+export function runFfmpeg(args: string[], opts?: RunFfmpegOptions): Promise<RunFfmpegResult> {
   const onProgress = progressListener.getStore();
+  return retrySpawnWhileLocked(getFfmpegBinary(), () => runFfmpegAttempt(args, opts, onProgress));
+}
+
+function runFfmpegAttempt(
+  args: string[],
+  opts: RunFfmpegOptions | undefined,
+  onProgress: (() => void) | undefined,
+): Promise<RunFfmpegResult> {
+  if (opts?.signal?.aborted) return Promise.resolve({ ...ABORTED_BEFORE_START });
+  return runFfmpegOnce(args, opts, onProgress);
+}
+
+function withIfMatch(args: string[]): string[] {
+  const inputFlags = new Set(ffmpegInputIndexes(args).map((at) => at - 1));
+  return args.flatMap((arg, at) =>
+    inputFlags.has(at) ? [...ifMatchArgs(args[at + 1]!), arg] : arg,
+  );
+}
+
+async function runFfmpegOnce(
+  callerArgs: string[],
+  opts: RunFfmpegOptions | undefined,
+  onProgress: (() => void) | undefined,
+): Promise<RunFfmpegResult> {
   // With a restricted page network, a URL input not declared by the render reaches only public hosts.
-  const proxying = withPublicOnlyProxy(args, ffmpegInputIndexes(args));
+  const args = withIfMatch(callerArgs);
+  const inputAt = ffmpegInputIndexes(args);
+  const noteRefusal = sourceRefusalWatcher(inputAt.map((at) => args[at]!));
+  const proxying = withPublicOnlyProxy(args, inputAt);
   const routed = proxying && (await proxying);
   let framesWritten = 0;
   let secondsWritten = 0;
@@ -235,6 +263,7 @@ export async function runFfmpeg(args: string[], opts?: RunFfmpegOptions): Promis
       inactivityTimeoutMs: opts?.timeout ?? DEFAULT_TIMEOUT,
       onStderr: (chunk) => {
         readStats(chunk);
+        noteRefusal?.(chunk);
         opts?.onStderr?.(chunk);
       },
     });

@@ -208,6 +208,16 @@ const GENERATED_HEADINGS = new Set([
 const FOOTER_MARKER = "{/* hf:generated-footer */}";
 
 /**
+ * Bracket the hand-written sections inside the Docs slot. docs/custom.css shows
+ * what sits between them under the preview as well, so a reader sees that prose
+ * on load instead of only after opening the Docs tab. They are markup, not
+ * content: the section parser skips them, so a regeneration never carries them
+ * forward as part of a hand-written section.
+ */
+const WRITTEN_START = "<div data-written-start />";
+const WRITTEN_END = "<div data-written-end />";
+
+/**
  * Every Catalog page ends with this section — required by `docs/AGENTS.md`
  * ("Task, guide, Studio, and Catalog pages end with a `## Related topics`
  * section"). Emitted last so the page literally ends with it; listed in
@@ -275,6 +285,7 @@ export function carriedSectionsFrom(pagePath: string): CarriedContent {
       continue;
     }
     if (line.trimStart().startsWith("```")) inFence = !inFence;
+    if (!inFence && (line.trim() === WRITTEN_START || line.trim() === WRITTEN_END)) continue;
     const match = !inFence && /^## (.+)$/.exec(line);
     if (match) {
       flush();
@@ -1078,7 +1089,7 @@ function detailOpening(
 }
 
 // fallow-ignore-next-line complexity
-function generateItemMdx(
+export function generateItemMdx(
   kind: ItemKind,
   manifest: RegistryItem,
   carried: CarriedContent = { sections: [], hasCustomUsage: false },
@@ -1090,6 +1101,7 @@ function generateItemMdx(
   const primaryTarget = primaryFileFor(manifest)?.target ?? `compositions/${manifest.name}.html`;
   const live = hasPayload(kind, manifest.name);
   const file = primarySource(kind, manifest);
+  const studioUrl = `https://hyperframes.studio/agent?send=1&src=docs-${kind}-${manifest.name}&prompt=${encodeURIComponent(`Make a video with the ${manifest.title} ${kind}`)}`;
 
   // `mode: frame` gives the page the full content width the stage and the Tune
   // panel need side by side. A frame page shows no title of its own, and Mintlify
@@ -1098,8 +1110,10 @@ function generateItemMdx(
   // HTML search engines read. A `<header>` element is dropped by Mintlify; a div keeps it.
   const lines: string[] = [
     "---",
-    `title: ${yamlString(manifest.title)}`,
-    `description: ${yamlString(manifest.description)}`,
+    // An optional seoTitle / seoDescription sets the search result; the H1, standfirst and nav label keep the short name.
+    `title: ${yamlString(manifest.seoTitle ?? manifest.title)}`,
+    ...(manifest.seoTitle ? [`sidebarTitle: ${yamlString(manifest.title)}`] : []),
+    `description: ${yamlString(manifest.seoDescription ?? manifest.description)}`,
     'mode: "frame"',
     "---",
     "",
@@ -1109,6 +1123,10 @@ function generateItemMdx(
     '<div className="hf-ve-static-head not-prose">',
     `  <h1>${mdxText(manifest.title)}</h1>`,
     `  <p>${mdxText(manifest.description)}</p>`,
+    '  <div className="mt-4 flex flex-wrap items-center gap-3">',
+    `    <a ${mdxStringAttribute("href", studioUrl)} className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>`,
+    `    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this ${kind} in the prompt · no credit card</span>`,
+    "  </div>",
     "</div>",
     "",
     ...detailOpening(kind, manifest, primaryTarget, live, Boolean(file)),
@@ -1172,7 +1190,9 @@ function generateItemMdx(
 
   // Sections a human added to the previously generated page, carried verbatim so
   // regenerating never silently deletes hand-written docs.
-  if (carried.sections.length > 0) lines.push(...carried.sections);
+  if (carried.sections.length > 0) {
+    lines.push(WRITTEN_START, "", ...carried.sections, WRITTEN_END, "");
+  }
 
   if (manifest.relatedSkill) {
     lines.push(`<Tip>Related skill: \`/${manifest.relatedSkill}\`</Tip>`, "");

@@ -6,6 +6,7 @@ import * as clack from "../ui/prompts.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { c } from "../ui/colors.js";
 import { DEFAULT_MODEL } from "../whisper/manager.js";
+import { captionPatchLines, type CaptionPatch } from "../whisper/normalize.js";
 import { trackTranscribeUnavailable } from "../telemetry/events.js";
 import {
   MIN_TIMEOUT_MS,
@@ -245,10 +246,8 @@ function reportRunFailure(
   if (err.code === "cancelled" || err.code === "caption_write_failed") {
     if (opts.json) console.log(JSON.stringify(jsonFailure("runtime_error", err.message)));
     else
-      spin?.stop(
-        err.code === "cancelled"
-          ? c.warn(terminalLines(err.message))
-          : c.error(terminalLines(err.message)),
+      failureShown(spin, (show) =>
+        err.code === "cancelled" ? c.warn(show(err.message)) : c.error(show(err.message)),
       );
     setCommandExitCode(err.code === "cancelled" ? 130 : 1);
     return;
@@ -256,9 +255,17 @@ function reportRunFailure(
   if (opts.json) {
     console.log(JSON.stringify(jsonFailure("runtime_error", err.message)));
   } else {
-    spin?.stop(c.error(`Transcription failed: ${terminalLines(err.message)}`));
+    failureShown(spin, (show) => c.error(`Transcription failed: ${show(err.message)}`));
   }
   failCommand(1, err.cause);
+}
+
+function failureShown(
+  spin: Spinner | null,
+  line: (show: (text: string) => string) => string,
+): void {
+  if (spin) spin.stop(line(terminalLines));
+  else printFailureLine(line);
 }
 
 // whisper-cpp is an optional prerequisite, not part of the CLI. When it is
@@ -292,15 +299,27 @@ function reportSidecar(to: CaptionFormat, wordCount: number, outPath: string): v
   );
 }
 
+function reportCaptionFiles(
+  patch: CaptionPatch,
+  wordCount: number,
+  { verb, sidecar }: { verb?: "imported"; sidecar?: boolean } = {},
+): void {
+  const nothing = patch.filled.length === 0 && patch.skipped.length === 0;
+  if (nothing && sidecar) return;
+  for (const line of captionPatchLines(wordCount, patch, verb))
+    console.log(c.dim(terminalText(line)));
+}
+
 function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | null): void {
   if (result.kind === "imported") {
-    const { format, wordCount, transcriptPath } = result;
+    const { format, wordCount, transcriptPath, captionFiles } = result;
     if (json) {
-      console.log(JSON.stringify({ ok: true, format, wordCount, transcriptPath }));
+      console.log(JSON.stringify({ ok: true, format, wordCount, captionFiles, transcriptPath }));
     } else {
       console.log(
         `${c.success("◇")}  Imported ${c.accent(String(wordCount))} words from ${c.accent(format)} format → ${c.accent("transcript.json")}`,
       );
+      reportCaptionFiles(captionFiles, wordCount, { verb: "imported" });
     }
     return;
   }
@@ -321,6 +340,7 @@ function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | n
         model: result.model,
         detectedLanguage: result.detectedLanguage,
         wordCount: result.wordCount,
+        captionFiles: result.captionFiles,
         durationSeconds: result.durationSeconds,
         speechOnsetSeconds: result.speechOnsetSeconds,
         transcriptPath: result.transcriptPath,
@@ -339,4 +359,5 @@ function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | n
     ),
   );
   if (captions) reportSidecar(captions.format, result.wordCount, captions.outputPath);
+  reportCaptionFiles(result.captionFiles, result.wordCount, { sidecar: Boolean(captions) });
 }

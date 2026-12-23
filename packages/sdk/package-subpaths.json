@@ -31,6 +31,12 @@
       "types": "./dist/adapters/iframe.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./adapters/sealed-iframe": {
+      "source": "./src/adapters/sealedIframe.ts",
+      "runtime": "./dist/adapters/sealedIframe.js",
+      "types": "./dist/adapters/sealedIframe.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./editing": {
       "source": "./src/editing/affordances.ts",
       "runtime": "./dist/editing/affordances.js",

@@ -11,7 +11,7 @@
  * `captureHdrResources.ts`.
  */
 
-import { readSync } from "fs";
+import { readFileSync, readSync } from "fs";
 import type { HdrFrameLease, HdrFrameWindows } from "./hdrFrameWindows.js";
 import { join } from "path";
 import {
@@ -20,6 +20,7 @@ import {
   type HdrTransfer,
   type ElementStackingInfo,
   type HfTransitionMeta,
+  type AlphaPlane,
   TRANSITIONS,
   captureAlphaPng,
   applyDomLayerMask,
@@ -29,14 +30,22 @@ import {
   blitRgb48leRegion,
   groupIntoLayers,
   blitRgb48leAffine,
+  splitRgba64le,
   parseTransformMatrix,
   convertTransfer,
   isVideoHiddenBeforeStreamStart,
 } from "@hyperframes/engine";
+import { mediaElementTime, sourceTimeAt, type RateSpec } from "@hyperframes/core";
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
-import { type HdrPerfCollector, timeHdrPhase, timeHdrPhaseAsync } from "./render/hdrPerf.js";
+import { formatCaptureFrameName } from "../utils/paths.js";
+import {
+  type HdrPerfCollector,
+  type HdrPerfTimingKey,
+  timeHdrPhase,
+  timeHdrPhaseAsync,
+} from "./render/hdrPerf.js";
 
 // ─── Diagnostic helpers ────────────────────────────────────────────────────
 
@@ -142,6 +151,23 @@ export interface TransitionRange extends HdrTransitionMeta {
   endFrame: number;
 }
 
+/** The page's shader transitions as film frame ranges, `endFrame` inclusive. */
+export async function readTransitionRanges(
+  page: CaptureSession["page"],
+  fps: number,
+  warn: (message: string, meta: Record<string, unknown>) => void,
+): Promise<TransitionRange[]> {
+  const meta = sanitizeTransitionMeta(
+    await page.evaluate((): unknown => window.__hf?.transitions ?? []),
+    warn,
+  );
+  return meta.map((t) => ({
+    ...t,
+    startFrame: Math.floor(t.time * fps),
+    endFrame: Math.ceil((t.time + t.duration) * fps),
+  }));
+}
+
 // ─── Video frame source ────────────────────────────────────────────────────
 
 /**
@@ -169,6 +195,32 @@ function cropRgb48le(
   return dst;
 }
 
+/** The element's affine transform, if any, and its rounded corners, if any. */
+function blitGeometry(el: { transform: string; borderRadius: [number, number, number, number] }) {
+  const rawMatrix = parseTransformMatrix(el.transform);
+  const br = el.borderRadius;
+  return {
+    matrix: rawMatrix && isAffineMatrix(rawMatrix) ? rawMatrix : null,
+    borderRadiusParam: br[0] > 0 || br[1] > 0 || br[2] > 0 || br[3] > 0 ? br : undefined,
+  };
+}
+
+function cropAlphaPlane(
+  src: AlphaPlane,
+  srcW: number,
+  cropX: number,
+  cropY: number,
+  cropW: number,
+  cropH: number,
+): AlphaPlane {
+  const dst = new Uint16Array(cropW * cropH);
+  for (let row = 0; row < cropH; row++) {
+    const from = (cropY + row) * srcW + cropX;
+    dst.set(src.subarray(from, from + cropW), row * cropW);
+  }
+  return dst;
+}
+
 /**
  * Blit a single HDR video layer onto an rgb48le canvas.
  *
@@ -184,8 +236,12 @@ export interface HdrVideoFrameSource {
   frameSize: number;
   readonly frameCount: number;
   scratch: Buffer;
-  /** The playable range is one source cycle and must wrap at its end. */
-  loop?: boolean;
+  /** Set for a video with alpha: its frames are rgba64le, split into this colour and alpha before the blit. */
+  alpha?: { colour: Buffer; plane: AlphaPlane };
+  /** A looping clip's source cycle: playback wraps after this many source seconds. */
+  loopSeconds?: number;
+  /** The clip's speed from its extraction start; a clip at normal speed may leave it out. */
+  playbackRate?: RateSpec;
   mediaStart?: number;
   videoStartSeconds?: number;
 }
@@ -206,11 +262,22 @@ export function resolveHdrVideoFrameIndex(
   startTime: number,
   fps: number,
   frameCount: number,
-  loop = false,
+  loopSeconds = 0,
+  playbackRate: RateSpec = 1,
 ): number | null {
-  const frameIndex = Math.round((time - startTime) * fps);
+  const localTime = time - startTime;
+  if (localTime < 0 || (playbackRate === 1 && !loopSeconds)) {
+    return clampFrameIndex(Math.round(localTime * fps), frameCount);
+  }
+  // Wrapped in source time and floored, as the SDR frame lookup does, so both exports show the same frame.
+  const sourceTime = sourceTimeAt(playbackRate, localTime);
+  const shownTime = loopSeconds ? sourceTime % loopSeconds : sourceTime;
+  return clampFrameIndex(Math.floor(mediaElementTime(shownTime) * fps), frameCount);
+}
+
+function clampFrameIndex(frameIndex: number, frameCount: number): number | null {
   if (frameIndex < 0 || frameCount < 1) return null;
-  return loop ? frameIndex % frameCount : Math.min(frameIndex, frameCount - 1);
+  return Math.min(frameIndex, frameCount - 1);
 }
 
 export async function blitHdrVideoLayer(
@@ -226,6 +293,8 @@ export async function blitHdrVideoLayer(
   sourceTransfer?: HdrTransfer,
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
+  alpha?: AlphaPlane,
+  canvasMask?: AlphaPlane,
 ): Promise<void> {
   const frameSource = hdrVideoFrameSources.get(el.id);
   const startTime = hdrStartTimes.get(el.id);
@@ -241,7 +310,8 @@ export async function blitHdrVideoLayer(
     startTime,
     fps,
     frameSource.frameCount,
-    frameSource.loop,
+    frameSource.loopSeconds,
+    frameSource.playbackRate,
   );
   if (effectiveIndex === null) return;
   const mediaTime = (frameSource.mediaStart ?? 0) + effectiveIndex / fps;
@@ -262,6 +332,8 @@ export async function blitHdrVideoLayer(
       sourceTransfer,
       targetTransfer,
       hdrPerf,
+      alpha,
+      canvasMask,
     );
   } finally {
     lease.release();
@@ -280,13 +352,20 @@ function blitScratchFrameWithoutYielding(
   sourceTransfer: HdrTransfer | undefined,
   targetTransfer: HdrTransfer | undefined,
   hdrPerf: HdrPerfCollector | undefined,
+  alpha: AlphaPlane | undefined,
+  canvasMask: AlphaPlane | undefined,
 ): void {
   try {
     const bytesRead = timeHdrPhase(hdrPerf, "hdrVideoReadDecodeMs", () =>
       readSync(lease.fd, frameSource.scratch, 0, frameSource.frameSize, lease.offset),
     );
     if (bytesRead !== frameSource.frameSize) return;
-    const hdrRgb = frameSource.scratch;
+    let hdrRgb = frameSource.scratch;
+    if (frameSource.alpha) {
+      splitRgba64le(frameSource.scratch, frameSource.alpha.colour, frameSource.alpha.plane);
+      hdrRgb = frameSource.alpha.colour;
+    }
+    const sourceAlpha = frameSource.alpha?.plane;
     const srcW = frameSource.width;
     const srcH = frameSource.height;
 
@@ -297,12 +376,10 @@ function blitScratchFrameWithoutYielding(
       );
     }
 
-    const rawMatrix = parseTransformMatrix(el.transform);
-    const matrix = rawMatrix && isAffineMatrix(rawMatrix) ? rawMatrix : null;
-
-    const br = el.borderRadius;
-    const hasBorderRadius = br[0] > 0 || br[1] > 0 || br[2] > 0 || br[3] > 0;
-    const borderRadiusParam = hasBorderRadius ? br : undefined;
+    const { matrix, borderRadiusParam } = blitGeometry(el);
+    // Chrome drew the mask with the element's opacity and corners already in it.
+    const opacity = canvasMask ? undefined : resolveBlitOpacity(el.opacity);
+    const radius = canvasMask ? undefined : borderRadiusParam;
 
     let blitX = el.x;
     let blitY = el.y;
@@ -351,8 +428,11 @@ function blitScratchFrameWithoutYielding(
           srcH,
           width,
           height,
-          resolveBlitOpacity(el.opacity),
-          borderRadiusParam,
+          opacity,
+          radius,
+          alpha,
+          sourceAlpha,
+          canvasMask,
         );
       } else if (clipped) {
         const croppedBuf = cropRgb48le(hdrRgb, srcW, srcH, blitSrcX, blitSrcY, blitW, blitH);
@@ -365,8 +445,11 @@ function blitScratchFrameWithoutYielding(
           blitH,
           width,
           height,
-          resolveBlitOpacity(el.opacity),
-          borderRadiusParam,
+          opacity,
+          radius,
+          alpha,
+          sourceAlpha && cropAlphaPlane(sourceAlpha, srcW, blitSrcX, blitSrcY, blitW, blitH),
+          canvasMask,
         );
       } else {
         blitRgb48leRegion(
@@ -378,8 +461,11 @@ function blitScratchFrameWithoutYielding(
           srcH,
           width,
           height,
-          resolveBlitOpacity(el.opacity),
-          borderRadiusParam,
+          opacity,
+          radius,
+          alpha,
+          sourceAlpha,
+          canvasMask,
         );
       }
     });
@@ -389,6 +475,25 @@ function blitScratchFrameWithoutYielding(
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+}
+
+/** Seek the page to `time` and run the optional before-capture hook. */
+export async function seekAndInject(
+  page: CaptureSession["page"],
+  time: number,
+  beforeCaptureHook: BeforeCaptureHook | null,
+  hdrPerf: HdrPerfCollector | undefined,
+  seekKey: HdrPerfTimingKey,
+  injectKey: HdrPerfTimingKey,
+): Promise<void> {
+  await timeHdrPhaseAsync(hdrPerf, seekKey, () =>
+    page.evaluate((t: number) => {
+      if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);
+    }, time),
+  );
+  if (beforeCaptureHook) {
+    await timeHdrPhaseAsync(hdrPerf, injectKey, () => beforeCaptureHook(page, time));
   }
 }
 
@@ -412,7 +517,7 @@ export interface HdrImageBuffer {
  * Image-equivalent of `blitHdrVideoLayer` — the buffer is pre-decoded and
  * static, so there's no time-based frame lookup or per-frame PNG read.
  */
-export function blitHdrImageLayer(
+function blitHdrImageLayer(
   canvas: Buffer,
   el: ElementStackingInfo,
   hdrImageBuffers: Map<string, HdrImageBuffer>,
@@ -423,6 +528,7 @@ export function blitHdrImageLayer(
   sourceTransfer?: HdrTransfer,
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
+  alpha?: AlphaPlane,
 ): void {
   const buf = hdrImageBuffers.get(el.id);
   if (!buf || el.opacity <= 0) {
@@ -443,12 +549,7 @@ export function blitHdrImageLayer(
         : buf.data,
     );
 
-    const rawMatrix = parseTransformMatrix(el.transform);
-    const matrix = rawMatrix && isAffineMatrix(rawMatrix) ? rawMatrix : null;
-
-    const br = el.borderRadius;
-    const hasBorderRadius = br[0] > 0 || br[1] > 0 || br[2] > 0 || br[3] > 0;
-    const borderRadiusParam = hasBorderRadius ? br : undefined;
+    const { matrix, borderRadiusParam } = blitGeometry(el);
 
     timeHdrPhase(hdrPerf, "hdrImageBlitMs", () => {
       if (matrix) {
@@ -462,6 +563,7 @@ export function blitHdrImageLayer(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else {
         blitRgb48leRegion(
@@ -475,6 +577,7 @@ export function blitHdrImageLayer(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       }
     });
@@ -543,6 +646,55 @@ export interface HdrCompositeContext {
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
   hdrPerf?: HdrPerfCollector;
+  /** Opaque PNGs of the window's frames, captured as this compositor would draw a frame with no transition. */
+  precapturedFramesDir?: string;
+}
+
+/** Draws window frame `index` from its precaptured PNG; false when there is none to draw from. */
+export function drawPrecapturedFrame(
+  ctx: HdrCompositeContext,
+  index: number,
+  canvas: Buffer,
+): boolean {
+  if (!ctx.precapturedFramesDir) return false;
+  const dir = ctx.precapturedFramesDir;
+  timeHdrPhase(ctx.hdrPerf, "precapturedDrawMs", () => {
+    const png = decodePng(readFileSync(join(dir, formatCaptureFrameName(index, "png"))));
+    if (png.width !== ctx.width || png.height !== ctx.height) {
+      throw new Error(
+        `precaptured frame ${index} is ${png.width}x${png.height}, the canvas ${ctx.width}x${ctx.height}`,
+      );
+    }
+    blitRgba8OverRgb48le(png.data, canvas, ctx.width, ctx.height, ctx.compositeTransfer);
+  });
+  if (ctx.hdrPerf) ctx.hdrPerf.precapturedFrames += 1;
+  return true;
+}
+
+/** What Chrome shows of an HDR video with a clip-path or mask: its stand-in image alone, read as an alpha plane. */
+async function captureHdrCoverage(
+  at: {
+    session: CaptureSession;
+    beforeCaptureHook: BeforeCaptureHook | null;
+    hdrPerf: HdrPerfCollector | undefined;
+    width: number;
+    height: number;
+  },
+  time: number,
+  id: string,
+  allElementIds: readonly string[],
+): Promise<AlphaPlane> {
+  const { session, beforeCaptureHook, hdrPerf, width, height } = at;
+  const { page } = session;
+  const hideIds = allElementIds.filter((other) => other !== id);
+  await seekAndInject(page, time, beforeCaptureHook, hdrPerf, "domLayerSeekMs", "domLayerInjectMs");
+  await applyDomLayerMask(page, [id], hideIds);
+  const png = await captureAlphaPng(page, width, height, session.options?.onScreenshotRetry);
+  await removeDomLayerMask(page, hideIds);
+  const { data } = decodePng(png);
+  const coverage: AlphaPlane = new Uint16Array(width * height);
+  for (let i = 0; i < coverage.length; i++) coverage[i] = (data[i * 4 + 3] ?? 0) * 257;
+  return coverage;
 }
 
 // ─── Per-frame compositor ──────────────────────────────────────────────────
@@ -582,6 +734,7 @@ export async function compositeHdrFrame(
   fullStacking: ElementStackingInfo[],
   elementFilter?: Set<string>,
   debugFrameIndex: number = -1,
+  alpha?: AlphaPlane,
 ): Promise<void> {
   const {
     log,
@@ -656,8 +809,17 @@ export async function compositeHdrFrame(
           imageTransfers.get(layer.element.id),
           hdrTargetTransfer,
           hdrPerf,
+          alpha,
         );
       } else {
+        const canvasMask = layer.element.clipOrMask
+          ? await captureHdrCoverage(
+              { session: domSession, beforeCaptureHook, hdrPerf, width, height },
+              time,
+              layer.element.id,
+              allElementIds,
+            )
+          : undefined;
         await blitHdrVideoLayer(
           canvas,
           layer.element,
@@ -671,6 +833,8 @@ export async function compositeHdrFrame(
           videoTransfers.get(layer.element.id),
           hdrTargetTransfer,
           hdrPerf,
+          alpha,
+          canvasMask,
         );
       }
       if (shouldLog) {
@@ -691,7 +855,16 @@ export async function compositeHdrFrame(
           const frameSource = hdrVideoFrameSources.get(layer.element.id);
           const startTime = hdrVideoStartTimes.get(layer.element.id) ?? 0;
           const localTime = time - startTime;
-          const frameNum = Math.floor(localTime * fps) + 1;
+          const frameIndex =
+            frameSource &&
+            resolveHdrVideoFrameIndex(
+              time,
+              startTime,
+              fps,
+              frameSource.frameCount,
+              frameSource.loopSeconds,
+              frameSource.playbackRate,
+            );
           log.info("[diag] hdr layer blit", {
             frame: debugFrameIndex,
             layerIdx,
@@ -701,7 +874,7 @@ export async function compositeHdrFrame(
             totalNonZero: after,
             startTime,
             localTime: localTime.toFixed(3),
-            hdrFrameNum: frameNum,
+            hdrFrameNum: frameIndex == null ? null : frameIndex + 1,
             dir: frameSource?.dir ?? null,
             frameCount: frameSource?.frameCount ?? null,
           });
@@ -745,18 +918,14 @@ export async function compositeHdrFrame(
       if (hdrPerf) hdrPerf.domLayerCaptures += 1;
 
       // 1. Seek GSAP to restore all animated properties from clean state
-      await timeHdrPhaseAsync(hdrPerf, "domLayerSeekMs", () =>
-        domSession.page.evaluate((t: number) => {
-          if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);
-        }, time),
+      await seekAndInject(
+        domSession.page,
+        time,
+        beforeCaptureHook,
+        hdrPerf,
+        "domLayerSeekMs",
+        "domLayerInjectMs",
       );
-
-      // 2. Run frame injector to set correct SDR video visibility
-      if (beforeCaptureHook) {
-        await timeHdrPhaseAsync(hdrPerf, "domLayerInjectMs", () =>
-          beforeCaptureHook(domSession.page, time),
-        );
-      }
 
       // 3. Install the mask (mass-hide stylesheet + inline-hide non-layer ids)
       await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>
@@ -765,7 +934,7 @@ export async function compositeHdrFrame(
 
       // 4. Screenshot
       const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
-        captureAlphaPng(domSession.page, width, height),
+        captureAlphaPng(domSession.page, width, height, domSession.options?.onScreenshotRetry),
       );
 
       // 5. Tear down the mask
@@ -778,7 +947,7 @@ export async function compositeHdrFrame(
         const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
         const alphaPixels = shouldLog ? countNonZeroAlpha(domRgba) : 0;
         timeHdrPhase(hdrPerf, "domBlitMs", () =>
-          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer),
+          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha),
         );
         if (shouldLog && debugDumpDir) {
           const after = countNonZeroRgb48(canvas);

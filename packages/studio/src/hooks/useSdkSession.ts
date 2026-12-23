@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { openComposition } from "@hyperframes/sdk";
-import type { Composition } from "@hyperframes/sdk";
+import { openComposition, type Composition } from "@hyperframes/sdk";
 import { isSelfWriteEcho } from "./sdkSelfWriteRegistry";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import { addExternalFileReloadListener } from "./externalFileReloadBus";
 import { whenPreviewBooted } from "../player/store/playerStore";
 import { studioApiFetch } from "../utils/studioApiFetch";
+import { applyReadFailure, reportSessionOpenError } from "./sdkSessionHelpers";
 
 /**
  * Why an optional project-file read produced no usable content. `stage: "read"`
@@ -222,6 +222,70 @@ async function readProjectFileOptional(
   return classifyProjectFileBody(data);
 }
 
+function publishCandidateSession(
+  refs: {
+    sessionOwners: WeakMap<Composition, SdkSessionOwner>;
+    ownedSessionRef: { current: OwnedSdkSession | null };
+    projectId: string | null;
+    activeCompPath: string | null;
+    reloadToken: number;
+    setOwnedSession: (value: OwnedSdkSession | null) => void;
+    triggerReload: () => void;
+  },
+  candidate: Composition,
+  expectedSession: Composition,
+  targetPath: string,
+): ReturnType<PublishSdkSession> {
+  const expectedOwner = refs.sessionOwners.get(expectedSession);
+  const current = refs.ownedSessionRef.current;
+  if (!isSessionOwnerActive(expectedOwner, refs.projectId, refs.activeCompPath, targetPath)) {
+    return "rejected-inactive-target";
+  }
+  if (!ownsExpectedSession(current, expectedOwner, expectedSession, refs.reloadToken)) {
+    refs.triggerReload();
+    return "rejected-active-target";
+  }
+  const next: OwnedSdkSession = { ...current, session: candidate };
+  refs.sessionOwners.set(candidate, current);
+  refs.ownedSessionRef.current = next;
+  refs.setOwnedSession(next);
+  if (current.session !== candidate) disposeSdkSession(current.session);
+  return "published";
+}
+
+interface OpenSessionContext {
+  projectId: string;
+  activeCompPath: string;
+  owner: SdkSessionOwner;
+  isCancelled: () => boolean;
+  isCurrent: () => boolean;
+  onReadFailure: (read: ProjectFileReadFailure) => void;
+  onResetErrors: () => void;
+  onInstall: (comp: Composition) => void;
+  onOpenError: (error: unknown) => void;
+}
+
+async function loadAndInstallSession(ctx: OpenSessionContext): Promise<void> {
+  try {
+    const booted = await whenPreviewBooted(ctx.projectId);
+    if (ctx.isCancelled() || !booted) return;
+    const read = await readProjectFileOptional(ctx.projectId, ctx.activeCompPath);
+    if (ctx.isCancelled()) return;
+    if (!read.ok) return ctx.onReadFailure(read);
+    ctx.onResetErrors();
+    const comp = await openComposition(read.content, { history: false });
+    if (ctx.isCancelled()) return disposeSdkSession(comp);
+    if (!ctx.isCurrent()) {
+      disposeSdkSession(comp);
+      trackStudioEvent("sdk_session_superseded", {});
+      return;
+    }
+    ctx.onInstall(comp);
+  } catch (error: unknown) {
+    if (!ctx.isCancelled()) ctx.onOpenError(error);
+  }
+}
+
 /**
  * Stage 7 Step 3a — SDK session wired to the active composition.
  *
@@ -386,26 +450,25 @@ export function useSdkSession(
     refreshedAbsentPathsRef.current.clear();
   }, [projectId]);
 
-  /**
-   * Update `unreachableProject`/`compositionMissing` for one failed read, and
-   * fire the once-per-path tree-refresh fallback on `absent`. Pulled out of
-   * the open effect's `.then` — the branching there was pushing that
-   * callback over the complexity threshold on its own.
-   */
-  function handleReadFailure(
+  const handleReadFailure = (
     read: ProjectFileReadFailure,
     forProjectId: string,
     forPath: string,
-  ): void {
-    const pathInTree = fileTreeLoaded ? fileTree.includes(forPath) : null;
-    setUnreachableProject(reportReadFailure(read, forProjectId, pathInTree));
-    setCompositionMissing(read.reason === "absent");
-    if (read.reason !== "absent") return;
-    const key = `${forProjectId}:${forPath}`;
-    if (refreshedAbsentPathsRef.current.has(key)) return;
-    refreshedAbsentPathsRef.current.add(key);
-    onAbsentRead?.(forPath);
-  }
+  ): void =>
+    applyReadFailure(
+      {
+        fileTree,
+        fileTreeLoaded,
+        refreshedAbsentPaths: refreshedAbsentPathsRef.current,
+        reportFailure: reportReadFailure,
+        setUnreachableProject,
+        setCompositionMissing,
+        onAbsentRead,
+      },
+      read,
+      forProjectId,
+      forPath,
+    );
 
   useEffect(
     () =>
@@ -445,77 +508,38 @@ export function useSdkSession(
       generation,
     };
 
-    // Parsing the source for editing takes the main thread for hundreds of ms on a large film;
-    // the first frame and play do not need it, so it waits for the live preview to boot.
-    whenPreviewBooted(projectId)
-      .then((booted) =>
-        cancelled || !booted ? null : readProjectFileOptional(projectId, activeCompPath),
-      )
-      .then(async (read) => {
-        if (!read || cancelled) return;
-        if (!read.ok) {
-          handleReadFailure(read, projectId, activeCompPath);
-          return;
-        }
+    void loadAndInstallSession({
+      projectId,
+      activeCompPath,
+      owner,
+      isCancelled: () => cancelled,
+      isCurrent: () =>
+        isSessionOwnerCurrent(
+          owner,
+          generationRef.current,
+          projectIdRef.current,
+          activeCompPathRef.current,
+          reloadTokenRef.current,
+        ),
+      onReadFailure: (read) => handleReadFailure(read, projectId, activeCompPath),
+      onResetErrors: () => {
         setUnreachableProject(null);
         setCompositionMissing(false);
-        const content = read.content;
-        // No persist queue: Studio's writeProjectFile (via sdkCutover's
-        // persistSdkSerialize) is the SINGLE writer. Wiring the SDK persist
-        // queue too would double-write the file (queue auto-writes on every
-        // 'change' AND Studio writes explicitly) and race on disk; it would
-        // also write the full active-composition serialization to the fixed
-        // persistPath even when an edit targeted a sub-composition file.
-        // Studio's editHistory is the authoritative undo stack — SDK history
-        // is unused dead weight here (forceReloadSdkSession discards it on undo).
-        const comp = await openComposition(content, { history: false });
-        // Cleanup may have fired while openComposition was awaited; dispose immediately.
-        if (cancelled) {
-          disposeSdkSession(comp);
-          return;
-        }
-        if (
-          !isSessionOwnerCurrent(
-            owner,
-            generationRef.current,
-            projectIdRef.current,
-            activeCompPathRef.current,
-            reloadTokenRef.current,
-          )
-        ) {
-          disposeSdkSession(comp);
-          // Not a failure: project/path/reloadToken moved on while this open was
-          // in flight, and the effect that owns the new identity already opened
-          // (or is opening) its own session. Emitting this as `sdk_session_unavailable`
-          // counted a benign race as a broken precondition on the cutover dashboard.
-          trackStudioEvent("sdk_session_superseded", {});
-          return;
-        }
+      },
+      onInstall: (comp) => {
         const displaced = ownedSessionRef.current;
         const installed = { ...owner, session: comp };
         sessionOwnersRef.current.set(comp, owner);
         ownedSessionRef.current = installed;
         setOwnedSession(installed);
         if (displaced && displaced.session !== comp) disposeSdkSession(displaced.session);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled && generationRef.current === generation) {
-          setOwnedSession(null);
-          // openComposition threw (unparseable composition, OOM) — same total
-          // bypass as the read failure above, but this one is a real defect
-          // rather than a missing file. Carry the message; it is the only clue.
-          //
-          // A rejected read no longer reaches here: `readProjectFileOptional`
-          // catches its own fetch rejection and answers `reason: "network"`, so
-          // this stage now means what it says. Before that, every event in this
-          // bucket was a network error wearing a parser's label.
-          trackStudioEvent("sdk_session_unavailable", {
-            stage: "open",
-            error_name: error instanceof Error ? error.name : typeof error,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
+      },
+      onOpenError: (error) => {
+        if (generationRef.current !== generation) return;
+        setOwnedSession(null);
+        reportSessionOpenError(error);
+      },
+    });
 
     return () => {
       cancelled = true;
@@ -538,33 +562,24 @@ export function useSdkSession(
   }, [projectId, activeCompPath, reloadToken]);
 
   const forceReload = useCallback(() => setReloadToken((t) => t + 1), []);
-  const publish = useCallback<PublishSdkSession>(({ candidate, expectedSession, targetPath }) => {
-    const expectedOwner = sessionOwnersRef.current.get(expectedSession);
-    const current = ownedSessionRef.current;
-    if (
-      !isSessionOwnerActive(
-        expectedOwner,
-        projectIdRef.current,
-        activeCompPathRef.current,
+  const publish = useCallback<PublishSdkSession>(
+    ({ candidate, expectedSession, targetPath }) =>
+      publishCandidateSession(
+        {
+          sessionOwners: sessionOwnersRef.current,
+          ownedSessionRef,
+          projectId: projectIdRef.current,
+          activeCompPath: activeCompPathRef.current,
+          reloadToken: reloadTokenRef.current,
+          setOwnedSession,
+          triggerReload: () => setReloadToken((t) => t + 1),
+        },
+        candidate,
+        expectedSession,
         targetPath,
-      )
-    ) {
-      return "rejected-inactive-target";
-    }
-    if (!ownsExpectedSession(current, expectedOwner, expectedSession, reloadTokenRef.current)) {
-      // The durable write won, but another session was installed for this same
-      // path before publication. Its self-write echo will be suppressed, so
-      // explicitly re-open it from disk instead of leaving it stale.
-      setReloadToken((t) => t + 1);
-      return "rejected-active-target";
-    }
-    const next: OwnedSdkSession = { ...current, session: candidate };
-    sessionOwnersRef.current.set(candidate, current);
-    ownedSessionRef.current = next;
-    setOwnedSession(next);
-    if (current.session !== candidate) disposeSdkSession(current.session);
-    return "published";
-  }, []);
+      ),
+    [],
+  );
   const session =
     ownedSession?.projectId === projectId &&
     ownedSession.path === activeCompPath &&

@@ -22,14 +22,18 @@ const PARAM_VALUE = /^[\w.:-]{1,64}$/;
 export const PAUSED_FRAME_BYTES = 128 * 1024 * 1024;
 /** The most sources one decode may name. */
 export const PAUSED_FRAME_SOURCES = 4;
+/** The largest requested decode width a frame may ask for, matching the proxy size ladder. */
+const PAUSED_FRAME_MAX_WIDTH = 8192;
 
 export interface PausedFrameAsk {
   path: string;
   params: Record<string, string>;
   time: number;
-  /** Hints from the frame: they shape decode timing, never what is read. */
+  /** Hints from the frame: they shape decode timing and size, never what is read. */
   frameRate?: number;
   variableFrameRate?: boolean;
+  seekMode?: "drag" | "commit";
+  maxWidth?: number;
 }
 
 export interface PausedFrameImage {
@@ -67,11 +71,37 @@ function parseParams(value: unknown): Record<string, string> | null {
   return valid ? (Object.fromEntries(entries) as Record<string, string>) : null;
 }
 
-function withHints<T extends object>(target: T, from: Record<string, unknown>): T {
-  const hinted: T & { frameRate?: number; variableFrameRate?: boolean } = target;
+function isSeekMode(value: unknown): value is "drag" | "commit" {
+  return value === "drag" || value === "commit";
+}
+
+function isMaxWidth(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= PAUSED_FRAME_MAX_WIDTH
+  );
+}
+
+function withHints<T extends object>(target: T, from: Record<string, unknown>): T | null {
+  const hinted: T & {
+    frameRate?: number;
+    variableFrameRate?: boolean;
+    seekMode?: "drag" | "commit";
+    maxWidth?: number;
+  } = target;
   if (finite(from.frameRate) && from.frameRate > 0) hinted.frameRate = from.frameRate;
   if (typeof from.variableFrameRate === "boolean")
     hinted.variableFrameRate = from.variableFrameRate;
+  if (from.seekMode !== undefined) {
+    if (!isSeekMode(from.seekMode)) return null;
+    hinted.seekMode = from.seekMode;
+  }
+  if (from.maxWidth !== undefined) {
+    if (!isMaxWidth(from.maxWidth)) return null;
+    hinted.maxWidth = from.maxWidth;
+  }
   return hinted;
 }
 
@@ -112,6 +142,11 @@ export function pausedFrameAsk(request: PausedVideoFrameRequest): PausedFrameAsk
   const ask: PausedFrameAsk = { path: url.pathname, params, time: request.time };
   if (facts?.frameRate) ask.frameRate = facts.frameRate;
   if (facts?.variableFrameRate !== undefined) ask.variableFrameRate = facts.variableFrameRate;
+  if (isSeekMode(request.seekMode)) ask.seekMode = request.seekMode;
+  if (request.maxWidth !== undefined && finite(request.maxWidth)) {
+    const rounded = Math.round(request.maxWidth);
+    if (isMaxWidth(rounded)) ask.maxWidth = rounded;
+  }
   return ask;
 }
 

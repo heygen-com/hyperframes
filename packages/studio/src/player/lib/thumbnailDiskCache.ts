@@ -1,3 +1,4 @@
+import { withoutRevision } from "./mediaRevision";
 import type { SourceInfo } from "./thumbnailSourcePool";
 
 /** A video as the server serves it now: its URL and the ETag of this version of its file. */
@@ -27,19 +28,21 @@ const dropped = new Set<string>();
 const sourcesThisTabMovedOn = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let warned = false;
+const unsettledWrites = new Set<Promise<unknown>>();
 
 const available = () => typeof caches !== "undefined" && typeof crypto?.subtle !== "undefined";
 
 /** Disk is a shortcut, never a reason a thumbnail fails: a broken store says so once and is skipped. */
-async function quietly<T>(work: () => Promise<T>): Promise<T | undefined> {
-  if (!available()) return undefined;
-  try {
-    return await work();
-  } catch (error) {
+function quietly<T>(work: () => Promise<T>): Promise<T | undefined> {
+  if (!available()) return Promise.resolve(undefined);
+  const done = work().catch((error: unknown) => {
     if (!warned) console.warn("[Studio] timeline thumbnails stay in memory:", error);
     warned = true;
     return undefined;
-  }
+  });
+  unsettledWrites.add(done);
+  void done.finally(() => unsettledWrites.delete(done));
+  return done;
 }
 
 async function digest(text: string): Promise<string> {
@@ -49,8 +52,10 @@ async function digest(text: string): Promise<string> {
   return Array.from(bytes.subarray(0, 12), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const sourceKeyOf = (source: string) => digest(withoutRevision(source));
+
 const cacheNameOf = async ({ source, etag }: StoredSource) =>
-  `${CACHE_PREFIX}${await digest(source)}:${await digest(etag)}`;
+  `${CACHE_PREFIX}${await sourceKeyOf(source)}:${await digest(etag)}`;
 
 function savedIndex(): Index | undefined {
   try {
@@ -93,15 +98,18 @@ function mergedIndex(): Index {
   return mine;
 }
 
+function saveIndex(): void {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  try {
+    localStorage.setItem(INDEX_KEY, JSON.stringify(mergedIndex()));
+  } catch {
+    // expected: storage refused; the caches still hold the frames, only their order of use is lost
+  }
+}
+
 function saveIndexSoon(): void {
-  saveTimer ??= setTimeout(() => {
-    saveTimer = undefined;
-    try {
-      localStorage.setItem(INDEX_KEY, JSON.stringify(mergedIndex()));
-    } catch {
-      // expected: storage refused; the caches still hold the frames, only their order of use is lost
-    }
-  }, 1000);
+  saveTimer ??= setTimeout(saveIndex, 1000);
 }
 
 function used(name: string, addedBytes = 0): void {
@@ -113,10 +121,11 @@ function used(name: string, addedBytes = 0): void {
 /** The version stored for `source`, when one conditional one-byte read says the server still has it (304). */
 export const storedVersion = (source: string) =>
   quietly(async (): Promise<StoredSource | undefined> => {
-    const etag = loadIndex().etags[await digest(source)];
+    const etag = loadIndex().etags[await sourceKeyOf(source)];
     if (!etag) return undefined;
     // oxlint-disable-next-line no-restricted-globals -- one validation read, on the media's own route like mediabunny's
     const response = await fetch(source, {
+      cache: "no-store",
       headers: { Range: "bytes=0-0", "If-None-Match": etag },
     });
     await response.body?.cancel();
@@ -126,7 +135,7 @@ export const storedVersion = (source: string) =>
 /** Records the version the server now has, dropping what was stored for the source's earlier versions. */
 export const rememberVersion = (stored: StoredSource) =>
   quietly(async () => {
-    const key = await digest(stored.source);
+    const key = await sourceKeyOf(stored.source);
     const saved = loadIndex();
     if (saved.etags[key] === stored.etag) return;
     saved.etags[key] = stored.etag;
@@ -210,6 +219,11 @@ async function dropLeastUsed(budgetBytes: number): Promise<void> {
     total -= bytes;
   }
   saveIndexSoon();
+}
+
+export async function storedThumbnailsSettledForTests(): Promise<void> {
+  while (unsettledWrites.size > 0) await Promise.all(unsettledWrites);
+  if (saveTimer !== undefined) saveIndex();
 }
 
 /** Tests only: forget the in-memory index and any pending save. */

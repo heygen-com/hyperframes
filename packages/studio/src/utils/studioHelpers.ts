@@ -36,8 +36,9 @@ export function getTimelineElementLabel(element: TimelineElement): string {
   return element.label || element.id || element.tag;
 }
 
-export function deletedNotice(label: string, count: number): string {
-  return `Deleted ${label}. Undo (${keyHint("undo")}) restores ${count === 1 ? "it" : "them"}.`;
+export function deletedNotice(label: string, count: number, rippled = false): string {
+  const closed = rippled ? " Ripple closed the gap." : "";
+  return `Deleted ${label}.${closed} Undo (${keyHint("undo")}) restores ${count === 1 ? "it" : "them"}.`;
 }
 
 function normalizeProjectAssetPath(value: string): string {
@@ -113,21 +114,13 @@ export function shouldIgnoreHistoryShortcut(target: EventTarget | null): boolean
   return isTypingTarget(target);
 }
 
-function getHistoryShortcutLabel(action: "undo" | "redo"): string {
-  const isMac =
-    typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-  const modifier = isMac ? "Cmd" : "Ctrl";
-  return action === "undo" ? `${modifier}+Z` : `${modifier}+Shift+Z`;
-}
-
-/** The Undo / Redo tooltip: the shortcut always, the last action's name when there is one. */
+/** The Undo / Redo tooltip label: the verb, and the last action's name when there is one. */
 export function historyTooltipLabel(
   action: "undo" | "redo",
   lastAction: string | null | undefined,
 ): string {
-  const shortcut = getHistoryShortcutLabel(action);
   const verb = action === "undo" ? "Undo" : "Redo";
-  return lastAction ? `${verb} ${lastAction} (${shortcut})` : `${verb} (${shortcut})`;
+  return lastAction ? `${verb} ${lastAction}` : verb;
 }
 
 export type ElementMatchSelection = Pick<

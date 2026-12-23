@@ -23,7 +23,7 @@ import {
   standInHandle,
 } from "./previewSelection";
 
-async function describeAll(
+export async function describeAll(
   iframe: HTMLIFrameElement,
   handles: readonly string[],
   priority: ReadPriority = "now",
@@ -67,18 +67,18 @@ function layerItem(
 }
 
 /**
- * `collectDomEditLayerItems` over the frame's runtime; null when it cannot answer. `missingGroup`
- * says the drilled-into group is gone from the frame, as after a reload, and lists nothing.
+ * `collectDomEditLayerItems` over the frame's runtime; null when it cannot answer. `missingGroup`: the
+ * drilled-into group left the frame, as on a reload. `incomplete`: the read hit its page limit with layers left.
  */
 export async function collectPreviewLayerItems(
   iframe: HTMLIFrameElement,
   options: Pick<DomEditContextOptions, "activeCompositionPath" | "activeGroupElement">,
   maxItems = Number.POSITIVE_INFINITY,
   priority: ReadPriority = "now",
-): Promise<{ items: DomEditLayerItem[]; missingGroup: boolean } | null> {
+): Promise<{ items: DomEditLayerItem[]; missingGroup: boolean; incomplete: boolean } | null> {
   const group = options.activeGroupElement && standInHandle(options.activeGroupElement);
-  const reply = await previewLayers(iframe, group ?? undefined, 0, priority);
-  const layers = reply?.layers.slice(0, maxItems) ?? [];
+  const reply = await pagedPreviewLayers(iframe, group ?? undefined, maxItems, priority);
+  const layers = reply?.layers ?? [];
   const described =
     reply &&
     (await describeAll(
@@ -91,7 +91,7 @@ export async function collectPreviewLayerItems(
     const element = described[index];
     return element ? [layerItem(iframe, layer, element, options.activeCompositionPath)] : [];
   });
-  return { items, missingGroup: reply.missingGroup };
+  return { items, missingGroup: reply.missingGroup, incomplete: reply.incomplete };
 }
 
 export const collectPreviewLayerRows = (
@@ -103,40 +103,30 @@ export const collectPreviewLayerRows = (
 // A bound on the pages one read follows, so a frame that never stops paging cannot hold it open.
 const MAX_LAYER_PAGES = 64;
 
-/** Every layer the frame lists, page by page past its per-reply cap; null when it cannot answer. */
-async function allPreviewLayers(
+/** Up to `maxItems` of the layers the frame lists, page by page past its per-reply cap; null when it cannot answer. */
+async function pagedPreviewLayers(
   iframe: HTMLIFrameElement,
-  priority: ReadPriority = "now",
-): Promise<EditingLayer[] | null> {
+  group: string | undefined,
+  maxItems: number,
+  priority: ReadPriority,
+): Promise<{ layers: EditingLayer[]; missingGroup: boolean; incomplete: boolean } | null> {
   const layers: EditingLayer[] = [];
-  for (let page = 0; page < MAX_LAYER_PAGES; page += 1) {
-    const reply = await previewLayers(iframe, undefined, layers.length, priority);
+  let missingGroup = false;
+  let more = false;
+  for (let page = 0; page < MAX_LAYER_PAGES && layers.length < maxItems; page += 1) {
+    const reply = await previewLayers(iframe, group, layers.length, priority);
     if (!reply) return null;
+    missingGroup ||= reply.missingGroup;
     layers.push(...reply.layers);
-    if (!reply.truncated || !reply.layers.length) break;
+    more = reply.truncated && reply.layers.length > 0;
+    if (!more) break;
   }
-  return layers;
+  const incomplete = more && layers.length < maxItems;
+  return { layers: layers.slice(0, maxItems), missingGroup, incomplete };
 }
 
-export async function collectAllPreviewLayerItems(
-  iframe: HTMLIFrameElement,
-  activeCompositionPath: string | null,
-  priority: ReadPriority = "now",
-): Promise<DomEditLayerItem[] | null> {
-  const layers = await allPreviewLayers(iframe, priority);
-  const described =
-    layers &&
-    (await describeAll(
-      iframe,
-      layers.map((layer) => layer.handle),
-      priority,
-    ));
-  if (!layers || !described) return null;
-  return layers.flatMap((layer, index) => {
-    const element = described[index];
-    return element ? [layerItem(iframe, layer, element, activeCompositionPath)] : [];
-  });
-}
+export const allPreviewLayers = async (iframe: HTMLIFrameElement, priority: ReadPriority = "now") =>
+  (await pagedPreviewLayers(iframe, undefined, Number.POSITIVE_INFINITY, priority))?.layers ?? null;
 
 /** `getFamily` for a stand-in, read from its frame; null when the frame cannot say. */
 export async function previewStackingFamily(

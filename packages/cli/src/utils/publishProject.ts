@@ -12,8 +12,9 @@ import {
   statSync,
 } from "node:fs";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { queryIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
 import AdmZip from "adm-zip";
-import type { Ignore } from "ignore";
+import ignore, { type Ignore } from "ignore";
 import { projectIgnore } from "@hyperframes/lint";
 import { isNonRelativeUrl, isPathInside, rewriteSrcsetUrls, terminalText } from "@hyperframes/core";
 import { cssUrlMatches, replaceMatches } from "@hyperframes/parsers/css-url-scans";
@@ -49,10 +50,19 @@ import {
   decodeTextHonoringBom,
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
-import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  isUnresolvedAssetPath,
+  projectAssetExists,
+  namesAnotherNetworkRoot,
+} from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
+const AGENT_INSTRUCTION_FILES = ["/AGENTS.md", "/CLAUDE.md", "/GEMINI.md"];
+
+function publishIgnore(projectDir: string): Ignore {
+  return ignore().add(AGENT_INSTRUCTION_FILES).add(projectIgnore(projectDir));
+}
 const PUBLISH_CONTENT_TYPE = "application/zip";
 const PUBLISH_METADATA_TIMEOUT_MS = 30_000;
 const PUBLISH_UPLOAD_MIN_TIMEOUT_MS = 120_000;
@@ -322,12 +332,12 @@ export function uploadTimeoutMs(byteLength: number): number {
   );
 }
 
-// Absolute, non-negotiable exclusions only — anything a `.hyperframesignore`
-// negation rule should be able to override (including dot-prefixed paths;
-// see projectIgnore) must go through the ignore matcher instead of
-// short-circuiting here.
+// Names the walk skips whole; a file the film names is judged by referencedFileLeftOut instead. A POSIX name
+// holding a backslash is one: its key would read it as "/" and climb out (Windows names never hold one).
+// Anything a `.hyperframesignore` negation should be able to override (dot-prefixed paths too; see
+// projectIgnore) must go through the ignore matcher instead of short-circuiting here.
 function shouldIgnoreSegment(segment: string): boolean {
-  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment);
+  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment) || segment.includes("\\");
 }
 
 const UNREADABLE_CODES = new Map<string, UnreadableCause>([
@@ -431,7 +441,7 @@ function reportUnreadable(
   }
 }
 
-const EXT_ASSETS_PREFIX = "_ext";
+export const EXT_ASSETS_PREFIX = "_ext";
 
 /** Files whose text a reference rewrite or scan reads; they are always staged in memory. */
 export const TEXT_FILE_EXTS = /\.(html?|css|m?js|cjs|json|svg|xml|txt)$/i;
@@ -449,7 +459,7 @@ export function stagedSize(file: StagedFile): number {
   return Buffer.isBuffer(file) ? file.byteLength : file.size;
 }
 
-function assertSame(file: DiskFile, now: Stats | undefined): void {
+export function assertSame(file: DiskFile, now: Stats | undefined): void {
   if (now?.size !== file.size || now.mtimeMs !== file.mtimeMs) {
     throw new Error(`${file.absPath} changed on disk while it was being prepared. Run it again.`);
   }
@@ -494,7 +504,6 @@ interface ExternalAssetContext {
   fileContents: Map<string, StagedFile>;
   onDiskMinBytes: number;
   externalMap: Map<string, string>;
-  usedArchivePaths: Set<string>;
   leftOut: Set<string>;
   notApproved: Set<string>;
   onLeftOut?: OnLeftOut;
@@ -524,11 +533,13 @@ function addExternalAsset(
   const stripped = rel.replace(/^(?:\.\.\/)+/, "");
   let archivePath = archiveKey(`${EXT_ASSETS_PREFIX}/${stripped}`);
 
-  if (ctx.usedArchivePaths.has(archivePath)) {
+  const onDisk = projectAssetExists(ctx.absProjectDir);
+  const occupied = (key: string) => ctx.fileContents.has(key) || onDisk(key);
+  if (occupied(archivePath)) {
     const ext = posix.extname(archivePath);
     const base = archivePath.slice(0, archivePath.length - ext.length);
     let i = 2;
-    while (ctx.usedArchivePaths.has(`${base}_${i}${ext}`)) i++;
+    while (occupied(`${base}_${i}${ext}`)) i++;
     archivePath = `${base}_${i}${ext}`;
   }
 
@@ -539,17 +550,11 @@ function addExternalAsset(
   }
   ctx.fileContents.set(archivePath, staged.value);
   ctx.externalMap.set(absPath, archivePath);
-  ctx.usedArchivePaths.add(archivePath);
   return archivePath;
 }
 
 function staysOut(ctx: ExternalAssetContext, rel: string): boolean {
-  return (
-    !rel ||
-    ctx.fileContents.has(rel) ||
-    ctx.walkedLeftOut.has(rel) ||
-    rel.split("/").some(shouldIgnoreSegment)
-  );
+  return !rel || ctx.fileContents.has(rel) || ctx.walkedLeftOut.has(rel);
 }
 
 const loadableReference = (absProjectDir: string, absPath: string): boolean =>
@@ -803,11 +808,13 @@ function tryResolveExternal(
 export type HtmlAttributeResolver = (
   rawValue: string,
   referrerAbsDir: string,
-  ref?: { attr: string; tag: string },
+  ref?: { attr: string; tag: string; inTemplate: boolean },
 ) => string | null;
 
 function referenceFrom(entryPath: string, target: string): string {
-  return isNonRelativeUrl(target) ? target : posix.relative(posix.dirname(entryPath), target);
+  if (isNonRelativeUrl(target)) return target;
+  const [path, suffix] = splitPathSuffix(target);
+  return posix.relative(posix.dirname(entryPath), path) + suffix;
 }
 
 export function rewriteCssUrls(
@@ -830,10 +837,18 @@ interface RewriteHtmlAttributesOptions {
   /** Attributes to inspect (default: src + href, matching the external-asset
    * localization use case below). */
   attrs?: string[];
-  /** CSS selector narrowing which elements are inspected (default: derived
-   * from `attrs`, e.g. `"[src], [href]"`). Callers that only care about one
-   * tag (e.g. `<video>`) pass something like `"video[src]"`. */
+  /** Narrow by tag only. Linkedom preserves authored attribute casing. */
   selector?: string;
+}
+
+// Linkedom preserves the spelling of HTML attributes, so CSS attribute selectors miss mixed-case names.
+export function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
+  for (const el of queryIncludingTemplates(document, selector)) {
+    for (const name of el.getAttributeNames()) {
+      const attr = name.toLowerCase();
+      if (attrs.includes(attr)) yield { el, name, attr, value: el.getAttribute(name) ?? "" };
+    }
+  }
 }
 
 /**
@@ -853,17 +868,22 @@ export function rewriteHtmlAttributes(
   options: RewriteHtmlAttributesOptions = {},
 ): boolean {
   const attrs = options.attrs ?? ["src", "href"];
-  const selector = options.selector ?? attrs.map((attr) => `[${attr}]`).join(", ");
   let modified = false;
-  for (const el of document.querySelectorAll(selector)) {
-    for (const attr of attrs) {
-      const val = (el.getAttribute(attr) || "").trim();
-      if (!val) continue;
-      const target = resolveTarget(val, referrerAbsDir, { attr, tag: el.localName });
-      if (!target) continue;
-      el.setAttribute(attr, referenceFrom(entryPath, target));
-      modified = true;
-    }
+  for (const { el, name, attr, value } of matchingHtmlAttributes(
+    document,
+    attrs,
+    options.selector,
+  )) {
+    const val = value.trim();
+    if (!val) continue;
+    const target = resolveTarget(val, referrerAbsDir, {
+      attr,
+      tag: el.localName,
+      inTemplate: !!el.closest("template"),
+    });
+    if (!target) continue;
+    el.setAttribute(name, referenceFrom(entryPath, target));
+    modified = true;
   }
   return modified;
 }
@@ -875,7 +895,7 @@ export function rewriteStyleBlocks(
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const styleEl of document.querySelectorAll("style")) {
+  for (const styleEl of queryIncludingTemplates(document, "style")) {
     const css = styleEl.textContent || "";
     if (!css.includes("url(")) continue;
     const result = rewriteCssUrls(css, referrerAbsDir, entryPath, resolveTarget);
@@ -884,34 +904,32 @@ export function rewriteStyleBlocks(
       modified = true;
     }
   }
-  for (const el of document.querySelectorAll("[style]")) {
-    const style = el.getAttribute("style") || "";
+  for (const { el, name, value: style } of matchingHtmlAttributes(document, ["style"])) {
     if (!style.includes("url(")) continue;
     const result = rewriteCssUrls(style, referrerAbsDir, entryPath, resolveTarget);
     if (result.modified) {
-      el.setAttribute("style", result.css);
+      el.setAttribute(name, result.css);
       modified = true;
     }
   }
   return modified;
 }
 
-function rewriteHtmlSrcsets(
+export function rewriteHtmlSrcsets(
   document: Document,
   referrerAbsDir: string,
   entryPath: string,
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const el of document.querySelectorAll("[srcset]")) {
-    const srcset = el.getAttribute("srcset");
+  for (const { el, name, value: srcset } of matchingHtmlAttributes(document, ["srcset"])) {
     if (!srcset) continue;
     const rewritten = rewriteSrcsetUrls(srcset, (url) => {
       const target = resolveTarget(url, referrerAbsDir);
       return target ? referenceFrom(entryPath, target) : url;
     });
     if (rewritten === srcset) continue;
-    el.setAttribute("srcset", rewritten);
+    el.setAttribute(name, rewritten);
     modified = true;
   }
   return modified;
@@ -928,6 +946,9 @@ function localizeHtmlEntry(ctx: ExternalAssetContext, entryPath: string, content
       entryPath,
       (ctx.filmPages?.has(entryPath) ?? true) &&
         ref !== undefined &&
+        // Inert markup can name draft files or placeholders supplied when the scene is mounted.
+        !ref.inTemplate &&
+        !isUnresolvedAssetPath(val) &&
         HARD_REFERENCES.has(`${ref.tag}[${ref.attr}]`),
     );
   const attrsChanged = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
@@ -993,7 +1014,6 @@ export function localizeExternalAssets(
     fileContents,
     onDiskMinBytes,
     externalMap: new Map(),
-    usedArchivePaths: new Set(),
     leftOut: new Set(),
     notApproved: new Set(),
     onLeftOut,
@@ -1004,7 +1024,7 @@ export function localizeExternalAssets(
     filmPages: filmPagesOf(absProjectDir, fileContents, entry),
   };
 
-  for (const [entryPath, content] of [...fileContents.entries()]) {
+  for (const [entryPath, content] of fileContents) {
     if (entryPath.startsWith(EXT_ASSETS_PREFIX + "/") || !Buffer.isBuffer(content)) continue;
     if (entryPath.endsWith(".html") || entryPath.endsWith(".htm")) {
       localizeHtmlEntry(ctx, entryPath, content);
@@ -1094,7 +1114,7 @@ export function stagePublishFiles(
     absProjectDir,
     absProjectDir,
     filePaths,
-    projectIgnore(absProjectDir),
+    publishIgnore(absProjectDir),
     unreadable,
   );
   if (!filePaths.includes("index.html") && !unreadable.has("index.html")) {

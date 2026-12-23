@@ -19,13 +19,14 @@ export async function oversizedVideos(
   projectDir: string,
   compiledDir: string,
   canvas: { width: number; height: number },
+  signal?: AbortSignal,
 ): Promise<VideoElement[]> {
   const sized = await Promise.all(
     videos.map(async (video) => {
-      if (/^https?:\/\//i.test(video.src)) return false;
+      if (signal?.aborted || /^https?:\/\//i.test(video.src)) return false;
       try {
         const path = resolveProjectRelativeSrc(video.src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > canvas.width || height > canvas.height;
       } catch {
         return false; // extraction reports the unreadable source
@@ -70,6 +71,7 @@ export async function measureLocalShownBoxes(
   fps: { num: number; den: number },
   duration: number,
   log: ProducerLogger,
+  onMeasured?: (done: number, total: number) => void,
 ): Promise<Map<string, ShownBox> | undefined> {
   let times: number[] = [];
   const startedAt = Date.now();
@@ -79,6 +81,7 @@ export async function measureLocalShownBoxes(
       page,
       videos.map((video) => video.id),
       times,
+      onMeasured,
     );
     await page.evaluate(() =>
       (window as { __hf?: { seek?: (t: number) => void } }).__hf?.seek?.(0),

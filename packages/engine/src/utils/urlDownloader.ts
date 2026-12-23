@@ -18,6 +18,8 @@ import {
 } from "fs";
 import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readsRetryAfter, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { type LookupFunction } from "node:net";
 import type { buildConnector } from "undici";
@@ -95,6 +97,10 @@ export interface UrlDownloadTelemetry {
   localSize?: number;
   localSha256?: string;
   failureKind?: UrlDownloadFailureKind;
+  refusedBy?: string;
+  refusalCode?: string;
+  retryAfterMs?: number;
+  waitMs?: number;
 }
 
 export interface UrlDownloadOptions {
@@ -171,6 +177,95 @@ export function isUrlNotPermittedError(error: unknown): boolean {
   return (
     error instanceof UrlDownloadError &&
     (error.message === URL_NOT_PERMITTED || error.message === REDIRECT_NOT_PERMITTED)
+  );
+}
+
+const REFUSAL_BODY_BYTES = 2048;
+const REFUSAL_BODY_MS = 500;
+const REFUSAL_SERVER = /^[A-Za-z0-9._-]{1,32}$/;
+const REFUSAL_CODE =
+  /<Code>\s*([A-Za-z][A-Za-z0-9._-]{0,47})\s*<\/Code>|"code"\s*:\s*"([A-Za-z][A-Za-z0-9._-]{0,47})"/i;
+
+function decodedOrNothing(written: string): string {
+  try {
+    return decodeURIComponent(written);
+  } catch {
+    return "";
+  }
+}
+
+function afterOrigin(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const written = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    return `${written}\n${decodedOrNothing(written)}`.toLowerCase();
+  } catch {
+    return url.toLowerCase();
+  }
+}
+
+async function readRefusalBody(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let stopWaiting = (): void => {};
+  const waited = new Promise<undefined>((resolve) => {
+    const waitId = setTimeout(resolve, REFUSAL_BODY_MS);
+    stopWaiting = () => clearTimeout(waitId);
+  });
+  const readPrefix = async (): Promise<void> => {
+    while (size < REFUSAL_BODY_BYTES) {
+      const read = await Promise.race([reader.read(), waited]);
+      if (!read || read.done || !read.value) break;
+      chunks.push(Buffer.from(read.value));
+      size += read.value.byteLength;
+    }
+  };
+  await readPrefix().catch(() => undefined);
+  stopWaiting();
+  await reader.cancel().catch(() => undefined);
+  return Buffer.concat(chunks).subarray(0, REFUSAL_BODY_BYTES).toString("latin1");
+}
+
+function refusalServer(response: Response): string | undefined {
+  const server = response.headers
+    .get("server")
+    ?.trim()
+    .split(/[\s/(]/, 1)[0];
+  return server && REFUSAL_SERVER.test(server) ? server : undefined;
+}
+
+async function refusalCode(response: Response): Promise<string | undefined> {
+  // A response that will be asked for again is not read, only let go, so its retry starts at once.
+  if (classifyHttpFailure(response.status).retryable) {
+    await cancelResponseBody(response);
+    return undefined;
+  }
+  const code = REFUSAL_CODE.exec(await readRefusalBody(response));
+  return code?.[1] ?? code?.[2];
+}
+
+// Both values are remote-controlled: none that the requested link's path or query contains is kept.
+async function describeRefusal(
+  response: Response,
+  urls: readonly string[],
+): Promise<Pick<UrlDownloadTelemetry, "refusedBy" | "refusalCode">> {
+  const requested = urls.map(afterOrigin);
+  const named = { refusedBy: refusalServer(response), refusalCode: await refusalCode(response) };
+  return Object.fromEntries(
+    Object.entries(named).filter(
+      ([, value]) => value && !requested.some((url) => url.includes(value.toLowerCase())),
+    ),
+  );
+}
+
+function isFinalHttpRefusal(error: unknown): error is UrlDownloadError {
+  return (
+    error instanceof UrlDownloadError &&
+    !error.retryable &&
+    error.status !== undefined &&
+    error.status >= 400
   );
 }
 
@@ -505,7 +600,7 @@ function undiciTransport(lookup: LookupFunction): Promise<DownloadFetch> {
   let transport = undiciTransports.get(lookup);
   if (!transport) {
     transport = importUndiciPackageEvenUnderBun().then(({ Agent, fetch: undiciFetch }) => {
-      const dispatcher = new Agent({ connect: { lookup } });
+      const dispatcher = new Agent({ allowH2: false, connect: { lookup } });
       return (target, options) =>
         undiciFetch(target, { ...(options as object), dispatcher }) as unknown as Promise<Response>;
     });
@@ -538,6 +633,7 @@ function egressProxyTransport(proxy: UpstreamProxy): Promise<DownloadFetch> {
       ({ Pool, ProxyAgent, fetch: undiciFetch }) => {
         const dispatcher = new ProxyAgent({
           uri,
+          allowH2: false,
           token: proxy.authorization,
           factory: (origin, options) =>
             new Pool(origin, {
@@ -854,9 +950,8 @@ function classifyRangeDisposition(response: Response): UrlDownloadTelemetry["ran
     Number.isSafeInteger(end) &&
     Number.isSafeInteger(total) &&
     Number.isSafeInteger(declaredLength) &&
-    start === 0 &&
-    total > 0 &&
-    end === total - 1 &&
+    start <= end &&
+    end < total &&
     declaredLength === total &&
     (!contentEncoding || contentEncoding === "identity")
     ? "full_object_200"
@@ -1116,20 +1211,23 @@ async function fetchToPartial(
     );
   }
   if (!response.ok) {
-    // Do not leave a streaming error response holding an Undici connection
-    // while the bounded retry starts.
-    try {
-      await response.body?.cancel();
-    } catch {
-      // The HTTP status remains the useful failure if teardown also fails.
-    }
+    const refusal = await describeRefusal(response, [url, finalUrl]);
     const classified = classifyHttpFailure(response.status);
+    const hostWait = readsRetryAfter(response.status)
+      ? retryAfterMs(response.headers.get("retry-after"))
+      : undefined;
     throw new UrlDownloadError(
       classified.kind,
       classified.retryable,
       classified.message,
       classified.status,
-      { finalHost: finalIdentity.host, status: response.status, rangeDisposition },
+      {
+        finalHost: finalIdentity.host,
+        status: response.status,
+        rangeDisposition,
+        ...refusal,
+        ...(hostWait !== undefined && { retryAfterMs: hostWait }),
+      },
     );
   }
   if (!response.body) {
@@ -1518,6 +1616,9 @@ async function runDownloadAttempt(
     let classified: UrlDownloadError;
     if (callerAborted) {
       classified = new UrlDownloadError("cancelled", false, "Download cancelled");
+    } else if (isFinalHttpRefusal(error)) {
+      // A time limit that ends while an answered refusal is read must not make it a retried timeout.
+      classified = error;
     } else if (pastDeadline) {
       classified = new UrlDownloadError(
         "timeout",
@@ -1561,6 +1662,61 @@ async function runDownloadAttempt(
   }
 }
 
+// A timer can wake early. Honor this download's deadline before following its redirects again.
+async function pause(ms: number, signal: AbortSignal | undefined): Promise<number> {
+  const start = performance.now();
+  const notBefore = start + ms;
+  let remaining = ms;
+  while (remaining > 0 && !signal?.aborted) {
+    await sleep(remaining, undefined, { signal }).catch((error) => {
+      if (!signal?.aborted) throw error;
+    });
+    remaining = Math.ceil(notBefore - performance.now());
+  }
+  return performance.now() - start;
+}
+
+function finalDownloadError(
+  url: string,
+  classified: UrlDownloadError,
+  attempt: number,
+): UrlDownloadError {
+  const identity = safeDownloadUrlIdentity(url);
+  return new UrlDownloadError(
+    classified.kind,
+    classified.retryable,
+    classified.message,
+    classified.status,
+    {
+      ...classified.telemetry,
+      urlFingerprint: identity.urlFingerprint,
+      initialHost: identity.host,
+      attempt,
+    },
+    classified.locallyRetryable,
+  );
+}
+
+function announceRetry(
+  identity: SafeDownloadUrlIdentity,
+  failure: UrlDownloadError,
+  attempt: number,
+  waitMs: number,
+  options: UrlDownloadOptions,
+  onTransientRetry?: (error: UrlDownloadError) => void,
+): void {
+  if (failure.retryable) onTransientRetry?.(failure);
+  emitDownloadTelemetry(options, {
+    urlFingerprint: identity.urlFingerprint,
+    initialHost: identity.host,
+    attempt,
+    outcome: "retrying",
+    failureKind: failure.kind,
+    ...failure.telemetry,
+    ...(waitMs > 0 && { waitMs }),
+  });
+}
+
 async function downloadWithRetry(
   url: string,
   localPath: string,
@@ -1569,38 +1725,18 @@ async function downloadWithRetry(
   onTransientRetry?: (error: UrlDownloadError) => void,
   options: UrlDownloadOptions = {},
 ): Promise<string> {
-  const maxTransientRetries = 1;
+  const identity = safeDownloadUrlIdentity(url);
+  let waitedMs = 0;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
     } catch (error) {
-      const classified = classifyDownloadFailure(error);
-      if (!classified.locallyRetryable || attempt >= maxTransientRetries) {
-        const identity = safeDownloadUrlIdentity(url);
-        throw new UrlDownloadError(
-          classified.kind,
-          classified.retryable,
-          classified.message,
-          classified.status,
-          {
-            ...classified.telemetry,
-            urlFingerprint: identity.urlFingerprint,
-            initialHost: identity.host,
-            attempt: attempt + 1,
-          },
-          classified.locallyRetryable,
-        );
-      }
-      if (classified.retryable) onTransientRetry?.(classified);
-      const identity = safeDownloadUrlIdentity(url);
-      emitDownloadTelemetry(options, {
-        urlFingerprint: identity.urlFingerprint,
-        initialHost: identity.host,
-        attempt: attempt + 1,
-        outcome: "retrying",
-        failureKind: classified.kind,
-        ...classified.telemetry,
-      });
+      const failure = classifyDownloadFailure(error);
+      const waitMs = retryWaitMs(failure, failure.telemetry?.retryAfterMs, attempt, waitedMs);
+      if (waitMs === undefined) throw finalDownloadError(url, failure, attempt + 1);
+      if (waitMs > 0) waitedMs += await pause(waitMs, signal);
+      if (signal?.aborted) continue;
+      announceRetry(identity, failure, attempt + 1, waitMs, options, onTransientRetry);
     }
   }
 }

@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
+import { markAuthoredGifs } from "../runtime/runtimeGif";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -17,6 +18,7 @@ import {
   planCompositionAssembly,
 } from "./compositionAssembly";
 import { SCENE_FONTS_ATTR, SCENE_PART_ATTR } from "../sceneParts";
+import { loadsCompositionFile } from "./compositionAssembly";
 import { dropAuthoredCompositionFiles } from "../compositionSource";
 import { stripSdrPngColourTags } from "./pngColourTags";
 import {
@@ -52,7 +54,9 @@ import {
 import { isNonRelativeUrl } from "./assetPaths.js";
 import { rewriteSrcsetUrls } from "./srcset.js";
 import { compileHtml, type MediaDurationProber } from "./htmlCompiler";
+import { closeRoundedCuts } from "./roundedCuts";
 import {
+  addMissingDocumentTags,
   RUNTIME_BOOTSTRAP_ATTR,
   escapeInlineScriptSource,
   insertRuntimeTag,
@@ -61,6 +65,7 @@ import {
 } from "./htmlDocument";
 // rewriteSubCompPaths functions are used by inlineSubCompositions (shared module)
 import {
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   dedupeFontFaceRules,
   hoistFontFaceRules,
@@ -92,8 +97,13 @@ import {
   resolveWithinProject,
 } from "../safePath.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
-import { readTextFile } from "@hyperframes/parsers/asset-resolution";
-import { isHtmlTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import { existingInAnyUnicodeForm, readTextFile } from "@hyperframes/parsers/asset-resolution";
+import {
+  isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
+  templateContent,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
 import { terminalText } from "../terminalText.js";
@@ -579,7 +589,7 @@ function getBundledTrackedCompositionHosts(document: Document): Element[] {
     document.querySelectorAll<Element>("[data-composition-src], [data-composition-id]"),
   );
   return hosts.filter((host) => {
-    if (host.hasAttribute("data-composition-src")) return true;
+    if (loadsCompositionFile(host)) return true;
     const authoredCompositionId = getBundledHostCompositionIdentity(host).authoredCompositionId;
     if (!authoredCompositionId) return false;
     return hasInlineTemplate(document, authoredCompositionId);
@@ -587,7 +597,7 @@ function getBundledTrackedCompositionHosts(document: Document): Element[] {
 }
 
 function shouldAssignBundledRuntimeCompositionId(host: Element, document: Document): boolean {
-  if (host.hasAttribute("data-composition-src")) return true;
+  if (loadsCompositionFile(host)) return true;
   const authoredCompositionId = getBundledHostCompositionIdentity(host).authoredCompositionId;
   if (!authoredCompositionId) return false;
   if (!hasInlineTemplate(document, authoredCompositionId)) return false;
@@ -781,10 +791,10 @@ function pushRun<T>(runs: PartRun<T>[], scene: string | undefined, chunk: T): vo
   else runs.push({ scene, chunks: [chunk] });
 }
 
-async function coalesceHeadStylesAndBodyScripts(
+function coalesceHeadStylesAndBodyScripts(
   document: Document,
   provenance?: BundleOptions["scriptProvenance"],
-): Promise<void> {
+): void {
   const allHeadStyles = [...document.querySelectorAll("head style")];
   const isScenePart = (el: Element) => el.hasAttribute(SCENE_PART_ATTR);
   for (const run of allHeadStyles.length > 1 ? headStyleRuns(allHeadStyles, isScenePart) : []) {
@@ -801,16 +811,27 @@ async function coalesceHeadStylesAndBodyScripts(
     [...document.querySelectorAll("body script")],
     isPinned,
   )) {
+    if (members.length === 1) {
+      const el = members[0]!;
+      const raw = (el.textContent || "").trim();
+      el.remove();
+      if (!raw) continue;
+      const inlineScript = document.createElement("script");
+      inlineScript.textContent = inlineScriptSource(raw, provenance);
+      if (anchor) anchor.before(inlineScript);
+      else document.body.appendChild(inlineScript);
+      continue;
+    }
     const mergedJs = joinJsChunks(members.map((el) => el.textContent || ""));
     if (mergedJs && !parsesAsScript(mergedJs)) {
       for (const el of members)
-        el.textContent = await inlineScriptSource(el.textContent || "", provenance);
+        el.textContent = inlineScriptSource(el.textContent || "", provenance);
       continue;
     }
     for (const el of members) el.remove();
     if (!mergedJs) continue;
     const inlineScript = document.createElement("script");
-    inlineScript.textContent = await inlineScriptSource(mergedJs, provenance);
+    inlineScript.textContent = inlineScriptSource(mergedJs, provenance);
     if (anchor) anchor.before(inlineScript);
     else document.body.appendChild(inlineScript);
   }
@@ -858,7 +879,9 @@ function joinJsChunks(chunks: string[]): string {
   return chunks
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.length > 0)
-    .map((chunk) => (chunk.endsWith(";") ? chunk : chunk + "\n;"))
+    .map((chunk) =>
+      chunk.endsWith(";") ? chunk : chunk + (endsWithLineComment(chunk) ? "\n;" : ";"),
+    )
     .join("\n");
 }
 
@@ -873,37 +896,8 @@ export function parsesAsScript(source: string): boolean {
   }
 }
 
-async function stripJsCommentsParserSafe(
-  source: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  if (!source) return source;
-  const { transform } = await import("esbuild");
-  try {
-    const result = await transform(source, {
-      loader: "js",
-      minify: false,
-      legalComments: "none",
-      ...(provenance
-        ? { sourcemap: "external" as const, sourcefile: "hf-authored-bundle.js" }
-        : {}),
-    });
-    if (provenance) {
-      const sourceURL = `hf-inspect-${createHash("sha256").update(source).digest("hex")}.js`;
-      provenance({ input: source, output: result.code.trim(), sourceMap: result.map, sourceURL });
-      return `${result.code.trim()}\n//# sourceURL=${sourceURL}`;
-    }
-    return result.code.trim();
-  } catch {
-    return source;
-  }
-}
-
-async function inlineScriptSource(
-  js: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  return escapeInlineScriptSource(await stripJsCommentsParserSafe(js, provenance));
+function inlineScriptSource(js: string, provenance?: BundleOptions["scriptProvenance"]): string {
+  return escapeInlineScriptSource(stripJsCommentsInProcess(js, provenance));
 }
 
 export interface BundleScriptProvenance {
@@ -919,6 +913,7 @@ export interface BundleOptions {
   /** Project-relative HTML entry to bundle. Defaults to `index.html`. */
   entryFile?: string;
   stampHfIds?: boolean;
+  normalizePageFonts?: (document: Document, sources: ReadonlySet<Element>) => void;
   /** Optional media duration prober (e.g., ffprobe). If omitted, media durations are not resolved. */
   probeMediaDuration?: MediaDurationProber;
   /**
@@ -1098,6 +1093,8 @@ function hoistCompositionScripts(
     compScriptChunks: DeferredScriptChunk[];
     importMaps: ImportMap[];
     moduleScripts: string[];
+    useSharedScopedRuntime: boolean;
+    onUsedSharedScopedRuntime: () => void;
   },
 ): void {
   for (const scriptEl of executableScripts(container)) {
@@ -1113,7 +1110,12 @@ function hoistCompositionScripts(
           ),
         );
     } else if (!externalSrc && type === "module") {
-      const prelude = opts.compId ? scopedModulePrelude(opts.runtimeCompId || opts.compId) : "";
+      if (opts.compId && opts.useSharedScopedRuntime) opts.onUsedSharedScopedRuntime();
+      const prelude = opts.compId
+        ? scopedModulePrelude(opts.runtimeCompId || opts.compId, undefined, {
+            sharedRuntime: opts.useSharedScopedRuntime,
+          })
+        : "";
       opts.moduleScripts.push(prelude + (scriptEl.textContent || ""));
     } else if (externalSrc) {
       hoistExternalScript(
@@ -1125,6 +1127,7 @@ function hoistCompositionScripts(
         readExternalScriptAttributes(scriptEl),
       );
     } else {
+      if (opts.compId && opts.useSharedScopedRuntime) opts.onUsedSharedScopedRuntime();
       opts.compScriptChunks.push(
         opts.compId
           ? wrapScopedCompositionScript(
@@ -1134,6 +1137,8 @@ function hoistCompositionScripts(
               opts.runtimeScope,
               opts.runtimeCompId || opts.compId,
               opts.authoredRootId,
+              undefined,
+              { sharedRuntime: opts.useSharedScopedRuntime },
             )
           : wrapInlineScriptWithErrorBoundary(
               scriptEl.textContent || "",
@@ -1185,7 +1190,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   assertCompositionFileSize(indexPath, entryFile);
   const entryHtml = readTextFile(indexPath);
   const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
-  const sourceDir = mountedShell ? projectDir : dirname(indexPath);
+  const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
+  const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.
   const safePaths = new Map<string, boolean>();
   const isSafeProjectPath = (resolved: string): boolean => {
@@ -1234,12 +1240,14 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const withInterceptor = injectInterceptor(compiled, options?.runtime ?? "inline");
   const document = parseHTMLContent(withInterceptor);
+  addMissingDocumentTags(document);
 
   if (resolve(sourceDir) !== resolve(projectDir)) {
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);
   }
 
   const budget = new CompositionExpansionBudget();
+  const linkedStyles = new Set<Element>();
   for (const el of [...document.querySelectorAll('link[rel="stylesheet"]')]) {
     const href = el.getAttribute("href");
     if (!href || !isRelativeUrl(href) || cssStyleMergeKey(el) === undefined) continue;
@@ -1260,6 +1268,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       new Set([cssPath]),
       budget,
     );
+    linkedStyles.add(style);
     el.replaceWith(style);
   }
 
@@ -1285,20 +1294,20 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   // Inline sub-compositions (via shared function)
   const trackedCompositionHosts = getBundledTrackedCompositionHosts(document);
   const hostIdentityByElement = assignBundledRuntimeCompositionIds(trackedCompositionHosts);
-  const subCompositionHosts = trackedCompositionHosts.filter((host) =>
-    host.hasAttribute("data-composition-src"),
-  );
+  const subCompositionHosts = trackedCompositionHosts.filter(loadsCompositionFile);
   const sceneSources = new Map<string, string | null>();
+  const useSharedScopedRuntime = Boolean(document.head);
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
+    useSharedScopedRuntime,
     resolveHtml: (srcPath: string) => {
-      if (!isRelativeUrl(srcPath)) return null;
-      const compPath = resolveEntryPath(srcPath);
+      const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
+      const compPath = rel ? resolveProjectPath(rel) : null;
       if (!compPath) return null;
       let source = sceneSources.get(compPath);
       if (source === undefined) {
         if (readAllowed(compPath)) assertCompositionFileSize(compPath, srcPath);
         const html = safeReadFile(compPath);
-        source = html === null ? null : readSource(html);
+        source = html === null ? null : closeRoundedCuts(readSource(html));
         sceneSources.set(compPath, source);
       } else {
         noteRead(compPath);
@@ -1316,8 +1325,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     // document; project-root refs with no such sibling stay as authored.
     assetExists: (path: string) => {
       const resolved = resolveEntryPath(path);
-      if (resolved) noteRead(resolved);
-      return resolved !== null && existsSync(resolved);
+      if (!resolved) return false;
+      noteRead(resolved);
+      const found = existingInAnyUnicodeForm(projectDir, resolved);
+      return found !== null && isSafeProjectPath(found);
     },
     flattenInnerRoot: prepareFlattenedInnerRoot,
     tagScenes: options?.sceneParts === true,
@@ -1345,6 +1356,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const scriptRuns: PartRun<DeferredScriptChunk>[] = [];
   const compStyleChunks: CompositionStyle[] = [];
   const compScriptChunks: DeferredScriptChunk[] = [];
+  let usedSharedScopedRuntime = subCompResult.usedSharedScopedRuntime;
+  const onUsedSharedScopedRuntime = () => {
+    usedSharedScopedRuntime = true;
+  };
   const compExternalLinks = [...subCompResult.externalLinks];
   const compVariablesByComp: Record<string, Record<string, unknown>> = {
     ...subCompResult.variablesByComp,
@@ -1399,6 +1414,29 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       }
     }
     ensureExternalScriptTag(document, extSrc, scriptItem);
+  }
+
+  for (const link of compExternalLinks) ensureExternalLinkTag(document, link);
+
+  function flushStyles() {
+    for (const { scene, chunks } of styleRuns) {
+      const join = scene ? joinCssHoistingImports : (css: string[]) => css.join("\n\n");
+      for (const style of styleElementsFor(document, chunks, join)) {
+        if (scene) style.setAttribute(SCENE_PART_ATTR, scene);
+        document.head.appendChild(style);
+      }
+    }
+    styleRuns.length = 0;
+  }
+
+  // Render sees file-backed scenes and generated variables, but mounts inline templates later.
+  let fontSources: Set<Element> | undefined;
+  if (options?.normalizePageFonts) {
+    flushStyles();
+    fontSources = new Set(
+      document.querySelectorAll("style, [style], [data-font-family], [data-composition-variables]"),
+    );
+    for (const style of linkedStyles) fontSources.delete(style);
   }
 
   // Inline template compositions: inject <template id="X-template"> content into
@@ -1483,6 +1521,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           compScriptChunks,
           importMaps: subCompResult.importMaps,
           moduleScripts: subCompResult.moduleScripts,
+          useSharedScopedRuntime,
+          onUsedSharedScopedRuntime,
         });
 
         // Copy dimension attributes from inner root to host if not already set
@@ -1520,6 +1560,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           compScriptChunks,
           importMaps: subCompResult.importMaps,
           moduleScripts: subCompResult.moduleScripts,
+          useSharedScopedRuntime,
+          onUsedSharedScopedRuntime,
         });
 
         host.innerHTML = innerDoc.body.innerHTML || "";
@@ -1558,42 +1600,52 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     el.textContent = js;
   }
 
-  for (const link of compExternalLinks) ensureExternalLinkTag(document, link);
-
   for (const css of compStyleChunks) pushRun(styleRuns, undefined, css);
   for (const chunk of compScriptChunks) pushRun(scriptRuns, undefined, chunk);
   emitVariablesByCompScript(document, compVariablesByComp);
-  for (const { scene, chunks } of styleRuns) {
-    const join = scene ? joinCssHoistingImports : (css: string[]) => css.join("\n\n");
-    for (const style of styleElementsFor(document, chunks, join)) {
-      if (scene) style.setAttribute(SCENE_PART_ATTR, scene);
-      document.head.appendChild(style);
-    }
-  }
+  if (usedSharedScopedRuntime) emitScopedCompositionRuntimeScript(document);
+  flushStyles();
   for (const { scene, chunks } of scriptRuns) {
     const texts = chunks.map((chunk) => (typeof chunk === "string" ? chunk : chunk()));
-    const joined = joinJsChunks(texts);
+    const nonEmpty = texts.filter((text) => text.trim().length > 0);
+    if (nonEmpty.length === 0) continue;
     const skipsRunMerge = Boolean(scene);
-    for (const text of parsesAsScript(joined) ? [joined] : texts.filter(Boolean)) {
+    const toEmit =
+      nonEmpty.length === 1
+        ? nonEmpty
+        : (() => {
+            const joined = joinJsChunks(nonEmpty);
+            return parsesAsScript(joined) ? [joined] : nonEmpty;
+          })();
+    for (const text of toEmit) {
       const script = document.createElement("script");
       if (scene) script.setAttribute(SCENE_PART_ATTR, scene);
       script.textContent = skipsRunMerge
-        ? await inlineScriptSource(text, options?.scriptProvenance)
+        ? inlineScriptSource(text, options?.scriptProvenance)
         : text;
       document.body.appendChild(script);
     }
   }
   emitMountedModuleScripts(document, subCompResult.importMaps, subCompResult.moduleScripts);
 
-  emitRootCompositionVariableStyles(document, compVariablesByComp);
+  emitRootCompositionVariableStyles(
+    document,
+    compVariablesByComp,
+    {},
+    {
+      fontSources,
+      fileHosts: subCompResult.variablesByComp,
+    },
+  );
+  if (fontSources) options?.normalizePageFonts?.(document, fontSources);
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
-  await coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
+  coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
   for (const el of document.querySelectorAll(`script[${INLINED_FILE_ATTR}]`)) {
     const js = el.textContent ?? "";
     el.textContent = escapeInlineScriptSource(
-      isJavaScriptType(el) ? await stripJsCommentsParserSafe(js, options?.scriptProvenance) : js,
+      isJavaScriptType(el) ? stripJsCommentsInProcess(js, options?.scriptProvenance) : js,
     );
   }
   deferScriptsUntilFonts(document, (el) => el.hasAttribute(RUNTIME_BOOTSTRAP_ATTR));
@@ -1602,6 +1654,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   // Inline textual assets
   const inlineAssets = options?.inlineAssets !== false;
   const inlineAsset = createAssetInliner(resolveProjectPath, inlineAssets);
+  markAuthoredGifs(document);
   for (const el of [...document.querySelectorAll("[src], [href], [poster], [xlink\\:href]")]) {
     for (const attr of ["src", "href", "poster", "xlink:href"] as const) {
       const value = el.getAttribute(attr);
@@ -1730,7 +1783,11 @@ export function emitRootCompositionVariableStyles(
   document: Document,
   variablesByComp: Record<string, Record<string, unknown>> = {},
   overrides: Record<string, unknown> = {},
-  options: { chargeBytes?: (bytes: number) => void } = {},
+  options: {
+    chargeBytes?: (bytes: number) => void;
+    fontSources?: Set<Element>;
+    fileHosts?: Record<string, unknown>;
+  } = {},
 ): boolean {
   const charge = options.chargeBytes ?? defaultVariableStyleCharge();
   const authoredDefines = authoredDefinesPredicate(document);
@@ -1742,10 +1799,22 @@ export function emitRootCompositionVariableStyles(
     ...declarerVariableRules(document, layerFor, overrides, overrideIndex, charge),
   ];
   if (rules.length === 0) return false;
-  const style = document.createElement("style");
-  style.setAttribute("data-hf-composition-variables", "");
-  style.textContent = rules.join("\n\n");
-  document.head.appendChild(style);
+  const runs: PartRun<string>[] = [];
+  for (const { css, source } of rules) {
+    const runtimeOnly =
+      options.fontSources &&
+      (typeof source === "string"
+        ? !Object.hasOwn(options.fileHosts ?? {}, source)
+        : !options.fontSources.has(source));
+    pushRun(runs, runtimeOnly ? "runtime" : undefined, css);
+  }
+  for (const { scene: runtimeOnly, chunks } of runs) {
+    const style = document.createElement("style");
+    style.setAttribute("data-hf-composition-variables", "");
+    style.textContent = chunks.join("\n\n");
+    document.head.appendChild(style);
+    if (!runtimeOnly) options.fontSources?.add(style);
+  }
   return true;
 }
 
@@ -1880,6 +1949,8 @@ function makeVariableLayer(
   };
 }
 
+type VariableRule = { css: string; source: Element | string };
+
 /**
  * Host-scoped rules: per-instance values inherited by the host's subtree.
  * A composition variable, whether a declared default or an explicit
@@ -1893,8 +1964,8 @@ function hostScopedVariableRules(
   overrideIndex: KeyIndex,
   authoredDefines: (id: string) => boolean,
   charge: (bytes: number) => void,
-): string[] {
-  const rules: string[] = [];
+): VariableRule[] {
+  const rules: VariableRule[] = [];
   for (const [compId, vars] of Object.entries(variablesByComp)) {
     const withOverrides: Record<string, unknown> = {};
     const varIds = Object.keys(vars);
@@ -1909,7 +1980,7 @@ function hostScopedVariableRules(
     );
     if (!rule) continue;
     charge(rule.length);
-    rules.push(rule);
+    rules.push({ css: rule, source: compId });
   }
   return rules;
 }
@@ -1918,12 +1989,12 @@ function rootDeclaredVariableRules(
   document: Document,
   layerFor: VariableLayer,
   charge: (bytes: number) => void,
-): string[] {
+): VariableRule[] {
   const htmlDeclared = readDeclaredDefaults(document.documentElement);
   const htmlRule = compositionVariablesCssBlock(layerFor(htmlDeclared), ":root");
   if (!htmlRule) return [];
   charge(htmlRule.length);
-  return [htmlRule];
+  return [{ css: htmlRule, source: document.documentElement }];
 }
 
 /**
@@ -1939,8 +2010,8 @@ function declarerVariableRules(
   overrides: Record<string, unknown>,
   overrideIndex: KeyIndex,
   charge: (bytes: number) => void,
-): string[] {
-  const rules: string[] = [];
+): VariableRule[] {
+  const rules: VariableRule[] = [];
   const hostByEl = new Map<Element, HostLayer>();
   let markerSeq = 0;
   for (const el of [...document.querySelectorAll("[data-composition-variables]")]) {
@@ -1962,7 +2033,7 @@ function declarerVariableRules(
     const rule = compositionVariablesCssBlock(vars, `[data-hf-var-scope="${markerSeq}"]`);
     if (!rule) continue;
     charge(rule.length);
-    rules.push(rule);
+    rules.push({ css: rule, source: el });
   }
   return rules;
 }

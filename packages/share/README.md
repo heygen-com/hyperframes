@@ -21,7 +21,7 @@ bindShareHost({
   reviewUploadOrigins: ["https://review-bucket.s3.us-east-1.amazonaws.com"],
   signedInRequest,
   projectFingerprint,
-  latestExportFile, // (dir) => { path, fingerprint, id } | null
+  latestExportFile, // (dir) => { path, fingerprint, id } | null, or a promise of it
   ffBinary, // ('ffprobe') => executable path
 });
 const client = reviewClient({ access, signedInEmail });
@@ -40,6 +40,10 @@ Video and source uploads require exact storage origins from trusted host configu
 Before first registration the host must obtain explicit audience consent. For a video share, prepare a current MP4, call `shareForReview`, then await `addVersion` and check the latest ready version before reporting success. `shareForReview` registers or enables the link. Hosts can pass `beforeOpen(projectId)` to prepare or validate other review content, such as a synced storyboard. The hook runs under the review lock after registration is saved, only for the first opening or when reopening a revoked link, before link or audience changes. An already-open link returns its status without running the hook. If preparation fails, retry uses the same registration, so the hook must be safe to retry. Keep the hook short because it holds the review lock. That lock is not reentrant: the hook must not call same-project review-lock operations such as `shareForReview`, `setReviewAccess`, `turnOffReviewLink`, `removeReviewProject`, or review-switch operations; they would wait on the hook itself. Use direct client requests for preparation instead.
 
 `addFirstVersion` starts background work and is for long-lived hosts only. `open: () => boolean` on `addVersion` bounds the polling lifetime without discarding the saved operation. `filesForExport(projectPath, renderedFingerprint)` optionally supplies an already-synced matching snapshot. Omit it for ordinary video sharing.
+
+`MAX_REVIEW_EXPORT_BYTES` is the largest video file, in bytes, that `addVersion` accepts. A larger file is refused before it is read or uploaded.
+
+`extendExportBody(body, { projectPath, projectId })` on `addVersion` optionally lets a host add fields to a new export request. It is called once, when a new request body is built, with a copy of that body, and may return an object of extra fields (or nothing). The extras are stored with the pending request, so every retry resends the same body and never calls the hook again. Fields the request already has are not overridden, and request field names (and prototype keys) are ignored even when the request lacks them. The returned object is capped at 16 KiB of JSON; a larger one fails the export. If the hook throws, the export fails before anything is stored or sent, and the next attempt calls it again.
 
 `reviewClient` exposes workspace capabilities, project listing/removal, grants, revision-checked access changes and export operations. `setReviewAccess`, `turnOffReviewLink`, and `removeReviewProject` retain the Desktop behavior. Enabling a revoked link produces a new URL. Disabling keeps the project and comments; removal is a separate operation.
 
@@ -109,7 +113,14 @@ Hosts with their own file inventory can instead read `readSourceIgnore(projectPa
 once per capture. Pass the resulting `ignored` function to the inventory walk as
 `ignored(relativePath, entry.isDirectory())` and reuse it for
 `listReferencedHiddenSourceAssets(projectPath, observed, { ignored })`. Private-path rules apply
-even when an ignore rule re-includes a path.
+even when an ignore rule re-includes a path. The gitignore reader accepts 256 active rules of 256 UTF-16 code units each. A rule can have
+up to four wildcard components with one star apiece, including one recursive globstar.
+Two stars within a filename pattern, such as `*draft*` or `*.min.*`, are supported when the
+other components are literal or the filename is prefixed with `**/`. A recursive contents rule such as `**/cache/**` is supported
+with literal components between the globstars. Avoid bracket expressions and backslash escapes
+in rules containing multiple stars. With active rules, capture stops if a path exceeds 64
+components or 1024 UTF-16 code units. For a path-limit failure, `SourceIgnoreError.relativePath`
+provides an abbreviated project-relative path for local display. Simplify the rules or shorten the path to resume.
 
 Editable source includes referenced WOFF, WOFF2, TTF and OTF files with dot-prefixed names, such as
 `.brand/.Atlas.woff2`. The same private-path and ignore rules apply to these fonts. Preview and render servers can call

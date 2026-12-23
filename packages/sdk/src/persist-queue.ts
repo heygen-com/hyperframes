@@ -17,6 +17,8 @@ export interface PersistQueueModule {
   dispose(): void;
 }
 
+export const DEFAULT_PERSIST_PATH = "composition.html";
+
 export interface PersistQueueOptions {
   /** Adapter path to write to. Default: "composition.html" */
   path?: string;
@@ -29,7 +31,7 @@ export function createPersistQueue(
   adapter: PersistAdapter,
   opts: PersistQueueOptions = {},
 ): PersistQueueModule {
-  const path = opts.path ?? "composition.html";
+  const path = opts.path ?? DEFAULT_PERSIST_PATH;
   let pendingWrite: ReturnType<typeof setTimeout> | null = null;
   // Promise-chain mutex: each write chains onto the prior, preventing concurrent writes.
   let writeChain: Promise<void> = Promise.resolve();

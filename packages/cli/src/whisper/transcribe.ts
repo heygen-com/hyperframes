@@ -3,20 +3,11 @@ import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import {
-  existsSync,
-  readFileSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-} from "node:fs";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { terminalLines } from "@hyperframes/core";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { basename, join, extname } from "node:path";
+import { basename, dirname, join, extname } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { stoppedByCancelSignal } from "../utils/renderCancellation.js";
 import { stoppableExecFile } from "../utils/stoppableExecFile.js";
@@ -322,27 +313,26 @@ function isVideoFile(filePath: string): boolean {
   return VIDEO_EXTENSIONS.has(extname(filePath).toLowerCase());
 }
 
-/**
- * Unique path for the temporary 16kHz mono WAV fed to whisper.
- *
- * MUST be unique per call AND per process: callers run many `transcribe`
- * invocations in parallel (e.g. an audio pipeline that spawns one
- * `hyperframes transcribe` per scene at once). A `Date.now()`-based name
- * collides when two conversions land in the same millisecond — they clobber
- * each other's WAV in the shared tmpdir, so whisper transcribes the wrong
- * scene's audio and every colliding scene gets identical word timings.
- */
-function tempWavPath(): string {
-  return join(tmpdir(), `hyperframes-audio-${process.pid}-${randomUUID()}.wav`);
+const tempWavFolders = new Set<string>();
+
+/** Removes the WAV `prepareWav` made for `inputPath`, with the folder made for it; the input itself is kept. */
+export function removePreparedWav(wavPath: string, inputPath: string): void {
+  if (wavPath === inputPath) return;
+  const folder = dirname(wavPath);
+  if (tempWavFolders.delete(folder)) rmSync(folder, { recursive: true, force: true });
+  else rmSync(wavPath, { force: true });
 }
 
-async function runFfmpeg(
+/** Runs ffmpeg into a 16 kHz WAV in a folder of its own, private to the user, so parallel runs never share one. */
+async function ffmpegToTempWav(
   ffmpegPath: string,
   args: string[],
-  output: string,
   timeout: number,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<string> {
+  const folder = mkdtempSync(join(tmpdir(), "hyperframes-audio-"));
+  tempWavFolders.add(folder);
+  const output = join(folder, "audio.wav");
   try {
     await stoppableExecFile(ffmpegPath, ["-nostats", "-hide_banner", ...args, "-y", output], {
       stdio: ["ignore", "ignore", "pipe"],
@@ -351,7 +341,8 @@ async function runFfmpeg(
       signal,
     });
   } catch (err) {
-    rmSync(output, { force: true });
+    tempWavFolders.delete(folder);
+    rmSync(folder, { recursive: true, force: true });
     if (signal?.aborted) throw err;
     const stop = err as { code?: string; signal?: string; stderr?: Buffer };
     // A code means Node stopped it; ffmpeg traps Ctrl-C and says so (exit 255 is EPERM too on 7+).
@@ -363,6 +354,7 @@ async function runFfmpeg(
     const failure = new Error(`ffmpeg failed: ${reason}`, { cause: err });
     throw Object.assign(failure, { cancelled, stderr: said });
   }
+  return output;
 }
 
 /**
@@ -377,8 +369,7 @@ async function extractAudio(videoPath: string, signal?: AbortSignal): Promise<st
   }
   const audio = await probeAudio(videoPath);
   if (!audio) throw new Error("the file has no audio track ffmpeg can decode");
-  const wavPath = tempWavPath();
-  await runFfmpeg(
+  return ffmpegToTempWav(
     ffmpegPath,
     [
       ...mediaInputArgs(ffmpegPath, videoPath),
@@ -394,11 +385,9 @@ async function extractAudio(videoPath: string, signal?: AbortSignal): Promise<st
       "-f",
       "wav",
     ],
-    wavPath,
     resolveAudioPreparationTimeoutMs(getMediaDurationSeconds(videoPath)),
     signal,
   );
-  return wavPath;
 }
 
 interface AudioStream {
@@ -454,8 +443,7 @@ async function prepareAudio(audioPath: string, signal?: AbortSignal): Promise<st
   if (!ffmpegPath) {
     throw new Error(`ffmpeg is required to prepare audio. Install: ${getFFmpegInstallHint()}`);
   }
-  const wavPath = tempWavPath();
-  await runFfmpeg(
+  return ffmpegToTempWav(
     ffmpegPath,
     [
       ...mediaInputArgs(ffmpegPath, audioPath),
@@ -468,11 +456,9 @@ async function prepareAudio(audioPath: string, signal?: AbortSignal): Promise<st
       "-f",
       "wav",
     ],
-    wavPath,
     resolveAudioPreparationTimeoutMs(getMediaDurationSeconds(audioPath)),
     signal,
   );
-  return wavPath;
 }
 
 /** Aborting `signal` stops ffmpeg, removes its partial WAV and rejects with the reason. */
@@ -539,126 +525,121 @@ export async function transcribe(
   // 3. Prepare audio
   signal?.throwIfAborted();
   const wavPath = await prepareWav(inputPath, options?.onProgress, signal);
-  signal?.throwIfAborted();
-
-  const automaticLanguage = options?.language === undefined && !model.endsWith(".en");
-  const language = options?.language ?? (automaticLanguage ? "auto" : "en");
-  options?.onProgress?.("Transcribing...");
-  const wavSeconds = getPreparedWavDurationSeconds(wavPath);
-  options?.onEvent?.({
-    type: "progress",
-    phase: "transcription",
-    model,
-    status: "started",
-    durationSeconds: wavSeconds,
-  });
-  mkdirSync(outputDir, { recursive: true });
-  // whisper-cli opens its output by name and follows a link there, so it writes in a private folder.
-  const workDir = mkdtempSync(join(tmpdir(), "hyperframes-whisper-"));
-  const outputBase = join(workDir, basename(TRANSCRIPT_FILE, ".json"));
-
-  const whisperArgs = [
-    "--model",
-    modelPath,
-    "--output-json-full",
-    "--output-file",
-    outputBase,
-    "--suppress-nst",
-  ];
-  whisperArgs.push("--language", language);
-  const onEvent = options?.onEvent;
-  if (onEvent) whisperArgs.push("--print-progress");
-  whisperArgs.push(wavPath);
-
-  const whisperTimeoutMs = resolveWhisperTimeoutMs(wavSeconds, {
-    model,
-    overrideMs: options?.timeoutMs,
-  });
-  let through = 0;
-  const heard = (words: Word[], at: number) => {
-    if (!onEvent || (words.length === 0 && at <= through)) return;
-    through = Math.max(through, at);
-    emitWords(onEvent, model, words, through);
-  };
-  let produced: string;
   try {
-    produced = await runWhisperInto(`${outputBase}.json`, whisper.executablePath, whisperArgs, {
-      timeoutMs: whisperTimeoutMs,
-      signal: options?.startCancellation?.(),
-      onStdout:
-        onEvent &&
-        ((line) => {
-          const segment = segmentWords(line);
-          if (segment) heard(segment.words, segment.end);
-        }),
-      onStderr:
-        onEvent && wavSeconds
-          ? (line) => {
-              const percent = /progress =\s*(\d+)%/.exec(line)?.[1];
-              if (percent) heard([], (Number(percent) / 100) * wavSeconds);
-            }
-          : undefined,
+    signal?.throwIfAborted();
+
+    const automaticLanguage = options?.language === undefined && !model.endsWith(".en");
+    const language = options?.language ?? (automaticLanguage ? "auto" : "en");
+    options?.onProgress?.("Transcribing...");
+    const wavSeconds = getPreparedWavDurationSeconds(wavPath);
+    options?.onEvent?.({
+      type: "progress",
+      phase: "transcription",
+      model,
+      status: "started",
+      durationSeconds: wavSeconds,
     });
-  } catch (err) {
-    if (err instanceof NoWhisperOutput) throw err;
-    // Surface the timeout knob when the child was killed by our own timeout —
-    // otherwise the reporter sees a bare ETIMEDOUT / SIGTERM with no hint that
-    // `--timeout` even exists. Any other failure names the build, model and stderr.
-    if (isWhisperTimeoutError(err) || stoppedByCancelSignal(err as { signal?: string })) {
-      throw wrapWhisperTimeoutError(err, {
-        effectiveTimeoutMs: whisperTimeoutMs,
-        model,
-        wasOverride: options?.timeoutMs != null,
-      });
-    }
-    throw await diagnoseWhisperFailure(err, whisper, modelPath, model);
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
+    mkdirSync(outputDir, { recursive: true });
+    // whisper-cli opens its output by name and follows a link there, so it writes in a private folder.
+    const workDir = mkdtempSync(join(tmpdir(), "hyperframes-whisper-"));
+    const outputBase = join(workDir, basename(TRANSCRIPT_FILE, ".json"));
 
-  // 6. Validate the output, then put it in place by rename so a link at transcript.json is replaced
-  const transcript = parseWhisperJson(produced);
-  const transcriptPath = join(outputDir, TRANSCRIPT_FILE);
-  replaceFileAtomically(transcriptPath, produced);
-  const reportedLanguage: unknown = transcript.result?.language;
-  const detectedLanguage =
-    automaticLanguage && typeof reportedLanguage === "string" && reportedLanguage.length > 0
-      ? reportedLanguage
-      : null;
-  const segments = transcript.transcription ?? [];
+    const whisperArgs = [
+      "--model",
+      modelPath,
+      "--output-json-full",
+      "--output-file",
+      outputBase,
+      "--suppress-nst",
+    ];
+    whisperArgs.push("--language", language);
+    const onEvent = options?.onEvent;
+    if (onEvent) whisperArgs.push("--print-progress");
+    whisperArgs.push(wavPath);
 
-  let wordCount = 0;
-  let maxEnd = 0;
-  for (const seg of segments) {
-    for (const token of seg.tokens ?? []) {
-      const text = (token.text ?? "").trim();
-      if (text && !text.startsWith("[_") && !text.startsWith("[BLANK")) wordCount++;
-      if (token.offsets?.to > maxEnd) maxEnd = token.offsets.to;
-    }
-  }
-
-  // 7. Detect speech onset before cleaning up the WAV
-  options?.onProgress?.("Detecting speech onset...");
-  const speechOnsetSeconds = detectSpeechOnset(wavPath);
-
-  // Clean up temp WAV if we created one
-  if (wavPath !== inputPath) {
+    const whisperTimeoutMs = resolveWhisperTimeoutMs(wavSeconds, {
+      model,
+      overrideMs: options?.timeoutMs,
+    });
+    let through = 0;
+    const heard = (words: Word[], at: number) => {
+      if (!onEvent || (words.length === 0 && at <= through)) return;
+      through = Math.max(through, at);
+      emitWords(onEvent, model, words, through);
+    };
+    let produced: string;
     try {
-      unlinkSync(wavPath);
-    } catch {
-      // ignore
+      produced = await runWhisperInto(`${outputBase}.json`, whisper.executablePath, whisperArgs, {
+        timeoutMs: whisperTimeoutMs,
+        signal: options?.startCancellation?.(),
+        onStdout:
+          onEvent &&
+          ((line) => {
+            const segment = segmentWords(line);
+            if (segment) heard(segment.words, segment.end);
+          }),
+        onStderr:
+          onEvent && wavSeconds
+            ? (line) => {
+                const percent = /progress =\s*(\d+)%/.exec(line)?.[1];
+                if (percent) heard([], (Number(percent) / 100) * wavSeconds);
+              }
+            : undefined,
+      });
+    } catch (err) {
+      if (err instanceof NoWhisperOutput) throw err;
+      // Surface the timeout knob when the child was killed by our own timeout —
+      // otherwise the reporter sees a bare ETIMEDOUT / SIGTERM with no hint that
+      // `--timeout` even exists. Any other failure names the build, model and stderr.
+      if (isWhisperTimeoutError(err) || stoppedByCancelSignal(err as { signal?: string })) {
+        throw wrapWhisperTimeoutError(err, {
+          effectiveTimeoutMs: whisperTimeoutMs,
+          model,
+          wasOverride: options?.timeoutMs != null,
+        });
+      }
+      throw await diagnoseWhisperFailure(err, whisper, modelPath, model);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
     }
-  }
 
-  options?.onEvent?.({ type: "progress", phase: "transcription", model, status: "completed" });
-  return {
-    model,
-    detectedLanguage,
-    transcriptPath,
-    wordCount,
-    durationSeconds: maxEnd / 1000,
-    speechOnsetSeconds,
-  };
+    // 6. Validate the output, then put it in place by rename so a link at transcript.json is replaced
+    const transcript = parseWhisperJson(produced);
+    const transcriptPath = join(outputDir, TRANSCRIPT_FILE);
+    replaceFileAtomically(transcriptPath, produced);
+    const reportedLanguage: unknown = transcript.result?.language;
+    const detectedLanguage =
+      automaticLanguage && typeof reportedLanguage === "string" && reportedLanguage.length > 0
+        ? reportedLanguage
+        : null;
+    const segments = transcript.transcription ?? [];
+
+    let wordCount = 0;
+    let maxEnd = 0;
+    for (const seg of segments) {
+      for (const token of seg.tokens ?? []) {
+        const text = (token.text ?? "").trim();
+        if (text && !text.startsWith("[_") && !text.startsWith("[BLANK")) wordCount++;
+        if (token.offsets?.to > maxEnd) maxEnd = token.offsets.to;
+      }
+    }
+
+    // 7. Detect speech onset before cleaning up the WAV
+    options?.onProgress?.("Detecting speech onset...");
+    const speechOnsetSeconds = detectSpeechOnset(wavPath);
+
+    options?.onEvent?.({ type: "progress", phase: "transcription", model, status: "completed" });
+    return {
+      model,
+      detectedLanguage,
+      transcriptPath,
+      wordCount,
+      durationSeconds: maxEnd / 1000,
+      speechOnsetSeconds,
+    };
+  } finally {
+    removePreparedWav(wavPath, inputPath);
+  }
 }
 
 const SEGMENT_LINE = /^\[(\d+):(\d+):([\d.]+) --> (\d+):(\d+):([\d.]+)\]\s*(.*)$/;

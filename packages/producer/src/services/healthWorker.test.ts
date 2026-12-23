@@ -18,6 +18,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { request as httpRequest } from "node:http";
+import { connect, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import { startHealthWorker, type HealthWorkerHandle } from "./healthWorker.js";
 
 // Use a fixed test port well above the producer's default port range.
@@ -54,6 +56,41 @@ async function fetchHealth(
     });
     req.on("error", rejectFetch);
     req.end();
+  });
+}
+
+const QUIET = { info: () => {}, warn: () => {}, error: () => {} };
+
+/** This machine's first address that is not loopback, or undefined on a host with none. */
+function outsideAddress(): string | undefined {
+  return Object.values(networkInterfaces())
+    .flat()
+    .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
+}
+
+/** Resolves "open" once connected, or the error code when the connection is refused. */
+function reach(host: string, port: number): Promise<string> {
+  return new Promise((done) => {
+    const socket = connect({ host, port });
+    socket.once("connect", () => {
+      socket.destroy();
+      done("open");
+    });
+    socket.once("error", (error: NodeJS.ErrnoException) => done(error.code ?? "error"));
+  });
+}
+
+/** A connection that sends `text` and then nothing; resolves with the milliseconds until the server closes it. */
+function heldUntilClosed(port: number, text: string, sockets: Socket[]): Promise<number> {
+  return new Promise((done, fail) => {
+    const started = Date.now();
+    const socket = connect({ host: "127.0.0.1", port }, () => {
+      if (text) socket.write(text);
+    });
+    sockets.push(socket);
+    socket.on("data", () => {});
+    socket.once("close", () => done(Date.now() - started));
+    socket.once("error", fail);
   });
 }
 
@@ -127,5 +164,78 @@ describe("healthWorker", () => {
     handles.push(second);
     const res = await fetchHealth(TEST_PORT);
     expect(res.status).toBe(200);
+  });
+  it("listens on loopback only unless it is given another address", async () => {
+    const outside = outsideAddress();
+    const handle = await startHealthWorker({
+      port: TEST_PORT,
+      workerEntry: WORKER_ENTRY,
+      logger: QUIET,
+    });
+    handles.push(handle);
+    expect(await reach("127.0.0.1", TEST_PORT)).toBe("open");
+    if (outside) expect(await reach(outside, TEST_PORT)).toBe("ECONNREFUSED");
+    await handles.pop()!.shutdown();
+
+    if (!outside) return;
+    const wide = await startHealthWorker({
+      port: TEST_PORT,
+      hostname: outside,
+      workerEntry: WORKER_ENTRY,
+      logger: QUIET,
+    });
+    handles.push(wide);
+    expect(await reach(outside, TEST_PORT)).toBe("open");
+    expect(await reach("127.0.0.1", TEST_PORT)).toBe("ECONNREFUSED");
+  });
+
+  it("closes a connection that never finishes its request, and one that sits idle", async () => {
+    const handle = await startHealthWorker({
+      port: TEST_PORT,
+      closeAfterMs: 200,
+      workerEntry: WORKER_ENTRY,
+      logger: QUIET,
+    });
+    handles.push(handle);
+    const sockets: Socket[] = [];
+    try {
+      const waits = await Promise.all([
+        heldUntilClosed(TEST_PORT, "GET /health HTTP/1.1\r\nHost: x\r\n", sockets),
+        heldUntilClosed(TEST_PORT, "", sockets),
+        heldUntilClosed(TEST_PORT, "GET /health HTTP/1.1\r\nHost: x\r\n\r\n", sockets),
+      ]);
+      for (const waited of waits) expect(waited).toBeLessThan(3_000);
+      expect((await fetchHealth(TEST_PORT)).status).toBe(200);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+    }
+  });
+
+  it("caps open connections and still answers once some are released", async () => {
+    const handle = await startHealthWorker({
+      port: TEST_PORT,
+      closeAfterMs: 60_000,
+      workerEntry: WORKER_ENTRY,
+      logger: QUIET,
+    });
+    handles.push(handle);
+    const sockets: Socket[] = [];
+    try {
+      const closed = Array.from({ length: 70 }, () => heldUntilClosed(TEST_PORT, "", sockets));
+      const settled = await Promise.all(
+        closed.map((wait) =>
+          Promise.race([
+            wait.then(() => true),
+            new Promise<false>((r) => setTimeout(r, 1_000, false)),
+          ]),
+        ),
+      );
+      expect(settled.filter(Boolean)).toHaveLength(6);
+      for (const socket of sockets.slice(0, 10)) socket.destroy();
+      await new Promise((r) => setTimeout(r, 100));
+      expect((await fetchHealth(TEST_PORT)).status).toBe(200);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+    }
   });
 });

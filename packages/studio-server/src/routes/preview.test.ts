@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { parseHTML } from "linkedom";
@@ -17,7 +17,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
@@ -461,9 +461,12 @@ describe("registerPreviewRoutes", () => {
       location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
     };
     let raise: (event: object) => void = () => undefined;
-    new Function("window", "addEventListener", body)(
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body)(
       previewWindow,
       (_type: string, listener: typeof raise) => (raise = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
     );
     class Custom extends Error {}
     raise({
@@ -493,6 +496,83 @@ describe("registerPreviewRoutes", () => {
       { name: "ReferenceError", origin: "unknown" },
     ]);
     expect(JSON.stringify(previewWindow[STUDIO_PREVIEW_ERROR_KINDS])).not.toContain("secret");
+    // A parent that cannot read the page (a sealed preview) learns the same origins from its posts.
+    expect(posted.map((post) => (post as { origin: string }).origin)).toEqual([
+      "runtime",
+      "project",
+      "studio",
+      "unknown",
+      "unknown",
+    ]);
+  });
+
+  // fails without the fix: an extension's storage read in the sandboxed frame was kept and posted as the page's error.
+  it("stops an error only a browser extension took part in, and keeps the page's own with the same message", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "index.html"), "<!DOCTYPE html><html><head></head></html>");
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const html = await (await app.request("http://localhost/projects/demo/preview")).text();
+    const body = new RegExp(`<script>([^<]*${STUDIO_PREVIEW_ERRORS}[^<]*)</script>`).exec(html);
+    const previewWindow: Record<string, unknown> = {
+      location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
+    };
+    let listen: (event: object) => void = () => undefined;
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body?.[1] ?? "")(
+      previewWindow,
+      (_type: string, listener: typeof listen) => (listen = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
+    );
+    const message = "Uncaught SecurityError: Failed to read the 'localStorage' property";
+    const page = "http://localhost/api/projects/demo/preview/app.js";
+    const script = "chrome-extension://abcdefghijklmnop/frame.js";
+    const stoppedWith = (filename: string, ...frames: string[]) => {
+      let stopped = false;
+      const error = frames.length ? { stack: ["SecurityError: x", ...frames].join("\n") } : null;
+      listen({ message, filename, error, stopImmediatePropagation: () => (stopped = true) });
+      return stopped;
+    };
+    const stoppedThrowing = (error: unknown) => {
+      let stopped = false;
+      const stopImmediatePropagation = () => (stopped = true);
+      listen({ message, filename: script, error, stopImmediatePropagation });
+      return stopped;
+    };
+
+    const extensionFrames = [`    at read (${script}:2:9221)`, `    at ${script}:2:9300`];
+    expect(stoppedWith(script, ...extensionFrames)).toBe(true);
+    expect(stoppedWith("moz-extension://1234-abcd/frame.js")).toBe(true);
+    expect(stoppedWith("safari-web-extension://1234-abcd/frame.js")).toBe(true);
+    const unthrown = Object.defineProperty(new DOMException(message), "stack", {
+      value: undefined,
+    });
+    expect(stoppedThrowing(unthrown)).toBe(true);
+    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual([]);
+    expect(previewWindow[STUDIO_PREVIEW_ERROR_KINDS]).toEqual([]);
+    expect(posted).toEqual([]);
+
+    expect(stoppedWith(page, `    at ${page}:1:1`)).toBe(false);
+    expect(stoppedWith(script, `    at wrapped (${script}:2:1)`, `    at ${page}:1:1`)).toBe(false);
+    expect(stoppedWith("")).toBe(false);
+    expect(stoppedWith(`${page}?from=${script}`)).toBe(false);
+    // A page may throw these through an extension's wrapper, and no stack says so.
+    const unreadable = Object.defineProperty({}, "stack", {
+      get: () => {
+        throw new Error("unreadable");
+      },
+    });
+    const unplaced = [
+      "no data",
+      "",
+      { message: "no data" },
+      { stack: [`${script}:1:1`] },
+      unreadable,
+    ];
+    for (const thrown of unplaced) expect(stoppedThrowing(thrown)).toBe(false);
+    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual(Array(9).fill(message));
+    expect(posted).toHaveLength(9);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {
@@ -1041,6 +1121,29 @@ describe("registerPreviewRoutes", () => {
     expect(after.signature).not.toBe(before.signature);
     expect(after.parts.shared).toBe(before.parts.shared);
     expect(after.parts.scenes.a).not.toBe(before.parts.scenes.a);
+  });
+
+  // fails without the fix: Chromium kept every video range in its disk cache, and on Windows a scanner holding
+  // those files fails the read (net::ERR_CACHE_READ_FAILURE) mid-play.
+  it("keeps video and audio out of the browser's disk cache; images still revalidate", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "clip.mp4"), "0123456789");
+    writeFileSync(join(projectDir, "voice.mp3"), "0123456789");
+    writeFileSync(join(projectDir, "logo.png"), TAGGED_PNG);
+    pastSettleWindow();
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const get = (file: string) =>
+      app.request(`http://localhost/projects/demo/preview/${file}`, {
+        headers: { Range: "bytes=0-3" },
+      });
+
+    const [video, audio, image] = await Promise.all(["clip.mp4", "voice.mp3", "logo.png"].map(get));
+
+    expect([video.status, video.headers.get("Cache-Control")]).toEqual([206, "no-store"]);
+    expect([audio.status, audio.headers.get("Cache-Control")]).toEqual([206, "no-store"]);
+    expect(image.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(image.headers.get("ETag")).toBeTruthy();
   });
 
   it("applies adapter preview transforms to bundled root previews", async () => {
@@ -1787,6 +1890,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       absoluteSourcePath: string,
       variant?: "h264" | "vp8",
       box?: { width: number; height: number },
+      options?: { priority?: boolean; background?: boolean; waitMs?: number },
     ) => Promise<string>;
     resolveStillImpl?: (
       projectDir: string,
@@ -1801,11 +1905,17 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       browserHostile: boolean;
       representativeMime: string | null;
       hasAlpha: boolean;
-      source?: { width: number; height: number; bitDepth: number; bitrate: number };
+      source?: {
+        width: number;
+        height: number;
+        bitDepth: number;
+        bitrate: number;
+        hasAudio?: boolean;
+      };
     } | null>;
   }): Promise<typeof import("./preview.js")> {
     vi.resetModules();
-    const resolveProxy =
+    const impl =
       opts.resolveProxyImpl ??
       (async () => {
         throw new FakeProxyTranscodeError(
@@ -1822,6 +1932,11 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     } = await vi.importActual<typeof import("../helpers/proxyTranscoder.js")>(
       "../helpers/proxyTranscoder.js",
     );
+    const resolveProxy = (...args: Parameters<typeof impl>) => {
+      const waitMs = args[4]?.waitMs;
+      const copy = impl(...args);
+      return waitMs === undefined ? copy : waitForProxy(copy, waitMs);
+    };
     vi.doMock("../helpers/proxyTranscoder.js", () => ({
       resolveProxy,
       resolveStill:
@@ -1861,21 +1976,6 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           representativeMime: null,
           hasAlpha: false,
         })),
-      isProxyVariant: (value: string) => value === "h264" || value === "vp8",
-      isProxyVariantRequest: (value: string) =>
-        value === "auto" || value === "h264" || value === "vp8",
-      proxyVariantFor: (facts: { hasAlpha: boolean }) => (facts.hasAlpha ? "vp8" : "h264"),
-      resolveProxyVariantRequest: (
-        request: "auto" | "h264" | "vp8",
-        facts: { hasAlpha: boolean },
-      ) => {
-        const expected = facts.hasAlpha ? "vp8" : "h264";
-        return request === "auto" || request === expected ? expected : null;
-      },
-      PROXY_VARIANT_CONFIG: {
-        h264: { extension: ".mp4", contentType: "video/mp4" },
-        vp8: { extension: ".webm", contentType: "video/webm" },
-      },
     }));
     return import("./preview.js");
   }
@@ -1945,6 +2045,90 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     },
   );
 
+  describe("?hf-proxy=audio: a video file's sound track alone", () => {
+    const talkingHead = (hasAudio: boolean) => async () => ({
+      codecName: "h264",
+      browserHostile: false,
+      representativeMime: null,
+      hasAlpha: false,
+      source: { width: 1080, height: 1920, bitDepth: 8, bitrate: 7_000_000, hasAudio },
+    });
+
+    // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+    it("serves the sound-only copy of a playable video with sound, as audio, at no size", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const copyPath = join(projectDir, "talk.m4a");
+        writeFileSync(copyPath, "sound-bytes");
+        return copyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect([res.status, res.headers.get("Content-Type"), await res.text()]).toEqual([
+        200,
+        "audio/mp4",
+        "sound-bytes",
+      ]);
+      expect(resolveProxyMock).toHaveBeenCalledWith(
+        projectDir,
+        join(projectDir, "talk.mp4"),
+        "audio",
+        undefined,
+        { priority: false, waitMs: 0 },
+      );
+    });
+
+    it("asks for no copy of a video with no sound track", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(false),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect(res.status).toBe(422);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+
+    it("has no size and no picture: a box or a still on it is not found", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const base = "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio";
+
+      const statuses = [
+        (await app.request(`${base}&hf-proxy-box=432x768`)).status,
+        (await app.request(`${base}&hf-proxy-still=1`)).status,
+      ];
+
+      expect(statuses).toEqual([404, 404]);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("?hf-proxy=h264 on the static asset route", () => {
     it("serves proxy bytes with Accept-Ranges on a full request, and a 206 range slice on a Range request", async () => {
       const projectDir = createProjectDir();
@@ -1974,7 +2158,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
 
       const ranged = await app.request(
@@ -2010,7 +2194,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { background: true },
+        { background: true, waitMs: 0 },
       );
     });
 
@@ -2036,7 +2220,45 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: true },
+        { priority: true, waitMs: 0 },
+      );
+    });
+
+    // fails without the fix: X-HF-Proxy-Priority only recognized bare "0"/"1" and dropped the playing signal.
+    it("forwards the playing flag from X-HF-Proxy-Priority to resolveProxy", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "1;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { priority: true, playing: true, waitMs: 0 },
+      );
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, playing: true, waitMs: 0 },
       );
     });
 
@@ -2295,7 +2517,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         { width: 1448, height: 2048 },
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       const full = await app.request(
         "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
@@ -2305,7 +2527,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       expect(sized.headers.get("ETag")).toBeTruthy();
       expect(sized.headers.get("ETag")).not.toBe(full.headers.get("ETag"));
@@ -2346,7 +2568,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           join(projectDir, "clip.mp4"),
           "h264",
           { width: 724, height: 362 },
-          { priority: false },
+          { priority: false, waitMs: 0 },
         );
       });
 
@@ -2501,7 +2723,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mov"),
         "vp8",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -2583,6 +2805,82 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       );
       expect(res.status).toBe(502);
       expect(await res.text()).toBe("ffmpeg exited with code 1");
+    });
+
+    // fails without the fix: a write the system refused was answered "proxy transcode failed", its code dropped.
+    it.each([
+      [
+        "the clip's own copy ran out of space",
+        Object.assign(new Error("ENOSPC: no space left on device, write '/Users/me/clip.mp4'"), {
+          code: "ENOSPC",
+          syscall: "write",
+        }),
+        "proxy transcode failed: ENOSPC (write)",
+        "disk_full",
+      ],
+      [
+        "ffmpeg ran out of space",
+        new FakeProxyTranscodeError(
+          "ffmpeg exited with code 228: Error writing trailer: No space left on device",
+          228,
+          "",
+        ),
+        "ffmpeg exited with code 228: Error writing trailer: No space left on device",
+        "disk_full",
+      ],
+      [
+        "ffmpeg ran past a Mac's quota",
+        new FakeProxyTranscodeError("ffmpeg exited with code 187: Disc quota exceeded", 187, ""),
+        "ffmpeg exited with code 187: Disc quota exceeded",
+        "disk_full",
+      ],
+      [
+        "the clip's own copy ran past a quota",
+        Object.assign(new Error("Unknown system error -122, write"), {
+          code: "Unknown system error -122",
+          errno: -constants.errno.EDQUOT,
+          syscall: "write",
+        }),
+        "proxy transcode failed: EDQUOT (write)",
+        "disk_full",
+      ],
+      [
+        "a program that did not start",
+        Object.assign(new Error("spawn /Users/me/bin/tool ENOENT"), {
+          code: "ENOENT",
+          errno: -2,
+          syscall: "spawn /Users/me/bin/tool",
+        }),
+        "proxy transcode failed: ENOENT (spawn)",
+        null,
+      ],
+      [
+        "a folder that can't be written",
+        Object.assign(new Error("EACCES: permission denied, open '/Users/me/x'"), {
+          code: "EACCES",
+          syscall: "open",
+        }),
+        "proxy transcode failed: EACCES (open)",
+        null,
+      ],
+      ["a plain error", new Error("boom /Users/me/x"), "proxy transcode failed", null],
+    ])("a failed copy says why, without a path: %s", async (_name, error, text, word) => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: async () => {
+          throw error;
+        },
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
+      );
+      expect(res.status).toBe(502);
+      expect(await res.text()).toBe(text);
+      expect(res.headers.get("X-HF-Copy-Error")).toBe(word);
     });
 
     it("maps a full proxy queue to a retryable 503", async () => {
@@ -2785,7 +3083,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "assets", "shared", "clip.mov"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -2978,6 +3276,25 @@ describe("what the preview loaded", () => {
     recordPreviewRead(projectDir, path);
     recordPreviewBuilt(projectDir);
     expect(affectsPreview(projectDir, path)).toBe(false);
+  });
+
+  // fails without the fix: /preview/comp/* dropped missing paths before recording preview reads, so creating a missing
+  // sub-composition never triggered a preview reload.
+  it("counts creating a missing sub-composition after /preview/comp/* returned 404", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "index.html"), "<html><body></body></html>");
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir, { bundle: async () => null }));
+    expect((await app.request("http://localhost/projects/demo/preview")).status).toBe(200);
+    expect(
+      (await app.request("http://localhost/projects/demo/preview/comp/later.html")).status,
+    ).toBe(404);
+
+    writeFileSync(
+      join(projectDir, "later.html"),
+      '<template><section data-composition-id="later"></section></template>',
+    );
+    expect(affectsPreview(projectDir, "later.html")).toBe(true);
   });
 
   it.skipIf(process.platform === "win32")(

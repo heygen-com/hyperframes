@@ -1,4 +1,5 @@
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, Dialog, Page } from "puppeteer-core";
+import { explainChromeExit } from "./chromeStartup.js";
 
 const EXIT_STATUS_WAIT_MS = 500;
 
@@ -16,11 +17,11 @@ function exitReason(browser: Browser, exit?: ExitStatus): string {
 export class PageTabLostError extends Error {
   readonly browserRunning: boolean;
 
-  constructor(browser: Browser, exit?: ExitStatus) {
+  constructor(browser: Browser, exit?: ExitStatus, explained = "") {
     super(
       browser.connected
         ? "Chrome closed the render page's tab while opening it, twice; the browser is still running"
-        : exitReason(browser, exit),
+        : [exitReason(browser, exit), explained].filter(Boolean).join("\n"),
     );
     this.name = "PageTabLostError";
     this.browserRunning = browser.connected;
@@ -49,6 +50,29 @@ function waitForExitStatus(browser: Browser): Promise<ExitStatus | undefined> {
   });
 }
 
+const answeredPages = new WeakSet<object>();
+
+// Decided before any listener runs: Puppeteer drops a one-shot listener while it calls it.
+export function answerPageDialogs(page: Page): void {
+  if (answeredPages.has(page)) return;
+  answeredPages.add(page);
+  const emit = page.emit;
+  page.emit = function (this: Page, type, event) {
+    const declines = this === page && type === "dialog" && page.listenerCount("dialog") === 0;
+    try {
+      return emit.call(this, type, event);
+    } finally {
+      if (declines) declineDialog(event as Dialog);
+    }
+  } as Page["emit"];
+}
+
+function declineDialog(dialog: Dialog): void {
+  const asksToStay = dialog.type() === "beforeunload";
+  const answered = asksToStay ? dialog.accept() : dialog.dismiss();
+  answered.catch(() => undefined);
+}
+
 async function newLivePage(browser: Browser): Promise<Page | undefined> {
   const page = await browser.newPage();
   try {
@@ -66,5 +90,19 @@ export async function openPage(browser: Browser): Promise<Page> {
   const page =
     (await newLivePage(browser)) ?? (browser.connected ? await newLivePage(browser) : undefined);
   if (page) return page;
-  throw new PageTabLostError(browser, await waitForExitStatus(browser));
+  const exit = await waitForExitStatus(browser);
+  const status = exit ?? browser.process();
+  const explained = browser.connected
+    ? ""
+    : await explainChromeExit(browser, {
+        exitCode: status?.exitCode ?? null,
+        signalCode: status?.signalCode ?? null,
+      });
+  throw new PageTabLostError(browser, exit, explained);
+}
+
+export async function openFilmPage(browser: Browser): Promise<Page> {
+  const page = await openPage(browser);
+  answerPageDialogs(page);
+  return page;
 }

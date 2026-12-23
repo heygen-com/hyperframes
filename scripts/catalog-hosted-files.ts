@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isContainedIn } from "./registry-target-paths.mjs";
@@ -7,6 +8,8 @@ import { isContainedIn } from "./registry-target-paths.mjs";
 const ASSET_ORIGIN = "https://static.heygen.ai";
 // Match the media-freeze ceiling to allow future video assets while bounding runner memory.
 const MAX_ASSET_BYTES = 256 * 1024 * 1024;
+// A registry asset named by its full SHA-256 says what its bytes are; older, shorter names say nothing.
+const NAMED_BY_DIGEST = /\/hyperframes-oss\/registry-assets\/([0-9a-f]{64})\.[a-z0-9]+$/;
 
 function assertCdnUrl(url: URL): void {
   if (url.origin !== ASSET_ORIGIN || url.username || url.password) {
@@ -86,6 +89,10 @@ export async function fetchHostedFiles(projectDir: string): Promise<void> {
   const root = realpathSync(projectDir);
   for (const file of hostedFilesOf(root)) {
     const bytes = await fetchHostedAsset(file.url);
+    const named = NAMED_BY_DIGEST.exec(new URL(file.url).pathname)?.[1];
+    if (named && createHash("sha256").update(bytes).digest("hex") !== named) {
+      throw new Error(`Hosted asset ${file.url}: the bytes do not match the digest in its name`);
+    }
     const destination = resolve(root, file.path);
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, bytes);

@@ -1,29 +1,21 @@
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  type Dirent,
-  type Stats,
-} from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
+import { constants, lstatSync, readdirSync, statSync, type Dirent, type Stats } from "node:fs";
+import { lstat, open, readdir, stat, type FileHandle } from "node:fs/promises";
 import {
   isStudioPrivatePath,
   mkdirWithinProject,
   mkdirWithinProjectAsync,
   nodeMayRun,
   projectPathSegments,
+  ProjectRootMissingError,
   realFilePath,
+  realpathOff,
   resolveWithinProject as resolveInProject,
   toolTrustedFileKind,
   type EntryKind,
 } from "@hyperframes/core/safe-path";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 
 // `isSafePath` lives at the package root so non-studio-api layers (compiler,
 // CLI, engine) can share it without a backwards dependency on studio-api.
@@ -35,6 +27,7 @@ export {
   mkdirWithinProject,
   realFilePath,
   realpath,
+  realpathOff,
   realProjectRoot,
   type EntryKind,
 } from "@hyperframes/core/safe-path";
@@ -43,6 +36,14 @@ export {
 export function resolveWithinProject(base: string, relativePath: string): string | null {
   const resolved = resolveInProject(base, relativePath);
   return resolved && !isPrivateProjectFile(base, resolved) ? resolved : null;
+}
+
+export async function resolveWithinProjectAnyForm(
+  base: string,
+  relativePath: string,
+): Promise<string | null> {
+  const asWritten = resolveWithinProject(base, relativePath);
+  return asWritten && resolveWithinProject(base, await fileInAnyUnicodeFormOff(base, asWritten));
 }
 
 /** A path inside the project spelled one way: relative to `base`, `/`-separated, no `.` or `..` segments. */
@@ -192,7 +193,7 @@ export function isLinkFreeWithinProject(root: string, dir: string): boolean {
   return true;
 }
 
-async function isLinkFreeWithinProjectAsync(root: string, dir: string): Promise<boolean> {
+export async function isLinkFreeWithinProjectAsync(root: string, dir: string): Promise<boolean> {
   const paths = pathsDownTo(root, dir);
   if (paths === null) return false;
   for (const path of paths) {
@@ -215,7 +216,7 @@ function pathsDownTo(root: string, dir: string): string[] | null {
 const linkFreeSoFar = (stat: Stats | undefined): boolean | undefined =>
   stat?.isSymbolicLink() ? false : stat?.isDirectory() ? undefined : true;
 
-const missingAsUndefined = (error: unknown): undefined => {
+export const missingAsUndefined = (error: unknown): undefined => {
   if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
   throw error;
 };
@@ -227,6 +228,22 @@ export function isProjectCacheFile(root: string, file: string): boolean {
   return stat !== undefined && isPlainFileWithOneName(stat);
 }
 
+export async function isProjectCacheFileAsync(root: string, file: string): Promise<boolean> {
+  if (!(await isLinkFreeWithinProjectAsync(root, dirname(file)))) return false;
+  const found = await lstat(file).catch(missingAsUndefined);
+  return found !== undefined && isPlainFileWithOneName(found);
+}
+
+export async function realProjectRootAsync(root: string): Promise<string> {
+  try {
+    return await realpathOff(root);
+  } catch (error) {
+    if ((await stat(root).catch(missingAsUndefined)) === undefined)
+      throw new ProjectRootMissingError(root);
+    throw error;
+  }
+}
+
 const isPlainFileWithOneName = (stat: Stats) => stat.isFile() && stat.nlink === 1;
 
 const NO_FOLLOW_READ =
@@ -235,29 +252,33 @@ const NO_FOLLOW_READ =
 const sameFile = (a: Stats | undefined, b: Stats) =>
   a !== undefined && !a.isSymbolicLink() && a.dev === b.dev && a.ino === b.ino;
 
-/** `isProjectCacheFile`'s bytes, opened without following a link, or null; a hard link or one over `maxBytes` is a miss too. */
-export function readProjectCacheFile(root: string, file: string, maxBytes: number): Buffer | null {
-  if (!isLinkFreeWithinProject(root, dirname(file))) return null;
-  let fd: number;
+/** `isProjectCacheFile`'s bytes, opened without following a link, or null (a hard link or one over `maxBytes` too),
+ * all off the server's thread: a disk that stops answering holds only the request. */
+export async function readProjectCacheFileAsync(
+  root: string,
+  file: string,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  if (!(await isLinkFreeWithinProjectAsync(root, dirname(file)))) return null;
+  let handle: FileHandle;
   try {
-    fd = openSync(file, NO_FOLLOW_READ);
+    handle = await open(file, NO_FOLLOW_READ);
   } catch {
     return null;
   }
   try {
-    const stat = fstatSync(fd);
+    const stat = await handle.stat();
     if (!isPlainFileWithOneName(stat) || stat.size > maxBytes) return null;
-    // Without O_NOFOLLOW (Windows) the open followed a link, so the name must still be this plain file.
     if (
       constants.O_NOFOLLOW === undefined &&
-      !sameFile(lstatSync(file, { throwIfNoEntry: false }), stat)
+      !sameFile(await lstat(file).catch(missingAsUndefined), stat)
     )
       return null;
-    return readFileSync(fd);
+    return await handle.readFile();
   } catch {
     return null;
   } finally {
-    closeSync(fd);
+    await handle.close();
   }
 }
 
@@ -305,40 +326,90 @@ export function isInHiddenOrVendorDir(relPath: string): boolean {
 
 const UNREADABLE_DIR_CODES = new Set(["EACCES", "EPERM", "ENOENT", "ENOTDIR"]);
 
+const WALK_DIR_CONCURRENCY = 8;
+
 /** Recursively walk a directory and return relative file paths. A subfolder that is unreadable
  * or removed mid-walk is skipped; any other failure, or an unreadable `dir` itself, throws. */
 export function walkDir(dir: string, prefix = ""): string[] {
+  const files: string[] = [];
+  walkDirInto(dir, prefix, files);
+  return files;
+}
+
+function walkDirInto(dir: string, prefix: string, out: string[]): void {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (err) {
-    return skippedUnreadable(err, prefix);
+    skippedUnreadable(err, prefix);
+    return;
   }
-  const files: string[] = [];
   for (const entry of entries) {
     const walked = walkedEntry(entry, prefix);
-    if (walked)
-      files.push(...(walked.folder ? walkDir(join(dir, entry.name), walked.rel) : [walked.rel]));
+    if (!walked) continue;
+    if (walked.folder) walkDirInto(join(dir, entry.name), walked.rel, out);
+    else out.push(walked.rel);
   }
-  return files;
 }
 
 export async function walkDirAsync(dir: string, prefix = ""): Promise<string[]> {
+  const files: string[] = [];
+  const queue: Array<{ dir: string; prefix: string }> = [{ dir, prefix }];
+  let cursor = 0;
+  let active = 0;
+  let firstError: unknown;
+  let hasError = false;
+
+  await new Promise<void>((resolveAll, rejectAll) => {
+    const pump = () => {
+      if (hasError) {
+        if (active === 0) rejectAll(firstError);
+        return;
+      }
+      while (active < WALK_DIR_CONCURRENCY && cursor < queue.length) {
+        const next = queue[cursor++]!;
+        active += 1;
+        void readWalkNode(next, queue, files)
+          .catch((err) => {
+            if (!hasError) {
+              hasError = true;
+              firstError = err;
+            }
+          })
+          .finally(() => {
+            active -= 1;
+            pump();
+          });
+      }
+      if (active === 0 && cursor >= queue.length) {
+        if (hasError) rejectAll(firstError);
+        else resolveAll();
+      }
+    };
+    pump();
+  });
+
+  return files.sort();
+}
+
+async function readWalkNode(
+  node: { dir: string; prefix: string },
+  queue: Array<{ dir: string; prefix: string }>,
+  out: string[],
+): Promise<void> {
   let entries: Dirent[];
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    entries = await readdir(node.dir, { withFileTypes: true });
   } catch (err) {
-    return skippedUnreadable(err, prefix);
+    skippedUnreadable(err, node.prefix);
+    return;
   }
-  const files: string[] = [];
   for (const entry of entries) {
-    const walked = walkedEntry(entry, prefix);
-    if (walked)
-      files.push(
-        ...(walked.folder ? await walkDirAsync(join(dir, entry.name), walked.rel) : [walked.rel]),
-      );
+    const walked = walkedEntry(entry, node.prefix);
+    if (!walked) continue;
+    if (walked.folder) queue.push({ dir: join(node.dir, entry.name), prefix: walked.rel });
+    else out.push(walked.rel);
   }
-  return files;
 }
 
 function walkedEntry(entry: Dirent, prefix: string): { rel: string; folder: boolean } | null {
@@ -353,3 +424,5 @@ function skippedUnreadable(err: unknown, prefix: string): string[] {
   if (!prefix || !code || !UNREADABLE_DIR_CODES.has(code)) throw err;
   return [];
 }
+
+export { mkdirWithinProjectAsync };

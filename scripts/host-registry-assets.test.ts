@@ -31,14 +31,30 @@ async function fixture() {
   return { root, source, manifestPath, manifest, bytes, main };
 }
 
-test("staged bytes match their key, dry-run is unchanged, and no-upload preserves sources", async () => {
+type Mocker = { mock: { method: typeof import("node:test").mock.method } };
+
+/** The CDN as the script sees it: 403 for a name it does not hold, the stored bytes otherwise. */
+function cdnHolding(t: Mocker, stored: Record<string, string> = {}) {
+  const asked: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0]) => {
+    asked.push(String(url));
+    const body = stored[String(url).split("/").at(-1) ?? ""];
+    return body === undefined ? new Response(null, { status: 403 }) : new Response(body);
+  });
+  return asked;
+}
+
+const sha256 = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+test("staged bytes match their key, dry-run is unchanged, and no-upload preserves sources", async (t) => {
   const f = await fixture();
+  cdnHolding(t);
   try {
     await f.main(["test-item", "--dry-run"]);
     assert.equal(fs.readFileSync(f.manifestPath, "utf8"), f.manifest);
     assert.equal(fs.existsSync(join(f.root, ".registry-assets-staging")), false);
     await f.main(["test-item", "--no-upload"]);
-    const key = `${createHash("sha256").update(f.bytes).digest("hex").slice(0, 16)}.png`;
+    const key = `${sha256(f.bytes)}.png`;
     assert.deepEqual(fs.readFileSync(join(f.root, ".registry-assets-staging", key)), f.bytes);
     assert.deepEqual(fs.readFileSync(f.source), f.bytes);
     const manifest = JSON.parse(fs.readFileSync(f.manifestPath, "utf8"));
@@ -53,6 +69,7 @@ test("staged bytes match their key, dry-run is unchanged, and no-upload preserve
 
 test("source replacement between planning and staging aborts before manifest publication", async (t) => {
   const f = await fixture();
+  cdnHolding(t);
   const copy = fs.copyFileSync;
   t.mock.method(fs, "copyFileSync", (...args: Parameters<typeof copy>) => {
     if (args[0] === f.source) fs.writeFileSync(f.source, "replacement bytes");
@@ -100,6 +117,55 @@ test("an asset that is a symlink is refused before its target is read", async ()
     assert.equal(fs.readFileSync(f.manifestPath, "utf8"), manifest);
     assert.equal(fs.readFileSync(outside, "utf8"), "outside bytes");
     assert.equal(fs.existsSync(join(f.root, ".registry-assets-staging")), false);
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("two files that differ get two names, and one that is already hosted is not staged again", async (t) => {
+  const f = await fixture();
+  const other = "other asset bytes";
+  fs.writeFileSync(join(dirname(f.source), "other.png"), other);
+  fs.writeFileSync(
+    f.manifestPath,
+    JSON.stringify({ name: "test-item", files: [{ path: "asset.png" }, { path: "other.png" }] }),
+  );
+  const asked = cdnHolding(t, { [`${sha256(other)}.png`]: other });
+  try {
+    await f.main(["test-item", "--no-upload"]);
+    const base = "https://static.heygen.ai/hyperframes-oss/registry-assets";
+    const names = [`${sha256(f.bytes)}.png`, `${sha256(other)}.png`];
+    const manifest = JSON.parse(fs.readFileSync(f.manifestPath, "utf8"));
+    assert.deepEqual(
+      manifest.files.map((file: { url: string }) => file.url),
+      names.map((name) => `${base}/${name}`),
+    );
+    assert.deepEqual(asked.sort(), names.map((name) => `${base}/${name}`).sort());
+    assert.deepEqual(fs.readdirSync(join(f.root, ".registry-assets-staging")), [names[0]]);
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("a name the CDN already holds with other bytes stops the run before any manifest changes", async (t) => {
+  const f = await fixture();
+  cdnHolding(t, { [`${sha256(f.bytes)}.png`]: "bytes somebody else stored" });
+  try {
+    await assert.rejects(f.main(["test-item", "--no-upload"]), /already hosted with other bytes/);
+    assert.equal(fs.readFileSync(f.manifestPath, "utf8"), f.manifest);
+    assert.deepEqual(fs.readFileSync(f.source), f.bytes);
+    assert.equal(fs.existsSync(join(f.root, ".registry-assets-staging")), false);
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("an answer that does not say whether the name is taken stops the run", async (t) => {
+  const f = await fixture();
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  try {
+    await assert.rejects(f.main(["test-item", "--no-upload"]), /HTTP 503/);
+    assert.equal(fs.readFileSync(f.manifestPath, "utf8"), f.manifest);
   } finally {
     fs.rmSync(f.root, { recursive: true, force: true });
   }

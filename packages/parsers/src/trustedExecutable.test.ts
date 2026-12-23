@@ -1,4 +1,5 @@
 import {
+  type PathLike,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -154,6 +155,36 @@ describe("findTrustedExecutable", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it("on Windows, moves past a PATH folder whose program cannot be read to a later good copy", async () => {
+    const project = tempDir("hf-trusted-project-");
+    const locked = tempDir("hf-trusted-locked-");
+    const tools = tempDir("hf-trusted-tools-");
+    for (const dir of [locked, tools]) writeFileSync(join(dir, "ffmpeg.exe"), "");
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    onTestFinished(() => {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      vi.doUnmock("node:fs");
+      vi.resetModules();
+    });
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+    vi.stubEnv("PATH", [locked, tools].join(win32.delimiter));
+    vi.resetModules();
+    vi.doMock("node:fs", async (importOriginal) => {
+      const fs = await importOriginal<typeof import("node:fs")>();
+      const statSync = ((file: PathLike, options?: object) => {
+        if (String(file) === join(locked, "ffmpeg.exe")) {
+          throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+        }
+        return fs.statSync(file, options);
+      }) as typeof fs.statSync;
+      return { ...fs, statSync, default: { ...fs, statSync } };
+    });
+    const fresh = await import("./trustedExecutable.js");
+
+    expect(fresh.findTrustedExecutable("ffmpeg")).toBe(join(tools, "ffmpeg.exe"));
   });
 
   it.skipIf(process.platform === "win32")(

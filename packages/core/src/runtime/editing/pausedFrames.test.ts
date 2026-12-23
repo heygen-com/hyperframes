@@ -87,3 +87,49 @@ it("fails a decode of more sources than Studio reads without asking", async () =
   );
   expect(asked).toEqual([]);
 });
+
+it("forwards valid seekMode and maxWidth hints and refuses off-shape ones", () => {
+  const own = `${location.origin}/api/projects/p/preview/a.mp4`;
+  expect(
+    pausedFrameAsk({ video: video(), source: own, time: 2, seekMode: "drag", maxWidth: 1024 }),
+  ).toEqual({
+    path: "/api/projects/p/preview/a.mp4",
+    params: {},
+    time: 2,
+    seekMode: "drag",
+    maxWidth: 1024,
+  });
+  expect(
+    parsePausedFrameAsk({
+      type: "decode",
+      id: 1,
+      asks: [{ ...ask, seekMode: "drag", maxWidth: 1024 }],
+    }),
+  ).toEqual({
+    type: "decode",
+    id: 1,
+    asks: [{ ...ask, seekMode: "drag", maxWidth: 1024 }],
+  });
+  expect(
+    parsePausedFrameAsk({
+      type: "decode",
+      id: 1,
+      asks: [{ ...ask, seekMode: "commit", maxWidth: 2048 }],
+    }),
+  ).toEqual({
+    type: "decode",
+    id: 1,
+    asks: [{ ...ask, seekMode: "commit", maxWidth: 2048 }],
+  });
+  for (const bad of [
+    { ...ask, seekMode: "fast" },
+    { ...ask, seekMode: 1 },
+    { ...ask, maxWidth: 0 },
+    { ...ask, maxWidth: -100 },
+    { ...ask, maxWidth: 100.5 },
+    { ...ask, maxWidth: 99999 },
+    { ...ask, maxWidth: "1024" },
+  ]) {
+    expect(parsePausedFrameAsk({ type: "decode", id: 1, asks: [bad] })).toBeNull();
+  }
+});

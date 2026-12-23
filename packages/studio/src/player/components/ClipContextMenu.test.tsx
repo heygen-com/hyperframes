@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../store/playerStore";
 import { ClipContextMenu } from "./ClipContextMenu";
 import { pointAnchor } from "../../components/ui/menuPosition";
@@ -12,6 +12,7 @@ import { TimelineEditProvider } from "../../contexts/TimelineEditContext";
 
 afterEach(() => {
   document.body.innerHTML = "";
+  vi.restoreAllMocks();
 });
 
 const element = {
@@ -46,6 +47,7 @@ function renderMenu(hostItems: readonly TimelineClipMenuItem[], onClose = vi.fn(
 }
 
 describe("ClipContextMenu host items", () => {
+  beforeEach(() => void vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel"));
   it("lists the host's items first, with their icon and shortcut, and closes on a pick", () => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
@@ -112,11 +114,58 @@ describe("ClipContextMenu host items", () => {
     unmount();
   });
 
+  it("names the keys a person on Linux has", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const { items, unmount } = renderMenu([]);
+    expect(items().map((item) => item.textContent)).toEqual(["CopyCtrl+C", "DeleteBackspace"]);
+    unmount();
+  });
+
   it("shows only Studio's items when the host adds none", () => {
     const { items, unmount } = renderMenu([]);
     expect(items().map((item) => item.textContent)).toEqual(["Copy⌘C", "Delete⌫"]);
     expect(document.body.querySelector("[role=group][aria-label=Host]")).toBeNull();
     unmount();
+  });
+});
+
+describe("ClipContextMenu Delete", () => {
+  function deleteItem(clip: TimelineElement) {
+    const onDelete = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    act(() =>
+      root.render(
+        <ClipContextMenu
+          anchor={pointAnchor(10, 10)}
+          element={clip}
+          currentTime={1}
+          onClose={vi.fn()}
+          onSplit={vi.fn()}
+          onDelete={onDelete}
+          onCopy={() => true}
+        />,
+      ),
+    );
+    const item = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>("[role=menuitem]"),
+    ).find((button) => button.textContent?.startsWith("Delete"))!;
+    act(() => item.click());
+    act(() => root.unmount());
+    return { item, onDelete };
+  }
+
+  // fails without the fix: Delete was offered on a clip with nothing to find it by, and every press failed.
+  it("is off on a clip Studio can't write to, and says who can", () => {
+    const { item, onDelete } = deleteItem(element);
+    expect([item.disabled, item.title]).toEqual([true, "Ask the agent to change this clip."]);
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("deletes a clip it can find", () => {
+    const { item, onDelete } = deleteItem({ ...element, domId: "title" });
+    expect(item.disabled).toBe(false);
+    expect(onDelete).toHaveBeenCalledTimes(1);
   });
 });
 

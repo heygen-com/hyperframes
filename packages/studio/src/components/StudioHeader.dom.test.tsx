@@ -20,6 +20,7 @@ const editHistory = {
   redoLabel: undefined as string | undefined,
 };
 const renderQueue = { isRendering: false, ffmpegMissing: false };
+const setRightCollapsed = vi.fn();
 
 vi.mock("../contexts/StudioContext", () => ({
   useStudioShellContext: () => ({
@@ -34,7 +35,7 @@ vi.mock("../contexts/StudioContext", () => ({
 vi.mock("../contexts/PanelLayoutContext", () => ({
   usePanelLayoutContext: () => ({
     rightCollapsed: false,
-    setRightCollapsed: vi.fn(),
+    setRightCollapsed,
     setRightPanelTab: vi.fn(),
   }),
 }));
@@ -66,7 +67,11 @@ afterEach(() => {
 });
 
 function mount(
-  props: { inspectorButtonActive?: boolean; themeToggle?: boolean } = {},
+  props: {
+    inspectorButtonActive?: boolean;
+    inspectorPanelActive?: boolean;
+    themeToggle?: boolean;
+  } = {},
 ): HTMLElement {
   const host = document.createElement("div");
   document.body.append(host);
@@ -79,7 +84,7 @@ function mount(
       handleCaptureFrameClick={vi.fn()}
       refreshCaptureFrameTime={vi.fn()}
       inspectorButtonActive={props.inspectorButtonActive ?? false}
-      inspectorPanelActive={false}
+      inspectorPanelActive={props.inspectorPanelActive ?? false}
     />
   );
   act(() =>
@@ -164,6 +169,15 @@ it("shows Inspector pressed and filled only when on", () => {
   expect(hasToken(off.className, "bg-on")).toBe(false);
 });
 
+it.each([
+  { active: true, collapsed: true },
+  { active: false, collapsed: false },
+])("asks for the right side collapsed: $collapsed after a click on Inspector", (state) => {
+  const host = mount({ inspectorPanelActive: state.active });
+  act(() => query(host, '[aria-label="Inspector"]').click());
+  expect(setRightCollapsed).toHaveBeenLastCalledWith(state.collapsed);
+});
+
 it("keeps Capture a real download link rather than a button", () => {
   // `download` is what saves the frame. A Button here would render a <button>
   // and the control would quietly stop downloading anything.
@@ -202,4 +216,13 @@ it("shows no theme toggle and leaves the host's data-theme alone when embedded",
 
 it("shows the theme toggle in Studio's own app", () => {
   expect(mount({ themeToggle: true }).querySelector('[aria-label^="Switch to"]')).not.toBeNull();
+});
+
+it("renders Desktop's HyperFrames mark with a slash divider and project name", () => {
+  const host = mount();
+  const logo = query(host, '[aria-label="HyperFrames"]');
+  expect(logo.textContent).toBe("HyperFrames");
+  expect(logo.querySelector("svg")).not.toBeNull();
+  const left = logo.parentElement!;
+  expect(left.textContent).toBe("HyperFrames/demo");
 });

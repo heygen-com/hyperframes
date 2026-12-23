@@ -13,6 +13,7 @@ installTimelineMountEnv();
 
 afterEach(() => {
   document.body.innerHTML = "";
+  usePlayerStore.setState(usePlayerStore.getInitialState());
 });
 
 async function mountKeyframed(showKeyframes?: boolean, withLanes = true) {

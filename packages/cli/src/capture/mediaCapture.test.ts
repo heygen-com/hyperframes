@@ -178,6 +178,45 @@ describe("Lottie capture budget", () => {
     expect(previewPage.screenshot).not.toHaveBeenCalled();
   });
 
+  it("draws a preview with every layer effect and with expressions switched off", async () => {
+    const dir = tempDir();
+    const lottieDir = join(dir, "assets", "lottie");
+    mkdirSync(join(dir, "extracted"), { recursive: true });
+    mkdirSync(lottieDir, { recursive: true });
+    const lottie = JSON.stringify({ w: 100, h: 100, fr: 30, ip: 0, op: 30, layers: [] });
+    writeFileSync(join(lottieDir, "a.json"), lottie);
+    const loadAnimation = vi.fn(() => ({ addEventListener: vi.fn() }));
+    vi.stubGlobal("window", { lottie: { loadAnimation } });
+    vi.stubGlobal("document", { getElementById: () => null });
+    const previewPage = {
+      setRequestInterception: vi.fn(async () => undefined),
+      on: vi.fn(),
+      setViewport: vi.fn(async () => undefined),
+      setContent: vi.fn(async (_html: string) => undefined),
+      evaluate: vi.fn(async (draw: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+        draw(...args),
+      ),
+      waitForFunction: vi.fn(async () => undefined),
+      screenshot: vi.fn(async () => Buffer.from("png")),
+      close: vi.fn(async () => undefined),
+    };
+    const browser = { newPage: vi.fn(async () => previewPage) } as unknown as Browser;
+
+    try {
+      await renderLottiePreviews(browser, lottieDir, dir);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(previewPage.setContent.mock.calls[0]?.[0]).toContain(
+      "https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie.min.js",
+    );
+    expect(loadAnimation).toHaveBeenCalledTimes(1);
+    expect(loadAnimation).toHaveBeenCalledWith(
+      expect.objectContaining({ renderer: "svg", rendererSettings: { runExpressions: false } }),
+    );
+  });
+
   it("omits a preview path when the budget expires after Lottie readiness", async () => {
     const dir = tempDir();
     const lottieDir = join(dir, "assets", "lottie");

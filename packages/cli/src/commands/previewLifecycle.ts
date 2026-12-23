@@ -7,12 +7,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { devNull, homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
   activeServerOnPort,
@@ -21,12 +20,25 @@ import {
   type ActiveServer,
 } from "../server/portUtils.js";
 import { terminalText } from "@hyperframes/core";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
 import { windowsLocalAppData } from "../utils/windowsAppData.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
 import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js";
 import { terminateProcessTree } from "../utils/processTree.js";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
+
+export const PREVIEW_PROJECT_NAME_ENV = "HYPERFRAMES_PREVIEW_PROJECT_NAME";
+export const PREVIEW_PROJECT_DIR_ENV = "HYPERFRAMES_PREVIEW_PROJECT_DIR";
+
+export function takeHandedProjectName(dir: string): string | undefined {
+  const name = process.env[PREVIEW_PROJECT_NAME_ENV];
+  const madeFor = process.env[PREVIEW_PROJECT_DIR_ENV];
+  delete process.env[PREVIEW_PROJECT_NAME_ENV];
+  delete process.env[PREVIEW_PROJECT_DIR_ENV];
+  return name && madeFor && resolve(madeFor) === resolve(dir) ? basename(name) : undefined;
+}
 
 export class PreviewPortUnavailableError extends Error {
   readonly requestedPort: number;
@@ -73,6 +85,7 @@ type SpawnPreview = (
 
 interface LifecycleDependencies {
   argv?: string[];
+  projectName?: string;
   execPath?: string;
   scan?: (startPort?: number) => Promise<ActiveServer[]>;
   spawn?: SpawnPreview;
@@ -112,6 +125,53 @@ export function previewSessionPath(projectDir: string, stateHome = defaultStateH
   return join(sessionDirectory(stateHome), `${key}.json`);
 }
 
+function previewPortHintPath(projectDir: string, stateHome = defaultStateHome()): string {
+  return previewSessionPath(projectDir, stateHome).replace(/\.json$/, ".port");
+}
+
+function validPort(value: unknown): number | null {
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+export function recordPreviewPort(
+  projectDir: string,
+  port: number,
+  stateHome = defaultStateHome(),
+): () => void {
+  const path = previewPortHintPath(projectDir, stateHome);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${port}\n`, { mode: 0o600 });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      if (readFileSync(path, "utf8").trim() === String(port)) rmSync(path, { force: true });
+    } catch {}
+  };
+}
+
+export function recordedPreviewPorts(projectDir: string, stateHome = defaultStateHome()): number[] {
+  const ports = new Set<number>();
+  try {
+    const session: unknown = JSON.parse(
+      readFileSync(previewSessionPath(projectDir, stateHome), "utf8"),
+    );
+    const port =
+      typeof session === "object" && session !== null && "port" in session
+        ? validPort(session.port)
+        : null;
+    if (port !== null) ports.add(port);
+  } catch {}
+  try {
+    const port = validPort(readFileSync(previewPortHintPath(projectDir, stateHome), "utf8").trim());
+    if (port !== null) ports.add(port);
+  } catch {}
+  return [...ports];
+}
+
 function previewLogPath(projectDir: string, stateHome = defaultStateHome()): string {
   return previewSessionPath(projectDir, stateHome).replace(/\.json$/, ".log");
 }
@@ -119,19 +179,9 @@ function previewLogPath(projectDir: string, stateHome = defaultStateHome()): str
 export function writePreviewSession(session: PreviewSession, stateHome = defaultStateHome()): void {
   const path = previewSessionPath(session.projectDir, stateHome);
   mkdirSync(dirname(path), { recursive: true });
-  // Written through a temp file and renamed: every reader deletes this record
-  // when it fails to parse, so a concurrent reader catching a half-written file
-  // would destroy a live server's only ownership proof. `rename` is atomic
-  // within a directory, so a reader sees either the old record or the new one.
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, path);
-  } finally {
-    // A failed rename would otherwise orphan the temp file. The `.json` filter
-    // hides it from the lister, so it accumulates silently.
-    rmSync(temporary, { force: true });
-  }
+  // Every reader deletes a record that fails to parse, so a half-written one would lose a live server's only
+  // proof of ownership.
+  replaceFileAtomically(path, `${JSON.stringify(session, null, 2)}\n`, 0o600);
 }
 
 function readPreviewSession(
@@ -275,7 +325,13 @@ function spawnDetachedPreview(
         detached: true,
         windowsHide: true,
         stdio: ["ignore", logFd, logFd],
-        env: process.env,
+        env: {
+          ...projectEnvForChild(),
+          ...(dependencies.projectName && {
+            [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName,
+            [PREVIEW_PROJECT_DIR_ENV]: projectDir,
+          }),
+        },
       },
     );
   } finally {
@@ -309,6 +365,21 @@ function startedServer(
   };
   const candidates = servers.filter((server) => !preLaunchPorts.has(server.port) && ours(server));
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
+}
+
+const kebabFlag = (flag: string) => flag.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+
+export function withProjectFolder(
+  rawArgs: readonly string[],
+  projectDir: string,
+  valueFlags: ReadonlySet<string>,
+): string[] {
+  const typed = rawArgs.findIndex(
+    (arg, at) => !arg.startsWith("-") && !valueFlags.has(kebabFlag(rawArgs[at - 1] ?? "")),
+  );
+  return typed < 0
+    ? [projectDir, ...rawArgs]
+    : rawArgs.map((arg, at) => (at === typed ? projectDir : arg));
 }
 
 export function buildBackgroundPreviewArgs(argv: string[]): string[] {

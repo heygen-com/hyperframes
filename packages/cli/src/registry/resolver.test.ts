@@ -226,6 +226,17 @@ describe("registry resolver", () => {
       );
     });
 
+    // fails without the fix: `init --example <typo>` listed every block and component too.
+    it("lists only the kinds of item the caller asked for", async () => {
+      const baseUrl = uniqueBaseUrl();
+      const error = await resolveItem("gama", { baseUrl, types: ["hyperframes:example"] }).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof Error && error.message).toMatch(/Available: alpha, beta$/);
+      expect(error instanceof Error && error.message).not.toContain("gamma");
+    });
+
     it("throws a clear message when the registry itself is unreachable", async () => {
       vi.stubGlobal(
         "fetch",

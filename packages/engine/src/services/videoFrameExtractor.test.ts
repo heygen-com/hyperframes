@@ -1,6 +1,13 @@
-// fallow-ignore-file code-duplication
 import { vi, afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -858,11 +865,11 @@ describe("resolveFrameFormat", () => {
   );
   function expectedFormat({ videoCodec, hasAlpha, alphaPlaneDecoded, requested }: FormatCase) {
     const sidecar = videoCodec === "vp9" || videoCodec === "vp8";
-    const keepsPng = hasAlpha || (sidecar && alphaPlaneDecoded !== false);
+    const keepsPng = sidecar ? alphaPlaneDecoded !== false : hasAlpha;
     return keepsPng || requested === "png" ? "png" : "jpg";
   }
 
-  it("lets VP8/VP9 leave png only when a decode probe found no alpha plane", () => {
+  it("lets VP8/VP9 leave png only when a decode probe found no alpha plane, whatever the tag says", () => {
     expect(formatCases).toHaveLength(72);
     for (const { requested, ...fields } of formatCases) {
       const actual = resolveFrameFormat(metadata(fields), requested);
@@ -874,6 +881,10 @@ describe("resolveFrameFormat", () => {
     expect(resolveFrameFormat(metadata({ videoCodec: "vp8", alphaPlaneDecoded: false }))).toBe(
       "jpg",
     );
+    const chromeRecording = { videoCodec: "vp9", hasAlpha: true, alphaPlaneDecoded: false };
+    expect(resolveFrameFormat(metadata(chromeRecording))).toBe("jpg");
+    expect(resolveFrameFormat(metadata(chromeRecording), "png")).toBe("png");
+    expect(resolveFrameFormat(metadata({ videoCodec: "vp9", hasAlpha: true }))).toBe("png");
   });
 });
 
@@ -1158,6 +1169,41 @@ describe("FrameLookupTable", () => {
       framePaths,
     };
   }
+
+  // A read-only folder refuses the removal of its files; root and Windows ignore the mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "cleanup removes the other videos' frames when one folder can't be removed",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "hf-lookup-cleanup-"));
+      const videos = ["held", "free"].map((id) => {
+        const outputDir = join(root, id);
+        mkdirSync(outputDir);
+        writeFileSync(join(outputDir, "frame-0.jpg"), "frame");
+        return { ...fakeExtracted(1, 30), videoId: id, outputDir };
+      });
+      const table = createFrameLookupTable(
+        videos.map(({ videoId }) => ({
+          id: videoId,
+          src: "clip.webm",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          loop: false,
+          hasAudio: false,
+        })),
+        videos,
+      );
+      chmodSync(join(root, "held"), 0o555);
+      try {
+        expect(() => table.cleanup()).not.toThrow();
+        expect(existsSync(join(root, "held"))).toBe(true);
+        expect(existsSync(join(root, "free"))).toBe(false);
+      } finally {
+        chmodSync(join(root, "held"), 0o755);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("wraps active frame payloads for looped clips whose display window exceeds source frames", () => {
     const table = createFrameLookupTable(

@@ -8,8 +8,9 @@ import { createProjectConfig } from "./projectConfig.js";
 import { isCI } from "./attendedTerminal.js";
 import { isAgentDriven } from "../telemetry/agent_runtime.js";
 import { readRecord, removeRecord, writeRecord } from "./projectRecords.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 import { projectEnvDir } from "./dotEnv.js";
+import { detectLinuxDistro } from "../browser/linuxDeps.js";
 
 // The HyperFrames desktop app, then builds named in HYPERFRAMES_DESKTOP_BUNDLE_IDS / _APP_NAMES (comma-separated).
 const list = (name: string): string[] =>
@@ -26,9 +27,10 @@ const DEFAULT_APP = "the HyperFrames desktop app";
 const STUDIO_PAGE = "https://hyperframes.studio/studio";
 const DOWNLOADS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: `${STUDIO_PAGE}/download`,
-  linux: `${STUDIO_PAGE}/download?os=linux`,
   win32: `${STUDIO_PAGE}/download?os=windows`,
 };
+const debOnDebianFamilyElseAppImage = () =>
+  `${STUDIO_PAGE}/download?os=${detectLinuxDistro().family === "debian" ? "deb" : "linux"}`;
 
 export type DownloadSource = "cli" | "browser-editor";
 
@@ -40,7 +42,7 @@ export const desktopDownloadUrl = (
   platform = process.platform,
   src: DownloadSource = "cli",
 ): string | null => {
-  const url = DOWNLOADS[platform];
+  const url = platform === "linux" ? debOnDebianFamilyElseAppImage() : DOWNLOADS[platform];
   return url ? tagged(url, src) : null;
 };
 
@@ -130,7 +132,9 @@ interface AppLookup {
   read?: (path: string) => string | null;
 }
 
-/** Released then Canary: the Windows install path, or the AppImage Linux records in launcher.json; null on macOS. */
+const LINUX_DEB_EXECUTABLES = ["/usr/bin/hyperframes-desktop", "/opt/hyperframes/HyperFrames"];
+
+/** Released then Canary: the Windows install path, or on Linux launcher.json then the .deb install paths; null on macOS. */
 function desktopApps({
   platform = process.platform,
   env = process.env,
@@ -140,16 +144,18 @@ function desktopApps({
 }: AppLookup = {}): { executable: string; name: string }[] | null {
   if (platform !== "win32" && platform !== "linux") return null;
   const config = env.XDG_CONFIG_HOME || join(home, ".config");
-  const where = (name: string): string | null => {
+  const where = (name: string, index: number): string | null => {
     if (platform === "win32")
       return env.LOCALAPPDATA
         ? win32.join(env.LOCALAPPDATA, "Programs", name, `${name}.exe`)
         : null;
     const appImage = launcherAppImage(read(join(config, name, "launcher.json")));
-    return appImage && isAbsolute(appImage) ? appImage : null;
+    if (appImage && isAbsolute(appImage) && exists(appImage)) return appImage;
+    if (index === 0) return LINUX_DEB_EXECUTABLES.find(exists) ?? null;
+    return null;
   };
   return appNames().flatMap((name, i) => {
-    const executable = where(name);
+    const executable = where(name, i);
     return executable && exists(executable)
       ? [{ executable, name: i === 0 ? DEFAULT_APP : name }]
       : [];
@@ -208,7 +214,7 @@ export function openInDesktop(
   ): DesktopOpenResult => ({
     opened: false,
     reason,
-    downloadUrl: desktopDownloadUrl(platform, src) ?? STUDIO_PAGE,
+    downloadUrl: desktopDownloadUrl(platform, src) ?? "https://hyperframes.studio/download",
   });
   const opened = (app: string): DesktopOpenResult => ({
     opened: true,
@@ -256,17 +262,13 @@ function leaveIntent(dir: string, cta?: string, doc?: "storyboard"): () => void 
   };
 }
 
-function shownDir(dir: string, cwd: string, platform: NodeJS.Platform): string | null {
-  return shellArg(relative(cwd, dir) || ".", platform);
-}
-
 /** The `hyperframes open` line for a project, relative to where the person is. */
 export function openCommandFor(
   dir: string,
   cwd = process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const shown = shownDir(dir, cwd, platform);
+  const shown = pathArg(relative(cwd, dir) || ".", platform);
   return shown === null ? "hyperframes open from the project folder" : `hyperframes open ${shown}`;
 }
 
@@ -276,7 +278,7 @@ export function previewStopCommandFor(
   cwd = process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const shown = shownDir(dir, cwd, platform);
+  const shown = pathArg(relative(cwd, dir) || ".", platform);
   return shown === null ? null : `hyperframes preview ${shown} --stop --port ${port}`;
 }
 

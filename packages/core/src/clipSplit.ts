@@ -1,0 +1,642 @@
+import { parse as parseJs } from "acorn";
+import postcss from "postcss";
+import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
+import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
+import { parseCss } from "@hyperframes/parsers/postcss";
+import { mountsComposition } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  splitAnimationsInScript,
+  syncPositionHoldsBeforeKeyframes,
+} from "@hyperframes/parsers/gsap-writer-acorn";
+import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
+import {
+  HF_AUDIO_AUTOMATION_ATTR,
+  HF_AUDIO_AUTOMATION_VERSION,
+  MAX_AUTOMATION_POINTS,
+  parseAutomation,
+  sampleAutomationLane,
+  serializeAutomation,
+  shiftAutomationAttr,
+  VOLUME_TARGET,
+  type HfAutomationLane,
+  type HfAutomationPoint,
+} from "./audioAutomation";
+import {
+  clampFadesToDuration,
+  fadeGain,
+  HF_AUDIO_FADE_IN_ATTR,
+  HF_AUDIO_FADE_OUT_ATTR,
+  readElementFades,
+  readFadeSeconds,
+  type AudioFades,
+} from "./audioFade";
+import { HF_AUDIO_FX_ATTR } from "./audioFx";
+import { clampAudioGain, MAX_AUDIO_GAIN } from "./audioGain";
+import {
+  escapeCssAttributeValue,
+  escapeCssIdentifier,
+  parseAttributeSelector,
+  replaceSelectorAttributeTokens,
+  replaceSelectorIdTokens,
+  selectorIdTokens,
+} from "./compiler/selectorIdTokens";
+import {
+  readClipTiming,
+  SPLIT_BOUNDARY_EPSILON_S,
+  writeClipTiming,
+  type ReferenceExpression,
+} from "./compositionContract";
+import { isGsapCoreUrl } from "./gsapCdn";
+import { resolveRateSpec, sourceTimeAt } from "./speedRamp";
+
+/** Why a split changed nothing. */
+export type SplitRefusal = "reference-without-range" | "no-duration" | "outside-clip";
+
+/** The clip's row as the caller sees it, for a clip whose source has no window of its own. */
+export interface SplitRange {
+  start: number;
+  duration: number;
+  playbackStart?: number;
+  playbackRate?: number;
+  /** Stamped on both halves so inserting the copy can't move either to another row. */
+  track?: number;
+}
+
+/** Everything a split needs, read before anything is written. */
+export interface SplitPlan {
+  el: Element;
+  /** `el`, or the timed media an untimed wrapper is a view of. */
+  timed: Element;
+  timedMediaSelector: string | null;
+  start: number;
+  duration: number;
+  splitTime: number;
+  startsAfter: Extract<ReferenceExpression, { kind: "reference" }> | null;
+  range?: SplitRange;
+}
+
+export interface SplitDone {
+  rightHalf: Element;
+  newId: string;
+  originalId: string | null;
+  /** Each style block and script the split rewrote, with its text before. */
+  rewritten: Array<{ element: Element; before: string }>;
+  skippedSelectors: string[];
+}
+
+const TIMED_MEDIA = "video[data-start], audio[data-start]";
+const roundMs = (seconds: number) => Math.round(seconds * 1000) / 1000;
+
+function windowOf(el: Element): { start: number; duration: number } {
+  const timing = readClipTiming(el);
+  return { start: timing.start ?? 0, duration: timing.duration ?? 0 };
+}
+
+function isWindowOf(media: { start: number; duration: number }, row?: SplitRange): boolean {
+  if (media.duration <= 0) return false;
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.001;
+  return !row || (near(media.start, row.start) && near(media.duration, row.duration));
+}
+
+/** Where `el` would be cut at `splitTime`, or why it can't be. Reads only. */
+export function planSplit(
+  el: Element,
+  splitTime: number,
+  range?: SplitRange,
+): SplitPlan | { refusal: SplitRefusal } {
+  // An untimed wrapper whose row is its timed media's own window is a view of that media: cut the media.
+  const innerMedia =
+    el.hasAttribute("data-start") ||
+    windowOf(el).duration > 0 ||
+    el.matches("[data-composition-src], [data-composition-id]")
+      ? null
+      : el.querySelector(TIMED_MEDIA);
+  const timedMedia = innerMedia && isWindowOf(windowOf(innerMedia), range) ? innerMedia : null;
+  const timed = timedMedia ?? el;
+
+  let { start, duration } = windowOf(timed);
+  const reference = readClipTiming(timed).startExpression;
+  const startsAfter = reference?.kind === "reference" ? reference : null;
+  if (startsAfter) {
+    if (!range) return { refusal: "reference-without-range" };
+    start = range.start;
+  }
+  // A GSAP-animated clip carries its window in the script; the caller's range is the one it shows.
+  if (duration <= 0 && range && range.duration > 0) {
+    start = range.start;
+    duration = range.duration;
+  }
+  if (duration <= 0) return { refusal: "no-duration" };
+  if (
+    splitTime < start + SPLIT_BOUNDARY_EPSILON_S ||
+    splitTime > start + duration - SPLIT_BOUNDARY_EPSILON_S
+  )
+    return { refusal: "outside-clip" };
+  return {
+    el,
+    timed,
+    timedMediaSelector: timedMedia ? TIMED_MEDIA : null,
+    start,
+    duration,
+    splitTime,
+    startsAfter,
+    range,
+  };
+}
+
+export function nextUniqueId(
+  document: Document,
+  base: string,
+  taken?: ReadonlySet<string>,
+): string {
+  let id = base;
+  for (let suffix = 2; document.getElementById(id) || taken?.has(id); suffix++)
+    id = `${base}-${suffix}`;
+  return id;
+}
+
+function allCompositionIds(document: Document): Set<string | null> {
+  const ids = new Set<string | null>();
+  walkCompositionDescendants(document, (node) => {
+    if (node.hasAttribute("data-composition-id")) ids.add(node.getAttribute("data-composition-id"));
+  });
+  return ids;
+}
+
+/** The scripts directly in the composition `owner` (null: outside every composition). */
+function scriptsOf(document: Document, owner: Element | null): Element[] {
+  const scripts: Element[] = [];
+  walkCompositionDescendants(document, (node) => {
+    if (node.tagName.toLowerCase() !== "script") return;
+    if ((node.parentElement?.closest("[data-composition-id]") ?? null) === owner)
+      scripts.push(node);
+  });
+  return scripts;
+}
+
+/** The timeline script that drives `el`: its composition's, else the nearest composition around it with one. */
+export function compositionScriptOf(document: Document, el: Element): Element | null {
+  for (let owner = el.parentElement?.closest("[data-composition-id]") ?? null; ; ) {
+    const script = findTimelineScript(scriptsOf(document, owner));
+    if (script || owner === null) return script;
+    owner = owner.parentElement?.closest("[data-composition-id]") ?? null;
+  }
+}
+
+type AstNode = { type: string; start: number; end: number; [key: string]: unknown };
+
+function walkAst(node: unknown, visit: (node: AstNode) => void): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) return node.forEach((child) => walkAst(child, visit));
+  const ast = node as AstNode;
+  if (typeof ast.type === "string") visit(ast);
+  for (const [key, child] of Object.entries(ast)) if (key !== "type") walkAst(child, visit);
+}
+
+const isTimelinesRef = (node: unknown): boolean => {
+  const n = node as AstNode | undefined;
+  if (!n) return false;
+  if (n.type === "Identifier") return n.name === "__timelines";
+  return n.type === "MemberExpression" && isTimelinesRef(n.property) && !n.computed;
+};
+
+type Edit = { start: number; end: number; text: string };
+type Rename = { from: string; to: string };
+type KeyNode = AstNode & { value?: unknown; name?: string };
+
+/** Renames every `#id` in a selector that `ids` maps. */
+const idRenamer = (ids: ReadonlyMap<string, string>) => {
+  const oldIds = [...ids.keys()];
+  return (selector: string) =>
+    replaceSelectorIdTokens(selector, oldIds, (id) => `#${escapeCssIdentifier(ids.get(id)!)}`);
+};
+
+/** `__timelines["from"]` or `__timelines.from`. */
+function memberKeyEdit(node: AstNode, composition: Rename): Edit | null {
+  if (node.type !== "MemberExpression" || !isTimelinesRef(node.object)) return null;
+  const key = node.property as KeyNode;
+  if (node.computed && key.value === composition.from)
+    return { start: key.start, end: key.end, text: JSON.stringify(composition.to) };
+  return !node.computed && key.name === composition.from
+    ? { start: key.start, end: key.end, text: composition.to }
+    : null;
+}
+
+/** `__timelines = { from: tl }`. */
+function objectKeyEdits(node: AstNode, composition: Rename): Edit[] {
+  if (node.type !== "AssignmentExpression" || !isTimelinesRef(node.left)) return [];
+  const props = (node.right as AstNode & { properties?: AstNode[] }).properties ?? [];
+  return props.flatMap((prop) => {
+    const key = prop.key as KeyNode | undefined;
+    const named =
+      key?.value === composition.from || (!prop.computed && key?.name === composition.from);
+    return key && named
+      ? [{ start: key.start, end: key.end, text: JSON.stringify(composition.to) }]
+      : [];
+  });
+}
+
+function selectorEdit(node: AstNode, rename: (selector: string) => string): Edit | null {
+  if (node.type !== "Literal" || typeof node.value !== "string" || !node.value.includes("#"))
+    return null;
+  const next = rename(node.value);
+  return next === node.value
+    ? null
+    : { start: node.start, end: node.end, text: JSON.stringify(next) };
+}
+
+/** A copied composition's own script: selectors follow the renamed ids, and its timeline registers under `to`. */
+function retargetCopiedScript(
+  script: string,
+  ids: ReadonlyMap<string, string>,
+  composition: Rename | null,
+): string {
+  let ast: unknown;
+  try {
+    ast = parseJs(script, { ecmaVersion: "latest", sourceType: "script" });
+  } catch {
+    return script;
+  }
+  const rename = idRenamer(ids);
+  const edits: Edit[] = [];
+  walkAst(ast, (node) => {
+    const key = composition ? memberKeyEdit(node, composition) : null;
+    if (key) edits.push(key);
+    if (composition) edits.push(...objectKeyEdits(node, composition));
+    const selector = selectorEdit(node, rename);
+    if (selector) edits.push(selector);
+  });
+  let result = script;
+  for (const edit of edits.sort((x, y) => y.start - x.start))
+    result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+  return result;
+}
+
+/** `selector` without its `:not(...)` parts, whose ids exclude an element rather than name it. */
+function withoutNot(selector: string): string {
+  let out = "";
+  for (let i = 0; i < selector.length; i++) {
+    if (!selector.startsWith(":not(", i)) {
+      out += selector[i];
+      continue;
+    }
+    let depth = 0;
+    for (i += 4; i < selector.length; i++) {
+      if (selector[i] === "(") depth++;
+      else if (selector[i] === ")" && --depth === 0) break;
+    }
+  }
+  return out;
+}
+
+const namesAny = (selector: string, ids: ReadonlySet<string>) =>
+  selectorIdTokens(withoutNot(selector)).some((id) => ids.has(id));
+
+/** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
+ * the same @media) for just the selectors naming it. */
+function copyIdRules(
+  document: Document,
+  ids: ReadonlyMap<string, string>,
+  rewritten: SplitDone["rewritten"],
+) {
+  const rename = idRenamer(ids);
+  const oldIds = new Set(ids.keys());
+  const newIds = new Set(ids.values());
+  for (const styleEl of document.querySelectorAll("style")) {
+    const css = styleEl.textContent ?? "";
+    if (![...oldIds, ...newIds].some((id) => css.includes(id))) continue;
+    let root: postcss.Root;
+    try {
+      root = parseCss(css);
+    } catch {
+      continue;
+    }
+    const stale: postcss.Rule[] = [];
+    const originals: postcss.Rule[] = [];
+    root.walkRules((rule) => {
+      if (rule.selectors.length > 0 && rule.selectors.every((sel) => namesAny(sel, newIds)))
+        stale.push(rule);
+      else if (rule.selectors.some((sel) => namesAny(sel, oldIds))) originals.push(rule);
+    });
+    if (stale.length === 0 && originals.length === 0) continue;
+    for (const rule of stale) rule.remove();
+    for (const rule of originals) {
+      const naming = rule.selectors.filter((sel) => namesAny(sel, oldIds));
+      rule.after(rule.clone({ selectors: naming.map(rename) }));
+    }
+    rewritten.push({ element: styleEl, before: css });
+    styleEl.textContent = root.toString();
+  }
+}
+
+/** Pairs each node of `el` with the node at the same place in `copy`. */
+function pairNodes(el: Element, copy: Element): Array<[Element, Element]> {
+  const a = [el, ...el.querySelectorAll("*")];
+  const b = [copy, ...copy.querySelectorAll("*")];
+  return a.map((node, index) => [node, b[index]!]);
+}
+
+/** Gives the copy and everything in it new ids (the copy's own is `newId`); returns old id -> new id. */
+function renameCopy(
+  document: Document,
+  pairs: Array<[Element, Element]>,
+  newId: string,
+): Map<string, string> {
+  const ids = new Map<string, string>();
+  const taken = new Set([newId]);
+  for (const [index, [node, twin]] of pairs.entries()) {
+    twin.removeAttribute("data-hf-id");
+    const id = node.getAttribute("id");
+    if (index === 0) twin.setAttribute("id", newId);
+    if (!id) continue;
+    const next = index === 0 ? newId : nextUniqueId(document, `${id}-split`, taken);
+    taken.add(next);
+    ids.set(id, next);
+    twin.setAttribute("id", next);
+  }
+  return ids;
+}
+
+const ID_LIST_ATTRS = new Set([
+  "for",
+  "headers",
+  "list",
+  "form",
+  "aria-labelledby",
+  "aria-describedby",
+  "aria-controls",
+  "aria-owns",
+  "aria-activedescendant",
+  "aria-details",
+  "aria-errormessage",
+  "aria-flowto",
+]);
+
+/** References inside the copy to an element inside it (url(#g), href="#g", for, aria-*) follow its new id. */
+function pointAtCopy(twin: Element, ids: ReadonlyMap<string, string>): void {
+  for (const { name, value } of [...twin.attributes]) {
+    let next = value.replace(
+      /url\(\s*(["']?)#([^"')\s]+)\1\s*\)/g,
+      (all, quote: string, id: string) =>
+        ids.has(id) ? `url(${quote}#${ids.get(id)}${quote})` : all,
+    );
+    if (
+      (name === "href" || name === "xlink:href") &&
+      value.startsWith("#") &&
+      ids.has(value.slice(1))
+    )
+      next = `#${ids.get(value.slice(1))}`;
+    if (ID_LIST_ATTRS.has(name))
+      next = value
+        .split(/(\s+)/)
+        .map((part) => ids.get(part) ?? part)
+        .join("");
+    if (next !== value) twin.setAttribute(name, next);
+  }
+}
+
+/** An inline composition's copy defines a composition of its own; a mount of another one keeps its id. */
+function renameCopiedComposition(document: Document, el: Element, copy: Element): Rename | null {
+  const from = el.getAttribute("data-composition-id");
+  if (!from || mountsComposition(document, el, from)) return null;
+  const used = allCompositionIds(document);
+  let to = `${from}-split`;
+  for (let n = 2; used.has(to); n++) to = `${from}-split-${n}`;
+  copy.setAttribute("data-composition-id", to);
+  return { from, to };
+}
+
+function playbackAttribute(timed: Element): string | null {
+  if (timed.hasAttribute("data-playback-start")) return "data-playback-start";
+  if (timed.hasAttribute("data-media-start")) return "data-media-start";
+  if (timed.matches("[data-composition-src], [data-composition-id]")) return "data-playback-start";
+  return timed.matches("audio, video") ? "data-media-start" : null;
+}
+
+/** Two views over the same media: the left half gets an explicit in-point, the right half plays on from it. */
+function continuePlayback(
+  timed: Element,
+  copyTimed: Element,
+  left: number,
+  range?: SplitRange,
+): void {
+  const attr = playbackAttribute(timed);
+  if (!attr) return;
+  const read = (name: string) => timed.getAttribute(name);
+  const authored = timed.getAttribute(attr);
+  const inPoint = authored !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
+  const rate = resolveRateSpec(
+    read(HF_AUDIO_AUTOMATION_ATTR),
+    readPlaybackRate(read, range?.playbackRate),
+  );
+  if (authored === null || Number(authored) !== inPoint)
+    timed.setAttribute(attr, String(roundMs(inPoint)));
+  copyTimed.setAttribute(attr, String(roundMs(inPoint + sourceTimeAt(rate, left))));
+}
+
+function aScriptMaySetVolume(document: Document): boolean {
+  let may = false;
+  walkCompositionDescendants(document, (node) => {
+    if (node.tagName.toLowerCase() !== "script") return;
+    const src = node.getAttribute("src");
+    const ownFile = !!src && !/^(https?:)?\/\//i.test(src) && !isGsapCoreUrl(src);
+    may ||= ownFile || /volume|\bimport\b[^;"'`]*["'`][./]/i.test(node.textContent ?? "");
+  });
+  return may;
+}
+
+const LEVEL_STEP = 0.001;
+const MOST_HALVINGS = 12;
+
+/** `lane` capped at `loudest`, times `fade`: a stretch that bends anew is halved until straight lines fit it. */
+function fadedPoints(
+  lane: HfAutomationLane,
+  fade: HfAutomationPoint[],
+  loudest: number,
+): HfAutomationPoint[] {
+  const faded = (t: number) => sampleAutomationLane({ target: lane.target, points: fade }, t);
+  const level = (t: number) => Math.min(loudest, sampleAutomationLane(lane, t)) * faded(t);
+  const follow = (from: number, to: number, halvings: number): HfAutomationPoint[] => {
+    const line = (at: number) => level(from) + (level(to) - level(from)) * at;
+    const straight = [0.1, 0.25, 0.5, 0.75, 0.9].every(
+      (at) => Math.abs(level(from + (to - from) * at) - line(at)) <= LEVEL_STEP,
+    );
+    if (straight || halvings === 0) return [{ t: from, v: level(from) }];
+    const middle = (from + to) / 2;
+    return [...follow(from, middle, halvings - 1), ...follow(middle, to, halvings - 1)];
+  };
+  const stretch = (from: number, to: number) => {
+    const [own, next] = [from, to].map((at) => lane.points.find(({ t }) => t === at));
+    const capped = Math.max(own?.v ?? 0, next?.v ?? 0) > loudest;
+    const whole = own && next && !capped && faded(from) === faded(to);
+    return whole ? [{ ...own, v: own.v * faded(from) }] : follow(from, to, MOST_HALVINGS);
+  };
+  const times = [...new Set([...lane.points, ...fade].map(({ t }) => t))].sort((a, b) => a - b);
+  const end = times.at(-1)!;
+  return [...times.slice(1).flatMap((to, i) => stretch(times[i]!, to)), { t: end, v: level(end) }];
+}
+
+/** False where the lane would replace a volume a script sets, or can't be read or written whole. */
+function addVolumeLane(el: Element, points: HfAutomationPoint[]): boolean {
+  if (aScriptMaySetVolume(el.ownerDocument)) return false;
+  const written = el.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  try {
+    const { lanes } = written ? parseAutomation(written) : { lanes: [] };
+    // Playback caps the clip's gain times its lane before it fades.
+    const gain = clampAudioGain(Number(el.getAttribute("data-volume") ?? 1));
+    const loudest = gain > 0 ? MAX_AUDIO_GAIN / gain : Infinity;
+    const own = lanes.find((lane) => lane.target === VOLUME_TARGET && lane.points.length > 0);
+    const volume = {
+      target: VOLUME_TARGET,
+      points: own ? fadedPoints(own, points, loudest) : points,
+    };
+    if (volume.points.length > MAX_AUTOMATION_POINTS) return false;
+    const next = [...lanes.filter((lane) => lane.target !== VOLUME_TARGET), volume];
+    const automation = { version: HF_AUDIO_AUTOMATION_VERSION, lanes: next };
+    el.setAttribute(HF_AUDIO_AUTOMATION_ATTR, serializeAutomation(automation));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The fade a cut at `left` runs through, as a lane of the uncut clip. */
+function fadeCutAt(left: number, duration: number, fades: AudioFades): HfAutomationPoint[] | null {
+  const fadeOutAt = roundMs(duration - fades.fadeOut);
+  if (left < fades.fadeIn)
+    return [
+      { t: 0, v: 0 },
+      { t: fades.fadeIn, v: 1 },
+    ];
+  if (left > fadeOutAt)
+    return [
+      { t: fadeOutAt, v: 1 },
+      { t: duration, v: 0 },
+    ];
+  return null;
+}
+
+function writeFades(el: Element, { fadeIn, fadeOut }: AudioFades): void {
+  for (const [attr, seconds] of [
+    [HF_AUDIO_FADE_IN_ATTR, fadeIn],
+    [HF_AUDIO_FADE_OUT_ATTR, fadeOut],
+  ] as const) {
+    if (seconds === 0) el.removeAttribute(attr);
+    else if (readFadeSeconds(el.getAttribute(attr)) !== seconds)
+      el.setAttribute(attr, String(roundMs(seconds)));
+  }
+}
+
+/** Each half keeps the fade at its outer edge. One the cut runs through becomes a lane, which spans both. */
+function splitFades(timed: Element, copyTimed: Element, duration: number, left: number): void {
+  if (!timed.matches("audio, video")) return;
+  const fades = clampFadesToDuration(readElementFades(timed), duration);
+  const { fadeIn, fadeOut } = fades;
+  const stillToFade = Math.max(0, fadeIn - left);
+  const fadedSoFar = Math.max(0, left - roundMs(duration - fadeOut));
+  const cutFade = fadeCutAt(left, duration, fades);
+  if (cutFade && addVolumeLane(timed, cutFade)) {
+    writeFades(timed, { fadeIn: stillToFade ? 0 : fadeIn, fadeOut: 0 });
+    writeFades(copyTimed, { fadeIn: 0, fadeOut: fadedSoFar ? 0 : fadeOut });
+    return;
+  }
+  // Without a lane only one side of the cut can stay near its level: the longer part of the fade.
+  const silentAtCut = fadeGain(left, duration, fades) < 0.5;
+  writeFades(timed, { fadeIn, fadeOut: silentAtCut ? fadedSoFar : 0 });
+  writeFades(copyTimed, { fadeIn: silentAtCut ? stillToFade : 0, fadeOut });
+}
+
+function retime(plan: SplitPlan, copyTimed: Element): void {
+  const { timed, start, duration, splitTime, startsAfter, range } = plan;
+  const left = splitTime - start;
+  const track = range?.track != null ? { trackIndex: range.track } : {};
+  const rightStart = startsAfter
+    ? { ...startsAfter, offset: roundMs(startsAfter.offset + left) }
+    : roundMs(splitTime);
+  writeClipTiming(copyTimed, { start: rightStart, duration: roundMs(duration - left), ...track });
+  continuePlayback(timed, copyTimed, left, range);
+  splitFades(timed, copyTimed, duration, roundMs(left));
+  const automation = timed.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  if (automation) {
+    const shifted = shiftAutomationAttr(automation, timed.getAttribute(HF_AUDIO_FX_ATTR), left);
+    copyTimed.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
+  }
+  writeClipTiming(timed, {
+    start: startsAfter ?? roundMs(start),
+    duration: roundMs(left),
+    ...track,
+  });
+}
+
+/** A tween's selector on the right half: the same selector naming the copy's ids and data-hf-ids, else null. */
+function rightHalfSelectorFor(ids: ReadonlyMap<string, string>, pairs: Array<[Element, Element]>) {
+  const hfIds = new Map<string, string>();
+  for (const [node, twin] of pairs) {
+    const from = node.getAttribute("data-hf-id");
+    const to = twin.getAttribute("data-hf-id");
+    if (from && to) hfIds.set(from, to);
+  }
+  const rename = idRenamer(ids);
+  return (selector: string): string | null => {
+    const next = replaceSelectorAttributeTokens(rename(selector), (predicate) => {
+      const attr = parseAttributeSelector(predicate);
+      const to =
+        attr?.name === "data-hf-id" && attr.operator === "=" ? hfIds.get(attr.value) : undefined;
+      return to ? `[data-hf-id="${escapeCssAttributeValue(to)}"]` : predicate;
+    });
+    return next === selector ? null : next;
+  };
+}
+
+/** Splits the tweens of `el`'s composition at the cut, handing the right half's to the copy. */
+function splitTweens(
+  document: Document,
+  plan: SplitPlan,
+  ids: { originalId: string | null; newId: string },
+  rightHalfSelector: (selector: string) => string | null,
+  rewritten: SplitDone["rewritten"],
+): string[] {
+  const scriptEl = compositionScriptOf(document, plan.el);
+  const script = scriptEl?.textContent ?? "";
+  if (!scriptEl || !script) return [];
+  const split = splitAnimationsInScript(script, {
+    originalId: ids.originalId ?? ids.newId,
+    newId: ids.newId,
+    splitTime: plan.splitTime,
+    elementStart: plan.start,
+    elementDuration: plan.duration,
+    rightHalfSelector,
+  });
+  if (split.script !== script) {
+    rewritten.push({ element: scriptEl, before: script });
+    scriptEl.textContent = syncPositionHoldsBeforeKeyframes(split.script, script);
+  }
+  return split.skippedSelectors;
+}
+
+/** Cuts `plan.el` in two: it keeps the left half, a copy after it plays the right half. Every id in the copy is
+ * new, and its rules, its tweens and an inline composition's timeline follow it. */
+export function applySplit(
+  document: Document,
+  plan: SplitPlan,
+  newIdBase?: string | null,
+): SplitDone {
+  const { el } = plan;
+  const rewritten: SplitDone["rewritten"] = [];
+  const originalId = el.getAttribute("id");
+  const newId = nextUniqueId(document, newIdBase ?? `${originalId || "clip"}-split`);
+  const copy = el.cloneNode(true) as Element;
+  const pairs = pairNodes(el, copy);
+  const ids = renameCopy(document, pairs, newId);
+  if (ids.size > 0) for (const [, twin] of pairs) pointAtCopy(twin, ids);
+  const composition = renameCopiedComposition(document, el, copy);
+  for (const script of copy.querySelectorAll("script"))
+    script.textContent = retargetCopiedScript(script.textContent ?? "", ids, composition);
+  retime(plan, plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy);
+  if (ids.size > 0) copyIdRules(document, ids, rewritten);
+  el.after(copy);
+  if (document.body) assignHfIds(document.body);
+  const rightHalf = rightHalfSelectorFor(ids, pairs);
+  const skippedSelectors = splitTweens(document, plan, { originalId, newId }, rightHalf, rewritten);
+  return { rightHalf: copy, newId, originalId, rewritten, skippedSelectors };
+}

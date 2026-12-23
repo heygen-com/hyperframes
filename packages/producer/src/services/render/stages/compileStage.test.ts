@@ -5,8 +5,8 @@
  * resolves `cfg.forceScreenshot`. The decision folds three inputs:
  *
  *   1. `cfg.forceScreenshot` (whatever the caller passed in)
- *   2. `needsAlpha` (webm / mov / png-sequence require screenshot mode
- *      because BeginFrame doesn't preserve alpha on headless-shell)
+ *   2. `needsAlpha` (alpha output no longer forces screenshot — BeginFrame
+ *      preserves 8-bit PNG alpha on modern headless-shell)
  *   3. `compiled.renderModeHints.recommendScreenshot` (iframes or raw
  *      `requestAnimationFrame` in inline scripts)
  *
@@ -193,12 +193,12 @@ describe("runCompileStage — forceScreenshot snapshot", () => {
     expect(cfgPost).toBe(false);
   });
 
-  it("returns true when needsAlpha=true is the only signal", async () => {
+  it("keeps forceScreenshot false when needsAlpha=true is the only signal", async () => {
     fixture = setupFixture(PLAIN_HTML);
     const cfg = createCfg();
     const { resolved, cfgPost } = await runWith(fixture, cfg, true);
-    expect(resolved).toBe(true);
-    expect(cfgPost).toBe(true);
+    expect(resolved).toBe(false);
+    expect(cfgPost).toBe(false);
   });
 
   it("returns true when the render-mode hint is the only signal (iframe)", async () => {
@@ -229,7 +229,7 @@ describe("runCompileStage — forceScreenshot snapshot", () => {
           fixture = setupFixture(html);
           const cfg = createCfg({ forceScreenshot: initial });
           const { resolved, cfgPost } = await runWith(fixture, cfg, needsAlpha);
-          const expected = initial || needsAlpha || html === IFRAME_HTML;
+          const expected = initial || html === IFRAME_HTML;
           expect(resolved).toBe(expected);
           // The returned snapshot must match the cfg value the stage
           // left behind — otherwise the engine and downstream stages

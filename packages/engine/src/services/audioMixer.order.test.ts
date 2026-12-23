@@ -10,12 +10,10 @@ vi.mock("../utils/runFfmpeg.js", async (importOriginal) => ({
   runFfmpeg: runFfmpegMock,
 }));
 
-// Enough cores that every preparation starts at once, so they can finish in reverse.
-vi.mock("node:os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:os")>()),
-  availableParallelism: () => 16,
-  cpus: () =>
-    Array.from({ length: 16 }, () => ({}) as ReturnType<typeof import("node:os").cpus>[number]),
+// All four preparations must enter the pool before any can finish, even on a CPU-limited host.
+vi.mock("./systemMemory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemMemory.js")>()),
+  usableCpuCount: () => 8,
 }));
 
 // The AAC encode is aacEncode.test.ts's subject; here the mix only has to hand it the float sum.
@@ -140,4 +138,78 @@ it("keeps intermediate files for an id with parent segments inside the work dire
   expect(trimmed).toHaveLength(1);
   expect(dirname(trimmed[0]!)).toBe(workDir);
   expect(existsSync(join(dir, "escaped-trimmed.wav"))).toBe(false);
+});
+
+it("sub-mixes independent audio groups concurrently and keeps authored order when they finish in reverse", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-audio-group-par-"));
+  dirs.push(dir);
+  const groupIds = ["bus-0", "bus-1", "bus-2", "bus-3"];
+  const elements: AudioElement[] = groupIds.map((groupId, index) => {
+    const id = `clip-${index}`;
+    writeFileSync(join(dir, `${id}.wav`), "RIFF0000WAVE");
+    return {
+      id,
+      src: `${id}.wav`,
+      type: "audio",
+      start: 0,
+      end: 1,
+      mediaStart: 0,
+      layer: 0,
+      volume: 1,
+      groupId,
+      groupVolume: 1,
+    };
+  });
+
+  const pendingGroups = new Map<string, () => void>();
+  let activeGroups = 0;
+  let peakGroups = 0;
+  let finalInputs: string[] = [];
+  let onAllGroupsStarted = () => {};
+  const allGroupsStarted = new Promise<void>((resolve) => {
+    onAllGroupsStarted = resolve;
+  });
+
+  runFfmpegMock.mockImplementation(async (args: string[]) => {
+    const out = args.at(-1)!;
+    const base = basename(out);
+    if (base.startsWith("group-")) {
+      activeGroups += 1;
+      peakGroups = Math.max(peakGroups, activeGroups);
+      await new Promise<void>((resolve) => {
+        pendingGroups.set(base, resolve);
+        if (pendingGroups.size === groupIds.length) onAllGroupsStarted();
+      });
+      activeGroups -= 1;
+    } else if (base === "master-sum.wav") {
+      finalInputs = args.flatMap((arg, i) => (arg === "-i" ? [basename(args[i + 1]!)] : []));
+    }
+    writeFileSync(out, "RIFF0000WAVE");
+    return { success: true, durationMs: 1, stderr: "", exitCode: 0 };
+  });
+
+  const resultPromise = processCompositionAudio(
+    elements,
+    dir,
+    join(dir, "work"),
+    join(dir, "out.m4a"),
+    1,
+  );
+
+  // Every group sub-mix must enter runFfmpeg concurrently before any resolves.
+  await allGroupsStarted;
+  for (const [, fn] of [...pendingGroups.entries()].reverse()) {
+    fn();
+    await setImmediate();
+  }
+
+  const result = await resultPromise;
+  expect(result.success).toBe(true);
+  expect(peakGroups).toBe(groupIds.length);
+  expect(finalInputs).toEqual([
+    "group-bus-0-0.wav",
+    "group-bus-1-1.wav",
+    "group-bus-2-2.wav",
+    "group-bus-3-3.wav",
+  ]);
 });

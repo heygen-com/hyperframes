@@ -14,6 +14,7 @@
  *   GET  /outputs/:token — download rendered MP4
  */
 
+import { answerFailedRoute, responseBody } from "@hyperframes/core/failed-response";
 import {
   isExpectedOutputDimensions,
   type ExpectedOutputDimensions,
@@ -44,6 +45,7 @@ import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import {
   fetchPublicHttpsText,
+  redactCaptureWarnings,
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
 } from "@hyperframes/engine";
@@ -72,7 +74,7 @@ import {
 } from "@hyperframes/core";
 import { parseEncoderOptions } from "@hyperframes/studio-server/encoder-options";
 import { createRenderRequest, renderConfigFromRequest } from "./renderRequest.js";
-import { extractSafeRenderErrorCode } from "./services/safeRenderErrorCode.js";
+import { extractSafeRenderErrorCode, whoAndRetryForCode } from "./services/safeRenderErrorCode.js";
 import { readProducerVersion } from "./services/distributed/shared.js";
 
 export { extractSafeRenderErrorCode };
@@ -189,8 +191,9 @@ export function extractSafeRenderErrorMetadata(
 ): SafeRenderErrorMetadata | undefined {
   const errorCode = extractSafeRenderErrorCode(error);
   if (!errorCode || typeof error !== "object" || error === null) return undefined;
-  const owner = "owner" in error ? error.owner : undefined;
-  const retryable = "retryable" in error ? error.retryable : undefined;
+  const said = whoAndRetryForCode(errorCode) ?? error;
+  const owner = "owner" in said ? said.owner : undefined;
+  const retryable = "retryable" in said ? said.retryable : undefined;
   const publicMetadata = "publicMetadata" in error ? error.publicMetadata : undefined;
   return {
     errorCode,
@@ -853,6 +856,18 @@ function createSseProgressReporter(stream: SseWriter, requestId: string): Progre
   };
 }
 
+function renderFailureLogFields(
+  job: RenderJob,
+  safeError: ReturnType<typeof extractSafeRenderErrorMetadata>,
+): { failedPhase?: string; errorCode?: string } {
+  const failedPhase = job.errorDetails?.observability?.failedPhase;
+  const errorCode = safeError?.errorCode;
+  return {
+    ...(failedPhase ? { failedPhase } : {}),
+    ...(errorCode ? { errorCode } : {}),
+  };
+}
+
 async function writeRenderStreamFailure(input: {
   error: unknown;
   job: RenderJob;
@@ -882,6 +897,7 @@ async function writeRenderStreamFailure(input: {
     elapsedMs,
     error: errorMsg,
     stage: job.currentStage,
+    ...renderFailureLogFields(job, safeError),
   });
   await stream.writeSSE({
     data: JSON.stringify({
@@ -896,7 +912,7 @@ async function writeRenderStreamFailure(input: {
       elapsedMs,
       errorDetails: job.errorDetails ?? null,
       outcome: job.outcome ?? "failed",
-      warnings: job.warnings,
+      warnings: redactCaptureWarnings(job.warnings),
     }),
   });
 }
@@ -1052,7 +1068,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
         videoDurationSeconds: job.duration ?? null,
         outcome: job.outcome ?? "completed",
-        warnings: job.warnings,
+        warnings: redactCaptureWarnings(job.warnings),
         perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
         ...strictVariablesResult(job),
         ...(job.outputDimensionsChecked === undefined
@@ -1068,6 +1084,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         durationMs,
         error: errorMsg,
         stage: job.currentStage,
+        ...renderFailureLogFields(job, safeError),
       });
       return c.json(
         {
@@ -1154,7 +1171,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
             ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
             videoDurationSeconds: job.duration ?? null,
             outcome: job.outcome ?? "completed",
-            warnings: job.warnings,
+            warnings: redactCaptureWarnings(job.warnings),
             perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
             producerVersion: readProducerVersion(),
             ...strictVariablesResult(job),
@@ -1195,7 +1212,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
     const body = createReadStream("", { fd });
     // Removed once read to the end; a read that stops early leaves it until the token expires.
     if (artifact.serverNamed) body.once("end", () => store.forget(token));
-    return new Response(body as unknown as ReadableStream, {
+    return new Response(responseBody(body), {
       headers: {
         "content-type": "video/mp4",
         "content-length": String(size),
@@ -1297,6 +1314,7 @@ function isDisallowedBrowserHost(c: Context, allowed: ReadonlySet<string>): bool
  */
 export function createProducerApp(options: HandlerOptions = {}): Hono {
   const app = new Hono();
+  app.onError(answerFailedRoute);
   const handlers = createRenderHandlers({
     ...options,
     confineRequests: options.confineRequests ?? true,
@@ -1438,7 +1456,7 @@ export function startServer(options: ServerOptions = {}) {
   const healthWorkerPromise: Promise<HealthWorkerHandle | null> =
     process.env.PRODUCER_DISABLE_HEALTH_WORKER === "1"
       ? Promise.resolve(null)
-      : startHealthWorker({ logger: log }).catch((err: Error) => {
+      : startHealthWorker({ logger: log, hostname }).catch((err: Error) => {
           // Don't crash the producer if the worker fails to start — the main
           // /health is still up. Log loudly so the operator notices.
           log.error(`[server] health worker failed to start: ${err.message}`);

@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// fallow-ignore-file code-duplication
 import { describe, expect, it, vi } from "vitest";
 import {
   applyPreviewAudioFlags,
@@ -159,6 +158,24 @@ describe("buildMissingCompositionElements — on a settled timeline", () => {
   });
 });
 
+describe("buildMissingCompositionElements — many parts", () => {
+  it("reads the timelines' transition labels once, however many parts are missing", () => {
+    const parts = ["a", "b", "c", "d"];
+    const doc = makeDoc(
+      `<div data-composition-id="root">${parts
+        .map(
+          (id, i) => `<div data-composition-id="${id}" data-start="${i}" data-duration="1"></div>`,
+        )
+        .join("")}</div>`,
+    );
+    const getLabels = vi.fn(() => ({ "hf:transition:a:b:fade": 1 }));
+    const win = { __timelines: { root: { getLabels } } } as unknown as IframeWindow;
+    const { missing } = buildMissingCompositionElements(doc, win, [], 10);
+    expect(missing.map((row) => Boolean(row.transitionLabel))).toEqual([true, true, false, false]);
+    expect(getLabels).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("buildMissingCompositionElements — nested master time", () => {
   it("places hosts two and three levels deep at their master time", () => {
     const doc = makeDoc(`
@@ -192,6 +209,20 @@ describe("buildMissingCompositionElements — nested master time", () => {
     const win = { __timelines: { s1: { duration: () => 6 } } } as unknown as IframeWindow;
     const { missing } = buildMissingCompositionElements(doc, win, [], 20);
     expect(missing.find((e) => e.domId === "s2")?.start).toBe(9);
+  });
+
+  it("skips a preserved mismatched-ID source root inside a mounted host", () => {
+    const doc = makeDoc(`
+      <div data-composition-id="main" data-start="0" data-duration="20">
+        <div id="slot" data-composition-id="slot" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+          <div id="scene-root" data-composition-id="scene-1" data-start="0" data-duration="5">
+            <div id="title" data-start="0" data-duration="4">Hi</div>
+          </div>
+        </div>
+      </div>
+    `);
+    const { missing } = buildMissingCompositionElements(doc, window as IframeWindow, [], 20);
+    expect(missing.map((e) => e.domId)).toEqual(["slot"]);
   });
 });
 

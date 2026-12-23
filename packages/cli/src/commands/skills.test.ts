@@ -4,7 +4,7 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -121,9 +121,13 @@ vi.mock("../utils/skillsManifest.js", async (importOriginal) => {
 // The install fans out to other agents via mirrorGlobalSkills, which touches
 // the real $HOME. Stub it so these arg-shape tests never create symlinks in the
 // dev machine's agent dirs — the mirror has its own isolated-HOME unit tests.
-vi.mock("../utils/skillsMirror.js", () => ({
-  mirrorGlobalSkills: vi.fn(() => ({ source: null, mirrored: [], skipped: [] })),
-}));
+vi.mock("../utils/skillsMirror.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/skillsMirror.js")>();
+  return {
+    ...actual,
+    mirrorGlobalSkills: vi.fn(() => ({ source: null, mirrored: [], skipped: [] })),
+  };
+});
 
 // The reconcile commands drop the background nudge's cached verdict on
 // success (the stale-24h-cache fix). Stub it so these tests never touch the
@@ -188,10 +192,13 @@ function skillFlagValues(args: ReadonlyArray<string>): string[] {
 // Any test that plays a Mac gets developer tools, unless it says otherwise, wherever it runs.
 const developerDir = mkdtempSync(join(tmpdir(), "hf-developer-"));
 mkdirSync(join(developerDir, "usr", "bin"), { recursive: true });
+const claudeHome = mkdtempSync(join(tmpdir(), "hf-claude-home-"));
 
 describe("hyperframes skills", () => {
   beforeEach(async () => {
     vi.stubEnv("DEVELOPER_DIR", developerDir);
+    // Claude Code is installed unless a test says otherwise: its store is then an install target.
+    vi.stubEnv("CLAUDE_CONFIG_DIR", claudeHome);
     state.execCalls = [];
     state.spawnCalls = [];
     state.spawnExitCode = 0;
@@ -302,9 +309,40 @@ describe("hyperframes skills", () => {
     },
   );
 
+  it("bare skills leaves community skills out; naming one installs it", async () => {
+    setPlatform("linux");
+    const { checkSkills } = await import("../utils/skillsManifest.js");
+    const withCommunity = {
+      ...DEFAULT_CHECK,
+      skills: [...DEFAULT_CHECK.skills, { name: "extra", status: "missing", community: true }],
+    };
+    vi.mocked(checkSkills).mockImplementation(async () => withCommunity as never);
+
+    const { default: skillsCmd } = await import("./skills.js");
+    await skillsCmd.run?.({ args: {}, rawArgs: [], cmd: skillsCmd } as never);
+    const bare = skillFlagValues(state.spawnCalls[0]?.args ?? []);
+    expect(bare).toContain("slideshow");
+    expect(bare).not.toContain("extra");
+
+    state.spawnCalls = [];
+    await runSkillsUpdateWith(["extra"]);
+    expect(skillFlagValues(state.spawnCalls[0]?.args ?? [])).toContain("extra");
+  });
+
   // The `skills check || skills update` recovery contract requires update to
   // fail loudly — a swallowed install failure would let the `||` chain pass
   // while nothing changed.
+  it("leaves Claude Code's store out of the install when Claude Code is not installed", async () => {
+    setPlatform("linux");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", join(tmpdir(), "hf-no-claude-here", "gone"));
+    await runSkillsUpdate();
+    const args = state.spawnCalls[0]?.args ?? [];
+    expect(args.slice(args.indexOf("--agent"), args.indexOf("--copy"))).toEqual([
+      "--agent",
+      "universal",
+    ]);
+  });
+
   it("skills update exits non-zero when the install fails", async () => {
     setPlatform("linux");
     state.spawnExitCode = 1; // simulate `skills add` exiting non-zero
@@ -428,6 +466,61 @@ describe("hyperframes skills", () => {
 
     expect(state.spawnCalls[0]?.cwd).toBe(homedir());
   });
+
+  it.runIf(process.platform !== "win32")(
+    "starts no npx process when the home folder is missing, and never falls back to the temp folder",
+    async () => {
+      setPlatform("linux");
+      vi.stubEnv("HOME", join(tmpdir(), "hf-no-such-home", "gone"));
+      const { default: skillsCmd } = await import("./skills.js");
+
+      await skillsCmd.run?.({ args: {}, rawArgs: [], cmd: skillsCmd } as never);
+
+      expect(state.spawnCalls).toHaveLength(0);
+      expect(state.execCalls.map((call) => call.command)).not.toContain("npx");
+      expect(trackSkillsInstallSkipped).toHaveBeenCalledWith({ reason: "home_folder_not_private" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a home folder other accounts can write: strict update fails without running npx",
+    async () => {
+      setPlatform("linux");
+      const home = mkdtempSync(join(tmpdir(), "hf-shared-home-"));
+      chmodSync(home, 0o777);
+      vi.stubEnv("HOME", home);
+      try {
+        await runSkillsUpdate();
+
+        expect(state.spawnCalls).toHaveLength(0);
+        expect(state.execCalls.map((call) => call.command)).not.toContain("npx");
+        expect(await commandExitCode()).toBe(1);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a private home folder inside a folder other accounts can write",
+    async () => {
+      setPlatform("linux");
+      const shared = mkdtempSync(join(tmpdir(), "hf-shared-parent-"));
+      const home = join(shared, "person");
+      mkdirSync(home, { mode: 0o700 });
+      chmodSync(shared, 0o777);
+      vi.stubEnv("HOME", home);
+      try {
+        await runSkillsUpdate();
+
+        expect(state.spawnCalls).toHaveLength(0);
+        expect(await commandExitCode()).toBe(1);
+      } finally {
+        chmodSync(shared, 0o700);
+        rmSync(shared, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("checks freshness against the canonical manifest, never a possibly-stale local one", async () => {
     setPlatform("linux");
@@ -645,7 +738,10 @@ describe("hyperframes skills", () => {
     });
   });
 
-  afterAll(() => rmSync(developerDir, { recursive: true, force: true }));
+  afterAll(() => {
+    rmSync(developerDir, { recursive: true, force: true });
+    rmSync(claudeHome, { recursive: true, force: true });
+  });
 });
 
 // The router contract: `/hyperframes` picks a workflow, then runs

@@ -4,10 +4,10 @@ import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
 import { buildStudioBundle, openPreview, type Preview } from "../../tests/sealedPreviewHarness";
+import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
 let browser: Browser;
 let studioBundle: string;
 
@@ -24,6 +24,10 @@ beforeAll(async () => {
 });
 
 afterAll(() => closeTestChrome(browser));
+
+// A paused frame posts its clip list every 20 frames (TIMELINE_POST_INTERVAL_FRAMES): about 300 ms after an edit when
+// idle, past expect.poll's 1 s default on a busy Windows runner. A wait for that post guards a hang only.
+const NEXT_CLIP_LIST = { timeout: 15_000 };
 
 function previewHtml(): string {
   const runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
@@ -141,10 +145,14 @@ async function deleteClip(mode: string) {
     const inFrame = () =>
       preview.frame.evaluate(() => ["root", "a", "b"].filter((id) => document.getElementById(id)));
     await expect.poll(inFrame).toEqual(["root", "a"]);
-    const lastPosted = () =>
-      preview.page.evaluate(() => (window as unknown as { posted: string[][] }).posted.at(-1));
-    await expect.poll(lastPosted).toEqual(expect.arrayContaining(["a"]));
-    expect(await lastPosted()).not.toContain("b");
+    // A list the frame posted before the removal landed still names b; wait for one that doesn't.
+    const posted = () =>
+      preview.page.evaluate(() => (window as unknown as { posted: string[][] }).posted);
+    const firstWithoutB = async () =>
+      (await posted()).findIndex((ids) => ids.includes("a") && !ids.includes("b"));
+    await expect.poll(firstWithoutB, NEXT_CLIP_LIST).toBeGreaterThanOrEqual(0);
+    const after = (await posted()).slice(await firstWithoutB());
+    expect(after.filter((ids) => ids.includes("b"))).toEqual([]);
   } finally {
     await preview.page.close();
   }
@@ -280,7 +288,10 @@ async function loadShadow(preview: Preview, html: string, mode: string) {
       const shadow = document.createElement("iframe");
       if (sealed) shadow.setAttribute("sandbox", "allow-scripts");
       shadow.id = "shadow";
-      shadow.srcdoc = srcdoc;
+      const loads = (
+        window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+      ).__studioLoads;
+      loads(shadow, srcdoc);
       document.body.append(shadow);
     },
     html,
@@ -380,10 +391,12 @@ it.each(MODES)(
             readout: w.hfStudio.usePlayerStore.getState().duration,
           };
         });
-      await expect.poll(shown, { message: "the film ends with the clip left, #b at 2 s" }).toEqual({
-        reported: 2,
-        readout: 2,
-      });
+      await expect
+        .poll(shown, { ...NEXT_CLIP_LIST, message: "the film ends with the clip left, #b at 2 s" })
+        .toEqual({
+          reported: 2,
+          readout: 2,
+        });
     } finally {
       await preview.page.close();
     }
@@ -567,7 +580,10 @@ it("a sealed delete holding a stand-in from the frame's previous load looks the 
     await selectB(preview);
     await preview.page.evaluate(() => {
       const iframe = document.querySelector("iframe")!;
-      iframe.setAttribute("srcdoc", iframe.getAttribute("srcdoc")!);
+      const loads = (
+        window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+      ).__studioLoads;
+      loads(iframe, iframe.getAttribute("srcdoc")!);
     });
     await expect
       .poll(() => preview.page.evaluate(() => (window as unknown as Selected).__loads))

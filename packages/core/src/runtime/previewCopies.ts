@@ -1,10 +1,12 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { postRuntimeMessage } from "./bridge";
+import { noteCopyEnd, noteCopyStarted } from "./previewTrouble";
 
 type CopyState = {
   state: "making" | "ready" | "failed";
   progress: number | null;
   light: boolean;
+  reason?: string;
 };
 
 const REPORT_EVERY_MS = 1000;
@@ -20,6 +22,7 @@ function report(): boolean {
   const wanted = states.length > 0;
   if (!wanted && !reportedAny) return false;
   reportedAny = wanted;
+  const failed = states.filter((copy) => copy.state === "failed");
   const made = states.reduce(
     (sum, copy) => sum + (copy.state === "ready" ? 1 : (copy.progress ?? 0)),
     0,
@@ -31,9 +34,10 @@ function report(): boolean {
       ? {
           total: states.length,
           ready: states.filter((copy) => copy.state === "ready").length,
-          failed: states.filter((copy) => copy.state === "failed").length,
+          failed: failed.length,
           progress: made / states.length,
-          error: states.some((copy) => copy.state === "failed") ? "failed" : null,
+          error:
+            failed.length > 0 ? (failed.find((copy) => copy.reason)?.reason ?? "failed") : null,
         }
       : null,
   });
@@ -79,9 +83,18 @@ export function noteCopy(
   state: CopyState["state"],
   progress: number | null = null,
   light = true,
+  reason?: string,
 ): void {
+  if (state === "making") noteCopyStarted(el);
+  else noteCopyEnd(el, state);
   if (light && !reporting) return;
-  copies.set(el, { state, progress, light });
+  copies.set(el, { state, progress, light, reason });
+  scheduleReport();
+}
+
+export function dropCopy(el: HTMLMediaElement): void {
+  noteCopyEnd(el, "dropped");
+  if (!copies.delete(el)) return;
   scheduleReport();
 }
 

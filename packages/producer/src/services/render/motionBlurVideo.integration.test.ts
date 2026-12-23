@@ -16,16 +16,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  decodePng,
-  getFfmpegBinary,
-  resolveConfig,
-  type MotionBlurOptions,
-} from "@hyperframes/engine";
+import { decodePng, resolveConfig, type MotionBlurOptions } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-
-const FFMPEG = getFfmpegBinary();
-const HAS_FFMPEG = spawnSync(FFMPEG, ["-version"], { encoding: "utf-8" }).status === 0;
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -116,15 +109,12 @@ const HELD_COMPOSITION = `<!DOCTYPE html>
 </html>
 `;
 
-let root: string;
-
 async function renderFrames(
-  name: string,
-  motionBlur?: MotionBlurOptions,
-  projectDir = root,
+  outputDir: string,
+  motionBlur: MotionBlurOptions | undefined,
+  projectDir: string,
   fps = FPS,
 ): Promise<Buffer[]> {
-  const outputDir = join(root, name);
   const job = createRenderJob({
     fps,
     quality: "draft",
@@ -156,7 +146,8 @@ function rows(png: Buffer, top: number, bottom: number): Buffer {
   return Buffer.from(data.subarray(top * width * 4, bottom * width * 4));
 }
 
-describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", () => {
+describe.skipIf(NO_FFMPEG)("motion blur over video — real render (#5144)", () => {
+  let root: string;
   let plain: Buffer[];
   let blurred: Buffer[];
   let blurredAgain: Buffer[];
@@ -182,6 +173,8 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
         "yuv420p",
         "-c:v",
         "libx264",
+        "-preset",
+        "ultrafast",
         "-g",
         "1",
         "-y",
@@ -207,6 +200,8 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
         "yuv420p",
         "-c:v",
         "libx264",
+        "-preset",
+        "ultrafast",
         "-g",
         "1",
         "-y",
@@ -217,11 +212,13 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
     if (cutClip.status !== 0) throw new Error(`cut clip fixture failed: ${cutClip.stderr}`);
 
     const blur: MotionBlurOptions = { samplesPerFrame: 8 };
-    plain = await renderFrames("plain");
-    blurred = await renderFrames("blurred", blur);
-    blurredAgain = await renderFrames("blurred-again", blur);
-    cutPlain = await renderFrames("cut-plain", undefined, cutDir, CUT_FPS);
-    cutBlurred = await renderFrames("cut-blurred", blur, cutDir, CUT_FPS);
+    [plain, blurred, blurredAgain, cutPlain, cutBlurred] = await Promise.all([
+      renderFrames(join(root, "plain"), undefined, root),
+      renderFrames(join(root, "blurred"), blur, root),
+      renderFrames(join(root, "blurred-again"), blur, root),
+      renderFrames(join(root, "cut-plain"), undefined, cutDir, CUT_FPS),
+      renderFrames(join(root, "cut-blurred"), blur, cutDir, CUT_FPS),
+    ]);
   }, 600_000);
 
   afterAll(() => {
@@ -273,7 +270,8 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("a video held past its media end — real render (#4049)", () => {
+describe.skipIf(NO_FFMPEG)("a video held past its media end — real render (#4049)", () => {
+  let root: string;
   let heldDir: string;
   let plain: Buffer[];
   let blurred: Buffer[];
@@ -296,14 +294,18 @@ describe.skipIf(!HAS_FFMPEG)("a video held past its media end — real render (#
         "yuv420p",
         "-c:v",
         "libx264",
+        "-preset",
+        "ultrafast",
         "-y",
         join(heldDir, "assets", "white.mp4"),
       ],
       { encoding: "utf-8" },
     );
     if (clip.status !== 0) throw new Error(`white clip fixture failed: ${clip.stderr}`);
-    plain = await renderFrames("held-plain", undefined, heldDir);
-    blurred = await renderFrames("held-blurred", { samplesPerFrame: 4 }, heldDir);
+    [plain, blurred] = await Promise.all([
+      renderFrames(join(root, "held-plain"), undefined, heldDir),
+      renderFrames(join(root, "held-blurred"), { samplesPerFrame: 4 }, heldDir),
+    ]);
   }, 600_000);
 
   afterAll(() => {

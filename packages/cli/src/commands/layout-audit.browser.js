@@ -58,8 +58,22 @@
     return value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
   }
 
+  // Hex escapes keep the value inert where the selector is later written into a style element.
   function escapeAttr(value) {
-    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return value
+      .replace(/[\\"]/g, "\\$&")
+      .replace(
+        /[^\x20-\x7e\u0080-\uffff]|[<>{}]/g,
+        (char) => `\\${char.charCodeAt(0).toString(16)} `,
+      );
+  }
+
+  function matchCount(selector) {
+    try {
+      return document.querySelectorAll(selector).length;
+    } catch {
+      return 0;
+    }
   }
 
   function selectorFor(element) {
@@ -75,37 +89,33 @@
           ? "data-composition-id"
           : "data-start";
       const attrSelector = `[${attr}="${escapeAttr(dataName)}"]`;
-      if (document.querySelectorAll(attrSelector).length === 1) return attrSelector;
-      return `${element.tagName.toLowerCase()}${attrSelector}`;
+      if (matchCount(attrSelector) === 1) return attrSelector;
+      return `${escapeCss(element.tagName.toLowerCase())}${attrSelector}`;
     }
     const classes = Array.from(element.classList).slice(0, 2);
     if (classes.length > 0) {
-      return `${element.tagName.toLowerCase()}.${classes.map(escapeCss).join(".")}`;
+      return `${escapeCss(element.tagName.toLowerCase())}.${classes.map(escapeCss).join(".")}`;
     }
     const parent = element.parentElement;
-    if (!parent) return element.tagName.toLowerCase();
+    if (!parent) return escapeCss(element.tagName.toLowerCase());
     const siblings = Array.from(parent.children).filter(
       (child) => child.tagName === element.tagName,
     );
     const index = siblings.indexOf(element) + 1;
-    return `${selectorFor(parent)} > ${element.tagName.toLowerCase()}:nth-of-type(${index})`;
+    return `${selectorFor(parent)} > ${escapeCss(element.tagName.toLowerCase())}:nth-of-type(${index})`;
   }
 
   function uniqueSelectorFor(subject) {
     const element = authoredElement(subject);
     const preferred = selectorFor(element);
-    try {
-      if (document.querySelectorAll(preferred).length === 1) return preferred;
-    } catch {
-      // Fall through to a structural selector.
-    }
+    if (matchCount(preferred) === 1) return preferred;
     const parent = element.parentElement;
     if (!parent) return preferred;
     const siblings = Array.from(parent.children).filter(
       (child) => child.tagName === element.tagName,
     );
     const index = siblings.indexOf(element) + 1;
-    return `${uniqueSelectorFor(parent)} > ${element.tagName.toLowerCase()}:nth-of-type(${index})`;
+    return `${uniqueSelectorFor(parent)} > ${escapeCss(element.tagName.toLowerCase())}:nth-of-type(${index})`;
   }
 
   // Color grading paints an <img>/<video> into a canvas the runtime inserts right after it; that canvas answers
@@ -175,16 +185,17 @@
 
   function paintsAnyProbePoint(element, rect) {
     // Probe resolution intentionally treats edge strips narrower than the
-    // nearest probe point as clipped away. That avoids noisy reports for
-    // typewriter pre-reveal states; if a real visible-strip bug appears, add
-    // edge probes here before widening the audit surface.
+    // nearest probe point as clipped away. Use elementsFromPoint when available
+    // so transparent overlays above a revealed clip-path element do not hide it.
     for (const fx of CLIP_PROBE_COLS) {
       for (const fy of CLIP_PROBE_ROWS) {
-        const hit = document.elementFromPoint(
-          rect.left + rect.width * fx,
-          rect.top + rect.height * fy,
-        );
-        if (hit === element || element.contains(hit)) return true;
+        const x = rect.left + rect.width * fx;
+        const y = rect.top + rect.height * fy;
+        const hits =
+          typeof document.elementsFromPoint === "function"
+            ? document.elementsFromPoint(x, y)
+            : [document.elementFromPoint(x, y)];
+        if (hits.some((hit) => hit === element || element.contains(hit))) return true;
       }
     }
     return false;
@@ -231,12 +242,32 @@
     return Array.from(element.childNodes).filter((node) => node.nodeType === 3);
   }
 
+  function ownText(element) {
+    let text = "";
+    let gap = false;
+    for (const node of Array.from(element.childNodes)) {
+      if (node.nodeType === 3) {
+        const value = node.textContent || "";
+        if (gap && /\S/.test(value)) text += " ";
+        gap = gap && !/\S/.test(value);
+        text += value;
+      } else if (node.nodeType === 1 && !gap && /\S/.test(text) && breaksLine(node)) {
+        gap = true;
+      }
+    }
+    return text;
+  }
+
+  function breaksLine(element) {
+    if (element.tagName === "BR") return true;
+    const style = getComputedStyle(element);
+    if (style.display === "none" || style.position === "absolute" || style.position === "fixed")
+      return false;
+    return style.cssFloat === "none" && !/^(inline|ruby|math|contents)/.test(style.display);
+  }
+
   function textContentFor(element, ownTextOnly) {
-    const content = ownTextOnly
-      ? directTextNodes(element)
-          .map((node) => node.textContent || "")
-          .join("")
-      : element.innerText || element.textContent || "";
+    const content = ownTextOnly ? ownText(element) : element.innerText || element.textContent || "";
     return content.replace(/\s+/g, " ").trim();
   }
 
@@ -314,11 +345,64 @@
   function visibleTextClientRects(element, directOnly) {
     // Range rects stay geometrically present outside an overflow clip, a clip-path or a mask.
     // Reduce them in viewport coordinates so overlap measures only paintable text.
-    let rects = textClientRects(element, directOnly).map(toRect);
+    return cropToPainted(element, textClientRects(element, directOnly).map(toRect));
+  }
+
+  function establishesFixedContainingBlock(style) {
+    const hasProp = (value) => Boolean(value) && value !== "none";
+    if (
+      hasProp(style.transform) ||
+      hasProp(style.translate) ||
+      hasProp(style.rotate) ||
+      hasProp(style.scale) ||
+      hasProp(style.perspective) ||
+      hasProp(style.filter) ||
+      hasProp(style.backdropFilter || style.webkitBackdropFilter)
+    ) {
+      return true;
+    }
+    if (/\b(paint|layout|strict|content)\b/.test(style.contain || "")) return true;
+    if (
+      /\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter)\b/.test(
+        style.willChange || "",
+      )
+    ) {
+      return true;
+    }
+    return style.containerType === "size" || style.containerType === "inline-size";
+  }
+
+  function containingBlockOf(element, style) {
+    const pos = style.position;
+    let anc = element.parentElement;
+    if (pos !== "absolute" && pos !== "fixed") return anc;
+    while (anc && anc !== document.documentElement) {
+      const acs = getComputedStyle(anc);
+      if (pos === "absolute" && acs.position && acs.position !== "static") return anc;
+      if (establishesFixedContainingBlock(acs)) return anc;
+      anc = anc.parentElement;
+    }
+    return null;
+  }
+
+  function overflowClippingAncestors(element) {
+    const ancestors = new Set();
+    let cur = element;
+    while (cur) {
+      const cb = containingBlockOf(cur, getComputedStyle(cur));
+      if (!cb) break;
+      ancestors.add(cb);
+      cur = cb;
+    }
+    return ancestors;
+  }
+
+  function cropToPainted(element, rects) {
+    const overflowClippers = overflowClippingAncestors(element);
     for (let node = element; node && rects.length > 0; node = node.parentElement) {
       const style = getComputedStyle(node);
       const regions = [
-        node === element ? null : overflowRegion(node, style),
+        overflowClippers.has(node) ? overflowRegion(node, style) : null,
         clipPathRegion(node, style),
         maskRegion(node, style),
       ].filter(Boolean);
@@ -875,6 +959,77 @@
     return Array.from(element.children).some(isNowrapTextChild);
   }
 
+  // An absolute child is sized by its own text, so a shrink-to-fit container is not an edge it can overflow.
+  function isAbsoluteOrFixed(element) {
+    const position = getComputedStyle(element).position;
+    return position === "absolute" || position === "fixed";
+  }
+
+  const isUnset = (value) => !value || value === "none";
+
+  // An element's own scale and shift, [x, y] each; null once it is turned or tilted, as its box then says nothing
+  // about its corners.
+  function straightTransform(element) {
+    const { transform, rotate, scale } = getComputedStyle(element);
+    const turn = isUnset(rotate) ? 0 : Number.parseFloat(rotate);
+    if (turn % 180 !== 0) return null;
+    const half = turn % 360 === 0 ? 1 : -1;
+    const [x, y = x] = isUnset(scale) ? [1] : scale.split(" ").map(Number);
+    const matrix = isUnset(transform)
+      ? [1, 0, 0, 1, 0, 0]
+      : /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(",").map(Number);
+    if (!matrix || Math.abs(matrix[1]) > 1e-4 || Math.abs(matrix[2]) > 1e-4) return null;
+    return {
+      scale: [matrix[0] * x * half, matrix[3] * y * half],
+      shift: [matrix[4] * x * half, matrix[5] * y * half],
+    };
+  }
+
+  // Whether media without its own zoom is no larger than the frame on one axis, or hangs over both sides of it.
+  // Unzoomed media that starts at one edge and runs past the other was more likely never sized.
+  function sizedForFrame([start, end], [frameStart, frameEnd], local, origin, scale, shift, slack) {
+    const size = (end - start) / Math.abs(scale);
+    if (size <= frameEnd - frameStart + slack) return true;
+    const layout = local || size;
+    const share = scale < 0 ? 1 - origin / layout : origin / layout;
+    const shifted = start + share * (end - start - size);
+    return [shifted, shifted - (shift * size) / layout].some(
+      (from) => from < frameStart - slack === from + size > frameEnd + slack,
+    );
+  }
+
+  // A zoom or cover crop leaves no part of a frame that hides the rest empty.
+  function isCoverCrop(child, childRect, containerStyle, containerRect, overflow, tolerance) {
+    if (!["IMG", "VIDEO"].includes(authoredElement(child).tagName)) return false;
+    if (overflowFor(containerRect, childRect, tolerance)) return false;
+    const own = straightTransform(child);
+    if (!own) return false;
+    const origin = (getComputedStyle(child).transformOrigin || "")
+      .split(" ")
+      .map(Number.parseFloat);
+    const cropped = (axis, [before, after], style, local) => {
+      if (overflow[before] == null && overflow[after] == null) return true;
+      const span = (box) => [box[before], box[after]];
+      const [scale, shift] = [own.scale[axis], own.shift[axis]];
+      return (
+        ["hidden", "clip"].includes(style) &&
+        sizedForFrame(
+          span(childRect),
+          span(containerRect),
+          local,
+          origin[axis] || 0,
+          scale,
+          shift,
+          tolerance,
+        )
+      );
+    };
+    return (
+      cropped(0, ["left", "right"], containerStyle.overflowX, child.offsetWidth) &&
+      cropped(1, ["top", "bottom"], containerStyle.overflowY, child.offsetHeight)
+    );
+  }
+
   function containerOverflowIssues(root, time, tolerance) {
     const issues = [];
     const containers = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -895,11 +1050,13 @@
       for (const child of Array.from(container.children)) {
         if (!isVisibleElement(child) || hasAllowOverflowFlag(child)) continue;
         if (!checksEveryChild && !isNowrapTextChild(child)) continue;
+        if (!checksEveryChild && isAbsoluteOrFixed(child)) continue;
         const childRect = toRect(child.getBoundingClientRect());
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
           : horizontalOverflow(childRect, containerRect, tolerance);
-        if (!overflow) continue;
+        if (!overflow || isCoverCrop(child, childRect, style, containerRect, overflow, tolerance))
+          continue;
         issues.push({
           code: "container_overflow",
           severity: "warning",
@@ -1478,7 +1635,17 @@
 
   // "opaque" keeps a video's whole box occluding; "matte" judges each point by the decoded
   // frame's alpha; "unread" falls back to opaque and is reported, never guessed.
+  // check draws some videos from FFmpeg: Chrome holds no frame of them, their size is known and none is see-through.
+  function heldFrameSize(video) {
+    return window.__hyperframesHeldVideos?.[window.__hfMediaId?.(video) || video.id];
+  }
+
   function readVideoAlphaFrame(video) {
+    const held = heldFrameSize(video);
+    if (held)
+      return paintedSourceMapping(video, held.width, held.height)
+        ? { kind: "opaque" }
+        : unreadVideoFrame("it is rotated, skewed or transformed in 3D");
     if (video.seeking) return unreadVideoFrame("the seek had not landed");
     if (video.readyState < 2) return unreadVideoFrame("no frame was decoded at this time");
     if (!video.videoWidth || !video.videoHeight)
@@ -1579,6 +1746,11 @@
     }
   }
 
+  function hasMaskValue(value) {
+    const trimmed = String(value || "").trim();
+    return Boolean(trimmed) && !/^none$/i.test(trimmed);
+  }
+
   // A mask changes painting, not hit-testing, and its alpha is not modelled: a masked layer is never proven opaque.
   // A mask on an ancestor of both the layer and `covered` masks them alike, so the walk stops there.
   function hasMaskImage(layer, covered) {
@@ -1588,7 +1760,15 @@
       current = current.parentElement
     ) {
       const style = getComputedStyle(current);
-      if ((style.maskImage || style.webkitMaskImage || "none") !== "none") return true;
+      if (
+        hasMaskValue(style.maskImage) ||
+        hasMaskValue(style.webkitMaskImage) ||
+        hasMaskValue(style.mask)
+      ) {
+        return true;
+      }
+      if (style.maskImage || style.webkitMaskImage || style.mask) continue;
+      if (hasMaskValue(current.getAttribute?.("mask"))) return true;
     }
     return false;
   }
@@ -1659,18 +1839,108 @@
     return !!allowed && !allowed.contains(element);
   }
 
+  // A hit test costs time in proportion to what is on screen, and most probes land where nothing
+  // could cover the text. Each audit files the elements `isOpaqueOccluder` could accept under the
+  // viewport cells their hittable box touches, so `occluderAt` skips the hit test everywhere else.
+  const HIT_CELL = 64;
+  let hitIndex = null;
+  const EMPTY_BOX = { left: 0, top: 0, right: -1, bottom: -1 };
+
+  // Null when the box can be hit outside its rect in ways not cheap to bound: shadow content,
+  // generated boxes and list markers, and SVG strokes past an overflow:visible root. A closed shadow
+  // root on a plain element is invisible to page script, so its host stays bounded by its own box.
+  function hitBounds(element, range) {
+    const style = getComputedStyle(element);
+    if (element.getClientRects().length === 0 && style.display !== "contents") return EMPTY_BOX;
+    if (!RASTER_TAGS.has(element.tagName) && !hasOpaqueBackground(style)) return EMPTY_BOX;
+    if (element.shadowRoot || element.localName.includes("-") || style.display === "list-item")
+      return null;
+    if (["::before", "::after"].some((p) => getComputedStyle(element, p).content !== "none"))
+      return null;
+    if (element instanceof SVGElement) {
+      let svg = element;
+      while (svg.ownerSVGElement) svg = svg.ownerSVGElement;
+      return getComputedStyle(svg).overflow === "visible"
+        ? null
+        : toRect(svg.getBoundingClientRect());
+    }
+    const box = toRect(element.getBoundingClientRect());
+    for (const node of directTextNodes(element)) {
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      if (text.width === 0 && text.height === 0) continue;
+      box.left = Math.min(box.left, text.left);
+      box.top = Math.min(box.top, text.top);
+      box.right = Math.max(box.right, text.right);
+      box.bottom = Math.max(box.bottom, text.bottom);
+    }
+    return box;
+  }
+  // Every element in the document, not just the composition root: overlays on <body> occlude too.
+  function buildHitIndex() {
+    const cols = Math.ceil(window.innerWidth / HIT_CELL);
+    const rows = Math.ceil(window.innerHeight / HIT_CELL);
+    const cells = Array.from({ length: cols * rows }, () => []);
+    const unbounded = [];
+    const range = document.createRange();
+    for (const element of document.querySelectorAll("*")) {
+      const box = hitBounds(element, range);
+      if (!box) {
+        unbounded.push(element);
+        continue;
+      }
+      if (box === EMPTY_BOX) continue;
+      // One pixel of slack for subpixel edges.
+      const entry = {
+        element,
+        left: box.left - 1,
+        top: box.top - 1,
+        right: box.right + 1,
+        bottom: box.bottom + 1,
+      };
+      const lastCol = Math.min(cols - 1, Math.floor(entry.right / HIT_CELL));
+      const lastRow = Math.min(rows - 1, Math.floor(entry.bottom / HIT_CELL));
+      for (let row = Math.max(0, Math.floor(entry.top / HIT_CELL)); row <= lastRow; row++) {
+        for (let col = Math.max(0, Math.floor(entry.left / HIT_CELL)); col <= lastCol; col++) {
+          cells[row * cols + col].push(entry);
+        }
+      }
+    }
+    return { cols, rows, cells, unbounded };
+  }
+
+  function mayHitForeign(element, x, y) {
+    if (!hitIndex) return true;
+    const { cols, rows, cells, unbounded } = hitIndex;
+    const col = Math.floor(x / HIT_CELL);
+    const row = Math.floor(y / HIT_CELL);
+    if (col < 0 || row < 0 || col >= cols || row >= rows) return true;
+    if (unbounded.some((other) => isForeignElement(element, other))) return true;
+    return cells[row * cols + col].some(
+      (entry) =>
+        x >= entry.left &&
+        x <= entry.right &&
+        y >= entry.top &&
+        y <= entry.bottom &&
+        isForeignElement(element, entry.element),
+    );
+  }
+
   // The opaque element painted over (x, y), or null when the topmost element
   // there is related to the text, non-opaque, sharing a 3D context with it, or
   // part of a transient crossfade overlap.
   // fallow-ignore-next-line complexity
   function occluderAt(element, x, y, seenMattes) {
+    if (!mayHitForeign(element, x, y)) return null;
+    // The text, its ancestors, and its descendants end the stack walk before any foreign layer can count.
+    const topHit = document.elementFromPoint?.(x, y);
+    if (topHit && !isForeignElement(element, topHit)) return null;
+
     // Walk the paint-ordered stack: a transparent layer on top must not mask an opaque one below it.
     const stack =
       typeof document.elementsFromPoint === "function"
         ? document.elementsFromPoint(x, y)
-        : typeof document.elementFromPoint === "function"
-          ? [document.elementFromPoint(x, y)].filter(Boolean)
-          : [];
+        : [topHit];
     for (const hit of stack) {
       if (!isForeignElement(element, hit)) return null;
       // Pair-specific exemptions excuse this hit only; keep walking for deeper occluders.
@@ -1942,14 +2212,15 @@
   function occludedTextIssue(element, time, proseCoverageFloor, matteResults) {
     if (hasAllowOcclusionFlag(element)) return null;
     if (!hasVisibleTextInk(element)) return null;
-    const textRect = textRectFor(element, true);
+    const rawRects = textClientRects(element, true).map(toRect);
+    const fallbackRect = rawRects.length === 0 ? textRectFor(element, true) : null;
+    const sourceRects = rawRects.length > 0 ? rawRects : fallbackRect ? [fallbackRect] : [];
+    if (sourceRects.length === 0) return null;
+    const textRects = cropToPainted(element, sourceRects);
+    const textRect = unionRects(textRects);
     if (!textRect) return null;
-    const textRects = textClientRects(element, true);
     const text = textContentFor(element, true);
-    const { occluder, coveredFraction, mattes } = occlusionCoverage(
-      element,
-      textRects.length > 0 ? textRects : [textRect],
-    );
+    const { occluder, coveredFraction, mattes } = occlusionCoverage(element, textRects);
     if (!occluder) return null;
     if (mattes.length > 0) {
       const result = matteOcclusionIssue(element, time, textRect, text, occluder, mattes);
@@ -1997,10 +2268,11 @@
   // frame cannot be read or mapped. A transparent cutout beneath the text is looked through to the
   // video under it; text inside the box of one above it is text_occluded's to judge, because the
   // cutout repaints its subject, face included, over the text.
-  function videoBeneathTextAt(element, x, y) {
+  function videoBeneathTextAt(element, x, y, rootRect) {
     let beneath = false;
     for (const hit of document.elementsFromPoint(x, y)) {
       if (!isForeignElement(element, hit)) {
+        if (fillsCanvas(hit, rootRect) && hidesWholly(hit)) return null;
         beneath = true;
         continue;
       }
@@ -2019,7 +2291,7 @@
 
   // The stretches of one word box in front of a video, probed in columns half a line high, so a
   // word that runs off the video or under an opaque element counts only for the part in front.
-  function wordPiecesOverVideo(element, rect, add) {
+  function wordPiecesOverVideo(element, rect, rootRect, add) {
     const columns = Math.max(
       1,
       Math.min(FACE_PROBE_MAX_COLUMNS, Math.round((2 * rect.width) / rect.height)),
@@ -2029,7 +2301,9 @@
     let run = null;
     for (let column = 0; column <= columns; column++) {
       const video =
-        column < columns ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y) : null;
+        column < columns
+          ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y, rootRect)
+          : null;
       if (run && run.video !== video) {
         add(run.video, {
           x: round(rect.left + run.from * step),
@@ -2046,7 +2320,8 @@
   // Where the video's whole frame lands after object-fit and object-position (it can spill past
   // the element's box, which crops it), and the part of the box the canvas shows.
   function videoPlacement(video, rootRect) {
-    const mapping = paintedSourceMapping(video, video.videoWidth, video.videoHeight);
+    const size = heldFrameSize(video) ?? { width: video.videoWidth, height: video.videoHeight };
+    const mapping = paintedSourceMapping(video, size.width, size.height);
     if (!mapping) return null;
     const { rect, offsets, paintedWidth, paintedHeight } = mapping;
     const left = Math.max(rect.left, rootRect.left);
@@ -2088,7 +2363,7 @@
       else piecesByVideo.set(video, [piece]);
     };
     for (const { rects } of wordClientRects(element)) {
-      for (const rect of rects) wordPiecesOverVideo(element, rect, add);
+      for (const rect of rects) wordPiecesOverVideo(element, rect, rootRect, add);
     }
     const candidates = [];
     for (const [video, wordRects] of piecesByVideo) {
@@ -2103,6 +2378,228 @@
       });
     }
     return candidates;
+  }
+
+  // graphic_over_face: the cards and pictures painted in front of an opaque video, as the cells of a
+  // grid over what the video shows. Node measures them against the faces, as it does the words.
+  const FACE_GRID_CELLS = 48;
+  // One graphic over this much of the video is a cutaway, and hides the speaker on purpose.
+  const CUTAWAY_SHARE = 0.75;
+
+  function anyLayer(element, isEnd, test) {
+    for (let current = element; current && !isEnd(current); current = current.parentElement) {
+      if (test(getComputedStyle(current))) return true;
+    }
+    return false;
+  }
+
+  function isBlurred(video, root) {
+    return anyLayer(
+      video,
+      (layer) => layer === root,
+      ({ filter }) => (filter || "").includes("blur("),
+    );
+  }
+
+  // A blended graphic lets the video through, however solid its own colour is.
+  function isBlended(element, video) {
+    return anyLayer(
+      element,
+      (layer) => layer.contains(video),
+      ({ mixBlendMode }) => !!mixBlendMode && mixBlendMode !== "normal",
+    );
+  }
+
+  // Unlike an <img>, a CSS picture's clear parts cannot be read. Only a JPEG is known to have none.
+  function mayHaveClearParts(element) {
+    const { backgroundImage, backgroundColor } = getComputedStyle(element);
+    if (element.tagName === "IMG" || !(backgroundImage || "").includes("url(")) return false;
+    return (
+      !/\.jpe?g\b|data:image\/jpeg/i.test(backgroundImage) && colorAlpha(backgroundColor) <= 0.6
+    );
+  }
+
+  function mayCoverVideo(hit, video) {
+    const media = authoredElement(hit);
+    if (hasIgnoreFlag(hit) || media.closest("[data-layout-allow-on-face]")) return false;
+    if (media.tagName !== "VIDEO") return !mayHaveClearParts(hit);
+    // A cutout repaints the speaker, and a copy of the take over its own backdrop shows the face again.
+    return faceVideoKind(media) === "opaque" && media.currentSrc !== video.currentSrc;
+  }
+
+  function stopAlphas(layer) {
+    return (layer.match(new RegExp(`${COLOR_FN}|transparent`, "gi")) ?? []).map(stopAlpha);
+  }
+
+  // A scrim or a vignette: every layer of its background is a gradient that fades out.
+  function isScrim(element) {
+    const { backgroundImage, backgroundColor } = getComputedStyle(element);
+    if (RASTER_TAGS.has(element.tagName) || !(backgroundImage || "").includes("gradient("))
+      return false;
+    const fades = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).some((stop) => stop <= 0.2);
+    return colorAlpha(backgroundColor) <= 0.6 && splitTopLevelCommas(backgroundImage).every(fades);
+  }
+
+  // Every graphic that hides this point of the video, the front one first.
+  function graphicsOverVideoAt(video, x, y, counts = () => true) {
+    const graphics = [];
+    for (const hit of document.elementsFromPoint(x, y)) {
+      if (authoredElement(hit) === video) return graphics;
+      if (!counts(hit) || !isOpaqueOccluder(hit, x, y, video)) continue;
+      if (hit.contains(video)) return [];
+      // A cutout repaints the speaker over whatever is beneath it.
+      const media = authoredElement(hit);
+      if (media.tagName === "VIDEO" && faceVideoKind(media) === "cutout") return graphics;
+      if (!isScrim(hit) && !isBlended(hit, video)) graphics.push(hit);
+    }
+    return [];
+  }
+
+  // The panel a chip, an icon or a photo sits on, so one card is one graphic.
+  function wholeGraphic(element, video, rootRect) {
+    let whole = element;
+    for (
+      let current = element.parentElement;
+      current && !current.contains(video);
+      current = current.parentElement
+    ) {
+      if (!hasOpaqueBackground(getComputedStyle(current)) || isScrim(current)) continue;
+      if (!fillsCanvas(current, rootRect) || hidesWholly(current)) whole = current;
+    }
+    return whole;
+  }
+
+  // A scene, also while it slides or wipes in, or a shade over the whole picture. Never a card.
+  function fillsCanvas(element, rootRect) {
+    const { width, height } = element.getBoundingClientRect();
+    const share = (width * height) / (rootRect.width * rootRect.height);
+    return element.tagName !== "CANVAS" && share >= COVER_CANVAS_SHARE;
+  }
+
+  // Whether nothing shows through anywhere, where hasOpaqueBackground asks for the strongest part.
+  function hidesWholly(element) {
+    if (element.tagName === "VIDEO") return faceVideoKind(element) !== "cutout";
+    if (RASTER_TAGS.has(element.tagName)) return true;
+    const style = getComputedStyle(element);
+    if (style.backgroundClip === "text" || hasMaskValue(style.maskImage)) return false;
+    if (style.mixBlendMode && style.mixBlendMode !== "normal") return false;
+    if (opacityChain(element) < OCCLUDING_ALPHA) return false;
+    const image = style.backgroundImage || "";
+    const solid = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).every((stop) => stop > 0.6);
+    return (
+      colorAlpha(style.backgroundColor) > 0.6 ||
+      image.includes("url(") ||
+      splitTopLevelCommas(image).some(solid)
+    );
+  }
+
+  // Each graphic in front, with the runs of cells it covers. None once a graphic at any depth is a cutaway.
+  function graphicCellsOver(
+    video,
+    box,
+    rootRect,
+    gridCells = FACE_GRID_CELLS,
+    hitsAt = graphicsOverVideoAt,
+  ) {
+    const size = Math.max(box.width, box.height) / gridCells;
+    const columns = Math.max(1, Math.round(box.width / size));
+    const rows = Math.max(1, Math.round(box.height / size));
+    const width = box.width / columns;
+    const height = box.height / rows;
+    const layers = new Map();
+    const inFront = new Map();
+    const layerOf = (hit) => {
+      const element = wholeGraphic(authoredElement(hit), video, rootRect);
+      const known = layers.get(element);
+      if (known) return known;
+      const full = fillsCanvas(element, rootRect);
+      const layer = { element, full, solid: hidesWholly(element), cells: 0 };
+      layers.set(element, layer);
+      return layer;
+    };
+    for (let row = 0; row < rows; row++) {
+      let last = null;
+      for (let column = 0; column < columns; column++) {
+        const x = box.x + (column + 0.5) * width;
+        const y = box.y + (row + 0.5) * height;
+        const hits = mayHitForeign(video, x, y) ? hitsAt(video, x, y) : [];
+        const stack = hits.map(layerOf);
+        for (const layer of new Set(stack)) layer.cells += 1;
+        const onScene = stack.some(({ full, solid }) => full && solid);
+        const front = hits.findIndex((hit, at) => !stack[at].full && mayCoverVideo(hit, video));
+        const graphic = !onScene && stack[front]?.element;
+        if (graphic && last?.graphic === graphic) last.run.width += width;
+        else if (graphic) {
+          const run = { x: box.x + column * width, y: box.y + row * height, width, height };
+          inFront.set(graphic, [...(inFront.get(graphic) ?? []), run]);
+          last = { graphic, run };
+        } else last = null;
+      }
+    }
+    const isCutaway = [...layers.values()].some(
+      ({ solid, cells }) => solid && cells >= CUTAWAY_SHARE * rows * columns,
+    );
+    return isCutaway ? new Map() : inFront;
+  }
+
+  function graphicsOverVideoCandidates(video, root, rootRect) {
+    if (!isVisibleElement(video, OCCLUDING_ALPHA) || isBlurred(video, root)) return [];
+    const placement = videoPlacement(video, rootRect);
+    if (!placement || !placement.src) return [];
+    const graphics = graphicCellsOver(video, placement.box, rootRect);
+    if (graphics.size === 0 || faceVideoKind(video) !== "opaque") return [];
+    return [...graphics].map(([element, runs]) => ({
+      ...candidateAnchor(element),
+      kind: "graphic",
+      element,
+      text: textContentFor(element, true),
+      rect: toRect(element.getBoundingClientRect()),
+      wordRects: runs.map((run) => ({
+        x: round(run.x),
+        y: round(run.y),
+        width: round(run.width),
+        height: round(run.height),
+      })),
+      video: placement,
+    }));
+  }
+
+  // What but another video is in front of part of a video, read without a decoded frame.
+  function graphicsInFront(root, rootRect) {
+    const inFront = (video, x, y) =>
+      graphicsOverVideoAt(video, x, y, ({ tagName }) => tagName !== "VIDEO");
+    return Array.from(root.querySelectorAll("video")).flatMap((video) => {
+      if (!isVisibleElement(video, OCCLUDING_ALPHA)) return [];
+      const rect = onCanvasRect(video, rootRect);
+      if (!rect) return [];
+      const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      return [...graphicCellsOver(video, box, rootRect, 16, inFront).keys()].map((graphic) => {
+        const { top, height } = graphic.getBoundingClientRect();
+        return { selector: uniqueSelectorFor(graphic), middle: top + height / 2 };
+      });
+    });
+  }
+
+  function overVideoCandidates(elements, root, rootRect) {
+    if (typeof document.elementsFromPoint !== "function") return [];
+    const videos = Array.from(root.querySelectorAll("video"));
+    const videoRects = videos.map((video) => video.getBoundingClientRect());
+    const graphics = videos.flatMap((video) => graphicsOverVideoCandidates(video, root, rootRect));
+    const texts = elements
+      .filter((element) => hasOwnTextCandidate(element))
+      .flatMap((element) =>
+        textOverVideoCandidates(element, videoRects, rootRect).map((candidate) => {
+          const card = graphics.find(
+            (graphic) =>
+              graphic.element.contains(element) &&
+              graphic.video.selector === candidate.video.selector,
+          );
+          return card ? { ...candidate, card: card.selector } : candidate;
+        }),
+      );
+    return [...texts, ...graphics.map(({ element: _element, ...candidate }) => candidate)];
   }
 
   // canvas_covered: an opaque element over most of the canvas with every other painted clip beneath it.
@@ -2160,13 +2657,15 @@
   function canvasCoveredIssue(root, rootRect, elements, time) {
     for (const cover of elements) {
       if (cover === root || hasAllowOcclusionFlag(cover) || !spansCanvas(cover, rootRect)) continue;
+      if (isBuried(cover, rootRect)) continue;
       // A buried backdrop is not a lost clip: full-frame b-roll over a background is the film.
       const beneath = elements.filter(
         (element) =>
           element !== cover &&
           !element.contains(cover) &&
           paintsOwnContent(element) &&
-          !spansCanvas(element, rootRect),
+          !spansCanvas(element, rootRect) &&
+          onCanvasRect(element, rootRect) !== null,
       );
       if (
         beneath.length === 0 ||
@@ -2322,6 +2821,13 @@
     return false;
   }
 
+  // A shadow layer draws the glyph shapes in its own colour, so a visible one
+  // keeps transparent-fill text legible.
+  function textShadowPaints(textShadow) {
+    if (!textShadow || textShadow === "none") return false;
+    return splitTopLevelCommas(textShadow).some((layer) => colorAlpha(layer) > 0.05);
+  }
+
   // Text whose glyphs paint with an effectively transparent fill renders
   // invisibly even though the element, its box, opacity and color all read as
   // present — so geometry/occlusion/contrast audits miss it (contrast reads
@@ -2349,6 +2855,7 @@
       colorAlpha(cs.webkitTextStrokeColor) > 0.05
     )
       return null;
+    if (textShadowPaints(cs.textShadow)) return null;
     const clip = cs.webkitBackgroundClip || cs.backgroundClip || "";
     if (/text/i.test(clip)) {
       const bgImage = cs.backgroundImage || "none";
@@ -2449,51 +2956,109 @@
   // Canvas-breach floor: entrance nudges stay quiet; matches the connector threshold scale.
   const PANEL_BREACH_FLOOR_PX = 24;
   const PANEL_BREACH_FLOOR_FRACTION = 0.025;
+  // Compact pills/badges with text and standalone SVGs visibly clip well below the hero panel floor.
+  const COMPACT_EDGE_CROP_FLOOR_PX = 8;
+  const STANDALONE_SVG_MIN_AREA = 2500;
   // A hero-sized panel stuck on the edge is drift; a small painted bleed is usually decoration.
   const PANEL_HERO_AREA_FRACTION = 0.1;
+  const SVG_ART_SELECTOR =
+    "path, circle, rect, polygon, polyline, ellipse, line, text, image, use, foreignObject";
 
-  // Painted panels breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's, panels were nobody's.
+  // Union visible drawn children, clipped to the <svg> viewport when overflow clips.
+  function standaloneSvgArtRect(element) {
+    if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return null;
+    const rects = [];
+    for (const child of Array.from(element.querySelectorAll(SVG_ART_SELECTOR))) {
+      if (child.closest(CONNECTOR_SKIP_CONTAINERS) || !isVisibleElement(child)) continue;
+      rects.push(toRect(child.getBoundingClientRect()));
+    }
+    const art = unionRects(rects);
+    if (!art) return null;
+    const clip = overflowRegion(element, getComputedStyle(element));
+    return clip ? cropRect(art, clip) : art;
+  }
+
+  function hasFlaggedAncestor(element, flagged) {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (flagged.has(parent)) return true;
+    }
+    return false;
+  }
+
+  // Hero panels cede only on direct text breach; compact text pills cede on any descendant text breach.
+  function hasBreachingText(element, rootRect, tolerance, includeDescendants) {
+    const nodes = includeDescendants
+      ? [element, ...Array.from(element.querySelectorAll("*"))]
+      : [element];
+    for (const node of nodes) {
+      if (!hasOwnTextCandidate(node, true)) continue;
+      const textRect = textRectFor(node, true);
+      if (textRect && overflowFor(textRect, rootRect, tolerance)) return true;
+    }
+    return false;
+  }
+
+  function edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor) {
+    const painted = isPaintedPanel(element);
+    const artRect = painted ? null : standaloneSvgArtRect(element);
+    if (!painted && !artRect) return null;
+    const rect = artRect || toRect(element.getBoundingClientRect());
+    const area = rectArea(rect);
+    if (area >= rootArea * 0.95 || intersectionArea(rect, rootRect) <= 0) return null;
+    if (artRect && area < STANDALONE_SVG_MIN_AREA) return null;
+    const text = textContentFor(element);
+    const isHero = area >= rootArea * PANEL_HERO_AREA_FRACTION;
+    const compactTextPanel = painted && text.length > 0 && !isHero;
+    const breachFloor = compactTextPanel || artRect ? compactFloor : floor;
+    const overflow = overflowFor(rect, rootRect, breachFloor);
+    if (!overflow) return null;
+    return {
+      rect,
+      overflow,
+      text,
+      compactTextPanel,
+      standaloneSvg: Boolean(artRect),
+      severity: isHero || compactTextPanel || artRect ? "warning" : "info",
+    };
+  }
+
+  // Painted panels and standalone SVGs breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's.
   function panelOutOfCanvasIssues(root, rootRect, time, tolerance, escapedElements) {
     const issues = [];
     const floor = Math.max(
       PANEL_BREACH_FLOOR_PX,
       Math.min(rootRect.width, rootRect.height) * PANEL_BREACH_FLOOR_FRACTION,
     );
+    const compactFloor = Math.max(COMPACT_EDGE_CROP_FLOOR_PX, tolerance);
     const rootArea = rectArea(rootRect);
     const flagged = new Set();
     for (const element of Array.from(root.querySelectorAll("*"))) {
       if (!isVisibleElement(element) || hasAllowOverflowFlag(element)) continue;
       if (escapedElements.has(element)) continue;
-      // Ownership is geometric and strict-mutex: any text breach past canvas_overflow's own
-      // tolerance cedes the element to canvas_overflow; in-bounds text leaves the panel finding.
-      if (hasOwnTextCandidate(element, true)) {
-        const textRect = textRectFor(element, true);
-        if (textRect && overflowFor(textRect, rootRect, tolerance)) continue;
-      }
-      const rect = toRect(element.getBoundingClientRect());
-      if (rectArea(rect) >= rootArea * 0.95) continue;
-      // Fully off-canvas paints nothing — that is a parked entrance, not drift.
-      if (intersectionArea(rect, rootRect) <= 0) continue;
-      const overflow = overflowFor(rect, rootRect, floor);
-      if (!overflow || !isPaintedPanel(element)) continue;
-      if (element.parentElement && flagged.has(element.parentElement)) {
+      const candidate = edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor);
+      if (!candidate) continue;
+      if (hasBreachingText(element, rootRect, tolerance, candidate.compactTextPanel)) continue;
+      if (hasFlaggedAncestor(element, flagged)) {
         flagged.add(element);
         continue;
       }
       flagged.add(element);
       issues.push({
         code: "panel_out_of_canvas",
-        severity: rectArea(rect) >= rootArea * PANEL_HERO_AREA_FRACTION ? "warning" : "info",
+        severity: candidate.severity,
         time,
         selector: uniqueSelectorFor(element),
         containerSelector: uniqueSelectorFor(root),
-        text: textContentFor(element).slice(0, 48),
-        message: "Painted panel extends outside the composition canvas.",
-        rect,
+        text: candidate.text.slice(0, 48),
+        message: candidate.standaloneSvg
+          ? "SVG graphic extends outside the composition canvas."
+          : "Painted panel extends outside the composition canvas.",
+        rect: candidate.rect,
         containerRect: rootRect,
-        overflow,
-        fixHint:
-          "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        overflow: candidate.overflow,
+        fixHint: candidate.standaloneSvg
+          ? "Move or resize the SVG inward, or mark intentional off-canvas art with data-layout-allow-overflow."
+          : "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
       });
     }
     return issues;
@@ -2962,24 +3527,56 @@
   const CAPTION_STAGES = '[data-composition-id="captions"], .caption-layer, #caption-stage';
 
   // One box per reading block (a caption stage counts as one), so a line split into word spans is one finding.
-  function addTextToBlock(blocks, block, element) {
-    const rect = textRectFor(element, true);
+  function addTextToBlock(blocks, block, element, textRect) {
+    const rect = textRect(element);
     if (!rect) return;
-    const entry = blocks.get(block) ?? { rects: [], texts: [] };
+    const entry = blocks.get(block) ?? { rects: [], owners: new Set() };
     entry.rects.push(rect);
-    entry.texts.push(textContentFor(element, true));
+    entry.owners.add(element);
     blocks.set(block, entry);
+  }
+
+  function textInReadingOrder(block, owners) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let text = "";
+    let lastOwner = null;
+    let lineBroken = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === 1) {
+        if (breaksLine(node)) lineBroken = true;
+        continue;
+      }
+      const owner = node.parentElement;
+      if (!owners.has(owner) || !/\S/.test(node.textContent || "")) continue;
+      const sameRun =
+        !lineBroken && lastOwner && (lastOwner.contains(owner) || owner.contains(lastOwner));
+      if (lastOwner && !sameRun) text += " ";
+      text += node.textContent;
+      lastOwner = owner;
+      lineBroken = false;
+    }
+    return text.replace(/\s+/g, " ").trim();
   }
 
   function blockCandidates(blocks) {
     return Array.from(blocks, ([block, entry]) => ({
       kind: "block",
       tag: block.tagName.toLowerCase(),
-      text: entry.texts.join(" "),
+      text: textInReadingOrder(block, entry.owners),
       rect: unionRects(entry.rects),
       elementRect: toRect(block.getBoundingClientRect()),
       ...candidateAnchor(block),
     }));
+  }
+
+  function injectedRenderFrameSource(element, options) {
+    const frame = options?.renderFrame;
+    if (!frame || element.tagName !== "IMG" || !element.id.startsWith(frame.prefix)) return null;
+    for (const video of Array.from(document.querySelectorAll("video"))) {
+      const renderId = video.getAttribute(frame.idAttribute) || video.id;
+      if (renderId && element.id === frame.prefix + renderId + frame.suffix) return video;
+    }
+    return null;
   }
 
   window.__hyperframesGeometryCandidates = function collectGeometryCandidates(options) {
@@ -2987,6 +3584,7 @@
     const includeMedia = options?.media === true;
     const includeBlocks = options?.blocks === true;
     if (!includeText && !includeMedia && !includeBlocks) return [];
+    const painted = options?.painted === true;
     const tolerance = typeof options?.tolerance === "number" ? options.tolerance : 2;
     const root =
       document.querySelector("[data-composition-id][data-width][data-height]") ||
@@ -2995,17 +3593,27 @@
     const rootRect = rootRectFor(root);
     const candidates = [];
     const blocks = new Map();
+    const textRect = (element) =>
+      painted ? unionRects(visibleTextClientRects(element, true)) : textRectFor(element, true);
+    const blockTextRect = (element) => {
+      const visible = unionRects(visibleTextClientRects(element, true));
+      if (visible) return visible;
+      if (textClientRects(element, true).length > 0) return null;
+      const fallback = textRectFor(element, true);
+      return fallback ? unionRects(cropToPainted(element, [fallback])) : null;
+    };
     for (const element of Array.from(document.querySelectorAll("body *"))) {
       const captionStage = element.closest(CAPTION_STAGES);
       if (captionStage && !includeBlocks) continue;
-      if (!isVisibleElement(element, 0.05, false)) continue;
+      const probe = painted && !FRAME_MEDIA_TAGS.has(element.tagName.toUpperCase());
+      if (!isVisibleElement(element, 0.05, probe)) continue;
       if (includeBlocks && hasOwnTextCandidate(element, true) && !hasAllowSafeZoneFlag(element)) {
-        addTextToBlock(blocks, captionStage || readingBlock(element, root), element);
+        addTextToBlock(blocks, captionStage || readingBlock(element, root), element, blockTextRect);
       }
       if (captionStage) continue;
-      const elementRect = toRect(element.getBoundingClientRect());
+      let elementRect = toRect(element.getBoundingClientRect());
       if (includeText && hasOwnTextCandidate(element, true) && !hasAllowCaptionZoneFlag(element)) {
-        const rect = textRectFor(element, true);
+        const rect = textRect(element);
         if (rect) {
           candidates.push(
             geometryCandidate(element, "text", rect, elementRect, rootRect, tolerance),
@@ -3013,13 +3621,316 @@
         }
       }
       if (includeMedia && FRAME_MEDIA_TAGS.has(element.tagName.toUpperCase())) {
+        if (painted) {
+          const [cropped] = cropToPainted(element, [elementRect]);
+          if (!cropped) continue;
+          elementRect = cropped;
+        }
+        const source = injectedRenderFrameSource(element, options);
         candidates.push(
-          geometryCandidate(element, "media", elementRect, elementRect, rootRect, tolerance),
+          geometryCandidate(
+            source || element,
+            "media",
+            elementRect,
+            elementRect,
+            rootRect,
+            tolerance,
+          ),
         );
       }
     }
     return candidates.concat(blockCandidates(blocks));
   };
+
+  const STROKE_SHAPES_SELECTOR = "path, line, polyline, polygon, circle, ellipse, rect";
+  const STROKE_MIN_ALPHA = 0.35;
+  const STROKE_MIN_WIDTH_PX = 0.75;
+  const STROKE_VERTICAL_INSET = 0.15;
+  const STROKE_HORIZONTAL_INSET = 2;
+  const STROKE_MAX_SAMPLES = 96;
+
+  function strokeColorAlpha(value) {
+    if (/^url\(/i.test(value)) return 1;
+    if (/^#[0-9a-f]{8}$/i.test(value)) return Number.parseInt(value.slice(7, 9), 16) / 255;
+    if (/^#[0-9a-f]{4}$/i.test(value)) return Number.parseInt(value[4] + value[4], 16) / 255;
+    return colorAlpha(value);
+  }
+
+  function inheritedSvgAttr(shape, attr) {
+    let current = shape;
+    while (current && current.tagName?.toLowerCase() !== "body") {
+      const value = current.getAttribute?.(attr);
+      if (value !== null && value !== undefined && value.trim() !== "") return value.trim();
+      if (current.tagName?.toLowerCase() === "svg") break;
+      current = current.parentElement;
+    }
+    return "";
+  }
+
+  function hasVisibleStroke(shape, ctm) {
+    if (!shaftIsPainted(shape)) return false;
+    const style = getComputedStyle(shape);
+    const stroke = (style.stroke || inheritedSvgAttr(shape, "stroke")).trim();
+    if (!stroke || /^none$/i.test(stroke)) return false;
+    const strokeOpacity = Number.parseFloat(
+      style.strokeOpacity || inheritedSvgAttr(shape, "stroke-opacity") || "1",
+    );
+    const effectiveAlpha =
+      strokeColorAlpha(stroke) *
+      (Number.isFinite(strokeOpacity) ? strokeOpacity : 1) *
+      opacityChain(shape);
+    if (effectiveAlpha < STROKE_MIN_ALPHA) return false;
+    const widthRaw = style.strokeWidth || inheritedSvgAttr(shape, "stroke-width") || "1";
+    const width = parsePx(widthRaw) * ctmScale(ctm);
+    return width >= STROKE_MIN_WIDTH_PX;
+  }
+
+  // Painted [start, end] spans along a stroked path for single-period dash/window reveals.
+  function strokePaintedRanges(shape, total) {
+    const style = getComputedStyle(shape);
+    const dashes = dashArrayLengths(
+      style.strokeDasharray || inheritedSvgAttr(shape, "stroke-dasharray"),
+      shape,
+    );
+    if (!dashes) return [[0, total]];
+    const authored = shape.pathLength?.baseVal;
+    if (authored === 0 && shape.hasAttribute("pathLength")) return [[0, total]];
+    const linecap = style.strokeLinecap || inheritedSvgAttr(shape, "stroke-linecap") || "butt";
+    const dotsPaint = linecap !== "butt";
+    if (!dashes.some((dash, index) => index % 2 === 0 && (dash > 0 || dotsPaint))) return [];
+    const length = authored > 0 ? authored : total;
+    const period = dashes.reduce((sum, dash) => sum + dash, 0);
+    if (dashes.length > 4 || period < length) return [[0, total]];
+    const offset = dashLength(
+      style.strokeDashoffset || inheritedSvgAttr(shape, "stroke-dashoffset"),
+      shape,
+    );
+    const wrapped = Number.isFinite(offset) ? offset % period : 0;
+    const start = wrapped < 0 ? wrapped + period : wrapped;
+    const end = start + length;
+    const scale = total / length;
+    const ranges = [];
+    let segStart = 0;
+    for (let i = 0; i < dashes.length * 2; i++) {
+      const idx = i % dashes.length;
+      const segEnd = segStart + dashes[idx];
+      if (idx % 2 === 0) {
+        const clipStart = Math.max(segStart, start);
+        const clipEnd = Math.min(segEnd, end);
+        if (clipEnd > clipStart) {
+          ranges.push([(clipStart - start) * scale, (clipEnd - start) * scale]);
+        }
+      }
+      segStart = segEnd;
+    }
+    return ranges;
+  }
+
+  function sampleStrokeShape(svg, shape) {
+    if (
+      typeof shape.getTotalLength !== "function" ||
+      typeof shape.getPointAtLength !== "function" ||
+      typeof shape.getScreenCTM !== "function" ||
+      typeof svg.createSVGPoint !== "function"
+    ) {
+      return [];
+    }
+    const ctm = shape.getScreenCTM();
+    if (!ctm || !hasVisibleStroke(shape, ctm)) return [];
+    let total;
+    try {
+      total = shape.getTotalLength();
+    } catch {
+      return [];
+    }
+    if (!Number.isFinite(total) || total <= 0) return [];
+    const paintedRanges = strokePaintedRanges(shape, total);
+    if (paintedRanges.length === 0) return [];
+    const scale = ctmScale(ctm);
+    const isLine = shape.tagName.toLowerCase() === "line";
+    const entries = [];
+    for (const [spanStart, spanEnd] of paintedRanges) {
+      const spanLen = spanEnd - spanStart;
+      const screenLen = spanLen * scale;
+      if (screenLen < 4) continue;
+      const steps = isLine
+        ? 1
+        : Math.min(STROKE_MAX_SAMPLES, Math.max(8, Math.ceil(screenLen / 16)));
+      const points = [];
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (let i = 0; i <= steps; i++) {
+        const dist = i === steps ? spanEnd : spanStart + (spanLen * i) / steps;
+        const local = shape.getPointAtLength(dist);
+        const pt = mapPoint(svg, ctm, local.x, local.y);
+        points.push(pt);
+        if (pt.x < left) left = pt.x;
+        if (pt.x > right) right = pt.x;
+        if (pt.y < top) top = pt.y;
+        if (pt.y > bottom) bottom = pt.y;
+      }
+      entries.push({
+        svg,
+        shape,
+        points,
+        bounds: { left, top, right, bottom, width: right - left, height: bottom - top },
+      });
+    }
+    return entries;
+  }
+
+  function collectVisibleStrokes(root) {
+    const strokes = [];
+    for (const svg of Array.from(root.querySelectorAll("svg"))) {
+      if (!isVisibleElement(svg)) continue;
+      for (const shape of Array.from(svg.querySelectorAll(STROKE_SHAPES_SELECTOR))) {
+        if (shape.closest(CONNECTOR_SKIP_CONTAINERS)) continue;
+        strokes.push(...sampleStrokeShape(svg, shape));
+      }
+    }
+    return strokes;
+  }
+
+  function insetGlyphRect(rect) {
+    const insetY = Math.min(rect.height * STROKE_VERTICAL_INSET, Math.max(1, rect.height * 0.25));
+    const insetX = Math.min(STROKE_HORIZONTAL_INSET, rect.width * 0.1);
+    const left = rect.left + insetX;
+    const right = rect.right - insetX;
+    const top = rect.top + insetY;
+    const bottom = rect.bottom - insetY;
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  }
+
+  // Liang-Barsky clip: returns midpoint of segment (a, b) inside rect, or null when disjoint.
+  function segmentIntersectsRect(a, b, rect) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    let t0 = 0;
+    let t1 = 1;
+    const edges = [
+      [-dx, a.x - rect.left],
+      [dx, rect.right - a.x],
+      [-dy, a.y - rect.top],
+      [dy, rect.bottom - a.y],
+    ];
+    for (const [p, q] of edges) {
+      if (p === 0) {
+        if (q < 0) return null;
+      } else {
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return null;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return null;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    const mid = (t0 + t1) / 2;
+    return { x: a.x + mid * dx, y: a.y + mid * dy };
+  }
+
+  function firstStrokeHit(points, insetRects) {
+    for (const rect of insetRects) {
+      for (let i = 0; i < points.length - 1; i++) {
+        const hit = segmentIntersectsRect(points[i], points[i + 1], rect);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  function hasOpaqueTextBacking(textEl, shape) {
+    for (let node = textEl; node && !node.contains(shape); node = node.parentElement) {
+      if (hasOpaqueBackground(getComputedStyle(node))) return true;
+    }
+    return false;
+  }
+
+  function strokeIsMaskedBehindText(textEl, shape, x, y) {
+    const stack =
+      typeof document.elementsFromPoint === "function" ? document.elementsFromPoint(x, y) : null;
+    if (stack && stack.length > 0) {
+      const shapeIndex = stack.indexOf(shape);
+      for (let i = 0; i < stack.length; i++) {
+        const hit = stack[i];
+        if (hit === shape) return false;
+        if (hit === textEl || hit.contains(textEl)) {
+          if (!hit.contains(shape) && hasOpaqueBackground(getComputedStyle(hit))) return true;
+          continue;
+        }
+        if (shapeIndex !== -1 && i < shapeIndex && !hit.contains(shape)) {
+          if (RASTER_TAGS.has(hit.tagName) || hasOpaqueBackground(getComputedStyle(hit))) {
+            return true;
+          }
+        }
+      }
+      if (shapeIndex !== -1) return false;
+    }
+    // Fallback when elementsFromPoint is unavailable or misses a thin curve stroke:
+    // an opaque pill around the text that follows the stroke in DOM order masks it.
+    if (!hasOpaqueTextBacking(textEl, shape)) return false;
+    return Boolean(shape.compareDocumentPosition(textEl) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  function isIntentionalStrikethrough(element) {
+    if (element.closest("s, del, strike")) return true;
+    return (getComputedStyle(element).textDecorationLine || "").includes("line-through");
+  }
+
+  function findStrokeCrossingText(element, insetRects, strokes) {
+    for (const entry of strokes) {
+      const { shape, bounds, points } = entry;
+      if (element.contains(shape) || shape.contains(element)) continue;
+      if (allowsOcclusionOf(shape, element)) continue;
+      if (hasMaskImage(shape, element)) continue;
+      if (isCrossSceneTransitionOverlap(element, shape)) continue;
+      if (sharedPreserve3d(element, shape)) continue;
+      if (!insetRects.some((rect) => intersectsRect(bounds, rect))) continue;
+      const hit = firstStrokeHit(points, insetRects);
+      if (hit && !strokeIsMaskedBehindText(element, shape, hit.x, hit.y)) return entry;
+    }
+    return null;
+  }
+
+  function textOverLineIssues(root, rootRect, elements, occludedElements, time) {
+    const strokes = collectVisibleStrokes(root);
+    if (strokes.length === 0) return [];
+    const issues = [];
+    for (const element of elements) {
+      if (!hasOwnTextCandidate(element) || occludedElements.has(element)) continue;
+      if (hasIgnoreFlag(element) || hasAllowOcclusionFlag(element)) continue;
+      if (isIntentionalStrikethrough(element)) continue;
+      const textRects = visibleTextClientRects(element, true).filter((r) =>
+        intersectsRect(r, rootRect),
+      );
+      if (textRects.length === 0) continue;
+      const insetRects = textRects.map(insetGlyphRect).filter(Boolean);
+      if (insetRects.length === 0) continue;
+      const crossed = findStrokeCrossingText(element, insetRects, strokes);
+      if (!crossed) continue;
+      const issue = {
+        code: "text_over_line",
+        severity: "warning",
+        time,
+        selector: uniqueSelectorFor(element),
+        containerSelector: uniqueSelectorFor(crossed.shape),
+        text: textContentFor(element, true),
+        message: "Visible SVG stroke crosses through readable text.",
+        rect: unionRects(textRects),
+        containerRect: toRect(crossed.bounds),
+        fixHint:
+          "Offset the label clear of the stroke, place the label on an opaque pill above the SVG, or mark intentional overlays with data-layout-allow-occlusion.",
+      };
+      const lifetime = clipLifetime(element);
+      if (lifetime) issue.lifetime = lifetime;
+      issues.push(issue);
+    }
+    return issues;
+  }
 
   window.__hyperframesLayoutAudit = function auditLayout(options) {
     const time = options && typeof options.time === "number" ? options.time : 0;
@@ -3039,13 +3950,12 @@
     const matteResults = new Map();
     videoAlphaFrames = new Map();
     faceVideoKinds = new Map();
-    const overVideo = [];
-    const videoRects = Array.from(root.querySelectorAll("video"), (video) =>
-      video.getBoundingClientRect(),
-    );
+    let overVideo = [];
 
     const restoreHits = restoreHitTesting(root);
     try {
+      hitIndex = buildHitIndex();
+      const occludedElements = new Set();
       for (const element of elements) {
         if (!hasOwnTextCandidate(element)) continue;
         const clipped = clippedTextIssue(element, time, tolerance);
@@ -3053,17 +3963,25 @@
         issues.push(...textOverflowIssues(element, root, rootRect, time, tolerance, clipped));
         const occluded = occludedTextIssue(element, time, proseCoverageFloor, matteResults);
         if (occluded) {
+          occludedElements.add(element);
           const lifetime = clipLifetime(element);
           if (lifetime) occluded.lifetime = lifetime;
           issues.push(occluded);
         }
         const invisible = invisibleTextIssue(element, time);
         if (invisible) issues.push(invisible);
-        overVideo.push(...textOverVideoCandidates(element, videoRects, rootRect));
       }
+      // Its own copy: what this pass cannot read is no issue of the text audit.
+      const alphaFrames = videoAlphaFrames;
+      videoAlphaFrames = new Map(alphaFrames);
+      if (!options || options.faces !== false)
+        overVideo = overVideoCandidates(elements, root, rootRect);
+      videoAlphaFrames = alphaFrames;
+      issues.push(...textOverLineIssues(root, rootRect, elements, occludedElements, time));
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
       if (covered) issues.push(covered);
     } finally {
+      hitIndex = null;
       restoreHits();
     }
     markLostSiblingWords(matteResults);
@@ -3085,6 +4003,34 @@
   // and each video's frame is read once.
   window.__hyperframesTextOverVideo = function collectTextOverVideo(options) {
     return options && options.time === textOverVideo.time ? textOverVideo.candidates : [];
+  };
+
+  function withHitIndex(read) {
+    const root =
+      document.querySelector("[data-composition-id][data-width][data-height]") ||
+      document.querySelector("[data-composition-id]") ||
+      document.body;
+    const restoreHits = restoreHitTesting(root);
+    try {
+      hitIndex = buildHitIndex();
+      return read(root, rootRectFor(root));
+    } finally {
+      hitIndex = null;
+      restoreHits();
+    }
+  }
+
+  // The same candidates at a time the full audit does not visit.
+  window.__hyperframesOverVideoNow = function collectOverVideoNow() {
+    videoAlphaFrames = new Map();
+    faceVideoKinds = new Map();
+    return withHitIndex((root, rootRect) =>
+      overVideoCandidates(visibleElementsIn(root), root, rootRect),
+    );
+  };
+
+  window.__hyperframesGraphicsInFront = function graphicsInFrontNow() {
+    return typeof document.elementsFromPoint === "function" ? withHitIndex(graphicsInFront) : [];
   };
 
   // Reruns only the overlap detector (same threshold, no new surface) on a fine grid for the dense motion re-sampling pass.
@@ -3158,6 +4104,24 @@
     return current;
   }
 
+  // Nested elements readingBlock reads as lines of their own keep their words out of this line's.
+  function readingBlockText(block, root) {
+    const nodes = Array.from(block.childNodes);
+    const ownLine = (node) =>
+      node.nodeType === 1 && node.tagName !== "BR" && readingBlock(node, root) === node;
+    if (!nodes.some(ownLine)) return textContentFor(block, false);
+    return nodes
+      .map((node) => {
+        if (node.nodeType === 3) return node.textContent || "";
+        return node.nodeType !== 1 || node.tagName === "BR" || ownLine(node)
+          ? " "
+          : textContentFor(node, false);
+      })
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function scaleProperty(style) {
     const parts = (style.scale || "none")
       .split(/\s+/)
@@ -3220,17 +4184,19 @@
         restoreHits();
       }
     }
+    const blockTexts = new Map();
     return candidates
       .filter((candidate) => !clippedAway.has(candidate.element))
       .map(({ element, rect }) => {
         const block = readingBlock(element, root);
+        if (!blockTexts.has(block)) blockTexts.set(block, readingBlockText(block, root));
         return {
           key: craftKey(element),
           block: craftKey(block),
           ...craftAnchor(element),
           blockSelector: craftAnchor(block).selector,
           text: textContentFor(element, true),
-          blockText: textContentFor(block, false),
+          blockText: blockTexts.get(block),
           opacity: round(opacityChain(element)),
           fontPx: round(renderedFontPx(element, getComputedStyle(element))),
           rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -3239,24 +4205,29 @@
       });
   }
 
-  function isPaintedBox(element, rootRect) {
+  function boxOpacity(element, rootRect) {
     if (typeof element.checkVisibility === "function" && !element.checkVisibility(PAINT_OPTIONS)) {
-      return false;
+      return 0;
     }
     const style = getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    if (opacityChain(element) < CRAFT_PAINTED_OPACITY) return false;
+    if (style.display === "none" || style.visibility === "hidden") return 0;
     const rect = element.getBoundingClientRect();
-    return rect.width >= 4 && rect.height >= 4 && intersectsRect(rect, rootRect);
+    if (rect.width < 4 || rect.height < 4 || !intersectsRect(rect, rootRect)) return 0;
+    return opacityChain(element);
   }
 
-  function paintsContent(root, rootRect, parts) {
-    if (parts.some((part) => part.opacity >= CRAFT_PAINTED_OPACITY)) return true;
+  function isPaintedBox(element, rootRect) {
+    return boxOpacity(element, rootRect) >= CRAFT_PAINTED_OPACITY;
+  }
+
+  // Opacity of the most opaque text or media on screen; content paints from CRAFT_PAINTED_OPACITY up.
+  function contentPresence(root, rootRect, parts) {
+    let presence = Math.max(0, ...parts.map((part) => part.opacity));
     for (const element of Array.from(root.querySelectorAll("img, video, canvas, svg"))) {
       if (element.parentElement?.closest("svg")) continue;
-      if (isPaintedBox(element, rootRect)) return true;
+      presence = Math.max(presence, boxOpacity(element, rootRect));
     }
-    return false;
+    return presence;
   }
 
   window.__hyperframesCraftSample = function collectCraftSample(options) {
@@ -3271,10 +4242,12 @@
       element.hasAttribute("data-hold"),
     );
     const shared = window.__hyperframesMotionSignature;
+    const presence = contentPresence(root, rootRect, parts);
     return {
       parts,
       held: holds.some((element) => isPaintedBox(element, rootRect)),
-      painted: paintsContent(root, rootRect, parts),
+      painted: presence >= CRAFT_PAINTED_OPACITY,
+      presence,
       coveredBy: cover ? cover.selector : null,
       signature: shared
         ? shared.compositionSignature(shared.compositionRoot(), { quantize: true })
@@ -3293,7 +4266,7 @@
         media.tagName.toUpperCase() === "AUDIO" || declared === null || declared === "true";
       if (audible) soundSources += 1;
     }
-    return { soundSources };
+    return { soundSources, blankAllowed: !!document.querySelector("[data-layout-allow-blank]") };
   };
 
   // The frozen-sweep fingerprint (window.__hyperframesLayoutGeometry, #U10 in

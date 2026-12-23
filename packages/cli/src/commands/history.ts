@@ -32,6 +32,7 @@ import {
 import { AmbiguousPreviewServerError } from "../utils/studioSelectionClient.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { jsonFailure } from "../utils/jsonError.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -220,13 +221,16 @@ function conflictText(
   newer: HistoryListItem[],
   files: string[],
   again: string,
+  dir: string | undefined,
 ): string {
+  const shown = dir ? pathArg(dir) : "";
+  const at = shown ? ` --dir ${shown}` : "";
   return [
     `${files.join(", ")} changed since "${entry.label}". Newer entries:`,
     ...newer.map((later) => `  ${line(later)}`),
-    `Choose one:`,
-    `  hyperframes history ${again} --just-this       put back only its files, over the newer edits to them`,
-    `  hyperframes history ${again} --back-to-before  go back to before it, undoing the newer entries too`,
+    shown === null ? "Choose one, from the project folder:" : "Choose one:",
+    `  hyperframes history ${again}${at} --just-this       put back only its files, over the newer edits to them`,
+    `  hyperframes history ${again}${at} --back-to-before  go back to before it, undoing the newer entries too`,
   ].join("\n");
 }
 
@@ -234,9 +238,13 @@ function conflictText(
  * What `undo --who` reverts: every entry of the agent's last turn still in effect, newest first. An agent that never
  * ended a turn here gets its newest entry.
  */
-function turnTargets(entries: HistoryListItem[], who: HistoryWho, dir: string): HistoryListItem[] {
+async function turnTargets(
+  entries: HistoryListItem[],
+  who: HistoryWho,
+  dir: string,
+): Promise<HistoryListItem[]> {
   const inEffect = (entry: HistoryListItem) => !entry.undone && !entry.undoes;
-  const parts = lastTurnParts(dir, who.name);
+  const parts = await lastTurnParts(dir, who.name);
   const newest = entries[lastIndex(entries, (e) => e.who.name === who.name && inEffect(e))];
   const targets = parts
     ? entries.filter((entry) => parts.includes(entry.id) && inEffect(entry)).reverse()
@@ -255,6 +263,15 @@ function turnTargets(entries: HistoryListItem[], who: HistoryWho, dir: string): 
 type Undone = { target: HistoryListItem; undo: HistoryEntry };
 type Refused = { target: HistoryListItem; result: Extract<HistoryResult, { ok: false }> };
 
+const redone = (owner: Owner, done: Undone, who: HistoryWho) =>
+  owner.undo(done.undo.id, who).then(
+    (redo) => redo.ok,
+    (error: unknown) => {
+      if (error instanceof HistoryRefusedError) return false;
+      throw error;
+    },
+  );
+
 /** A turn is undone whole or not at all: on a conflict, the parts this run already undid are redone. */
 async function undoWhole(
   owner: Owner,
@@ -266,8 +283,10 @@ async function undoWhole(
   for (const target of targets) {
     const result = await owner.undo(target.id, who, mode);
     if (!result.ok) {
-      for (const done of undid.reverse()) await owner.undo(done.undo.id, who);
-      return { undid: [], refused: { target, result } };
+      const stillUndone: Undone[] = [];
+      for (const done of undid.reverse())
+        if (!(await redone(owner, done, who))) stillUndone.push(done);
+      return { undid: stillUndone, refused: { target, result } };
     }
     if (result.entry) undid.push({ target, undo: result.entry });
   }
@@ -292,15 +311,26 @@ async function runUndo(args: {
     // Undo ends the caller's own open turn first, so its entries can be undone.
     if (turn?.who.name === who.name) await endTurn(owner, turn, projectDir);
     const entries = await owner.list();
-    const targets = args.ref ? [entryOf(entries, args.ref)] : turnTargets(entries, who, projectDir);
+    const targets = args.ref
+      ? [entryOf(entries, args.ref)]
+      : await turnTargets(entries, who, projectDir);
     const { undid, refused } = await undoWhole(owner, targets, who, mode);
     if (refused) {
       const { target, result } = refused;
       setCommandExitCode(2);
       const now = await owner.list();
       const newer = result.conflict.newer.map((id) => entryOf(now, id));
-      const again = args.ref ? `undo ${short(target.id)}` : `undo --who ${who.name}`;
-      return print(args.json, result, conflictText(target, newer, result.conflict.files, again));
+      const again = args.ref
+        ? `undo ${wordArg(short(target.id), "<its id>")}`
+        : `undo --who ${wordArg(who.name, "<name>")}`;
+      const stuck = undid.map(
+        (done) => `${short(done.target.id)} stays undone: ${line(done.undo)}`,
+      );
+      return print(
+        args.json,
+        { ...result, ...(undid.length && { stillUndone: undid.map((d) => publicEntry(d.undo)) }) },
+        [conflictText(target, newer, result.conflict.files, again, args.dir), ...stuck].join("\n"),
+      );
     }
     print(
       args.json,
@@ -315,24 +345,30 @@ async function runUndo(args: {
   });
 }
 
+const isRefusal = (error: unknown): error is Error =>
+  [
+    Refusal,
+    AmbiguousPreviewServerError,
+    HistoryBusyError,
+    HistoryIdError,
+    HistoryRefusedError,
+  ].some((kind) => error instanceof kind);
+
+function refusalMessage(error: Error): string {
+  if (!(error instanceof HistoryBusyError)) return error.message;
+  const holder = Number.isFinite(error.pid) ? ` (pid ${error.pid})` : "";
+  return `This project is open in another app${holder}, which keeps its history: undo, restore or pin there.`;
+}
+
 /** Refusals are the user's to fix: one line on stderr (or JSON on stdout) and exit 2, never a stack. */
 function guarded<A>(run: (args: A) => Promise<void>) {
   return async (args: A) => {
     try {
       await run(args);
     } catch (error) {
-      const refused =
-        error instanceof Refusal ||
-        error instanceof AmbiguousPreviewServerError ||
-        error instanceof HistoryBusyError ||
-        error instanceof HistoryIdError ||
-        error instanceof HistoryRefusedError;
-      if (!refused) throw error;
+      if (!isRefusal(error)) throw error;
       setCommandExitCode(2);
-      const message =
-        error instanceof HistoryBusyError
-          ? `This project is open in another app (pid ${error.pid}), which keeps its history: undo, restore or pin there.`
-          : (error as Error).message;
+      const message = refusalMessage(error);
       if ((args as { json?: boolean }).json) print(true, jsonFailure("refused", message), message);
       else console.error(terminalLines(message));
     }
@@ -502,15 +538,20 @@ export default defineCommand({
               args.label,
               args.exclusive && owner.via === "preview",
             );
-            writeTurn(projectDir, {
-              via: owner.via,
-              id,
-              who,
-              label: args.label,
-              startedAt,
-              lastWriteAt: startedAt,
-              parts: [],
-            });
+            try {
+              await writeTurn(projectDir, {
+                via: owner.via,
+                id,
+                who,
+                label: args.label,
+                startedAt,
+                lastWriteAt: startedAt,
+                parts: [],
+              });
+            } catch (error) {
+              await owner.end(id).catch(() => null);
+              throw error;
+            }
             print(args.json, { entryId: id }, short(id));
           }),
       ),

@@ -25,13 +25,25 @@ const anotherAccountCanWrite = (stat: Stats, uid: number, insideRoot: boolean) =
     (stat.mode & GROUP_OR_WORLD_WRITE) !== 0 &&
     (insideRoot || !stickyFolder(stat)));
 
-const lstatIfPresent = (path: string) => lstatSync(path, { throwIfNoEntry: false });
+const absentOrUnderAFile = (error: unknown) =>
+  error instanceof Error &&
+  "code" in error &&
+  (error.code === "ENOENT" || error.code === "ENOTDIR");
+
+function lstatIfPresent(path: string): Stats | undefined {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch (error) {
+    if (!absentOrUnderAFile(error)) throw error;
+    return undefined;
+  }
+}
 
 function resolvedPath(path: string): string {
   try {
     return realpathSync(path);
   } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    if (!absentOrUnderAFile(error)) throw error;
     const parent = dirname(path);
     return parent === path ? path : join(resolvedPath(parent), relative(parent, path));
   }

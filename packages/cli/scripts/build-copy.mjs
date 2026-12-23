@@ -204,6 +204,11 @@ async function main() {
     cpSync(motionSampleScript, join(DIST, "commands", "motion-sample.browser.js"));
   }
 
+  const blankSpanScript = join(CLI_ROOT, "src", "commands", "blank-span.browser.js");
+  if (existsSync(blankSpanScript)) {
+    cpSync(blankSpanScript, join(DIST, "commands", "blank-span.browser.js"));
+  }
+
   // Player bundles for the standalone browser player used by `present` and
   // `play`. resolvePlayerPath/resolveSlideshowPath look for these alongside the
   // built CLI (dist/<name>.global.js), so they must ship in the package — the

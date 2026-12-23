@@ -8,6 +8,9 @@ import { installReactActEnvironment } from "../../hooks/domSelectionTestHarness"
 import type { DomEditSelection } from "./domEditing";
 import { useColorGradingController } from "./useColorGradingController";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
+import { usePreviewIframeStore } from "../../player/store/previewIframeStore";
+import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
+import { PARITY_MODES as MODES, type ParityMode } from "../../../tests/parityModes";
 
 installReactActEnvironment();
 
@@ -15,11 +18,12 @@ const closers: Array<() => void> = [];
 afterEach(() => {
   closers.splice(0).forEach((close) => close());
   delete (window as { __hf?: unknown }).__hf;
+  usePreviewIframeStore.setState({ iframe: null });
   document.body.innerHTML = "";
 });
 
 /** The frame's colour grading runtime, on the window the agent serves. */
-function installFrameGrading() {
+function installFrameGrading(frameWindow: object = window, page = "") {
   const stopPlayback = vi.fn();
   const grading = {
     getStatus: vi.fn(() => ({ state: "active", message: "Shader active" })),
@@ -28,12 +32,15 @@ function installFrameGrading() {
       height: 90,
       images: candidates.map(({ id }) => ({
         id,
-        dataUrl: id === "neutral" ? "https://example.com/x.png" : `data:image/png;base64,${id}`,
+        dataUrl:
+          id === "neutral"
+            ? "https://example.com/x.png"
+            : `data:image/png;base64,${page ? `${page}-${id}` : id}`,
       })),
     })),
     startPreviewPlayback: vi.fn(() => stopPlayback),
   };
-  Object.assign(window, { __hf: { colorGrading: grading } });
+  Object.assign(frameWindow, { __hf: { colorGrading: grading } });
   return { grading, stopPlayback };
 }
 
@@ -49,10 +56,12 @@ const element = {
 } as unknown as DomEditSelection;
 const target = { id: "s1-bg", hfId: "hf-bg", selector: "#s1-bg", selectorIndex: 0 };
 
-function renderController(iframe: HTMLIFrameElement) {
+function renderController(
+  iframe: HTMLIFrameElement,
+  previewIframeRef = { current: iframe },
+  onSetAttributeQuiet = vi.fn(),
+) {
   let latest: ReturnType<typeof useColorGradingController> | undefined;
-  const previewIframeRef = { current: iframe };
-  const onSetAttributeQuiet = vi.fn();
   function Host() {
     latest = useColorGradingController({
       projectId: "proj",
@@ -161,4 +170,129 @@ describe("grade preview sealed", () => {
     const frame = await act(() => state().captureGradedFrame());
     expect(frame).toEqual({ dataUrl: "data:image/png;base64,capture", width: 160, height: 90 });
   });
+});
+
+function gradedFrame(mode: ParityMode, page = "first") {
+  if (mode === "sealed") {
+    const { iframe, frame, reload, dispose } = sealedPreviewFrame();
+    return {
+      iframe,
+      frameWindow: frame,
+      host: window,
+      reload,
+      dispose,
+      ...installFrameGrading(window, page),
+    };
+  }
+  const iframe = document.body.appendChild(document.createElement("iframe"));
+  const frameWindow = iframe.contentWindow!;
+  const reload = () => void iframe.dispatchEvent(new Event("load"));
+  return {
+    iframe,
+    frameWindow,
+    host: frameWindow,
+    reload,
+    dispose: () => {},
+    ...installFrameGrading(frameWindow, page),
+  };
+}
+
+function gradesSentTo(frameWindow: { postMessage?: unknown }) {
+  const grades: unknown[] = [];
+  const send = frameWindow.postMessage as (message: unknown, ...rest: unknown[]) => void;
+  frameWindow.postMessage = (
+    message: { action?: string; grading?: unknown },
+    ...rest: unknown[]
+  ) => {
+    if (message?.action === "set-color-grading") grades.push(message.grading);
+    return send.call(frameWindow, message, ...rest);
+  };
+  return grades;
+}
+
+const ready = { source: "hf-preview", type: "ready", ...runtimeProtocolMetadata(30) };
+const brighter = normalizeHfColorGrading({ adjust: { exposure: 1.5 } })!;
+
+describe.each(MODES)("grading on a %s preview after a reload", (mode) => {
+  const reloads = {
+    "in place": (shown: ReturnType<typeof gradedFrame>) => {
+      shown.reload();
+      return { ...shown, ...installFrameGrading(shown.host, "reloaded") };
+    },
+    "into a new frame": (
+      shown: ReturnType<typeof gradedFrame>,
+      previewIframeRef: { current: HTMLIFrameElement },
+    ) => {
+      const next = gradedFrame(mode, "reloaded");
+      shown.iframe.remove();
+      shown.dispose();
+      previewIframeRef.current = next.iframe;
+      act(() => usePreviewIframeStore.setState({ iframe: next.iframe }));
+      return next;
+    },
+  };
+
+  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
+    "sends a grade still saving, and reads the shader status and preset cards again, after a reload %s",
+    async (reload) => {
+      const first = gradedFrame(mode);
+      const previewIframeRef = { current: first.iframe };
+      usePreviewIframeStore.setState({ iframe: first.iframe });
+      const state = renderController(first.iframe, previewIframeRef, vi.fn());
+      await settle(() => expect(state().runtimeStatus.state).toBe("active"));
+      act(() => state().commitColorGrading(brighter));
+
+      const shown = reloads[reload](first, previewIframeRef);
+      shown.grading.getStatus.mockReturnValue({ state: "active", message: "Reloaded" });
+      const grades = gradesSentTo(shown.frameWindow);
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", { data: ready, source: shown.frameWindow as Window }),
+        );
+      });
+
+      await settle(() => expect(grades.at(-1)).toMatchObject({ adjust: { exposure: 1.5 } }));
+      await settle(() => expect(state().runtimeStatus.message).toBe("Reloaded"));
+      act(() => state().requestPresetPreviews());
+      await settle(() =>
+        expect(state().presetPreviews.images["bright-pop"]).toBe(
+          "data:image/png;base64,reloaded-bright-pop",
+        ),
+      );
+    },
+  );
+
+  it.each(Object.keys(reloads) as Array<keyof typeof reloads>)(
+    "plays a hovered card and captures a graded frame in the preview, after a reload %s",
+    async (reload) => {
+      const first = gradedFrame(mode);
+      const previewIframeRef = { current: first.iframe };
+      usePreviewIframeStore.setState({ iframe: first.iframe });
+      const state = renderController(first.iframe, previewIframeRef, vi.fn());
+      await settle(() => expect(state().runtimeStatus.state).toBe("active"));
+
+      const shown = reloads[reload](first, previewIframeRef);
+      const look = normalizeHfColorGrading({ preset: "bright-pop", intensity: 1 })!;
+      act(() =>
+        state().previewColorGrading(look, {
+          animatedPreview: { kind: "presets", id: "bright-pop" },
+        }),
+      );
+      await settle(() => expect(shown.grading.startPreviewPlayback).toHaveBeenCalledWith(target));
+      await settle(() =>
+        expect(state().presetPreviews.images["bright-pop"]).toBe(
+          "data:image/png;base64,reloaded-bright-pop",
+        ),
+      );
+      act(() => state().previewColorGrading(null));
+      await settle(() => expect(shown.stopPlayback).toHaveBeenCalledTimes(1));
+
+      const frame = await act(() => state().captureGradedFrame());
+      expect(frame).toEqual({
+        dataUrl: "data:image/png;base64,reloaded-capture",
+        width: 160,
+        height: 90,
+      });
+    },
+  );
 });

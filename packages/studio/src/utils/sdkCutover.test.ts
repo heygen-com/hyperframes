@@ -9,8 +9,8 @@ import {
   cutoverCommittedOrThrow,
   persistSdkCandidateMutation,
   persistSdkSerialize,
+  type CutoverDeps,
 } from "./sdkCutover";
-// fallow-ignore-file code-duplication
 import { openComposition } from "@hyperframes/sdk";
 import { createMemoryAdapter } from "@hyperframes/sdk/adapters/memory";
 import type { PatchOperation } from "./sourcePatcher";
@@ -679,7 +679,7 @@ window.__timelines = { main: tl };</script></div>
         published.push(candidate);
         return "published";
       },
-    };
+    } satisfies CutoverDeps;
 
     const [first, second] = await Promise.all([
       persistSdkCandidateMutation(live, "/comp.html", html, deps, (candidate) =>
@@ -909,7 +909,7 @@ describe("persistSdkSerialize — shared per-file transaction boundary", () => {
         published.push(candidate);
         return "published";
       },
-    };
+    } satisfies CutoverDeps;
     let releaseCandidateWrite: (() => void) | undefined;
     const candidateWriteGate = new Promise<void>((resolve) => {
       releaseCandidateWrite = resolve;
@@ -1173,7 +1173,7 @@ describe("sdkGsapTweenPersist — undo baseline (finding #12)", () => {
 describe("sdkGsapTweenPersist — per-file serialization (finding #8)", () => {
   it("routes the read-modify-write through the shared file coordinator", async () => {
     const order: string[] = [];
-    let writeResolve: (() => void) | null = null;
+    let writeResolve: (() => void) | undefined;
     let writeCall = 0;
     const deps = {
       editHistory: { recordEdit: vi.fn().mockResolvedValue(undefined) },
@@ -1222,7 +1222,7 @@ describe("sdkGsapTweenPersist — per-file serialization (finding #8)", () => {
       deps,
     );
     // Let the first op finish candidate construction and reach its blocked write.
-    await vi.waitFor(() => expect(writeResolve).not.toBeNull());
+    await vi.waitFor(() => expect(writeResolve).toBeDefined());
     writeResolve?.();
     await Promise.all([p1, p2]);
 

@@ -2,8 +2,7 @@ import { buildProjectApiPath } from "../utils/projectRouting";
 // Timeline clip deletion: the marquee/multi path and the single-clip wrapper
 // the context menu uses. Extracted verbatim from useTimelineEditing.ts to keep
 // it under the studio 600-line cap, following useTimelineAssetDropOps.
-import { keyHint } from "../player/components/studioShortcuts";
-import { useCallback, useRef, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useRef, type MutableRefObject, type RefObject, useMemo } from "react";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
 import { saveServerRewriteWithHistory, type RecordEditInput } from "../utils/studioFileHistory";
@@ -15,7 +14,11 @@ import {
 } from "../utils/studioHelpers";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import type { ApplyMarqueeSelection } from "./useTimelineEditingTypes";
-import { buildPatchTarget, syncCompositionDurationWithEnd } from "./timelineEditingHelpers";
+import {
+  buildPatchTarget,
+  requirePatchTarget,
+  syncCompositionDurationWithEnd,
+} from "./timelineEditingHelpers";
 import { timingGestureStep } from "./timelineTimingSync";
 import { captureDurationRollback, removeIframeTimelineElements } from "./previewTimingPatch";
 import { setLinkInSource } from "../components/editor/mediaLinkEdits";
@@ -36,7 +39,12 @@ import {
   refuseWithEarlier,
   type TimelineEditQueue,
 } from "./timelineEditQueue";
-import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import {
+  createStudioSaveHttpError,
+  toastFailure,
+  type StudioToastFailure,
+} from "../utils/studioSaveDiagnostics";
+import { openingStudioEdit, type StudioEditIds } from "../utils/studioPendingEdits";
 
 /** Apply already-resolved ripple changes to the surviving elements for the
  *  optimistic store update after a delete. Pure — no IO. */
@@ -69,7 +77,7 @@ function undoRippleShift(changes: TimelineGroupMoveChange[] | null, restore: Tim
 
 interface UseTimelineDeleteOpsOptions {
   activeCompPath: string | null;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
   recordEdit: (input: RecordEditInput) => Promise<void>;
   reloadPreview: () => void;
@@ -133,9 +141,10 @@ export function useTimelineDeleteOps({
   // named in words instead.
   const rippleNoticeShownRef = useRef(false);
   // fallow-ignore-next-line complexity
-  const handleTimelineElementsDelete = useCallback(
+  const handleTimelineElementsDeleteInEdit = useCallback(
     // fallow-ignore-next-line complexity
     async (
+      editIds: StudioEditIds,
       selection: TimelineElement[],
       alsoUnlink: readonly TimelineElement[] = [],
       onSettled?: (ok: boolean) => void,
@@ -209,16 +218,11 @@ export function useTimelineDeleteOps({
             ...step,
             writeFile: writeProjectFile,
             recordEdit,
+            editIds,
             rewrite: async (originalContent) => {
               // One request removes every selected element and rewrites the file once, so a
               // large selection is a single round trip and a single history entry.
-              const patchTargets = sameFile.map((target) => {
-                const patchTarget = buildPatchTarget(target);
-                if (!patchTarget) {
-                  throw new Error(`Timeline element ${target.id} is missing a patchable target`);
-                }
-                return patchTarget;
-              });
+              const patchTargets = sameFile.map(requirePatchTarget);
               const removeResponse = await studioApiFetch(
                 buildProjectApiPath(
                   pid,
@@ -308,20 +312,14 @@ export function useTimelineDeleteOps({
         // A failed ripple already showed its own toast above; the user did one
         // thing (delete), so they get one message, not this generic follow-up too.
         if (!rippleFailed) {
-          showToast(deletedNotice(label, sameFile.length), "info");
-        }
-        if (rippleChanges && !rippleFailed && !rippleNoticeShownRef.current) {
-          rippleNoticeShownRef.current = true;
-          showToast(
-            `Ripple closed the gap on the main track. Undo (${keyHint("undo")}) restores it, or turn off ` +
-              "Ripple in the timeline toolbar.",
-            "info",
-          );
+          const rippled = Boolean(rippleChanges) && !rippleNoticeShownRef.current;
+          if (rippled) rippleNoticeShownRef.current = true;
+          showToast(deletedNotice(label, sameFile.length, rippled), "info");
         }
       } catch (error) {
         onSettled?.(false);
         const message = error instanceof Error ? error.message : "Failed to delete timeline clip";
-        showToast(message);
+        showToast(message, undefined, toastFailure("delete", error));
       }
     },
     [
@@ -338,6 +336,10 @@ export function useTimelineDeleteOps({
       editQueueRef,
       handleTimelineGroupMove,
     ],
+  );
+  const handleTimelineElementsDelete = useMemo(
+    () => openingStudioEdit(handleTimelineElementsDeleteInEdit),
+    [handleTimelineElementsDeleteInEdit],
   );
 
   /** Single-clip delete — the context menu and clip chrome path. */

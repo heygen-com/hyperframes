@@ -5,14 +5,17 @@
  */
 import {
   MAX_DESCRIBE_HANDLES,
+  DRAFT_CHROME,
+  type EditingDragChrome,
   type EditingDraft,
   type EditingDraftEnd,
   type EditingDraftProps,
   type EditingDraftRotate,
+  type EditingResult,
 } from "@hyperframes/core/runtime/editing-port";
 import { computeDraggedGsapPosition } from "../../hooks/draggedGsapPosition";
 import { roundTo3 } from "../../utils/rounding";
-import { previewRequest } from "../../player/lib/previewChannel";
+import { frameAccepts, previewRequest } from "../../player/lib/previewChannel";
 
 type Drawn = {
   translate: { x: number; y: number; route?: "gsap" } | null;
@@ -24,6 +27,12 @@ type Drawn = {
 /** One gesture's draft: `draft` is the frame's number for it, `saving` the selector its save will patch. */
 type Entry = Drawn & { gesture: object; draft?: number; saving?: string };
 
+export interface DraftChromeCarrier {
+  read: () => EditingDragChrome | undefined;
+  shown: () => void;
+  lost: () => void;
+}
+
 interface Queue {
   ops: EditingDraft[];
   drawn: Map<string, Entry>;
@@ -31,6 +40,8 @@ interface Queue {
   sent: Array<() => void>;
   sendQueued: boolean;
   gsapSetTakesDrafts?: boolean;
+  chrome?: DraftChromeCarrier;
+  chromeOwed?: boolean;
 }
 
 const standIns = new WeakMap<Element, { iframe: HTMLIFrameElement; handle: string }>();
@@ -64,22 +75,56 @@ function queueFor(iframe: HTMLIFrameElement): Queue {
 
 const opGesture = new WeakMap<EditingDraft, object>();
 
+const CLEAR_CHROME: DraftChromeCarrier = { read: () => null, shown: () => {}, lost: () => {} };
+
+function chromeAnswered(
+  queue: Queue,
+  carrier: DraftChromeCarrier | undefined,
+  sent: EditingDragChrome | undefined,
+  reply: { chromeDrawn?: boolean } | null | undefined,
+): void {
+  if (!sent || !carrier || queue.chrome !== carrier) return;
+  if (reply?.chromeDrawn === false) carrier.lost();
+  else if (reply?.chromeDrawn && sent.nodes) carrier.shown();
+}
+
+function chromeGoing(iframe: HTMLIFrameElement, queue: Queue) {
+  const carrier = queue.chrome;
+  const framePaints = !!carrier && !!frameAccepts(iframe).known?.has(DRAFT_CHROME);
+  const alone = framePaints && (carrier === CLEAR_CHROME || !!queue.chromeOwed);
+  return { carrier, framePaints, alone };
+}
+
+function draftsAnswered(
+  queue: Queue,
+  drafts: EditingDraft[],
+  reply: EditingResult<"draft"> | null,
+): void {
+  if (reply?.gsapSetTakesDrafts) queue.gsapSetTakesDrafts = true;
+  for (const op of drafts) {
+    const entry = queue.drawn.get(op.handle);
+    const draft = reply?.drafts?.[op.handle];
+    if (draft && entry && entry.gesture === opGesture.get(op)) entry.draft = draft;
+  }
+}
+
 function send(iframe: HTMLIFrameElement, queue: Queue): void {
   if (queue.sending) return;
-  if (!queue.ops.length) return void queue.sent.splice(0).forEach((done) => done());
+  const { carrier, framePaints, alone } = chromeGoing(iframe, queue);
+  if (!queue.ops.length && !alone) return void queue.sent.splice(0).forEach((done) => done());
+  if (framePaints) queue.chromeOwed = false;
+  if (carrier === CLEAR_CHROME) delete queue.chrome;
+  const chrome = framePaints ? carrier?.read() : undefined;
   const drafts = queue.ops.splice(0, MAX_DESCRIBE_HANDLES);
-  queue.sending = true;
-  void previewRequest(iframe, "draft", { drafts })
+  const carriesDrafts = drafts.length > 0;
+  if (carriesDrafts) queue.sending = true;
+  void previewRequest(iframe, "draft", { drafts, ...(chrome !== undefined && { chrome }) })
     .then((reply) => {
-      if (reply?.gsapSetTakesDrafts) queue.gsapSetTakesDrafts = true;
-      for (const op of drafts) {
-        const entry = queue.drawn.get(op.handle);
-        const draft = reply?.drafts?.[op.handle];
-        if (draft && entry && entry.gesture === opGesture.get(op)) entry.draft = draft;
-      }
+      chromeAnswered(queue, carrier, chrome, reply);
+      draftsAnswered(queue, drafts, reply);
     })
     .finally(() => {
-      queue.sending = false;
+      if (carriesDrafts) queue.sending = false;
       send(iframe, queue);
     });
 }
@@ -242,4 +287,23 @@ export function previewDraftsSent(iframe: HTMLIFrameElement): Promise<void> {
   const queue = queueFor(iframe);
   if (!queue.sending && !queue.ops.length) return Promise.resolve();
   return new Promise((done) => queue.sent.push(done));
+}
+
+export function carryPreviewDraftChrome(iframe: HTMLIFrameElement, carrier: DraftChromeCarrier) {
+  const queue = queueFor(iframe);
+  queue.chrome = carrier;
+  const accepts = frameAccepts(iframe);
+  if (accepts.known) return;
+  void accepts.asked.then((taken) => {
+    if (!taken.has(DRAFT_CHROME) || queue.chrome !== carrier) return;
+    queue.chromeOwed = true;
+    send(iframe, queue);
+  });
+}
+
+export function endPreviewDraftChrome(iframe: HTMLIFrameElement, carrier: DraftChromeCarrier) {
+  const queue = queueFor(iframe);
+  if (queue.chrome !== carrier) return;
+  queue.chrome = CLEAR_CHROME;
+  send(iframe, queue);
 }

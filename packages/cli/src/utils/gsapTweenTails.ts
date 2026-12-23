@@ -25,8 +25,20 @@ export interface TweenTail {
 }
 
 export function findTweenTails(records: TweenRecord[]): TweenTail[] {
+  const byTimeline = new Map<string, Map<number, TweenRecord[]>>();
+  for (const record of records) {
+    let byTarget = byTimeline.get(record.timeline);
+    if (!byTarget) {
+      byTarget = new Map();
+      byTimeline.set(record.timeline, byTarget);
+    }
+    const group = byTarget.get(record.target);
+    if (group) group.push(record);
+    else byTarget.set(record.target, [record]);
+  }
+
   return records.flatMap((earlier) =>
-    records.flatMap((later) => {
+    (byTimeline.get(earlier.timeline)?.get(earlier.target) ?? []).flatMap((later) => {
       const tail = tailBetween(earlier, later);
       return tail ? [tail] : [];
     }),

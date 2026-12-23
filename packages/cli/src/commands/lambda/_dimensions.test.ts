@@ -28,18 +28,19 @@ describe("resolveOutputResolutionFromSize", () => {
     });
   };
 
-  it("renders a whole-number multiple of the composition at that scale", () => {
+  it("renders a preset size of the composition's aspect at that scale", () => {
     expect(resolve([1920, 1080], [3840, 2160])).toBe("landscape-4k");
     expect(resolve([1080, 1920], [2160, 3840])).toBe("portrait-4k");
+    expect(resolve([1920, 1080], [2560, 1440])).toBe("landscape-1440p");
   });
 
   it("leaves the composition's own size alone", () => {
     expect(resolve([1920, 1080], [1920, 1080])).toBeUndefined();
   });
 
-  it("refuses a size that is not a supported multiple, naming the composition", () => {
-    expect(() => resolve([1920, 1080], [2560, 1440])).toThrow(/1920×1080/);
+  it("refuses a size of another aspect or no preset, naming the composition", () => {
     expect(() => resolve([1920, 1080], [3840, 1080])).toThrow(/1920×1080/);
+    expect(() => resolve([1920, 1080], [2880, 1620])).toThrow(/1920×1080/);
   });
 
   it("refuses a size smaller than the composition", () => {

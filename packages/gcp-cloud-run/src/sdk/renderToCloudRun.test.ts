@@ -4,6 +4,10 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { asStorage, FakeGcs } from "../__fixtures__/fakeGcs.js";
 import type { SerializableDistributedRenderConfig } from "../events.js";
 import { type ExecutionsClientLike, renderToCloudRun } from "./renderToCloudRun.js";
 import type { SiteHandle } from "./deploySite.js";
@@ -145,6 +149,24 @@ describe("renderToCloudRun", () => {
     await expect(renderToCloudRun({ ...opts(fake), renderId: "has/slash" })).rejects.toThrow(
       /renderId must match/,
     );
+    expect(fake.lastArgument).toBeNull();
+  });
+
+  it("starts nothing when the bucket is not in bucketProjectId", async () => {
+    const fake = new FakeExecutions();
+    const gcs = new FakeGcs();
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-render-owner-"));
+    writeFileSync(join(projectDir, "index.html"), "<html></html>");
+    const { siteHandle, ...rest } = opts(fake);
+    void siteHandle;
+    try {
+      await expect(
+        renderToCloudRun({ ...rest, projectDir, bucketProjectId: "proj", storage: asStorage(gcs) }),
+      ).rejects.toThrow('bucket "b" is not in project "proj"');
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+    expect(gcs.ops.map((o) => o.kind)).toEqual(["listBuckets"]);
     expect(fake.lastArgument).toBeNull();
   });
 });

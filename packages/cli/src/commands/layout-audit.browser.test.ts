@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { plainSelector } from "../auto/layoutKept.js";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const script = readFileSync(join(__dirname, "layout-audit.browser.js"), "utf-8");
@@ -86,6 +88,30 @@ describe("layout-audit.browser", () => {
     expect(issues[0]?.selector).toBe('[data-layout-name="headline"]');
   });
 
+  it("writes a data-attribute name holding markup, quotes, backslashes and line breaks only as CSS escapes", () => {
+    document.body.innerHTML = `
+      <div data-composition-id="main" data-width="640" data-height="360">
+        <div id="bubble"><div data-layout-name="headline">Quarterly plan overflow</div></div>
+      </div>
+    `;
+    const named = document.querySelector("[data-layout-name]");
+    named?.setAttribute("data-layout-name", '</style><script>go()</script>"\\\n{x}');
+
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+      bubble: rect({ left: 80, top: 120, width: 400, height: 120 }),
+      headline: rect({ left: 96, top: 138, width: 1539, height: 56 }),
+      text: rect({ left: 96, top: 138, width: 1539, height: 56 }),
+    });
+
+    installAuditScript();
+
+    const selector = runAudit()[0]?.selector ?? "";
+    expect(selector).not.toMatch(/[<\n{}]|style>|script>/);
+    expect(plainSelector(selector)).toBe(true);
+    expect(document.querySelector(selector)).toBe(named);
+  });
+
   it("flags nowrap text wider than a container that does not clip", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
@@ -111,6 +137,220 @@ describe("layout-audit.browser", () => {
       selector: "#word",
       containerSelector: "#box",
     });
+  });
+
+  it("does not flag an absolutely positioned nowrap title wider than an unsized wrapper", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="head">
+          <div id="kicker">Anthropic S-1 · first half</div>
+          <div class="title" id="t1">Revenue and net loss, first half</div>
+        </div>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        head: rect({ left: 130, top: 104, width: 458, height: 31 }),
+        kicker: rect({ left: 130, top: 104, width: 458, height: 31 }),
+        t1: rect({ left: 130, top: 150, width: 1244, height: 74 }),
+      },
+      {
+        head: { position: "absolute" },
+        t1: { whiteSpace: "nowrap", position: "absolute" },
+      },
+    );
+
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(false);
+  });
+
+  it("still flags an absolutely positioned nowrap child wider than a clipping container", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="box">
+          <span id="word">OVERPAYING</span>
+        </div>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        box: rect({ left: 96, top: 533, width: 576, height: 140 }),
+        word: rect({ left: 96, top: 533, width: 823, height: 140 }),
+      },
+      {
+        box: { overflow: "hidden" },
+        word: { whiteSpace: "nowrap", position: "absolute" },
+      },
+    );
+
+    installAuditScript();
+
+    const overflow = runAudit().find((issue) => issue.code === "container_overflow");
+    expect(overflow).toMatchObject({
+      selector: "#word",
+      containerSelector: "#box",
+    });
+  });
+
+  const ZOOMED = { left: -29, top: -16, width: 1018, height: 572 };
+  const TALL = { ...ZOOMED, left: 0, width: 960 };
+  const WIDE = { ...ZOOMED, top: 0, height: 540 };
+  const VIDEO = '<video id="art"></video>';
+  const GRADED = '<video></video><canvas id="art" data-hf-color-grading-canvas></canvas>';
+  const HIDDEN = { overflowX: "hidden", overflowY: "hidden" };
+  it.each([
+    ["a zoomed video", VIDEO, ZOOMED, HIDDEN, false],
+    ["a zoomed photo", '<img id="art">', ZOOMED, HIDDEN, false],
+    ["a photo as wide as its frame", '<img id="art">', TALL, HIDDEN, false],
+    [
+      "a tall video in a frame that clips only that way",
+      VIDEO,
+      TALL,
+      { overflowX: "visible", overflowY: "clip" },
+      false,
+    ],
+    ["a zoomed graded video", GRADED, ZOOMED, HIDDEN, false],
+    [
+      "a video that leaves its frame part empty",
+      VIDEO,
+      { ...TALL, left: 40, width: 880 },
+      HIDDEN,
+      true,
+    ],
+    [
+      "a photo nobody sized",
+      '<img id="art">',
+      { left: 0, top: 0, width: 1920, height: 1080 },
+      HIDDEN,
+      true,
+    ],
+    ["a drawing cut on every side", '<canvas id="art"></canvas>', ZOOMED, HIDDEN, true],
+    ["a box cut on every side", '<div id="art">Words</div>', ZOOMED, HIDDEN, true],
+    ["a zoomed video in a boundary that does not clip", VIDEO, ZOOMED, {}, true],
+    [
+      "a zoomed video in a frame that scrolls",
+      VIDEO,
+      ZOOMED,
+      { overflowX: "auto", overflowY: "auto" },
+      true,
+    ],
+    [
+      "a video spilling over the axis its frame leaves open",
+      VIDEO,
+      TALL,
+      { overflowX: "clip", overflowY: "visible" },
+      true,
+    ],
+    [
+      "a video spilling over the sides its frame leaves open",
+      VIDEO,
+      WIDE,
+      { overflowX: "visible", overflowY: "clip" },
+      true,
+    ],
+    [
+      "a photo as tall as its frame that runs past one side",
+      '<img id="art">',
+      { ...WIDE, left: 0 },
+      HIDDEN,
+      true,
+    ],
+  ])(
+    "reports overflow unless the frame crops media that covers it: %s",
+    (_, art, box, frame, flagged) => {
+      document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="frame" data-layout-boundary>${art}</div>
+      </div>
+    `;
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
+          art: rect(box),
+        },
+        { frame },
+      );
+      installAuditScript();
+
+      expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(flagged);
+    },
+  );
+
+  const FROM_CORNER = { left: 0, top: 0, width: 1056, height: 594 };
+  const TURNED = { left: -22, top: -41, width: 1004, height: 622 };
+  const zoom = (by: number, x = 0, y = 0) => `matrix(${by}, 0, 0, ${by}, ${x}, ${y})`;
+  it.each([
+    ["a zoom anchored to a corner", FROM_CORNER, { transform: zoom(1.1) }, false],
+    ["a zoom by the scale property", FROM_CORNER, { scale: "1.1" }, false],
+    ["a zoom at the end of a turn", FROM_CORNER, { scale: "1.1", rotate: "0deg" }, false],
+    [
+      "a mirrored zoom anchored to the right",
+      { ...FROM_CORNER, left: -96 },
+      { scale: "-1.1 1.1" },
+      false,
+    ],
+    [
+      "a zoom that also pans",
+      { left: -96, top: -40, width: 1152, height: 648 },
+      { transform: zoom(1.2, -96, -40) },
+      false,
+    ],
+    [
+      "a zoom moved by the translate property",
+      { left: -136, top: -54, width: 1152, height: 648 },
+      { transform: zoom(1.2), transformOrigin: "480px 270px", translate: "-40px 0px" },
+      false,
+    ],
+    [
+      "a zoom moved by its left edge",
+      { left: -40, top: 0, width: 1152, height: 648 },
+      { transform: zoom(1.2) },
+      false,
+    ],
+    ["the same box without a zoom", FROM_CORNER, { transform: "none", scale: "none" }, true],
+    [
+      "a photo nobody sized under a slow zoom from its corner",
+      { left: 0, top: 0, width: 1958.4, height: 1101.6 },
+      { transform: zoom(1.02) },
+      true,
+    ],
+    [
+      "a photo nobody sized under a slow zoom from its middle",
+      { left: -48, top: -27, width: 2016, height: 1134 },
+      { transform: zoom(1.05), transformOrigin: "960px 540px" },
+      true,
+    ],
+    [
+      "a turned photo, whose box covers corners it leaves empty",
+      TURNED,
+      { transform: "matrix(0.9962, 0.0872, -0.0872, 0.9962, 0, 0)" },
+      true,
+    ],
+    ["a photo turned by the rotate property", TURNED, { rotate: "5deg" }, true],
+    ["a photo tilted in depth", ZOOMED, { transform: "matrix3d(1, 0, 0, 0)" }, true],
+  ])("reads a photo's own transform: %s", (_, box, art, flagged) => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="frame" data-layout-boundary><img id="art"></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
+        art: rect(box),
+      },
+      { frame: HIDDEN, art: { transformOrigin: "0px 0px", ...art } },
+    );
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(flagged);
   });
 
   it("clears nowrap container overflow when the container allows overflow", () => {
@@ -758,6 +998,36 @@ it("groups text into reading blocks, caption layers included, for the safe-zone 
   expect(candidates.map(({ kind, selector, text }) => ({ kind, selector, text }))).toEqual([
     { kind: "block", selector: "#title", text: "Big title" },
     { kind: "block", selector: "#captions", text: "Hello world" },
+  ]);
+});
+
+it("quotes a reading block's text in reading order when it holds inline emphasis", () => {
+  document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1080" data-height="1920">
+        <p id="en">Tap <b id="en-b">here</b> to start</p>
+        <p id="ko"><b id="ko-b1">메시</b>는 한 여자<br><b id="ko-b2">호날두</b> 여친은 <b id="ko-b3">300명</b>?</p>
+      </div>
+    `;
+  const inline = { display: "inline" };
+  installGeometry(
+    {
+      root: rect({ left: 0, top: 0, width: 1080, height: 1920 }),
+      text: rect({ left: 100, top: 1500, width: 300, height: 80 }),
+    },
+    { "en-b": inline, "ko-b1": inline, "ko-b2": inline, "ko-b3": inline },
+  );
+  installAuditScript();
+
+  const candidates = runGeometryCandidates({
+    text: false,
+    media: false,
+    blocks: true,
+    tolerance: 2,
+  });
+
+  expect(candidates.map(({ selector, text }) => ({ selector, text }))).toEqual([
+    { selector: "#en", text: "Tap here to start" },
+    { selector: "#ko", text: "메시는 한 여자 호날두 여친은 300명?" },
   ]);
 });
 
@@ -1469,7 +1739,7 @@ describe("layout-audit.browser coordinate-frame findings", () => {
           {
             root: FULL_FRAME,
             frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
-            art: rect({ left: -48, top: -27, width: 1056, height: 594 }),
+            art: rect({ left: 48, top: 0, width: 960, height: 540 }),
           },
           { frame: { overflow: "hidden" } },
         );
@@ -1582,6 +1852,159 @@ describe("layout-audit.browser coordinate-frame findings", () => {
     const issues = runAudit();
     expect(issues.filter((issue) => issue.code === "panel_out_of_canvas")).toEqual([]);
     expect(issues.some((issue) => issue.code === "canvas_overflow")).toBe(true);
+  });
+
+  it("warns when a compact text-bearing pill is cropped at the frame edge", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="pill"><span id="pill-text">Route A</span></div>
+        <div id="hero-card"><span id="hero-text">Wide card</span></div>
+        <div id="empty-bleed"></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        pill: rect({ left: 820, top: 1034, width: 280, height: 60 }),
+        "pill-text": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        "pill-textText": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        // Hero-sized card (>= 10% of canvas) with a 10px bleed stays under the hero floor (~27px).
+        "hero-card": rect({ left: 730, top: 200, width: 1200, height: 400 }),
+        "hero-text": rect({ left: 800, top: 240, width: 180, height: 32 }),
+        "hero-textText": rect({ left: 800, top: 240, width: 180, height: 32 }),
+        "empty-bleed": rect({ left: -40, top: 400, width: 160, height: 160 }),
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-card": { backgroundColor: "rgb(15, 23, 42)" },
+        "empty-bleed": { backgroundColor: "rgb(200, 180, 120)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues.find((issue) => issue.selector === "#pill")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#pill",
+      overflow: { bottom: 14 },
+    });
+    expect(issues.some((issue) => issue.selector === "#hero-card")).toBe(false);
+    expect(issues.find((issue) => issue.selector === "#empty-bleed")).toMatchObject({
+      severity: "info",
+    });
+  });
+
+  it("cedes compact pills on breaching descendant text, keeps hero panel warning when child text crops, and skips grandchildren", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="breaching-pill"><span id="breaching-label">Overflowing</span></div>
+        <div id="hero-with-child"><p id="hero-child-text">Cropped line</p></div>
+        <div id="outer-card"><div id="mid"><div id="inner-pill"><span id="inner-text">Inside</span></div></div></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        "breaching-pill": rect({ left: 1700, top: 100, width: 240, height: 60 }),
+        "breaching-label": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        "breaching-labelText": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        // Hero card 100px off the bottom with a child <p> cropped by 20px keeps its warning.
+        "hero-with-child": rect({ left: 100, top: 780, width: 1200, height: 400 }),
+        "hero-child-text": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "hero-child-textText": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "outer-card": rect({ left: 1400, top: 400, width: 800, height: 600 }),
+        mid: rect({ left: 1420, top: 420, width: 760, height: 560 }),
+        "inner-pill": rect({ left: 1700, top: 440, width: 260, height: 60 }),
+        "inner-text": rect({ left: 1720, top: 452, width: 80, height: 24 }),
+        "inner-textText": rect({ left: 1720, top: 452, width: 80, height: 24 }),
+      },
+      {
+        "breaching-pill": { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-with-child": { backgroundColor: "rgb(20, 20, 30)" },
+        "outer-card": { backgroundColor: "rgb(20, 20, 30)" },
+        "inner-pill": { backgroundColor: "rgb(30, 41, 59)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit();
+    const panels = issues.filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(panels.some((issue) => issue.selector === "#breaching-pill")).toBe(false);
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#breaching-label",
+      ),
+    ).toBe(true);
+    expect(panels.find((issue) => issue.selector === "#hero-with-child")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      overflow: { bottom: 100 },
+    });
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#hero-child-text",
+      ),
+    ).toBe(true);
+    expect(panels.map((issue) => issue.selector)).toEqual(["#hero-with-child", "#outer-card"]);
+  });
+
+  it("warns when drawn standalone SVG art is cropped at the frame edge and ignores viewport-clipped art, padded viewports, defs-only, full-canvas, or opted-out SVGs", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <svg id="badge"><path id="badge-art" d="M 0 0 L 200 180" /></svg>
+        <svg id="sprite"><use id="sprite-use" href="#icon" /></svg>
+        <svg id="corner-blob"><circle id="corner-blob-art" cx="250" cy="100" r="100" /></svg>
+        <svg id="padded-viewport"><circle id="padded-art" cx="40" cy="40" r="40" /></svg>
+        <svg id="defs-only"><defs><rect id="def-rect" width="200" height="200" /></defs></svg>
+        <svg id="stage"><path id="stage-art" d="M 0 0 L 1920 1080" /></svg>
+        <svg id="sparkle"><circle id="sparkle-art" cx="10" cy="10" r="8" /></svg>
+        <svg id="allowed" data-layout-allow-overflow><rect id="allowed-art" width="200" height="200" /></svg>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        badge: rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        "badge-art": rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        sprite: rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        "sprite-use": rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        // On-canvas 300x200 SVG clips its overflowing circle at right=1900 (no visible canvas breach).
+        "corner-blob": rect({ left: 1600, top: 0, width: 300, height: 200 }),
+        "corner-blob-art": rect({ left: 1750, top: 0, width: 200, height: 200 }),
+        // Viewport crosses right edge by 30px, but the drawn circle sits fully inside the canvas.
+        "padded-viewport": rect({ left: 1710, top: 100, width: 240, height: 180 }),
+        "padded-art": rect({ left: 1750, top: 140, width: 80, height: 80 }),
+        "defs-only": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        "def-rect": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        stage: rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        "stage-art": rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        sparkle: rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        "sparkle-art": rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        allowed: rect({ left: 1800, top: 200, width: 200, height: 200 }),
+        "allowed-art": rect({ left: 1800, top: 200, width: 200, height: 200 }),
+      },
+      {
+        "corner-blob": { overflow: "hidden", overflowX: "hidden", overflowY: "hidden" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues.map((issue) => issue.selector)).toEqual(["#badge", "#sprite"]);
+    expect(issues[0]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#badge",
+      overflow: { right: 30 },
+      message: "SVG graphic extends outside the composition canvas.",
+    });
+    expect(issues[1]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#sprite",
+      overflow: { right: 20 },
+    });
   });
 
   const foreignFrameDom = `
@@ -2623,12 +3046,10 @@ describe("contrast-audit.browser clip-path visibility", () => {
     delete (
       window as unknown as {
         __contrastAuditPrepare?: unknown;
-        __contrastAuditFinish?: unknown;
         __contrastAuditRestoreIfPending?: unknown;
         __contrastAuditRestores?: unknown;
       }
     ).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
@@ -2813,23 +3234,12 @@ describe("contrast-audit.browser background sampling", () => {
     document.body.innerHTML = "";
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
     delete (window as unknown as { __contrastAuditPrepare?: unknown }).__contrastAuditPrepare;
-    delete (window as unknown as { __contrastAuditFinish?: unknown }).__contrastAuditFinish;
     delete (window as unknown as { __contrastAuditRestoreIfPending?: unknown })
       .__contrastAuditRestoreIfPending;
     delete (window as unknown as { __contrastAuditRestores?: unknown }).__contrastAuditRestores;
   });
 
-  // Locks in the "already correct" finding from investigating the
-  // solid-fill-pill/button false-positive report: a rounded pill/button
-  // with its own solid background, sitting on a busy/bright page
-  // background, must NOT be flagged even though the two-phase
-  // prepare()/finish() path (hide text, sample the real pixels directly
-  // inside the element's own bbox) replaced the ring+own-background-walk
-  // heuristic this used to rely on. The pixel buffer here is real per-pixel
-  // data (not the flat-white default), with a dark region standing in for
-  // the pill sitting inside a bright page background, so this exercises the
-  // actual bbox-sampling logic in __contrastAuditFinish rather than a fixed
-  // stub value.
+  // A dark pill with its own solid fill on a bright, busy page: only the pixels inside the text's box count.
   it("does not flag a solid-fill pill/button with adequate contrast", async () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="640" data-height="360">
@@ -2955,6 +3365,55 @@ describe("contrast-audit.browser background sampling", () => {
       selector: "#caption",
       fg: "rgb(0,0,0)",
       bg: "rgb(255,255,255)",
+      wcagAA: true,
+    });
+  });
+
+  it("keeps the stroke a keyword inherits from its outlined caption", async () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <div id="caption">Its own <em id="keyword">nukes?</em></div>
+      </div>
+    `;
+    const caption = document.getElementById("caption")!;
+    const keyword = document.getElementById("keyword")!;
+    // happy-dom drops -webkit-text-stroke-color, so watch the caption's hide; the keyword inherits it.
+    const captionStyle = vi.spyOn(caption.style, "setProperty");
+    const strokeColorOf = () =>
+      captionStyle.mock.calls.some(([name]) => name === "-webkit-text-stroke-color")
+        ? "rgba(0, 0, 0, 0)"
+        : "rgb(0, 0, 0)";
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element) =>
+        ({
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          color: element === keyword ? "rgb(255, 210, 31)" : "rgb(255, 255, 255)",
+          webkitTextStrokeWidth: "12px",
+          webkitTextStrokeColor: strokeColorOf(),
+          fontSize: "88px",
+          fontWeight: "700",
+          clipPath: "none",
+        }) as unknown as CSSStyleDeclaration,
+    );
+    vi.spyOn(caption, "getBoundingClientRect").mockReturnValue(
+      rect({ left: 40, top: 100, width: 560, height: 90 }),
+    );
+    vi.spyOn(keyword, "getBoundingClientRect").mockReturnValue(
+      rect({ left: 330, top: 100, width: 270, height: 90 }),
+    );
+    (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () =>
+      null;
+
+    installContrastScript(
+      pixelsWithRegion({ left: 0, top: 0, width: 640, height: 360 }, [235, 194, 40], [0, 0, 0]),
+    );
+
+    const result = await runContrastAudit();
+    expect(result.find((entry) => entry.selector === "#keyword")).toMatchObject({
+      fg: "rgb(0,0,0)",
+      bg: "rgb(235,194,40)",
       wcagAA: true,
     });
   });
@@ -3753,6 +4212,404 @@ function auditCoverageScene(options: {
   );
 }
 
+describe("layout-audit.browser text_over_line", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+    delete (document as unknown as { elementsFromPoint?: unknown }).elementsFromPoint;
+    delete (window as unknown as { __hyperframesLayoutAudit?: unknown }).__hyperframesLayoutAudit;
+  });
+
+  function installStrokeLine(
+    shape: Element,
+    svg: Element,
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+    totalLength = Math.hypot(end.x - start.x, end.y - start.y),
+  ): void {
+    const prop = { configurable: true, writable: true };
+    const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    Object.defineProperty(svg, "createSVGPoint", {
+      ...prop,
+      value: () => ({
+        x: 0,
+        y: 0,
+        matrixTransform(m: typeof identity) {
+          return { x: this.x * m.a + this.y * m.c + m.e, y: this.x * m.b + this.y * m.d + m.f };
+        },
+      }),
+    });
+    Object.defineProperty(shape, "getTotalLength", { ...prop, value: () => totalLength });
+    Object.defineProperty(shape, "getPointAtLength", {
+      ...prop,
+      value: (len: number) => {
+        const t = totalLength > 0 ? len / totalLength : 0;
+        return { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t };
+      },
+    });
+    Object.defineProperty(shape, "getScreenCTM", { ...prop, value: () => identity });
+  }
+
+  it("flags an SVG stroke crossing directly through a visible text label", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="label">$42M</div>
+        <svg id="chart">
+          <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+        </svg>
+      </div>
+    `;
+    const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        label: labelRect,
+        chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+        text: labelRect,
+      },
+      { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" } },
+    );
+    installStrokeLine(
+      document.getElementById("route")!,
+      document.getElementById("chart")!,
+      { x: 100, y: 220 },
+      { x: 600, y: 220 },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "text_over_line");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      code: "text_over_line",
+      severity: "warning",
+      selector: "#label",
+      containerSelector: "#route",
+      text: "$42M",
+    });
+  });
+
+  it("flags an SVG stroke painted above an opaque-background pill", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="pill"><span id="label">0</span></div>
+        <svg id="overlay">
+          <line id="shackle" stroke="#f59e0b" stroke-width="4" x1="200" y1="220" x2="400" y2="220" />
+        </svg>
+      </div>
+    `;
+    const labelRect = rect({ left: 280, top: 200, width: 40, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        pill: rect({ left: 260, top: 190, width: 80, height: 60 }),
+        label: labelRect,
+        overlay: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        shackle: rect({ left: 200, top: 218, width: 200, height: 4 }),
+        text: labelRect,
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        shackle: { stroke: "rgb(245, 158, 11)", strokeWidth: "4px" },
+      },
+    );
+    const shackle = document.getElementById("shackle")!;
+    const label = document.getElementById("label")!;
+    const pill = document.getElementById("pill")!;
+    installStrokeLine(
+      shackle,
+      document.getElementById("overlay")!,
+      { x: 200, y: 220 },
+      { x: 400, y: 220 },
+    );
+    (
+      document as unknown as { elementsFromPoint: (x: number, y: number) => Element[] }
+    ).elementsFromPoint = () => [shackle, label, pill];
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "text_over_line");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ selector: "#label", containerSelector: "#shackle" });
+  });
+
+  it("ignores a stroke masked behind a label's opaque pill", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <svg id="chart">
+          <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+        </svg>
+        <div id="pill"><span id="label">$42M</span></div>
+      </div>
+    `;
+    const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+        pill: rect({ left: 240, top: 190, width: 160, height: 60 }),
+        label: labelRect,
+        text: labelRect,
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" },
+      },
+    );
+    const route = document.getElementById("route")!;
+    const label = document.getElementById("label")!;
+    const pill = document.getElementById("pill")!;
+    installStrokeLine(
+      route,
+      document.getElementById("chart")!,
+      { x: 100, y: 220 },
+      { x: 600, y: 220 },
+    );
+    (
+      document as unknown as { elementsFromPoint: (x: number, y: number) => Element[] }
+    ).elementsFromPoint = () => [label, pill, route];
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
+  });
+
+  it("ignores underlines below the glyph band, faint decorative gridlines, and undrawn draw-on tails", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="label">Headline</div>
+        <svg id="deco">
+          <line id="underline" stroke="#ffffff" stroke-width="2" x1="200" y1="238" x2="450" y2="238" />
+          <line id="grid" stroke="rgba(255, 255, 255, 0.15)" stroke-width="1" x1="100" y1="220" x2="600" y2="220" />
+          <path id="drawon" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 500 220" />
+        </svg>
+      </div>
+    `;
+    const labelRect = rect({ left: 260, top: 200, width: 140, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        label: labelRect,
+        deco: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        underline: rect({ left: 200, top: 237, width: 250, height: 2 }),
+        grid: rect({ left: 100, top: 219, width: 500, height: 2 }),
+        drawon: rect({ left: 100, top: 218, width: 400, height: 4 }),
+        text: labelRect,
+      },
+      {
+        underline: { stroke: "rgb(255, 255, 255)", strokeWidth: "2px" },
+        grid: { stroke: "rgba(255, 255, 255, 0.15)", strokeWidth: "1px" },
+        drawon: {
+          stroke: "rgb(255, 255, 255)",
+          strokeWidth: "3px",
+          strokeDasharray: "400",
+          strokeDashoffset: "300",
+        },
+      },
+    );
+    const svg = document.getElementById("deco")!;
+    installStrokeLine(
+      document.getElementById("underline")!,
+      svg,
+      { x: 200, y: 238 },
+      { x: 450, y: 238 },
+    );
+    installStrokeLine(
+      document.getElementById("grid")!,
+      svg,
+      { x: 100, y: 220 },
+      { x: 600, y: 220 },
+    );
+    // Painted portion is only the first 100px (x: 100..200), stopping before #label (x: 260..400).
+    installStrokeLine(
+      document.getElementById("drawon")!,
+      svg,
+      { x: 100, y: 220 },
+      { x: 500, y: 220 },
+      400,
+    );
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
+  });
+
+  it("respects data-layout-allow-occlusion and intentional strikethrough elements", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="allowed" data-layout-allow-occlusion>Allowed</div>
+        <del id="struck">$99</del>
+        <svg id="chart">
+          <line id="route" stroke="#ffffff" stroke-width="3" x1="100" y1="220" x2="700" y2="220" />
+        </svg>
+      </div>
+    `;
+    const allowedRect = rect({ left: 200, top: 200, width: 120, height: 40 });
+    const struckRect = rect({ left: 450, top: 200, width: 80, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        allowed: allowedRect,
+        struck: struckRect,
+        chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        route: rect({ left: 100, top: 218, width: 600, height: 4 }),
+      },
+      { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" } },
+    );
+    installStrokeLine(
+      document.getElementById("route")!,
+      document.getElementById("chart")!,
+      { x: 100, y: 220 },
+      { x: 700, y: 220 },
+    );
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
+  });
+
+  it("tracks single-dash window reveals with negative stroke-dashoffset", () => {
+    const runWindow = (strokeDashoffset: string) => {
+      document.body.innerHTML = `
+        <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+          <div id="label">$42M</div>
+          <svg id="chart">
+            <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+          </svg>
+        </div>
+      `;
+      const labelRect = rect({ left: 150, top: 200, width: 100, height: 40 });
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          label: labelRect,
+          chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          text: labelRect,
+        },
+        {
+          route: {
+            stroke: "rgb(255, 255, 255)",
+            strokeWidth: "3px",
+            strokeDasharray: "100 1000",
+            strokeDashoffset,
+          },
+        },
+      );
+      installStrokeLine(
+        document.getElementById("route")!,
+        document.getElementById("chart")!,
+        { x: 100, y: 220 },
+        { x: 600, y: 220 },
+        500,
+      );
+      installAuditScript();
+      return runAudit().filter((issue) => issue.code === "text_over_line");
+    };
+
+    // Painted window is [300, 400] (x: 400..500), past #label (x: 150..250).
+    expect(runWindow("-300")).toEqual([]);
+    // Painted window is [100, 200] (x: 200..300), crossing #label (x: 150..250).
+    expect(runWindow("-100")).toHaveLength(1);
+  });
+
+  it("ignores strokes masked by an SVG mask attribute or CSS mask-image", () => {
+    const runMasked = (
+      markup: string,
+      extraStyles: Record<string, Partial<CSSStyleDeclaration>> = {},
+    ) => {
+      document.body.innerHTML = markup;
+      const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          shared: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          label: labelRect,
+          chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          group: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          text: labelRect,
+        },
+        {
+          route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" },
+          ...extraStyles,
+        },
+      );
+      installStrokeLine(
+        document.getElementById("route")!,
+        document.getElementById("chart")!,
+        { x: 100, y: 220 },
+        { x: 600, y: 220 },
+      );
+      installAuditScript();
+      return runAudit().filter((issue) => issue.code === "text_over_line");
+    };
+
+    expect(
+      runMasked(`
+        <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+          <div id="label">$42M</div>
+          <svg id="chart">
+            <g id="group" mask="url(#erase)">
+              <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </g>
+          </svg>
+        </div>
+      `),
+    ).toEqual([]);
+
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="label">$42M</div>
+            <svg id="chart">
+              <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </svg>
+          </div>
+        `,
+        {
+          route: {
+            stroke: "rgb(255, 255, 255)",
+            strokeWidth: "3px",
+            maskImage: "linear-gradient(rgba(0, 0, 0, 1), rgba(0, 0, 0, 0))",
+          },
+        },
+      ),
+    ).toEqual([]);
+
+    // A mask on an ancestor of both the label and the stroke masks both alike.
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="shared">
+              <div id="label">$42M</div>
+              <svg id="chart">
+                <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+              </svg>
+            </div>
+          </div>
+        `,
+        { shared: { maskImage: "url(#shared-mask)" } },
+      ),
+    ).toHaveLength(1);
+
+    // Computed mask-image: none overrides an SVG mask attribute.
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="label">$42M</div>
+            <svg id="chart">
+              <path id="route" mask="url(#erase)" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </svg>
+          </div>
+        `,
+        { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px", maskImage: "none" } },
+      ),
+    ).toHaveLength(1);
+  });
+});
+
 describe("layout-audit.browser canvas_covered", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -4023,6 +4880,57 @@ function installConnectorGeometry(translate: CtmTranslate, root: ParentNode = do
   }
 }
 
+describe("layout-audit.browser craft sampling", () => {
+  function craftParts(): Array<{ text: string; blockText: string }> {
+    const sample = (
+      window as unknown as {
+        __hyperframesCraftSample: () => { parts: Array<{ text: string; blockText: string }> };
+      }
+    ).__hyperframesCraftSample;
+    return sample().parts.map(({ text, blockText }) => ({ text, blockText }));
+  }
+
+  // fails without the fix: the outer line read "설계자 코드는 코덱스", so the nested line was reported twice.
+  it("keeps a nested line's words out of the line around it", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <div id="card">설계자 <div id="sub">코드는 코덱스</div></div>
+      </div>`;
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+      card: rect({ left: 40, top: 40, width: 400, height: 160 }),
+      sub: rect({ left: 40, top: 120, width: 400, height: 80 }),
+      text: rect({ left: 40, top: 40, width: 300, height: 72 }),
+    });
+    installAuditScript();
+
+    expect(craftParts()).toEqual([
+      { text: "설계자", blockText: "설계자" },
+      { text: "코드는 코덱스", blockText: "코드는 코덱스" },
+    ]);
+  });
+
+  it("still reads inline word spans as one line", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <p id="cap"><span id="w1">만오천 원</span> <span id="w2">정도</span> 받은 것 같아요</p>
+      </div>`;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+        cap: rect({ left: 40, top: 200, width: 500, height: 120 }),
+        text: rect({ left: 40, top: 200, width: 400, height: 60 }),
+      },
+      { w1: { display: "inline" }, w2: { display: "inline" } },
+    );
+    installAuditScript();
+
+    expect(new Set(craftParts().map((part) => part.blockText))).toEqual(
+      new Set(["만오천 원 정도 받은 것 같아요"]),
+    );
+  });
+});
+
 function installAuditScript(): void {
   window.eval(script);
 }
@@ -4032,27 +4940,7 @@ function installAuditScript(): void {
 // position (e.g. a solid-fill pill sitting on a busy page background) so the
 // two-phase prepare/finish sampling has something real to distinguish.
 function installContrastScript(pixels?: Uint8ClampedArray): void {
-  class MockImage {
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    naturalWidth = 640;
-    naturalHeight = 360;
-
-    set src(_value: string) {
-      this.onload?.();
-    }
-  }
-
-  vi.stubGlobal("Image", MockImage);
-  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
-    mockReturnValue(value: CanvasRenderingContext2D): void;
-  };
-  getContextSpy.mockReturnValue({
-    drawImage() {},
-    getImageData() {
-      return { data: pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255) };
-    },
-  } as unknown as CanvasRenderingContext2D);
+  contrastPixels = pixels ?? new Uint8ClampedArray(640 * 360 * 4).fill(255);
   window.eval(contrastScript);
 }
 
@@ -4087,17 +4975,16 @@ function pixelsWithRegion(
   return data;
 }
 
+let contrastPixels: Uint8ClampedArray = new Uint8ClampedArray();
+
 async function runContrastAudit(): Promise<Array<Record<string, unknown>>> {
-  const w = window as unknown as {
-    __contrastAuditPrepare: () => Array<Record<string, unknown>>;
-    __contrastAuditFinish: (
-      imgBase64: string,
-      time: number,
-      candidates: Array<Record<string, unknown>>,
-    ) => Promise<Array<Record<string, unknown>>>;
-  };
-  const candidates = w.__contrastAuditPrepare();
-  return w.__contrastAuditFinish("stub", 0, candidates);
+  const candidates: unknown[] = Reflect.get(window, "__contrastAuditPrepare")();
+  const pixels = { width: 640, height: 360, data: new Uint8Array(contrastPixels) };
+  return candidates.flatMap((value) => {
+    const candidate = parseContrastCandidate(value);
+    const measured = candidate && measureContrast(candidate, pixels);
+    return measured ? [{ selector: candidate.selector, text: candidate.text, ...measured }] : [];
+  });
 }
 
 interface AuditIssue {

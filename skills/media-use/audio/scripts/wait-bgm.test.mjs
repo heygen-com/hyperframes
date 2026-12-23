@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("./wait-bgm.mjs", import.meta.url), "utf8");
@@ -234,6 +235,7 @@ function runWait(dir, meta) {
     { encoding: "utf8" },
   );
   assert.equal(run.status, 0, run.stderr);
+  return run;
 }
 
 test("a link planted at bgm_status.json is replaced, and the file it named is untouched", () => {
@@ -285,6 +287,70 @@ test("a pid whose log is not the engine's own is dropped with the log", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Loaded with --import into the script under test: records each fs call whose path names bgm-77.log.
+const SPY = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const out = process.env.BGM_SPY_OUT;
+const record = fs.appendFileSync;
+for (const name of ["lstatSync", "statSync", "realpathSync", "existsSync", "openSync", "readFileSync", "accessSync"]) {
+  const original = fs[name];
+  fs[name] = (path, ...rest) => {
+    if (String(path).includes("bgm-77.log")) record(out, name + " " + path + "\\n");
+    return original(path, ...rest);
+  };
+}
+syncBuiltinESMExports();
+`;
+
+for (const value of [
+  "//bgm-host/share/bgm-77.log",
+  "/elsewhere/assets/bgm/bgm-77.log",
+  "../x/bgm-77.log",
+]) {
+  test(`wait-bgm never looks up a bgm_log of ${value}`, () => {
+    const base = mkdtempSync(join(tmpdir(), "mu-wait-bgm-spy-"));
+    const dir = join(base, "project");
+    try {
+      mkdirSync(join(dir, "assets/bgm"), { recursive: true });
+      const spy = join(base, "spy.mjs");
+      const out = join(base, "calls.txt");
+      writeFileSync(spy, SPY);
+      writeFileSync(out, "");
+      writeFileSync(
+        join(dir, "audio_meta.json"),
+        JSON.stringify({
+          bgm: { path: "assets/bgm/track.wav" },
+          bgm_pending: true,
+          bgm_pid: 1,
+          bgm_log: value,
+        }),
+      );
+      const run = spawnSync(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(spy).href,
+          new URL("./wait-bgm.mjs", import.meta.url).pathname,
+          "--audio-meta",
+          join(dir, "audio_meta.json"),
+          "--hyperframes",
+          dir,
+          "--timeout-ms",
+          "0",
+        ],
+        { encoding: "utf8", env: { ...process.env, HOME: base, BGM_SPY_OUT: out } },
+      );
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(readFileSync(out, "utf8"), "");
+      const status = JSON.parse(readFileSync(join(dir, "bgm_status.json"), "utf8"));
+      assert.equal(status.log, null);
+      assert.equal(status.pid, null);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
 
 test("a ready track's path from audio_meta.json prints with control characters as escapes", () => {
   const dir = mkdtempSync(join(tmpdir(), "mu-wait-bgm-escape-"));
@@ -416,6 +482,52 @@ test("a zero timeout looks once and never waits, even when the wall clock steps 
     mkdirSync(join(dir, "assets/bgm"), { recursive: true });
     assert.equal(waitOnMovingClock(dir, 0, { WALL_CLOCK_STEPS_BACK: "1" }), "timeout");
     assert.deepEqual(waitsIn(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--help and -h print usage and exit 0 without reading audio_meta.json", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mu-wait-bgm-help-"));
+  try {
+    const script = new URL("./wait-bgm.mjs", import.meta.url).pathname;
+    for (const flag of ["--help", "-h"]) {
+      const run = spawnSync(process.execPath, [script, flag], { cwd: dir, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /^Usage: node wait-bgm\.mjs/);
+      assert.equal(existsSync(join(dir, "bgm_status.json")), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("music already in place is ready, not disabled; a named track with no file is missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mu-wait-bgm-existing-"));
+  try {
+    mkdirSync(join(dir, "assets/bgm"), { recursive: true });
+    writeFileSync(join(dir, "assets/bgm/track.mp3"), "music");
+    const meta = {
+      bgm: { path: "assets/bgm/track.mp3" },
+      bgm_pending: false,
+      bgm_provider: "heygen",
+      bgm_mode: "retrieve",
+    };
+    const ready = runWait(dir, meta);
+    let status = JSON.parse(readFileSync(join(dir, "bgm_status.json"), "utf8"));
+    assert.equal(status.status, "ready");
+    assert.equal(status.ready, true);
+    assert.equal(status.size_bytes, 5);
+    assert.match(
+      ready.stdout,
+      /bgm: ready \(BGM already in place at assets\/bgm\/track\.mp3 \(heygen retrieve\)/,
+    );
+    rmSync(join(dir, "assets/bgm/track.mp3"));
+    const missing = runWait(dir, meta);
+    status = JSON.parse(readFileSync(join(dir, "bgm_status.json"), "utf8"));
+    assert.equal(status.status, "missing");
+    assert.equal(status.ready, false);
+    assert.match(missing.stdout, /! bgm: missing/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

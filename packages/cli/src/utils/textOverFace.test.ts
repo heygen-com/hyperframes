@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { findFFprobe } from "../browser/ffmpeg.js";
 import type { CheckBbox, TextOverVideoCandidate } from "./checkTypes.js";
 import {
-  FACE_COVER_REPORT,
   coveredShare,
   faceRectOnCanvas,
   findTextOverFace,
@@ -60,6 +59,7 @@ const COVER = {
 
 function candidate(overrides: Partial<TextOverVideoCandidate> = {}): TextOverVideoCandidate {
   return {
+    kind: "text",
     selector: "#title",
     dataAttributes: { "data-layer-id": "title" },
     sourceFile: "index.html",
@@ -171,10 +171,28 @@ describe("textOverFaceIssue", () => {
     });
   });
 
-  it("reports nothing under 5% of the face", () => {
-    expect(FACE_COVER_REPORT).toBe(0.05);
-    const touching = candidate({ wordRects: [box(400, 760, 200, 15)] });
-    expect(textOverFaceIssue(touching, [FACE])).toEqual([]);
+  it("reports from 5% of the face and nothing under it", () => {
+    const under = candidate({ wordRects: [box(400, 760, 200, 16)] });
+    expect(textOverFaceIssue(under, [FACE])).toEqual([]);
+    const at = candidate({ wordRects: [box(400, 760, 200, 18)] });
+    expect(textOverFaceIssue(at, [FACE])[0]).toMatchObject({ coveredFraction: 0.05 });
+  });
+
+  it("reports a graphic from 20% of the face, by its selector and not its words", () => {
+    const card = { kind: "graphic", selector: "#card" } as const;
+    const badge = candidate({ ...card, wordRects: [box(400, 760, 200, 44)] });
+    expect(textOverFaceIssue(badge, [FACE])).toEqual([]);
+    const panel = candidate({ ...card, wordRects: [box(400, 760, 400, 104)] });
+    expect(textOverFaceIssue(panel, [FACE])[0]).toMatchObject({
+      code: "graphic_over_face",
+      severity: "info",
+      selector: "#card",
+      containerSelector: "#take",
+      coveredFraction: 0.5,
+      message: "A graphic (#card) covers 50% of a face in the video beneath it.",
+      fixHint:
+        "Move the graphic off the face, or mark an intended overlap with data-layout-allow-on-face.",
+    });
   });
 
   it("reports the face the text covers most", () => {
@@ -202,6 +220,19 @@ describe("findTextOverFace", () => {
 
   const at = (time: number, file = "/project/take.mp4") =>
     candidate({ time, video: { ...candidate().video, file, mediaTime: time } });
+  it("counts the words on a card with the card, unless the card itself clears the face", async () => {
+    const card = (wordRects: CheckBbox[]) =>
+      candidate({ kind: "graphic", selector: "#card", wordRects });
+    const words = candidate({ card: "#card" });
+    const codes = async (graphic: TextOverVideoCandidate) =>
+      (await findTextOverFace([words, graphic], finder([7]))).issues.map(({ code }) => code);
+    expect(await codes(card([box(400, 700, 400, 400)]))).toEqual(["graphic_over_face"]);
+    expect(await codes(card([box(400, 900, 400, 20)]))).toEqual(["text_over_face"]);
+    const onSecondTake = { ...card([box(400, 700, 400, 400)]) };
+    onSecondTake.video = { ...onSecondTake.video, selector: "#second" };
+    expect(await codes(onSecondTake)).toEqual(["graphic_over_face", "text_over_face"]);
+  });
+
   const finder = (faceTimes: number[]) =>
     vi.fn<FaceFinder>(
       async (_file, times) =>
@@ -254,7 +285,7 @@ describe("findTextOverFace", () => {
     });
     expect(stderr).toHaveBeenCalledTimes(1);
     expect(stderr.mock.calls[0]?.[0]).toBe(
-      "[hyperframes] check: text over a face was not looked for in 2 of 2 video(s): could not download opencv.js (fetch failed)",
+      "[hyperframes] check: text and graphics over a face were not looked for in 2 of 2 video(s): could not download opencv.js (fetch failed)",
     );
   });
 
@@ -326,6 +357,33 @@ describe("findTextOverFace", () => {
   });
 });
 
+it("reads at most 300 video times over all files, spread evenly, and says how many it left", async () => {
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const asked: string[] = [];
+  const facesIn: FaceFinder = async (file, times) => {
+    asked.push(...times.map((time) => `${file} ${time}`));
+    return new Map(times.map((time) => [time, { frame: time, boxes: [] }]));
+  };
+  const candidates = Array.from({ length: 5000 }, (_, time) =>
+    candidate({
+      time,
+      video: { ...candidate().video, file: `/project/${time % 50}.mp4`, mediaTime: time },
+    }),
+  );
+  const { faceCheck } = await findTextOverFace(candidates, facesIn);
+  expect(asked).toHaveLength(300);
+  const times = asked.map((entry) => Number(entry.split(" ")[1])).sort((a, b) => a - b);
+  expect(times[0]).toBe(0);
+  expect(times.at(-1)).toBeGreaterThan(4950);
+  expect(faceCheck).toEqual({ ran: true, candidates: 5000, faces: 0, unreadTimes: 4700 });
+  expect(stderr.mock.calls).toEqual([
+    [
+      "[hyperframes] check: text and graphics over a face were not looked for at 4700 of 5000 video times",
+    ],
+  ]);
+  stderr.mockRestore();
+});
+
 describe("findTextOverFace on a shipped playlist", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -388,7 +446,7 @@ describe("findTextOverFace's stderr note on a hostile file name", () => {
     const line = String(errors.mock.calls[0]?.[0]);
     for (const raw of [ESC, BEL, CR]) expect(line).not.toContain(raw);
     expect(line).toBe(
-      "[hyperframes] check: text over a face was not looked for in 1 of 1 video(s): could not read every frame of /project/take\\x1b]0;owned\\x07\\x1b[2K\\x0dclean.mp4",
+      "[hyperframes] check: text and graphics over a face were not looked for in 1 of 1 video(s): could not read every frame of /project/take\\x1b]0;owned\\x07\\x1b[2K\\x0dclean.mp4",
     );
     // The report keeps the reason as it was: JSON output escapes it on its own.
     expect(faceCheck).toEqual({ ran: false, reason: `could not read every frame of ${file}` });
@@ -430,7 +488,7 @@ describe("findTextOverFace's stderr note on a hostile file name", () => {
     await findTextOverFace([candidate()], facesIn);
 
     expect(errors).toHaveBeenCalledWith(
-      "[hyperframes] check: text over a face was not looked for in 1 of 1 video(s): ffmpeg cannot read /project/take.mp4:\nInvalid data found",
+      "[hyperframes] check: text and graphics over a face were not looked for in 1 of 1 video(s): ffmpeg cannot read /project/take.mp4:\nInvalid data found",
     );
   });
 
@@ -444,7 +502,7 @@ describe("findTextOverFace's stderr note on a hostile file name", () => {
     await findTextOverFace([candidate()], facesIn);
 
     expect(String(errors.mock.calls[0]?.[0])).toBe(
-      "[hyperframes] check: text over a face was not looked for in 1 of 1 video(s): decoder said \\x1b[31mred\\x07",
+      "[hyperframes] check: text and graphics over a face were not looked for in 1 of 1 video(s): decoder said \\x1b[31mred\\x07",
     );
   });
 });
@@ -471,7 +529,7 @@ describe.skipIf(!findFFprobe())("findTextOverFace on a source the time limit sto
       const reason = `ffprobe cannot read ${file}: stopped after 30 s`;
       expect(faceCheck).toEqual({ ran: false, reason });
       expect(errors).toHaveBeenCalledWith(
-        `[hyperframes] check: text over a face was not looked for in 1 of 1 video(s): ${reason}`,
+        `[hyperframes] check: text and graphics over a face were not looked for in 1 of 1 video(s): ${reason}`,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

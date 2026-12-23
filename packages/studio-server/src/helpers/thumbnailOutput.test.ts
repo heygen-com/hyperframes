@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { thumbnailDeviceScaleFactor } from "./thumbnailOutput";
+import { thumbnailDeviceScaleFactor, thumbnailLoadLimitMs } from "./thumbnailOutput";
 
 describe("thumbnailDeviceScaleFactor", () => {
   it("preserves source-density captures and bounds landscape and portrait previews", () => {
@@ -33,5 +33,15 @@ describe("thumbnailDeviceScaleFactor", () => {
     expect(() =>
       thumbnailDeviceScaleFactor({ width: 0, height: 1080, outputWidth: 240, outputHeight: 135 }),
     ).toThrow(RangeError);
+  });
+});
+
+describe("thumbnailLoadLimitMs", () => {
+  it.each([
+    ["linux", 30_000],
+    ["win32", 90_000],
+    ["darwin", 120_000],
+  ])("gives a capture on %s the player's limit there, %i ms", (platform, limit) => {
+    expect(thumbnailLoadLimitMs(platform)).toBe(limit);
   });
 });

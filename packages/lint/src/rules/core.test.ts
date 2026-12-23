@@ -426,6 +426,33 @@ describe("core rules", () => {
     expect(result.findings.find((f) => f.code === "root_missing_dimensions")).toBeUndefined();
   });
 
+  const rootFindings = async (body: string) =>
+    (await lintHyperframeHtml(`<html><body>${body}</body></html>`)).findings
+      .filter(({ code }) => code.startsWith("root_missing_"))
+      .map(({ code, elementId }) => `${code} ${elementId}`);
+  const ROOT =
+    '<div id="root" data-composition-id="c1" data-width="1920" data-height="1080"></div>';
+
+  it.each([
+    ["a sound", '<audio id="tone" src="a.mp3"></audio>'],
+    ["a picture", '<img id="logo" src="a.png">'],
+    ["a wrapper with children", '<div id="fonts"><span>a</span><span>b</span></div>'],
+    ["a picture with its own width", '<img id="logo" src="a.png" data-width="300">'],
+    ["a script with a width", '<script src="w.js" data-width="300"></script>'],
+    ["a mounted scene", '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>'],
+  ])("finds the root after %s in the body", async (_name, before) => {
+    expect(await rootFindings(before + ROOT)).toEqual([]);
+  });
+
+  it("still reports a root without markers when only a scene in or after it has them", async () => {
+    const scene = '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>';
+    for (const body of [`<div id="film">${scene}</div>`, `<div id="film"></div>${scene}`])
+      expect(await rootFindings(body)).toEqual([
+        "root_missing_composition_id film",
+        "root_missing_dimensions film",
+      ]);
+  });
+
   it("does not ask a sub-composition for its own size: a mounted one fills its host", async () => {
     const html = `<template id="scene-template">
   <div id="scene" data-composition-id="scene"><p>Hi</p></div>
@@ -1389,6 +1416,66 @@ describe("core rules", () => {
       ],
     ])("still flags author code whose script mentions GSAP in %s", async (_where, author) => {
       expect(await labels(comp("", author))).toEqual(["Math.random()"]);
+    });
+  });
+
+  describe("non_deterministic_code and requestanimationframe_in_composition — inlined Three.js library", () => {
+    // Head, banner and internals excerpted from three@0.160.0 build/three.min.js and build/three.js.
+    const banner =
+      "/**\n * @license\n * Copyright 2010-2023 Three.js Authors\n * SPDX-License-Identifier: MIT\n */";
+    const warn = `console.warn('Scripts "build/three.js" and "build/three.min.js" are deprecated with r150+.')`;
+    const internals =
+      'const e="160";function se(){const t=4294967295*Math.random()|0;return t}' +
+      "function _r(){let t=null,i=null;function r(){i=t.requestAnimationFrame(r)}return{start:function(){i=t.requestAnimationFrame(r)}}}";
+    const minified =
+      `${warn},\n${banner}\n` +
+      'function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"function"==typeof define&&define.amd?define(["exports"],e):e((t="undefined"!=typeof globalThis?globalThis:t||self).THREE={})}' +
+      `(this,(function(t){"use strict";${internals}t.REVISION=e}));`;
+    const unminified = `${warn};\n${banner}\n(function (global, factory) {
+  typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports) :
+  typeof define === 'function' && define.amd ? define(['exports'], factory) :
+  (global = typeof globalThis !== 'undefined' ? globalThis : global || self, factory(global.THREE = {}));
+})(this, (function (exports) { 'use strict';
+  ${internals}
+  exports.REVISION = e;
+}));`;
+    const comp = (script: string) => `
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="5"></div>
+  <script>${script}</script>
+</body></html>`;
+    const codes = async (html: string) =>
+      (await lintHyperframeHtml(html)).findings
+        .map((f) => f.code)
+        .filter(
+          (code) =>
+            code === "non_deterministic_code" || code === "requestanimationframe_in_composition",
+        );
+
+    it.each([
+      ["minified", minified],
+      ["unminified", unminified],
+    ])(
+      "does not flag Three.js's own internals when its %s build is pasted",
+      async (_build, library) => {
+        expect(await codes(comp(library))).toEqual([]);
+      },
+    );
+
+    it("still flags the author's Math.random() and requestAnimationFrame right after the bundle", async () => {
+      const author = "\nwindow.seed = Math.random();\nrequestAnimationFrame(() => {});";
+      expect((await codes(comp(minified + author))).sort()).toEqual([
+        "non_deterministic_code",
+        "requestanimationframe_in_composition",
+      ]);
+    });
+
+    it("still flags a script that only carries the banner, as an ES module build does", async () => {
+      const moduleBuild = `${banner}\nconst REVISION = "187";\n${internals}`;
+      expect((await codes(comp(moduleBuild))).sort()).toEqual([
+        "non_deterministic_code",
+        "requestanimationframe_in_composition",
+      ]);
     });
   });
 

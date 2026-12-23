@@ -2,6 +2,8 @@ import {
   ALL_FORMATS,
   HLS,
   Input,
+  Logging,
+  LogLevel,
   UrlSource,
   VideoSample,
   VideoSampleSink,
@@ -10,7 +12,12 @@ import {
 import type { PausedVideoFrame } from "@hyperframes/core";
 import { PAUSED_FRAME_SOURCES } from "@hyperframes/core/runtime/editing-port";
 import { untaggedVideoMatrix } from "@hyperframes/parsers/media-streams";
-import { mediaUrlSourceOptions, selfContainedFormats } from "./mediaFetch";
+import {
+  configureMediabunnyLogging,
+  mediaUrlSourceOptions,
+  reportMediaFetchFailure,
+  selfContainedFormats,
+} from "./mediaFetch";
 import {
   previewDecodeTime,
   previewPresentationTime,
@@ -91,6 +98,8 @@ export interface PausedVideoDecodeAsk {
   time: number;
   frameRate?: number;
   variableFrameRate?: boolean;
+  seekMode?: "drag" | "commit";
+  maxWidth?: number;
 }
 
 export interface PausedVideoDecoder {
@@ -162,12 +171,17 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
     }, 10000);
   };
   const open = async (source: string): Promise<Reader> => {
+    configureMediabunnyLogging({ Logging, LogLevel });
     const options = mediaUrlSourceOptions("thumbnail");
     const input = new Input({
       source: new UrlSource(source, options),
       formats: selfContainedFormats({ ALL_FORMATS, HLS }),
     });
-    opening.set(input, options.cancelReads);
+    let openCancelled = false;
+    opening.set(input, () => {
+      openCancelled = true;
+      options.cancelReads();
+    });
     try {
       const track = await input.getPrimaryVideoTrack();
       if (!track || disposed) throw new Error("Preview video unavailable");
@@ -218,6 +232,7 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
     } catch (error) {
       input.dispose();
       options.cancelReads();
+      if (openCancelled) throw new DOMException("Preview suspended", "AbortError");
       throw error;
     } finally {
       opening.delete(input);
@@ -396,7 +411,13 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
     signal.throwIfAborted();
     const source = request.source;
     if (!source) throw new Error("Preview source unavailable");
-    const reader = await readerFor(source);
+    let reader: Reader;
+    try {
+      reader = await readerFor(source);
+    } catch (error) {
+      if (!signal.aborted && !disposed) reportMediaFetchFailure(error);
+      throw error;
+    }
     try {
       const timing = sourceTiming(request, reader);
       const job = reader.tail.then(() => readFrame(reader, request.time, timing, signal));
@@ -421,6 +442,9 @@ export function createPausedVideoDecoder(): PausedVideoDecoder {
           scheduleIdle(reader);
         },
       };
+    } catch (error) {
+      if (!signal.aborted && !disposed && !reader.disposed) reportMediaFetchFailure(error);
+      throw error;
     } finally {
       reader.users--;
       scheduleIdle(reader);

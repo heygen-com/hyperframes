@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AFTER_FONTS_CLAIM,
   AFTER_FONTS_SCRIPT_TYPE,
   deferScriptsUntilFonts,
 } from "../compiler/scriptRuns";
-import { FONT_WAIT_TIMEOUT_MS, PREVIEW_SCRIPT_SLICE_MS } from "./afterFonts";
+import {
+  FONT_WAIT_TIMEOUT_MS,
+  LAYOUT_WAIT_TIMEOUT_MS,
+  PREVIEW_SCRIPT_SLICE_MS,
+} from "./afterFonts";
 
 type Face = { family: string; status: FontFaceLoadStatus; load?: () => Promise<unknown> };
 
@@ -59,6 +63,9 @@ function compilePage(scripts = `<script>${logs("a")}</script><script>${logs("b")
 }
 
 describe("runtime entry: composition scripts after web fonts", () => {
+  // The runtime's module graph transforms once, cold; outside a test's budget, a loaded runner keeps under it.
+  beforeAll(() => import("./init"), 30_000);
+
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -142,6 +149,35 @@ describe("runtime entry: composition scripts after web fonts", () => {
     expect(log()).toBe(expected);
     expect(turn).toHaveBeenCalledTimes(rendering ? 0 : 1);
     vi.unstubAllGlobals();
+  });
+
+  it("runs each waiting script as it was served, though an earlier one rewrote its text and type", async () => {
+    serveFonts(Promise.resolve(), []);
+    const rewrite =
+      'var later = document.getElementById("later");' +
+      `later.textContent = ${JSON.stringify(logs("rewritten"))};` +
+      'later.setAttribute("type", "module");';
+    document.body.innerHTML =
+      `<output id="log"></output>` +
+      `<script type="${AFTER_FONTS_SCRIPT_TYPE}">${logs("a")}${rewrite}</script>` +
+      `<script id="later" type="${AFTER_FONTS_SCRIPT_TYPE}">${logs("b")}</script>`;
+
+    await parseThenLoad();
+    await vi.waitFor(() => expect(window.__player).toBeDefined());
+    expect(log()).toBe("a b ");
+  });
+
+  it("keeps an empty script waiting, so text put into it later never runs", async () => {
+    serveFonts(Promise.resolve(), []);
+    document.body.innerHTML =
+      `<output id="log"></output>` +
+      `<script id="empty" type="${AFTER_FONTS_SCRIPT_TYPE}"></script>` +
+      `<script type="${AFTER_FONTS_SCRIPT_TYPE}">${logs("a")}</script>`;
+
+    await parseThenLoad();
+    await vi.waitFor(() => expect(window.__player).toBeDefined());
+    expect(log()).toBe("a ");
+    expect(document.getElementById("empty")?.getAttribute("type")).toBe(AFTER_FONTS_SCRIPT_TYPE);
   });
 
   it("keeps an addEventListener wrapper a deferred script installs while its load events are held", async () => {
@@ -319,6 +355,76 @@ describe("runtime entry: composition scripts after web fonts", () => {
 
     document.dispatchEvent(new Event("DOMContentLoaded"));
     expect(log()).toBe(expected);
+  });
+
+  describe("and the document's layout", () => {
+    let observers: Array<() => void>;
+    let watched: Element[];
+    let rects: number;
+    beforeEach(() => {
+      observers = [];
+      watched = [];
+      rects = 0;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(fire: () => void) {
+            observers.push(fire);
+          }
+          observe(target: Element) {
+            watched.push(target);
+          }
+          disconnect() {}
+        },
+      );
+      vi.spyOn(document.documentElement, "getClientRects").mockImplementation(
+        () => ({ length: rects }) as DOMRectList,
+      );
+      serveFonts(Promise.resolve(), []);
+      mountDeferredScripts();
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("adds no wait when the document already has layout", async () => {
+      rects = 1;
+      await parseThenLoad();
+      await vi.waitFor(() => expect(window.__player).toBeDefined());
+      expect(log()).toBe("a in-place b ready ");
+      expect(watched).not.toContain(document.documentElement);
+    });
+
+    it("holds the scripts until the document has layout, then runs them", async () => {
+      await parseThenLoad();
+      await vi.waitFor(() => expect(watched).toEqual([document.documentElement]));
+      observers[0]!();
+      expect(log()).toBe("");
+
+      rects = 1;
+      observers[0]!();
+      await vi.waitFor(() => expect(window.__player).toBeDefined());
+      expect(log()).toBe("a in-place b ready ");
+    });
+
+    it("runs the scripts without layout at the bound, and reports it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const posted = vi.spyOn(window.parent, "postMessage").mockImplementation(() => {});
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      await parseThenLoad();
+      await vi.advanceTimersByTimeAsync(LAYOUT_WAIT_TIMEOUT_MS - 1);
+      expect(log()).toBe("");
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(log()).toMatch(/^a .*b /);
+      expect(posted).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "diagnostic",
+          code: "runtime_layout_wait_timeout",
+          details: { timeoutMs: LAYOUT_WAIT_TIMEOUT_MS },
+        }),
+        "*",
+      );
+    });
   });
 
   it("runs deferred scripts once and in order through the page's fallback when the runtime predates the gate", () => {

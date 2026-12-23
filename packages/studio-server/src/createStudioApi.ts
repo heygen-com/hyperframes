@@ -1,7 +1,7 @@
 import { Hono, type Context, type Next } from "hono";
+import { routeReadsOnly } from "./helpers/readOnlyRoute.js";
 import { routePath } from "hono/route";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
-import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
+import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -29,59 +29,60 @@ import { replaceWithProjectDirMissing } from "./helpers/projectDirMissing.js";
 import { isProjectRootMissing } from "./helpers/safePath.js";
 import { folderGoneOff } from "./helpers/projectDisk.js";
 import {
+  PAGE_DESTS,
   PREVIEW_ALLOWED_HOSTS_ENV,
+  carriesFileNotPage,
   documentFromAnotherSite,
+  dropUnsent,
+  embeddedLoadFromAnotherSite,
+  siteHeadersOf,
+  urlHost,
+  urlScheme,
+  namesPage,
+  fileLoadFromAnotherSite,
   requestFromAnotherSite,
   proxyWorkFromAnotherSite,
   requestHost,
+  unlabelledFileLoadFromAnotherSite,
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
-import { previewErrorPage } from "./helpers/previewErrorPage.js";
+import { answerRefusedFrameWithPage } from "./helpers/previewErrorPage.js";
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
+  asSameFrameTokenLoad,
   loadedThroughFrameToken,
   serveTokenPreviewPaths,
+  relativeTokenPath,
 } from "./helpers/opaqueFrameLoads.js";
 import { isFetchedAgain } from "./helpers/fetchAgain.js";
+import {
+  PREVIEW_STREAM_HEADER,
+  transformStreamedPreviewTail,
+} from "./helpers/streamPreviewShell.js";
 
-const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
-  await next();
-  if (c.req.header("sec-fetch-dest") !== "iframe" || c.res.status < 400) return;
-  const headers = new Headers(c.res.headers);
-  headers.set("content-type", "text/html; charset=utf-8");
-  headers.delete("content-length");
-  c.res = new Response(previewErrorPage(c.res.status, runtimeUrl), {
-    status: c.res.status,
-    headers,
-  });
-};
-
-const siteHeaders = (c: Context) => ({
-  fetchSite: c.req.header("sec-fetch-site"),
-  host: c.req.header("host") ?? urlHost(c.req.url),
-  referer: c.req.header("referer"),
-});
+const siteHeaders = (c: Context) => siteHeadersOf(c.req.raw);
 const fromAnotherSite = (c: Context) => requestFromAnotherSite(siteHeaders(c));
 const documentForAnotherSite = (c: Context) => documentFromAnotherSite(siteHeaders(c));
 
 const isThumbnailCapture = (c: Context) => c.req.query(PREVIEW_CAPTURE_PARAM) !== undefined;
 
 async function markPreviewForAnotherSite(c: Context) {
-  if (c.res.status !== 200 || !c.res.headers.get("content-type")?.startsWith("text/html")) return;
+  if (c.res.status !== 200 || !namesPage(c.res.headers.get("content-type"))) return;
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
-    await c.res.text(),
-    `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
-  );
+  if (headers.get(PREVIEW_STREAM_HEADER) === "1" && c.res.body) {
+    const body = transformStreamedPreviewTail(c.res.body, markForAnotherSite);
+    c.res = undefined;
+    c.res = new Response(body, { status: 200, headers });
+    return;
+  }
+  const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
 }
-
-const FRAMED_DESTS = new Set(["document", "iframe", "frame", "embed", "object", "fencedframe"]);
 
 function withoutValidators(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -103,13 +104,14 @@ function previewAsker(c: Context, { captures, directOpens }: PreviewSandboxing) 
 
 const loadsAsPage = (c: Context) => {
   const dest = c.req.header("sec-fetch-dest");
-  return dest === undefined || FRAMED_DESTS.has(dest);
+  return dest === undefined || PAGE_DESTS.has(dest);
 };
 
 const sandboxPreviewForAnotherSiteOrCapture =
   (sandboxing: PreviewSandboxing) => async (c: Context, next: Next) => {
     const asker = previewAsker(c, sandboxing);
-    if (asker.anotherSite && loadsAsPage(c)) c.req.raw = withoutValidators(c.req.raw);
+    if (asker.anotherSite && loadsAsPage(c))
+      c.req.raw = asSameFrameTokenLoad(c.req.raw, withoutValidators(c.req.raw));
     await next();
     c.header("Vary", "Sec-Fetch-Site, Referer", { append: true });
     if (asker.anotherSite || asker.capture)
@@ -117,6 +119,54 @@ const sandboxPreviewForAnotherSiteOrCapture =
     if (asker.openedDirectly) c.header("X-Content-Type-Options", "nosniff");
     if (asker.anotherSite) await markPreviewForAnotherSite(c);
   };
+
+const FILE_FOR_ANOTHER_SITE = {
+  error: "forbidden: preview file requested by another site",
+  why: "another_site",
+};
+const NEVER_STORED = { Vary: "Sec-Fetch-Site, Referer", "Cache-Control": "no-store" };
+
+async function sendUnderToken(c: Context, next: Next, tokenPath: string, refusesFiles: boolean) {
+  const fetchDest = c.req.header("sec-fetch-dest");
+  if (refusesFiles && embeddedLoadFromAnotherSite({ ...siteHeaders(c), fetchDest })) {
+    await next();
+    if (!c.res.ok || !namesPage(c.res.headers.get("content-type"))) return;
+    dropUnsent(c.res);
+  }
+  c.res = undefined;
+  c.res = new Response(null, { status: 302, headers: { ...NEVER_STORED, Location: tokenPath } });
+}
+
+const sendSandboxedPagesWhereTheirLoadsAreGranted =
+  (
+    sandboxing: PreviewSandboxing,
+    tokenFor: (id: string) => Promise<string | undefined>,
+    refusesFiles: boolean,
+  ) =>
+  async (c: Context, next: Next) => {
+    const navigates = PAGE_DESTS.has(c.req.header("sec-fetch-dest") ?? "");
+    if (c.req.method !== "GET" || loadedThroughFrameToken(c.req.raw) || !navigates) return next();
+    if (!previewAsker(c, sandboxing).anotherSite) return next();
+    const token = await tokenFor(c.req.param("id") ?? "");
+    if (!token) return next();
+    return sendUnderToken(c, next, relativeTokenPath(new URL(c.req.url), token), refusesFiles);
+  };
+
+async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
+  if (loadedThroughFrameToken(c.req.raw)) return next();
+  const asked = { ...siteHeaders(c), fetchDest: c.req.header("sec-fetch-dest") };
+  if (fileLoadFromAnotherSite(asked)) return c.json(FILE_FOR_ANOTHER_SITE, 403);
+  await next();
+  c.header("Vary", "Sec-Fetch-Dest", { append: true });
+  const embedded = embeddedLoadFromAnotherSite(asked);
+  if (!(embedded || unlabelledFileLoadFromAnotherSite(asked)) || !carriesFileNotPage(c.res)) return;
+  dropUnsent(c.res);
+  c.res = undefined;
+  c.res = Response.json(FILE_FOR_ANOTHER_SITE, {
+    status: 403,
+    headers: embedded ? { Vary: "Sec-Fetch-Dest", "Cache-Control": "no-store" } : {},
+  });
+}
 
 async function refuseProxyWorkForAnotherSite(c: Context, next: Next) {
   const proxyWork = c.req.query(PREVIEW_PROXY_PARAM) !== undefined;
@@ -133,22 +183,6 @@ const refuseForAnotherSite = (what: string) => async (c: Context, next: Next) =>
     );
   return next();
 };
-
-function urlHost(url: string): string | undefined {
-  try {
-    return new URL(url).host || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function urlScheme(url: string): string | undefined {
-  try {
-    return new URL(url).protocol.replace(/:$/, "") || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const REFUSAL_WHYS: ReadonlySet<string> = new Set<StudioRefusalWhy>([
   "nul",
@@ -180,10 +214,14 @@ const reportRefusals =
     }
   };
 
+const HISTORY_CLAIM = /^\/projects\/[^/]+\/history\/claim$/;
+
 export interface StudioApiOptions extends CaptureSandboxOption {
   allowedHosts?: readonly string[];
+  rootPreviewDeadlineMs?: number;
   subCompositionDeadlineMs?: number;
   sandboxDirectOpens?: boolean;
+  refuseOtherSitesPlainFileLoads?: boolean;
 }
 
 export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOptions = {}): Hono {
@@ -201,14 +239,23 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
         () => undefined,
       );
   api.use("/projects/:id/preview/*", serveTokenPreviewPaths(api, frameTokens, resolveProjectId));
+  const sandboxing = { captures: sandboxThumbnailCaptures, directOpens: sandboxDirectOpens };
+  const tokenForProject = async (id: string) => {
+    const projectId = await resolveProjectId(id);
+    return projectId === undefined ? undefined : frameTokens.tokenFor(projectId);
+  };
   api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use(
     "/projects/:id/preview/*",
-    sandboxPreviewForAnotherSiteOrCapture({
-      captures: sandboxThumbnailCaptures,
-      directOpens: sandboxDirectOpens,
-    }),
+    sendSandboxedPagesWhereTheirLoadsAreGranted(
+      sandboxing,
+      tokenForProject,
+      options.refuseOtherSitesPlainFileLoads ?? false,
+    ),
   );
+  api.use("/projects/:id/preview/*", sandboxPreviewForAnotherSiteOrCapture(sandboxing));
+  if (options.refuseOtherSitesPlainFileLoads)
+    api.use("/projects/:id/preview/*", refusePlainFileLoadsForAnotherSite);
   api.get("/projects/:id/frame-token", async (c) => {
     if (fromAnotherSite(c))
       return c.json({ error: "forbidden: requested by another site", why: "another_site" }, 403);
@@ -216,6 +263,7 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (!projectId) return c.json({ error: "not found" }, 404);
     return c.json({ token: frameTokens.tokenFor(projectId) }, 200, { "Cache-Control": "no-store" });
   });
+  api.use("/projects/:id/preview-ticket", refuseForAnotherSite("preview ticket"));
   api.use("/projects/:id/thumbnail/*", refuseForAnotherSite("thumbnail"));
   api.use("/projects/:id/waveform/*", refuseForAnotherSite("waveform"));
   api.use("/projects/:id/peaks/*", refuseForAnotherSite("peaks"));
@@ -285,19 +333,26 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (project) adapter.invalidateProjectSignature?.(project.dir);
   });
   api.use("/projects/:id/*", async function openHistorySoNoWriteBecomesItsBaseline(c, next) {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD" && adapter.history) {
+    if (c.req.method === "GET" || c.req.method === "HEAD" || routeReadsOnly(c) || !adapter.history)
+      return next();
+    const isClaim = HISTORY_CLAIM.test(c.req.path);
+    const writeEnded = await adapter.beginWrite?.(isClaim ? "claim" : "write");
+    try {
       await Promise.resolve()
         .then(() => adapter.resolveProject(c.req.param("id")))
         .then((project) => project && adapter.history?.(project))
         .catch(() => null);
+      await next();
+    } finally {
+      writeEnded?.();
     }
-    await next();
   });
 
   registerProjectRoutes(api, adapter);
   registerFileRoutes(api, adapter);
   registerPreviewRoutes(api, adapter, {
     sandboxThumbnailCaptures,
+    rootPreviewDeadlineMs: options.rootPreviewDeadlineMs,
     subCompositionDeadlineMs: options.subCompositionDeadlineMs,
   });
   registerLintRoutes(api, adapter);

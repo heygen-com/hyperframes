@@ -340,7 +340,6 @@ export async function decodeVideoThumbnail(
     return await decodeMissingFrames(request, signal, budgets, keyOf, resources, stored);
   } catch (error) {
     releaseDecodedResources(resources);
-    reportMediaFetchFailure(error);
     throw error;
   }
 }
@@ -362,7 +361,9 @@ async function decodeMissingFrames(
       budgets.thumbnailSourceIdleMs,
     );
   } catch (error) {
-    if (timedOut(signal)) reportMediaFetchFailure(timeoutWithoutProgress());
+    if (timedOut(signal) && !reportMediaFetchFailure(error)) {
+      reportMediaFetchFailure(timeoutWithoutProgress());
+    }
     throw error;
   }
   const framesBefore = source.progress.framesFromAnyJob;
@@ -410,6 +411,7 @@ async function decodeMissingFrames(
     return result;
   } catch (error) {
     source.release(isSourceFailure(error));
+    if (!signal.aborted) reportMediaFetchFailure(error);
     throw error;
   } finally {
     signal.removeEventListener("abort", releaseOnAbort);

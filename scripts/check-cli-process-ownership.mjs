@@ -31,8 +31,9 @@ export function listDirectProcessTermination(source, filename = "source.ts") {
   return issues;
 }
 
-// Each is the root of its own process: the CLI, the warm check process, and the check client in bin.
-const PROCESS_ROOTS = ["cli.ts", "warmCheck.ts", "warmCheckClient.ts"];
+// Each is the root of its own process: the CLI, the warm check process, the check client in bin, and the
+// stand-alone bundle of auto's offline steps.
+const PROCESS_ROOTS = ["cli.ts", "warmCheck.ts", "warmCheckClient.ts", "autoSteps.ts"];
 
 function listTypeScriptFiles(directory, roots) {
   // fallow-ignore-next-line complexity

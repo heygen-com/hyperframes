@@ -1,6 +1,5 @@
-// fallow-ignore-file code-duplication
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -22,7 +21,7 @@ const snapshotState = vi.hoisted(() => ({
   noFfmpeg: false,
 }));
 
-const spawned = vi.hoisted(() => ({ files: [] as string[] }));
+const spawned = vi.hoisted(() => ({ files: [] as string[], decodes: 0 }));
 
 vi.mock("../utils/cancellableProcess.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/cancellableProcess.js")>();
@@ -50,8 +49,9 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
     openSettledCompositionPage: snapshotState.openSettledPage,
     seekCompositionTimelineOnly: snapshotState.seek,
     settleCompositionSeek: snapshotState.settle,
-    runFfmpegOnce: (...args: Parameters<typeof actual.runFfmpegOnce>) =>
-      snapshotState.ffmpegTimesOut
+    runFfmpegOnce: (...args: Parameters<typeof actual.runFfmpegOnce>) => {
+      spawned.decodes += 1;
+      return snapshotState.ffmpegTimesOut
         ? Promise.resolve({ code: null, timedOut: true, stderr: "" })
         : snapshotState.ffmpegKilled
           ? Promise.resolve({ code: 255, timedOut: false, stderr: "" })
@@ -61,9 +61,16 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
                 timedOut: false,
                 stderr: "\nError while decoding stream #0:0\n",
               })
-            : actual.runFfmpegOnce(...args),
+            : actual.runFfmpegOnce(...args);
+    },
   };
 });
+
+vi.mock("../capture/renderTransitions.js", () => ({
+  drawTransitionsAsRender: async () => undefined,
+  onlyPreviewShowsTransitions: async () => false,
+  seekTransitions: async () => undefined,
+}));
 
 vi.mock("../utils/staticProjectServer.js", () => ({
   serveStaticProjectHtml: vi.fn(async () => ({
@@ -74,6 +81,7 @@ vi.mock("../utils/staticProjectServer.js", () => ({
 
 import snapshotCommand, {
   extractVideoFrameToBuffer,
+  createVideoFrameSource,
   decodeFramesInOnePass,
   extractVideoFrameOrWarn,
   probeContainingSourceFrameSeek,
@@ -91,6 +99,7 @@ import snapshotCommand, {
   tailFrameTime,
 } from "./snapshot.js";
 import type { PlannedFrame } from "./snapshotFrameBank.js";
+import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
 
 describe("formatSnapshotTimestamp", () => {
   it.each([
@@ -137,15 +146,10 @@ describe("tailFrameTime", () => {
 });
 
 describe("transparent snapshot capture", () => {
-  it("asks Chrome to retain the alpha channel in review PNGs", () => {
-    const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
-    expect(source).toContain('page.screenshot({ type: "png", omitBackground: true })');
-  });
-
   it("shoots each frame through the one-retry wrapper", () => {
     const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
-    expect(source).toContain(
-      'screenshotOnceMore(() => page.screenshot({ type: "png", omitBackground: true }))',
+    expect(source).toMatch(
+      /screenshotOnceMore\(\(\) =>\s*page\.screenshot\(\{ type: "png", omitBackground: true, optimizeForSpeed: true \}\)/,
     );
   });
 
@@ -162,7 +166,7 @@ describe("transparent snapshot capture", () => {
     const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
     expect(source).toContain("proxy: {");
     expect(source).toContain("autoProxy: args.proxy as boolean | undefined");
-    expect(source).toContain("serveCapturePage(projectDir, html, opts.autoProxy)");
+    expect(source).toContain("serveCapturePage(serveDir, html, opts.autoProxy)");
   });
 
   it("pairs every frame with the frame-exact reference frame under --against", () => {
@@ -213,19 +217,201 @@ describe("snapshot lint preflight", () => {
     }
   }
 
-  it("does not suggest a directory for a standalone file that is not index.html", async () => {
+  it("suggests snapshotting a standalone file that is not index.html directly", async () => {
     const output = await runEntryMismatch("compositions/card.html");
 
-    expect(output).toContain("compositions/card.html");
-    expect(output).not.toContain("hyperframes snapshot <project>/compositions");
-    expect(output).toContain("snapshot accepts project directories, not individual HTML files");
+    expect(output).toContain("hyperframes snapshot ./compositions/card.html");
+    expect(output).not.toContain("assets are self-contained under that directory");
   });
 
   it("suggests the reported index.html directory with the re-rooting caveat", async () => {
     const output = await runEntryMismatch("compositions/index.html");
 
-    expect(output).toContain("hyperframes snapshot <project>/compositions");
+    expect(output).toContain("hyperframes snapshot ./compositions");
     expect(output).toContain("assets are self-contained under that directory");
+  });
+});
+
+describe("snapshot of a single HTML file", () => {
+  function tree(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), "hf-snapshot-entry-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return root;
+  }
+
+  it("roots a file at the nearest ancestor project and keeps the file as the entry", () => {
+    const root = tree({
+      "p/index.html": "<html></html>",
+      "p/boards/a/board.html": "<html></html>",
+    });
+    try {
+      const target = resolveSnapshotTarget(join(root, "p/boards/a/board.html"));
+      expect(target.project.dir).toBe(join(root, "p"));
+      expect(target.entryFile).toBe(join(root, "p/boards/a/board.html"));
+      expect(entryPath(target.project.dir, target.entryFile!)).toBe("boards/a/board.html");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps index.html as the project entry while marking it as a single-file snapshot", () => {
+    const root = tree({ "p/index.html": "<html></html>" });
+    try {
+      const target = resolveSnapshotTarget(join(root, "p/index.html"));
+      expect(target).toEqual({
+        project: expect.objectContaining({ dir: join(root, "p") }),
+        singleFile: join(root, "p/index.html"),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([".git", "hyperframes.json"])(
+    "stops the upward walk at %s instead of an unrelated parent index.html",
+    (marker) => {
+      const root = tree({
+        "index.html": "<html></html>",
+        [`repo/${marker}`]: "{}",
+        "repo/boards/board.html": "<html></html>",
+      });
+      try {
+        const expected = marker === ".git" ? join(root, "repo/boards") : join(root, "repo");
+        expect(resolveSnapshotTarget(join(root, "repo/boards/board.html")).project.dir).toBe(
+          expected,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects a file that is not HTML as a usage error", () => {
+    const root = tree({ "notes.txt": "x" });
+    try {
+      expect(() => resolveSnapshotTarget(join(root, "notes.txt"))).toThrow(
+        expect.objectContaining({ name: "CliUsageError" }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("captures a static page once at 0s, but never a composition or a timed mode", () => {
+    expect(durationlessTimes(0, true, {})).toEqual([0]);
+    expect(durationlessTimes(0, false, {})).toBeUndefined();
+    expect(durationlessTimes(12, true, {})).toBeUndefined();
+    expect(durationlessTimes(0, true, { at: [2] })).toBeUndefined();
+    expect(durationlessTimes(0, true, { range: [0, 1] })).toBeUndefined();
+    expect(durationlessTimes(0, true, { composition: "intro" })).toBeUndefined();
+    expect(durationlessTimes(0, true, { review: true })).toBeUndefined();
+  });
+
+  async function runBoard(root: string, file: string, staticPage: boolean, output?: string) {
+    const evaluate = vi
+      .fn()
+      .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(staticPage)
+      .mockResolvedValue(true);
+    snapshotState.openSettledPage.mockResolvedValueOnce({
+      browser: { close: vi.fn(async () => undefined) },
+      page: { evaluate },
+      renderReadyTimedOut: false,
+    });
+    const lines: string[] = [];
+    const keep = (...parts: unknown[]) => void lines.push(parts.map(String).join(" "));
+    const log = vi.spyOn(console, "log").mockImplementation(keep);
+    const error = vi.spyOn(console, "error").mockImplementation(keep);
+    try {
+      await expect(
+        snapshotCommand.run?.({
+          args: { dir: join(root, file), ...(output ? { output } : {}) },
+        } as never),
+      ).rejects.toBeDefined();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    return lines.join("\n");
+  }
+
+  it("fails a composition root that lost its duration instead of shooting 0s", async () => {
+    const root = tree({
+      "index.html": "<html></html>",
+      "boards/broken.html": `<html><body><div data-composition-id="b"></div></body></html>`,
+    });
+    snapshotState.seek.mockClear();
+    try {
+      const output = await runBoard(root, "boards/broken.html", false, join(root, "out"));
+      expect(snapshotState.seek).not.toHaveBeenCalled();
+      expect(output).toContain("Could not determine composition duration");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("gives two boards in one project separate default run folders", async () => {
+    const root = tree({
+      "index.html": "<html></html>",
+      "boards/a.html": "<html><body>A</body></html>",
+      "boards/b.html": "<html><body>B</body></html>",
+    });
+    snapshotState.seek.mockClear();
+    try {
+      await runBoard(root, "boards/a.html", true);
+      await runBoard(root, "boards/b.html", true);
+      const runs = readdirSync(join(root, ".hyperframes/artifacts/snapshots"));
+      expect(new Set(runs).size).toBe(2);
+      expect(snapshotState.seek).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("bundles and seeks the board file, writing to its own run folder", async () => {
+    const root = tree({
+      "index.html": `<html><body><div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div></body></html>`,
+      "boards/plan.html": `<html><body><h1>Plan</h1></body></html>`,
+    });
+    const evaluate = vi
+      .fn()
+      .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(true);
+    snapshotState.openSettledPage.mockResolvedValueOnce({
+      browser: { close: vi.fn(async () => undefined) },
+      page: { evaluate },
+      renderReadyTimedOut: false,
+    });
+    snapshotState.openSettledPage.mockClear();
+    snapshotState.seek.mockClear();
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      lines.push(parts.map(String).join(" "));
+    });
+    try {
+      await expect(
+        snapshotCommand.run?.({
+          args: { dir: join(root, "boards/plan.html"), output: join(root, "out") },
+        } as never),
+      ).rejects.toBeDefined();
+      expect(snapshotState.openSettledPage).toHaveBeenCalledWith(
+        expect.stringContaining("<h1>Plan</h1>"),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(snapshotState.seek).toHaveBeenCalledWith(expect.anything(), 0, expect.anything());
+      expect(snapshotState.seek).toHaveBeenCalledTimes(1);
+      expect(lines.join("\n")).toContain("/boards/plan.html");
+    } finally {
+      log.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -767,6 +953,186 @@ describe("extractVideoFrameToBuffer", () => {
     },
   );
 
+  // Clips whose first seconds are read from the start, each with a zero or a pace that a shared pass could get wrong.
+  const encode = ["-c:v", "libx264", "-g", "10000", "-sc_threshold", "0", "-pix_fmt", "yuv420p"];
+  const uneven = "setpts='(N/25+0.013*mod(N\\,3))/TB'";
+  it.skipIf(noProbe).each([
+    { name: "with B-frames", file: "clip.mp4", args: encode },
+    {
+      name: "with uneven frames",
+      file: "clip.mp4",
+      args: ["-vf", uneven, "-fps_mode", "vfr", ...encode],
+    },
+    { name: "starting late", file: "clip.mkv", args: [...encode, "-output_ts_offset", "0.7"] },
+    { name: "in a transport stream", file: "clip.ts", args: encode },
+    { name: "trimmed", file: "clip.mp4", args: encode, trimmed: true },
+  ])("reads the first seconds of a clip $name in one pass as it would alone", async (clipOf) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-from-start-"));
+    try {
+      const run = (args: string[]) =>
+        execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...args]);
+      const made = join(dir, clipOf.file);
+      run(["-f", "lavfi", "-i", "testsrc2=d=5:r=25:s=320x180", ...clipOf.args, made]);
+      const clip = clipOf.trimmed ? join(dir, "trimmed.mp4") : made;
+      if (clipOf.trimmed) run(["-ss", "0.5", "-i", made, "-c", "copy", clip]);
+
+      const frames: PlannedFrame[] = [];
+      for (const time of [0, 0.02, 0.31, 1.7, 1.74, 3.9]) {
+        const plan = await probeContainingSourceFrameSeek(clip, time, false);
+        expect(plan?.seek, "read from the start").toBeUndefined();
+        frames.push({
+          time,
+          displayedPixels: 0,
+          holdLastFrame: false,
+          select: plan!.select!,
+          decodesFrom: 0,
+        });
+      }
+      const together = await decodeFramesInOnePass(clip, frames);
+      for (const [i, { time }] of frames.entries()) {
+        const alone = await extractVideoFrameToBuffer(clip, time);
+        expect(samePixels(together[i]!, alone!), `the frame at ${time}s`).toBe(true);
+      }
+      expect(new Set(together.map((png) => png.toString("base64"))).size).toBeGreaterThan(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(noProbe)("keeps the full size of a clip that grows sharper midway", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-sharper-"));
+    try {
+      for (const { name, size, from } of [
+        { name: "low.ts", size: "160x90", from: "0" },
+        { name: "high.ts", size: "640x360", from: "2" },
+      ]) {
+        const made = ["-f", "lavfi", "-i", `testsrc2=d=2:r=25:s=${size}`, ...encode];
+        const out = ["-output_ts_offset", from, join(dir, name)];
+        execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, ...out]);
+      }
+      const joined = ["low.ts", "high.ts"].map((name) => readFileSync(join(dir, name)));
+      writeFileSync(join(dir, "clip.ts"), Buffer.concat(joined));
+
+      const received: Buffer[] = [];
+      let serve = (_event: unknown): void => {};
+      const page = {
+        ...{ url: () => "http://localhost/", once: () => {} },
+        createCDPSession: async () => ({
+          on: (_name: string, handler: typeof serve) => (serve = handler),
+          send: async (_method: string, sent: { body?: string }) => {
+            if (sent.body) received.push(Buffer.from(sent.body, "base64"));
+          },
+        }),
+        evaluate: async (_script: unknown, items?: { dataUri?: string }[]) => {
+          for (const { dataUri: url } of items ?? [])
+            if (url) serve({ requestId: "1", request: { url } });
+          if (items) return [];
+          return [
+            {
+              ...{ id: "v", src: "http://localhost/clip.ts", loop: false, mediaStart: 0 },
+              ...{ authoredStart: 0, authoredDuration: 4, runtimeResolvedStart: 0, srcDuration: 4 },
+              ...{ defaultRate: 1, displayedSize: 600, devicePixelRatio: 1 },
+            },
+          ];
+        },
+      } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
+      const source = await createVideoFrameSource({
+        ...{ serveDir: dir, heldVideoIds: [], heldProbes: new Map(), duration: 4, fps: 25 },
+        warnings: [],
+      });
+      await source.paint(page, 3, [3]);
+      expect(received).toHaveLength(1);
+      expect(received[0]!.readUInt32BE(16), "the width in the PNG header").toBe(640);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(noProbe).each([
+    {
+      name: "says why a frame could not be drawn, and counts it as missing",
+      failsAt: 1,
+      missing: 1,
+    },
+    { name: "counts no frame as missing when only a later step fails", failsAt: 2, missing: 0 },
+  ])("$name", async ({ failsAt, missing }) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-not-drawn-"));
+    let calls = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const made = ["-f", "lavfi", "-i", "testsrc2=d=2:r=25:s=160x90", ...encode];
+      execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, join(dir, "clip.mp4")]);
+      const page = {
+        ...{ url: () => "http://localhost/", once: () => {} },
+        createCDPSession: async () => ({ on: () => {}, send: async () => {} }),
+        evaluate: async (_script: unknown, ...args: unknown[]) => {
+          if (args.length > 0 && ++calls === failsAt)
+            throw new Error("The source image cannot be decoded.");
+          if (args.length > 0) return [];
+          return [
+            {
+              ...{ id: "v", src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
+              ...{ authoredStart: 0, authoredDuration: 2, runtimeResolvedStart: 0, srcDuration: 2 },
+              ...{ defaultRate: 1, displayedSize: 160, devicePixelRatio: 1 },
+            },
+          ];
+        },
+      } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
+      const warnings: string[] = [];
+      const source = await createVideoFrameSource({
+        ...{ serveDir: dir, heldVideoIds: [], heldProbes: new Map(), duration: 2, fps: 25 },
+        warnings,
+      });
+      await source.paint(page, 1, [1]);
+      expect(warnings.join()).toContain("The source image cannot be decoded.");
+      expect(warn.mock.calls.join()).toContain("The source image cannot be decoded.");
+      expect(source.unread()).toBe(missing);
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(noProbe).each([
+    { name: "while it slowly grows on screen", shown: ["v"], decodes: 1 },
+    { name: "for a full picture over its own backdrop", shown: ["front", "back"], decodes: 2 },
+  ])("shares a clip's decodes $name", async ({ shown, decodes }) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-growing-"));
+    try {
+      const made = ["-f", "lavfi", "-i", "testsrc2=d=4:r=25:s=320x180", ...encode];
+      execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, join(dir, "clip.mp4")]);
+      let displayedSize = 400;
+      const page = {
+        ...{ url: () => "http://localhost/", once: () => {} },
+        createCDPSession: async () => ({ on: () => {}, send: async () => {} }),
+        evaluate: async (_script: unknown, ...args: unknown[]) => {
+          if (args.length > 0) return [];
+          displayedSize += 7;
+          return shown.map((id, i) => ({
+            ...{ id, src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
+            ...{ authoredStart: 0, authoredDuration: 4, runtimeResolvedStart: 0, srcDuration: 4 },
+            ...{ defaultRate: 1, displayedSize: displayedSize * (i + 1), devicePixelRatio: 1 },
+          }));
+        },
+      } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
+      const warnings: string[] = [];
+      let frames = 0;
+      const source = await createVideoFrameSource({
+        ...{ serveDir: dir, heldVideoIds: [], heldProbes: new Map(), duration: 4, fps: 25 },
+        warnings,
+        onFrame: () => (frames += 1),
+      });
+      const times = [0.3, 0.9, 1.6, 2.4, 3.2];
+      spawned.decodes = 0;
+      for (const [i, time] of times.entries()) await source.paint(page, time, times.slice(i));
+      expect(warnings).toEqual([]);
+      expect(frames).toBe(times.length * shown.length);
+      expect(spawned.decodes).toBeLessThanOrEqual(decodes);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(noProbe)(
     "probes a clip once for all the times asked of it, and plans each time as it would alone",
     async () => {
@@ -1133,6 +1499,9 @@ describe("extractVideoFrameToBuffer", () => {
   it.skipIf(noProbe)("selects frames in a TS whose timestamps start below zero", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-negative-"));
+    // The colour warning is said once per process, so another test may already have used it up.
+    vi.resetModules();
+    const { extractVideoFrameToBuffer } = await import("./snapshot.js");
     try {
       const clip = join(dir, "clip.ts");
       const quiet = ["-hide_banner", "-loglevel", "error"];
@@ -1495,13 +1864,15 @@ describe("snapshot composite recapture", () => {
 
   it("places recapture after frame injection and visibility sync, before final capture", () => {
     const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
-    const injection = source.indexOf("await injectVideoFramesBatch(page, updates)");
+    const injection = source.indexOf("await injectVideoFramesBatch(page, updates");
     const visibility = source.indexOf("await syncVideoFrameVisibility(", injection);
-    const recapture = source.indexOf("await recaptureSnapshotComposite(page)", visibility);
+    const paint = source.indexOf("await videoFrames.paint(page, time", visibility);
+    const recapture = source.indexOf("await recaptureSnapshotComposite(page)", paint);
     const finalCapture = source.indexOf('page.screenshot({ type: "png"', recapture);
     expect(injection).toBeGreaterThan(-1);
     expect(visibility).toBeGreaterThan(injection);
-    expect(recapture).toBeGreaterThan(visibility);
+    expect(paint).toBeGreaterThan(visibility);
+    expect(recapture).toBeGreaterThan(paint);
     expect(finalCapture).toBeGreaterThan(recapture);
   });
 });

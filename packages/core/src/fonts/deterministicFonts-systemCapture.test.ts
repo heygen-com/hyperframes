@@ -11,9 +11,10 @@
  * not served) so the resolver falls through to the system font path.
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { fontFormatHint, injectDeterministicFontFaces } from "./deterministicFonts.js";
+import * as systemFontLocator from "./systemFontLocator.js";
 
 // A font family that is NOT in FONT_ALIASES but exists on macOS as
 // /System/Library/Fonts/Supplemental/Impact.ttf. When Google Fonts
@@ -42,7 +43,12 @@ describe("system font capture — allowSystemFontCapture option", () => {
     expect(fontFormatHint("data:font/woff2;base64,AA==")).toBe("woff2");
   });
 
+  // The machine's own font folders are not read: how long they take depends on the host, not on this rule.
+  const lookups = () => vi.spyOn(systemFontLocator, "locateSystemFontVariants").mockReturnValue([]);
+  afterEach(() => vi.restoreAllMocks());
+
   it("does not attempt system font capture when allowSystemFontCapture is false", async () => {
+    const located = lookups();
     const html = makeHtml("NotARealFontFamilyForTest");
     const result = await injectDeterministicFontFaces(html, {
       fetchImpl: makeHttp400Fetch(),
@@ -50,19 +56,19 @@ describe("system font capture — allowSystemFontCapture option", () => {
     });
     // No @font-face injected — the font is unresolved.
     expect(result.includes("data-hyperframes-deterministic-fonts")).toBe(false);
+    expect(located).not.toHaveBeenCalled();
   });
 
+  // fails without the fix: it read the machine's font folders, which took over 5 s on a busy CI runner.
   it("defaults allowSystemFontCapture to true when omitted", async () => {
-    // Even without an explicit `allowSystemFontCapture`, the default is
-    // `true` (`options.allowSystemFontCapture !== false`). We test this
-    // with a non-existent font — the locator won't find it, so no
-    // @font-face is injected, but importantly we verify it doesn't throw.
+    const located = lookups();
     const html = makeHtml("ZZZDefinitelyNotInstalledAnywhere");
     const result = await injectDeterministicFontFaces(html, {
       fetchImpl: makeHttp400Fetch(),
       // allowSystemFontCapture intentionally omitted
     });
     expect(result.includes("data-hyperframes-deterministic-fonts")).toBe(false);
+    expect(located).toHaveBeenCalledWith("ZZZDefinitelyNotInstalledAnywhere", expect.anything());
   });
 });
 

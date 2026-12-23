@@ -26,6 +26,16 @@ function getWithHost(port: number, path: string, host: string): Promise<Answer> 
   });
 }
 
+const INERT_REFUSAL = {
+  "content-type": "text/plain; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "cross-origin-opener-policy": "same-origin",
+  "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+};
+
 describe("createFileServer Host and framing", () => {
   let projectDir: string;
   let server: FileServerHandle | undefined;
@@ -88,5 +98,49 @@ describe("createFileServer Host and framing", () => {
     const response = await fetch(`${url}/`);
     expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'self'");
     expect(response.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+  });
+
+  // fails without the fix: the page and its files were served whatever the query carried.
+  it.each(["/index.html?code=c&state=s", "/?code=c", "/style.css?state=s", "/missing.html?code=c"])(
+    "refuses %s as play and present do, on any Host",
+    async (path) => {
+      const { port } = await serve();
+      for (const host of [`127.0.0.1:${port}`, `rebound.example:${port}`]) {
+        const answer = await getWithHost(port, path, host);
+        expect(answer.status).toBe(404);
+        expect(answer.headers).toMatchObject(INERT_REFUSAL);
+        expect(answer.body).toBe("Not found");
+      }
+    },
+  );
+
+  it.each(["/index.html?codec=h264&statement=1", "/style.css?v=2", "/index.html?CODE=c"])(
+    "still serves %s",
+    async (path) => {
+      const { port } = await serve();
+      expect((await getWithHost(port, path, `127.0.0.1:${port}`)).status).toBe(200);
+    },
+  );
+});
+
+describe("createFileServer render seek settings", () => {
+  it("serves the seek settings of the render's config, not of the process environment", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+    writeFileSync(join(projectDir, "index.html"), "<!doctype html><html><body>page</body></html>");
+    const server = await createFileServer({
+      projectDir,
+      preHeadScripts: [],
+      headScripts: [],
+      captureOverrides: { strictBoundarySeek: true, seekStep: 0.01, seekOffsetFraction: 0.25 },
+    });
+    try {
+      const html = await (await fetch(`${server.url}/index.html`)).text();
+      expect(html).toContain('var __seekMode = "strict-boundary";');
+      expect(html).toContain("var __seekStep = 0.01;");
+      expect(html).toContain("var __seekOffsetFraction = 0.25;");
+    } finally {
+      server.close();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 });

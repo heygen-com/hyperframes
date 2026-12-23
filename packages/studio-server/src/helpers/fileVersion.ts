@@ -35,16 +35,20 @@ export function hashOfVersion(version: string): string | undefined {
   return /^"sha256:([0-9a-f]{64})"$/.exec(version)?.[1];
 }
 
-/** A validator from a file's inode, change time and size, or null while the change is under three
- * seconds old. Change time, not mtime: copy tools (`cp -p`, rsync, robocopy) set mtime back but not
- * ctime, which Node reads from NTFS ChangeTime on Windows. A same-size rewrite within one tick keeps
- * both, so only a settled file is tagged. */
+/** A file's inode, change time and size. Change time, not mtime: copy tools (`cp -p`, rsync,
+ * robocopy) set mtime back but not ctime, which Node reads from NTFS ChangeTime on Windows. */
+export function fileStatStamp(stat: { ino: number; ctimeMs: number; size: number }): string {
+  return [stat.ino, stat.ctimeMs, stat.size].map((n) => n.toString(36)).join("-");
+}
+
+/** A validator from {@link fileStatStamp}, or null while the change is under three seconds old: a
+ * same-size rewrite within one tick keeps both, so only a settled file may be revalidated. */
 export function settledFileTag(
   stat: { ino: number; ctimeMs: number; size: number },
   now = Date.now(),
 ): string | null {
   if (now - stat.ctimeMs < 3000) return null;
-  return [stat.ino, stat.ctimeMs, stat.size].map((n) => n.toString(36)).join("-");
+  return fileStatStamp(stat);
 }
 
 export function createWriteToken(requestToken?: string): string {

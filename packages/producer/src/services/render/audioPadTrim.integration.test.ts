@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getFfmpegBinary, muxVideoWithAudio } from "@hyperframes/engine";
 import { padOrTrimAudioToVideoFrameCount } from "./audioPadTrim.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -34,23 +35,13 @@ function measureLoudness(path: string): { integratedLufs: number; truePeakDbfs: 
   return { integratedLufs: Number(integrated), truePeakDbfs: Number(truePeak) };
 }
 
-const hasFfmpeg = (() => {
-  try {
-    execFileSync(getFfmpegBinary(), ["-version"], { stdio: "ignore" });
-    execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
-
-describe.skipIf(!hasFfmpeg)("audio pad real-media packet contract", () => {
+describe.skipIf(NO_FFMPEG)("audio pad real-media packet contract", () => {
   it("normalizes a tiny raw-ADTS pad without an oversized terminal packet", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-pad-"));
     dirs.push(dir);
     const input = join(dir, "input.aac");
     const output = join(dir, "normalized.m4a");
-    execFileSync("ffmpeg", [
+    execFileSync(FFMPEG, [
       "-hide_banner",
       "-loglevel",
       "error",
@@ -73,7 +64,7 @@ describe.skipIf(!hasFfmpeg)("audio pad real-media packet contract", () => {
       probeVideoFrameInfo: async () => ({ frameCount: 482, fpsNum: 30, fpsDen: 1 }),
       probeAudioInfo: async () => ({ durationSeconds: 16.04 }),
       runFfmpeg: async (args) => {
-        const p = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args]);
+        const p = spawnSync(FFMPEG, ["-hide_banner", "-loglevel", "error", ...args]);
         return { success: p.status === 0, error: p.stderr?.toString() };
       },
     });
@@ -83,7 +74,7 @@ describe.skipIf(!hasFfmpeg)("audio pad real-media packet contract", () => {
       packets?: Array<{ duration_time?: string }>;
     } = JSON.parse(
       execFileSync(
-        "ffprobe",
+        FFPROBE,
         [
           "-v",
           "error",
@@ -177,5 +168,118 @@ describe.skipIf(!hasFfmpeg)("audio pad real-media packet contract", () => {
     expect(
       Math.abs(deliveredLevel.integratedLufs - sourceLevel.integratedLufs),
     ).toBeLessThanOrEqual(3);
+  });
+
+  it("still probes unverified copy inputs and copies stream 0:a:0 on verified multi-stream copies", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-aac-copy-peak-"));
+    dirs.push(dir);
+    const ffmpeg = getFfmpegBinary();
+    const hotAac = join(dir, "hot.m4a");
+    const multiStream = join(dir, "multi.m4a");
+    const video = join(dir, "video.mp4");
+    const unverifiedOut = join(dir, "unverified.m4a");
+    const verifiedOut = join(dir, "verified.m4a");
+
+    const videoRes = spawnSync(ffmpeg, [
+      "-nostdin",
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=black:size=16x16:rate=30:duration=2",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      video,
+    ]);
+    expect(videoRes.status, videoRes.stderr?.toString()).toBe(0);
+
+    const hotRes = spawnSync(ffmpeg, [
+      "-nostdin",
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=1000:sample_rate=48000:duration=2,volume=18dB",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      hotAac,
+    ]);
+    expect(hotRes.status, hotRes.stderr?.toString()).toBe(0);
+    expect(measureLoudness(hotAac).truePeakDbfs).toBeGreaterThan(-1);
+
+    const unverified = await padOrTrimAudioToVideoFrameCount({
+      videoPath: video,
+      audioPath: hotAac,
+      outputPath: unverifiedOut,
+      probeVideoFrameInfo: async () => ({ frameCount: 60, fpsNum: 30, fpsDen: 1 }),
+      probeAudioInfo: async () => ({ durationSeconds: 2 }),
+    });
+    expect(unverified.success, unverified.error).toBe(true);
+    expect(unverified.operation).toBe("copy");
+    expect(unverified.audioLoweredDb).toBeGreaterThan(0);
+    expect(measureLoudness(unverifiedOut).truePeakDbfs).toBeLessThanOrEqual(-1);
+
+    const multiRes = spawnSync(ffmpeg, [
+      "-nostdin",
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:sample_rate=48000:duration=2,volume=-20dB",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=1000:sample_rate=48000:duration=2,volume=21dB,aformat=channel_layouts=stereo",
+      "-map",
+      "0:a",
+      "-map",
+      "1:a",
+      "-c:a",
+      "aac",
+      "-b:a:0",
+      "96k",
+      "-b:a:1",
+      "256k",
+      "-disposition:a:0",
+      "0",
+      "-disposition:a:1",
+      "default",
+      multiStream,
+    ]);
+    expect(multiRes.status, multiRes.stderr?.toString()).toBe(0);
+
+    const unmappedCopy = join(dir, "unmapped.m4a");
+    const unmappedRes = spawnSync(ffmpeg, [
+      "-nostdin",
+      "-v",
+      "error",
+      "-i",
+      multiStream,
+      "-c:a",
+      "copy",
+      "-y",
+      unmappedCopy,
+    ]);
+    expect(unmappedRes.status, unmappedRes.stderr?.toString()).toBe(0);
+    expect(measureLoudness(unmappedCopy).truePeakDbfs).toBeGreaterThan(-1);
+
+    const verified = await padOrTrimAudioToVideoFrameCount({
+      videoPath: video,
+      audioPath: multiStream,
+      outputPath: verifiedOut,
+      inputPeakVerified: true,
+      probeVideoFrameInfo: async () => ({ frameCount: 60, fpsNum: 30, fpsDen: 1 }),
+      probeAudioInfo: async () => ({ durationSeconds: 2 }),
+    });
+    expect(verified.success, verified.error).toBe(true);
+    expect(verified.operation).toBe("copy");
+    expect(measureLoudness(verifiedOut).truePeakDbfs).toBeLessThan(-30);
   });
 });

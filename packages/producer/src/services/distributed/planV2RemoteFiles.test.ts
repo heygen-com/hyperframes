@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { planV2WithPublisher } from "./planV2.js";
 import type { PlanV2ArtifactPublisher, PlanV2PublishBlob } from "./planV2Publisher.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
-const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
 const root = mkdtempSync(join(tmpdir(), "hf-plan-remote-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -32,12 +32,12 @@ class RecordingPublisher implements PlanV2ArtifactPublisher {
 }
 
 describe("plan v2 with a remote project file", () => {
-  it.skipIf(!HAS_FFMPEG)(
+  it.skipIf(NO_FFMPEG)(
     "probes the video by URL and publishes it by digest without reading it into the plan",
     async () => {
       const clip = join(root, "store", "clip.mp4");
       mkdirSync(join(root, "store"), { recursive: true });
-      const ffmpeg = spawnSync("ffmpeg", [
+      const ffmpeg = spawnSync(FFMPEG, [
         "-nostdin",
         "-v",
         "error",

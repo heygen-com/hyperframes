@@ -1,4 +1,6 @@
 import { appendFileSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 
 const env = process.env;
 function checkCredentials(headers) {
@@ -7,6 +9,16 @@ function checkCredentials(headers) {
     throw new Error("missing account header");
   if (env.HF_USAGE_HARNESS === "grok" && headers["X-XAI-Token-Auth"] !== "xai-grok-cli")
     throw new Error("missing Grok header");
+}
+
+// Logs every file the CLI opens through fs/promises, the way the usage reader opens a sign-in file.
+if (env.HF_USAGE_READS) {
+  const readFile = fsPromises.readFile;
+  fsPromises.readFile = (path, ...rest) => {
+    appendFileSync(env.HF_USAGE_READS, JSON.stringify(String(path)) + "\n");
+    return readFile(path, ...rest);
+  };
+  syncBuiltinESMExports();
 }
 
 globalThis.fetch = async (url, options) => {

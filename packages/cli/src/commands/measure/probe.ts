@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { makeOutputFolder } from "../../utils/outputFolder.js";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
+import { pathArg } from "../../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -43,7 +44,10 @@ const standardRate = (info: VideoInfo) =>
 
 const hasFilter = (name: string) =>
   new RegExp(`\\s${name}\\s`).test(
-    execFileSync(ffmpegBin(), ["-hide_banner", "-filters"], { windowsHide: true }).toString(),
+    execFileSync(ffmpegBin(), ["-hide_banner", "-filters"], {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).toString(),
   );
 
 /** A constant-rate SDR H.264 copy: what the measuring tools, diff and the render all read the same way. */
@@ -116,7 +120,7 @@ export function probeReport(video: string, normalizeTo?: string): object {
     notes,
     ...((info.vfr || info.hdr) && !made
       ? {
-          fix: `npx hyperframes measure probe ${video} --normalize <working-copy.mp4>`,
+          fix: `npx hyperframes measure probe ${pathArg(video) ?? "<video>"} --normalize <working-copy.mp4>`,
         }
       : {}),
   };

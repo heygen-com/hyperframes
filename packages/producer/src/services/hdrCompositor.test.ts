@@ -3,8 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ElementStackingInfo } from "@hyperframes/engine";
+import { encodePng } from "../../../engine/src/utils/alphaBlit.js";
 import {
+  type HdrCompositeContext,
   blitHdrVideoLayer,
+  drawPrecapturedFrame,
   sanitizeTransitionMeta,
   selectDomLayerShowIds,
 } from "./hdrCompositor.js";
@@ -129,6 +132,53 @@ describe("blitHdrVideoLayer", () => {
     },
   );
 
+  it.each([
+    { label: "at 2x", source: { playbackRate: 2 }, time: 1, frame: 60 },
+    // 97 frames at 24 fps is no whole number of 30 fps frames: 61 s in, 15 cycles have gone by.
+    { label: "in a loop", source: { loopSeconds: 97 / 24 }, time: 61, frame: 11 },
+    {
+      label: "in a 2x loop",
+      source: { loopSeconds: 97 / 24, playbackRate: 2 },
+      time: 61,
+      frame: 22,
+    },
+  ])("draws the frame the clip shows $label", async ({ source, time, frame }) => {
+    const leased: number[] = [];
+    const el = makeEl("v", { width: 2, height: 2, layoutWidth: 2, layoutHeight: 2, isHdr: true });
+    await blitHdrVideoLayer(
+      Buffer.alloc(24),
+      el,
+      time,
+      30,
+      new Map([
+        [
+          "v",
+          {
+            dir: "unused",
+            windows: {
+              totalFrames: 122,
+              lease: async (index: number) => {
+                leased.push(index);
+                return null;
+              },
+              close: () => {},
+            },
+            width: 2,
+            height: 2,
+            frameSize: 24,
+            frameCount: 122,
+            scratch: Buffer.alloc(24),
+            ...source,
+          },
+        ],
+      ]),
+      new Map([["v", 0]]),
+      2,
+      2,
+    );
+    expect(leased).toEqual([frame]);
+  });
+
   it("fails the render when a window cannot be extracted, instead of dropping the layer", async () => {
     const frameSize = 2 * 2 * 6;
     const source = {
@@ -183,5 +233,23 @@ describe("sanitizeTransitionMeta", () => {
     );
     expect(kept).toEqual([{ ...good, shader: "crossfade" }, good, good, good]);
     expect(sanitizeTransitionMeta({ length: 1 }, warn)).toEqual([]);
+  });
+});
+
+describe("drawPrecapturedFrame", () => {
+  it("refuses a precaptured frame of another size than the canvas", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-precaptured-"));
+    try {
+      writeFileSync(
+        join(dir, "frame_000000.png"),
+        encodePng(4, 2, new Uint8Array(4 * 2 * 4).fill(255)),
+      );
+      const ctx = { precapturedFramesDir: dir, width: 2, height: 2, compositeTransfer: "srgb" };
+      expect(() =>
+        drawPrecapturedFrame(ctx as unknown as HdrCompositeContext, 0, Buffer.alloc(2 * 2 * 6)),
+      ).toThrow("precaptured frame 0 is 4x2, the canvas 2x2");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

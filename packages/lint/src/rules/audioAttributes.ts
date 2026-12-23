@@ -10,6 +10,7 @@ const AUDIO_ATTRIBUTES: Record<AudioAttribute, { list: string; noun: string; ite
   "data-fx-chain": { list: "nodes", noun: "chain", item: "Node" },
 };
 const AUDIO_ATTRIBUTE_VERSION = 1;
+export const MAX_AUDIO_FX_CHAIN_NODES = 64;
 
 /**
  * Why the renderer would refuse an audio attribute's value before reading any lane or effect, or null when the
@@ -24,6 +25,9 @@ export function audioAttributeShapeError(attr: AudioAttribute, json: string): st
   }
   const entries = parsed[list];
   if (!Array.isArray(entries)) return `it is missing a \`${list}\` array`;
+  if (attr === "data-fx-chain" && entries.length > MAX_AUDIO_FX_CHAIN_NODES) {
+    return `chain has ${entries.length} nodes; at most ${MAX_AUDIO_FX_CHAIN_NODES} nodes are allowed`;
+  }
   for (const [i, entry] of entries.entries()) {
     const reason = entryShapeError(attr, item, i, entry);
     if (reason) return reason;

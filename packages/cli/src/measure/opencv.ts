@@ -34,6 +34,9 @@ const FILES: readonly PinnedFile[] = [
   },
 ];
 
+export const openCvFiles = (): { path: string; bytes: number }[] =>
+  FILES.map((file) => ({ path: join(OPENCV_DIR, file.name), bytes: file.bytes }));
+
 /** The parts of the OpenCV API the measuring tools use. */
 export interface Mat {
   rows: number;
@@ -118,7 +121,7 @@ function ensureOpenCv(onStatus?: (message: string) => void, signal?: AbortSignal
 
 let loaded: Promise<Cv> | null = null;
 
-/** opencv.js, ready to call, with the face models in its file system. Loaded once per process. */
+/** opencv.js, ready to call, with the face models in its file system. Tried once per process: a failure is kept too. */
 export function loadOpenCv(
   onStatus?: (message: string) => void,
   signal?: AbortSignal,
