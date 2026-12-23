@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { HYPERFRAMES_BROWSER_MARKER_ARG } from "@hyperframes/core/browser-marker";
 import { runRenderSetupWorker } from "./cancellableProcess.js";
-import { processIsAlive, terminateProcessTree, windowsProcessTreeKillArgs } from "./processTree.js";
+import { terminateProcessTree, windowsProcessTreeKillArgs } from "./processTree.js";
+import { startingParentAlive } from "./startingParent.js";
 import { processReadArgs } from "./windowsProcesses.js";
 
 export { windowsProcessTreeKillArgs };
@@ -104,9 +105,8 @@ function recordsToAncestors(pid: number, records: readonly ProcessRecord[]): Pro
 /** On macOS the whole chain with birth tokens from one ps; on Windows the direct parent; Linux walks /proc itself. */
 export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
   if (!Number.isInteger(pid) || pid <= 0 || process.platform === "linux") return [];
-  // Windows still names a parent that has ended.
   if (process.platform === "win32")
-    return processIsAlive(process.ppid) ? [{ pid: process.ppid, identity: "" }] : [];
+    return startingParentAlive() ? [{ pid: process.ppid, identity: "" }] : [];
   try {
     const output = execFileSync("ps", ["-axo", "pid=,ppid=,lstart="], {
       encoding: "utf8",
