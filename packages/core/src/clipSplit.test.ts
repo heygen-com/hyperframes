@@ -270,6 +270,16 @@ describe("splitting a clip that CSS animates", () => {
     expect(cut(`${STAGGER} ${css}`, beside(part)).text).not.toContain("-1.3s");
   });
 
+  it.each([
+    ["its own style", "", `<i class="w" style="animation-delay: .2s"></i>`],
+    ["a rule the split does not copy", ".w + .w { animation-delay: .2s; }", `<i class="w"></i>`],
+  ])("leaves a rule as written when one of its parts takes its delay from %s", (_, css, part) => {
+    const animated = `[data-hf-id="hf-a"] .w { animation: k 3s both; } ${css}`;
+    const html = `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="w"></i>${part}</div>`;
+    expect(cut(animated, html).text).not.toContain("-1.5s");
+    expect(cut(animated.replace(css, ""), html.replace(part, "")).text).toContain("-1.5s");
+  });
+
   it("moves that delay when every part it styles plays on", () => {
     expect(cut(STAGGER, beside("")).text).toContain("animation-delay: -1.3s");
   });
