@@ -5,7 +5,7 @@ import { adoptShadowStyles, createCompositionIframe, scaleIframeToFit } from "./
 import { DirectTimelineClock } from "./direct-timeline-clock.js";
 import { ParentMediaManager } from "./parent-media.js";
 import type { ParentAudio } from "./parent-audio.js";
-import { isWebKit } from "@hyperframes/core/runtime/media-clock";
+import { isMutedForVolume, isWebKit } from "@hyperframes/core/runtime/media-clock";
 import { isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
 import { handleRuntimeMessage, type MessageHandlerCallbacks } from "./runtime-message-handler.js";
@@ -1131,7 +1131,7 @@ class HyperframesPlayer extends HTMLElement {
     const iframeDoc = this._getSameOriginIframeDocument();
     if (!iframeDoc) return;
     for (const el of iframeDoc.querySelectorAll("video, audio")) {
-      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted;
+      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted || isMutedForVolume(el);
     }
   }
 
@@ -1514,7 +1514,7 @@ class HyperframesPlayer extends HTMLElement {
 
   private _onMessage(e: MessageEvent) {
     // The iframe window outlives its documents: a late composition message must not reach a video.
-    if (this._videoSource || this.probe.failed) return;
+    if (this._videoSource || this.probe.failed || this.probe.showsLeftPage) return;
     if (e.source !== this.iframe.contentWindow) return;
     if (this._fromLeftDocument(e)) return;
     const data = e.data as Record<string, unknown> | undefined;
@@ -2056,6 +2056,7 @@ class HyperframesPlayer extends HTMLElement {
     const askAgain = this._timelineHeldForLoad;
     this._awaitingLoad = false;
     this._timelineHeldForLoad = false;
+    this.probe.loadedBeforeRuntime(askAgain);
     const doc = this._getSameOriginIframeDocument();
     if (this._ready && doc === this._readyDocument) {
       // Its asset wait scanned at DOMContentLoaded; a script may have added first-frame media since.

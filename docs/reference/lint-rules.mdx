@@ -285,7 +285,7 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 ## Document, CSS and scripts
 
-Sources: `packages/lint/src/rules/core.ts` and `packages/lint/src/rules/rootPaths.ts`.
+Sources: `packages/lint/src/rules/core.ts`, `packages/lint/src/rules/rootPaths.ts` and `packages/lint/src/rules/sandboxedReads.ts`.
 
 ### `import_map_invalid`
 
@@ -298,6 +298,12 @@ Sources: `packages/lint/src/rules/core.ts` and `packages/lint/src/rules/rootPath
 **Warning.** A literal root-relative path in `fetch()`, `new URL()`, or a linked stylesheet can resolve during render but miss the project subpath in Studio preview.
 
 **Fix:** Make the path relative to the file that resolves it. For example, use `data/words.json` from the project entry page or `../assets/bg.png` from `styles/main.css`.
+
+### `sandboxed_preview_read`
+
+**Warning.** A script reads `localStorage`, `sessionStorage`, `document.cookie`, or a property of the page around the film, such as `window.parent.document`. Studio's preview keeps the film apart from that page, so the read throws a `SecurityError` and stops the script. Render still works. A read inside `try` with a `catch` is not reported, nor is one in a function that is only called from inside such a `try`, nor one in a callback of a promise chain that ends in `.catch()`. Each kind of read is reported once per file, so check for others of the same kind.
+
+**Fix:** Keep the value in a JavaScript variable, because a film starts fresh each time it plays. For a setting or a value from outside, declare it in `data-composition-variables` and read it with `window.__hyperframes.getVariables()`. To send a message to the page around the film, use `window.parent.postMessage()`, which is allowed. If the film can do without the value, wrap the read in `try`/`catch` with a fallback.
 
 ### `host_missing_composition_id`
 

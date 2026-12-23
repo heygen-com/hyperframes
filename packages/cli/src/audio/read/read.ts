@@ -44,6 +44,7 @@ import {
 } from "./types.js";
 import { voiceFromActivity, voiceFromWords, type TimedWord } from "./voice.js";
 import { refusePlaylistLeavingItsFolder } from "../../utils/playlistInput.js";
+import { pathArg } from "../../utils/shellArg.js";
 
 export interface ReadOptions {
   /** Where analyses and stems are kept, normally the project's `.hyperframes/read-audio`. */
@@ -327,7 +328,8 @@ function onlyThe(stems: readonly AudibleStem[], music: Music): Music {
   };
 }
 
-const transcribeHint = (file: string) => `run hyperframes transcribe ${file} and pass --transcript`;
+const transcribeHint = (file: string) =>
+  `run hyperframes transcribe ${pathArg(file) ?? "<file>"} and pass --transcript`;
 
 async function described(
   stemPaths: Record<string, string>,

@@ -5,6 +5,7 @@ import { serializeStudioFileMutations } from "./studioFileMutationCoordinator";
 import { createStudioSaveHttpError, type StudioToastFailure } from "./studioSaveDiagnostics";
 import { studioApiFetch } from "./studioApiFetch";
 import type { PatchTarget } from "./sourcePatcher";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 export type EditContextTarget = HistoryTarget;
 
@@ -29,6 +30,7 @@ export interface RecordEditInput {
   coalesceMs?: number;
   files: Record<string, { before: string; after: string }>;
   created?: string[];
+  editIds: StudioEditIds;
 }
 
 export interface DomEditCommitBaseParams {
@@ -53,21 +55,9 @@ interface SaveProjectFilesWithHistoryInput {
   readFile: (path: string) => Promise<string>;
   writeFile: ProjectFileWriter;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
-  /**
-   * What a path holds ON DISK right now, when that is not the same as the
-   * history's "before".
-   *
-   * The two are normally one value, so the write's optimistic-concurrency
-   * expectation was taken straight from the undo baseline. They come apart when
-   * a server-side mutation has already written part of the edit: deleting a clip
-   * POSTs `remove-element`, which rewrites the file, and only then saves the
-   * duration shrink — expecting the pre-delete content it read at the start. The
-   * server had moved the file on, so the write was refused as a conflict, the
-   * save queue paused, and the clip stayed on the timeline until a reload.
-   *
-   * Undo still restores `before`; this only says what to expect on disk.
-   */
+  // What a path holds on disk when a server rewrite already moved it past the history's "before".
   diskContent?: Record<string, string>;
+  editIds: StudioEditIds;
 }
 
 export async function readProjectFileContent(pid: string, path: string): Promise<string> {
@@ -92,10 +82,7 @@ export async function saveProjectFilesWithHistory(
   );
 }
 
-/**
- * A server-side rewrite and its undo entry, holding the file's queue from the read to the history write.
- * `rewrite` returns what the server left on disk (and the edit's final content if it goes further), or null.
- */
+// `rewrite` returns what the server left on disk (and the edit's final content if it goes further), or null.
 export async function saveServerRewriteWithHistory(input: {
   projectId: string;
   path: string;
@@ -105,6 +92,7 @@ export async function saveServerRewriteWithHistory(input: {
   writeFile: ProjectFileWriter;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
   rewrite: (original: string) => Promise<{ disk: string; after?: string } | null>;
+  editIds: StudioEditIds;
 }): Promise<boolean> {
   const { projectId, path, writeFile } = input;
   return serializeStudioFileMutations(writeFile, [path], async () => {
@@ -116,6 +104,7 @@ export async function saveServerRewriteWithHistory(input: {
       files: { [path]: () => result.after ?? result.disk },
       readFile: async () => original,
       diskContent: { [path]: result.disk },
+      editIds: input.editIds,
     });
     return true;
   });
@@ -131,6 +120,7 @@ export async function writeProjectFilesWithHistoryInQueue({
   writeFile,
   recordEdit,
   diskContent,
+  editIds,
 }: SaveProjectFilesWithHistoryInput): Promise<string[]> {
   const snapshots: Record<string, { before: string; after: string }> = {};
   for (const [path, build] of Object.entries(files)) {
@@ -157,6 +147,7 @@ export async function writeProjectFilesWithHistoryInQueue({
       coalesceMs,
       ...(targets?.length && { targets }),
       files: snapshots,
+      editIds,
     });
   } catch (error) {
     try {

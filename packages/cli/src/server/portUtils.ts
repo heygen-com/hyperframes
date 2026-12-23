@@ -272,6 +272,7 @@ export interface ActiveServer {
   browserGpuMode?: BrowserGpuMode;
   /** The server answered this user's preview-token challenge, so it is a preview this user started. */
   proven?: boolean;
+  isViteStudio?: boolean;
 }
 
 /**
@@ -393,6 +394,7 @@ function identityFrom(
     version: config.version,
     browserGpuMode: config.browserGpuMode,
     proven: config.proven === true,
+    isViteStudio: config.serverBuildSignature === null,
   };
 }
 

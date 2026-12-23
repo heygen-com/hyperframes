@@ -4,7 +4,10 @@
 import type { PlaybackAdapter } from "./playbackTypes";
 import { inspectStudioRuntimeMessage, postRuntimeControlMessage } from "./runtimeProtocol";
 import { previewFrameOpaque } from "./previewChannel";
-import { STUDIO_PREVIEW_ERROR_MESSAGE } from "@hyperframes/core/studio-preview-mark";
+import {
+  refusedPreviewStatus,
+  STUDIO_PREVIEW_ERROR_MESSAGE,
+} from "@hyperframes/core/studio-preview-mark";
 
 interface PlaybackMirror {
   iframe: HTMLIFrameElement;
@@ -24,12 +27,23 @@ interface PlaybackMirror {
   timelinePosted: boolean;
   loaded: boolean;
   furthestStep: number;
-  firstErrorFrom: string | null;
+  firstErrorFrom: PreviewErrorOrigin | null;
+  refused: PreviewRefusal | null;
+}
+
+export interface PreviewRefusal {
+  message: string;
+  retryAfterS: number | undefined;
 }
 
 // The words Studio reads from the flags of a page it can open (`shadowPagePhase`); "player" ends start-up.
 const PAGE_STEPS = ["scripts-waiting", "no-player", "startup-error", "player"] as const;
-const ERROR_ORIGINS = new Set(["runtime", "project", "studio", "unknown"]);
+const ERROR_ORIGINS = ["runtime", "project", "studio", "unknown"] as const;
+export type PreviewErrorOrigin = (typeof ERROR_ORIGINS)[number];
+
+export function previewErrorOrigin(named: unknown): PreviewErrorOrigin | null {
+  return ERROR_ORIGINS.find((origin) => origin === named) ?? null;
+}
 
 const SEEK_CONFIRM_MS = 500;
 // A post without fps metadata is matched within half a frame of the lowest frame rate a film may use.
@@ -59,6 +73,7 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
       loaded: false,
       furthestStep: -1,
       firstErrorFrom: null,
+      refused: null,
     };
     mirrors.set(frame, mirror);
   }
@@ -69,6 +84,7 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
 /** Starts mirroring a preview frame Studio built; call it before the frame loads. */
 export function watchPreviewFrame(iframe: HTMLIFrameElement): void {
   const mirror = mirrorOf(iframe);
+  if (mirror) mirror.refused = null;
   if (mirror) iframe.addEventListener("load", () => void (mirror.loaded = true), { once: true });
 }
 
@@ -92,7 +108,31 @@ export function previewPageStep(
   return step === "player" ? null : step;
 }
 
-export function previewFirstErrorFrom(iframe: HTMLIFrameElement): string | null {
+const refusedListeners = new Set<(iframe: HTMLIFrameElement, refusal: PreviewRefusal) => void>();
+
+export function previewRefusalFrom(iframe: HTMLIFrameElement): PreviewRefusal | null {
+  const frame = iframe.contentWindow;
+  return (frame && mirrors.get(frame)?.refused) ?? null;
+}
+
+export function onFrameRefused(
+  listener: (iframe: HTMLIFrameElement, refusal: PreviewRefusal) => void,
+): () => void {
+  refusedListeners.add(listener);
+  return () => void refusedListeners.delete(listener);
+}
+
+function mirrorRefusal(mirror: PlaybackMirror, message: Record<string, unknown>) {
+  const text = message.message;
+  if (typeof text !== "string" || refusedPreviewStatus(text) === null) return;
+  const after = message.retryAfter;
+  const retryAfterS =
+    typeof after === "number" && Number.isFinite(after) && after >= 0 ? after : undefined;
+  mirror.refused = { message: text, retryAfterS };
+  for (const listener of refusedListeners) listener(mirror.iframe, mirror.refused);
+}
+
+export function previewFirstErrorFrom(iframe: HTMLIFrameElement): PreviewErrorOrigin | null {
   const frame = iframe.contentWindow;
   return (frame && mirrors.get(frame)?.firstErrorFrom) ?? null;
 }
@@ -261,11 +301,10 @@ function mirrorPost(mirror: PlaybackMirror, message: Record<string, unknown>, fp
 function mirrorStartup(mirror: PlaybackMirror, message: Record<string, unknown>) {
   if (message.type === "page-step") reachStep(mirror, message.step as (typeof PAGE_STEPS)[number]);
   else if (message.type === "ready") reachStep(mirror, "player");
-  else if (
-    message.type === STUDIO_PREVIEW_ERROR_MESSAGE &&
-    ERROR_ORIGINS.has(message.origin as string)
-  )
-    mirror.firstErrorFrom ??= message.origin as string;
+  else if (message.type === STUDIO_PREVIEW_ERROR_MESSAGE) {
+    mirror.firstErrorFrom ??= previewErrorOrigin(message.origin);
+    mirrorRefusal(mirror, message);
+  }
 }
 
 function studioPreviewMirror(event: MessageEvent): PlaybackMirror | undefined {

@@ -1,6 +1,7 @@
 import { trackKeyframeUsage } from "../utils/keyframeUsage";
 // fallow-ignore-file code-duplication
 // Add/remove operation-family transaction shapes stay parallel until SDK graduation.
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback } from "react";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import type { Composition } from "@hyperframes/sdk";
@@ -90,6 +91,7 @@ export function useGsapKeyframeOps({
       property: string,
       value: number | string,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       const sourceFile = selection.sourceFile || activeCompPath || "index.html";
       const mutation = {
         type: "add-keyframe",
@@ -97,7 +99,7 @@ export function useGsapKeyframeOps({
         percentage,
         properties: { [property]: value },
       };
-      void executeOptimisticKeyframeCacheUpdate({
+      return executeOptimisticKeyframeCacheUpdate({
         sourceFile,
         elementId: selection.id,
         // Merge into an existing keyframe at this percentage rather than
@@ -145,7 +147,7 @@ export function useGsapKeyframeOps({
               return;
             }
           }
-          await commitMutation(selection, mutation, {
+          await commit(selection, mutation, {
             label: `Add keyframe at ${percentage}%`,
             keyframeProperty: property,
             softReload: true,
@@ -166,6 +168,7 @@ export function useGsapKeyframeOps({
       properties: Record<string, number | string>,
       commitOverrides?: Partial<CommitMutationOptions>,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       if (sdkSession && sdkDeps) {
         const sourceFile = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkGsapKeyframePersist(
@@ -183,7 +186,7 @@ export function useGsapKeyframeOps({
           return;
         }
       }
-      return commitMutation(
+      return commit(
         selection,
         { type: "add-keyframe", animationId, percentage, properties },
         {
@@ -203,9 +206,10 @@ export function useGsapKeyframeOps({
       percentage: number,
       commitOverrides?: Partial<CommitMutationOptions>,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       const sourceFile = selection.sourceFile || activeCompPath || "index.html";
       const mutation = { type: "remove-keyframe", animationId, percentage };
-      void executeOptimisticKeyframeCacheUpdate({
+      return executeOptimisticKeyframeCacheUpdate({
         sourceFile,
         elementId: selection.id,
         apply: (prev) => ({
@@ -235,7 +239,7 @@ export function useGsapKeyframeOps({
           const commitOptions = commitOverrides?.skipReload
             ? { label, ...commitOverrides }
             : { label, softReload: true, ...commitOverrides };
-          await commitMutation(selection, mutation, commitOptions);
+          await commit(selection, mutation, commitOptions);
         },
       }).catch((error) => {
         trackGsapSaveFailure(error, selection, mutation, `Remove keyframe at ${percentage}%`);
@@ -251,6 +255,7 @@ export function useGsapKeyframeOps({
       fromPercentage: number,
       toPercentage: number,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       const mutation = { type: "move-keyframe", animationId, fromPercentage, toPercentage };
       // No SDK persist helper exists for retime — server path only. The post-commit
       // updateKeyframeCacheFromParsed re-keys the diamond from the fresh parse, so no
@@ -258,7 +263,7 @@ export function useGsapKeyframeOps({
       // duplicate that math). softReload mirrors remove-keyframe.
       try {
         let changed = false;
-        await commitMutation(selection, mutation, {
+        await commit(selection, mutation, {
           label: `Move keyframe to ${toPercentage}%`,
           softReload: true,
           onResult: (result) => {
@@ -282,6 +287,7 @@ export function useGsapKeyframeOps({
       duration: number,
       pctRemap: Array<{ from: number; to: number }>,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       const mutation = {
         type: "resize-keyframed-tween",
         animationId,
@@ -294,7 +300,7 @@ export function useGsapKeyframeOps({
       // softReload re-keys the diamonds from the fresh parse (mirrors moveKeyframe).
       try {
         let changed = false;
-        await commitMutation(selection, mutation, {
+        await commit(selection, mutation, {
           label: "Retime keyframe (resize tween)",
           softReload: true,
           onResult: (result) => {
@@ -318,6 +324,7 @@ export function useGsapKeyframeOps({
       duration?: number,
       commitOverrides: Partial<CommitMutationOptions> = { softReload: true },
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkGsapConvertToKeyframesPersist(
@@ -334,7 +341,7 @@ export function useGsapKeyframeOps({
           return;
         }
       }
-      return commitMutation(
+      return commit(
         selection,
         // `duration` only applies when the target is a static `set` (which has
         // none) — it spans the converted keyframes across the element's clip.
@@ -352,6 +359,7 @@ export function useGsapKeyframeOps({
       action: "remove_all" | "reset" = "remove_all",
       telemetry = true,
     ): Promise<boolean> => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       const targetPath = selection.sourceFile || activeCompPath || "index.html";
       // A class/descendant selector can resolve a live element whose selection
       // deliberately has no id. The cache is still keyed by that DOM id.
@@ -375,7 +383,7 @@ export function useGsapKeyframeOps({
         }
       }
       let changed = false;
-      await commitMutationSafely(
+      await commit(
         selection,
         { type: "remove-all-keyframes", animationId },
         {

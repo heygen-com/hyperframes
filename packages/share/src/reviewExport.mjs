@@ -54,7 +54,11 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  * @typedef {VersionHooks & { projectPath: string, title: string, client: ReviewClient, put?: typeof putFile,
  *   sleep?: (ms: number) => Promise<void>, probe?: (file: string) => Promise<VideoFacts | null>, now?: () => number,
  *   projectId?: string | null, filesForExport?: FilesForRender, fromReview?: FromReview | null,
- *   allowPending?: boolean, requireSource?: boolean, omitSource?: boolean }} VersionRequest */
+ *   allowPending?: boolean, requireSource?: boolean, omitSource?: boolean,
+ *   extendExportBody?: ExtendExportBody | null }} VersionRequest */
+
+/** `extendExportBody`: called once on a new create body; its result is stored with the pending body, so retries resend it.
+ * @typedef {(body: ExportRequest, context: { projectPath: string, projectId: string }) => Promise<object | null | undefined> | object | null | undefined} ExtendExportBody */
 
 /** The snapshot of `rendered`, the project as the export was rendered; null when the folder is not that render.
  * @typedef {(projectPath: string, rendered: string | null) => Promise<import("./types/reviewWire.js").SnapshotRef | null>}
@@ -80,8 +84,8 @@ const WATCH_MS = 15 * 60_000;
 /** A held video waits on a person at HeyGen, which the sentence says can take up to a day: it is watched that long,
  * at SLOW_POLL_MS, while its project stays open. */
 const HELD_WATCH_MS = 24 * 60 * 60_000;
-/** The backend's limits, checked before hashing or uploading anything. */
-const MAX_BYTES = 2 * 1024 ** 3;
+/** Largest video file addVersion accepts, in bytes: the backend limit. */
+export const MAX_REVIEW_EXPORT_BYTES = 3 * 1024 ** 3;
 const MAX_SECONDS = 30 * 60;
 
 const run$ = runFile;
@@ -319,7 +323,8 @@ async function exportSource(dir, title, probe, filesForExport, requireSource) {
   if (!latest || (await sourceOf(dir, await projectFingerprint(dir))) !== "ready")
     return { failure: local("Export an MP4 of the project as it is now first.") };
   const { size } = await stat(latest.path);
-  if (size > MAX_BYTES) return { failure: said(new ReviewFailed(400, "export_too_large")) };
+  if (size > MAX_REVIEW_EXPORT_BYTES)
+    return { failure: said(new ReviewFailed(400, "export_too_large")) };
   const facts = await probe(latest.path);
   if (!facts) return { failure: local("Couldn't read this video. Export it again.") };
   if (facts.duration > MAX_SECONDS)
@@ -463,7 +468,7 @@ async function sendCreate(r, id, pending, kept) {
 /** @param {ReviewSent | undefined} mark */
 const cleanupOnly = (mark) => mark && { since: mark.since };
 
-/** Bytes sent, reported when the whole percent moves, not per chunk (a 2 GiB file is ~32k chunks).
+/** Bytes sent, reported when the whole percent moves, not per chunk (a 3 GiB file is ~48k chunks).
  * @param {number} size @param {(progress: ReviewExportProgress) => void} report */
 function uploadReporter(size, report) {
   let shown = -1;
@@ -681,6 +686,48 @@ async function alreadyUploaded(client, id, state, body) {
     return false;
   return (await client.project(id)).latest_ready_version_id === last.versionId;
 }
+/** Keys the host may never add: every `ExportRequest` key (keep in step with the type), plus prototype keys. */
+const RESERVED_BODY_KEYS = Object.freeze(
+  new Set([
+    "client_operation_id",
+    "title_snapshot",
+    "coordinate_width",
+    "coordinate_height",
+    "duration_seconds",
+    "render_settings",
+    "source_revision_id",
+    "source_fingerprint",
+    "local_upload",
+    "snapshot",
+    "from_review",
+    "__proto__",
+    "constructor",
+    "prototype",
+  ]),
+);
+const MAX_EXPORT_BODY_EXTRAS_BYTES = 16 * 1024;
+
+/** Only a new body is extended: a replayed pending body already carries what the host added, and must go out as stored.
+ * Extras are round-tripped through JSON so what is stored is what is sent; reserved keys are always dropped.
+ * @param {Required<VersionRequest>} r @param {NonNullable<VersionRecord["pending"]>} pending @param {string} id */
+async function extendedPending(r, pending, id) {
+  if (!r.extendExportBody) return pending;
+  const extras = await r.extendExportBody(structuredClone(pending.body), {
+    projectPath: r.projectPath,
+    projectId: id,
+  });
+  if (extras == null) return pending;
+  if (typeof extras !== "object" || Array.isArray(extras))
+    throw new TypeError("extendExportBody must return an object, null or undefined");
+  const text = JSON.stringify(extras);
+  if (Buffer.byteLength(text, "utf8") > MAX_EXPORT_BODY_EXTRAS_BYTES)
+    throw new Error(`extendExportBody result is over ${MAX_EXPORT_BODY_EXTRAS_BYTES} bytes`);
+  const added = Object.fromEntries(
+    Object.entries(JSON.parse(text)).filter(([key]) => !RESERVED_BODY_KEYS.has(key)),
+  );
+  return { ...pending, body: { ...added, ...pending.body } };
+}
+
 /** @param {Required<VersionRequest>} r @param {(progress: ReviewExportProgress) => void} report
  * @param {{file: string, body: ExportRequest}} source @param {string} id @param {VersionRecord} state */
 async function sendVersion(r, report, source, id, state) {
@@ -688,6 +735,7 @@ async function sendVersion(r, report, source, id, state) {
   let pending = await bindRenderKey(bodyToSend(state, source.body, id), r.projectPath);
   const sourceConflict = pendingSourceConflict(r, pending, source.body);
   if (sourceConflict) return local(sourceConflict);
+  if (pending.body === source.body) pending = await extendedPending(r, pending, id);
   await writeState(r.projectPath, (state = { ...state, pending, failure: null }));
   try {
     const answer = await createdExport(r, id, pending, (next) =>
@@ -775,6 +823,7 @@ export async function addVersion(request) {
     fromReview: null,
     requireSource: false,
     omitSource: false,
+    extendExportBody: null,
     onAdded: () => {},
     ...request,
     projectId: request.projectId ?? null,

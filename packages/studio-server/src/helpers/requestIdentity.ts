@@ -191,6 +191,28 @@ export function proxyWorkFromAnotherSite(headers: {
   return !headers.host || !refererNamesHost(headers.referer, headers.host);
 }
 
+export function urlHost(url: string): string | undefined {
+  try {
+    return new URL(url).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function urlScheme(url: string): string | undefined {
+  try {
+    return new URL(url).protocol.replace(/:$/, "") || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export const siteHeadersOf = (request: Request) => ({
+  fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
+  host: request.headers.get("host") ?? urlHost(request.url),
+  referer: request.headers.get("referer") ?? undefined,
+});
+
 export function documentFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;
@@ -200,7 +222,7 @@ export function documentFromAnotherSite(headers: {
   return !refererNamesHost(headers.referer, headers.host);
 }
 
-function firstForwarded(value: string | undefined): string | undefined {
+export function firstForwarded(value: string | undefined): string | undefined {
   const first = value?.split(",")[0]?.trim();
   return first === "" ? undefined : first;
 }

@@ -280,6 +280,16 @@ function frameSampler() {
   };
   const historyAt = (at) =>
     rec.history.findLast((h) => h.at <= at) ?? { pointer: null, down: false };
+  // Where this drag's pointer was one step before `at`; a slow frame can paint that step though none sampled it.
+  const stepBehind = (at) => {
+    const now = historyAt(at);
+    const last = rec.history.lastIndexOf(now);
+    for (let i = last; i >= 0 && rec.history[i].down; i--) {
+      const { pointer } = rec.history[i];
+      if (pointer[0] !== now.pointer[0] || pointer[1] !== now.pointer[1]) return pointer;
+    }
+    return null;
+  };
   // Studio's outlines as this page painted them at a push's stamp, read like the pointer: by time.
   const overlaysAt = (at) => rec.overlayHistory.findLast((o) => o.at <= at)?.shown ?? {};
   const overlays = () => {
@@ -312,6 +322,7 @@ function frameSampler() {
         t: at - performance.timeOrigin,
         pointer,
         down,
+        behind: stepBehind(at),
         root: lift(rootBox),
         ...(l.styles && {
           quad: lift(box),
@@ -512,7 +523,8 @@ export function scoreTeleport(gesture, samples) {
           : (t.allowed.at(-1) ?? t.implied(pointer(s)));
       const want = released ? t.release : t.implied(pointer(s));
       if (!released) t.allowed.push(want);
-      const places = released ? [t.release] : t.allowed;
+      const behind = s.behind ? [t.implied(s.map.toComp(s.behind))] : [];
+      const places = released ? [t.release] : [...t.allowed, ...behind];
       const off = Math.min(...places.map((a) => dist(g, a)));
       // Lag is not a jump: a box that catches up after lagging frames may move all the pointer travel it owes.
       const owed = (t.prev?.owed ?? 0) + (t.prev ? dist(want, t.prev.want) : 0);

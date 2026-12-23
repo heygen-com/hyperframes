@@ -101,6 +101,25 @@ it("opens the text on a double press whose first press the host took, when the h
   await vi.waitFor(() => expect(editable("title")).toBe("true"));
 });
 
+it("leaves Enter to an open dialog, when the host takes presses", async () => {
+  await sealedCanvas("title", undefined, { hostInput: true });
+  const enter = () => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  dialog.showModal();
+  try {
+    expect(enter()).toBe(false);
+  } finally {
+    dialog.remove();
+  }
+  expect(editable("title")).toBeNull();
+  expect(enter()).toBe(true);
+  await vi.waitFor(() => expect(editable("title")).toBe("true"));
+});
+
 it("never pairs a press with itself when the host's record and the box both see it", async () => {
   const { canvas } = await sealedCanvas("title", undefined, { hostInput: true });
   const only = hostPress();
