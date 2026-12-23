@@ -1,3 +1,4 @@
+import { gsap } from "gsap";
 import { afterEach, expect, it } from "vitest";
 import { captionWords } from "./captionWords";
 import { captionTransform } from "./captionTransform";
@@ -56,4 +57,18 @@ it("moves a word through the page's GSAP when it has one", () => {
   const wrapper = document.querySelector<HTMLElement>("[data-caption-wrapper]")!;
   expect(props.get(wrapper)).toEqual({ x: 0, y: 0, scale: 2, rotation: 0 });
   expect(wrapper.style.transform).toBe("");
+});
+
+it("keeps a word scaled to zero when only its position changes through GSAP", () => {
+  Reflect.set(window, "gsap", gsap);
+  document.body.innerHTML = `<div class="caption-group"><span>word</span></div>`;
+  const word = { group: 0, word: 0 };
+  captionTransform({ entries: [{ ...word, set: { scale: 0 } }] });
+
+  const { words } = captionTransform({ entries: [{ ...word, set: { x: 20 } }] });
+
+  expect(words[0]?.transform).toEqual({ x: 20, y: 0, scale: 0, rotation: 0 });
+  const wrapper = document.querySelector("[data-caption-wrapper]");
+  if (!wrapper) throw new Error("Missing caption wrapper");
+  expect(gsap.getProperty(wrapper, "scale")).toBe(0);
 });

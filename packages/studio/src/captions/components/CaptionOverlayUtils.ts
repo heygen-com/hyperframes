@@ -158,10 +158,11 @@ export function readGsapTransform(
     iframeWin as unknown as { gsap?: { getProperty?: (el: HTMLElement, prop: string) => number } }
   ).gsap;
   if (gsap && gsap.getProperty) {
+    const scale = gsap.getProperty(el, "scale");
     return {
       x: gsap.getProperty(el, "x") || 0,
       y: gsap.getProperty(el, "y") || 0,
-      scale: gsap.getProperty(el, "scale") || 1,
+      scale: Number.isFinite(scale) ? scale : 1,
       rotation: gsap.getProperty(el, "rotation") || 0,
     };
   }
