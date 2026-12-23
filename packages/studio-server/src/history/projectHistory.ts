@@ -961,23 +961,35 @@ class Engine {
   async leaveLargeReads(files: readonly ListedFile[], owed: ReadonlySet<string>): Promise<void> {
     const atMostBytes = this.options.readsAtMostBytes;
     if (atMostBytes === undefined) return;
+    const gone = this.statsOfGone(files);
+    // One that looks like a file now gone is read, so a rename is filed as the one change it is.
+    const isNew = ({ path, size, mtimeMs }: ListedFile) =>
+      !this.names(path) && !gone.some((stat) => stat.startsWith(`${size}:${mtimeMs}:`));
     const mayWait = (file: ListedFile) =>
       !this.standsAsRead(file, statOf(file)) &&
       (this.windows.length
         ? this.notedLeft[file.path] === statOf(file)
-        : this.tracked.has(file.path) || owed.has(file.path) || !this.names(file.path));
+        : this.tracked.has(file.path) || owed.has(file.path) || isNew(file));
     const left = tooLargeToWaitFor(files.filter(mayWait), this.windows.length ? 0 : atMostBytes);
     if (!left.length || !(await this.driveTimes.datesPromptly())) return;
     for (const file of left) this.leftReads.set(file.path, statOf(file));
     const isStartUnread = (path: string) => owed.has(path) && !this.tracked.has(path);
     this.notedLeft = Object.fromEntries(
-      [...this.leftReads].map(([path, now]) => [
-        path,
-        (isStartUnread(path) && this.notedLeft[path]) || now,
-      ]),
+      files.flatMap((file) => {
+        const { path } = file;
+        if (isStartUnread(path)) return [[path, this.notedLeft[path] ?? statOf(file)]];
+        return this.leftReads.has(path) ? [[path, statOf(file)]] : [];
+      }),
     );
     this.saveJson("left.json", this.notedLeft);
     this.outgrown = await this.readJson("outgrown.json", {});
+  }
+
+  statsOfGone(files: readonly ListedFile[]): string[] {
+    const present = new Set(files.map((file) => file.path));
+    return [...this.tracked].flatMap(([path, { stat, read }]) =>
+      present.has(path) ? [] : [read ?? stat],
+    );
   }
 
   /** Whether some version of `path` is on record, so one that comes back cannot count as there from the start. */

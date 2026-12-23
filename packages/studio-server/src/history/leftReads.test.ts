@@ -10,7 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { START } from "./historyLog";
 import { READ_BEFORE_ANSWER_BYTES, tooLargeToWaitFor } from "./leftReads";
@@ -323,6 +323,31 @@ for (const point of ["the start", "an edit"])
     expect(film.has("holiday.mp4")).toBe(true);
     expect(left(second)).toEqual([]);
   });
+
+it("takes back the rename of a large video that was read", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  const first = await open(film.projectDir, film.historyRoot, counted());
+  await first.readLeft();
+  await first.close();
+  renameSync(join(film.projectDir, "take.mp4"), join(film.projectDir, "other.mp4"));
+  await untilDriveIsPast(film.projectDir, "other.mp4");
+  const second = await open(film.projectDir, film.historyRoot, counted());
+  await second.restore(START, you);
+  expect([film.has("take.mp4"), film.has("other.mp4")]).toEqual([true, false]);
+});
+
+it("notes every file still owed its first read, for a command killed while it reads one", async () => {
+  const film = await filmWith({ "b.mp4": LARGE, "c.mp4": 2 * LARGE });
+  await (await open(film.projectDir, film.historyRoot, counted())).close();
+  const noted = () => {
+    const path = join(dirname(statCacheOf(film.historyRoot)), "left.json");
+    return Object.keys(JSON.parse(readFileSync(path, "utf8")));
+  };
+  expect(noted()).toEqual(["b.mp4", "c.mp4"]);
+  const reading = await open(film.projectDir, film.historyRoot, { readsAtMostBytes: LARGE });
+  expect(left(reading)).toEqual(["c.mp4"]);
+  expect(noted()).toEqual(["b.mp4", "c.mp4"]);
+});
 
 it("a large file that comes back under a name on record is filed at once", async () => {
   const film = await filmWith({ "take.mp4": LARGE });
