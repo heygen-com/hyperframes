@@ -148,3 +148,26 @@ describe("rich-text round trips what a real composition contains", () => {
     expect(twice).toBe(once);
   });
 });
+
+describe("rich-text on words the film already styled", () => {
+  const STYLED =
+    '<!doctype html><html><head><style>.hl{color:#6cf}</style></head><body><div data-composition-id="main">' +
+    "<p id=\"other\">x</p><h2 id=\"title\">A <span class='hl' id='w'>blue</span> <b class='line'><i class='w'>word</i></b></h2></div></body></html>";
+  const edit = (html: string, value: string) =>
+    patchElementInHtml(html, { id: "title" }, [{ type: "rich-text", property: "", value }]).html;
+
+  it("saves a typed word without costing the others their class and id", () => {
+    const typed =
+      'A <span class="hl" id="w">green</span> <b class="line"><i class="w">sky</i></b> now';
+    const saved = edit(STYLED, typed);
+    expect(saved).toMatch(/<span[^>]*class="hl"[^>]*>green<\/span>/);
+    expect(saved).toMatch(/<span[^>]*id="w"[^>]*>green<\/span>/);
+    expect(saved).toMatch(/<b[^>]*class="line"[^>]*><i[^>]*class="w"[^>]*>sky<\/i><\/b> now/);
+    expect(edit(saved, typed)).toBe(saved);
+  });
+
+  it("does not let a span take the id of another element", () => {
+    const saved = edit(STYLED, '<span id="other" class="hl">x</span>');
+    expect(saved.match(/id="other"/g)).toHaveLength(1);
+  });
+});
