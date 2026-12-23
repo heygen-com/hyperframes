@@ -291,7 +291,7 @@ describe("splitting a clip that CSS animates", () => {
 
   it("plays on though a reduced-motion rule resets every delay", () => {
     const reset = `@media (prefers-reduced-motion: reduce) { * { animation-delay: -1ms !important; } }`;
-    expect(cut(`#clip { animation: k 3s both; } ${reset}`).text).toContain(
+    expect(cut(`[data-hf-id="hf-a"] { animation: k 3s both; } ${reset}`).text).toContain(
       "animation-delay: -1.5s",
     );
   });
