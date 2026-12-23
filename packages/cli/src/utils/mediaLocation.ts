@@ -185,16 +185,16 @@ function inPngExif(look: Look, kind: number, end: number) {
   const before = look.patches.length;
   try {
     inExif(look, kind + 4, end);
+    const patches = look.patches.slice(before);
+    if (!patches.length) return;
+    const checksum = new Uint8Array(4);
+    viewOf(checksum).setUint32(0, crc32(patched(look.load(kind, end), patches, kind)));
+    look.cover(end, 4, checksum);
   } catch (error) {
     // Half covered, it would keep a checksum that no longer fits.
     look.patches.length = before;
     throw error;
   }
-  const patches = look.patches.slice(before);
-  if (!patches.length) return;
-  const checksum = new Uint8Array(4);
-  viewOf(checksum).setUint32(0, crc32(patched(look.load(kind, end), patches, kind)));
-  look.cover(end, 4, checksum);
 }
 
 function inWebp(look: Look) {
