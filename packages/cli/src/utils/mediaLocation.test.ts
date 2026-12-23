@@ -221,6 +221,31 @@ describe("a motion photo", () => {
     expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
   });
 
+  it("loses a location that stands behind the film's index, in every layout", () => {
+    const late = (gone: boolean, between = Buffer.alloc(0)) => {
+      const place = gone
+        ? box("free", Buffer.alloc(FILM_LOCATION.length))
+        : box("\xa9xyz", FILM_LOCATION);
+      return join(
+        FILM_TYPE,
+        box("moov", box("trak")),
+        between,
+        box("udta", place),
+        box("mdat", PICTURE),
+      );
+    };
+    const size = late(false).length;
+    const list = join("SEFH", u32(106, true), u32(0), u32(12, true), "SEFT");
+    for (const file of [
+      (gone: boolean) => join(photo(item(size), gone), late(gone)),
+      (gone: boolean) => join(photo(item(size + list.length), gone), late(gone), list),
+      (gone: boolean) =>
+        join(heic(exif(gone)), box("mpvd", late(gone, box("mpv2", u32(0)))), box("sefd", u32(0))),
+    ]) {
+      expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
+    }
+  });
+
   it("is counted when its film is not where the note says, or the note does not say where", () => {
     for (const note of [item(length - 1), item(9e9), 'GCamera:MotionPhoto="1"']) {
       expect(withoutLocation(withFilm(note)(false)).unread).toBe(true);

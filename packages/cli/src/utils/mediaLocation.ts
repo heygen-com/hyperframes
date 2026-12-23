@@ -28,6 +28,17 @@ const PICTURE_BRANDS = new Set([
   "avis",
 ]);
 const FILM_STARTS = new Set(["ftyp", "moov", "mdat"]);
+const FILM_BOXES = new Set([
+  "moov",
+  "moof",
+  "mdat",
+  "udta",
+  "meta",
+  "uuid",
+  "free",
+  "skip",
+  "wide",
+]);
 const INDEX_BOXES = new Set(["moov", "udta", "meta"]);
 const SEQUENCE_BOXES = new Set(["moov", "udta"]);
 const WORD_STARTS = new Set(["wide", "free", "skip"]);
@@ -236,18 +247,12 @@ function inWebp(look: Look) {
 }
 
 function inHeic(look: Look) {
-  let indexed = false;
-  for (let at = 0, count = 0; at + 8 <= look.size; count += 1) {
-    const box = topBox(look, at);
-    if (indexed && box.kind === "moof") return;
-    if (count >= MAX_TOP_BOXES) throw new Unreadable();
+  for (const box of topBoxes(look)) {
     if (box.kind === "meta") inHeicIndex(look, box);
-    if (box.kind === "mpvd") inFilm(look, box.body);
+    if (box.kind === "mpvd") inFilm(look, box.body, box.end);
     // A sequence of pictures is a film as well.
     if (SEQUENCE_BOXES.has(box.kind))
       inList(look, look.load(box.start, box.end), box.start, box, 0);
-    indexed ||= box.kind === "moov";
-    at = box.end;
   }
 }
 
@@ -400,19 +405,29 @@ function boxAt(data: Uint8Array, at: number, base: number, end: number): Box {
 const topBox = (look: Look, at: number) =>
   boxAt(look.load(at, Math.min(at + 16, look.size)), 0, at, look.size);
 
-/** Only the index is read, never the picture or sound. `from`: where it starts behind a photo. */
-function inFilm(look: Look, from = 0) {
-  let indexed = false;
-  for (let at = from, count = 0; at + 8 <= look.size; count += 1) {
-    const box = topBox(look, at);
-    if (indexed && box.kind === "moof") return;
-    if (count >= MAX_TOP_BOXES) throw new Unreadable();
+/** Only the index is read, never the picture or sound. `from`, `end`: where it stands behind a photo. */
+function inFilm(look: Look, from = 0, end?: number) {
+  for (const box of topBoxes(look, from, end)) {
     if (INDEX_BOXES.has(box.kind)) inList(look, look.load(box.start, box.end), box.start, box, 0);
+  }
+}
+
+function* topBoxes(look: Look, from = 0, end?: number): Generator<Box> {
+  let indexed = false;
+  for (let at = from, count = 0; at + 8 <= (end ?? look.size); count += 1) {
+    if (indexed && filmEnds(look, at, from > 0 && end === undefined)) return;
+    if (count >= MAX_TOP_BOXES) throw new Unreadable();
+    const box = topBox(look, at);
+    yield box;
     indexed ||= box.kind === "moov";
-    // What follows the film in a photo is the phone's own list, not boxes.
-    if (indexed && from) return;
     at = box.end;
   }
+}
+
+/** Pieces hold no location. Behind a film in a JPEG stands the phone's own list, not boxes. */
+function filmEnds(look: Look, at: number, inJpeg: boolean): boolean {
+  const kind = textAt(look.load(at, at + 8), 4, 4);
+  return kind === "moof" || (inJpeg && !FILM_BOXES.has(kind));
 }
 
 function inList(look: Look, data: Uint8Array, base: number, list: Box, depth: number) {
