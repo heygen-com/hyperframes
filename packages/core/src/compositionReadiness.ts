@@ -65,15 +65,17 @@ export function isRealmHtmlMediaElement(node: Node): node is HTMLMediaElement {
 
 type ReadinessWindow = Window & {
   __timelines?: Record<string, RuntimeTimelineLike | undefined>;
-  __player?: { getTime?(): number };
+  __player?: { getTime?(): number; getDuration?(): number };
 };
 
 function isTimedElement(element: Element): boolean {
   return element.hasAttribute("data-start") || element.hasAttribute("data-track-index");
 }
 
+const FILM_START = { currentTime: 0, compositionDuration: Number.POSITIVE_INFINITY };
+
 function isActiveAt(
-  currentTime: number,
+  { currentTime, compositionDuration }: { currentTime: number; compositionDuration: number },
   element: Element,
   resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
   timelineRegistry: Record<string, RuntimeTimelineLike | undefined>,
@@ -84,7 +86,7 @@ function isActiveAt(
       if (
         !isRuntimeElementVisibleAt(current, {
           currentTime,
-          compositionDuration: Number.POSITIVE_INFINITY,
+          compositionDuration,
           canonicalFps: 30,
           timelineRegistry,
           resolver,
@@ -104,7 +106,7 @@ function shouldIncludeAsset(
   timelineRegistry: Record<string, RuntimeTimelineLike | undefined>,
 ): boolean {
   if (scope === "all") return true;
-  return isActiveAt(0, element, resolver, timelineRegistry);
+  return isActiveAt(FILM_START, element, resolver, timelineRegistry);
 }
 
 /** One DOM pass for every declared-media asset not yet ready. */
@@ -146,25 +148,35 @@ export function scanPendingCompositionAssets(
   return { pendingMedia, pendingImages, fontsLoading };
 }
 
-/** Resolves once the film stands at a later second that does not show `element`. */
-function offScreen(doc: Document, element: Element, signal: AbortSignal): Promise<void> {
+/** Resolves once the film stands still at a second that shows none of the assets `waitingFor` still names. */
+function standsWithout(
+  doc: Document,
+  waitingFor: ReadonlySet<Element>,
+  signal: AbortSignal,
+): Promise<void> {
   const win = doc.defaultView as ReadinessWindow | null;
-  const shows = (time: number) => {
+  const filmLength = () => win?.__player?.getDuration?.() || Number.POSITIVE_INFINITY;
+  const playsFrom = () => {
+    const time = win?.__player?.getTime?.() ?? 0;
+    return time < filmLength() ? time : 0;
+  };
+  const showsOneAt = (currentTime: number) => {
+    const moment = { currentTime, compositionDuration: filmLength() };
     const timelineRegistry = win?.__timelines ?? {};
     const resolver = createRuntimeStartTimeResolver({
       documentRef: doc,
       timelineRegistry,
       includeAuthoredTimingAttrs: true,
     });
-    return isActiveAt(time, element, resolver, timelineRegistry);
+    return [...waitingFor].some((el) => isActiveAt(moment, el, resolver, timelineRegistry));
   };
   return new Promise((resolve) => {
-    const poll = () => {
-      const time = win?.__player?.getTime?.() ?? 0;
-      if (signal.aborted || (time > 0 && !shows(time))) resolve();
-      else setTimeout(poll, RENDER_READY_POLL_MS);
+    const poll = (before: number) => {
+      const time = playsFrom();
+      if (signal.aborted || (time > 0 && time === before && !showsOneAt(time))) resolve();
+      else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
-    poll();
+    poll(0);
   });
 }
 
@@ -201,13 +213,14 @@ function collectPendingCompositionAssets(
   );
   const fontsReady = fontsLoading && doc.fonts ? doc.fonts.ready.then(() => {}) : Promise.resolve();
   const waits = [...mediaReady, ...imagesReady];
-  const shown =
-    scope === FIRST_FRAME_READINESS_SCOPE
-      ? [...pendingMedia, ...pendingImages].map((el, index) =>
-          Promise.race([waits[index], offScreen(doc, el, signal)]),
-        )
-      : waits;
-  return Promise.all([...shown, fontsReady]).then(() => {});
+  const loaded = Promise.all(waits);
+  if (scope !== FIRST_FRAME_READINESS_SCOPE)
+    return Promise.all([loaded, fontsReady]).then(() => {});
+  const waitingFor = new Set<Element>([...pendingMedia, ...pendingImages]);
+  for (const [index, el] of [...waitingFor].entries())
+    void waits[index]!.then(() => waitingFor.delete(el));
+  const shown = Promise.race([loaded, standsWithout(doc, waitingFor, signal)]);
+  return Promise.all([shown, fontsReady]).then(() => {});
 }
 
 /** Declared-media readiness input: waits on the composition's own video,

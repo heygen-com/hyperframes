@@ -249,6 +249,66 @@ describe("mediaReadinessInput", () => {
       abort.abort();
     });
 
+    async function settledAfter(times: number[], body: string) {
+      const doc = docWith(body);
+      for (const el of doc.querySelectorAll("video"))
+        Object.defineProperty(el, "readyState", { value: 0 });
+      let index = 0;
+      const getTime = () => times[Math.min(index++, times.length - 1)]!;
+      const __player = { getTime, getDuration: () => 10 };
+      const defaultView = { Element, HTMLMediaElement, __player };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      for (const el of doc.querySelectorAll("img")) {
+        Object.defineProperty(el, "complete", { value: false });
+        el.decode = () => new Promise(() => {});
+      }
+      const done = vi.fn();
+      const abort = new AbortController();
+      void mediaReadinessInput(doc, abort.signal, { scope: "first-frame" })!.then(done);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const calls = done.mock.calls.length;
+      abort.abort();
+      return calls > 0;
+    }
+
+    it("still waits for it after a drag passed a later second and came back", async () => {
+      expect(await settledAfter([0, 3, 6, 4, 1], stalled)).toBe(false);
+      const intro = `<video data-start="0" data-duration="5"></video>`;
+      const logo = `<img data-start="0" data-duration="9" src="logo.png">`;
+      expect(await settledAfter([6, 6, 1], intro + logo)).toBe(false);
+    });
+
+    it("lets it go though a picture that is on screen loaded only during the wait", async () => {
+      const doc = docWith(`${stalled}<img data-start="0" data-duration="9" src="logo.png">`);
+      Object.defineProperty(doc.querySelector("video"), "readyState", { value: 0 });
+      const image = doc.querySelector("img")!;
+      Object.defineProperty(image, "complete", { value: false });
+      let load = () => {};
+      image.decode = () => new Promise<void>((resolve) => (load = resolve));
+      const __player = { getTime: () => 6, getDuration: () => 10 };
+      const defaultView = { Element, HTMLMediaElement, __player };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      const done = vi.fn();
+      const abort = new AbortController();
+      void mediaReadinessInput(doc, abort.signal, { scope: "first-frame" })!.then(done);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(done).not.toHaveBeenCalled();
+      load();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(done).toHaveBeenCalled();
+      abort.abort();
+    });
+
+    it("still waits for a picture that lasts to the end in the film's last instant", async () => {
+      const logo = `<img data-start="0" data-duration="10" src="logo.png">`;
+      expect(await settledAfter([9.999999999999998], logo)).toBe(false);
+    });
+
+    it("still waits for it at the film's end, where Play starts the film over", async () => {
+      expect(await settledAfter([10], stalled)).toBe(false);
+      expect(await settledAfter([9], stalled)).toBe(true);
+    });
+
     it("still waits for the page's fonts", async () => {
       const loading = { status: "loading", ready: new Promise(() => {}) };
       expect(await settled(6, "first-frame", {}, stalled, loading)).toBe(false);
