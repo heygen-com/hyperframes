@@ -121,7 +121,7 @@ function draw(element: StylableElement, { styles, attributes, html }: EditElemen
     if (value === null) element.removeAttribute(name);
     else element.setAttribute(name, value);
   }
-  if (html !== undefined) setMarkupAround(element, html)();
+  if (html !== undefined) setMarkupAround(element, html)?.();
 }
 
 const COMPOSITION = "[data-composition-id]";

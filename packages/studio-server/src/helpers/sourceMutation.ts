@@ -391,7 +391,7 @@ export function patchElementInHtml(
       // can actually judge, and linkedom never runs anything it parses.
       case "rich-text":
         if (op.value != null) {
-          replaceRichText(opTarget, op.value);
+          if (!replaceRichText(opTarget, op.value)) return { html: source, matched: false };
           stampNewChildIds(opTarget);
         }
         break;

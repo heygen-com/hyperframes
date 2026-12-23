@@ -1,4 +1,5 @@
-import { around, nameOf } from "./unlistedChildren";
+import { keptChild } from "@hyperframes/core/rich-text-sanitize";
+import { around } from "./unlistedChildren";
 import { isClipHiddenByRuntime, PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
 import { existsInSourceFile } from "./probeSourceElement";
 import { isAudibleVideoNode } from "../../player/lib/timelineElementHelpers";
@@ -57,7 +58,7 @@ function getTextFieldLabel(
   return `Text ${index + 1}`;
 }
 
-const NOT_COPIED_ATTRS = new Set<string>(["style", ...PREVIEW_ONLY_ATTRS]);
+const NOT_COPIED_ATTRS = new Set<string>(["style", "data-hf-keep", ...PREVIEW_ONLY_ATTRS]);
 
 function buildTextField(
   el: HTMLElement,
@@ -82,7 +83,9 @@ function buildTextField(
     inlineStyles: getInlineStyles(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
-    ...(sourceChildIndex == null ? {} : { sourceChildIndex, untouched: nameOf(el) }),
+    ...(sourceChildIndex == null
+      ? {}
+      : { sourceChildIndex, untouched: keptChild(el) ?? undefined }),
   };
 }
 
@@ -183,6 +186,10 @@ export function buildTextFieldChildLocator(
   // the array is unreliable and can silently locate the wrong element — fail
   // closed instead so the caller falls back to the unsupported-structure path.
   if (field.sourceChildIndex == null) return null;
+
+  const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
+  if (hfId && /^[\w-]+$/.test(hfId))
+    return { childSelector: `:scope > [data-hf-id="${hfId}"]`, childIndex: 0 };
 
   return {
     childSelector: `:scope > ${field.tagName}`,

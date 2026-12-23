@@ -20,6 +20,8 @@ const UNLISTED = {
   "a picture": '<img src="a.png" alt="">',
   "a drawing": '<svg viewBox="0 0 1 1"><path d="M0 0"></path></svg>',
   "a link": '<a href="https://example.com">link</a>',
+  "a comment": "<!-- note: <b> -->",
+  "a script": "<script>let a = 1;</script>",
   "a comment-like text": "<em>&lt;b&gt; &amp;</em>",
 };
 const LISTED = '<span class="hl" aria-label="colour" style="color: red">blue</span>';
@@ -53,16 +55,17 @@ const asWritten = (line: string) =>
     ]).html,
   );
 
-function commit(line: string, change: Change) {
+function commit(line: string, change: Change, live: (element: HTMLElement) => void = () => {}) {
   const numbered = patchElementInHtml(film(line), { id: "t" }, [
     { type: "attribute", property: "data-seen", value: "1" },
   ]).html;
   document.body.innerHTML = new DOMParser().parseFromString(numbered, "text/html").body.innerHTML;
   const element = document.getElementById("t")!;
+  live(element);
   const fields = collectDomEditTextFields(element);
   const next = change(fields);
   const plan = planDomTextCommit(fields, next, next[0]?.value ?? "");
-  setMarkupAround(element, plan.nextContent)();
+  setMarkupAround(element, plan.nextContent)?.();
   const saved = patchElementInHtml(numbered, { id: "t" }, plan.operations);
   return {
     file: lineIn(saved.html),
@@ -100,16 +103,66 @@ describe("what the design panel does not list stays as it is", () => {
     );
   });
 
-  it("puts a child back once, and only a child of this text", () => {
-    const saved = patchElementInHtml(film("a <em>b</em>"), { id: "t" }, [
-      {
-        type: "rich-text",
-        property: "",
-        value:
-          '<span data-hf-keep="0"></span><span data-hf-keep="0"></span><span data-hf-keep="9">x</span>c',
-      },
+  const splitIntoWords = (element: HTMLElement) => {
+    element.innerHTML = element
+      .textContent!.split(" ")
+      .map((word) => `<span class="w">${word}</span>`)
+      .join(" ");
+  };
+  const words = (html: string) => html.replace(/<[^>]+>/g, "").trim();
+
+  it("keeps the words of a line a script split", () => {
+    const { file } = commit("Hello big world", (fields) => fields.slice(1), splitIntoWords);
+    expect(words(file)).toBe("big world");
+  });
+
+  it("keeps every word when a layer is added to a line a script split", () => {
+    const added = (fields: DomEditTextField[]) => [...fields, buildDefaultDomEditTextField()];
+    const { file } = commit("Hello <em>big</em> world", added, splitIntoWords);
+    expect(words(file)).toBe("Hello big worldNew text");
+  });
+
+  it("moves nothing when a script put its own element in front", () => {
+    const cursor = (element: HTMLElement) =>
+      element.insertAdjacentHTML(
+        "afterbegin",
+        '<i class="cursor"></i><span class="cursor"></span>',
+      );
+    const line = `Hello <em>big</em> ${LISTED} world`;
+    const textOf = (fields: DomEditTextField[], value: string) =>
+      fields.find((field) => field.value === value)!.key;
+    const loose: Change = (fields) =>
+      buildNextDomTextFields(fields, "New ", textOf(fields, "Hello "));
+    expect(words(commit(line, loose, cursor).file)).toBe("New big blue world");
+    const word: Change = (fields) =>
+      buildNextDomTextFields(fields, "green", textOf(fields, "blue"));
+    expect(commit(line, word, cursor).file).toBe(line.replace(">blue<", ">green<"));
+  });
+
+  it("keeps what stands beside two layers with the same key", () => {
+    const layer = (text: string) => `<span data-hf-text-key="child:1:span">${text}</span>`;
+    const line = `Hello <em>big</em>${layer("blue")}<b>and</b>${layer("red")} end`;
+    const { file } = commit(line, CHANGES["the loose text"]![0]);
+    expect(file).toBe(line.replace("Hello ", "New "));
+  });
+
+  it("removes the only listed word without writing the rest twice", () => {
+    const { file } = commit(`Hello ${LISTED}`, (fields) => fields.slice(0, 1));
+    expect(file).toBe("Hello ");
+  });
+
+  it.each([
+    ["twice", (id: string) => [id, id]],
+    ["that is not there", () => ["hf-none"]],
+    ["by a name every object has", () => ["constructor"]],
+  ])("writes nothing when a save names a child %s", (_case, names) => {
+    const source = '<h2 id="t">a <em data-hf-id="hf-em">b</em></h2>';
+    const value = names("hf-em")
+      .map((name) => `<span data-hf-keep="${name}"></span>`)
+      .join("");
+    const saved = patchElementInHtml(source, { id: "t" }, [
+      { type: "rich-text", property: "", value: `${value}c` },
     ]);
-    expect(saved.html).not.toContain("data-hf-keep");
-    expect(lineIn(saved.html)).toBe("<em>b</em>c");
+    expect(saved).toMatchObject({ matched: false, html: source });
   });
 });

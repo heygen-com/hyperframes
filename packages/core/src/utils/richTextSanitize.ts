@@ -101,6 +101,7 @@ const SHORTHANDS = new Set(["all", "background", "font", "text-decoration"]);
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
+const COMMENT_NODE = 8;
 
 interface FilmText {
   byHfId: Map<string, Element>;
@@ -197,39 +198,61 @@ function unwrap(element: Element): void {
   parent.removeChild(element);
 }
 
-export const keptChild = (child: Element, index: number): string =>
-  `<span ${KEEP}="${child.getAttribute("data-hf-id") ?? index}"></span>`;
-
-/** Write an edited text into its element. `markup` names with `keptChild` what the edit could not read. */
-export function replaceRichText(element: Element, markup: string): void {
-  const before = element.cloneNode(true) as Element;
-  const putBack = setMarkupAround(element, markup);
-  sanitizeRichTextChildren(element, before);
-  putBack();
+/** The text's own children by the name an edit calls them; a runtime's own elements have none. */
+function namedChildren(element: Element): Map<string, ChildNode> {
+  const named = new Map<string, ChildNode>();
+  const twice = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const child of Array.from(element.childNodes)) {
+    const name = nameAmong(child, counts);
+    if (name === null) continue;
+    if (named.has(name)) twice.add(name);
+    named.set(name, child);
+  }
+  for (const name of twice) named.delete(name);
+  return named;
 }
 
-/** Sets the markup; the answer puts each child it names back in its place, once. */
-export function setMarkupAround(element: Element, markup: string): () => void {
-  const children: Array<Element | undefined> = Array.from(element.children);
-  const byName = new Map(
-    children.flatMap((child, index) => [
-      [String(index), index],
-      [child!.getAttribute("data-hf-id") ?? String(index), index],
-    ]),
-  );
-  element.innerHTML = markup;
-  const places: Array<[Element, Element]> = [];
-  for (const span of Array.from(element.querySelectorAll(`[${KEEP}]`))) {
-    const name = span.getAttribute(KEEP)!;
-    const index = span.parentNode === element ? byName.get(name) : undefined;
-    const child = index === undefined ? undefined : children[index];
-    if (index !== undefined) children[index] = undefined;
-    if (child) places.push([span, child]);
-    else span.remove();
-  }
-  return () => {
-    for (const [span, child] of places) element.replaceChild(child, span);
-  };
+function nameAmong(child: ChildNode, counts: Map<string, number>): string | null {
+  const tag = isElementNode(child) ? tagOf(child) : "";
+  const id = isElementNode(child) && child.getAttribute("data-hf-id");
+  if (id) return id;
+  if (child.nodeType !== COMMENT_NODE && !OPAQUE_TAGS.has(tag)) return null;
+  const count = counts.get(tag) ?? 0;
+  counts.set(tag, count + 1);
+  return `${tag || "comment"}-${count}`;
+}
+
+/** Markup that keeps this child of a text in place through an edit, or null for one the file does not know. */
+export function keptChild(child: ChildNode): string | null {
+  const parent = child.parentElement;
+  if (!parent) return null;
+  for (const [name, node] of namedChildren(parent))
+    if (node === child && SAFE_ATTR_VALUE.test(name)) return `<span ${KEEP}="${name}"></span>`;
+  return null;
+}
+
+/** Write an edited text into its element; false, changing nothing, when it names a child the text lacks. */
+export function replaceRichText(element: Element, markup: string): boolean {
+  const before = element.cloneNode(true) as Element;
+  const putBack = setMarkupAround(element, markup);
+  if (!putBack) return false;
+  sanitizeRichTextChildren(element, before);
+  putBack();
+  return true;
+}
+
+/** Sets the markup; the answer puts each child it names back in its place. Null when one is missing. */
+export function setMarkupAround(element: Element, markup: string): (() => void) | null {
+  const children = namedChildren(element);
+  const edited = element.cloneNode(false) as Element;
+  edited.innerHTML = markup;
+  const spans = Array.from(edited.querySelectorAll(`[${KEEP}]`));
+  const names = spans.map((span) => span.getAttribute(KEEP)!);
+  const known = names.every((name, at) => children.has(name) && spans[at]!.parentNode === edited);
+  if (!known || new Set(names).size < names.length) return null;
+  element.replaceChildren(...Array.from(edited.childNodes));
+  return () => spans.forEach((span, at) => element.replaceChild(children.get(names[at]!)!, span));
 }
 
 function filmTextIn(before: Element, edited: Element): FilmText {

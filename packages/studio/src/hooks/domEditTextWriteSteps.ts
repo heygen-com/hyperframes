@@ -74,7 +74,7 @@ export function textWriteSteps(input: {
         sealedEdit = editSealedSelection(iframe, selection, { html: drawn });
         return;
       }
-      if (serialized) setMarkupAround(editedElement, textCommit.nextContent)();
+      if (serialized) setMarkupAround(editedElement, textCommit.nextContent)?.();
       else editedElement.textContent = text;
       drawn = editedElement.innerHTML;
     },
@@ -101,7 +101,8 @@ export function textWriteSteps(input: {
           ),
     onFinally: isLatest.release,
   };
-  return { steps, sealedEdit: () => sealedEdit, drawn: () => drawn };
+  const shownIfKnown = () => (sealedEdit && partlyRead ? undefined : drawn);
+  return { steps, sealedEdit: () => sealedEdit, drawn: shownIfKnown };
 }
 
 // After the drain, so other open or saving edits reach the file before the preview is drawn from it.

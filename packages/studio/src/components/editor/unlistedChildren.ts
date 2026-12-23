@@ -7,29 +7,24 @@ const isListed = (node: Node) =>
     ? Boolean(node.textContent?.trim())
     : isHtmlElement(node) && isEditableTextLeaf(node);
 
-export const nameOf = (child: Element) =>
-  keptChild(child, Array.from(child.parentElement!.children).indexOf(child));
-
-function unlisted(from: Node | null, step: "previousSibling" | "nextSibling"): string {
-  let markup = "";
-  for (let at = from; at && !isListed(at); at = at[step]) {
-    const own = unlistedMarkup(at);
-    markup = step === "previousSibling" ? own + markup : markup + own;
-  }
-  return markup;
-}
-
-function unlistedMarkup(node: Node): string {
+function unlistedMarkup(node: ChildNode): string {
   if (node.nodeType === 3) return node.textContent ?? "";
-  if (node.nodeType !== 1) return "";
-  return nameOf(node as Element);
+  const kept = keptChild(node);
+  if (kept) return kept;
+  // A script made this one: its words stand in for the film's, an empty cursor for nothing.
+  return isHtmlElement(node) && node.textContent?.trim() ? node.outerHTML : "";
 }
 
-export function around(node: Node): Pick<DomEditTextField, "unlistedBefore" | "unlistedAfter"> {
-  const before = unlisted(node.previousSibling, "previousSibling");
-  const after = unlisted(node.nextSibling, "nextSibling");
+/** What stands beside a listed node and is not listed itself. */
+export function around(
+  node: ChildNode,
+): Pick<DomEditTextField, "unlistedBefore" | "unlistedAfter"> {
+  let before = "";
+  for (let at = node.previousSibling; at && !isListed(at); at = at.previousSibling)
+    before = unlistedMarkup(at) + before;
+  let after = "";
   let next = node.nextSibling;
-  while (next && !isListed(next)) next = next.nextSibling;
+  for (; next && !isListed(next); next = next.nextSibling) after += unlistedMarkup(next);
   return {
     ...(before && { unlistedBefore: before }),
     ...(!next && after && { unlistedAfter: after }),

@@ -33,6 +33,8 @@ export function buildTextFieldChildOperations(
   if (!hasSameKeysInSamePositions(originalFields, nextFields)) return null;
   const words = nextFields.filter((field, index) => field !== originalFields[index]);
   if (words.length === 0 || words.some((field) => field.source !== "child")) return null;
+  const mixed = nextFields.some((field) => field.source === "text-node");
+  if (mixed && !words.every((field) => field.untouched)) return null;
 
   const originalByKey = new Map(originalFields.map((field) => [field.key, field]));
   const operations: PatchOperation[] = [];

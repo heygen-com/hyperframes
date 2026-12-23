@@ -7,7 +7,7 @@ function serializeTextFieldStyle(field: DomEditTextField): string {
   return entries.map(([key, value]) => `${key}: ${value}`).join("; ");
 }
 
-const isKept = (markup: string | undefined) => Boolean(markup?.includes("data-hf-keep"));
+const isKept = (markup: string | undefined) => Boolean(markup?.trim());
 
 export const keepsUnlisted = (fields: DomEditTextField[]) =>
   fields.some((field) => isKept(field.unlistedBefore) || isKept(field.unlistedAfter));
@@ -20,8 +20,7 @@ export function serializeDomEditTextFields(
   const [before, after] = besideEach(fields, original);
   return (
     fields
-      .filter((field) => field.source !== "self")
-      .map((field) => (before.get(field.key) ?? "") + markupOf(field))
+      .map((field, at) => (field.source === "self" ? "" : before[at] + markupOf(field)))
       .join("") + after
   );
 }
@@ -33,18 +32,27 @@ export const serializeTextChange = (fields: DomEditTextField[], original: DomEdi
     (field) => (original.includes(field) && field.untouched) || serializeTextField(field),
   );
 
+function originsOf(fields: DomEditTextField[], original: DomEditTextField[]) {
+  const free = original.filter((field) => !fields.includes(field));
+  return fields.map((field) => {
+    if (original.includes(field)) return field;
+    const at = free.findIndex((candidate) => candidate.key === field.key);
+    return at === -1 ? null : free.splice(at, 1)[0]!;
+  });
+}
+
 function besideEach(fields: DomEditTextField[], original: DomEditTextField[]) {
-  const left = new Set(fields.map((field) => field.key));
-  const before = new Map<string, string>();
+  const origins = originsOf(fields, original);
+  const before = fields.map(() => "");
   let carried = "";
   for (const field of original) {
-    const stays = left.has(field.key);
-    if (stays || isKept(field.unlistedBefore)) carried += field.unlistedBefore ?? "";
-    if (stays) {
-      before.set(field.key, carried);
+    const at = origins.indexOf(field);
+    if (at !== -1 || isKept(field.unlistedBefore)) carried += field.unlistedBefore ?? "";
+    if (at !== -1) {
+      before[at] = carried;
       carried = "";
     }
-    if (stays || isKept(field.unlistedAfter)) carried += field.unlistedAfter ?? "";
+    if (at !== -1 || isKept(field.unlistedAfter)) carried += field.unlistedAfter ?? "";
   }
   return [before, carried] as const;
 }
