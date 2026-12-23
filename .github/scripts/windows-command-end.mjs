@@ -1,7 +1,7 @@
 // How long commands take, and how long after their last output they end.
 import { spawn } from "node:child_process";
 
-const [label, cli, cwd, film, longestAllowed = "Infinity"] = process.argv.slice(2);
+const [label, cli, cwd, film, longestAllowed] = process.argv.slice(2);
 const RUNS = 5;
 const commands = {
   lint: ["lint", film],
@@ -32,7 +32,7 @@ for (const [name, args] of Object.entries(commands)) {
   const runs = [];
   for (let i = 0; i < RUNS; i++) runs.push(await run(args));
   const tails = runs.map((r) => r.tail);
-  if (Math.max(...tails) > Number(longestAllowed)) process.exitCode = 1;
+  if (Math.max(...tails) > Number(longestAllowed || Infinity)) process.exitCode = 1;
   console.log(
     `${label}: ${name} exit=${runs[0].code} total median ${median(runs.map((r) => r.total))} ms, ` +
       `end after last output median ${median(tails)} ms, longest ${Math.round(Math.max(...tails))} ms`,
