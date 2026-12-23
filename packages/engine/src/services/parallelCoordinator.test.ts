@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { availableParallelism, tmpdir, totalmem } from "os";
 import { join } from "path";
 import { getHeapStatistics } from "v8";
@@ -95,16 +95,17 @@ describe("mergeWorkerFrames", () => {
     const worker = join(root, "worker-0");
     mkdirSync(worker);
     for (let i = 100; i < 500; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
-    // A folder in the first frame's place can be neither replaced nor copied over.
     const out = join(root, "frames");
-    mkdirSync(join(out, "frame_100.jpg", "in-the-way"), { recursive: true });
     const task = { workerId: 0, startFrame: 0, endFrame: 400, outputDir: worker } as Parameters<
       typeof mergeWorkerFrames
     >[1][number];
     const reports: number[] = [];
     await expect(
-      mergeWorkerFrames(root, [task], out, undefined, (done) => reports.push(done)),
-    ).rejects.toThrow();
+      mergeWorkerFrames(root, [task], out, undefined, (done) => {
+        reports.push(done);
+        if (done === 1) rmSync(join(worker, "frame_120.jpg"));
+      }),
+    ).rejects.toThrow("frame_120.jpg");
     const atFailure = [reports.length, readdirSync(out).length];
     expect(reports.length).toBeLessThan(400 - 8);
     for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));

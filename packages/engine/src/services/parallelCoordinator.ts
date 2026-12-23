@@ -1531,7 +1531,7 @@ export async function mergeWorkerFrames(
     );
   const left = paths.values();
   let moved = 0;
-  let failed = false;
+  let failure: { error: unknown } | undefined;
   let renameUntilRefused: (from: string, to: string) => Promise<void> = renameWithRetryAsync;
   const move = async () => {
     for (const path of left) {
@@ -1542,18 +1542,15 @@ export async function mergeWorkerFrames(
           return retryWindowsHold(() => copyFile(path, target));
         })
         .catch((error) => {
-          failed = true;
-          throw error;
+          failure ??= { error };
         });
-      if (failed) return;
+      if (failure) return;
       onMoved?.(++moved, paths.length);
     }
   };
-  // All of them, so that nothing still moves or reports once this has failed.
-  const movers = await Promise.allSettled(
-    Array.from({ length: MOVES_AHEAD_OF_ENCODER_READS }, move),
-  );
-  for (const mover of movers) if (mover.status === "rejected") throw mover.reason;
+  // Each stops by itself, so that nothing still moves or reports once this has failed.
+  await Promise.all(Array.from({ length: MOVES_AHEAD_OF_ENCODER_READS }, move));
+  if (failure) throw failure.error;
   return paths.length;
 }
 
