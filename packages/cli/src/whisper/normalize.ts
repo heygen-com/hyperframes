@@ -255,10 +255,12 @@ function parseSrt(content: string): Word[] {
     const [startStr, endStr] = timeLine.split("-->").map((s) => s.trim());
     if (!startStr || !endStr) continue;
 
-    const cue = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" ")).trim();
+    const written = lines.slice(lines.indexOf(timeLine) + 1).join(" ");
+    const cue = srtCueText(written).trim();
     const stripped = stripSrtOverrides(cue);
-    const createsMarkup = stripped !== cue && stripSrtOverrides(srtCueText(stripped)) !== stripped;
-    const text = createsMarkup ? cue : stripped;
+    const stoodInTheFile = srtCueText(stripSrtOverrides(written)).trim() === stripped;
+    const createsMarkup = stripSrtOverrides(srtCueText(stripped)) !== stripped;
+    const text = stoodInTheFile && !createsMarkup ? stripped : cue;
     if (!text) continue;
 
     words.push({

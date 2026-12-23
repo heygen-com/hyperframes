@@ -252,6 +252,14 @@ describe("loadTranscript", () => {
     expect(loadTranscript(tmpFile("again.srt", formatSrt(words))).words).toEqual(words);
   });
 
+  it.each([
+    ["Use {<i>\\an8</i>} here", "Use {\\an8} here"],
+    ["{<i>\\b1</i>}", "{\\b1}"],
+  ])("keeps braces that only read as an override without their HTML: %j", (payload, expected) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    expect(loadTranscript(tmpFile("inside.srt", source)).words[0]?.text).toBe(expected);
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500
