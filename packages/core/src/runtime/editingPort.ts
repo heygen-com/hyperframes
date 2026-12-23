@@ -250,6 +250,7 @@ export {
 
 export const EDITING_PROTOCOL_VERSION = 1 as const;
 export const DRAFT_CHROME = "draft-chrome";
+export const OFF_SCREEN_COPIES = "off-screen-copies";
 /** Parent to frame, on the window: the ask every released editor sends; the runtime answers with a fresh port. */
 export const EDITING_CONNECT = "editing-connect";
 /** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */

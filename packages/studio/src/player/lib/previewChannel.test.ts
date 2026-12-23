@@ -77,14 +77,14 @@ function servedFrame(answer: (kind: string, params: unknown) => unknown, opaque 
   return { iframe, frame, handed };
 }
 
-function refusingFrame(accepts: (params: unknown) => boolean = () => false) {
+function refusingFrame() {
   const frame: Record<string, unknown> = {};
   const iframe = detachedFakeIframe(frame);
   const refuse = (port: MessagePort) =>
     queueMicrotask(() => {
-      port.onmessage = (event: MessageEvent<{ id: number; kind: string; params: unknown }>) => {
+      port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
         if (event.data.kind === "runtime-snapshot") return;
-        if (event.data.kind === "hello" || accepts(event.data.params))
+        if (event.data.kind === "hello")
           return port.postMessage({ v: 1, id: event.data.id, ok: true });
         const error = { code: "invalid-params", message: "bad params" };
         port.postMessage({ v: 1, id: event.data.id, ok: false, error });
@@ -586,10 +586,16 @@ describe("previewEditingClient", () => {
     expect(Date.now() - started).toBeLessThan(AGENT_PROBE_MS + 500);
   });
 
-  it("waits for everything when an older runtime refuses to leave off-screen copies out", async () => {
-    const accepts = vi.fn((params: unknown) => Object.keys(params as object).length === 0);
-    await previewSeekPainted(refusingFrame(accepts), undefined, false);
-    expect(accepts.mock.calls).toEqual([[{ offScreenCopies: false }], [{}]]);
+  it("leaves off-screen copies out only for a runtime that says it can", async () => {
+    const asked = async (hello: object) => {
+      const { iframe, handed } = servedFrame((kind) => (kind === "hello" ? hello : {}));
+      await previewSeekPainted(iframe, undefined, false);
+      return handed.mock.calls.filter(([kind]) => kind === "wait-for-seek");
+    };
+    expect(await asked({ accepts: ["off-screen-copies"] })).toEqual([
+      ["wait-for-seek", { offScreenCopies: false }],
+    ]);
+    expect(await asked({ accepts: ["draft-chrome"] })).toEqual([["wait-for-seek", {}]]);
   });
 
   it("answers at once for a frame whose load brought no runtime port", async () => {

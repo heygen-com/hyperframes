@@ -5,6 +5,7 @@ import {
   EditingPortError,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
+  OFF_SCREEN_COPIES,
   type EditingParams,
   type EditingPortClient,
   type EditingRequestKind,
@@ -396,12 +397,10 @@ export async function previewSeekPainted(
   timeoutMs?: number,
   offScreenCopies = true,
 ) {
-  if (!offScreenCopies) {
-    const answer = await previewAnswer(iframe, "wait-for-seek", { offScreenCopies }, timeoutMs);
-    const olderRuntimeRefusedTheOption = answer === PREVIEW_REJECTED;
-    if (!olderRuntimeRefusedTheOption) return;
-  }
-  await previewRequest(iframe, "wait-for-seek", {}, timeoutMs);
+  const leavesThemOut =
+    !offScreenCopies && (await frameAccepts(iframe).asked).has(OFF_SCREEN_COPIES);
+  const params = leavesThemOut ? { offScreenCopies: false as const } : {};
+  await previewRequest(iframe, "wait-for-seek", params, timeoutMs);
 }
 
 export function restoreSeekPainted(
