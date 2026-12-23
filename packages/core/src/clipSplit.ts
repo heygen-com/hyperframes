@@ -289,7 +289,6 @@ function withoutNot(selector: string): string {
   return out;
 }
 
-/** What each id and data-hf-id of the clip is called in its copy. */
 interface CopyNames {
   ids: ReadonlyMap<string, string>;
   hfIds: ReadonlyMap<string, string>;
@@ -300,7 +299,6 @@ function hfIdOf(predicate: string): string | null {
   return attr?.name === "data-hf-id" && attr.operator === "=" ? attr.value : null;
 }
 
-/** Whether a selector names an element by one of these ids or data-hf-ids. */
 function namesAny(selector: string, ids: ReadonlySet<string>, hfIds: ReadonlySet<string>) {
   const naming = withoutNot(selector);
   let named = selectorIdTokens(naming).some((id) => ids.has(id));
@@ -311,7 +309,6 @@ function namesAny(selector: string, ids: ReadonlySet<string>, hfIds: ReadonlySet
   return named;
 }
 
-/** Renames every `#id` and `[data-hf-id="id"]` of the clip in a selector to its copy's. */
 const copyRenamer = ({ ids, hfIds }: CopyNames) => {
   const rename = idRenamer(ids);
   return (selector: string) =>
@@ -321,8 +318,7 @@ const copyRenamer = ({ ids, hfIds }: CopyNames) => {
     });
 };
 
-/** The right half's timed element, and how many seconds into the clip the cut is. */
-interface ClipCut {
+interface RightHalfStart {
   timed: Element;
   left: number;
 }
@@ -375,7 +371,7 @@ function parsedCss(css: string): postcss.Root | null {
 
 /** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
  * the same @media) for just the selectors naming it, its animations playing on from the cut. */
-function copyRulesIn(root: postcss.Root, names: CopyNames, cut: ClipCut): boolean {
+function copyRulesIn(root: postcss.Root, names: CopyNames, cut: RightHalfStart): boolean {
   const rename = copyRenamer(names);
   const namesCopy = (sel: string) =>
     namesAny(sel, new Set(names.ids.values()), new Set(names.hfIds.values()));
@@ -399,7 +395,7 @@ function copyRulesIn(root: postcss.Root, names: CopyNames, cut: ClipCut): boolea
 function copyRules(
   document: Document,
   names: CopyNames,
-  cut: ClipCut,
+  cut: RightHalfStart,
   rewritten: SplitDone["rewritten"],
 ) {
   const named = [...names.ids, ...names.hfIds].flat();
@@ -651,7 +647,6 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
   });
 }
 
-/** The data-hf-id each node of the clip has, and its twin's in the copy. */
 function hfIdNames(pairs: Array<[Element, Element]>): Map<string, string> {
   const names = new Map<string, string>();
   for (const [node, twin] of pairs) {
