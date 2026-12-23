@@ -263,10 +263,10 @@ interface ResolvedPatchOperation {
   target: HTMLElement;
 }
 
-/** The first of several may have copies only the preview holds; any other difference makes the place a guess. */
 function sameChildMeant({ childIndex, childCount }: PatchOperation, inFile: number): boolean {
   if (childCount === undefined || childCount === inFile) return true;
-  return !childIndex && childCount > inFile;
+  const previewHoldsCopiesBehindIt = !childIndex && childCount > inFile;
+  return previewHoldsCopiesBehindIt;
 }
 
 function resolveOperationTarget(parent: HTMLElement, op: PatchOperation): HTMLElement | null {
