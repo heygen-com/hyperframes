@@ -6161,6 +6161,8 @@ async function executeRenderPipeline(input: {
           capturePlan = replanAfterFailure(capturePlan, failure);
           syncCapturePlan();
           startFreshAttempt();
+          // Left on, the disk path would treat the screenshots as drawElement's and hold every frame back to the end.
+          if (capturePlan.forceScreenshot) cfg.useDrawElement = false;
           updateCaptureObservability({
             forceScreenshot: capturePlan.forceScreenshot,
             deSelfVerifyFallback,
