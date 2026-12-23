@@ -1548,36 +1548,40 @@ describe("background preview lifecycle", () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
-  it("stops only its own saved wrapper when the listener's PID is self-reported", async () => {
-    const stateHome = tempDir("hf-preview-state-");
-    writePreviewSession(
-      {
-        pid: 4321,
-        wrapperIdentity: "wrapper-birth",
-        port: 3210,
-        projectDir,
-        logPath: "/tmp/p.log",
-      },
-      stateHome,
-    );
-    let running = true;
-    const claimed = { ...server, pid: "999", pidSource: "self-reported" as const };
-    const kill = vi.fn((pid: number) => {
-      if (pid === 4321) running = false;
-    });
+  // On Windows the record alone does not place a server: see the test for it below.
+  it.skipIf(process.platform === "win32")(
+    "stops only its own saved wrapper when the listener's PID is self-reported",
+    async () => {
+      const stateHome = tempDir("hf-preview-state-");
+      writePreviewSession(
+        {
+          pid: 4321,
+          wrapperIdentity: "wrapper-birth",
+          port: 3210,
+          projectDir,
+          logPath: "/tmp/p.log",
+        },
+        stateHome,
+      );
+      let running = true;
+      const claimed = { ...server, pid: "999", pidSource: "self-reported" as const };
+      const kill = vi.fn((pid: number) => {
+        if (pid === 4321) running = false;
+      });
 
-    const result = await stopBackgroundPreview(projectDir, 3002, {
-      probe: async () => (running ? claimed : null),
-      kill,
-      isDescendant: () => false,
-      identity: (pid) => (pid === 4321 ? "wrapper-birth" : null),
-      sleep: async () => {},
-      stateHome,
-    });
+      const result = await stopBackgroundPreview(projectDir, 3002, {
+        probe: async () => (running ? claimed : null),
+        kill,
+        isDescendant: () => false,
+        identity: (pid) => (pid === 4321 ? "wrapper-birth" : null),
+        sleep: async () => {},
+        stateHome,
+      });
 
-    expect(result).toBe(true);
-    expect(kill.mock.calls).toEqual([[4321]]);
-  });
+      expect(result).toBe(true);
+      expect(kill.mock.calls).toEqual([[4321]]);
+    },
+  );
 
   it("refuses a self-reported PID when the saved wrapper's birth identity has changed", async () => {
     const stateHome = tempDir("hf-preview-state-");
