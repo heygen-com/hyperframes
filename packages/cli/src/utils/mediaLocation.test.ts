@@ -247,6 +247,22 @@ describe("a sequence of pictures", () => {
       expect(withoutLocation(file())).toEqual({ bytes: file(true), unread: false });
     },
   );
+
+  it("loses it beside the index too, and is read whole however many pieces follow", () => {
+    const front = join(box("ftyp", "avis", u32(0), "avis"), box("mdat", PICTURE));
+    const place = (gone: boolean) =>
+      box(
+        "udta",
+        gone ? box("free", Buffer.alloc(FILM_LOCATION.length)) : box("\xa9xyz", FILM_LOCATION),
+      );
+    const pieces = join(...Array.from({ length: 80 }, () => box("moof", u32(0))));
+    for (const file of [
+      (gone: boolean) => join(front, place(gone)),
+      (gone: boolean) => join(front, box("moov", place(gone)), pieces),
+    ]) {
+      expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
+    }
+  });
 });
 
 describe("a published archive", () => {

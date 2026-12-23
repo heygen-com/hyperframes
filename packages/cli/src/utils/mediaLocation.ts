@@ -29,6 +29,7 @@ const PICTURE_BRANDS = new Set([
 ]);
 const FILM_STARTS = new Set(["ftyp", "moov", "mdat"]);
 const INDEX_BOXES = new Set(["moov", "udta", "meta"]);
+const SEQUENCE_BOXES = new Set(["moov", "udta"]);
 const WORD_STARTS = new Set(["wide", "free", "skip"]);
 const TYPE_BYTES: Record<number, number> = {
   1: 1,
@@ -237,14 +238,18 @@ function inWebp(look: Look) {
 }
 
 function inHeic(look: Look) {
+  let indexed = false;
   for (let at = 0, count = 0; at + 8 <= look.size; count += 1) {
     const box = topBox(look, at);
+    if (indexed && box.kind === "moof") return;
     if (count >= MAX_TOP_BOXES) throw new Unreadable();
     if (box.kind === "meta") inHeicIndex(look, box);
     // A motion photo's film.
     if (box.kind === "mpvd") inFilm(look, box.body);
     // A sequence of pictures is a film as well.
-    if (box.kind === "moov") inList(look, look.load(box.start, box.end), box.start, box, 0);
+    if (SEQUENCE_BOXES.has(box.kind))
+      inList(look, look.load(box.start, box.end), box.start, box, 0);
+    indexed ||= box.kind === "moov";
     at = box.end;
   }
 }
