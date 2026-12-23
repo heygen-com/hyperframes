@@ -144,7 +144,8 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { join, dirname, resolve, extname } from "path";
+import { basename, join, dirname, resolve, extname } from "path";
+import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { link } from "node:fs/promises";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { totalmem } from "node:os";
@@ -1483,6 +1484,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
+  /** Once every frame is drawn: how many of them are in `framesDir`. */
+  onFramesMoved?: (done: number, total: number) => void;
   /** Workers take frames round-robin so an in-order consumer (the overlapped encoder) is never starved. */
   interleaveFrames?: boolean;
   cfg: EngineConfig;
@@ -1567,6 +1570,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.frameExt,
         );
         const recorded = new Set<string>();
+        const moves: Promise<boolean>[] = [];
+        let capturing = true;
         try {
           const workerResults = await executeParallelCapture(
             options.serverUrl,
@@ -1576,7 +1581,18 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             options.createBeforeCaptureHook,
             attemptSignal,
             (progress) => {
-              if (progress.landedFrame) recorded.add(resolve(progress.landedFrame.path));
+              if (progress.landedFrame) {
+                const { path } = progress.landedFrame;
+                recorded.add(resolve(path));
+                // drawElement reads its frames back to verify them; an abandoned worker's late frame is not wanted.
+                if (capturing && !options.cfg.useDrawElement)
+                  moves.push(
+                    renameWithRetryAsync(path, join(options.framesDir, basename(path))).then(
+                      () => true,
+                      () => false, // expected: the merge below moves what is still there, or fails on it
+                    ),
+                  );
+              }
               options.onProgress?.({
                 ...progress,
                 totalFrames: options.totalFrames,
@@ -1604,7 +1620,15 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.observedModes?.addPool(error);
           throw error;
         } finally {
-          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded);
+          capturing = false;
+          let inPlace = capturedBeforeBatch;
+          const allDrawn = inPlace + recorded.size >= options.totalFrames;
+          const countMoved = () => {
+            inPlace = Math.min(inPlace + 1, options.totalFrames);
+            if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
+          };
+          await Promise.all(moves.map(async (move) => (await move) && countMoved()));
+          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
         }
       }
 
@@ -6143,6 +6167,8 @@ async function executeRenderPipeline(input: {
           capturePlan = replanAfterFailure(capturePlan, failure);
           syncCapturePlan();
           startFreshAttempt();
+          // Left on, the disk path would treat the screenshots as drawElement's and hold every frame back to the end.
+          if (capturePlan.forceScreenshot) cfg.useDrawElement = false;
           updateCaptureObservability({
             forceScreenshot: capturePlan.forceScreenshot,
             deSelfVerifyFallback,
