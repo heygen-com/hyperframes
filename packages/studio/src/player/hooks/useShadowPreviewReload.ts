@@ -77,7 +77,7 @@ function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | u
   if (!iframe) return undefined;
   if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS);
   const win = iframe.contentWindow as IframeWindow | null;
-  return win?.__hfWaitForSeekCompletion?.().catch(() => {});
+  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies: false }).catch(() => {});
 }
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {

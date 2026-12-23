@@ -268,7 +268,7 @@ const HANDLERS: Handlers = {
   "wait-for-seek": async () => {
     const wait = window.__hfWaitForSeekCompletion;
     if (typeof wait !== "function") return { waited: false };
-    await wait();
+    await wait({ offScreenCopies: false });
     return { waited: true };
   },
   "set-loop-start": ({ seconds }) => {

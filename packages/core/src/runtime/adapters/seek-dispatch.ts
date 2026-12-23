@@ -173,12 +173,12 @@ async function settledBy(
 }
 
 /** `videoFrames: false` skips only video-frame holds. Past a caller's `timeoutMs` it throws, naming what is pending. */
-export async function waitForSeekCompletion(options?: {
-  videoFrames?: boolean;
-  timeoutMs?: number;
-}): Promise<void> {
+export async function waitForSeekCompletion(
+  options?: { videoFrames?: boolean; timeoutMs?: number },
+  needsCopy?: NeedsCopy,
+): Promise<void> {
   const awaited = () =>
-    [..._pendingCompletions].filter(
+    pendingForTimeline(needsCopy).filter(
       ([, { hold }]) => options?.videoFrames !== false || hold !== "video-frame",
     );
   const timeoutMs = options?.timeoutMs;

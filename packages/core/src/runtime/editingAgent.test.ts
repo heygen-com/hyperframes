@@ -131,7 +131,7 @@ describe("installEditingAgent", () => {
     window.__clipManifest = manifest as unknown as Window["__clipManifest"];
     window.__player = {} as Window["__player"];
     window.__hfStartupError = "boom";
-    window.__hfWaitForSeekCompletion = () => Promise.resolve();
+    window.__hfWaitForSeekCompletion = vi.fn(() => Promise.resolve());
     window.__hf = { setLoopStart };
     const leaf = { id: "b", parentId: "a", children: [], element: document.body };
     window.__clipTree = {
@@ -216,6 +216,7 @@ describe("installEditingAgent", () => {
     expect((await ask(port, { v: 1, id: 3, kind: "wait-for-seek" })).result).toEqual({
       waited: true,
     });
+    expect(window.__hfWaitForSeekCompletion).toHaveBeenCalledWith({ offScreenCopies: false });
     const loop = await ask(port, { v: 1, id: 4, kind: "set-loop-start", params: { seconds: 2 } });
     expect(loop.result).toEqual({ applied: true });
     expect(setLoopStart).toHaveBeenCalledWith(2);

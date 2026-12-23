@@ -387,7 +387,10 @@ describe("shadow reload readiness and failure", () => {
     const shadow = makeShadowWithSpies();
     let seekPainted = () => {};
     Object.assign(shadow.iframe.contentWindow!, {
-      __hfWaitForSeekCompletion: () => new Promise<void>((resolve) => (seekPainted = resolve)),
+      __hfWaitForSeekCompletion: (options?: { offScreenCopies?: boolean }) => {
+        expect(options).toEqual({ offScreenCopies: false });
+        return new Promise<void>((resolve) => (seekPainted = resolve));
+      },
     });
     act(() => {
       getApi().setShadowIframeNode(shadow.iframe);
