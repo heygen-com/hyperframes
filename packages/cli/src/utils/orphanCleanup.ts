@@ -101,14 +101,10 @@ function recordsToAncestors(pid: number, records: readonly ProcessRecord[]): Pro
   return ancestors;
 }
 
-/**
- * Capture the ancestor chain on macOS in one process-table lookup. This keeps
- * the birth token attached to every tracked PID without a ps spawn for each
- * ancestor. Linux walks /proc; Windows watches its direct parent only.
- */
+/** On macOS the whole chain with birth tokens from one ps; on Windows the direct parent; Linux walks /proc itself. */
 export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
   if (!Number.isInteger(pid) || pid <= 0 || process.platform === "linux") return [];
-  // Windows keeps naming a parent that ended before this process looked.
+  // Windows still names a parent that has ended.
   if (process.platform === "win32")
     return processIsAlive(process.ppid) ? [{ pid: process.ppid, identity: "" }] : [];
   try {
