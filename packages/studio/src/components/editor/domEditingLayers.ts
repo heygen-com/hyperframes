@@ -197,7 +197,7 @@ export function buildTextFieldChildLocator(
     return {
       childSelector: `:scope > [data-hf-id="${hfId}"]`,
       childIndex: Number(at),
-      ...(at !== "0" && { childCount: Number(count) }),
+      childCount: Number(count),
     };
   }
 

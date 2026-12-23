@@ -263,11 +263,17 @@ interface ResolvedPatchOperation {
   target: HTMLElement;
 }
 
+/** The first of several may have copies only the preview holds; any other difference makes the place a guess. */
+function sameChildMeant({ childIndex, childCount }: PatchOperation, inFile: number): boolean {
+  if (childCount === undefined || childCount === inFile) return true;
+  return !childIndex && childCount > inFile;
+}
+
 function resolveOperationTarget(parent: HTMLElement, op: PatchOperation): HTMLElement | null {
   if (op.childSelector === undefined) return parent;
   try {
     const found = parent.querySelectorAll(op.childSelector);
-    if (op.childCount !== undefined && op.childCount !== found.length) return null;
+    if (!sameChildMeant(op, found.length)) return null;
     const child = found[op.childIndex ?? 0] ?? null;
     return child && isHTMLElement(child) ? child : null;
   } catch {

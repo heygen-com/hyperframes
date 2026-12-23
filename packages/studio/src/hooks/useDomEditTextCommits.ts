@@ -1,12 +1,11 @@
 import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
-import { readInnerHtmlByTarget } from "../utils/sourcePatcher";
+import { parseSavedSource, savedMarkupElseLive } from "../utils/authoredSource";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
 import { normalizeDomEditStyleValue } from "../utils/studioHelpers";
 import { injectPreviewGoogleFont, injectPreviewImportedFont } from "../utils/studioFontHelpers";
 import {
-  buildDomEditPatchTarget,
   buildDomEditRichTextPatchOperation,
   getDomEditTargetKey,
   isTextEditableSelection,
@@ -54,15 +53,24 @@ import {
 } from "./textSaves";
 import type { UseDomSelectionReturn } from "./useDomSelectionTypes";
 
+const SILENT = "script, style, template, noscript";
+
 function sameTextAsWritten(file: string, selection: DomEditSelection, drawn: string): string {
-  const written = readInnerHtmlByTarget(file, buildDomEditPatchTarget(selection));
-  return written !== undefined && textOf(written) === textOf(drawn) ? written : drawn;
+  const shown = inert(`<div>${drawn}</div>`);
+  if (selection.hfId) shown.setAttribute("data-hf-id", selection.hfId);
+  if (selection.id) shown.id = selection.id;
+  const saved = savedMarkupElseLive(parseSavedSource(file), shown, selection.sourceFile);
+  if (!saved.readFrom) return drawn;
+  const written = inert(saved.html);
+  if (!shown.querySelector(SILENT))
+    for (const silent of written.querySelectorAll(SILENT)) silent.remove();
+  return written.textContent === shown.textContent ? written.innerHTML : drawn;
 }
 
-function textOf(markup: string): string | null {
+function inert(markup: string): Element {
   const page = document.createElement("template");
   page.innerHTML = markup;
-  return page.content.textContent;
+  return page.content.firstElementChild!;
 }
 
 // ── Types ──

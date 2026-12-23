@@ -108,10 +108,13 @@ describe("what the design panel does not list stays as it is", () => {
   });
 
   const splitIntoWords = (element: HTMLElement) => {
-    element.innerHTML = element
-      .textContent!.split(" ")
-      .map((word) => `<span class="w">${word}</span>`)
-      .join(" ");
+    const words = element.textContent!.split(" ").map((word) => {
+      const span = document.createElement("span");
+      span.className = "w";
+      span.textContent = word;
+      return span;
+    });
+    element.replaceChildren(...words.flatMap((span, at) => (at ? [" ", span] : [span])));
   };
   const words = (html: string) => html.replace(/<[^>]+>/g, "").trim();
 
@@ -161,6 +164,15 @@ describe("what the design panel does not list stays as it is", () => {
       const { html } = commit(`${beside}${twin("one")}${twin("two")}`, change("two", "NEW"));
       expect(words(html)).toBe(`${beside}oneNEW`);
     }
+  });
+
+  it("refuses to change a word when the preview lost its twin with the same number", () => {
+    const line = 'Hi <span data-hf-id="hf-a">one</span> <span data-hf-id="hf-a">two</span> end';
+    const lostOne = commit(line, change("two", "NEW"), (element) =>
+      element.querySelector("span")!.remove(),
+    );
+    expect(lostOne.matched).toBe(false);
+    expect(words(lostOne.file)).toBe("Hi one two end");
   });
 
   it("keeps two breaks with the same number, and refuses when the preview lacks one", () => {
