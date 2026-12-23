@@ -472,6 +472,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(run.result).toBe(stopped);
       expect(run.frames).toEqual([0, 2].map(name));
       expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFramesMoved).not.toHaveBeenCalled();
     });
 
     it("does not let an abandoned worker's late frame replace one already there", async () => {

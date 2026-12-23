@@ -1483,7 +1483,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
-  /** After capture: drawn frames moved into `framesDir` so far. */
+  /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
   /** Workers take frames round-robin so an in-order consumer (the overlapped encoder) is never starved. */
   interleaveFrames?: boolean;
@@ -1569,7 +1569,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.frameExt,
         );
         const recorded = new Set<string>();
-        const moves: Promise<void>[] = [];
+        const moves: Promise<boolean>[] = [];
         let capturing = true;
         try {
           const workerResults = await executeParallelCapture(
@@ -1586,8 +1586,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
                 // drawElement reads its frames back to verify them; an abandoned worker's late frame is not wanted.
                 if (capturing && !options.cfg.useDrawElement)
                   moves.push(
-                    renameWithRetryAsync(path, join(options.framesDir, basename(path))).catch(
-                      () => {}, // expected: the merge below moves what is still there, or fails on it
+                    renameWithRetryAsync(path, join(options.framesDir, basename(path))).then(
+                      () => true,
+                      () => false, // expected: the merge below moves what is still there, or fails on it
                     ),
                   );
               }
@@ -1619,17 +1620,13 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           throw error;
         } finally {
           capturing = false;
-          let moved = 0;
-          await Promise.all(
-            moves.map((move) => move.then(() => options.onFramesMoved?.(++moved, moves.length))),
-          );
-          await mergeWorkerFrames(
-            attemptWorkDir,
-            tasks,
-            options.framesDir,
-            recorded,
-            options.onFramesMoved,
-          );
+          let inPlace = capturedBeforeBatch;
+          const allDrawn = inPlace + recorded.size >= options.totalFrames;
+          const countMoved = () => {
+            if (allDrawn) options.onFramesMoved?.(++inPlace, options.totalFrames);
+          };
+          await Promise.all(moves.map(async (move) => (await move) && countMoved()));
+          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
         }
       }
 

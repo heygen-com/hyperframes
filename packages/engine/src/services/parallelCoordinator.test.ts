@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
 import { availableParallelism, tmpdir, totalmem } from "os";
 import { join } from "path";
 import { getHeapStatistics } from "v8";
@@ -53,6 +53,38 @@ describe("mergeWorkerFrames", () => {
       ["frame_000000.jpg"],
       ["frame_000001.jpg"],
     ]);
+  });
+
+  it("waits out a folder that refuses every move once, not again for each of its frames", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-refused-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (let i = 0; i < 80; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
+    chmodSync(worker, 0o555);
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const task = { workerId: 0, startFrame: 0, endFrame: 80, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const out = join(root, "frames");
+    let waited = 0;
+    let done = false;
+    try {
+      const merging = mergeWorkerFrames(root, [task], out).finally(() => (done = true));
+      while (!done) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (vi.getTimerCount() === 0) continue;
+        vi.advanceTimersByTime(10);
+        waited += 10;
+      }
+      expect(await merging).toBe(80);
+    } finally {
+      vi.useRealTimers();
+      platform.mockRestore();
+      chmodSync(worker, 0o755);
+    }
+    expect(readdirSync(out)).toHaveLength(80);
+    expect(waited).toBeLessThan(3000);
   });
 });
 

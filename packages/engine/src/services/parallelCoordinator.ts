@@ -8,7 +8,7 @@
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
-import { copyFile, readFile } from "fs/promises";
+import { copyFile, readFile, rename } from "fs/promises";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { basename, join, resolve } from "path";
 
@@ -1531,10 +1531,14 @@ export async function mergeWorkerFrames(
     );
   const left = paths.values();
   let moved = 0;
+  let renameUntilRefused: (from: string, to: string) => Promise<void> = renameWithRetryAsync;
   const move = async () => {
     for (const path of left) {
       const target = join(outputDir, basename(path));
-      await renameWithRetryAsync(path, target).catch(() => copyFile(path, target));
+      await renameUntilRefused(path, target).catch(() => {
+        renameUntilRefused = rename;
+        return copyFile(path, target);
+      });
       onMoved?.(++moved, paths.length);
     }
   };
