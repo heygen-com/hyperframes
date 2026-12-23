@@ -223,7 +223,7 @@ import {
   forgetPositionEdit,
   installPositionEditsSeekReapply,
 } from "./positionEdits";
-import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
+import { isHeldUntilDue, stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
 import { holdRenderUntilRuntimeGifsAreRead, scriptSetGifs } from "./runtimeGif";
 import { createColorGradingRuntime } from "./colorGrading";
@@ -3609,8 +3609,10 @@ export function initSandboxRuntimeModular(): void {
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
-      for (const { el } of clips)
+      for (const { el } of clips) {
+        giveBackWhenDue(el);
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
+      }
     });
   // Held past the look-ahead so a scrub across its edge does not refetch, and while playing when
   // due at the loop start.
@@ -5536,7 +5538,9 @@ export function initSandboxRuntimeModular(): void {
           isVideoElement(clip.el) &&
           !(clip.el.readyState >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
-          (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
+          (clip.el.hasAttribute("src") ||
+            isHeldUntilDue(clip.el) ||
+            clip.el.querySelector("source[src]") !== null) &&
           isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );

@@ -87,8 +87,12 @@ describe("a passed clip of a short file in the player", () => {
   const src = (id: string) => document.getElementById(id)!.getAttribute("src");
 
   /** Three clips, 20 seconds apart, on iPhone in the player unless said otherwise. */
-  function open({ agent = IPHONE, framed = true, attrs = "", loaded = 0 } = {}) {
+  function open({ agent = IPHONE, framed = true, attrs = "", loaded = 0, studio = false } = {}) {
     resetRuntimeFixtureDom();
+    if (studio)
+      document.head.append(
+        Object.assign(document.createElement("meta"), { name: "hyperframes-studio-preview" }),
+      );
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
     const frame = document.createElement("iframe");
     if (framed) frame.setAttribute("data-hf-player-frame", "");
@@ -145,6 +149,7 @@ describe("a passed clip of a short file in the player", () => {
     ["once all of it is loaded", { loaded: 4 }],
     ["on Chrome, which doesn't load it again", { loaded: 2, agent: CHROME }],
     ["on a page outside the player", { loaded: 2, framed: false }],
+    ["in Studio's preview, which marks a changed file in it", { loaded: 2, studio: true }],
     ["when it loops", { loaded: 2, attrs: "loop" }],
   ])("keeps its src %s", (_, how) => {
     open(how);

@@ -223,10 +223,11 @@ function openAtInPoint(el: HTMLMediaElement): void {
 }
 
 // WebKit opens the file for any clip that has a src, whatever its preload: one let go with its src would load again.
-// A swapped-in copy keeps its src, as the hold gives back the original.
+// Giving it back drops a swapped-in copy and the mark Studio puts on a changed file, so those keep their src.
 const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
   isWebKit() &&
   inPlayerFrame(document) &&
+  !servedToStudio(document) &&
   src !== null &&
   !src.includes("#") &&
   !el.loop &&
