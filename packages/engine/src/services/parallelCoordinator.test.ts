@@ -89,6 +89,27 @@ describe("mergeWorkerFrames", () => {
     expect(readdirSync(out)).toHaveLength(80);
     expect(waited).toBeLessThan(3000);
   });
+
+  it("moves and reports nothing more once a frame could not be moved", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-fails-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (let i = 100; i < 500; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
+    // A folder in the first frame's place can be neither replaced nor copied over.
+    const out = join(root, "frames");
+    mkdirSync(join(out, "frame_100.jpg", "in-the-way"), { recursive: true });
+    const task = { workerId: 0, startFrame: 0, endFrame: 400, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const reports: number[] = [];
+    await expect(
+      mergeWorkerFrames(root, [task], out, undefined, (done) => reports.push(done)),
+    ).rejects.toThrow();
+    const atFailure = [reports.length, readdirSync(out).length];
+    expect(reports.length).toBeLessThan(400 - 8);
+    for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+    expect([reports.length, readdirSync(out).length]).toEqual(atFailure);
+  });
 });
 
 describe("parallel worker phase deadline", () => {
