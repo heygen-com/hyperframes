@@ -300,7 +300,7 @@ const TRANSITION_TIME_PROPERTIES = new Set([
 
 // All-zero times (the reduced-motion / render-lock reset) never run on the browser clock.
 function hasNonZeroTime(value: string): boolean {
-  const times = value.match(/[+-]?(?:\d*\.)?\d+m?s\b/g) ?? [];
+  const times = value.match(/(?<![\d.])(?:\d*\.)?\d+m?s\b/g) ?? [];
   return value.includes("var(") || times.some((time) => Number.parseFloat(time) !== 0);
 }
 
