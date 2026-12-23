@@ -242,6 +242,21 @@ describe("splitting a clip that CSS animates", () => {
     expect(cut(css, PARTS).declared).toEqual(["animation-delay: 0.2s"]);
   });
 
+  it("keeps that stagger too when a reduced-motion rule turns the animation off", () => {
+    const css = `.w { animation: k 3s both; } [data-hf-id="hf-a"] .late { animation-delay: 0.2s; }
+      @media (prefers-reduced-motion: reduce) { [data-hf-id="hf-a"] .w { animation: none; } }`;
+    expect(cut(css, PARTS).text).not.toContain("-1.3s");
+  });
+
+  it("moves the delay though its rule also styles a part with no animation", () => {
+    const clip = `[data-hf-id="hf-a"]`;
+    const { text, id } = cut(
+      `${clip} .w { animation: k 3s both; } ${clip} .late { animation-delay: 0.2s; }`,
+      PARTS.replace("</div>", `<b class="late"></b></div>`),
+    );
+    expect(text).toContain(`[data-hf-id="${id}"] .late { animation-delay: -1.3s; }`);
+  });
+
   it("moves the delay of a part whose animation another copied rule plays on", () => {
     const clip = `[data-hf-id="hf-a"]`;
     const { text, id } = cut(

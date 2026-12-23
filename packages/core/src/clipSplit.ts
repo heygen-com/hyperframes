@@ -331,8 +331,10 @@ interface RightHalf {
 const CSS_TIME = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?m?s$/i;
 const CSS_TIME_MATH = /^(?:calc|min|max|clamp)\(.*\dm?s\b/i;
 
+const CSS_WIDE = /^(?:inherit|unset|revert|revert-layer)$/i;
+
 function earlierBy(seconds: number, delay: string): string {
-  if (/^(?:inherit|unset|revert|revert-layer)$/i.test(delay)) return delay;
+  if (CSS_WIDE.test(delay)) return delay;
   if (/^initial$/i.test(delay)) return `${-seconds}s`;
   if (!CSS_TIME.test(delay)) return `calc(${delay} - ${seconds}s)`;
   const own = Number.parseFloat(delay) / (/ms$/i.test(delay) ? 1000 : 1);
@@ -341,6 +343,7 @@ function earlierBy(seconds: number, delay: string): string {
 
 /** The delay of each animation in a shorthand (its second time), or null when a `var()` may be one of its times. */
 function shorthandDelays(value: string): string[] | null {
+  if (CSS_WIDE.test(value)) return null;
   const delays = postcss.list.comma(value).map((animation) => {
     const parts = postcss.list.space(animation);
     const times = parts.filter((part) => CSS_TIME.test(part) || CSS_TIME_MATH.test(part));
@@ -378,10 +381,18 @@ function partsOnClockOf({ copy, timed }: RightHalf, selector: string): Element[]
 const declares = (rule: postcss.Rule, prop: string) =>
   rule.nodes.some((node) => node.type === "decl" && node.prop.toLowerCase() === prop);
 
+const animates = (rule: postcss.Rule) =>
+  rule.nodes.some(
+    (node) =>
+      node.type === "decl" &&
+      /^animation(?:-name)?$/i.test(node.prop) &&
+      !/^(?:none|initial)$/i.test(node.value),
+  );
+
 /** Whether the rule both animates and says when, so that its copy can play on. */
 function timesItsAnimation(rule: postcss.Rule): boolean {
-  if (declares(rule, "animation-delay"))
-    return declares(rule, "animation") || declares(rule, "animation-name");
+  if (!animates(rule)) return false;
+  if (declares(rule, "animation-delay")) return true;
   return rule.nodes.some(
     (node) =>
       node.type === "decl" &&
@@ -395,17 +406,26 @@ interface CopiedRule {
   selectors: string[];
 }
 
-/** The copies of a rule: `playingOn` holds the parts whose animation another copied rule already plays on. */
+/** The parts whose animation a copied rule plays on, and those whose animation starts again at the cut. */
+interface AnimatedParts {
+  playingOn: ReadonlySet<Element>;
+  restarting: ReadonlySet<Element>;
+}
+
 function rulesForCopy(
   { rule, selectors }: CopiedRule,
   right: RightHalf,
-  playingOn: ReadonlySet<Element>,
+  { playingOn, restarting }: AnimatedParts,
 ): postcss.Rule[] {
   const own = timesItsAnimation(rule);
   const playing = selectors.filter((sel) => {
     if (!own && !declares(rule, "animation-delay")) return false;
     const parts = partsOnClockOf(right, sel);
-    return parts.length > 0 && (own || parts.every((part) => playingOn.has(part)));
+    if (own) return parts.length > 0;
+    return (
+      parts.some((part) => playingOn.has(part)) &&
+      !parts.some((part) => restarting.has(part) && !playingOn.has(part))
+    );
   });
   const others = selectors.filter((sel) => !playing.includes(sel));
   const copies = [others, playing].filter((sels) => sels.length > 0);
@@ -445,29 +465,41 @@ function copyRules(
   const namesCopy = namingTest(names.ids.values(), names.hfIds.values());
   const namesClip = namingTest(names.ids.keys(), names.hfIds.keys());
   const named = [...names.ids, ...names.hfIds].flat();
+  const animating: CopiedRule[] = [];
   const sheets = stylesOutside(document, right.copy).flatMap((element) => {
     const before = element.textContent ?? "";
-    const root = named.some((id) => before.includes(id)) ? parsedCss(before) : null;
+    const root =
+      before.includes("animation") || named.some((id) => before.includes(id))
+        ? parsedCss(before)
+        : null;
     const stale: postcss.Rule[] = [];
     const copied: CopiedRule[] = [];
     root?.walkRules((rule) => {
       const naming = rule.selectors.filter(namesClip);
       if (rule.selectors.length > 0 && rule.selectors.every(namesCopy)) stale.push(rule);
       else if (naming.length > 0) copied.push({ rule, selectors: naming.map(rename) });
+      if (animates(rule)) animating.push({ rule, selectors: rule.selectors.map(rename) });
     });
     return root && stale.length + copied.length > 0
       ? [{ element, before, root, stale, copied }]
       : [];
   });
-  const timing = sheets.flatMap(({ copied }) =>
-    copied.filter(({ rule }) => timesItsAnimation(rule)),
+  const timed = new Set(
+    sheets.flatMap(({ copied }) => copied.map(({ rule }) => rule).filter(timesItsAnimation)),
   );
-  const playingOn = new Set(
-    timing.flatMap(({ selectors }) => selectors.flatMap((sel) => partsOnClockOf(right, sel))),
-  );
+  const partsOf = (rules: CopiedRule[]) =>
+    new Set(
+      rules.flatMap(({ selectors }) => selectors.flatMap((sel) => partsOnClockOf(right, sel))),
+    );
+  const parts: AnimatedParts = {
+    playingOn: partsOf(
+      sheets.flatMap(({ copied }) => copied.filter(({ rule }) => timed.has(rule))),
+    ),
+    restarting: partsOf(animating.filter(({ rule }) => !timed.has(rule))),
+  };
   for (const { element, before, root, stale, copied } of sheets) {
     for (const rule of stale) rule.remove();
-    for (const one of copied) one.rule.after(rulesForCopy(one, right, playingOn));
+    for (const one of copied) one.rule.after(rulesForCopy(one, right, parts));
     rewritten.push({ element, before });
     element.textContent = root.toString();
   }
