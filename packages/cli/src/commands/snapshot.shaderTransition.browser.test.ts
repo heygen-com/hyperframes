@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,20 +63,28 @@ function shaderFilm(): string {
     outfile: join(dir, "film.js"),
   });
   execFileSync("ffmpeg", [
-    ...["-v", "error", "-f", "lavfi", "-i", "color=c=lime:size=320x180:rate=30:duration=5"],
+    ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=lime:size=320x180:rate=30:duration=5"],
     ...["-pix_fmt", "yuv420p", join(dir, "lime.mp4")],
   ]);
   return dir;
 }
 
-async function snapshotAt(dir: string, times: string[]): Promise<string[]> {
+async function snapshotAt(dir: string, times: string[], extra = {}): Promise<string[]> {
   const output = join(dir, "out");
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   try {
     await snapshotCommand.run?.({
-      args: { dir, at: times.join(","), end: false, json: true, output, describe: "false" },
+      args: {
+        dir,
+        at: times.join(","),
+        end: false,
+        json: true,
+        output,
+        describe: "false",
+        ...extra,
+      },
     } as never);
   } finally {
     vi.restoreAllMocks();
@@ -111,6 +119,32 @@ it("draws both scenes of a shader transition, video included, and nothing of it 
   await expectColour(between!, CENTER, LIME);
   await expectColour(second!, CORNER, LIME);
   await expectColour(second!, CENTER, RED);
+}, 120_000);
+
+it("lists each scene once in and outside a transition", async () => {
+  const dir = shaderFilm();
+  const file = join(dir, "elements.json");
+  await snapshotAt(dir, ["1.4", "3"], { elements: file });
+
+  const listed = readFileSync(file, "utf8");
+  expect(listed.match(/"#v"/g)).toHaveLength(2);
+  expect(listed).not.toContain("body:nth-of-type");
+}, 120_000);
+
+it("leaves a film's own seek hook alone when it has no shader transition", async () => {
+  const dir = project(
+    "own-seek",
+    `<div id="root" data-composition-id="main" data-start="0" data-duration="5" data-width="320" data-height="180" style="background:#0f0"></div>
+<script>
+  window.__hf = window.__hf || {};
+  window.__hf.seek = () => { document.getElementById("root").style.background = "#f00"; };
+  window.__timelines = { main: { pause() {}, time() { return 0; }, duration() { return 5; }, seek() {} } };
+</script>`,
+  );
+
+  const [picture] = await snapshotAt(dir, ["1.4"]);
+
+  await expectColour(picture!, CENTER, LIME);
 }, 120_000);
 
 it("opens the film as a preview when its HyperShader build cannot draw as a render does", async () => {

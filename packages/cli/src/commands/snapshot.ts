@@ -80,7 +80,7 @@ import {
 import {
   drawTransitionsAsRender,
   seekTransitions,
-  transitionsNeedPreview,
+  onlyPreviewShowsTransitions,
 } from "../capture/renderTransitions.js";
 import {
   firstFrameColourArgs,
@@ -425,8 +425,10 @@ export async function recaptureSnapshotComposite(page: SnapshotCompositePage): P
     await page.evaluate(() => {
       const runtimeWindow = window as Window & {
         __hf_page_composite_resolve?: () => boolean;
+        __hfStageTransition?: (due: boolean) => void;
       };
       runtimeWindow.__hf_page_composite_resolve?.();
+      runtimeWindow.__hfStageTransition?.(false);
     });
   }
 }
@@ -1448,9 +1450,11 @@ async function captureSnapshotsFrom(
         },
         onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
       });
-    let opened = await openPage("as-render");
-    if (!opened.renderReadyTimedOut && (await transitionsNeedPreview(opened.page))) {
-      await opened.browser.close();
+    const overlayTiltsWithStage = opts.angle ? "as-preview" : "as-render";
+    let opened = await openPage(overlayTiltsWithStage);
+    const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
+    if (needsPreview && !opened.renderReadyTimedOut) {
+      await opened.browser.close().catch(() => {});
       opened = await openPage("as-preview");
     }
     const { browser: chromeBrowser, page, renderReadyTimedOut } = opened;

@@ -68,7 +68,7 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
 
 vi.mock("../capture/renderTransitions.js", () => ({
   drawTransitionsAsRender: async () => undefined,
-  transitionsNeedPreview: async () => false,
+  onlyPreviewShowsTransitions: async () => false,
   seekTransitions: async () => undefined,
 }));
 
