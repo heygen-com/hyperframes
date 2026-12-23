@@ -224,15 +224,18 @@ function openAtInPoint(el: HTMLMediaElement): void {
   el.setAttribute("src", written);
 }
 
+const playsItsOwnFile = (el: HTMLMediaElement, src: string) =>
+  !swappedElements.has(el) && (!src.includes("#") || inPointOf(el)?.written === src);
+
 // WebKit opens the file for any clip that has a src, whatever its preload.
 const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
   isWebKit() &&
   inPlayerFrame(document) &&
   !servedToStudio(document) &&
-  src !== null &&
-  (!src.includes("#") || inPointOf(el)?.written === src) &&
+  isVideoElement(el) &&
   !el.loop &&
-  !swappedElements.has(el);
+  src !== null &&
+  playsItsOwnFile(el, src);
 
 function holdUntilDue(el: HTMLMediaElement): void {
   const authored = unproxiedSrc(el);

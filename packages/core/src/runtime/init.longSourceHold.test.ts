@@ -41,8 +41,9 @@ describe("later clips of a long file in the player on WebKit", () => {
             `<video id="${id}" src="${file}" data-start="${start}" data-duration="2" data-media-start="${inPoint}" data-track-index="0"></video>`,
         )
         .join("") +
-      `</div>`;
-    for (const video of document.querySelectorAll("video")) video.load = vi.fn();
+      `<audio id="a2" src="${file}" data-start="40" data-duration="2" data-media-start="70" data-track-index="1"></audio></div>`;
+    for (const media of document.querySelectorAll<HTMLMediaElement>("video, audio"))
+      media.load = vi.fn();
     await vi.waitFor(() => expect(src("v2")).toBeNull());
     window.__timelines = { main: createMockTimeline(60) };
     initSandboxRuntimeModular();
@@ -65,6 +66,12 @@ describe("later clips of a long file in the player on WebKit", () => {
   it("get their src at their in-point when a paused seek lands on one", () => {
     window.__player?.seek(41);
     expect(src("v2")).toBe(`${file}#t=70`);
+  });
+
+  it("get the src of a sound under them too, before the jump waits for the picture", () => {
+    expect(src("a2")).toBeNull();
+    window.__player?.seek(41);
+    expect(src("a2")).toBe(`${file}#t=70`);
   });
 
   it("keep a src a binding sets while one is held, and play that one when due", () => {
@@ -94,7 +101,14 @@ describe("a passed clip of a short file in the player", () => {
   const src = (id: string) => document.getElementById(id)!.getAttribute("src");
 
   /** Three clips, 20 seconds apart, on iPhone in the player unless said otherwise. */
-  function open({ agent = IPHONE, framed = true, attrs = "", loaded = 0, studio = false } = {}) {
+  function open({
+    agent = IPHONE,
+    framed = true,
+    attrs = "",
+    loaded = 0,
+    studio = false,
+    voice = "",
+  } = {}) {
     resetRuntimeFixtureDom();
     if (studio)
       document.head.append(
@@ -114,8 +128,8 @@ describe("a passed clip of a short file in the player", () => {
             `<video id="v${i}" src="/m/take-${i}.mp4" data-start="${start}" data-duration="4" data-track-index="0" ${attrs}></video>`,
         )
         .join("") +
-      `</div>`;
-    for (const video of document.querySelectorAll("video")) {
+      `${voice}</div>`;
+    for (const video of document.querySelectorAll<HTMLMediaElement>("video, audio")) {
       video.load = vi.fn();
       Object.defineProperty(video, "duration", { value: 4 });
       Object.defineProperty(video, "buffered", {
@@ -151,6 +165,17 @@ describe("a passed clip of a short file in the player", () => {
     window.__player?.seek(41);
     window.__player?.seek(1);
     expect(src("v0")).toBe("/m/take-0.mp4#t=1");
+  });
+
+  it("leaves a passed sound its src, also after a jump back", () => {
+    open({
+      loaded: 2,
+      voice: `<audio id="a0" src="/m/voice.m4a" data-start="0" data-duration="4" data-track-index="1"></audio>`,
+    });
+    window.__player?.seek(41);
+    expect([src("v0"), src("a0")]).toEqual([null, "/m/voice.m4a"]);
+    window.__player?.seek(1);
+    expect(src("a0")).toBe("/m/voice.m4a");
   });
 
   it("keeps the copy it plays instead of its own file", () => {
