@@ -1,12 +1,21 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
-import { readConfig, readConfigFresh } from "./config.js";
+import { CONFIG_PATH, readConfig } from "./config.js";
+import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { hostAnswers } from "../utils/hostAnswers.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
 
@@ -209,7 +218,7 @@ function keepForNextCommand(payload: string): void {
   if (Buffer.byteLength(payload) > KEPT_FILE_BYTES) return;
   try {
     // The person may have opted out in another window since this command started.
-    if (!readConfigFresh().telemetryEnabled) return;
+    if (JSON.parse(readFileSync(CONFIG_PATH, "utf8")).telemetryEnabled !== true) return;
     mkdirSync(keptDir(), { recursive: true, mode: 0o700 });
     // Names start with the time, so the oldest come first.
     const older = readdirSync(keptDir())
@@ -241,21 +250,26 @@ export function sendKeptEvents(): () => void {
 }
 
 async function sendKept(signal: AbortSignal): Promise<void> {
+  // Only `fetch` takes the proxy, and an aborted one would hold the end of the command.
+  if (fetchGoesThroughEnvProxy()) return;
   const names = await readdir(keptDir()).catch(() => []);
   const files = names.filter((name) => name.endsWith(".json")).map((name) => join(keptDir(), name));
   if (files.length === 0 || !(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
-  const batches = await Promise.all(files.map(keptBatch));
-  await post(JSON.stringify({ api_key: POSTHOG_API_KEY, batch: batches.flat() }), signal);
-  for (const file of files) await rm(file, { force: true });
+  const read = (await Promise.all(files.map(keptBatch))).filter((kept) => kept !== undefined);
+  const batch = read.flatMap((kept) => kept.batch);
+  if (batch.length > 0) await post(JSON.stringify({ api_key: POSTHOG_API_KEY, batch }), signal);
+  for (const { file } of read) await rm(file, { force: true });
 }
 
-async function keptBatch(file: string): Promise<unknown[]> {
+async function keptBatch(file: string): Promise<{ file: string; batch: unknown[] } | undefined> {
+  // Another command may have sent it, or another program holds it: then it is not this command's to remove.
+  const text = await readFile(file, "utf8").catch(() => undefined);
+  if (text === undefined) return undefined;
   try {
-    const { batch } = JSON.parse(await readFile(file, "utf8"));
-    return Array.isArray(batch) ? batch : [];
+    return { file, batch: [JSON.parse(text).batch ?? []].flat() };
   } catch {
-    // expected: another command sent and removed it, or it is damaged
-    return [];
+    // expected: a damaged file is removed unsent
+    return { file, batch: [] };
   }
 }
 

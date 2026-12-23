@@ -32,7 +32,9 @@ for (const [name, args] of Object.entries(commands)) {
   const runs = [];
   for (let i = 0; i < RUNS; i++) runs.push(await run(args));
   const tails = runs.map((r) => r.tail);
-  if (Math.max(...tails) > Number(longestAllowed || Infinity)) process.exitCode = 1;
+  const failed = runs.some((r) => r.code !== 0);
+  if (longestAllowed && (failed || Math.max(...tails) > Number(longestAllowed)))
+    process.exitCode = 1;
   console.log(
     `${label}: ${name} exit=${runs[0].code} total median ${median(runs.map((r) => r.total))} ms, ` +
       `end after last output median ${median(tails)} ms, longest ${Math.round(Math.max(...tails))} ms`,
