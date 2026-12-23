@@ -8,6 +8,7 @@ const PROBE_TIMEOUT_MS = 1000;
  * `fetch` makes cannot be aborted and holds even `process.exit`, so background requests ask this first.
  */
 export async function hostAnswers(host: string, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
   if (fetchGoesThroughEnvProxy()) return true;
   try {
     const resolver = new dns.Resolver({ timeout: PROBE_TIMEOUT_MS, tries: 1 });

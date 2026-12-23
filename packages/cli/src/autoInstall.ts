@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import fs, { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { withFileLock } from "./media-use/lib/config-lock.mjs";
 
 // The detached installer: waits until no CLI in `runningDir` is alive, then installs with execFile (no shell) and
@@ -144,7 +145,9 @@ const waitThenInstall = (): unknown => {
   lastPoll = Date.now();
   if (running().length === 0) return install();
   if (Date.now() - started > options.maxWaitMs) {
-    console.log(`[wait] gave up on ${options.version}: a hyperframes process is still running`);
+    console.log(
+      `[wait] gave up on ${terminalText(options.version)}: a hyperframes process is still running`,
+    );
     return releaseInstallLock();
   }
   setTimeout(waitThenInstall, options.pollMs);
@@ -158,8 +161,8 @@ const acquire = (): unknown => {
   if (result === "quiet") return setTimeout(acquire, options.pollMs);
   console.log(
     result === "beating"
-      ? `[wait] another installer is already waiting; leaving ${options.version} to it`
-      : `[wait] settings lock busy; ${options.version} left for the next run`,
+      ? `[wait] another installer is already waiting; leaving ${terminalText(options.version)} to it`
+      : `[wait] settings lock busy; ${terminalText(options.version)} left for the next run`,
   );
 };
 acquire();

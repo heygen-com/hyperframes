@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 
 // CI exports HYPERFRAMES_NO_TELEMETRY=1 (and users may set DO_NOT_TRACK), which
 // makes shouldTrack() short-circuit — and it caches that decision for the module's
@@ -11,7 +20,9 @@ vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
 const configRead = vi.hoisted(() => ({ failOnce: false }));
+const optedOut = vi.hoisted(() => ({ meanwhile: false }));
 vi.mock("./config.js", () => ({
+  readConfigFresh: () => ({ telemetryEnabled: !optedOut.meanwhile }),
   readConfig: () => {
     if (configRead.failOnce) {
       configRead.failOnce = false;
@@ -22,6 +33,23 @@ vi.mock("./config.js", () => ({
   writeConfig: () => {},
   getIdentityPersistence: () => "durable",
   getIdentityWriteOutcome: () => undefined,
+}));
+
+type Answer = (response: PassThrough) => void;
+const posts = vi.hoisted(() => ({ bodies: [] as string[], answers: true }));
+vi.mock("node:https", () => ({
+  request: (_url: string, options: { signal: AbortSignal }, answer: Answer) => {
+    const sending = new PassThrough();
+    options.signal.addEventListener("abort", () => sending.destroy(new Error("aborted")));
+    const end = sending.end.bind(sending);
+    return Object.assign(sending, {
+      end: (body: string) => {
+        posts.bodies.push(body);
+        if (posts.answers) answer(new PassThrough().end() as unknown as PassThrough);
+        return end();
+      },
+    });
+  },
 }));
 
 // shouldTrack() short-circuits in dev mode — force production behavior.
@@ -296,40 +324,48 @@ describe("telemetry queue delivery", () => {
       vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
       onPlatform("win32");
       spawnMock.mockClear();
+      Object.assign(posts, { bodies: [], answers: true });
+      optedOut.meanwhile = false;
     });
     afterEach(() => {
       vi.stubEnv("HYPERFRAMES_CONFIG_DIR", undefined);
       rmSync(kept, { recursive: true, force: true });
     });
 
-    it("starts no process at the end of a command, and the next command sends its events", async () => {
-      trackEvent("cli_command", { command: "check" });
+    const endCommand = (command: string) => {
+      trackEvent("cli_command", { command });
       flushSync();
-      expect(spawnMock).not.toHaveBeenCalled();
-      expect(readdirSync(kept)).toHaveLength(1);
+    };
 
-      const fetchMock = vi.fn(() => Promise.resolve(new Response("")));
-      vi.stubGlobal("fetch", fetchMock);
+    it("starts no process at the end of a command, and the next command sends all in one request", async () => {
+      endCommand("check");
+      endCommand("render");
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readdirSync(kept)).toHaveLength(2);
+      writeFileSync(join(kept, "3-damaged.json"), "{");
+
       sendKeptEvents();
       await vi.waitFor(() => expect(readdirSync(kept)).toHaveLength(0));
-      expect(sentBatch(fetchMock).map((e) => e.event)).toEqual(["cli_command"]);
+      expect(posts.bodies).toHaveLength(1);
+      const { batch } = JSON.parse(posts.bodies[0]!);
+      const sent = batch.map((e: { properties: { command: string } }) => e.properties.command);
+      expect(sent.sort()).toEqual(["check", "render"]);
     });
 
     it("keeps them when the command ends before they are out", async () => {
-      trackEvent("cli_command", { command: "check" });
-      flushSync();
-      const fetchMock = vi.fn(
-        (_url: string, init: RequestInit) =>
-          new Promise<Response>((_, reject) =>
-            init.signal!.addEventListener("abort", () => reject(init.signal!.reason)),
-          ),
-      );
-      vi.stubGlobal("fetch", fetchMock);
+      endCommand("check");
+      posts.answers = false;
       const stop = sendKeptEvents();
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
       stop();
-      expect(fetchMock.mock.calls[0]![1].signal!.aborted).toBe(true);
+      await new Promise((resolve) => setImmediate(resolve));
       expect(readdirSync(kept)).toHaveLength(1);
+    });
+
+    it("keeps nothing when the person opted out while the command ran", () => {
+      optedOut.meanwhile = true;
+      endCommand("check");
+      expect(existsSync(kept)).toBe(false);
     });
 
     it("has nothing left to send once the person opted out", () => {

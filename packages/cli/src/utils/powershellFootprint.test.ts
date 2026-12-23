@@ -59,7 +59,7 @@ describe("the PowerShell the CLI starts on Windows", () => {
     }
   });
 
-  it("is not started at all by check, render or snapshot", () => {
+  it("is started by the CLI itself only for the identity of a saved preview", () => {
     const starters = SHIPPED.filter((file) => code(file).includes("powershell.exe"));
     expect(starters.map((file) => relative(src, file).replaceAll("\\", "/")).sort()).toEqual([
       "utils/homeCliCommand.ts",
@@ -86,7 +86,7 @@ describe("what every package starts on Windows", () => {
     ]);
   });
 
-  it("passes PowerShell command text or an execution policy only where preview still does", () => {
+  it("passes PowerShell command text or an execution policy only in the three files left", () => {
     expect(filesWith(/["'`]-(?:Command|EncodedCommand|ExecutionPolicy)["'`]/i)).toEqual([
       "cli/src/utils/windowsProcesses.ts",
       "studio-server/src/helpers/windowsReadLock.ts",

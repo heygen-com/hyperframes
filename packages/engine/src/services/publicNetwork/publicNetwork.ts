@@ -268,6 +268,7 @@ export function systemLookupInKillableChild(host: string, timeoutMs: number): Pr
         }
       },
     );
+    child.stdin?.on("error", () => {});
     child.stdin?.end(SYSTEM_LOOKUP);
     liveLookups.add(child);
     child.once("exit", () => liveLookups.delete(child));

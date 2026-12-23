@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
+import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
-import { readConfig } from "./config.js";
+import { readConfig, readConfigFresh } from "./config.js";
 import { hostAnswers } from "../utils/hostAnswers.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
 
@@ -207,13 +208,17 @@ const keptDir = () => hyperframesConfigDir("unsent-events");
 function keepForNextCommand(payload: string): void {
   if (Buffer.byteLength(payload) > KEPT_FILE_BYTES) return;
   try {
+    // The person may have opted out in another window since this command started.
+    if (!readConfigFresh().telemetryEnabled) return;
     mkdirSync(keptDir(), { recursive: true, mode: 0o700 });
     // Names start with the time, so the oldest come first.
     const older = readdirSync(keptDir())
       .sort()
       .slice(0, 1 - KEPT_FILES);
     for (const name of older) rmSync(join(keptDir(), name), { force: true });
-    writeFileSync(join(keptDir(), `${Date.now()}-${randomUUID()}.json`), payload, { mode: 0o600 });
+    const file = join(keptDir(), `${Date.now()}-${randomUUID()}`);
+    writeFileSync(file, payload, { mode: 0o600 });
+    renameSync(file, `${file}.json`);
   } catch {
     // expected: a home folder that cannot be written; usage events never fail a command
   }
@@ -228,7 +233,7 @@ export function dropKeptEvents(): void {
   }
 }
 
-/** Sends what earlier commands kept, newest first. The answer stops it, so the end of a command never waits. */
+/** Sends what earlier commands kept. The answer stops it, so the end of a command never waits. */
 export function sendKeptEvents(): () => void {
   const stop = new AbortController();
   void sendKept(stop.signal).catch(() => {});
@@ -237,20 +242,35 @@ export function sendKeptEvents(): () => void {
 
 async function sendKept(signal: AbortSignal): Promise<void> {
   const names = await readdir(keptDir()).catch(() => []);
-  const files = names
-    .filter((name) => name.endsWith(".json"))
-    .sort()
-    .reverse();
+  const files = names.filter((name) => name.endsWith(".json")).map((name) => join(keptDir(), name));
   if (files.length === 0 || !(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
-  for (const name of files) {
-    const file = join(keptDir(), name);
-    const response = await fetch(`${POSTHOG_HOST}/batch/`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Connection: "close" },
-      body: await readFile(file, "utf8"),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(FLUSH_TIMEOUT_MS)]),
-    });
-    await response.body?.cancel();
-    await rm(file, { force: true });
+  const batches = await Promise.all(files.map(keptBatch));
+  await post(JSON.stringify({ api_key: POSTHOG_API_KEY, batch: batches.flat() }), signal);
+  for (const file of files) await rm(file, { force: true });
+}
+
+async function keptBatch(file: string): Promise<unknown[]> {
+  try {
+    const { batch } = JSON.parse(await readFile(file, "utf8"));
+    return Array.isArray(batch) ? batch : [];
+  } catch {
+    // expected: another command sent and removed it, or it is damaged
+    return [];
   }
+}
+
+/** Not `fetch`: an aborted one holds the process until its connection attempt times out, 10 s later. */
+function post(body: string, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const headers = {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(body),
+    };
+    const options = { method: "POST", headers, agent: false, signal, timeout: FLUSH_TIMEOUT_MS };
+    const sending = request(`${POSTHOG_HOST}/batch/`, options, (response) => {
+      response.resume().once("end", resolve).once("error", reject);
+    });
+    sending.once("timeout", () => sending.destroy(new Error("no answer")));
+    sending.once("error", reject).end(body);
+  });
 }

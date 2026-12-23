@@ -7,13 +7,15 @@ on:
   pull_request:
     paths:
       - .github/workflows/windows-processes.yml
-      - .github/scripts/windows-processes.ps1
-      - .github/scripts/windows-command-end.mjs
-      - packages/cli/src/telemetry/transport.ts
-      - packages/cli/src/utils/childReaper.ts
-      - packages/cli/src/utils/cancellableProcess.ts
-      - packages/cli/src/utils/orphanCleanup.ts
+      - .github/workflows/fixtures/windows-processes.html
+      - .github/scripts/windows-*
+      - packages/cli/src/autoInstall.ts
       - packages/cli/src/browser/**
+      - packages/cli/src/telemetry/**
+      - packages/cli/src/utils/**
+      - packages/engine/src/services/publicNetwork/**
+      - packages/studio-server/src/helpers/windowsReadLock.ts
+      - packages/studio-server/src/history/windowsProcessCreation.ts
   workflow_dispatch:
 
 jobs:
