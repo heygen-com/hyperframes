@@ -20,7 +20,7 @@ Per-seam stamp options in the ledger: `exit.dur` / `entry.dur` (durations),
 # verify every seam in the ledger (exit 0 = gate passed)
 node <SKILL_DIR>/scripts/seam-gate.mjs verify --ledger ledger.json --project <project-dir>
 
-# reuse a RUNNING preview server (restart it after comp edits — stale bundle!)
+# reuse a RUNNING preview server that you started (restart it after comp edits — stale bundle!)
 node <SKILL_DIR>/scripts/seam-gate.mjs verify --ledger ledger.json --url http://localhost:5244
 
 # discover movers around a cut time (use to author/fix ledger rows)

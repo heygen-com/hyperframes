@@ -159,10 +159,36 @@ function entryBuildIssues(entryPosition, producerPosition) {
   return [];
 }
 
+/** COPY sources the build context allowlist leaves out; each would fail the image build. */
+export function listContextIssues(dockerfile, dockerignore) {
+  const admitted = [...dockerignore.matchAll(/^!(\S+)\s*$/gm)].map((match) => match[1]);
+  const missing = [...dockerfile.matchAll(/^COPY\s+(?!--from)(.+)$/gm)]
+    .flatMap((match) => match[1].trim().split(/\s+/).slice(0, -1))
+    .filter(
+      (source) =>
+        !admitted.some(
+          (path) =>
+            path === source ||
+            (path.endsWith("/") && source.startsWith(path)) ||
+            (source.endsWith("/") && path.startsWith(source)),
+        ),
+    );
+  return missing.length > 0
+    ? [`missing from Dockerfile.dockerignore: ${[...new Set(missing)].join(", ")}`]
+    : [];
+}
+
 export function checkDockerfileWorkspaces(root = ROOT) {
   const dockerfile = readFileSync(join(root, "packages/gcp-cloud-run/Dockerfile"), "utf8");
   const workspaces = readWorkspacePackages(root);
-  const issues = listDockerfileWorkspaceIssues(dockerfile, workspaces);
+  const dockerignore = readFileSync(
+    join(root, "packages/gcp-cloud-run/Dockerfile.dockerignore"),
+    "utf8",
+  );
+  const issues = [
+    ...listDockerfileWorkspaceIssues(dockerfile, workspaces),
+    ...listContextIssues(dockerfile, dockerignore),
+  ];
   if (issues.length > 0) {
     throw new Error(`GCP Cloud Run Dockerfile workspace violations:\n- ${issues.join("\n- ")}`);
   }

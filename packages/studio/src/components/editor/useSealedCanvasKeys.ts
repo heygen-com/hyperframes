@@ -38,6 +38,7 @@ import { filterNestedDomEditGroupItems } from "./domEditOverlayGeometry";
 import { previewStandInHandle } from "./previewDrafts";
 
 export interface RuntimeNudgeStep {
+  revision: number;
   handles: EditingElementHandle[];
   totalDx: number;
   totalDy: number;
@@ -367,6 +368,7 @@ function armSealedCanvasSession(session: SealedCanvasSession, input: ArmSessionI
     )
       return;
     applyNudgeRef.current({
+      revision: event.revision,
       handles: event.handles,
       totalDx: event.totalDx,
       totalDy: event.totalDy,

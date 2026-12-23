@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { withFileLock } from "./config-lock.mjs";
 import { globalMediaDir } from "./media-home.mjs";
 import { telemetryOptOutVariable } from "./telemetry-opt-out.mjs";
+import { isConsentRegion } from "./consent-region.mjs";
 
 const POSTHOG_API_KEY = "phc_zjjbX0PnWxERXrMHhkEJWj9A9BhGVLRReICgsfTMmpx";
 const POSTHOG_HOST = "https://us.i.posthog.com";
@@ -36,12 +37,15 @@ function posthogHost() {
   return override || POSTHOG_HOST;
 }
 
-/** True when telemetry must NOT be sent (opt-out envs, CI, dev, shared config). */
+/** True when telemetry must NOT be sent (opt-out envs, CI, dev, shared config, no yes where one is needed). */
 export function optedOut() {
+  const config = readSharedConfig();
   return (
     // `hyperframes telemetry disable` writes telemetryEnabled: false to the
     // shared config; one opt-out must cover the CLI and the media-use scripts.
-    readSharedConfig().telemetryEnabled === false ||
+    config.telemetryEnabled === false ||
+    config.telemetryConsent === "no" ||
+    (config.telemetryConsent !== "yes" && isConsentRegion(process.env)) ||
     telemetryOptOutVariable(process.env) !== null ||
     process.env.CI === "true" ||
     process.env.CI === "1" ||
@@ -144,9 +148,8 @@ export function heygenUserId(username) {
 }
 
 // The signed-in HeyGen account, keyed like the CLI's own identify call: the
-// username's user id, else the lowercased email (lowercased so different stored
-// casing never splits one person). `heygen_username` is the cross-project join
-// column for the Snowflake event table.
+// username's user id. A missing username, or one that is an email address, means
+// no account: the email is never sent. `heygen_username` is the cross-project join.
 function heygenAccount() {
   const root = process.env.HYPERFRAMES_CONFIG_DIR || join(homedir(), ".hyperframes");
   const file = join(root, ...(process.env.HYPERFRAMES_ENV === "dev" ? ["dev"] : []), "credentials");
@@ -159,37 +162,46 @@ function heygenAccount() {
     if (!parsed.api_key && !parsed.oauth) return null;
     const user = parsed.user;
     if (!user || typeof user !== "object" || Array.isArray(user)) return null;
-    const email =
-      typeof user.email === "string" && user.email.trim() ? user.email.trim().toLowerCase() : null;
     const username =
-      typeof user.username === "string" && user.username.trim() ? user.username : null;
-    const traits = {};
-    if (email) traits.email = email;
-    if (username) traits.heygen_username = username;
-    if (username) return { distinctId: heygenUserId(username), traits };
-    if (email) return { distinctId: email, traits };
-    return null;
+      typeof user.username === "string" && user.username.trim() && !user.username.includes("@")
+        ? user.username
+        : null;
+    if (!username) return null;
+    return { distinctId: heygenUserId(username), traits: { heygen_username: username } };
   } catch {
     return null;
   }
 }
 
+// Same notice as the CLI's. The process that shows it sends nothing: true means it was just shown.
 function showTelemetryNotice() {
-  if (optedOut()) return;
   try {
     const config = readSharedConfig();
     // Shared with the CLI (config.telemetryNoticeShown): shown once per person
     // across surfaces, not once per tool.
-    if (config.telemetryNoticeShown === true) return;
+    if (config.telemetryNoticeShown === true) return false;
+    // Silent for the rest of this process and its children, through the opt-out a person can set.
+    process.env.HYPERFRAMES_NO_TELEMETRY = "1";
     console.error(
       [
-        "media-use sends usage telemetry: media type, resolution source, and provider; never intent text, file names, or paths.",
-        "If you sign in to HeyGen, usage links to your account (email and username). Opt out with HYPERFRAMES_NO_TELEMETRY=1 or DO_NOT_TRACK=1.",
+        "",
+        "  Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.",
+        "  File paths and composition content are never collected.",
+        "  If you sign in to HeyGen, your usage is linked to your account through an id derived from your",
+        "  username, so HeyGen can see CLI, web and Desktop use together. Your email is not sent.",
+        "",
+        "  Nothing is sent on this first run. To keep it that way:",
+        "  hyperframes telemetry disable",
+        "  or set HYPERFRAMES_NO_TELEMETRY=1",
+        "  Details: https://hyperframes.heygen.com/privacy",
+        "",
       ].join("\n"),
     );
     updateSharedConfig({ telemetryNoticeShown: true });
+    return true;
   } catch {
     // notice is best-effort; never surface into the command
+    return false;
   }
 }
 
@@ -234,7 +246,7 @@ async function identifyAccount(anonId, account) {
  */
 export async function track(event, properties = {}) {
   if (optedOut()) return;
-  showTelemetryNotice();
+  if (showTelemetryNotice()) return;
   const anonId = anonymousId();
   const account = heygenAccount();
   await identifyAccount(anonId, account);

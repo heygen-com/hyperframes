@@ -1,6 +1,6 @@
 {
   "packages/studio-server/src/history/artifactCleanup.ts": 7,
-  "packages/studio-server/src/history/containedPath.ts": 9,
+  "packages/studio-server/src/history/containedPath.ts": 7,
   "packages/studio-server/src/history/historyId.ts": 8,
   "packages/studio-server/src/history/historyLog.ts": 5,
   "packages/studio-server/src/history/ownerLock.ts": 20,

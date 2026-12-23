@@ -99,7 +99,9 @@ describe("useGsapSelectionHandlers save failures", () => {
       makeParams({ addGsapProperty: vi.fn().mockRejectedValue(error), showToast }),
     );
 
-    act(() => rendered.handlers().handleGsapAddProperty("anim-1", "opacity"));
+    act(() => {
+      void rendered.handlers().handleGsapAddProperty("anim-1", "opacity");
+    });
     await flushRejection();
 
     expect(showToast).toHaveBeenCalledWith("Couldn't save animation: write failed", "error");

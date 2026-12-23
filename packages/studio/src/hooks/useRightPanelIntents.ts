@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { useCaptionStore } from "../captions/store";
 import { useDockLayoutStore, visiblePanelInZone } from "../components/dock/dockLayoutStore";
 
 /** Opens the Slideshow panel when the file becomes a slideshow, closes it when it stops being one.
@@ -49,11 +50,14 @@ export function useCaptionDesignFocus(captionEditMode: boolean) {
   const rightShown = useDockLayoutStore(
     (state) => visiblePanelInZone("right", state.lastActive, state.visiblePanels) !== null,
   );
+  const mayOpen = useCaptionStore((state) => state.selectedSegmentIds.size > 0);
+  const open = useDockLayoutStore((state) => state.openPanels.has("design"));
+  const available = open || mayOpen;
   useEffect(() => {
-    if (captionEditMode && rightShown && !designVisible) {
+    if (captionEditMode && rightShown && !designVisible && available) {
       useDockLayoutStore.getState().activatePanel("design");
     }
-  }, [captionEditMode, rightShown, designVisible]);
+  }, [captionEditMode, rightShown, designVisible, available]);
 }
 
 /** The right-column panel the user last focused, whether or not the column is currently showing. */

@@ -13,6 +13,7 @@ import {
   EDITING_CONNECT,
   EDITING_PORT,
   DRAFT_CHROME,
+  OFF_SCREEN_COPIES,
   EDITING_PROTOCOL_VERSION,
   isPlainRecord,
   EDITING_REQUEST_KINDS,
@@ -257,7 +258,7 @@ const HANDLERS: Handlers = {
   hello: () => ({
     version: EDITING_PROTOCOL_VERSION,
     kinds: [...EDITING_REQUEST_KINDS],
-    accepts: [DRAFT_CHROME],
+    accepts: [DRAFT_CHROME, OFF_SCREEN_COPIES],
   }),
   "runtime-snapshot": () => ({
     playerReady: Boolean(window.__player),
@@ -265,10 +266,10 @@ const HANDLERS: Handlers = {
     clipManifest: window.__clipManifest ?? null,
     clipParents: clipParents(window.__clipTree?.roots ?? []),
   }),
-  "wait-for-seek": async () => {
+  "wait-for-seek": async ({ offScreenCopies }) => {
     const wait = window.__hfWaitForSeekCompletion;
     if (typeof wait !== "function") return { waited: false };
-    await wait();
+    await wait({ offScreenCopies });
     return { waited: true };
   },
   "set-loop-start": ({ seconds }) => {

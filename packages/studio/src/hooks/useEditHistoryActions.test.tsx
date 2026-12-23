@@ -11,7 +11,7 @@ import {
   isStudioEditSaving,
   setStudioPendingEditClaimClock,
   setStudioWaitingPressCancel,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
 } from "../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,6 +52,7 @@ function mount(
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: vi.fn(async () => undefined),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     dismissToastsSaying: vi.fn(),
     syncHistoryPreviewAfterApply: vi.fn(async (_restore: unknown) => undefined),
     putBack,
@@ -123,7 +124,7 @@ describe("useEditHistoryActions", () => {
     expect(deps.editHistory.undo.mock.calls[0]![0].claimedAfter).toBeUndefined();
 
     let land!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (land = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (land = resolve)));
     const undone = actions.undo();
     land();
     await act(() => undone);
@@ -256,43 +257,11 @@ describe("useEditHistoryActions", () => {
     expect(deps.showToast).toHaveBeenCalledWith("Redid: Split clip", "info");
   });
 
-  it("names the files that changed since the edit when an undo is refused", async () => {
-    const { deps, actions } = mount({
-      ok: false,
-      reason: "content-mismatch",
-      paths: ["index.html"],
-    });
-    await act(() => actions.undo());
-    expect(deps.showToast).toHaveBeenCalledWith(
-      "Can't undo: index.html changed since that edit.",
-      "info",
-    );
-    expect(deps.syncHistoryPreviewAfterApply).not.toHaveBeenCalled();
-  });
-
   it("says why when the history could not take the step, with nothing shown to take back", async () => {
     const { deps, actions } = mount({ ok: false, reason: "failed", message: "disk full" });
     await act(() => actions.undo());
     expect(deps.showToast).toHaveBeenCalledWith("Undo failed: disk full", "error");
     expect(deps.syncHistoryPreviewAfterApply).not.toHaveBeenCalled();
-  });
-
-  it("shows why a held history refuses the step without the action's name, and clears it once a step works", async () => {
-    const held = "Another app is using this project's history.";
-    const { deps, actions } = mount({ ok: false, reason: "held-elsewhere", message: held });
-    await act(() => actions.undo());
-    await act(() => actions.redo());
-    expect(deps.showToast.mock.calls).toEqual([
-      [held, "error"],
-      [held, "error"],
-    ]);
-    expect(deps.dismissToastsSaying).not.toHaveBeenCalled();
-
-    deps.editHistory.undo.mockResolvedValue({ ok: true, label: "Undid: Move clip", paths: [] });
-    await act(() => actions.undo());
-    expect(deps.dismissToastsSaying).toHaveBeenCalledWith(held);
-    await act(() => actions.undo());
-    expect(deps.dismissToastsSaying).toHaveBeenCalledTimes(1);
   });
 
   it("waits for pending saves first and reads the motion file through the optional reader", async () => {

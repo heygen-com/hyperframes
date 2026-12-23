@@ -35,6 +35,7 @@ interface DockLayoutState extends DockSnapshot {
   controller: DockController | null;
   panels: readonly PanelId[];
   lastActive: LastActive;
+  personHidRight: boolean;
   /** An activation requested before the dock mounted; Dock.Root applies it on ready. */
   pendingActivation: PanelId | null;
   attach: (controller: DockController, panels?: readonly PanelId[]) => void;
@@ -45,6 +46,7 @@ interface DockLayoutState extends DockSnapshot {
   closePanel: (id: PanelId) => void;
   togglePanel: (id: PanelId) => void;
   setZoneVisible: (zone: PanelZone, visible: boolean) => void;
+  leaveRightHidden: (hidden: boolean) => void;
   resetLayout: () => void;
 }
 
@@ -55,6 +57,7 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   visiblePanels: new Set(PANEL_IDS),
   activePanel: null,
   lastActive: {},
+  personHidRight: false,
   pendingActivation: null,
   attach: (controller, panels = PANEL_IDS) => set({ controller, panels }),
   detach: () => set({ controller: null, lastActive: {} }),
@@ -95,7 +98,11 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
       if (openPanels.has(id)) controller?.setGroupVisible(id, visible);
     }
   },
-  resetLayout: () => get().controller?.reset(),
+  leaveRightHidden: (hidden) => set({ personHidRight: hidden }),
+  resetLayout: () => {
+    set({ personHidRight: false });
+    get().controller?.reset();
+  },
 }));
 
 /** The panel of `zone` the user is looking at: the last one focused if still showing, else any showing. */
