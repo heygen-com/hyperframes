@@ -12,6 +12,7 @@ import {
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
+import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
 import {
   captureFindingCrops,
@@ -415,7 +416,7 @@ it("runs the dense overlap grid in page tasks of at most 8 samples, keeping each
   page.evaluate = vi.fn(async (...args: unknown[]) => {
     // A timer a sample queued fires once the grid's task ends, before Node's next command.
     if (afterGrid) onConsole(fakeConsoleMessage("error", "queued during the grid"));
-    afterGrid = typeof args[0] === "string" && args[0].includes("__hfCheckSample");
+    afterGrid = typeof args[0] === "string" && args[0].includes("__hyperframesOverlapAudit");
     evaluateCalls += 1;
     return Reflect.apply(evaluate, page, args);
   });
@@ -486,6 +487,128 @@ it("runs the dense overlap grid in page tasks of at most 8 samples, keeping each
       time: 2.5,
     }),
   );
+});
+
+it.each([
+  { page: "a fast page 16 samples a task", jumpMs: 50, perBatch: 16 },
+  { page: "a slow page back after a second", jumpMs: 600, perBatch: 2 },
+])("reads every craft sample in the page: $page", async ({ jumpMs, perBatch }) => {
+  mountCanvasFixture(
+    `<section data-composition-file="scenes/copy.html"><p id="copy" data-layout-name="copy">Hi</p></section>`,
+  );
+  const page = fakePage();
+  const consoleHandlers: ((message: ReturnType<typeof fakeConsoleMessage>) => void)[] = [];
+  const onConsole = (message: ReturnType<typeof fakeConsoleMessage>) =>
+    consoleHandlers.forEach((handler) => handler(message));
+  page.on = vi.fn((event: string, handler: (typeof consoleHandlers)[number]) => {
+    if (event === "console") consoleHandlers.push(handler);
+  });
+  vi.spyOn(console, "debug").mockImplementation((text: string) => {
+    onConsole(fakeConsoleMessage("debug", text));
+  });
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  let evaluateCalls = 0;
+  let inCraftBatch = false;
+  let afterCraft = false;
+  const evaluate = page.evaluate;
+  page.evaluate = vi.fn(async (...args: unknown[]) => {
+    if (afterCraft) onConsole(fakeConsoleMessage("error", "queued during craft"));
+    const isCraftBatch =
+      typeof args[0] === "string" && args[0].includes("__hyperframesCraftSample");
+    afterCraft = isCraftBatch;
+    inCraftBatch = isCraftBatch;
+    evaluateCalls += 1;
+    try {
+      return await Reflect.apply(evaluate, page, args);
+    } finally {
+      inCraftBatch = false;
+    }
+  });
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+  const craftSamples: number[] = [];
+  const craftCoverFlags: boolean[] = [];
+  const craftTimeouts: number[] = [];
+  const redrawsSeen: number[] = [];
+  let redraws = 0;
+  const sampleTimes: number[] = [];
+  const injectScript = page.addScriptTag;
+  page.addScriptTag = vi.fn(async (arg: { content: string }) => {
+    await injectScript(arg);
+    Reflect.set(window, "__hfWaitForSeekCompletion", ({ timeoutMs }: { timeoutMs: number }) => {
+      if (inCraftBatch) {
+        craftTimeouts.push(timeoutMs);
+        setTimeout(() => (redraws += 1));
+      }
+      now += jumpMs;
+      return Promise.resolve();
+    });
+    Reflect.set(window, "__hyperframesCraftSample", ({ withCover }: { withCover?: boolean }) => {
+      const idx = craftSamples.length;
+      const time = Number((idx * 0.125).toFixed(3));
+      craftSamples.push(evaluateCalls);
+      craftCoverFlags.push(Boolean(withCover));
+      redrawsSeen.push(redraws);
+      sampleTimes.push(time);
+      if (time === 2.5) onConsole(fakeConsoleMessage("error", "thrown during craft at 2.5"));
+      return {
+        parts: [],
+        held: false,
+        painted: true,
+        presence: 0,
+        signature: `sig-${idx}`,
+      };
+    });
+  });
+  installSessionMock(page);
+
+  try {
+    const result = await runBrowserCheck(
+      PROJECT,
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false },
+      { kind: "none" },
+      runAuditGrid,
+    );
+
+    expect(craftSamples.length).toBeGreaterThan(16);
+    const tasks = new Map<number, number>();
+    for (const call of craftSamples) tasks.set(call, (tasks.get(call) ?? 0) + 1);
+    const perTask = [...tasks.values()];
+    expect(Math.max(...perTask)).toBe(perBatch);
+    expect(perTask).toHaveLength(Math.ceil(craftSamples.length / perBatch));
+    expect(craftCoverFlags[0]).toBe(true);
+    expect(craftCoverFlags.slice(1).every((flag) => !flag)).toBe(true);
+    expect(craftTimeouts).toHaveLength(craftSamples.length);
+    expect(redrawsSeen).toEqual(craftSamples.map((_, index) => index + 1));
+    const quarter = Math.ceil(craftSamples.length / 4);
+    expect(stderr).toHaveBeenCalledWith(
+      `[hyperframes] check: craft ${quarter}/${craftSamples.length}`,
+    );
+    expect(new Set(craftTimeouts)).toEqual(new Set([SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS]));
+    expect(result.runtimeFindings).toContainEqual(
+      expect.objectContaining({
+        code: "console_error",
+        message: "thrown during craft at 2.5",
+        time: 2.5,
+      }),
+    );
+    expect(
+      result.runtimeFindings.find((finding) => finding.message === "thrown during craft at 2.5"),
+    ).not.toHaveProperty("timeRange");
+    const queued = result.runtimeFindings.filter(
+      (finding) => finding.message === "queued during craft",
+    );
+    expect(queued).toHaveLength(perTask.length);
+    expect(queued[0]).toMatchObject({ time: 0, timeRange: [0, expect.any(Number)] });
+    expect(queued.at(-1)?.timeRange?.[1]).toBe(sampleTimes.at(-1));
+    const lines = stderr.mock.calls.map((call) => String(call[0]));
+    expect(lines).toContain(
+      `[hyperframes] check: craft ${craftSamples.length}/${craftSamples.length}`,
+    );
+  } finally {
+    Reflect.deleteProperty(window, "__hfWaitForSeekCompletion");
+    Reflect.deleteProperty(window, "__hyperframesCraftSample");
+  }
 });
 
 it("takes no contrast screenshot at a sample with no text to measure", async () => {

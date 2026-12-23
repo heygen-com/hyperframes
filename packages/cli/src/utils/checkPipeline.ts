@@ -881,19 +881,9 @@ async function collectMotionOverlapSamples(
     const craftStart = performance.now();
     // The render's last frame lands before the duration, where the runtime has already unmounted clips.
     const craftTimes = buildCraftSampleTimes(grid.duration).filter((time) => time < grid.duration);
-    const last = craftTimes.length - 1;
-    for (let index = 0, sampled = 1; index <= last; sampled += 1) {
-      const time = craftTimes[index]!;
-      progress(`craft frame at ${time}s`);
-      await driver.seekGeometry(time, { draws: true });
-      collected.craftFrames.push(...(await collectCraftFrame(driver, time)));
-      progress();
-      report("craft", index + 1, craftTimes.length);
-      index =
-        index === last
-          ? last + 1
-          : Math.min(last, index + craftStride(craftStart, sampled, last - index));
-    }
+    collected.craftFrames.push(
+      ...(await collectCraftFrames(driver, craftTimes, craftStart, progress, report)),
+    );
     collected.craftMs = Math.round(performance.now() - craftStart);
   }
   const overlapStart = performance.now();
@@ -916,6 +906,46 @@ const CRAFT_SAMPLE_FPS = 8;
 const CRAFT_MAX_SAMPLES = 600;
 const CRAFT_BUDGET_MS = 90_000;
 const CRAFT_MAX_STRIDE = 12;
+const CRAFT_BATCH = 16;
+
+async function collectCraftFrames(
+  driver: CheckAuditDriver,
+  craftTimes: number[],
+  craftStart: number,
+  progress: (detail?: string) => void,
+  report: CheckProgress,
+): Promise<CraftFrame[]> {
+  const frames: CraftFrame[] = [];
+  const last = craftTimes.length - 1;
+  const batchSize = driver.collectLeadingCraftFrames ? CRAFT_BATCH : 1;
+  let at = -1;
+  while (at < last) {
+    const stride = frames.length > 0 ? craftStride(craftStart, frames.length, last - at) : 1;
+    const picks: number[] = [];
+    for (let next = at; next < last && picks.length < batchSize; ) {
+      next = Math.min(last, next + stride);
+      picks.push(next);
+    }
+    const times = picks.map((index) => craftTimes[index]!);
+    progress(`craft frames from ${times[0]}s`);
+    const taken = driver.collectLeadingCraftFrames
+      ? await driver.collectLeadingCraftFrames(times)
+      : await seekCraftFrame(driver, times[0]!);
+    if (taken.length === 0) throw new Error(`no craft frame at ${times[0]}s`);
+    frames.push(...taken);
+    progress();
+    for (const index of picks.slice(0, taken.length)) {
+      report("craft", index + 1, craftTimes.length);
+      at = index;
+    }
+  }
+  return frames;
+}
+
+async function seekCraftFrame(driver: CheckAuditDriver, time: number): Promise<CraftFrame[]> {
+  await driver.seekGeometry(time, { draws: true });
+  return collectCraftFrame(driver, time);
+}
 
 function craftStride(startedAt: number, sampled: number, remaining: number): number {
   const spent = performance.now() - startedAt;
