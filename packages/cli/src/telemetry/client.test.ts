@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -375,9 +376,19 @@ describe("telemetry queue delivery", () => {
       endCommand("check");
       proxy.set = true;
       sendKeptEvents();
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(posts.bodies).toEqual([]);
-      expect(readdirSync(kept)).toHaveLength(1);
+      proxy.set = false;
+      sendKeptEvents();
+      await vi.waitFor(() => expect(readdirSync(kept)).toHaveLength(0));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(posts.bodies).toHaveLength(1);
+    });
+
+    it("leaves a file it cannot read, and sends the others", async () => {
+      endCommand("check");
+      mkdirSync(join(kept, "0-unreadable.json"));
+      sendKeptEvents();
+      await vi.waitFor(() => expect(readdirSync(kept)).toEqual(["0-unreadable.json"]));
+      expect(posts.bodies).toHaveLength(1);
     });
 
     it("keeps nothing when the person opted out while the command ran", () => {
