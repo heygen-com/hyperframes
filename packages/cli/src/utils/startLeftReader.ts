@@ -9,11 +9,15 @@ import { alive } from "./projectLock.js";
 
 const commandsAt = (home: string) => join(home, "commands");
 const asked = new Set<string>();
+const isRunning = (pid: string) => Number(pid) > 0 && alive(Number(pid));
 
 /** Several commands can run at once, so each has a file of its own. */
 export function commandStarts(home: string, pid = process.pid): () => void {
   const file = join(commandsAt(home), String(pid));
   mkdirSync(commandsAt(home), { recursive: true });
+  // A killed command leaves its file, and its number goes to another process one day.
+  for (const old of readdirSync(commandsAt(home)))
+    if (!isRunning(old)) rmSync(join(commandsAt(home), old), { recursive: true, force: true });
   writeFileSync(file, "");
   return () => rmSync(file, { force: true });
 }
@@ -21,7 +25,7 @@ export function commandStarts(home: string, pid = process.pid): () => void {
 /** Whether any command that left files in the history at `home` still runs. */
 export function commandStillRuns(home: string): boolean {
   try {
-    return readdirSync(commandsAt(home)).some((pid) => alive(Number(pid)));
+    return readdirSync(commandsAt(home)).some(isRunning);
   } catch {
     return false;
   }
