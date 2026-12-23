@@ -48,8 +48,14 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
     const { startingParentAlive } = await import("./startingParent.js");
     const { createRenderCancellationScope: open } = await import("./renderCancellation.js");
     const cancellation = open({ signalTarget: { on: vi.fn(), off: vi.fn() }, detached: false });
+    const unread = vi.spyOn(process, "ppid", "get").mockReturnValue(-1);
+    kill.mockImplementation((pid) => {
+      if (pid === -1) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      return true;
+    });
     vi.advanceTimersByTime(2_000);
     expect(cancellation.signal.aborted).toBe(false);
+    unread.mockRestore();
 
     kill.mockImplementationOnce(() => {
       throw Object.assign(new Error("gone"), { code: "ESRCH" });
