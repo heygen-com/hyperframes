@@ -8,6 +8,7 @@ import {
   heldForCopy,
   swappedElements,
 } from "./proxySrc";
+import { isVideoElement } from "./domRealm";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { readMediaRenderId } from "./renderFrameSibling";
 import { defersMedia } from "./timedClipHide";
@@ -237,6 +238,12 @@ function holdUntilDue(el: HTMLMediaElement): void {
   if (authored === null) return;
   recordOpenedAtInPoint(el, authored, null, true);
   stopMediaDownload(el);
+}
+
+export function holdIfPlayLoadsIt(el: HTMLMediaElement): void {
+  const parked = el.networkState === 1 && el.readyState === 0;
+  if (!parked || !isVideoElement(el) || !lengthIsAuthored(el) || el.querySelector("source")) return;
+  if (loadsAgainOnRelease(el, el.getAttribute("src"))) holdUntilDue(el);
 }
 
 export const comesBackWhenDue = (el: Element) => isHeldUntilDue(el) && !heldForCopy.has(el);

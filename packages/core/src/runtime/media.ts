@@ -30,7 +30,7 @@ import { clampAudioGain, clipGain, gainTimesLane } from "../audioGain.js";
 import { isSilencedByHidden } from "../audioGroups.js";
 import { findInjectedRenderFrame } from "./renderFrameSibling.js";
 import { ownsPausedVideoTime } from "./pausedVideoFrames";
-import { isRenderFrameVideo } from "./preloadMedia.js";
+import { holdIfPlayLoadsIt, isRenderFrameVideo } from "./preloadMedia.js";
 import { registerSeekCompletion } from "./adapters/seek-dispatch.js";
 import { cutToHostSlots, type HostSlot, wrapLoopedSourceTime } from "../mediaTiming.js";
 import {
@@ -252,6 +252,7 @@ export function primeMediaForLaterStarts(els: Iterable<HTMLMediaElement>): void 
   if (!startsSoundOnlyInsideATap()) return;
   for (const el of els) {
     if (el.defaultMuted || !el.paused || playRequested.has(el) || isUnplayable(el)) continue;
+    holdIfPlayLoadsIt(el);
     playInPage(el).catch(() => {});
     el.pause();
   }
