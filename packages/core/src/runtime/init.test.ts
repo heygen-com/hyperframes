@@ -5606,6 +5606,7 @@ describe("initSandboxRuntimeModular", () => {
     const range = (startSeconds: number, endSeconds: number | null) =>
       window.dispatchEvent(
         new MessageEvent("message", {
+          source: window.parent,
           data: {
             source: "hf-parent",
             type: "control",
