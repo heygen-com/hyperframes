@@ -311,9 +311,15 @@ describe("mediaReadinessInput", () => {
 
     async function playable(
       at: (ms: number) => number,
-      opts: { sceneAfter?: number; playsFrom?: (time: number) => number } = {},
+      opts: {
+        sceneAfter?: number;
+        playsFrom?: (time: number) => number;
+        body?: string;
+        late?: (doc: Document) => void;
+      } = {},
     ) {
-      const doc = docWith(stalled);
+      const doc = docWith(stalled + (opts.body ?? ""));
+      opts.late?.(doc);
       Object.defineProperty(doc.querySelector("video"), "readyState", { value: 0 });
       const began = performance.now();
       const since = () => performance.now() - began;
@@ -343,6 +349,50 @@ describe("mediaReadinessInput", () => {
       expect(await playable((ms) => (ms < 200 ? 6 : 1), { sceneAfter: 300 })).toBe(false);
     });
 
+    const LATE = `data-start="5" data-duration="5"`;
+    const loading = (el: object, isLoading = () => true) =>
+      Object.defineProperty(el, "complete", { get: () => !isLoading(), configurable: true });
+
+    it.each([
+      ["a picture", `<img ${LATE}>`, (doc: Document) => loading(doc.querySelector("img")!)],
+      [
+        "a picture inside an SVG",
+        `<svg ${LATE}><image href="p.png"></image></svg>`,
+        (doc: Document) => {
+          const create = doc.createElement.bind(doc);
+          doc.createElement = ((tag: string) =>
+            tag === "img" ? loading(create(tag)) : create(tag)) as typeof doc.createElement;
+        },
+      ],
+      [
+        "a font",
+        `<h1 ${LATE}>Hi</h1>`,
+        (doc: Document) => {
+          let asked = 0;
+          const fonts = {
+            get status() {
+              return asked++ ? "loading" : "loaded";
+            },
+          };
+          Object.defineProperty(doc, "fonts", { value: fonts });
+        },
+      ],
+    ])("waits for %s first shown where Play starts", async (_, body, late) => {
+      expect(await playable(() => 6, { body, late })).toBe(false);
+    });
+
+    it("lets go once that picture is there, and does not wait for one shown later still", async () => {
+      const from = performance.now();
+      const late = (doc: Document) => {
+        const [here, later] = doc.querySelectorAll("img");
+        loading(here!, () => performance.now() - from < 200);
+        loading(later!);
+      };
+      const body = `<img ${LATE}><img data-start="8" data-duration="2">`;
+      expect(await playable(() => 6, { body, late })).toBe(true);
+      expect(performance.now() - from).toBeGreaterThanOrEqual(200);
+    });
+
     it("still waits for it where Play goes back to it, as from the end of a play range", async () => {
       expect(await playable(() => 7, { playsFrom: (time) => (time < 6 ? time : 0) })).toBe(false);
       expect(await playable(() => 5, { playsFrom: (time) => (time < 6 ? time : 0) })).toBe(true);
@@ -352,6 +402,7 @@ describe("mediaReadinessInput", () => {
       const loading = { status: "loading", ready: new Promise(() => {}) };
       expect(await settled(6, "first-frame", {}, stalled, loading)).toBe(false);
       const loaded = { status: "loading", ready: Promise.resolve() };
+      loaded.ready = loaded.ready.then(() => void (loaded.status = "loaded"));
       expect(await settled(6, "first-frame", {}, stalled, loaded)).toBe(true);
     });
 

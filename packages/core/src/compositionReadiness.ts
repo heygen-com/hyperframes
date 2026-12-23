@@ -155,7 +155,24 @@ export function scanPendingCompositionAssets(
   return { pendingMedia, pendingImages, fontsLoading };
 }
 
-/** Resolves once, `after` the other waits, the film stands still where Play shows nothing of `waitingFor`. */
+/** An SVG's `<image>` has no `complete`, so an `<img>` of the same file is asked. */
+function pictureLoads(doc: Document): (picture: Element) => boolean {
+  const asked = new Map<string, HTMLImageElement>();
+  return (picture) => {
+    if (picture.localName === "img") return !(picture as HTMLImageElement).complete;
+    const href = picture.getAttribute("href") ?? picture.getAttribute("xlink:href");
+    if (!href) return false;
+    let same = asked.get(href);
+    if (!same) {
+      same = doc.createElement("img");
+      same.src = href;
+      asked.set(href, same);
+    }
+    return !same.complete;
+  };
+}
+
+/** Resolves once, `after` the other waits, the film stands still where Play shows nothing that still loads. */
 function standsWithout(
   doc: Document,
   waitingFor: ReadonlySet<Element>,
@@ -165,7 +182,8 @@ function standsWithout(
   const player = () => (doc.defaultView as ReadinessWindow | null)?.__player;
   const filmLength = () => player()?.getDuration?.() || Number.POSITIVE_INFINITY;
   const startOf = playsFrom ?? ((time: number) => (time < filmLength() ? time : 0));
-  const showsOneAt = (currentTime: number) => {
+  const loadsAt = (currentTime: number) => {
+    if (doc.fonts?.status === "loading") return true;
     const moment = { currentTime, compositionDuration: filmLength() };
     const timelineRegistry = (doc.defaultView as ReadinessWindow | null)?.__timelines ?? {};
     const resolver = createRuntimeStartTimeResolver({
@@ -173,15 +191,20 @@ function standsWithout(
       timelineRegistry,
       includeAuthoredTimingAttrs: true,
     });
-    return [...waitingFor].some((el) => isActiveAt(moment, el, resolver, timelineRegistry));
+    const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
+    if ([...waitingFor].some(shown)) return true;
+    const pictures = [...doc.querySelectorAll("img, svg image")].filter((el) => !awaited.has(el));
+    return pictures.some((el) => shown(el) && loads(el));
   };
+  const loads = pictureLoads(doc);
+  const awaited = new Set(waitingFor);
   let last = false;
   void Promise.resolve(after).then(() => (last = true));
   return new Promise((resolve) => {
     const poll = (before: number) => {
       const time = startOf(player()?.getTime?.() ?? 0);
       const stands = last && time > 0 && time === before;
-      if (signal.aborted || (stands && !showsOneAt(time))) resolve();
+      if (signal.aborted || (stands && !loadsAt(time))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
