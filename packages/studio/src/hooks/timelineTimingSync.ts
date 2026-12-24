@@ -29,6 +29,7 @@ import {
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
 import { moveLiveTweens } from "../utils/gsapLiveRetime";
+import { whilePreviewApplies } from "../player/previewReloading";
 import { rebindIframeTiming } from "./sealedTimingQueue";
 import { escapeCssString } from "../components/editor/domEditingDom";
 import type { StudioEditIds } from "../utils/studioPendingEdits";
@@ -150,12 +151,9 @@ export async function finishTimelineTimingFallback(input: {
       return;
     }
   }
-  await syncTimingEditPreview(
-    input.iframe,
-    outcome,
-    input.projectId,
-    input.reloadPreview,
-    input.rebindWhenUnmutated,
+  const { iframe, projectId, reloadPreview, rebindWhenUnmutated } = input;
+  await whilePreviewApplies(() =>
+    syncTimingEditPreview(iframe, outcome, projectId, reloadPreview, rebindWhenUnmutated),
   );
 }
 

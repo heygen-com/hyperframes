@@ -10,8 +10,8 @@ import {
  *
  *   1. Resolve the project (or reuse a pre-uploaded `--asset-id` /
  *      `--url`).
- *   2. Zip the project (reuses `createPublishArchive` so the
- *      file-ignore set matches the existing `publish` command exactly).
+ *   2. Zip the project (see `../../cloud/cloudArchive.ts`; the
+ *      file-ignore set matches the `publish` command exactly).
  *   3. Upload the zip via the direct-to-S3 flow: `POST /v3/assets/
  *      direct-uploads` returns a presigned URL, we PUT the zip bytes
  *      to it, then `POST /v3/assets/{asset_id}/complete` finalizes.

@@ -43,12 +43,6 @@ interface StyledRun {
    * save. The rebuild puts the identity back on the run that still holds it.
    */
   origin: Element | null;
-  /**
-   * That identity as a value, so two runs can be compared without comparing
-   * the nodes they came from. A child with nothing on it but a style has no
-   * identity to lose, and merges with its neighbour exactly as before.
-   */
-  identity: string;
   painter?: Element | null;
 }
 
@@ -263,7 +257,7 @@ function isStyleElement(node: Node): node is HTMLElement {
 }
 
 function styledRun(text: string, style: Record<string, string>, origin: Element | null): StyledRun {
-  return { text, style, origin, identity: identityOf(origin) };
+  return { text, style, origin };
 }
 
 function childRunFrames(
@@ -283,12 +277,6 @@ function childRunFrames(
     element.childNodes,
     (node): RunWalkFrame => ({ node, inherited: nextInherited, origin: nextOrigin }),
   ).reverse();
-}
-
-/** A child's identity as a comparable string, empty when it has none. */
-function identityOf(element: Element | null): string {
-  if (!element) return "";
-  return JSON.stringify([...preservedAttributes(element)].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 function ownStyle(element: HTMLElement): Record<string, string> {
@@ -313,7 +301,6 @@ function charRuns(runs: StyledRun[]): Array<Omit<StyledRun, "text"> & { char: st
         char: run.text[index] ?? "",
         style: run.style,
         origin: run.origin,
-        identity: run.identity,
         painter: run.painter,
       });
     }
@@ -354,7 +341,6 @@ function charAfter(
   return {
     style: inside ? withDelta(style, delta) : style,
     origin: at?.origin ?? null,
-    identity: at?.identity ?? "",
   };
 }
 
@@ -368,7 +354,7 @@ function charAfter(
  */
 function appendChar(runs: StyledRun[], char: string, at: Omit<StyledRun, "text">): void {
   const last = runs[runs.length - 1];
-  if (last && last.identity === at.identity && sameStyle(last.style, at.style)) {
+  if (last && last.origin === at.origin && sameStyle(last.style, at.style)) {
     last.text += char;
     return;
   }
@@ -423,9 +409,9 @@ function runNodes(doc: Document, runs: StyledRun[]): Node[] {
   // origin is a new layer and is written as one.
   const claimed = new Set<Element>();
   for (const run of runs) {
-    const carried =
-      run.origin && !claimed.has(run.origin) ? preservedAttributes(run.origin) : new Map();
-    if (carried.size > 0 && run.origin) claimed.add(run.origin);
+    const carried = run.origin ? preservedAttributes(run.origin) : new Map<string, string>();
+    if (run.origin && claimed.has(run.origin)) keepClassOnly(carried);
+    else if (run.origin) claimed.add(run.origin);
     nodes.push(...runNode(doc, run, carried));
   }
   return nodes;
@@ -451,9 +437,14 @@ function runNode(doc: Document, run: StyledRun, carried: Map<string, string>): N
     if (key) span.setAttribute("style", key);
     span.textContent = piece;
     nodes.push(span);
-    carried.clear();
+    keepClassOnly(carried);
   }
   return nodes;
+}
+
+/** What a second piece of a word may carry: its look, not which word it is. */
+function keepClassOnly(carried: Map<string, string>): void {
+  for (const name of [...carried.keys()]) if (name !== "class") carried.delete(name);
 }
 
 /**
@@ -476,7 +467,8 @@ function preservedAttributes(element: Element): Map<string, string> {
   for (const name of element.getAttributeNames()) {
     if (name === "style" || name === DERIVED_ATTR) continue;
     const value = element.getAttribute(name) ?? "";
-    if (isRichTextFormattingAttribute(name, value)) kept.set(name, value);
+    const own = (name === "class" || name === "id") && value.trim() !== "";
+    if (own || isRichTextFormattingAttribute(name, value)) kept.set(name, value);
   }
   return kept;
 }

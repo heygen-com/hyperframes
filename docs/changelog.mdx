@@ -9,6 +9,86 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.67"
+  description="Released - 2026-12-23"
+  tags={["Release", "Core", "CLI", "Studio"]}
+>
+Typing in a text on the picture no longer costs the words around it their design, and the design panel no longer deletes them from the file. A title that enters twice stands in the right place however many workers render the film, and `publish` leaves the location out of your photos and videos.
+
+## Changes you may notice
+
+- **Render:** A film whose title or other element enters twice on the same property can look different from an earlier export: the element now stands in its right place in every frame ([8fd5917f4f](https://github.com/heygen-com/hyperframes/commit/8fd5917f4f3712fd6d1ff44cf89decf8426f0974), [#10770](https://github.com/heygen-com/hyperframes/pull/10770)).
+- **Render:** Files from `--crf 0` with `--gpu` get much larger on NVIDIA, Intel and Linux (VAAPI), as their quality is now the highest ([1fded828f0](https://github.com/heygen-com/hyperframes/commit/1fded828f0513447392f8eb5e12d3817a74c58bf), [#10765](https://github.com/heygen-com/hyperframes/pull/10765)).
+- **Studio:** The design panel refuses a text change, with "Couldn't save", when the preview and the file no longer hold the same parts of that line, for example after a script copied one. Nothing is written then ([0e006ebca2](https://github.com/heygen-com/hyperframes/commit/0e006ebca2a784192e1f67d52ac4123971f172ba), [#10771](https://github.com/heygen-com/hyperframes/pull/10771)).
+
+## Features
+
+- **CLI:** `publish`, and the project copy that `feedback` can attach, leave the location out of photos and videos, in the metadata places of JPEG, PNG, WebP, HEIC, AVIF, MP4 and MOV that it knows. The files on your disk keep it, and `publish` says how many files it could not search to the end. `cloud render` still uploads media unchanged ([2b8d4a040f](https://github.com/heygen-com/hyperframes/commit/2b8d4a040fac8584ffa2102a623b4f4bc61425a1), [#10769](https://github.com/heygen-com/hyperframes/pull/10769)).
+
+## Fixes
+
+- **Render:** An element that enters twice on the same property, such as a title that slides in again later, stands in the right place in every frame. With 4 workers one title stood 300 px too far right in 26 of 135 frames. The preview shows it right too when it starts in the middle of the film ([8fd5917f4f](https://github.com/heygen-com/hyperframes/commit/8fd5917f4f3712fd6d1ff44cf89decf8426f0974), [#10770](https://github.com/heygen-com/hyperframes/pull/10770)).
+- **Studio:** Changing one text in the design panel keeps the rest of its line. Words in tags such as `em` or `b`, icons, pictures and line breaks beside it were deleted from the file ([0e006ebca2](https://github.com/heygen-com/hyperframes/commit/0e006ebca2a784192e1f67d52ac4123971f172ba), [#10771](https://github.com/heygen-com/hyperframes/pull/10771)).
+- **Studio:** An undo or redo counts as done once the preview shows it, so a click right after it no longer meets the old picture ([625fbc7929](https://github.com/heygen-com/hyperframes/commit/625fbc792916123b2223e427e01f529629cc2c56), [#10759](https://github.com/heygen-com/hyperframes/pull/10759)).
+- **Studio:** Typing in a text on the picture keeps the design of the words around it: their class, id and own style. They could lose all three, even when a text was only opened and closed. Giving a word a colour, bold or italic from the toolbar can still cost nested words theirs ([ee172bfa41](https://github.com/heygen-com/hyperframes/commit/ee172bfa4111b6ee125cc958dad7936fc6fb3391), [#10767](https://github.com/heygen-com/hyperframes/pull/10767)).
+- **Lint:** A film with a very long unbroken text, such as a long hex value in a script, is linted quickly. One such place could take up to a minute ([c838f17a02](https://github.com/heygen-com/hyperframes/commit/c838f17a022c481f7d72fa3a186aa1bf84f573d5), [#10754](https://github.com/heygen-com/hyperframes/pull/10754)).
+- **Render:** `--crf 0` with `--gpu` gives the best quality of the encoder. NVIDIA, Intel and VAAPI fell back to a default of their own, on NVIDIA about 2 Mbit/s ([1fded828f0](https://github.com/heygen-com/hyperframes/commit/1fded828f0513447392f8eb5e12d3817a74c58bf), [#10765](https://github.com/heygen-com/hyperframes/pull/10765)).
+- **Render:** A long export with several workers no longer stands still after its last frame is drawn: each frame moves into place as soon as it is ready, and the export counts the frames it still collects. On a Windows computer with a virus scanner, moving 36,000 frames at the end took 261 seconds ([034a91cf5e](https://github.com/heygen-com/hyperframes/commit/034a91cf5eb31356e3383d5ee5fb3c366fd3100d), [#10755](https://github.com/heygen-com/hyperframes/pull/10755)).
+
+## Performance
+
+- **CLI:** `check` looks for faces on several cores, up to a third faster on a film with cards over a talking person ([2cdd0f328c](https://github.com/heygen-com/hyperframes/commit/2cdd0f328c06e63f30461570927756f9614e63e0), [#10757](https://github.com/heygen-com/hyperframes/pull/10757)).
+- **Lint:** A film with hundreds of videos in timed wrappers is linted in one pass. A page with 340 of them took 0.7 seconds instead of 5.0, with the same findings ([947b73b1d2](https://github.com/heygen-com/hyperframes/commit/947b73b1d2e2e73657a919163b01877a44742add), [#10764](https://github.com/heygen-com/hyperframes/pull/10764)).
+
+## Internal
+
+- **Lint:** The test for many wrapped videos finishes in time on a slow runner ([4c848ee8c8](https://github.com/heygen-com/hyperframes/commit/4c848ee8c8889d2220b0d2408dec7b6fddfe43dc), [#10772](https://github.com/heygen-com/hyperframes/pull/10772)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.66...v0.10.67).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.66"
+  description="Released - 2026-12-23"
+  tags={["Release", "Core", "Studio", "CLI"]}
+>
+A scene that ends over a video no longer leaves a black frame, a fault in 0.10.64 and 0.10.65. Long films with a slow page can be exported again, and Studio keeps the panels you leave open.
+
+## Changes you may notice
+
+- **Core:** A scene now ends exactly when it says, as in 0.10.63. If the next scene starts a hundredth of a second later and no full picture lies below, the background shows for one frame between them, on a dark page a black frame. 0.10.64 and 0.10.65 closed some of these gaps. Let the next scene start where the last one ends ([5b19191832](https://github.com/heygen-com/hyperframes/commit/5b19191832a4d377c1a75485862cf90fbca76724), [#10756](https://github.com/heygen-com/hyperframes/pull/10756)).
+- **Studio:** Studio opens every project with the panels you left open last, not with all of them. **Window > Reset layout** brings every panel back, for all projects ([6fc9c2d04f](https://github.com/heygen-com/hyperframes/commit/6fc9c2d04f1fea1355eee8e0114b7e3850db2a35), [#10740](https://github.com/heygen-com/hyperframes/pull/10740)).
+
+## Fixes
+
+- **Core:** A scene that ends over a playing video no longer leaves one black frame, in the preview and in the finished video. In 0.10.64 and 0.10.65 this happened when the next clip or scene started up to 10 ms later ([5b19191832](https://github.com/heygen-com/hyperframes/commit/5b19191832a4d377c1a75485862cf90fbca76724), [#10756](https://github.com/heygen-com/hyperframes/pull/10756)).
+- **Studio:** A Design panel you closed stays closed when you click an element. The Inspector button brings it back ([3d1ae5b114](https://github.com/heygen-com/hyperframes/commit/3d1ae5b11451c209e8911d5693a745a4f71a93e0), [#10751](https://github.com/heygen-com/hyperframes/pull/10751)).
+- **Render:** A long film with a slow page and source videos larger than its picture extracts them at the size they are shown. It fell back to full size, which takes longer and needs more disk ([044d8df254](https://github.com/heygen-com/hyperframes/commit/044d8df254d28c3afe32e7db4f99cb4059b2c0e8), [#10750](https://github.com/heygen-com/hyperframes/pull/10750)).
+- **Studio:** On Windows, moving or renaming a file waits when another file is in use for a moment, and the pages then name the new place. The move could stop halfway ([218ebe1cc2](https://github.com/heygen-com/hyperframes/commit/218ebe1cc285bf2c0156da7a344aabb9136c3756), [#10748](https://github.com/heygen-com/hyperframes/pull/10748)).
+- **Render:** A long film with a slow page no longer fails while its volume changes are read, and the export shows its progress there. It stopped with "Preparing the render stopped while reading the audio's volume changes". Such a film still needs its minutes ([7dcc36689b](https://github.com/heygen-com/hyperframes/commit/7dcc36689ba26d7c1e9e312eed69f086998eaf96), [#10745](https://github.com/heygen-com/hyperframes/pull/10745)).
+- **CLI:** Captions with comparisons such as `index<length` followed by `count>0` survive an SRT export and import. They came back as one caption with text missing ([07ac3d08db](https://github.com/heygen-com/hyperframes/commit/07ac3d08db588304284e0fb7906da557a0373197), [#10736](https://github.com/heygen-com/hyperframes/pull/10736)).
+- **Studio:** The panels you leave open stay open in every project and on every preview port ([6fc9c2d04f](https://github.com/heygen-com/hyperframes/commit/6fc9c2d04f1fea1355eee8e0114b7e3850db2a35), [#10740](https://github.com/heygen-com/hyperframes/pull/10740)).
+
+## Performance
+
+- **CLI:** `check` is faster on machines that cannot download the face detector: it no longer looks for cards over faces it cannot find. The whole check of one 90-second film took 7.0 seconds instead of 10.1 ([fe3465b6b8](https://github.com/heygen-com/hyperframes/commit/fe3465b6b85e76d86300a9883fbfbc3a3c4250d7), [#10752](https://github.com/heygen-com/hyperframes/pull/10752)).
+- **CLI:** `check` finishes up to 1.4 seconds sooner, with the same findings ([fed4e9e7e1](https://github.com/heygen-com/hyperframes/commit/fed4e9e7e1f01d732c7e06465fb8800d8a8c7068), [#10746](https://github.com/heygen-com/hyperframes/pull/10746)).
+
+## Docs & Examples
+
+- The docs site's skill.md is hyperframes-docs, so installing it never replaces the full skill ([0893f0af04](https://github.com/heygen-com/hyperframes/commit/0893f0af047c34b04ab274dd30bd582482f41f52), [#10758](https://github.com/heygen-com/hyperframes/pull/10758)).
+- **Guides:** PR to video answers how to turn a pull request into a changelog or feature video ([4b3b190f5e](https://github.com/heygen-com/hyperframes/commit/4b3b190f5e4a41dd70dc82b4ac8334d82a6ab742), [#10743](https://github.com/heygen-com/hyperframes/pull/10743)).
+- **Studio App:** Answer what a reference video is and how to copy its editing style ([d40e6eccba](https://github.com/heygen-com/hyperframes/commit/d40e6eccba89c575b5f4047e4675936d9c30dd71), [#10741](https://github.com/heygen-com/hyperframes/pull/10741)).
+- Download is the top bar's main button, Try it free a link beside it ([b9a9dccb40](https://github.com/heygen-com/hyperframes/commit/b9a9dccb400dd7d423adad598849513194a09e91), [#10720](https://github.com/heygen-com/hyperframes/pull/10720)).
+
+## Internal
+
+- **CI:** A regression shard whose test image hangs while loading tries again ([c4e8e934df](https://github.com/heygen-com/hyperframes/commit/c4e8e934dff4f1982d0dc3a2558079fcd04158e6), [#10753](https://github.com/heygen-com/hyperframes/pull/10753)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.65...v0.10.66).
+</Update>
+
+<Update
   label="HyperFrames v0.10.65"
   description="Released - 2026-12-23"
   tags={["Release", "Core", "CLI", "Studio", "MCP"]}
@@ -17,18 +97,22 @@ A scene that a script adds to the page shows again when its file has no composit
 
 ## Changes you may notice
 
-- **Core:** A scene file with no `data-composition-id` in its content shows in the preview again, also when its host is written in the page. An export still refuses a film whose page names such a file: put the id on an element inside the file's body ([cb0ab1baae](https://github.com/heygen-com/hyperframes/commit/cb0ab1baae2ba4e1ab75863c2def628dc407e501), [#10744](https://github.com/heygen-com/hyperframes/pull/10744)).
+- **Core:** A scene file with no `data-composition-id` in its content shows in the preview again, also when its host is written in the page. An export still refuses a film whose page names such a file: put the id on an element inside the file's body. This replaces the note in 0.10.64; an SVG element still loads no scene file ([cb0ab1baae](https://github.com/heygen-com/hyperframes/commit/cb0ab1baae2ba4e1ab75863c2def628dc407e501), [#10744](https://github.com/heygen-com/hyperframes/pull/10744)).
 
 ## Fixes
 
 - **Core:** A scene file with no `data-composition-id` in its content shows again when a script adds its host to the page. In 0.10.64 it came out empty, and the export still finished ([cb0ab1baae](https://github.com/heygen-com/hyperframes/commit/cb0ab1baae2ba4e1ab75863c2def628dc407e501), [#10744](https://github.com/heygen-com/hyperframes/pull/10744)).
-- **CLI:** `snapshot` in the middle of a HyperShader transition shows what the video shows. The picture could have black scenes, or miss text or video ([78212eb8bd](https://github.com/heygen-com/hyperframes/commit/78212eb8bda226f63417c624bc307fdf12e3d888), [#10735](https://github.com/heygen-com/hyperframes/pull/10735)).
+- **CLI:** `snapshot` in the middle of a HyperShader transition shows what the video shows, except with a tilted `--angle` or an old HyperShader build. The picture could have black scenes, or miss text or video ([78212eb8bd](https://github.com/heygen-com/hyperframes/commit/78212eb8bda226f63417c624bc307fdf12e3d888), [#10735](https://github.com/heygen-com/hyperframes/pull/10735)).
 - **Studio:** On macOS and Windows, clips of a folder swapped during a recording show their new pictures and waveforms within seconds ([bf2e53ba0b](https://github.com/heygen-com/hyperframes/commit/bf2e53ba0bf2be3cb532d166e0502099d1e140f7), [#10734](https://github.com/heygen-com/hyperframes/pull/10734)).
-- **CLI:** Importing an SRT file no longer shows style instructions such as `{\an8}` as caption text ([23cba480dd](https://github.com/heygen-com/hyperframes/commit/23cba480dd759ee05897ab95271e6b9f28c783ff), [#10558](https://github.com/heygen-com/hyperframes/pull/10558)).
+- **CLI:** Importing an SRT file takes the usual alignment, position and text style instructions, such as `{\an8}`, out of the caption text ([23cba480dd](https://github.com/heygen-com/hyperframes/commit/23cba480dd759ee05897ab95271e6b9f28c783ff), [#10558](https://github.com/heygen-com/hyperframes/pull/10558)).
 
 ## Catalog
 
 - **MCP:** The registry listing has an icon and a new description ([01f1e42a20](https://github.com/heygen-com/hyperframes/commit/01f1e42a20b64bc46abca2d28c327c4b74cbfb26), [#10739](https://github.com/heygen-com/hyperframes/pull/10739)).
+
+## Also in this release
+
+- **Guides:** Answer what a product launch video is before how to make one ([1cc7004fed](https://github.com/heygen-com/hyperframes/commit/1cc7004fed852ca5b9c5b76d2903ba9456c750d0), [#10742](https://github.com/heygen-com/hyperframes/pull/10742)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.64...v0.10.65).
 </Update>
@@ -68,7 +152,7 @@ Cuts are cleaner: no black frame between two clips, and a clip split inside a fa
 - **CLI:** The CLI and media-use send less usage telemetry: nothing in CI and nothing on the first run, and paths are taken out of typed feedback ([20225c450a](https://github.com/heygen-com/hyperframes/commit/20225c450a3033574e2127e50704189e1dc5a15d), [#10711](https://github.com/heygen-com/hyperframes/pull/10711)).
 - **Core:** A cut between two clips whose times are a rounding apart no longer leaves a black frame ([2ccda104fa](https://github.com/heygen-com/hyperframes/commit/2ccda104fa1556cf2f952c48bb9d11a79955d600), [#10650](https://github.com/heygen-com/hyperframes/pull/10650)).
 - **CLI:** `preview` opens the browser with an address that works for one page load. The link printed in the terminal stays as it was ([5af79be511](https://github.com/heygen-com/hyperframes/commit/5af79be511235a85010b1919a671814221c720eb), [#10710](https://github.com/heygen-com/hyperframes/pull/10710)).
-- **Core:** In the preview a cut or sped-up scene draws its first picture right, and keeps its captions after a jump back into it ([9c3ee061b6](https://github.com/heygen-com/hyperframes/commit/9c3ee061b6dcfb3166439ab6230245da3a128153), [#10708](https://github.com/heygen-com/hyperframes/pull/10708)).
+- **Core:** In the preview a cut or sped-up scene draws its first picture right, and keeps its captions after a jump back into it. Finished films could lose caption words in cut or sped-up scenes when a later video is larger than the film; fixed ([9c3ee061b6](https://github.com/heygen-com/hyperframes/commit/9c3ee061b6dcfb3166439ab6230245da3a128153), [#10708](https://github.com/heygen-com/hyperframes/pull/10708)).
 - **Engine:** An export goes on when FFmpeg fails on a healthy clip, for example because memory ran short: the clip is read once more, alone ([41601b8b0c](https://github.com/heygen-com/hyperframes/commit/41601b8b0ccd881ba4af6956cd7fc3f97d0ef989), [#10693](https://github.com/heygen-com/hyperframes/pull/10693)).
 - **CLI:** After the link code is dropped, the preview stays on its own address ([11e52f1809](https://github.com/heygen-com/hyperframes/commit/11e52f18093304322a1cfff1fdaeba3a4bfb364e), [#10694](https://github.com/heygen-com/hyperframes/pull/10694)).
 - **Studio:** Arrow keys pressed while a keyframe is saving move the element and stay saved ([2a56553ab0](https://github.com/heygen-com/hyperframes/commit/2a56553ab00e709fbeeccf891c27a948427bbd85), [#10697](https://github.com/heygen-com/hyperframes/pull/10697)).
