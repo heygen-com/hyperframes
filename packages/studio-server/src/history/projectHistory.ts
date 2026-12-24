@@ -1630,15 +1630,31 @@ class Engine {
   ): Promise<boolean> {
     const { path } = file;
     if (this.standsAsRead(file, stat)) return false;
-    const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
+    const was = this.tracked.get(path);
+    const known = was ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
     const copied = await this.storeIfPresent(path, false, whileWriting);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { hash, read, settled } = copied;
     this.trackRead(path, hash, stat, read, settled);
     this.forgetWritesBefore(path, hash, heard);
-    if (known.hash !== hash) await this.record(path, known.hash, hash, when);
+    if (known.hash !== hash) await this.recordOrUntrack(path, was, hash, when);
     return known.hash !== hash || known.stat !== stat || known.read !== read;
+  }
+
+  async recordOrUntrack(
+    path: string,
+    was: ReturnType<typeof this.tracked.get>,
+    hash: string | null,
+    when: WrittenAt,
+  ): Promise<void> {
+    try {
+      await this.record(path, was?.hash ?? null, hash, when);
+    } catch (error) {
+      if (was) this.tracked.set(path, was);
+      else this.tracked.delete(path);
+      throw error;
+    }
   }
 
   /** Reads a file trusted on a proven read once more, RACY_MS later and outside the queue, as the 2 s rule did. */
@@ -1682,8 +1698,25 @@ class Engine {
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
     const window = this.windows.at(-1);
     if (window) this.touch(window, when);
-    if (window && this.outside?.changes.has(path)) await this.commitOutside();
+    if (window) await this.filePendingUnder(path, window);
     addChange(window ?? this.outsideGroup(), path, before, after);
+  }
+
+  async filePendingUnder(path: string, own: Group): Promise<void> {
+    if (this.outside?.changes.has(path)) await this.commitOutsideAt(path);
+    for (const open of [...this.windows])
+      if (open !== own && open.changes.has(path)) await this.commitCut(open, [path]);
+  }
+
+  async commitOutsideAt(path: string): Promise<void> {
+    await this.commitClaim();
+    const { outside } = this;
+    const change = outside?.changes.get(path);
+    if (!outside || !change) return;
+    const part = { ...this.newGroup(OUTSIDE, OUTSIDE_LABEL), startedAt: outside.startedAt };
+    part.changes.set(path, change);
+    await this.commit(part);
+    outside.changes.delete(path);
   }
 
   /** ponytail: another's write between Studio's write and its sweep folds into Studio's entry (per-write tokens). */
@@ -1776,7 +1809,7 @@ class Engine {
   async commitPendingUnasked(taken: readonly HistoryFileChange[] = []): Promise<void> {
     const underTaken = (path: string) => taken.some((change) => change.path === path);
     const waits = (change: HistoryFileChange) =>
-      this.claimsAsked.has(change.path) || (this.mayBeSteps(change) && !underTaken(change.path));
+      !underTaken(change.path) && (this.claimsAsked.has(change.path) || this.mayBeSteps(change));
     const waiting = [...(this.outside?.changes.values() ?? [])].filter(waits);
     for (const change of waiting) this.outside!.changes.delete(change.path);
     try {

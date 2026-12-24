@@ -520,23 +520,28 @@ describe("claim, whole: what stays true around it", () => {
   });
 });
 
-const SEEDS = Array.from({ length: 40 }, (_, index) => index + 1);
-it.each(SEEDS)(
-  "seed %d: in any order of drops, turns and other writers, each step follows the last one, names its writer and keeps its drop whole",
-  async (seed) => {
-    const { entries, textOf, trace, clips } = await randomSteps(seed);
-    const last = new Map<string, string | null | undefined>();
-    for (const { who, files } of entries) {
-      const clip = files.map(({ path }) => clips.get(path)).find(Boolean);
-      const texts = files.map(({ after }) => textOf(after));
-      if (clip) expect(texts, `seed ${seed}: ${trace.join(", ")}`).toContain(clip);
-      for (const { path, before, after } of files) {
-        const at = `seed ${seed}, ${path}: ${trace.join(", ")}`;
-        if (last.has(path)) expect(textOf(before), at).toBe(last.get(path));
-        expect(textOf(after), at).toMatch(new RegExp(`^${who.kind} `));
-        last.set(path, textOf(after));
-      }
+/** One order of drops, turns and writers: each step follows the last, names its writer and keeps its drop whole. */
+async function holdsInOrder(seed: number) {
+  const { entries, textOf, trace, clips } = await randomSteps(seed);
+  const last = new Map<string, string | null | undefined>();
+  for (const { who, files } of entries) {
+    const clip = files.map(({ path }) => clips.get(path)).find(Boolean);
+    const texts = files.map(({ after }) => textOf(after));
+    if (clip) expect(texts, `seed ${seed}: ${trace.join(", ")}`).toContain(clip);
+    for (const { path, before, after } of files) {
+      const at = `seed ${seed}, ${path}: ${trace.join(", ")}`;
+      if (last.has(path)) expect(textOf(before), at).toBe(last.get(path));
+      expect(textOf(after), at).toMatch(new RegExp(`^${who.kind} `));
+      last.set(path, textOf(after));
     }
+  }
+}
+
+// Eight at a time: they mostly wait for the disk, and one by one they outlast CI's limit for a file.
+it.each([1, 9, 17, 25, 33])(
+  "any order of drops, turns and other writers holds, seeds from %d",
+  async (from) => {
+    await Promise.all(Array.from({ length: 8 }, (_, more) => holdsInOrder(from + more)));
   },
 );
 
@@ -614,6 +619,45 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     drop.serve("index.html", "A, clip", "studio");
     const turn = await drop.history.beginWindow(agent, "Turn");
     drop.write("index.html", "A, clip, agent");
+    await turn.close();
+    await drop.done();
+    expect(await allBack(drop)).toEqual(["A, clip, picture", "A, picture", "A"]);
+  });
+
+  it("a second turn that builds on a clip's save made during the first comes after it, and all of it can be undone", async () => {
+    const drop = await served();
+    const first = await drop.history.beginWindow(agent, "Turn");
+    drop.serve("index.html", "A, clip", "studio");
+    const second = await drop.history.beginWindow({ kind: "agent", name: "Other" }, "Turn");
+    drop.write("index.html", "A, clip, agent");
+    await second.close();
+    await drop.history.claim(you, "Clip", ["index.html"], overwrote("A"));
+    await drop.done();
+    await first.close();
+    expect((await allBack(drop)).at(-1)).toBe("A");
+  });
+
+  it("two saves of a page another app wrote, both claims asked at once, can all be undone", async () => {
+    const drop = await served();
+    await drop.done();
+    drop.write("index.html", "theirs");
+    drop.serve("index.html", "theirs, one", "studio");
+    drop.serve("index.html", "theirs, one, two", "studio");
+    const text = (over: string) =>
+      drop.history.claim(you, "Text", ["index.html"], {
+        overwrote: { "index.html": fileContentVersion(over) },
+      });
+    await Promise.all([text("theirs"), text("theirs, one")]);
+    expect((await allBack(drop)).at(-1)).toBe("A");
+  });
+
+  it("a log that fails once while a turn builds on a clip's save loses neither", async () => {
+    const drop = await served();
+    drop.serve("index.html", "A, clip", "studio");
+    const turn = await drop.history.beginWindow(agent, "Turn");
+    drop.write("index.html", "A, clip, agent");
+    logWrites.fails = 1;
+    await expect(drop.history.checkpoint()).rejects.toThrow("The disk is full.");
     await turn.close();
     await drop.done();
     expect(await allBack(drop)).toEqual(["A, clip, picture", "A, picture", "A"]);
