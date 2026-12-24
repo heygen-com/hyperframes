@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   hdrToSdrToneMapFilter,
@@ -9,7 +10,7 @@ import {
 
 const PQ = { colorSpace: "bt2020nc", colorPrimaries: "bt2020", colorTransfer: "smpte2084" };
 const toneMap = (npl: number) =>
-  `zscale=t=linear:npl=${npl},tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv`;
+  `zscale=t=linear:npl=${npl}:threads=1,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv`;
 
 describe("hdrToSdrToneMapFilter", () => {
   it("leaves every frame its own tags when the first frame carries them all", () => {
@@ -18,7 +19,7 @@ describe("hdrToSdrToneMapFilter", () => {
 
   it("resizes in the first zscale, before the tone map, when it is given a size", () => {
     expect(hdrToSdrToneMapFilter(PQ, PQ, { width: "1920", height: "1080" })).toBe(
-      "zscale=w=1920:h=1080:t=linear:npl=100,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv",
+      "zscale=w=1920:h=1080:t=linear:npl=100:threads=1,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv",
     );
   });
 
@@ -107,6 +108,28 @@ function toneMappedGrey(code: number): number {
   const luma = run.stdout[0] ?? Number.NaN;
   return Math.round(((luma - 16) * 255) / 219);
 }
+
+// Two parts of one render can extract with different thread counts, and their pictures meet at a cut.
+it.skipIf(!HAS_ZSCALE)(
+  "hdrToSdrToneMapFilter gives the same picture on any number of threads",
+  () => {
+    const pictures = ["1", "2", "4", "9"].map((threads) => {
+      const run = spawnSync(
+        "ffmpeg",
+        [
+          ...["-v", "error", "-filter_threads", threads, "-f", "lavfi"],
+          ...["-i", "testsrc2=s=640x360:d=0.04", "-frames:v", "1", "-vf"],
+          `format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,${hdrToSdrToneMapFilter(PQ, PQ)}`,
+          ...["-pix_fmt", "gbrp", "-f", "rawvideo", "pipe:1"],
+        ],
+        { maxBuffer: 1 << 24 },
+      );
+      expect(run.stdout.length, run.stderr.toString()).toBe(640 * 360 * 3);
+      return createHash("sha256").update(run.stdout).digest("hex");
+    });
+    expect(new Set(pictures).size).toBe(1);
+  },
+);
 
 // ffmpeg before 8 bundles an older zimg that maps HLG white near 174, outside the tolerance.
 describe.skipIf(!HAS_ZSCALE || FFMPEG_MAJOR < 8)("hdrToSdrToneMapFilter on HLG grey", () => {

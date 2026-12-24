@@ -126,6 +126,7 @@ import {
   type PlanVideosJson,
   readFfmpegVersion,
   readProducerVersion,
+  serializePlanVideosJson,
 } from "./shared.js";
 import type { RenderRequestOptions } from "../../renderRequest.js";
 import { writeChunkAudioSlices } from "./chunkAudio.js";
@@ -1788,7 +1789,7 @@ async function buildExecutionPlan(
   );
   writeFileSync(
     join(planDir, PLAN_VIDEOS_META_RELATIVE_PATH),
-    JSON.stringify(planVideosJson, null, 2),
+    serializePlanVideosJson(planVideosJson),
     "utf-8",
   );
 
