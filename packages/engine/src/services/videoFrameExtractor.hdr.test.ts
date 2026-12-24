@@ -520,6 +520,23 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
     expect(Math.max(...shown.map((v, i) => Math.abs(v - expected[i]!)))).toBeLessThanOrEqual(2);
   }, 60_000);
 
+  // Parts of one render share the CPUs differently; the picture must not change with the thread count.
+  it("tone-maps on one thread", async () => {
+    const source = join(fixtureDir, "hlg-one-thread.mp4");
+    await synthesizeHlgClip(source);
+    await extractVideoFramesRange(source, "one-thread", 0, 1, {
+      fps: 1,
+      outputDir: join(fixtureDir, "one-thread"),
+      format: "png",
+      toneMapHdrToSdr: true,
+    });
+    const filters = vi
+      .mocked(runFfmpeg)
+      .mock.calls.filter(([args]) => args.includes(source))
+      .flatMap(([args]) => args.filter((arg) => arg.includes("tonemap=")));
+    expect(filters).toEqual([expect.stringContaining(":threads=1,tonemap=")]);
+  });
+
   it("matches Studio's HLG tone map and isolates transformed cache entries", async () => {
     const source = join(fixtureDir, "hlg-warm.mp4");
     await synthesizeHlgClip(source);

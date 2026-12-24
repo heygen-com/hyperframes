@@ -41,23 +41,29 @@ class RecordingPublisher implements PlanV2ArtifactPublisher {
   }
 }
 
+function writeHdrClip(
+  projectDir: string,
+  clip: { id: string; transfer: string; vui: readonly number[] },
+) {
+  const { id, transfer, vui } = clip;
+  const made = spawnSync(FFMPEG, [
+    ...["-nostdin", "-v", "error", "-f", "lavfi"],
+    ...["-i", `testsrc2=size=160x90:rate=30:duration=${SECONDS + 1}`, "-vf"],
+    `zscale=pin=bt709:tin=bt709:min=bt709:p=bt2020:t=${transfer}:m=bt2020nc:r=tv`,
+    ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "45", "-bsf:v"],
+    `h264_metadata=colour_primaries=${vui[0]}:transfer_characteristics=${vui[1]}:matrix_coefficients=${vui[2]}`,
+    join(projectDir, "assets", `${id}.mp4`),
+  ]);
+  if (made.status !== 0) throw new Error(made.stderr.toString());
+}
+
 describe("plan v2 with HDR videos in an SDR render", () => {
   it.skipIf(!HAS_ZSCALE)(
     "holds no frames of them: each chunk tone-maps its own, the same pictures on both sides of a cut",
     async () => {
       const projectDir = join(root, "project");
       mkdirSync(join(projectDir, "assets"), { recursive: true });
-      for (const { id, transfer, vui } of CLIPS) {
-        const made = spawnSync(FFMPEG, [
-          ...["-nostdin", "-v", "error", "-f", "lavfi"],
-          ...["-i", `testsrc2=size=160x90:rate=30:duration=${SECONDS + 1}`, "-vf"],
-          `zscale=pin=bt709:tin=bt709:min=bt709:p=bt2020:t=${transfer}:m=bt2020nc:r=tv`,
-          ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", "45", "-bsf:v"],
-          `h264_metadata=colour_primaries=${vui[0]}:transfer_characteristics=${vui[1]}:matrix_coefficients=${vui[2]}`,
-          join(projectDir, "assets", `${id}.mp4`),
-        ]);
-        if (made.status !== 0) throw new Error(made.stderr.toString());
-      }
+      for (const clip of CLIPS) writeHdrClip(projectDir, clip);
       const tags = CLIPS.map(
         ({ id }, track) =>
           `<video id="${id}" src="assets/${id}.mp4" muted data-start="0" data-duration="${SECONDS}" data-track-index="${track}"></video>`,
@@ -133,6 +139,34 @@ describe("plan v2 with HDR videos in an SDR render", () => {
       }
     },
     120_000,
+  );
+
+  // fails without the fix: the HDR film is planned as one part, like the SDR one.
+  it.skipIf(!HAS_ZSCALE)(
+    "plans more parts for an HDR clip than for the same clip in SDR",
+    async () => {
+      const parts = async (transfer: "smpte2084" | "bt709") => {
+        const projectDir = join(root, `sized-${transfer}`);
+        mkdirSync(join(projectDir, "assets"), { recursive: true });
+        const vui = transfer === "bt709" ? [1, 1, 1] : [9, 16, 9];
+        writeHdrClip(projectDir, { id: "clip", transfer, vui });
+        writeFileSync(
+          join(projectDir, "index.html"),
+          `<!doctype html><html><body><div data-composition-id="root" data-width="32" data-height="18" data-duration="${SECONDS}">
+<video id="clip" src="assets/clip.mp4" muted data-start="0" data-duration="${SECONDS}" data-track-index="0"></video></div></body></html>`,
+        );
+        const plan = await planV2WithPublisher(
+          projectDir,
+          // Room after a part's fixed 60 s for 90 frames of 32x18, but not for converting them from HDR as well.
+          { fps: 30, width: 32, height: 18, format: "mp4", workerTimeoutSeconds: 60.008 / 0.75 },
+          new RecordingPublisher(),
+        );
+        return plan.chunkCount;
+      };
+      expect(await parts("bt709")).toBe(1);
+      expect(await parts("smpte2084")).toBe(2);
+    },
+    60_000,
   );
 });
 

@@ -10,7 +10,7 @@ import {
 
 const PQ = { colorSpace: "bt2020nc", colorPrimaries: "bt2020", colorTransfer: "smpte2084" };
 const toneMap = (npl: number) =>
-  `zscale=t=linear:npl=${npl}:threads=1,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv`;
+  `zscale=t=linear:npl=${npl},tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv`;
 
 describe("hdrToSdrToneMapFilter", () => {
   it("leaves every frame its own tags when the first frame carries them all", () => {
@@ -19,7 +19,7 @@ describe("hdrToSdrToneMapFilter", () => {
 
   it("resizes in the first zscale, before the tone map, when it is given a size", () => {
     expect(hdrToSdrToneMapFilter(PQ, PQ, { width: "1920", height: "1080" })).toBe(
-      "zscale=w=1920:h=1080:t=linear:npl=100:threads=1,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv",
+      "zscale=w=1920:h=1080:t=linear:npl=100,tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv",
     );
   });
 
@@ -111,7 +111,7 @@ function toneMappedGrey(code: number): number {
 
 // Two parts of one render can extract with different thread counts, and their pictures meet at a cut.
 it.skipIf(!HAS_ZSCALE)(
-  "hdrToSdrToneMapFilter gives the same picture on any number of threads",
+  "hdrToSdrToneMapFilter held to one thread gives the same picture on any number of them",
   () => {
     const pictures = ["1", "2", "4", "9"].map((threads) => {
       const run = spawnSync(
@@ -119,7 +119,7 @@ it.skipIf(!HAS_ZSCALE)(
         [
           ...["-v", "error", "-filter_threads", threads, "-f", "lavfi"],
           ...["-i", "testsrc2=s=640x360:d=0.04", "-frames:v", "1", "-vf"],
-          `format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,${hdrToSdrToneMapFilter(PQ, PQ)}`,
+          `format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv,${hdrToSdrToneMapFilter(PQ, PQ, undefined, 1)}`,
           ...["-pix_fmt", "gbrp", "-f", "rawvideo", "pipe:1"],
         ],
         { maxBuffer: 1 << 24 },

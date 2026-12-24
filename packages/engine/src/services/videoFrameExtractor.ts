@@ -1384,7 +1384,7 @@ function videoFilterChain(
     );
   }
   if (toneMapFrom) {
-    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
+    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom, undefined, 1));
   }
   const halved =
     format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
