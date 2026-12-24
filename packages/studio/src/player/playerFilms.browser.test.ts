@@ -268,3 +268,47 @@ it.each(MODES)("a %s player keeps a video's pixels readable for effects", async 
     pixel: [expect.closeTo(255, -1.5), expect.closeTo(0, -1.5), expect.closeTo(0, -1.5), 255],
   });
 });
+
+// fails without the fix: the player freed the clip before the one on screen, and a Delete there showed black.
+it.each(MODES)("a paused %s player still has the clip before the one deleted", async (mode) => {
+  const clip = (id: string, start: number) =>
+    `<video id="${id}" class="clip" src="/films/red.mp4" data-start="${start}" data-duration="8" data-playback-rate="0.5" data-track-index="1" muted playsinline style="position:absolute;inset:0"></video>`;
+  const { page, frame } = await openPlayer(
+    browser,
+    mode,
+    film(clip("before", 0) + clip("after", 8)).replace('data-duration="4"', 'data-duration="16"'),
+  );
+  const seek = (time: number) =>
+    page.evaluate((at) => {
+      (document.getElementById("player") as Player).currentTime = at;
+    }, time);
+  const shows = (id: string) =>
+    frame.waitForFunction(
+      (shown) => {
+        const video = document.getElementById(shown) as HTMLVideoElement;
+        return (
+          getComputedStyle(video).visibility === "visible" &&
+          video.readyState >= 2 &&
+          !video.seeking
+        );
+      },
+      { timeout: 10_000 },
+      id,
+    );
+  await seek(7);
+  await shows("before");
+  await frame.evaluate(() => {
+    document.getElementById("before")!.addEventListener("emptied", () => {
+      document.body.dataset.freed = "yes";
+    });
+  });
+  await seek(15);
+  await shows("after");
+  await frame.evaluate(() => {
+    document.getElementById("after")!.remove();
+    document.getElementById("root")!.dataset.duration = "8";
+  });
+  await seek(7.9);
+  await shows("before");
+  expect(await frame.evaluate(() => document.body.dataset.freed ?? "no")).toBe("no");
+});
