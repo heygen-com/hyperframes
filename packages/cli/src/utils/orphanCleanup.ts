@@ -32,7 +32,7 @@ export function killProcessTree(pid: number, signal: NodeJS.Signals = "SIGTERM")
  * diagnostic state only: callers must still prove the live server is a
  * descendant before treating a saved wrapper as the owned process-tree root.
  */
-export function processIdentity(pid: number): string | null {
+export function processIdentity(pid: number, env = process.env): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
     if (process.platform === "win32") {
@@ -52,6 +52,7 @@ export function processIdentity(pid: number): string | null {
 
     const started = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
+      env,
       timeout: 2000,
     }).trim();
     return started ? `posix:${started}` : null;
