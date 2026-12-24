@@ -21,8 +21,12 @@ export function revealClip(el: Element & ElementCSSInlineStyle, priority = ""): 
 
 const DISPLAY_MARK = "display:";
 
-export function markHiddenByDisplay(el: Element, display: string, priority: string): void {
-  const mark = `${DISPLAY_MARK}${display}${priority && ` !${priority}`}`;
+export function markHiddenByDisplay(
+  el: Element,
+  replaced: { value: string; priority: string } | null,
+): void {
+  const priority = replaced?.priority && ` !${replaced.priority}`;
+  const mark = replaced ? `${DISPLAY_MARK}${replaced.value}${priority}` : "";
   if (el.getAttribute(CLIP_HIDDEN_ATTR) !== mark) el.setAttribute(CLIP_HIDDEN_ATTR, mark);
 }
 

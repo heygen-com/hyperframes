@@ -6368,6 +6368,33 @@ describe("initSandboxRuntimeModular", () => {
       expect(title.style.left).toBe("");
     });
 
+    it("notes the display of a hidden scene's clips only where the scene's copy shows them", () => {
+      const root = makeRoot();
+      const clip = (id: string, start: number, duration: number, inner = "") =>
+        `<div id="${id}" style="position: ${inner ? "absolute" : "relative"}" data-start="${start}" data-duration="${duration}">${inner}</div>`;
+      root.innerHTML =
+        clip("out", 0, 4, clip("a", 0, 2) + clip("b", 2, 2)) +
+        clip(
+          "in",
+          4,
+          6,
+          clip("title", 4, 6) +
+            clip("sub", 4, 6, clip("first", 4, 2) + clip("late", 8, 2)) +
+            clip("later-sub", 6, 4, clip("nested", 6, 2)),
+        );
+      window.__timelines = { main: createMockTimeline(10) };
+      initSandboxRuntimeModular();
+      const noted = (time: number, scene: string) => {
+        window.__player?.renderSeek(time);
+        const clips = document.querySelectorAll(`#${scene} [data-hf-clip-hidden^="display:"]`);
+        return Array.from(clips, (el) => el.id);
+      };
+
+      expect(noted(3, "in")).toEqual(["title", "first"]);
+      expect(noted(1, "in")).toEqual(["title", "first"]);
+      expect(noted(5, "out")).toEqual(["b"]);
+    });
+
     it("sizes an empty clip that starts later like one showing at load", () => {
       const root = makeRoot();
       const card = document.createElement("div");
