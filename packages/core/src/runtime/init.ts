@@ -3390,9 +3390,10 @@ export function initSandboxRuntimeModular(): void {
     const hiding = {};
     hidingNotPainted.set(el, hiding);
     const prepare = () => {
-      if (state.tornDown || hidingNotPainted.get(el) !== hiding) return;
+      if (hidingNotPainted.get(el) !== hiding) return;
       // A jump under way may be landing on it.
-      if (previewSeek?.targetTime !== undefined) return void requestAnimationFrame(prepare);
+      if (!state.tornDown && previewSeek?.targetTime !== undefined)
+        return void requestAnimationFrame(prepare);
       hidingNotPainted.delete(el);
       if (approachingMedia.has(el)) prepareInWindow(el);
     };

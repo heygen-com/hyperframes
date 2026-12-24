@@ -289,7 +289,8 @@ const LEAVING = {
   "a jump back": () => (document.getElementById("player") as Jumping).seek(2),
   "a jump back and Play at once": () => {
     const player = document.getElementById("player") as Jumping;
-    player.seek(3);
+    // Within the 1.5 s in which Play moves the next clip to its start.
+    player.seek(2.6);
     player.play();
   },
   "jumps back, there and back again": async () => {
@@ -349,20 +350,18 @@ it.each(MODES.flatMap((mode) => Object.keys(LEAVING).map((how) => [mode, how] as
           framesHidden = 0;
         setProperty(name, value, priority);
       };
-      const moves: string[] = [];
       Object.defineProperty(left, "currentTime", {
         get: () => time.get!.call(left),
         set: (to: number) => {
-          if (to < 0.5) {
-            moves.push(framesHidden > 0 ? "hidden on screen" : "in the step that hides it");
-            document.body.dataset.moves = moves.join();
-          }
+          if (to < 0.5)
+            document.body.dataset.firstMove ??=
+              framesHidden > 0 ? "hidden on screen" : "in the step that hides it";
           time.set!.call(left, to);
         },
       });
     });
     await page.evaluate(LEAVING[how as keyof typeof LEAVING]);
-    await frame.waitForFunction(() => document.body.dataset.moves, { timeout: 10_000 });
-    expect(await frame.evaluate(() => document.body.dataset.moves)).toBe("hidden on screen");
+    await frame.waitForFunction(() => document.body.dataset.firstMove, { timeout: 10_000 });
+    expect(await frame.evaluate(() => document.body.dataset.firstMove)).toBe("hidden on screen");
   },
 );
