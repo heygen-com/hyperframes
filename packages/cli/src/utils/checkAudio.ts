@@ -242,7 +242,7 @@ function unreadable(clip: AudioElement, error: unknown): ClipProblem {
 
 function fixSource(clip: AudioElement): string {
   return clip.type === "video"
-    ? 'Remove data-has-audio="true" from the video, or point it at a file with an audio track.'
+    ? "Add muted to the video, or point it at a file with an audio track."
     : "Point src at a file with an audio track, or re-export this one.";
 }
 
