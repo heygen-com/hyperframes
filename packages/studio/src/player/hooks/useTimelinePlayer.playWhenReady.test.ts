@@ -273,6 +273,8 @@ it("a Play pressed after a failed preview is retried waits for the new page", as
   const next = makeAdapterWindow();
   film.api.iframeRef.current = makeFakeIframe(next.win);
   await film.load();
+  expect(store().previewFailed, "a load step alone does not take the error card away").toBe(true);
+  expect(next.adapter.play).not.toHaveBeenCalled();
+  act(() => store().setPreviewFailed(false)); // the new page is ready to show
   expect(next.adapter.play).toHaveBeenCalledTimes(1);
-  expect(store().previewFailed, "a page that loaded has not failed").toBe(false);
 });

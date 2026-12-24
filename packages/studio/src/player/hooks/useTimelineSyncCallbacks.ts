@@ -354,7 +354,7 @@ export function useTimelineSyncCallbacks({
       const startTime = seekAdapterToRestorePoint(adapter, pendingSeekRef, iframeRef.current);
       const commit = () => {
         const { playWhenReady } = usePlayerStore.getState();
-        usePlayerStore.setState({ isPlaying: false, playWhenReady: false, previewFailed: false });
+        usePlayerStore.setState({ isPlaying: false, playWhenReady: false });
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
