@@ -74,7 +74,8 @@ export function prefetchMedia(media: PreloadableMedia): void {
 
 const pendingPlaybackStart = new WeakMap<HTMLMediaElement, () => void>();
 
-function cancelPlaybackStart(media: HTMLMediaElement): void {
+/** For a clip a seek is about to land on: the rewind still waiting for it would undo that seek. */
+export function cancelPlaybackStart(media: HTMLMediaElement): void {
   pendingPlaybackStart.get(media)?.();
 }
 
@@ -106,7 +107,8 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
     }
   };
   if (media.readyState > 0) {
-    afterItsHidingIsDrawn(media, prepare);
+    if (media.tagName === "VIDEO") afterItsHidingIsDrawn(media, prepare);
+    else prepare();
     return;
   }
   const cancel = () => {

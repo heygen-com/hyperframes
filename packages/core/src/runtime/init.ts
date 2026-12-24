@@ -27,6 +27,7 @@ import {
   giveBackWhenDue,
   preloadMedia,
   prefetchMedia,
+  cancelPlaybackStart,
   prepareUpcomingMedia,
   releaseMedia,
   lengthIsAuthored,
@@ -3629,8 +3630,10 @@ export function initSandboxRuntimeModular(): void {
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
-      for (const { el } of clips)
+      for (const { el } of clips) {
+        cancelPlaybackStart(el);
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
+      }
     });
   // Held past the look-ahead so a scrub across its edge does not refetch, and while playing when
   // due at the loop start.

@@ -332,3 +332,35 @@ it("keeps WebKit on its existing load path because it cannot release buffered vi
   const at = sections([60]);
   expect(at(60).video.networkState).toBe(2);
 });
+
+// fails without the cancel: the first layer was already on its picture and went back to its first frame.
+it("does not rewind a clip that a jump back hid once the next seek is on its way onto it", async () => {
+  const { at } = film([0, 5]);
+  for (const clip of at(5)) clip.finishLoad();
+  const settle = async (seconds: number, start: number) => {
+    const landed = window.__player!.seek(seconds);
+    for (const clip of at(start)) clip.finishLoad();
+    for (const clip of at(start)) clip.land();
+    await landed;
+  };
+  await settle(6, 5);
+  const frames: FrameRequestCallback[] = [];
+  vi.mocked(window.requestAnimationFrame).mockImplementation((run) => frames.push(run));
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames[id - 1] = () => {};
+  });
+  const drawFrame = (from: number) => {
+    const until = frames.length;
+    for (let i = from; i < until; i++) frames[i]!(0);
+    return until;
+  };
+  await settle(1, 0);
+  expect(frames.length).toBeGreaterThan(0);
+  void window.__player!.seek(7);
+  const [plate, matte] = at(5);
+  plate!.land();
+  expect(plate!.video.currentTime).toBeCloseTo(2, 2);
+  drawFrame(drawFrame(0));
+  expect(plate!.video.currentTime).toBeCloseTo(2, 2);
+  matte!.land();
+});
