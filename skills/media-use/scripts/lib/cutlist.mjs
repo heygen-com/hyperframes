@@ -103,13 +103,31 @@ function fillerRanges(words, value) {
     : String(value)
         .split(",")
         .map((s) => s.trim());
-  const set = new Set(fillers.filter(Boolean).map(bareToken));
-  if (set.size === 0) return [];
   // Whisper emits words with attached punctuation and arbitrary case
   // ("UM," / "Um."), so compare bare tokens.
-  return words
-    .filter((word) => set.has(bareToken(word.text)))
-    .map((word) => ({ start: word.start, end: word.end }));
+  const phrases = [...new Set(fillers.map(bareText).filter(Boolean))];
+  if (phrases.length === 0) return [];
+  const spoken = words.map((word) => bareText(word.text));
+  return phrases.flatMap((phrase) => phraseRanges(words, spoken, phrase));
+}
+
+/** Every run of words that says `phrase`: one word for "um", two for "you know". */
+function phraseRanges(words, spoken, phrase) {
+  const ranges = [];
+  for (let first = 0; first < words.length; first++) {
+    let said = spoken[first];
+    let last = first;
+    while (said && last + 1 < words.length && phrase.startsWith(`${said} `)) {
+      last += 1;
+      said += ` ${spoken[last]}`;
+    }
+    if (said === phrase) ranges.push({ start: words[first].start, end: words[last].end });
+  }
+  return ranges;
+}
+
+function bareText(text) {
+  return String(text).split(/\s+/).map(bareToken).filter(Boolean).join(" ");
 }
 
 function bareToken(text) {
