@@ -2462,6 +2462,9 @@ npx hyperframes render --format hls --output stream
 
 npx hyperframes render --output output.mp4 --fps 60 --quality high
 npx hyperframes render --gpu --output gpu.mp4
+
+# Keep a long render running after this command exits
+npx hyperframes render --background --output output.mp4
 ```
 
 The flags that come up most:
@@ -2478,6 +2481,7 @@ The flags that come up most:
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
 | `--batch`           | —                             | Render one output per variables row, from a JSON array or a `{ "rows": [...] }` object                                                             |
+| `--background`      | off                           | Return once the render is under way and keep it running. See [Background renders](#background-renders).                                           |
 | `--json`            | off                           | With `--batch`, print one final JSON result document instead of progress                                                                            |
 
 Quality and file size:
@@ -2629,6 +2633,28 @@ cloud credentials and API keys, stay with the CLI. If your Chrome needs a
 variable that is not passed through, list its name in
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH`, separated by commas, for example
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH=KRB5CCNAME,RADV_PERFTEST`.
+
+#### Background renders
+
+A render stops when the process that started it exits, such as an agent's shell
+or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
+is the way to keep it running: the command watches the render for up to 3
+seconds, prints its process id, its log file and the command that stops it, then
+returns. A render that fails in those seconds fails the command, with the last
+lines of its log. After that, read the log: it ends with the result or the reason
+for the failure.
+
+```bash
+npx hyperframes render --background --output output.mp4
+# Rendering in the background (process 4321).
+# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z.log
+# Stop it with: kill 4321
+```
+
+Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
+`taskkill /PID <pid> /T /F`. With `--json` the command prints
+`{ "ok": true, "background": true, "pid": 4321, "logPath": "..." }`. It cannot be
+combined with `--docker`, or with variables read from stdin.
 
 #### When a render times out
 

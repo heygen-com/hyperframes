@@ -229,6 +229,7 @@ describe("renderCancellationAdvice", () => {
   it("says a launcher exited and names the switch that lets a render outlive it", () => {
     const advice = renderCancellationAdvice("render_cancelled_parent_exited");
     expect(advice).toContain("exited, so the render stopped with it");
+    expect(advice).toContain("start it with --background");
     expect(advice).toContain("HYPERFRAMES_RENDER_DETACHED=1");
   });
 

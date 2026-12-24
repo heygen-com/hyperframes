@@ -10,6 +10,7 @@ import {
   createRenderPlan,
   resolveBrowserGpuForCli,
   type RenderFormat,
+  type RenderPlan,
   type RenderRange,
 } from "./render/plan.js";
 import { seedProjectAuthoringSkill } from "../utils/projectConfig.js";
@@ -43,6 +44,10 @@ export const examples: Example[] = [
     "hyperframes render --format hls --output stream/",
   ],
   ["High quality at 60fps", "hyperframes render --fps 60 --quality high --output hd.mp4"],
+  [
+    "Keep a long render running after this command exits",
+    "hyperframes render --background --output output.mp4",
+  ],
   ["Deterministic render via Docker", "hyperframes render --docker --output deterministic.mp4"],
   ["Parallel rendering with 6 workers", "hyperframes render --workers 6 --output fast.mp4"],
   ["Opt out of browser GPU render", "hyperframes render --no-browser-gpu --output cpu.mp4"],
@@ -271,6 +276,13 @@ export default defineCommand({
     docker: {
       type: "boolean",
       description: "Use Docker for deterministic render",
+      default: false,
+    },
+    background: {
+      type: "boolean",
+      description:
+        "Return once the render is under way and keep it running after this command and the shell that started it exit. " +
+        "Prints its process id, its log file and the command that stops it. Not with --docker.",
       default: false,
     },
     hdr: {
@@ -517,6 +529,7 @@ export default defineCommand({
   // Keep the transport adapter thin: each phase has one ownership boundary.
   async run({ args }) {
     const plan = createRenderPlan(args);
+    if (args.background) return renderInBackground(plan);
     const cancellation = plan.useDocker ? undefined : createRenderCancellationScope();
     try {
       // Teach the project its owning skill from an explicit --skill so every
@@ -549,6 +562,31 @@ export default defineCommand({
     }
   },
 });
+
+async function renderInBackground(plan: RenderPlan): Promise<void> {
+  const { startBackgroundRender, stopRenderCommand } = await import("../utils/backgroundRender.js");
+  try {
+    // execArgv carries the TypeScript loader when the CLI runs from source.
+    const { pid, logPath, finished } = await startBackgroundRender(
+      [...process.execArgv, ...process.argv.slice(1)],
+      plan.project.dir,
+    );
+    if (plan.batchJson) {
+      console.log(JSON.stringify({ ok: true, background: true, pid, logPath }));
+      return;
+    }
+    console.log(
+      finished
+        ? "Render finished in the background."
+        : `Rendering in the background (process ${pid}).`,
+    );
+    console.log(`Log: ${terminalText(logPath)}`);
+    if (!finished) console.log(`Stop it with: ${stopRenderCommand(pid)}`);
+  } catch (error) {
+    errorBox("The background render did not start", normalizeErrorMessage(error));
+    failCommand(1, error, "background_render_failed");
+  }
+}
 
 export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
   motionBlur?: PageMotionBlurSummary;

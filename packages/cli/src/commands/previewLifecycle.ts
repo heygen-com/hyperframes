@@ -783,7 +783,7 @@ export async function startBackgroundPreview(
   };
 }
 
-function logTail(logPath: string): string {
+export function logTail(logPath: string): string {
   try {
     const text = stripVTControlCharacters(readFileSync(logPath, "utf8"));
     const lines = text.trimEnd().split("\n").slice(-5);
