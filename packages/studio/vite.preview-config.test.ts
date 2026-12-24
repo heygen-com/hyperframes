@@ -25,6 +25,7 @@ describe("previewConfigPayload", () => {
           HYPERFRAMES_PREVIEW_PROJECT_DIR: "/tmp/video",
           HYPERFRAMES_PREVIEW_PROJECT_NAME: "video",
           HYPERFRAMES_PREVIEW_BROWSER_GPU_MODE: "software",
+          HYPERFRAMES_PREVIEW_WRAPPER_PID: "4300",
         },
         4321,
         "0.7.109",
@@ -32,6 +33,7 @@ describe("previewConfigPayload", () => {
     ).toEqual({
       isHyperframes: true,
       pid: 4321,
+      wrapperPid: 4300,
       projectName: "video",
       projectDir: "/tmp/video",
       serverBuildSignature: null,

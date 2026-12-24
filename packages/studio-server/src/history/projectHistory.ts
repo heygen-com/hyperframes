@@ -15,6 +15,15 @@ import {
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
+import {
+  LEFT_FILE,
+  comparedWithNote,
+  leftNotesIn,
+  noteOf,
+  tooLargeToWaitFor,
+  type LeftFile,
+  type LeftNote,
+} from "./leftReads.js";
 import { isUncopied, uncopiedOnlyHashes } from "./uncopied.js";
 import { isRelativeProjectPath } from "./containedPath.js";
 import { pruneGoneProjectHistoriesDaily } from "./pruneHistories.js";
@@ -34,7 +43,7 @@ import {
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
-import { DriveTimes } from "./driveTimes.js";
+import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
 import {
@@ -85,6 +94,8 @@ export interface ProjectHistoryOptions {
   reclaimOwnLock?: boolean;
   /** How long the first copy waits on one file before leaving it owed (default 10 s), or that wait per file. */
   firstCopyFileMs?: number | ((path: string) => number);
+  /** For a command: past this much, unread files history copies nothing of wait for readLeft or the next open. */
+  readsAtMostBytes?: number;
   ownerUrl?: string;
   /** A CLI turn's window from an earlier open: writes since, within its idle limit, become the entry with its id. */
   closedWindow?: ClosedWindow;
@@ -187,6 +198,9 @@ export interface ProjectHistory {
   /** Takes in every pending write and commits every open window and the outside group. */
   checkpoint(): Promise<void>;
   flush(): Promise<void>;
+  leftUnread(): LeftFile[];
+  readLeft(): Promise<void>;
+  takeRead(path: string, stat: string, hash: string): Promise<void>;
   /** True when another project stands at the folder's path now, asked on this thread. */
   replacedAtPath(): boolean;
   replacedNow(): Promise<boolean>;
@@ -212,6 +226,8 @@ interface Group {
   entry?: HistoryEntry | null;
   parts?: Set<string>;
   wentAheadOf?: Set<string>;
+  /** Stats of files left unread as the window began: one that still stands was never written by it. */
+  leftAt?: Map<string, LeftNote>;
 }
 
 const NAMED_SWEEP_MAX = 512;
@@ -230,6 +246,7 @@ type Copied =
       hash: string;
       referenced?: true;
       read?: string;
+      settled?: true;
       release?: () => void;
       readAfterStep?: true;
       /** Save receipts heard by the moment of the read: after hash to the hash it replaced. */
@@ -575,6 +592,13 @@ class Engine {
   confirming: Promise<void> = Promise.resolve();
   closed = false;
   closing: Promise<void> | undefined;
+  leftReads = new Map<string, string>();
+  readingLeft: string | undefined;
+  notedLeft = new Map<string, LeftNote>();
+  /** Noted files not proven to be replaced since. */
+  notReplaced = new Set<string>();
+  handedReads = new Map<string, { stat: string; hash: string }>();
+  beginLeft = new Map<string, () => void>();
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
   readonly historyFiles = () => historyFiles(this.dir, this.options.ignores);
@@ -768,11 +792,14 @@ class Engine {
       pending: [],
       windows: {},
     });
+    const { pending, windows } = await this.compareWithNoted(files, left, wentAhead);
     // What changed while the project was closed is one outside entry, or the closed window's.
-    this.reopenClosedWindow(wentAhead.windows);
-    this.markWentAheadBeforeReopen(wentAhead.pending, left, new Set(files.map((f) => f.path)));
-    const unadopted = (file: { path: string }) =>
-      left.has(file.path) && !this.tracked.has(file.path);
+    this.reopenClosedWindow(windows);
+    this.markWentAheadBeforeReopen(pending, left, new Set(files.map((f) => f.path)));
+    await this.leaveLargeReads(files, left);
+    // A left file that came since counts as there from the start: no restore may take away what it has not seen.
+    const unadopted = ({ path }: ListedFile) =>
+      !this.tracked.has(path) && (left.has(path) || this.leftReads.has(path));
     this.adoptMediaInBackground(files.filter(unadopted), this.now());
     await this.settleAll("leave");
   }
@@ -787,7 +814,14 @@ class Engine {
     this.trackRead(path, hash, cached.stat, cached.read);
   }
 
-  trackRead(path: string, hash: string, stat: string, read: string | undefined): void {
+  trackRead(
+    path: string,
+    hash: string,
+    stat: string,
+    read: string | undefined,
+    settled?: true,
+  ): void {
+    if (settled && read) return void this.tracked.set(path, { hash, stat: read });
     this.tracked.set(path, read ? { hash, stat, read } : { hash, stat });
     if (read && read !== stat) this.confirmLater(path, read);
   }
@@ -917,11 +951,194 @@ class Engine {
     this.persistLog();
     this.saveStatCache();
     this.keepUntrusted(files, false);
+    await this.leaveLargeReads(files, new Set());
     this.adoptMediaInBackground(
       [...owed, ...files.filter((file) => file.size > COPY_LATER_ABOVE_BYTES)],
       sweptAt,
       late,
     );
+  }
+
+  /** With a turn's window open only files that stand as they did before it wait: the others are the turn's own, and
+   * read later they would be filed as somebody else's. */
+  async leaveLargeReads(files: readonly ListedFile[], owed: ReadonlySet<string>): Promise<void> {
+    const atMostBytes = this.options.readsAtMostBytes;
+    if (atMostBytes === undefined) return;
+    const gone = this.statsOfGone(files);
+    // One that looks like a file now gone is read, so a rename is filed as the one change it is.
+    const isNew = ({ path, size, mtimeMs }: ListedFile) =>
+      !this.names(path) && !gone.some((stat) => stat.startsWith(`${size}:${mtimeMs}:`));
+    const mayWait = (file: ListedFile) =>
+      !this.standsAsRead(file, statOf(file)) &&
+      (this.windows.length
+        ? this.notReplaced.has(file.path)
+        : this.tracked.has(file.path) || owed.has(file.path) || isNew(file));
+    const left = tooLargeToWaitFor(files.filter(mayWait), this.windows.length ? 0 : atMostBytes);
+    if (!left.length || !(await this.driveTimes.datesPromptly())) return;
+    for (const file of left) this.leftReads.set(file.path, statOf(file));
+    await this.noteLeft(files, owed);
+  }
+
+  async noteLeft(files: readonly ListedFile[], owed: ReadonlySet<string>): Promise<void> {
+    const isStartUnread = (path: string) => owed.has(path) && !this.tracked.has(path);
+    const notes = new Map<string, LeftNote>();
+    for (const file of files) {
+      const { path } = file;
+      if (!isStartUnread(path) && !this.leftReads.has(path)) continue;
+      const known = this.notedLeft.get(path);
+      const now = statOf(file);
+      notes.set(path, known?.stat === now ? known : await noteOf(join(this.dir, path), now));
+    }
+    this.notedLeft = notes;
+    this.saveJson(LEFT_FILE, Object.fromEntries(notes));
+  }
+
+  statsOfGone(files: readonly ListedFile[]): string[] {
+    const present = new Set(files.map((file) => file.path));
+    return [...this.tracked].flatMap(([path, { stat, read }]) =>
+      present.has(path) ? [] : [read ?? stat],
+    );
+  }
+
+  names(path: string): boolean {
+    return (
+      this.log.baseline.has(path) ||
+      this.log.entries.some((entry) => entry.files.some((file) => file.path === path))
+    );
+  }
+
+  /** A file left unread before that stands as it did is still the project's start; a changed or missing one starts
+   * as a version nobody kept, so its change is filed and no undo passes over it. */
+  async compareWithNoted(
+    files: readonly ListedFile[],
+    owed: ReadonlySet<string>,
+    wentAhead: WentAhead,
+  ): Promise<WentAhead> {
+    this.notedLeft = leftNotesIn(await this.readJson<unknown>(LEFT_FILE, {}));
+    const stands = new Set<string>();
+    for (const { path, ...file } of files) {
+      const found = await this.comparedWithLeft(path, statOf(file));
+      if (found === "same") stands.add(path);
+      if (found === "same" || found === "unsure") this.notReplaced.add(path);
+    }
+    const noted = [...owed].filter((path) => this.notedLeft.has(path));
+    const isAhead = (path: string) =>
+      this.log.entries.some((entry) => entry.wentAheadOf?.includes(path));
+    const cleared = new Set(wentAhead.pending.filter((path) => stands.has(path) && !isAhead(path)));
+    for (const path of cleared) {
+      this.tracked.delete(path);
+      this.log.baseline.delete(path);
+    }
+    const moved = noted.filter((path) => !stands.has(path) && !this.tracked.has(path));
+    for (const path of moved) {
+      const start = hashNoVersionHas();
+      this.tracked.set(path, { hash: start, stat: "" });
+      this.log.baseline.set(path, start);
+    }
+    if (cleared.size || moved.length) this.persistLog(baselineRecord(this.log));
+    const uncleared = (paths: string[]) => paths.filter((path) => !cleared.has(path));
+    return {
+      pending: uncleared(wentAhead.pending),
+      windows: Object.fromEntries(
+        Object.entries(wentAhead.windows).map(([id, paths]) => [id, uncleared(paths)]),
+      ),
+    };
+  }
+
+  isLeft(file: ListedFile): boolean {
+    return this.leftReads.get(file.path) === statOf(file) && this.readingLeft !== file.path;
+  }
+
+  async comparedWithLeft(path: string, stat: string, note = this.notedLeft.get(path)) {
+    return note && (await comparedWithNote(join(this.dir, path), stat, note));
+  }
+
+  async followTouched(files: readonly ListedFile[]): Promise<void> {
+    for (const file of files) {
+      const left = this.leftReads.get(file.path);
+      if (left === undefined || left === statOf(file)) continue;
+      const found = await this.comparedWithLeft(file.path, statOf(file));
+      if (found === "unsure") this.leftReads.set(file.path, statOf(file));
+    }
+  }
+
+  async movedSinceLeft(path: string): Promise<boolean> {
+    const asLeft = this.leftReads.get(path);
+    if (asLeft === undefined) return false;
+    return !(await this.standsAt(join(this.dir, path), asLeft));
+  }
+
+  async readLeft(): Promise<void> {
+    for (const path of [...this.leftReads.keys()]) await this.readOneLeft(path);
+  }
+
+  async readOneLeft(path: string): Promise<void> {
+    this.beginLeft.get(path)?.();
+    await (this.adopting.get(path)?.firstTry ?? this.queue(() => this.takeInLeft(path)));
+    if (this.adopting.has(path)) return;
+    this.leftReads.delete(path);
+    await this.queue(async () => this.saveAdoption());
+  }
+
+  /** Takes in a left file's hash read elsewhere while it stood at `stat`. */
+  async takeRead(path: string, stat: string, hash: string): Promise<void> {
+    if (this.leftReads.get(path) !== stat) return;
+    const proven = await this.driveTimes.provenStat(join(this.dir, path));
+    if (proven?.stat !== stat) return;
+    this.handedReads.set(path, { stat, hash });
+    await this.readOneLeft(path);
+  }
+
+  async leftNotes(): Promise<Map<string, LeftNote>> {
+    const notes = new Map<string, LeftNote>();
+    for (const path of this.leftReads.keys()) {
+      const proven = await this.driveTimes.provenStat(join(this.dir, path));
+      const note = this.notedLeft.get(path);
+      if (proven && note) notes.set(path, { ...note, stat: proven.stat });
+    }
+    return notes;
+  }
+
+  async takeInLeft(path: string): Promise<void> {
+    this.readingLeft = path;
+    try {
+      await this.sweep();
+      await this.commitOutside();
+    } finally {
+      this.readingLeft = undefined;
+    }
+  }
+
+  async untouchedBy(group: Group): Promise<string[]> {
+    const untouched: string[] = [];
+    for (const [path, was] of group.leftAt ?? []) {
+      const now = await stat(join(this.dir, path)).catch(() => undefined);
+      const found = now && (await this.comparedWithLeft(path, statOf(now), was));
+      if (found === "same" || found === "unsure") untouched.push(path);
+    }
+    return untouched;
+  }
+
+  isStepAheadOf(path: string): boolean {
+    return (
+      this.wentAheadBeforeReopen.has(path) ||
+      this.windows.some((open) => open.wentAheadOf?.has(path)) ||
+      this.log.entries.some((entry) => entry.wentAheadOf?.includes(path))
+    );
+  }
+
+  async forgetUntouched(group: Group): Promise<void> {
+    const ahead = group.wentAheadOf;
+    const untouched = (await this.untouchedBy(group)).filter((path) => ahead?.delete(path));
+    if (!untouched.length) return;
+    if (!ahead?.size) delete group.wentAheadOf;
+    for (const path of untouched) {
+      if (this.isStepAheadOf(path)) continue;
+      this.wentAhead.delete(path);
+      this.log.baseline.delete(path);
+    }
+    this.persistLog(baselineRecord(this.log));
+    this.saveWentAhead();
   }
 
   async untilFirstCopiesLandOrStall(): Promise<void> {
@@ -985,6 +1202,12 @@ class Engine {
     let turn: Promise<unknown> = Promise.resolve();
     let stalledAhead = Promise.resolve(false);
     for (const file of files) {
+      if (this.leftReads.has(file.path)) {
+        const asked = new Promise<void>((begin) => this.beginLeft.set(file.path, begin));
+        const adoption = this.adopt(file, sweptAt, asked);
+        this.adopting.set(file.path, { ...adoption, stepMayBegin: Promise.resolve(true) });
+        continue;
+      }
       const late = lateFirstCopies.get(file.path);
       const adoption = this.adopt(file, sweptAt, turn, late);
       const landed = adoption.firstTry.then(() => false);
@@ -1093,9 +1316,11 @@ class Engine {
       if ((await this.folderAnswer()) !== "here") return "over";
       const first = await late?.catch(() => undefined);
       const fromOpen = typeof first === "object";
-      const read = () => this.storeIfPresent(file.path, true);
+      const read = () => this.storeIfPresent(file.path, true, "read");
       const copied = fromOpen ? first : await (owedFromOpen ? inFirstCopySlot(read) : read());
-      const provenance = this.provenanceOf(copied, file.path);
+      const provenance = (await this.movedSinceLeft(file.path))
+        ? "unknown"
+        : this.provenanceOf(copied, file.path);
       const record = this.queue(async () => {
         // Still named for the next open until recorded, so a failed record is never logged as added.
         if ((await this.recordAdopted(file, sweptAt, copied, provenance)) === "changing")
@@ -1133,13 +1358,18 @@ class Engine {
     // Bytes gone from the store are read again on the next try, outside the history queue.
     if (!first.referenced && !this.blobs.has(first.hash)) return "changing";
     const start = this.adoptedStart(file.path, first, provenance);
-    if (provenance === "no-step") this.startSeen(file, sweptAt, start, first.hash);
+    if (provenance === "no-step") this.startSeen(file, sweptAt, start, first);
     else this.startUnseen(file.path, start);
     return first;
   }
 
-  startSeen(file: ListedFile, sweptAt: number, start: string, hash: string) {
-    this.tracked.set(file.path, { hash, stat: this.statKey(file, sweptAt) });
+  startSeen(
+    file: ListedFile,
+    sweptAt: number,
+    start: string,
+    { hash, read, settled }: Exclude<Copied, string>,
+  ) {
+    this.trackRead(file.path, hash, this.statKey(file, sweptAt), read, settled);
     this.log.baseline.set(file.path, start);
     if (start !== hash) addChange(this.outsideGroup(), file.path, start, hash);
     this.oweAdoptionSave();
@@ -1248,6 +1478,7 @@ class Engine {
     whileWriting: WhileWriting,
   ): Promise<boolean> {
     const seen = listed.filter((file) => !this.adopting.has(file.path));
+    await this.followTouched(seen);
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
@@ -1270,7 +1501,9 @@ class Engine {
     const order = (fileTime: number | undefined) => fileTime ?? Infinity;
     const events = [
       ...removed,
-      ...seen.map((file) => ({ fileTime: appearedAt(file), path: file.path, file })),
+      ...seen
+        .filter((file) => !this.isLeft(file))
+        .map((file) => ({ fileTime: appearedAt(file), path: file.path, file })),
     ].sort((a, b) => order(a.fileTime) - order(b.fileTime));
     // An emptied file may be a save not yet written; a window's write, a claimed path and an undo take it as it is.
     const waitsForQuiet = (path: string, file: ListedFile, when: WrittenAt) =>
@@ -1337,7 +1570,8 @@ class Engine {
         heardAtRead = new Map(this.overwritten.get(path));
       };
       if (isUncopied(path, size)) {
-        const referenced = await this.referenceNow(abs, whileWriting);
+        const handed = this.handedReads.get(path);
+        const referenced = await this.referenceNow(abs, whileWriting, handed);
         if (!referenced) return "changing";
         noteRead();
         return { ...referenced, referenced: true, readAfterStep, heardAtRead };
@@ -1355,15 +1589,28 @@ class Engine {
   async referenceNow(
     abs: string,
     whileWriting?: WhileWriting,
-  ): Promise<{ hash: string; read?: string } | null> {
+    handed?: { stat: string; hash: string },
+  ): Promise<{ hash: string; read?: string; settled?: true } | null> {
     const proven = whileWriting && (await this.driveTimes.provenStat(abs));
-    const hash =
-      whileWriting === "leave"
-        ? await this.blobs.referenceUnlessWriting(abs)
-        : await this.blobs.reference(abs);
-    if (hash === null) return null;
-    const after = proven && (await stat(abs).catch(() => undefined));
-    return after && statOf(after) === proven ? { hash, read: proven } : { hash };
+    const isHanded = proven && handed?.stat === proven.stat;
+    const hash = isHanded ? handed!.hash : await this.hashInPlace(abs, whileWriting);
+    return hash === null ? null : { hash, ...(proven && (await this.trustIn(abs, proven))) };
+  }
+
+  async trustIn(abs: string, { stat, settled }: ProvenStat) {
+    if (!(await this.standsAt(abs, stat))) return {};
+    return { read: stat, ...(settled && { settled: true as const }) };
+  }
+
+  async standsAt(abs: string, was: string): Promise<boolean> {
+    const now = await stat(abs).catch(() => undefined);
+    return now !== undefined && statOf(now) === was;
+  }
+
+  hashInPlace(abs: string, whileWriting?: WhileWriting): Promise<string | null> {
+    return whileWriting === "leave"
+      ? this.blobs.referenceUnlessWriting(abs)
+      : this.blobs.reference(abs);
   }
 
   standsAsRead(file: ListedFile, stat: string): boolean {
@@ -1383,8 +1630,8 @@ class Engine {
     const heard = this.overwritten.get(path);
     const copied = await this.storeIfPresent(path, false, whileWriting);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash, read } = copied;
-    this.trackRead(path, hash, stat, read);
+    const { hash, read, settled } = copied;
+    this.trackRead(path, hash, stat, read, settled);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
     return known.hash !== hash || known.stat !== stat || known.read !== read;
@@ -1392,6 +1639,8 @@ class Engine {
 
   /** Reads a file trusted on a proven read once more, RACY_MS later and outside the queue, as the 2 s rule did. */
   confirmLater(path: string, read: string): void {
+    // A command would outlive its answer by a whole second read; the app does it.
+    if (this.options.readsAtMostBytes !== undefined) return;
     const timer = setTimeout(() => {
       this.confirming = this.confirming.then(() => this.confirm(path, read));
     }, this.options.confirmAfterMs ?? RACY_MS);
@@ -1612,6 +1861,7 @@ class Engine {
   async commitCut(window: Group, paths: readonly string[]): Promise<void> {
     const part = { ...this.newGroup(window.who, window.label), startedAt: window.startedAt };
     if (window.wentAheadOf) part.wentAheadOf = new Set(window.wentAheadOf);
+    if (window.leftAt) part.leftAt = window.leftAt;
     for (const path of paths) {
       part.changes.set(path, window.changes.get(path)!);
       window.changes.delete(path);
@@ -1689,6 +1939,7 @@ class Engine {
   }
 
   async commit(group: Group, extra: Partial<HistoryEntry> = {}): Promise<HistoryEntry | null> {
+    await this.forgetUntouched(group);
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
     const pending = this.pendingEntry(group);
@@ -2019,11 +2270,18 @@ class Engine {
 
   refuseUnseen(entry: HistoryEntry): void {
     const unseen = entry.wentAheadOf ?? [];
-    if (unseen.some((path) => this.adopting.has(path))) throw startingCopySaving();
+    const isSaving = (path: string) => this.adopting.has(path) && !this.leftReads.has(path);
+    if (unseen.some(isSaving)) throw startingCopySaving();
     if (unseen.length)
       throw notKept(
         `An earlier version of ${unseen[0]} is not kept, so this cannot be brought back.`,
       );
+  }
+
+  writesLeft(id: string): boolean {
+    const entry = this.entry(id);
+    if (entry.wentAheadOf?.length) return false;
+    return this.stepsOf(entry).some(({ path }) => this.leftReads.has(path));
   }
 
   async undoNow(id: string, who: HistoryWho, mode?: UndoMode): Promise<HistoryResult> {
@@ -2213,6 +2471,7 @@ class Engine {
         );
         const group = this.windows.find((open) => open.id === window.id);
         this.markWentAhead([...this.adopting.keys()], group);
+        if (group && this.leftReads.size) group.leftAt = await this.leftNotes();
         return window;
       },
       unsavedBlobBytes: () => this.unsavedBlobBytes(),
@@ -2257,13 +2516,18 @@ class Engine {
           if (target) this.refuseUnseen(target);
           return target ? this.undoNow(target.id, who) : { ok: true, entry: null };
         }),
-      undo: (id, { who, mode, writeToken }) =>
-        this.operation(writeToken, () => this.undoNow(id, who, mode)),
+      undo: async (id, { who, mode, writeToken }) => {
+        if (this.leftReads.size && (mode === "back-to-before" || this.writesLeft(id)))
+          await this.readLeft();
+        return this.operation(writeToken, () => this.undoNow(id, who, mode));
+      },
       undoNamed: (id, who) => this.operation(undefined, () => this.undoNamedNow(id, who)),
-      restore: (point, who, { writeToken } = {}) =>
-        this.operation(writeToken, () =>
+      restore: async (point, who, { writeToken } = {}) => {
+        if (this.leftReads.size) await this.readLeft();
+        return this.operation(writeToken, () =>
           this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),
-        ),
+        );
+      },
       peek: (point) => {
         this.assertOpen();
         return peekOf(this.log, point);
@@ -2312,6 +2576,9 @@ class Engine {
       },
       checkpoint: () => this.queue(() => this.settle()),
       flush: () => this.queue(() => this.settleAll()),
+      leftUnread: () => [...this.leftReads].map(([path, stat]) => ({ path, stat })),
+      readLeft: () => this.readLeft(),
+      takeRead: (path, stat, hash) => this.takeRead(path, stat, hash),
       replacedAtPath: () => this.whereFolder() === "replaced",
       replacedNow: async () => (await this.folderAnswer()) === "replaced",
       releaseBlocker: () => {
@@ -2323,7 +2590,9 @@ class Engine {
       close: () =>
         (this.closing ??= (async () => {
           // A copy cut short would leave its media out of the baseline, so a change made while closed is lost.
-          const owed = [...this.adopting.values()];
+          const owed = [...this.adopting].flatMap(([path, adoption]) =>
+            this.leftReads.has(path) ? [] : [adoption],
+          );
           for (const adoption of owed) void adoption.retryNow();
           await Promise.all(owed.map((adoption) => adoption.ended));
           this.saveAdoption();

@@ -395,6 +395,7 @@ interface FFProbeFormat {
   start_time?: string;
   bit_rate?: string;
   format_name?: string;
+  tags?: Record<string, string>;
 }
 
 interface FFProbeOutput {
@@ -411,6 +412,7 @@ interface StillImageMetadata {
 export interface MediaProbeProfile {
   hasVideoStream: boolean;
   hasAudioStream: boolean;
+  hasUndecodableAudio?: boolean;
   visualKind: "none" | "still" | "moving";
 }
 
@@ -455,13 +457,21 @@ async function hasAvifFileBrand(filePath: string): Promise<boolean> {
   }
 }
 
+/** The brand as ffprobe reports it, which also answers for a source read at its URL. */
+function reportsAvifBrand({ major_brand = "", compatible_brands = "" }: Record<string, string>) {
+  const brands = `${major_brand}${compatible_brands}`.match(/.{4}/g) ?? [];
+  return brands.some((brand) => brand === "avif" || brand === "avis");
+}
+
 async function isStillImageVisual(output: FFProbeOutput, filePath: string): Promise<boolean> {
   const formatNames = (output.format.format_name ?? "")
     .split(",")
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
   return (
-    formatNames.some((name) => STILL_IMAGE_DEMUXERS.has(name)) || (await hasAvifFileBrand(filePath))
+    formatNames.some((name) => STILL_IMAGE_DEMUXERS.has(name)) ||
+    reportsAvifBrand(output.format.tags ?? {}) ||
+    (await hasAvifFileBrand(filePath))
   );
 }
 
@@ -538,13 +548,13 @@ export function writeMetadataCache<T>(
 }
 
 /** Part of the name a stored probe is kept under: bump it with the args below. */
-export const PROBE_FACTS_VERSION = "v2";
+export const PROBE_FACTS_VERSION = "v3";
 const PROBE_JSON_ARGS = ["-print_format", "json", "-show_format", "-show_streams"];
 
 interface StoredProbeFacts {
   ffprobe: FFProbeOutput;
-  /** Major version of the ffprobe that read the facts; absent in facts stored before it was recorded. */
-  ffprobeMajor?: number;
+  /** `major.minor` of the ffprobe that read the facts; absent when it could not be read. */
+  ffprobeRelease?: string;
   /** What `extractFinalVideoFrameTimestamp` answers for the stream window it names. */
   finalFrame?: {
     streamStart: number;
@@ -560,7 +570,23 @@ const storedFacts = new Map<
   { promise?: Promise<StoredProbeFacts | null>; value?: StoredProbeFacts | null }
 >();
 
-/** The facts stored for a declared URL, fetched once; null when there are none or they cannot be read. */
+const FIRST_FFMPEG_THAT_STARTS_WEBM_OPUS_AT_ZERO = 8.1;
+
+function webmOpusStartRule(release: string): boolean | string {
+  const version = Number.parseFloat(release);
+  const unnumberedBuildMatchesOnlyItself = release;
+  if (Number.isNaN(version)) return unnumberedBuildMatchesOnlyItself;
+  return version >= FIRST_FFMPEG_THAT_STARTS_WEBM_OPUS_AT_ZERO;
+}
+
+async function datesStreamsAsThisFfprobe(facts: StoredProbeFacts): Promise<boolean> {
+  if (!facts.ffprobe.format?.format_name?.includes("matroska")) return true;
+  const running = await ffprobeRelease();
+  if (!facts.ffprobeRelease || !running) return false;
+  return webmOpusStartRule(facts.ffprobeRelease) === webmOpusStartRule(running);
+}
+
+/** The facts stored for a declared URL, fetched once; null when there are none this ffprobe can use. */
 function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | undefined {
   if (!/^https?:\/\//i.test(filePath)) return undefined;
   const factsUrl = probeFactsUrls.get(withoutQuery(filePath));
@@ -574,7 +600,8 @@ function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | u
       const response = await fetch(factsUrl, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) return null;
       const parsed = JSON.parse(await response.text()) as StoredProbeFacts;
-      return Array.isArray(parsed.ffprobe?.streams) ? parsed : null;
+      if (!Array.isArray(parsed.ffprobe?.streams)) return null;
+      return (await datesStreamsAsThisFfprobe(parsed)) ? parsed : null;
     } catch {
       return null;
     }
@@ -600,19 +627,21 @@ export function readProbeJson(filePath: string, signal?: AbortSignal): Promise<s
   );
 }
 
-let runtimeFfprobeMajor: Promise<number | undefined> | undefined;
+let runtimeFfprobeRelease: Promise<string | undefined> | undefined;
 
-/** The major version of the ffprobe this process runs; undefined when it cannot be read. */
-function ffprobeMajor(): Promise<number | undefined> {
-  runtimeFfprobeMajor ??= retrySpawnWhileLocked(getFfprobeBinary(), readFfprobeMajor).catch(() => {
-    // A lock that outlasted the retries says nothing about the version, so the next call asks again.
-    runtimeFfprobeMajor = undefined;
-    return undefined;
-  });
-  return runtimeFfprobeMajor;
+/** The release of the ffprobe this process runs, `8.1` for 8.1.2; undefined when it cannot be read. */
+function ffprobeRelease(): Promise<string | undefined> {
+  runtimeFfprobeRelease ??= retrySpawnWhileLocked(getFfprobeBinary(), readFfprobeRelease).catch(
+    () => {
+      // A lock that outlasted the retries says nothing about the version, so the next call asks again.
+      runtimeFfprobeRelease = undefined;
+      return undefined;
+    },
+  );
+  return runtimeFfprobeRelease;
 }
 
-async function readFfprobeMajor(): Promise<number | undefined> {
+async function readFfprobeRelease(): Promise<string | undefined> {
   let out = "";
   const proc = spawn(getFfprobeBinary(), ["-version"], {
     stdio: ["ignore", "pipe", "ignore"],
@@ -628,22 +657,18 @@ async function readFfprobeMajor(): Promise<number | undefined> {
   });
   const outcome = await managed.wait();
   if (outcome.reason !== "exit") return undefined;
-  return Number(/version n?(\d+)/.exec(out)?.[1]) || undefined;
+  return /version n?(\d+\.\d+|\S+)/.exec(out)?.[1];
 }
 
 /** What a site stores beside a video: its ffprobe JSON and the final-frame facts a plan would otherwise probe for. */
 export async function buildProbeFactsText(filePath: string, signal?: AbortSignal): Promise<string> {
   const facts: StoredProbeFacts = {
     ffprobe: parseProbeJson(await runFfprobe(filePath, PROBE_JSON_ARGS, signal)),
-    ffprobeMajor: await ffprobeMajor(),
+    ffprobeRelease: await ffprobeRelease(),
   };
   try {
     const metadata = await extractMediaMetadata(filePath, { signal });
-    const window = resolveStreamWindow(filePath, {
-      videoStreamStartSeconds: metadata.videoStreamStartSeconds,
-      videoStreamDurationSeconds:
-        resolvePlayableVideoDuration(metadata) - (metadata.videoStreamLeadSeconds ?? 0),
-    });
+    const window = resolveStreamWindow(filePath, metadata);
     if (window.videoStreamDurationSeconds > 0) {
       facts.finalFrame = {
         streamStart: window.videoStreamStartSeconds,
@@ -684,7 +709,9 @@ export function ffmpegSeekSeconds(
 export function resolvePlayableVideoDuration(metadata: VideoMetadata): number {
   return Number.isFinite(metadata.videoStreamDurationSeconds) &&
     metadata.videoStreamDurationSeconds > 0
-    ? (metadata.videoStreamLeadSeconds ?? 0) + metadata.videoStreamDurationSeconds
+    ? (metadata.videoStreamLeadSeconds ?? 0) +
+        Math.min(0, metadata.mediaTimeOffsetSeconds ?? 0) +
+        metadata.videoStreamDurationSeconds
     : metadata.durationSeconds;
 }
 
@@ -829,9 +856,13 @@ export async function probeMediaProfile(
     ) {
       throw new StructurallyIncompletePngError("[FFmpeg] PNG input is structurally incomplete");
     }
+    const hasAudioStream = decodableAudioStream(output.streams) !== null;
     return {
       hasVideoStream: videoStreams.length > 0,
-      hasAudioStream: decodableAudioStream(output.streams) !== null,
+      hasAudioStream,
+      ...(!hasAudioStream && output.streams.some((s) => s.codec_type === "audio")
+        ? { hasUndecodableAudio: true }
+        : {}),
       visualKind: isStillImage ? "still" : hasMovingVideoStream ? "moving" : "none",
     };
   } catch (error) {
@@ -1349,8 +1380,8 @@ export function readStoredFinalFrame(
   return readStoredFacts(filePath)?.then(async (facts) => {
     const stored = facts?.finalFrame;
     // Another major version may place the final frame or stream start differently: probe instead.
-    if (facts?.ffprobeMajor !== undefined && facts.ffprobeMajor !== (await ffprobeMajor()))
-      return undefined;
+    const storedMajor = facts?.ffprobeRelease?.split(".", 1)[0];
+    if (storedMajor && storedMajor !== (await ffprobeRelease())?.split(".", 1)[0]) return undefined;
     return stored &&
       stored.streamStart === videoStreamStartSeconds &&
       stored.streamDuration === videoStreamDurationSeconds
@@ -1678,8 +1709,11 @@ const BROWSER_PLAYS_FROM_TIMESTAMP_ZERO = /\b(mp4|webm)\b/;
 
 function mediaTimeOffsetSeconds(output: FFProbeOutput | null): number {
   const starts = audioVideoStreamStarts(output);
-  const fromZero = BROWSER_PLAYS_FROM_TIMESTAMP_ZERO.test(output?.format.format_name ?? "");
-  return fromZero && starts.length > 0 ? Math.max(0, Math.min(...starts)) : 0;
+  const formatName = output?.format.format_name ?? "";
+  if (!BROWSER_PLAYS_FROM_TIMESTAMP_ZERO.test(formatName) || starts.length === 0) return 0;
+  const earliest = Math.min(...starts);
+  // Constraint: Opus sound in WebM starts before 0, and FFmpeg before 8.1 counts from that start.
+  return /\bwebm\b/.test(formatName) ? earliest : Math.max(0, earliest);
 }
 
 function latestStreamLeadSeconds(output: FFProbeOutput): number {

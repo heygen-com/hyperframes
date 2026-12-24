@@ -826,6 +826,7 @@ async function resolveMediaDuration(
   assetRoot?: string,
 ): Promise<{ duration: number | null; resolvedPath: string }> {
   let filePath = src;
+  let projectPath: string | null = null;
 
   if (isHttpUrl(src)) {
     const remoteDir = join(downloadDir, REMOTE_MEDIA_SUBDIR);
@@ -848,6 +849,7 @@ async function resolveMediaDuration(
     ) {
       return { duration: null, resolvedPath: filePath };
     }
+    projectPath = filePath;
     // ffprobe reads only the header of a remote source, so it is probed in place.
     filePath = urlByAbsentLocalPath?.get(filePath) ?? filePath;
     if (!isHttpUrl(filePath) && namesAnotherNetworkRoot(baseDir, filePath)) {
@@ -936,6 +938,7 @@ async function resolveMediaDuration(
     tagName === "video" ? "video" : "audio",
     outcome.profile,
     elementIdentity,
+    { path: projectPath, projectDir },
   );
   if (outcome.fileDuration === null) return { duration: null, resolvedPath: filePath };
   const duration = resolveNaturalMediaTimelineDurationFromValues(

@@ -886,6 +886,18 @@ describe("runtime entry", () => {
       expect(armed(...cuts)).toEqual([false, false, true, true]);
     });
 
+    it("fetches the clip before the one on screen again when its loading failed", async () => {
+      const cuts = await cutsOfOneFile(11);
+      window.__player?.seek(4);
+      Object.defineProperty(cuts[1]!, "error", { value: { code: 2 }, configurable: true });
+      const requests = new MutationObserver(() => {});
+      requests.observe(cuts[1]!, { attributeFilter: ["src"] });
+      window.__player?.seek(11.5);
+      shows(cuts[2]!);
+      expect(requests.takeRecords()).not.toEqual([]);
+      expect(armed(cuts[1]!)).toEqual([true]);
+    });
+
     it("frees the clip before the one on screen once the player plays", async () => {
       stubPlayback();
       const cuts = await cutsOfOneFile(11);
@@ -893,6 +905,50 @@ describe("runtime entry", () => {
       window.__player?.play();
       window.__player?.seek(11.2, { keepPlaying: true });
       expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
+
+    const jump = (time: number, video: HTMLMediaElement) => {
+      window.__player?.seek(time);
+      shows(video);
+    };
+
+    // fails without the fix on safari: the jump freed the next clip, and the next step loaded it anew.
+    it.each(["safari", "chrome"] as const)(
+      "in the player on %s a jump back leaves the clip that comes next alone",
+      async (userAgent) => {
+        spyLoad();
+        inPlayerFrame(userAgent);
+        const [, second, third] = takesOfOneFile();
+        await evaluateRuntime();
+        jump(9.5, third![0]!);
+        expect(armed(...third!)).toEqual([true, true]);
+        const loadsBefore = loadsOf(...third!);
+        const writes = new MutationObserver(() => {});
+        for (const clip of third!) writes.observe(clip, { attributeFilter: ["src", "preload"] });
+
+        jump(3.5, second![0]!);
+
+        expect(armed(...third!)).toEqual([true, true]);
+        expect(writes.takeRecords()).toEqual([]);
+        expect(loadsOf(...third!)).toEqual(loadsBefore);
+      },
+    );
+
+    it("in the player a jump back fetches a next clip again whose loading failed", async () => {
+      spyLoad();
+      inPlayerFrame("safari");
+      const [, second, third] = takesOfOneFile();
+      await evaluateRuntime();
+      jump(9.5, third![0]!);
+      const [failed] = third!;
+      Object.defineProperty(failed!, "error", { value: { code: 2 }, configurable: true });
+      const requests = new MutationObserver(() => {});
+      requests.observe(failed!, { attributeFilter: ["src"] });
+
+      jump(3.5, second![0]!);
+
+      expect(requests.takeRecords()).not.toEqual([]);
+      expect([failed!.getAttribute("src"), ...armed(failed!)]).toEqual(["/source.mp4", true]);
     });
 
     it("fills the player's first three prefetch slots in start order even when the clips are in reverse order", async () => {

@@ -407,6 +407,8 @@ function runRender(fixtureDir, { extraEnv = {}, skill } = {}) {
     const child = spawn(process.execPath, ["--require", hookPath, cliPath, ...args], {
       env: {
         ...withoutHfEnv(withoutCiEnv(process.env)),
+        // Renders run outside a consent zone; CI runners sit on UTC, which now waits for a yes.
+        TZ: "America/New_York",
         TELEMETRY_CAPTURE_FILE: capture,
         ...extraEnv,
       },
