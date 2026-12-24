@@ -684,6 +684,28 @@ describe("probeMediaProfile", () => {
     }
   });
 
+  it("classifies AVIF read at a URL from the brand ffprobe reports", async () => {
+    const { spawn } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name: "av1" }],
+          format: {
+            format_name: "mov,mp4,m4a,3gp,3g2,mj2",
+            tags: { major_brand: "avif", compatible_brands: "avifmif1miafMA1B" },
+          },
+        }),
+      },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    await expect(probeMediaProfile("https://media.example/still")).resolves.toMatchObject({
+      visualKind: "still",
+    });
+  });
+
   it("uses any non-attached video stream when cover art precedes moving video", async () => {
     const { spawn } = createSpawnSpy([
       {

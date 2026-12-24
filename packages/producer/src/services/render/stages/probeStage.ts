@@ -123,6 +123,8 @@ export interface ProbeStageInput {
   abortSignal?: AbortSignal;
   /** From compileStage. May be replaced via `recompileWithResolutions`. */
   compiled: CompiledComposition;
+  /** See CompileStageInput.urlByAbsentLocalPath. */
+  urlByAbsentLocalPath?: ReadonlyMap<string, string>;
   /** From compileStage. Mutated in place (videos/audios pushed, duration set). */
   composition: CompositionMetadata;
   width: number;
@@ -1096,6 +1098,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       projectDir,
       compiledDir: join(workDir, "compiled"),
       composition,
+      urlByAbsentLocalPath: input.urlByAbsentLocalPath,
       signal: abortSignal,
     });
     // Keep the final cancellation check inside the ownership guard: an abort

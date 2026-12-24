@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import {
   fingerprintElementId,
   isHttpUrl,
@@ -18,7 +18,7 @@ import {
   type VideoElement,
 } from "@hyperframes/engine";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
-import { leftOutOfRender, outsideAssetRefusal } from "../utils/paths.js";
+import { isPathInside, leftOutOfRender, outsideAssetRefusal } from "../utils/paths.js";
 import type { ProducerLogger } from "../logger.js";
 
 export const ASSET_MEDIA_TYPE_MISMATCH = "ASSET_MEDIA_TYPE_MISMATCH" as const;
@@ -33,6 +33,13 @@ export interface AssetMediaTypeMismatch {
   elementFingerprint: string;
 }
 
+/** A mismatched file by its path in the project, for the project's owner to read. */
+export interface MismatchedProjectFile {
+  path: string;
+  expected: AssetElementMediaType;
+  detected: DetectedAssetMediaType;
+}
+
 export class AssetMediaTypeMismatchError extends Error {
   // fallow-ignore-next-line unused-class-member
   readonly code = ASSET_MEDIA_TYPE_MISMATCH;
@@ -41,8 +48,12 @@ export class AssetMediaTypeMismatchError extends Error {
   // fallow-ignore-next-line unused-class-member
   readonly retryable = false as const;
   readonly mismatches: readonly AssetMediaTypeMismatch[];
+  readonly #files: readonly MismatchedProjectFile[];
 
-  constructor(mismatches: readonly AssetMediaTypeMismatch[]) {
+  constructor(
+    mismatches: readonly AssetMediaTypeMismatch[],
+    files: readonly MismatchedProjectFile[] = [],
+  ) {
     const expectedKinds = [...new Set(mismatches.map((item) => item.expected))].sort().join(",");
     super(
       `${mismatches.length} composition asset(s) do not match their authored media element type` +
@@ -50,6 +61,13 @@ export class AssetMediaTypeMismatchError extends Error {
     );
     this.name = "AssetMediaTypeMismatchError";
     this.mismatches = mismatches;
+    this.#files = files;
+  }
+
+  /** The wrong files by name. Private, so an error logged or serialized whole carries no file name. */
+  // fallow-ignore-next-line unused-class-member
+  get files(): readonly MismatchedProjectFile[] {
+    return this.#files;
   }
 }
 
@@ -72,19 +90,25 @@ export function mediaProfileMatchesElementType(
   return profile.visualKind === "moving" || playsSoundOnly(profile);
 }
 
+/** `path` as the project names it, or null when it is in neither folder. */
+function projectPathOf(path: string, roots: readonly string[]): string | null {
+  const root = roots.find((candidate) => isPathInside(path, candidate));
+  return root === undefined ? null : relative(root, path).split(sep).join("/");
+}
+
 export function assertAssetMediaTypeProfile(
   expected: AssetElementMediaType,
   profile: MediaProbeProfile,
   elementIdentity: string,
+  file: { path: string | null; projectDir: string },
 ): void {
   if (mediaProfileMatchesElementType(expected, profile)) return;
-  throw new AssetMediaTypeMismatchError([
-    {
-      expected,
-      detected: detectedAssetMediaType(profile),
-      elementFingerprint: fingerprintElementId(elementIdentity),
-    },
-  ]);
+  const detected = detectedAssetMediaType(profile);
+  const path = file.path === null ? null : projectPathOf(file.path, [file.projectDir]);
+  throw new AssetMediaTypeMismatchError(
+    [{ expected, detected, elementFingerprint: fingerprintElementId(elementIdentity) }],
+    path === null ? [] : [{ path, expected, detected }],
+  );
 }
 
 interface CompositionMediaAssets {
@@ -148,26 +172,18 @@ async function notMediaReferences(
   return (await playlistLeavesItsFolder(path)) ? references : [];
 }
 
-function pngCutShort(references: MediaReference[]): AssetMediaTypeMismatch[] {
-  return references
-    .filter((reference) => reference.expected === "video")
-    .map((reference) => ({
-      expected: "video",
-      detected: "image",
-      elementFingerprint: fingerprintElementId(reference.id),
-    }));
-}
-
 /**
  * Fail early when a probed local asset cannot satisfy its HTML element, a PNG
  * cut short under a <video> included. Other missing, corrupt, remote-at-runtime
  * and unprobeable inputs deliberately remain untouched so their existing
- * source/download/invalid-media classification is preserved downstream.
+ * source/download/invalid-media classification is preserved downstream. A file
+ * listed in `urlByAbsentLocalPath` is probed at its URL, as if it were there.
  */
 export async function preflightCompositionAssetMediaTypes(input: {
   projectDir: string;
   compiledDir: string;
   composition: CompositionMediaAssets;
+  urlByAbsentLocalPath?: ReadonlyMap<string, string>;
   signal?: AbortSignal;
 }): Promise<void> {
   const references: MediaReference[] = [
@@ -196,18 +212,29 @@ export async function preflightCompositionAssetMediaTypes(input: {
       input.projectDir,
       input.compiledDir,
     );
-    if (!existsSync(resolvedPath)) continue;
+    if (!input.urlByAbsentLocalPath?.has(resolvedPath) && !existsSync(resolvedPath)) continue;
     byPath.set(resolvedPath, [...(byPath.get(resolvedPath) ?? []), reference]);
   }
 
   const mismatches: AssetMediaTypeMismatch[] = [];
+  const files: MismatchedProjectFile[] = [];
+  const addMismatch = (
+    resolvedPath: string,
+    { id, expected }: MediaReference,
+    detected: DetectedAssetMediaType,
+  ) => {
+    mismatches.push({ expected, detected, elementFingerprint: fingerprintElementId(id) });
+    const path = projectPathOf(resolvedPath, [input.compiledDir, input.projectDir]);
+    if (path !== null) files.push({ path, expected, detected });
+  };
   const notMediaFingerprints: string[] = [];
   const profiles = new Map<string, MediaProbeProfile>();
   const entries = [...byPath];
   await Promise.all(
     entries.map(([resolvedPath, pathReferences]) =>
       withMediaProbeSlot(async () => {
-        const refused = await notMediaReferences(resolvedPath, pathReferences);
+        const url = input.urlByAbsentLocalPath?.get(resolvedPath);
+        const refused = url ? [] : await notMediaReferences(resolvedPath, pathReferences);
         if (refused.length > 0) {
           notMediaFingerprints.push(...refused.map((ref) => fingerprintElementId(ref.id)));
           return;
@@ -215,21 +242,18 @@ export async function preflightCompositionAssetMediaTypes(input: {
 
         let profile: MediaProbeProfile;
         try {
-          profile = await probeMediaProfile(resolvedPath, { signal: input.signal });
+          profile = await probeMediaProfile(url ?? resolvedPath, { signal: input.signal });
         } catch (error) {
           if (input.signal?.aborted) throw input.signal.reason ?? error;
           if (isStructurallyIncompletePngError(error))
-            mismatches.push(...pngCutShort(pathReferences));
+            for (const reference of pathReferences)
+              if (reference.expected === "video") addMismatch(resolvedPath, reference, "image");
           return;
         }
         profiles.set(resolvedPath, profile);
         for (const reference of pathReferences) {
           if (mediaProfileMatchesElementType(reference.expected, profile)) continue;
-          mismatches.push({
-            expected: reference.expected,
-            detected: detectedAssetMediaType(profile),
-            elementFingerprint: fingerprintElementId(reference.id),
-          });
+          addMismatch(resolvedPath, reference, detectedAssetMediaType(profile));
         }
       }),
     ),
@@ -238,7 +262,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
   // Thrown ahead of the mismatch aggregate: "this file is an HTML page" is the
   // actionable diagnosis, while the type mismatch it also produces is a symptom.
   if (notMediaFingerprints.length > 0) throw new NotMediaPayloadError(notMediaFingerprints);
-  if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches);
+  if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches, files);
   const soundOnlyIds = new Set(
     [...profiles]
       .filter(([, profile]) => playsSoundOnly(profile))
