@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,6 +38,8 @@ beforeAll(() => {
   const h264 = ["-c:v", "libx264", "-pix_fmt", "yuv420p"];
   for (const name of ["sdr.mp4", "sound.mp4", "unused.mp4"])
     encode(name, h264, ["-metadata", `title=${name}`]);
+  const sound = ["-f", "lavfi", "-i", "sine=duration=3", "-c:a", "aac", join(root, "voice.mp4")];
+  if (spawnSync(FFMPEG, sound, { stdio: "pipe" }).status !== 0) throw new Error("no voice.mp4");
   encode("hdr.mp4", [
     ...["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params"],
     "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
@@ -64,10 +66,16 @@ class DirectoryPublisher implements PlanV2ArtifactPublisher {
 }
 
 let runs = 0;
-async function plan(body: string, names: readonly string[], linked = true) {
+async function plan(
+  body: string,
+  names: readonly string[],
+  linked = true,
+  packed: readonly string[] = [],
+) {
   const dir = join(root, `run-${++runs}`);
   const projectDir = join(dir, "project");
   mkdirSync(projectDir, { recursive: true });
+  for (const name of packed) copyFileSync(join(root, name), join(projectDir, name));
   writeFileSync(
     join(projectDir, "index.html"),
     `<!doctype html><html><body><div data-composition-id="root" data-no-timeline data-width="160" data-height="90" data-duration="3">${body}</div></body></html>`,
@@ -92,6 +100,7 @@ const listed = (manifest: PlanV2Manifest) =>
   manifest.artifacts.filter((a) => a.path.endsWith(".mp4")).map((a) => a.path);
 const VIDEO = (name: string) =>
   `<video id="v" src="${name}" muted data-start="0" data-duration="3"></video>`;
+const HEARD = `<video id="v" src="voice.mp4" data-start="0" data-duration="3"></video>`;
 const TIMED = (tag: "video" | "audio", start: number, muted = "") =>
   `<${tag} id="late" src="unused.mp4" preload="auto" ${muted} data-start="${start}" data-duration="2"></${tag}>`;
 const ADDS_MEDIA = `<script>document.body.append(document.createElement("video"))</script>`;
@@ -125,6 +134,33 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
     },
     60_000,
   );
+
+  // Guards a clip with no picture placed as a video, which plays its sound from a copy in the project.
+  // fails without the fix: VIDEO_SOURCE_UNRENDERABLE, because only files on disk were checked for a picture.
+  it.each([
+    ["linked and muted", ["voice.mp4"], VIDEO("voice.mp4"), false],
+    ["linked and heard", ["voice.mp4"], HEARD, true],
+    ["packed and heard", [], HEARD, true],
+  ])(
+    "renders a clip that has no picture, %s",
+    async (_what, linked, body, sounds) => {
+      const { dir, manifest } = await plan(body, linked, true, linked.length ? [] : ["voice.mp4"]);
+      expect(manifest.artifacts.some(({ path }) => path.startsWith("audio"))).toBe(sounds);
+      expect(await renderFirstChunk(dir)).toMatchObject({ framesEncoded: 90 });
+    },
+    60_000,
+  );
+
+  // fails without the fix: it failed as a file the page needs whole, which named no reason a person could act on.
+  it("names a linked video under an image tag", async () => {
+    const error = await plan(`<img id="i" src="sdr.mp4" data-start="0" data-duration="3">`, [
+      "sdr.mp4",
+    ]).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "ASSET_MEDIA_TYPE_MISMATCH",
+      files: [{ path: "sdr.mp4", expected: "image", detected: "video" }],
+    });
+  }, 60_000);
 
   // Guards the clips chunks do read by URL.
   it("still lists an SDR clip for the chunks that show it", async () => {

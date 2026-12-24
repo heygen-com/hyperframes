@@ -11,6 +11,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 import { NOT_MEDIA_PAYLOAD, NotMediaPayloadError } from "@hyperframes/engine";
 import {
   ASSET_MEDIA_TYPE_MISMATCH,
@@ -195,6 +197,39 @@ describe("preflightCompositionAssetMediaTypes", () => {
     ).resolves.toBeUndefined();
     expect(assets.videos).toEqual([]);
     expect(assets.audios.map((audio) => audio.id)).toEqual(["audio-element"]);
+  });
+
+  // fails without the fix: the error said how many files were wrong and never which.
+  it("names the wrong file to whoever asks, and to nobody who logs the error", async () => {
+    const error = await run({ imageSrc: "extensionless-audio" }).catch((e: unknown) => e);
+    expect((error as AssetMediaTypeMismatchError).publicMetadata).toEqual({
+      mismatchedMediaTypes: [{ expected: "image", detected: "audio" }],
+    });
+    expect((error as AssetMediaTypeMismatchError).files).toEqual([
+      { path: "extensionless-audio", expected: "image", detected: "audio" },
+    ]);
+    const written = [JSON.stringify(error), inspect(error, { showHidden: true }), String(error)];
+    expect(written.join()).not.toContain("extensionless-audio");
+  });
+
+  // fails without the fix: a file that is only at its URL was skipped, so neither rule reached it.
+  it("holds a file that is only at its URL to the same rules", async () => {
+    const at = (name: string, source: string) =>
+      new Map([[join(projectDir, name), pathToFileURL(source).href]]);
+    const sound = composition({ videoSrc: "far.mp4", audioSrc: "far.mp4" });
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: sound },
+      urlByAbsentLocalPath: at("far.mp4", audioPath),
+    });
+    expect([sound.videos.length, sound.audios.length]).toEqual([0, 1]);
+    const wrong = preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: composition({ imageSrc: "far.mp4" }) },
+      urlByAbsentLocalPath: at("far.mp4", videoPath),
+    });
+    await expect(wrong).rejects.toMatchObject({
+      code: ASSET_MEDIA_TYPE_MISMATCH,
+      files: [{ path: "far.mp4", expected: "image", detected: "video" }],
+    });
   });
 
   it("catches the zero-video image-probe shape before extraction", async () => {

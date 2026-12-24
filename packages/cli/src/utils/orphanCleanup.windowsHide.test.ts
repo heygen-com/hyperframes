@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,20 +17,13 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 import { isProcessDescendant, processAncestorSnapshot, processIdentity } from "./orphanCleanup.js";
+import { registerRunningCli } from "./runningCli.js";
 
-describe("Windows orphan-cleanup child-process options", () => {
+describe("process reads on Windows", () => {
   const originalPlatform = process.platform;
 
   beforeEach(() => {
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    execFileSyncMock.mockImplementation((command: string, args: string[]) => {
-      if (command === "taskkill") return Buffer.alloc(0);
-      const [read, pid] = args.slice(-2);
-      if (read === "identity") return "123456\n";
-      if (read === "parent" && pid === "400") return "300\n";
-      if (read === "parent" && pid === "300") return "200\n";
-      return "1\n";
-    });
   });
 
   afterEach(() => {
@@ -36,14 +32,19 @@ describe("Windows orphan-cleanup child-process options", () => {
     execFileSyncMock.mockReset();
   });
 
-  it("hides PowerShell process-identity windows", () => {
-    expect(processIdentity(4321)).toBe("windows:123456");
-    expect(isProcessDescendant(400, 200)).toBe(true);
+  it("reads who a process is from the CLI's own record, never through another program", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-identity-"));
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
+    expect(processIdentity(process.pid)).toBeNull();
+    registerRunningCli();
+    expect(processIdentity(process.pid)).toBe(`windows:started ${performance.timeOrigin}`);
 
-    expect(execFileSyncMock).toHaveBeenCalledTimes(3);
-    for (const call of execFileSyncMock.mock.calls) {
-      expect(call[2]).toEqual(expect.objectContaining({ windowsHide: true }));
-    }
+    writeFileSync(join(home, "running", String(process.pid)), "1700000000000");
+    expect(processIdentity(process.pid)).toBeNull();
+    expect(isProcessDescendant(400, 200)).toBe(false);
+    expect(execFileSyncMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
   });
 
   it("names the parent to watch without starting a process, and none that ended already", () => {

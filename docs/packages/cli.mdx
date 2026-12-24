@@ -1685,7 +1685,8 @@ no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is l
 
 Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
 headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
-`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. A warm
+`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. No command
+then leaves a process behind that reads large new videos for the project's history, either. A warm
 process already running still ends after its 5 idle minutes.
 
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
