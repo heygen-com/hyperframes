@@ -112,16 +112,19 @@ describe("createFileServer page loads", () => {
   });
 
   // fails without the fix: a refusal named the page whatever the host asked.
-  it("logs a refusal without the path when file names are off", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      const port = await serve({ fileNamesInErrors: false });
-      await get(port, "/index.html", from("cross-site", "document"));
-      expect(warn.mock.calls).toEqual([
-        ["[FileServer] Refused a project file: page load started by another origin"],
-      ]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
+  it.each(["/index.html", "/index%0Aother.html"])(
+    "logs a refusal of %s without the path when file names are off",
+    async (path) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const port = await serve({ fileNamesInErrors: false });
+        await get(port, path, from("cross-site", "document"));
+        expect(warn.mock.calls).toEqual([
+          ["[FileServer] Refused a project file: page load started by another origin"],
+        ]);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 });

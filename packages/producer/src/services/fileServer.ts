@@ -841,7 +841,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   const warnRefused = (line: string) =>
     warn(
       boundedPageText(
-        namesFiles ? line : line.replace(/^Refused .*: /, "Refused a project file: "),
+        namesFiles ? line : line.replace(/^Refused .*: /s, "Refused a project file: "),
       ),
     );
   refuseSignInReturns(app, warnRefused);
