@@ -121,6 +121,30 @@ test("slugifyRecipeName normalizes and rejects empty", () => {
   assert.throws(() => slugifyRecipeName("!!!"));
 });
 
+test("slugifyRecipeName keeps the letters of every script", () => {
+  assert.equal(slugifyRecipeName("제품 소개"), "제품-소개");
+  assert.equal(slugifyRecipeName("商品紹介!"), "商品紹介");
+  assert.equal(slugifyRecipeName("Été promo"), "été-promo");
+  assert.equal(slugifyRecipeName("제품 소개".normalize("NFD")), "제품-소개");
+  assert.throws(() => slugifyRecipeName("../.."));
+});
+
+test("two Korean names that end alike freeze as two recipes", () => {
+  withSandbox(({ project, home }) => {
+    const freeze = (name) =>
+      freezeRecipe({ projectDir: project, name, workflow: "product-launch-video" });
+    assert.equal(freeze("리뷰 v2").version, 1);
+    writeFileSync(join(project, "frame.md"), "# Second frame spec\n");
+    assert.equal(freeze("광고 v2").version, 1);
+    assert.match(
+      readFileSync(join(home, ".media/recipes/리뷰-v2/frame.md"), "utf8"),
+      /background: #101014/,
+    );
+    useRecipe({ projectDir: project, name: "리뷰 v2" });
+    assert.match(readFileSync(join(project, "frame.md"), "utf8"), /background: #101014/);
+  });
+});
+
 test("skeletonize keeps structure, resets status, blanks content", () => {
   const skeleton = skeletonizeStoryboard(STORYBOARD);
   // Structure kept.
