@@ -343,14 +343,15 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
-/** Skips a history somebody else keeps, but not one leftReader holds for the moment it files a hash. */
+/** Skips a history somebody else keeps, but not leftReader's, which lets go of the history before its own lock. */
 export const OUTLASTS_THE_READER = { ownerWaitMs: 0, readerWaitMs: 1_000 };
 
 type Opening = { ownerWaitMs?: number; readerWaitMs?: number; readsAtMostBytes?: number };
 
-async function isLeftReader(projectDir: string, pid: number): Promise<boolean> {
+async function isReaderOrGone(projectDir: string, pid: number): Promise<boolean> {
   const home = await recordedHistoryDir(projectDir, historyDeps.historyRoot);
-  return home !== null && (await liveHolder(join(home, "reader"))) === pid;
+  if (home === null) return false;
+  return (await liveHolder(join(home, "reader"))) === pid || (await liveHolder(home)) !== pid;
 }
 
 const SAY_PROGRESS_EVERY_MS = 3_000;
@@ -410,7 +411,7 @@ async function directOwner(
     });
   const history = await open(ownerWaitMs).catch(async (error: unknown) => {
     const waits = readerWaitMs !== undefined && error instanceof HistoryBusyError;
-    if (!waits || !(await isLeftReader(projectDir, error.pid))) throw error;
+    if (!waits || !(await isReaderOrGone(projectDir, error.pid))) throw error;
     return open(readerWaitMs);
   });
   return {
