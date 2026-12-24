@@ -830,7 +830,7 @@ describe("runtime entry", () => {
     // request to one host shares one HTTP/2 or HTTP/3 window: with each take loaded, the window
     // fills and the next take's request is never answered.
     it.each(["safari", "chrome"] as const)(
-      "in the player on %s a file keeps the take on screen, the next one and the last picture loading, and frees the rest",
+      "in the player on %s a file keeps the take on screen and the next one loading, and frees the rest",
       async (userAgent) => {
         spyLoad();
         inPlayerFrame(userAgent);
@@ -848,7 +848,8 @@ describe("runtime entry", () => {
         Object.defineProperty(video, "readyState", { value: 4, configurable: true });
         video.dispatchEvent(new Event("seeked"));
         expect([first, second, third].map((take) => armed(...take))).toEqual([
-          [true, false],
+          // Safari also keeps the last picture before the playhead; elsewhere that would be a third open request.
+          [userAgent === "safari", false],
           [true, true],
           [true, true],
         ]);
@@ -891,6 +892,24 @@ describe("runtime entry", () => {
       expect(armed(...cuts)).toEqual([false, false, true, true]);
     });
 
+    it.each([
+      ["all", 3, true],
+      ["a part", 2, false],
+    ] as const)(
+      "outside Safari keeps the clip before with %s of its file loaded only once no request is open",
+      async (_how, loaded, kept) => {
+        const cuts = await cutsOfOneFile(4, "chrome");
+        Object.defineProperty(cuts[1]!, "duration", { value: 3, configurable: true });
+        Object.defineProperty(cuts[1]!, "buffered", {
+          value: { length: 1, start: () => 0, end: () => loaded },
+          configurable: true,
+        });
+        window.__player?.seek(11.5);
+        shows(cuts[2]!);
+        expect(armed(...cuts)).toEqual([false, kept, true, true]);
+      },
+    );
+
     // As in a browser, writing src clears the error.
     const breaks = (cut: HTMLMediaElement) => {
       let error: object | null = { code: 2 };
@@ -906,9 +925,7 @@ describe("runtime entry", () => {
 
     it.each([
       ["safari", "at once", []],
-      ["chrome", "at once", []],
       ["safari", "after steps that do not ask for it", [11.6, 11.7, 11.8, 11.9]],
-      ["chrome", "after steps that do not ask for it", [11.6, 11.7, 11.8, 11.9]],
     ] as const)(
       "in the player on %s a jump to a clip that failed while kept asks for it again, %s",
       async (userAgent, _when, steps) => {

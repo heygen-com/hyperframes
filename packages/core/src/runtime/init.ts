@@ -34,6 +34,7 @@ import {
   lengthIsAuthored,
   silentVideoSection,
   stopMediaDownload,
+  wholeFileBuffered,
 } from "./preloadMedia";
 import {
   heldByMedia,
@@ -3340,41 +3341,33 @@ export function initSandboxRuntimeModular(): void {
   };
   // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is
   // black until the next seek. One at most, never while playing: each holds a connection and a decoder.
-  let clipBefore: {
-    t: number;
-    bound: number;
-    revision: number;
-    el: HTMLMediaElement | null;
-  } | null = null;
+  let clipBefore: { t: number; index: MediaClipIndex; el: HTMLMediaElement | null } | null = null;
   // Freed until due, so a jump to one asks for it again and a file that is gone is not asked for at every step.
   const failedWhileOff = new WeakSet<HTMLMediaElement>();
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
     if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
     if (el.error) failedWhileOff.add(el);
     else if (el.readyState >= 2) failedWhileOff.delete(el);
-    // Safari is made to let a long file go once it has played.
-    if (failedToLoad(el) || failedWhileOff.has(el) || (isWebKit() && isLongSource(el)))
-      return false;
-    const bound = metadataBoundMedia.size;
-    const revision = compositionTimingRevision;
-    if (clipBefore?.t !== t || clipBefore.bound !== bound || clipBefore.revision !== revision) {
-      const { mediaClips } = buildRuntimeMediaCache(
-        Array.from(metadataBoundMedia).filter((m) => m.isConnected && isVideoElement(m)),
-      );
+    if (failedToLoad(el) || failedWhileOff.has(el)) return false;
+    // Chrome and Firefox leave a paused clip's request open, which takes from the clip a jump lands on.
+    if (isWebKit() ? isLongSource(el) : !wholeFileBuffered(el)) return false;
+    const index = resolveMediaClipIndex(compositionTimingRevision);
+    if (clipBefore?.t !== t || clipBefore.index !== index) {
       const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
       const isShown = ({ start, end }: RuntimeMediaClip) =>
         isClipOnScreenAt(t, start, end, state.canonicalFps, duration);
       const trackOf = (clip: RuntimeMediaClip) => parseAuthoredTrack(clip.el, Number.NaN);
-      const shown = mediaClips.filter(isShown);
-      const before = mediaClips
-        .filter(
+      const shown = index.clips.filter((clip) => isShown(clip) && isVideoElement(clip.el));
+      const before = [...index.byEnd]
+        .reverse()
+        .find(
           (clip) =>
             clip.start < t &&
             !isShown(clip) &&
+            isVideoElement(clip.el) &&
             shown.some((on) => trackOf(on) === trackOf(clip) && hostOf(on.el) === hostOf(clip.el)),
-        )
-        .sort((a, b) => b.end - a.end)[0];
-      clipBefore = { t, bound, revision, el: before?.el ?? null };
+        );
+      clipBefore = { t, index, el: before?.el ?? null };
     }
     return clipBefore.el === el;
   };
