@@ -573,8 +573,9 @@ it("a held clip is woken at the time it stopped on, not at the clip's start", ()
 
 /** The voice as Chromium leaves a clip whose file was let go: nothing loaded, and `networkState` says what goes on. */
 function letGo(networkState: number, playedFor = 0) {
+  const network = { value: networkState };
   const podcast = playPodcast(0, "video", "", 4, (el) => {
-    Object.defineProperty(el, "networkState", { get: () => networkState, configurable: true });
+    Object.defineProperty(el, "networkState", { get: () => network.value, configurable: true });
   });
   if (playedFor > 0) {
     podcast.voiceReady.value = 4;
@@ -583,23 +584,27 @@ function letGo(networkState: number, playedFor = 0) {
   podcast.voiceReady.value = 0;
   const load = vi.mocked(podcast.voice.load);
   load.mockClear();
-  return { ...podcast, load };
+  return { ...podcast, network, load };
 }
 
 it("a held clip with nothing loaded and no load under way is asked to load, and the film resumes", () => {
   const { load, voice, voiceReady, states, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
   let ownLoad = false;
+  let preloadAtLoad = "";
   load.mockImplementation(() => {
     ownLoad = loadedByRuntime(voice);
+    preloadAtLoad = voice.preload;
     voiceReady.value = 4;
   });
 
   playFor(0.4);
   expect(load, "it may still be on its way").not.toHaveBeenCalled();
+  voice.preload = "none";
   playFor(0.6);
   expect(load).toHaveBeenCalledTimes(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
   expect(ownLoad, "not taken for a load() of the film's own script").toBe(true);
+  expect([preloadAtLoad, voice.preload], "one download, not two").toEqual(["none", "auto"]);
   expect(window.__player!.getTime()).toBeGreaterThan(0.2);
 });
 
@@ -621,6 +626,26 @@ it.each([
   ["its file was refused", HTMLMediaElement.NETWORK_NO_SOURCE],
 ])("a held clip with nothing loaded is not asked to load while %s", (_why, networkState) => {
   const { load, playFor } = letGo(networkState);
+  playFor(7);
+  expect(load).not.toHaveBeenCalled();
+});
+
+// fails if the wait is counted from the start of the hold: the file would be thrown away and fetched again
+it("a file that has just arrived whole and is not opened yet is not fetched again", () => {
+  const { load, network, voiceReady, states, playFor } = letGo(HTMLMediaElement.NETWORK_LOADING);
+  playFor(5);
+  network.value = HTMLMediaElement.NETWORK_IDLE;
+  playFor(0.2);
+  expect(load).not.toHaveBeenCalled();
+  voiceReady.value = 4;
+  playFor(0.2);
+  expect(load).not.toHaveBeenCalled();
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a clip that has its length and no picture yet is not asked to load", () => {
+  const { load, voiceReady, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
+  voiceReady.value = 1;
   playFor(7);
   expect(load).not.toHaveBeenCalled();
 });

@@ -6936,6 +6936,7 @@ export function initSandboxRuntimeModular(): void {
     gaveUp?: boolean;
     wokenBySeek?: boolean;
     askedToLoad?: boolean;
+    idleSinceMs?: number;
   };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
@@ -6967,11 +6968,18 @@ export function initSandboxRuntimeModular(): void {
   const loadIfLetGo = (el: HTMLMediaElement): void => {
     const hold = holdsWithoutData.get(el);
     if (!hold || hold.askedToLoad || el.readyState > 0) return;
-    if (el.networkState !== HTMLMediaElement.NETWORK_IDLE) return;
-    if (performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS) return;
+    if (el.networkState !== HTMLMediaElement.NETWORK_IDLE) {
+      hold.idleSinceMs = undefined;
+      return;
+    }
+    // Also idle for a moment: a file that has just arrived whole and is not opened yet.
+    hold.idleSinceMs ??= performance.now();
+    if (performance.now() - hold.idleSinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS)
+      return;
     hold.askedToLoad = true;
-    setRuntimePreload(el, "auto");
     runtimeLoad(el);
+    // After load(): before it, this alone starts the download that load() then throws away.
+    setRuntimePreload(el, "auto");
   };
 
   const wakeIfSuspended = (el: HTMLMediaElement): void => {
