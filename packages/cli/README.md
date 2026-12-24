@@ -87,6 +87,9 @@ A render stops when the process that started it exits, and says so under
 its launcher exits, add `--background`: the command returns within a few seconds
 and prints the process id, the output path, the log file and the command that
 stops the render.
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id: the render then stops when the app exits, not when whatever started
+the app does.
 To detach it yourself, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 

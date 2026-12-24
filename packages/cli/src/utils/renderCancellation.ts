@@ -27,6 +27,8 @@ export interface RenderCancellationScopeOptions {
   parentPollIntervalMs?: number;
   platform?: NodeJS.Platform;
   detached?: boolean;
+  /** The process the render belongs to; default HYPERFRAMES_RENDER_OWNER_PID. */
+  ownerPid?: number;
 }
 
 export interface RenderCancellationScope {
@@ -85,6 +87,18 @@ function captureAncestors(
   return ancestors;
 }
 
+/** The process a caller names as the render's own: what started that process may exit without ending the render. */
+function namedOwner(): number | undefined {
+  const pid = Number(process.env.HYPERFRAMES_RENDER_OWNER_PID);
+  return Number.isInteger(pid) && pid > 1 ? pid : undefined;
+}
+
+/** The ancestors up to and including `owner`; all of them when it is not one. */
+function upToOwner(ancestors: RenderAncestor[], owner: number | undefined): RenderAncestor[] {
+  const at = ancestors.findIndex((ancestor) => ancestor.pid === owner);
+  return at < 0 ? ancestors : ancestors.slice(0, at + 1);
+}
+
 const isAliveOnWindows = (pid: number): boolean =>
   pid === startingParent ? startingParentAlive() : processIsAlive(pid);
 
@@ -135,7 +149,13 @@ export function createRenderCancellationScope(
   const platform = options.platform ?? process.platform;
   const isAlive = options.isAlive ?? (platform === "win32" ? isAliveOnWindows : processIsAlive);
   const pid = options.pid ?? process.pid;
-  const ancestors = captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive);
+  const owner = detached ? undefined : (options.ownerPid ?? namedOwner());
+  const ancestors = upToOwner(
+    captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive),
+    owner,
+  );
+  // An owner that ended before this look is no longer above the render, so the watch would never see it go.
+  if (owner !== undefined && !isAlive(owner)) abort("render_cancelled_parent_exited");
   const checkAncestorLiveness = (): boolean => {
     for (const ancestor of ancestors) {
       if (!isAlive(ancestor.pid)) {

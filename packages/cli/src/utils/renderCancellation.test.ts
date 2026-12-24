@@ -98,6 +98,69 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
     expect(handlers.size).toBe(0);
   });
 
+  describe("with the process the render belongs to named", () => {
+    // render 100 <- app 50 <- terminal 40 <- login shell 30
+    const parents = new Map([
+      [100, 50],
+      [50, 40],
+      [40, 30],
+      [30, 1],
+    ]);
+    const open = (ownerPid: number | undefined, gone: Set<number>) =>
+      createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        platform: "linux",
+        detached: false,
+        pid: 100,
+        parentPid: (pid) => parents.get(pid) ?? null,
+        identity: (pid) => `birth-${pid}`,
+        isAlive: (pid) => !gone.has(pid),
+        ownerPid,
+      });
+
+    it.each([
+      { ends: "what started it", owner: 50, pid: 40, stops: false },
+      { ends: "the named process", owner: 50, pid: 50, stops: true },
+      { ends: "a process between the render and it", owner: 40, pid: 50, stops: true },
+      { ends: "a launcher, with nothing named", owner: undefined, pid: 40, stops: true },
+      { ends: "a launcher, with one named that is not above it", owner: 77, pid: 40, stops: true },
+    ])("$ends exits: stops $stops", ({ owner, pid, stops }) => {
+      const gone = new Set<number>();
+      const cancellation = open(owner, gone);
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      gone.add(pid);
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(stops);
+      cancellation.dispose();
+    });
+
+    it("stops a render whose named process was gone before it started", () => {
+      const cancellation = open(77, new Set([77]));
+      expect(cancellation.signal.reason).toMatchObject({
+        message: "render_cancelled_parent_exited",
+      });
+      cancellation.dispose();
+    });
+
+    it("reads the name from HYPERFRAMES_RENDER_OWNER_PID and ignores one that is no process id", () => {
+      onTestFinished(() => void vi.unstubAllEnvs());
+      for (const [named, stops] of [
+        ["50", false],
+        ["app", true],
+        ["", true],
+      ] as const) {
+        vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", named);
+        const gone = new Set<number>();
+        const cancellation = open(undefined, gone);
+        gone.add(40);
+        cancellation.checkAncestors();
+        expect(cancellation.signal.aborted, `named "${named}"`).toBe(stops);
+        cancellation.dispose();
+      }
+    });
+  });
+
   it("does not treat repeated identity lookup failures as proof an ancestor exited", () => {
     vi.useFakeTimers();
     let identity: string | null = "ancestor-birth-token";
