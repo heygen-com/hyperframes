@@ -303,6 +303,12 @@ function openLog(logPath: string): number {
   }
 }
 
+/** On Windows a preview says who it is only once it runs: readyPreviewSession asks then. */
+function identityAtSpawn(pid: number, dependencies: LifecycleDependencies): string | undefined {
+  if (process.platform === "win32") return undefined;
+  return (dependencies.identity ?? processIdentity)(pid) ?? undefined;
+}
+
 function spawnDetachedPreview(
   projectDir: string,
   stateHome: string,
@@ -345,10 +351,20 @@ function spawnDetachedPreview(
   child.unref();
   return {
     pid: child.pid,
-    wrapperIdentity: (dependencies.identity ?? processIdentity)(child.pid) ?? undefined,
+    wrapperIdentity: identityAtSpawn(child.pid, dependencies),
     logPath,
     exitedWith: () => exit,
   };
+}
+
+function startedBy(
+  server: ActiveServer,
+  wrapperPid: number,
+  dependencies: LifecycleDependencies,
+): boolean {
+  const pid = Number(server.pid);
+  if (pid === wrapperPid || server.wrapperPid === wrapperPid) return true;
+  return (dependencies.isDescendant ?? isProcessDescendant)(pid, wrapperPid);
 }
 
 function startedServer(
@@ -358,12 +374,9 @@ function startedServer(
   launchedPid: number,
   dependencies: LifecycleDependencies,
 ): ActiveServer | null {
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  const ours = (server: ActiveServer) => {
-    const pid = Number(server.pid);
-    return pid === launchedPid || isDescendant(pid, launchedPid);
-  };
-  const candidates = servers.filter((server) => !preLaunchPorts.has(server.port) && ours(server));
+  const candidates = servers.filter(
+    (server) => !preLaunchPorts.has(server.port) && startedBy(server, launchedPid, dependencies),
+  );
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
 }
 
@@ -425,7 +438,6 @@ function isCurrentPreviewWrapper(
 function managedStatusLogPath(
   server: ActiveServer,
   saved: PreviewSession | null,
-  pid: number,
   dependencies: LifecycleDependencies,
 ): string | undefined {
   if (!saved || saved.port !== server.port || server.pidSource !== "os") {
@@ -434,8 +446,7 @@ function managedStatusLogPath(
   if (!isCurrentPreviewWrapper(saved, dependencies)) {
     return undefined;
   }
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  return pid === saved.pid || isDescendant(pid, saved.pid) ? saved.logPath : undefined;
+  return startedBy(server, saved.pid, dependencies) ? saved.logPath : undefined;
 }
 
 export async function readBackgroundPreviewStatus(
@@ -452,8 +463,7 @@ export async function readBackgroundPreviewStatus(
   if (server) {
     const listenerPid = Number(server.pid);
     const pid = Number.isInteger(listenerPid) && listenerPid > 0 ? listenerPid : null;
-    const logPath =
-      pid === null ? undefined : managedStatusLogPath(server, saved, pid, dependencies);
+    const logPath = pid === null ? undefined : managedStatusLogPath(server, saved, dependencies);
     return {
       pid,
       port: server.port,
@@ -509,10 +519,8 @@ function wrapperProcessIsAlive(
 
   const identity = (dependencies.identity ?? processIdentity)(saved.pid);
   // No answer is NOT the same as a different answer. `processIdentity` catches
-  // every failure into `null`, and on two of three platforms that failure is a
-  // subprocess timeout on a live process — `ps -o lstart=` and PowerShell's CIM
-  // query both run on a 2 s budget, under the very load that made the HTTP
-  // probe miss in the first place. Treating that as "recycled" would destroy
+  // every failure into `null`: on macOS a timeout of `ps -o lstart=`, on Windows
+  // missed beats, both under the very load that made the HTTP probe miss. Treating that as "recycled" would destroy
   // the only PID-reuse guard `--stop` has, which is the loss this whole path
   // exists to prevent. The PID is signalable, so keep the record.
   if (identity === null) return true;
@@ -571,6 +579,7 @@ function readyPreviewSession(
 }
 
 function ownedStopTargetPid(
+  server: ActiveServer,
   saved: PreviewSession | null,
   liveServerPid: number,
   dependencies: LifecycleDependencies,
@@ -578,9 +587,7 @@ function ownedStopTargetPid(
   if (!saved?.wrapperIdentity) return liveServerPid;
   const identity = dependencies.identity ?? processIdentity;
   if (identity(saved.pid) !== saved.wrapperIdentity) return liveServerPid;
-  if (saved.pid === liveServerPid) return saved.pid;
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  return isDescendant(liveServerPid, saved.pid) ? saved.pid : liveServerPid;
+  return startedBy(server, saved.pid, dependencies) ? saved.pid : liveServerPid;
 }
 
 function provenStopTargetPid(
@@ -591,8 +598,10 @@ function provenStopTargetPid(
   dependencies: LifecycleDependencies,
 ): number {
   if (server.pidSource === "os" && server.proven)
-    return ownedStopTargetPid(saved, liveServerPid, dependencies);
-  if (saved && isCurrentPreviewWrapper(saved, dependencies)) return saved.pid;
+    return ownedStopTargetPid(server, saved, liveServerPid, dependencies);
+  const reusedPidReadsAsOurs = process.platform === "win32";
+  const placed = saved && (!reusedPidReadsAsOurs || startedBy(server, saved.pid, dependencies));
+  if (placed && isCurrentPreviewWrapper(saved, dependencies)) return saved.pid;
   throw new Error(
     `preview ownership could not be proven for ${resolve(projectDir)}: the server on port ${server.port} is not a preview this user started, ` +
       "or the system did not say which process it is. Stop that preview from the terminal it runs in.",

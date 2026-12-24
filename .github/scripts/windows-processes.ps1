@@ -1,5 +1,5 @@
 # Lists every process each CLI command starts on Windows, from the system's own process creation log. The built
-# version fails when check, render or snapshot start PowerShell or Node with code as text, or end late.
+# version fails when check, render, snapshot or preview start PowerShell or Node with code as text, or end late.
 param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Built, [Parameter(Mandatory)][string]$Before)
 $ErrorActionPreference = 'Stop'
 auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable | Out-Null
@@ -34,9 +34,10 @@ function Run([string]$Name, [string[]]$Arguments, [string]$Dir) {
   Start-Sleep 4
   $list = @(Started $since $p.Id)
   Write-Host "`n### $Name exit=$($p.ExitCode) processes=$($list.Count)"
-  if ($Name -notmatch 'preview' -and ($p.ExitCode -ne 0 -or -not ($list.Name -match '^chrome'))) { $script:failed += "$Name did not finish with a Chrome of its own" }
+  if ($p.ExitCode -ne 0) { $script:failed += "$Name exited $($p.ExitCode)" }
+  if ($Name -notmatch 'preview' -and -not ($list.Name -match '^chrome')) { $script:failed += "$Name started no Chrome" }
   if ($p.ExitCode -ne 0) { Get-Content "$Work\out.txt", "$Work\err.txt" -Tail 12 | ForEach-Object { Write-Host "    | $_" } }
-  if ($Name -match ' (check|render|snapshot)') {
+  if ($Name -match ' (check|render|snapshot|preview)') {
     $helpers = @($list | Where-Object { $_.Name -match '^(powershell|pwsh)\.exe$' -or $_.Cmd -match 'node(\.exe)?"?\s.*?(?<=\s)(-e|-p|--eval|--print)\s' })
     Write-Host "helpers: $($helpers.Count)"
     if ($Name -match '^built') { $helpers | ForEach-Object { $script:failed += "$Name started $($_.Name) $($_.Cmd)" } } else { $script:seen += $helpers.Count }

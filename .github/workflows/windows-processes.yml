@@ -14,7 +14,7 @@ on:
       - packages/cli/src/telemetry/**
       - packages/cli/src/utils/**
       - packages/engine/src/services/publicNetwork/**
-      - packages/studio-server/src/helpers/windowsReadLock.ts
+      - packages/studio-server/src/helpers/proxyCacheKey.ts
       - packages/studio-server/src/history/windowsProcessCreation.ts
   workflow_dispatch:
 
