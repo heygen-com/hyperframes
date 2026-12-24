@@ -480,6 +480,7 @@ export {
   type KeyframeAnalysis,
 } from "./utils/ffprobe.js";
 
+export { FfprobeInterruptedError } from "./utils/ffprobeInterruption.js";
 export { urlInputArgs, withPublicOnlyProxy } from "./utils/urlInput.js";
 export {
   assertSourceEtag,
