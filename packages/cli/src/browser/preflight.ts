@@ -337,7 +337,11 @@ async function chromeLaunchOutcome(
   if (!libraries.ok) return libraries;
   if (process.platform === "win32") {
     const refusal = await windowsRefusal(executablePath, signal);
-    if (refusal) return cannotStart(executablePath, refusal);
+    if (refusal)
+      return cannotStart(
+        executablePath,
+        `Windows refused to start the browser at ${executablePath} (spawn ${refusal}).`,
+      );
     return { ...found, versionMajor: await windowsFileVersionMajor(executablePath) };
   }
   try {
@@ -350,17 +354,21 @@ async function chromeLaunchOutcome(
     return { ...found, versionMajor: extractMajorVersion(stdout) };
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
-    return cannotStart(executablePath, chromeLaunchFailureDetails(error));
+    const details = chromeLaunchFailureDetails(error);
+    return cannotStart(
+      executablePath,
+      `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
+    );
   }
 }
 
-function cannotStart(executablePath: string, details: string): EnvironmentCheckOutcome {
+function cannotStart(executablePath: string, detail: string): EnvironmentCheckOutcome {
   return {
     name: "Chrome",
     ok: false,
     level: "error",
     title: "Chrome cannot start",
-    detail: `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
+    detail,
     hint:
       "Select a working Chrome/Chromium binary for this OS and architecture with " +
       "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force",

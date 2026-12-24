@@ -313,13 +313,13 @@ describe("runEnvironmentChecks", () => {
       };
 
       it.each(["EPERM", "EACCES", "UNKNOWN"])(
-        "says Chrome cannot start when Windows refuses it with %s",
+        "says Chrome cannot start when Windows refuses it with %s, in the engine's words that callers match",
         async (code) => {
           const refused = Object.assign(new Error(`spawn ${code}`), { code });
           expect(await chromeWhen(refused)).toMatchObject({
             ok: false,
             title: "Chrome cannot start",
-            detail: expect.stringContaining(`(${code})`),
+            detail: `Windows refused to start the browser at ${shell} (spawn ${code}).`,
           });
         },
       );
