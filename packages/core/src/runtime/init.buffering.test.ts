@@ -1,4 +1,5 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { resetVideoStartLatency } from "./media";
 import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
@@ -554,7 +555,7 @@ function runsThenStands() {
 // fails without the fix: the clock ran on for 3 s over a standing face, then the picture jumped.
 it("on iPhone a loaded video that stands while it plays is started again, and the film does not run on", () => {
   const { voice, stood, stoodAt, states, playFor } = runsThenStands();
-  playFor(0.7);
+  playFor(3.6);
   expect(stood.asked).toBeGreaterThan(0);
   expect(states.some(({ buffering }) => buffering)).toBe(true);
   playFor(1);
@@ -574,11 +575,11 @@ it("on iPhone the film stays where a loaded video stands that does not start aga
     configurable: true,
   });
   const at = window.__player!.getTime();
-  playFor(6);
+  playFor(7);
   expect(window.__player!.getTime() - at).toBeLessThan(0.4);
   // WebKit ignores a seek to the time a clip is at, so no two tries ask for the same one.
-  expect(stood.asked).toBeGreaterThan(2);
-  expect(new Set(sought.slice(-3)).size).toBe(3);
+  expect(stood.asked).toBe(2);
+  expect(new Set(sought.slice(-2)).size).toBe(2);
 });
 
 // fails without the fix: the clock ran on for the whole second the next clip took to start.
@@ -610,7 +611,7 @@ it.each([
   expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: true });
   expect(stood.seeks).toBe(0);
   if (startsAfter < 1) stood.moves = true;
-  playFor(1.5);
+  playFor(startsAfter < 1 ? 1.5 : 3.5);
   expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: false });
   expect(window.__player!.getTime()).toBeGreaterThan(2.6);
   expect(stood.seeks).toBe(seeks);
@@ -662,20 +663,68 @@ function startsSlowly(el: HTMLMediaElement, ms: number) {
 const waits = (states: Array<{ buffering: boolean }>) =>
   states.filter(({ buffering }, i) => buffering && !states[i - 1]?.buffering).length;
 
-it.each([200, 400, 700, 1050])(
+it.each([200, 400, 700, 1050, 1500, 2000, 2800])(
   "on iPhone a video that takes %i ms to start at a cut stops the film once at most",
   (ms) => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
     const film = playPodcast(2, "video", "", 8, (voice) => startsSlowly(voice, ms));
     film.playFor(8);
-    // It starts 0.1 s before the cut, so 400 ms is not seen as standing.
-    expect(waits(film.states)).toBe(ms > 400 ? 1 : 0);
+    expect(waits(film.states)).toBe(ms > 300 ? 1 : 0);
     // Once to be allowed to start later, once at the cut: the wait neither pauses it nor starts it over.
     expect(film.voice.play).toHaveBeenCalledTimes(2);
     expect(film.voice.pause).toHaveBeenCalledTimes(1);
     expect(window.__player!.getTime()).toBeGreaterThan(8 - ms / 1000 - 0.3);
   },
 );
+
+it.each([200, 400, 700, 1500, 2800])(
+  "on iPhone a video that stands once in the middle and takes %i ms to start stops the film once at most",
+  (ms) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+    const film = playPodcast(0, "video", "", 8, (voice) => startsSlowly(voice, 100));
+    film.playFor(2);
+    startsSlowly(film.voice, ms);
+    film.voice.currentTime = window.__player!.getTime();
+    void film.voice.play();
+    film.playFor(ms / 1000 + 3);
+    expect(waits(film.states)).toBe(ms > 200 ? 1 : 0);
+    expect(film.voice.pause).not.toHaveBeenCalled();
+    expect(window.__player!.getTime()).toBeGreaterThan(4.5);
+    expect(Math.abs(film.voice.currentTime - window.__player!.getTime())).toBeLessThan(0.5);
+  },
+);
+
+it("Pause while a slow video already moves and the film still waits leaves both at the same picture", () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+  const film = playPodcast(0, "video", "", 8, (voice) => startsSlowly(voice, 100));
+  film.playFor(2);
+  startsSlowly(film.voice, 9000);
+  film.voice.currentTime = window.__player!.getTime();
+  void film.voice.play();
+  film.playFor(1);
+  expect(film.states.at(-1)!.buffering).toBe(true);
+  film.voice.currentTime = window.__player!.getTime() + 0.14;
+  window.__player!.pause();
+  film.playFor(0.5);
+  expect(film.voice.paused).toBe(true);
+  expect(Math.abs(film.voice.currentTime - window.__player!.getTime())).toBeLessThan(0.02);
+});
+
+it("a looped video that stands near the end of its lap holds the film no longer than its start takes", () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+  const film = playPodcast(0, "video", "", 8, (voice) => startsSlowly(voice, 100));
+  film.playFor(2);
+  const { voice } = film;
+  const from = performance.now() + 700;
+  Object.defineProperty(voice, "currentTime", {
+    get: () => (performance.now() < from ? 0.98 : ((performance.now() - from) / 1000 + 0.98) % 1),
+    set: () => {},
+    configurable: true,
+  });
+  film.playFor(1.5);
+  expect(waits(film.states)).toBe(1);
+  expect(film.states.at(-1)!.buffering).toBe(false);
+});
 
 it.each([400, 1050])("two videos on screen that take %i ms to start never stop the film", (ms) => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
@@ -694,7 +743,7 @@ it("a standing video whose new start is refused does not hold the film", async (
   const { voice, states, playFor } = runsThenStands();
   voice.play = vi.fn(() => Promise.reject(new DOMException("refused", "NotAllowedError")));
   const at = window.__player!.getTime();
-  playFor(0.5);
+  playFor(3.5);
   expect(voice.play).toHaveBeenCalled();
   await Promise.resolve();
   await Promise.resolve();
@@ -715,7 +764,7 @@ it("a video that stands in a hidden tab does not stop the film", () => {
 it("Pause ends the starts of a standing video", () => {
   const { voice, stood, states, playFor } = runsThenStands();
   stood.runsAgain = false;
-  playFor(0.7);
+  playFor(3.6);
   expect(stood.asked).toBeGreaterThan(0);
   window.__player!.pause();
   playFor(0.1);
@@ -732,7 +781,7 @@ it("a jump out of the wait for a standing video lands, and the film plays on fro
   playFor(0.7);
   stood.runsAgain = true;
   window.__player!.seek(5, { keepPlaying: true });
-  playFor(1.5);
+  playFor(4.5);
   expect(window.__player!.getTime()).toBeGreaterThan(5.5);
   expect(Math.abs(voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
@@ -752,9 +801,8 @@ it("the film plays on once a standing video it waits for is deleted", () => {
 it("a video that never moves again holds the film no longer than one without data", () => {
   const { stood, states, playFor } = runsThenStands();
   stood.runsAgain = false;
-  const at = window.__player!.getTime();
   playFor(21);
-  expect(window.__player!.getTime()).toBeGreaterThan(at + 1);
+  expect(window.__player!.getTime()).toBeGreaterThan(9.9);
   expect(states.at(-1)!.buffering).toBe(false);
 });
 
@@ -1186,6 +1234,7 @@ it("counts a scene start that waits on media as that scene's hold in previewtimi
 
 afterEach(() => {
   window.__hfRuntimeTeardown?.();
+  resetVideoStartLatency();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.mocked(playsItsFileUntilCopy).mockReset();
