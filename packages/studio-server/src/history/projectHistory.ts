@@ -571,7 +571,7 @@ class Engine {
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
-  step: { group: Group; key: string; saves: Set<string> } | null = null;
+  step: { group: Group; key: string; saves: Map<string, string> } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
   wentAhead = new Set<string>();
@@ -852,7 +852,7 @@ class Engine {
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
-      if (sentToken) this.step?.saves.add(`${path}\n${after}`);
+      if (sentToken) this.step?.saves.set(`${path}\n${after}`, replaced);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -1682,6 +1682,7 @@ class Engine {
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
     const window = this.windows.at(-1);
     if (window) this.touch(window, when);
+    if (window && this.outside?.changes.has(path)) await this.commitOutside();
     addChange(window ?? this.outsideGroup(), path, before, after);
   }
 
@@ -1937,7 +1938,7 @@ class Engine {
   }
 
   holdStep(group: Group, key: string): { id: string } {
-    const saves = this.isStep(key) ? this.step!.saves : new Set<string>();
+    const saves = this.isStep(key) ? this.step!.saves : new Map<string, string>();
     this.step = { group, key, saves };
     return { id: group.id };
   }
@@ -1955,7 +1956,10 @@ class Engine {
   }
 
   noLongerSteps(claimed: readonly HistoryFileChange[]): void {
-    for (const { path, after } of claimed) this.step?.saves.delete(`${path}\n${after}`);
+    for (const { path, before, after } of claimed) {
+      const save = `${path}\n${after}`;
+      if (this.step?.saves.get(save) === before) this.step!.saves.delete(save);
+    }
   }
 
   /** A save sent with a write token and not claimed yet: it may be the open step's. */

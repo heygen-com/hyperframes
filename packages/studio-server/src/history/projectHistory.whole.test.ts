@@ -599,6 +599,38 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual(["B, text", "A", false]);
   });
 
+  /** Takes back every step, naming each, and what the page and the picture are after it. */
+  async function allBack({ history, read, has }: Dropping) {
+    const seen: string[] = [];
+    while (history.next("back", you)) {
+      await back(history);
+      seen.push(`${read("index.html")}${has("clip.png") ? ", picture" : ""}`);
+    }
+    return seen;
+  }
+
+  it("an agent's turn that builds on a save nobody has claimed comes after it, and all of it can be undone", async () => {
+    const drop = await served();
+    drop.serve("index.html", "A, clip", "studio");
+    const turn = await drop.history.beginWindow(agent, "Turn");
+    drop.write("index.html", "A, clip, agent");
+    await turn.close();
+    await drop.done();
+    expect(await allBack(drop)).toEqual(["A, clip, picture", "A, picture", "A"]);
+  });
+
+  it("a text's claim that takes the clip saved on top of it leaves no clip without its picture", async () => {
+    const drop = await served();
+    drop.serve("index.html", "A, text", "studio");
+    drop.serve("index.html", "A, text, clip", "studio");
+    await drop.history.claim(you, "Text", ["index.html"], {
+      overwrote: { "index.html": fileContentVersion("A") },
+    });
+    await drop.history.claim(you, "Clip", ["index.html"], overwrote("A, text"));
+    await drop.done();
+    expect(await allBack(drop)).toEqual(["A, picture", "A"]);
+  });
+
   it("a save sent with a token and never claimed waits no longer than the step, and is filed after it", async () => {
     const { history, serve, clip, done, read } = await served({ quietMs: 1 });
     serve("b.html", "B, nobody's", "studio");
