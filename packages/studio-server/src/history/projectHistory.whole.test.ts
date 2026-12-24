@@ -2,7 +2,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { fileContentVersion, recordFileWriteReceipt } from "../helpers/fileVersion";
+import {
+  createWriteToken,
+  fileContentVersion,
+  recordFileWriteReceipt,
+} from "../helpers/fileVersion";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
 const logWrites = vi.hoisted(() => ({ fails: 0 }));
@@ -535,6 +539,63 @@ it.each(SEEDS)(
     }
   },
 );
+
+describe("claim, whole: a write through the app's server that names no writer", () => {
+  /** What a terminal or another tool sends: no write token, and no claim after it. */
+  async function served(options = {}) {
+    const drop = await dropping({ undoScope: "everyone", ...options });
+    const serve = (path: string, content: string, token?: string) => {
+      const was = drop.read(path)!;
+      drop.write(path, content);
+      recordFileWriteReceipt(join(drop.projectDir, path), {
+        path,
+        version: fileContentVersion(content),
+        writeToken: createWriteToken(token),
+        overwrote: was,
+      });
+    };
+    const clip = (content: string, over: string) => {
+      serve("index.html", content, "studio");
+      return drop.history.claim(you, "Clip", ["index.html"], overwrote(over));
+    };
+    return { ...drop, serve, clip };
+  }
+
+  it("is a step of its own before the drop, and one undo takes the drop and leaves it", async () => {
+    const { history, serve, clip, done, read, has } = await served();
+    serve("b.html", "B, theirs");
+    await clip("A, clip", "A");
+    await done();
+    expect(steps(history)).toEqual(["outside: b.html", "person: clip.png, index.html"]);
+    await back(history);
+    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual([
+      "B, theirs",
+      "A",
+      false,
+    ]);
+  });
+
+  it("stays the agent's when its turn ends during the drop", async () => {
+    const { history, serve, clip, done } = await served();
+    const turn = await history.beginWindow(agent, "Turn");
+    serve("b.html", "B, agent");
+    const entry = await turn.close();
+    await clip("A, clip", "A");
+    await done();
+    expect(steps(history)).toEqual(["agent: b.html", "person: clip.png, index.html"]);
+    expect(entry?.files.map((file) => file.path)).toEqual(["b.html"]);
+  });
+
+  it("to the clip's page before the clip leaves the drop one step", async () => {
+    const { history, serve, clip, done, read, has } = await served();
+    serve("index.html", "A, theirs");
+    await clip("A, theirs, clip", "A, theirs");
+    await done();
+    expect(steps(history)).toEqual(["outside: index.html", "person: clip.png, index.html"]);
+    await back(history);
+    expect([read("index.html"), has("clip.png")]).toEqual(["A, theirs", false]);
+  });
+});
 
 describe("claim without whole is held as before", () => {
   it("no paths under its own key end it and name its entry; a save that changed nothing leaves it held", async () => {

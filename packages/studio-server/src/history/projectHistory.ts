@@ -571,7 +571,7 @@ class Engine {
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
-  step: { group: Group; key: string } | null = null;
+  step: { group: Group; key: string; saves: Set<string> } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
   wentAhead = new Set<string>();
@@ -845,13 +845,14 @@ class Engine {
   hearWrites(): void {
     const realDir = realFilePath(this.dir);
     this.realDir = realDir;
-    this.stopHearing = onFileOverwritten((absPath, version, bytes) => {
+    this.stopHearing = onFileOverwritten((absPath, version, bytes, sentToken) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
       const replaced = hashOfVersion(fileContentVersion(bytes));
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
+      if (sentToken) this.step?.saves.add(`${path}\n${after}`);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -1935,7 +1936,8 @@ class Engine {
   }
 
   holdStep(group: Group, key: string): { id: string } {
-    this.step = { group, key };
+    const saves = this.isStep(key) ? this.step!.saves : new Set<string>();
+    this.step = { group, key, saves };
     return { id: group.id };
   }
 
@@ -1951,9 +1953,9 @@ class Engine {
     return key !== undefined && this.step?.key === key;
   }
 
-  /** A save the app's own server wrote and nobody has claimed yet: while a step is open it may be that step's. */
+  /** A save sent with a write token and not claimed yet: it may be the open step's. */
   mayBeSteps({ path, after }: HistoryFileChange): boolean {
-    return this.step !== null && after !== null && this.overwritten.get(path)?.has(after) === true;
+    return after !== null && this.step?.saves.has(`${path}\n${after}`) === true;
   }
 
   /** The one end of the open step. What others changed meanwhile goes before it, so its undo never takes theirs. */
