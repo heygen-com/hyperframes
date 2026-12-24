@@ -160,13 +160,18 @@ export async function explainChromeLaunchFailure(
   error: unknown,
   executablePath: string | undefined,
   args: readonly string[] | undefined,
-  { signal, env }: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
+  {
+    signal,
+    env,
+    platform = process.platform,
+  }: { signal?: AbortSignal; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
 ): Promise<unknown> {
   if (!(error instanceof Error)) return error;
   const { code, errno, syscall } = error as NodeJS.ErrnoException;
-  if (code === "UNKNOWN" && syscall === "spawn")
+  const refusedByWindows = code === "UNKNOWN" || (code === "EPERM" && platform === "win32");
+  if (refusedByWindows && syscall === "spawn")
     return new Error(
-      `Windows refused to start the browser${executablePath ? ` at ${executablePath}` : ""} (error ${errno ?? "unknown"}, spawn UNKNOWN). ${REFUSED_CHROME_ADVICE}`,
+      `Windows refused to start the browser${executablePath ? ` at ${executablePath}` : ""} (error ${errno ?? "unknown"}, spawn ${code}). ${REFUSED_CHROME_ADVICE}`,
       { cause: error },
     );
   if (!executablePath) return error;

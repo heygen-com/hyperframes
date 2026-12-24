@@ -331,6 +331,14 @@ describe("runEnvironmentChecks", () => {
         },
       );
 
+      it("takes a start that times out as a start", async () => {
+        const slow = Object.assign(new Error("Process timed out after 60000 ms"), {
+          code: "ETIMEDOUT",
+          killed: true,
+        });
+        expect(await chromeWhen(slow)).toMatchObject({ ok: true, versionMajor: 158 });
+      });
+
       it("takes a start that ends with an exit code as a start", async () => {
         const exited = Object.assign(new Error("exit 21"), { status: 21 });
         expect(await chromeWhen(exited)).toMatchObject({ ok: true, versionMajor: 158 });
