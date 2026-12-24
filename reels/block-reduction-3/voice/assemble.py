@@ -13,7 +13,9 @@ BU = [(0.25, 0.62, [("Watch.", 0.25, 0.62)], 0.30),
       (9.47, 12.40, [("The inner loop closes around G2 and that block.", 9.47, 12.40)], 0.30),
       (12.95, 13.98, [("Series with G1.", 12.95, 13.98)], 0.30),
       (14.62, 18.09, [("The outer loop closes with H1 over G3 plus G4.", 14.62, 18.09)], 0.35),
-      (18.63, 21.83, [("Six blocks.", 18.63, 19.35), ("Five moves.", 19.72, 20.54), ("One transfer function.", 20.85, 21.83)], 0.0)]
+      (18.63, 19.35, [("Six blocks.", 18.63, 19.35)], 0.27),
+      (19.72, 20.54, [("Five moves.", 19.72, 20.54)], 0.31),
+      (20.85, 21.83, [("One transfer function.", 20.85, 21.83)], 0.0)]
 spans = lambda segs: np.concatenate([x_[int(a * sr):int(c * sr)] for x_, S in segs for _, a, c in S])
 rms = lambda v: np.sqrt(np.mean(v ** 2))
 HS = [(t, a / K, c / K) for t, a, c in HU[0][2]]

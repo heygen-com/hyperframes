@@ -85,7 +85,7 @@
   const W = (pts, col = RED, arrow = true, dots = true) => ({ pts, col, arrow, dots });
   const base = () => ({
     boxes: { G1: bx(250, Y, BW, BH, "G₁"), G2: bx(465, Y, BW, BH, "G₂"), G3: bx(730, 470, BW, BH, "G₃"), G4: bx(730, 810, BW, BH, "G₄"), H1: bx(330, 900, BW, BH, "H₁", LINE, 54, PURPLE), H2: bx(640, 330, BW, BH, "H₂", LINE, 54, PURPLE) },
-    jns: { s1: jn(140, Y, [["+", -30, -38], ["−", 32, 46]]), s2: jn(360, Y, [["+", -30, -38], ["−", 32, -46]]), sp: jn(845, Y, [["+", 30, -40], ["+", 30, 50]]) },
+    jns: { s1: jn(140, Y, [["+", -30, -38], ["−", 32, 46]]), s2: jn(360, Y, [["+", 32, 48], ["−", 32, -46]]), sp: jn(845, Y, [["+", 30, -40], ["+", 30, 50]]) },
     dots: { x: [560, Y], sd: [610, Y], ct: [905, Y] },
     wires: { w0: W([[82, Y], [116, Y]]), w1: W([[164, Y], [200, Y]]), w2: W([[300, Y], [336, Y]]), w3: W([[384, Y], [415, Y]]), w4: W([[515, Y], [610, Y]]),
       g3a: W([[610, Y], [610, 470], [680, 470]]), g4a: W([[610, Y], [610, 810], [680, 810]]), g3b: W([[780, 470], [845, 470], [845, Y - 24]]), g4b: W([[780, 810], [845, 810], [845, Y + 24]]), w5: W([[869, Y], [950, Y]]),
@@ -146,6 +146,8 @@
     flow(t);
     const jids = new Set([...Object.keys(A.jns), ...Object.keys(B.jns)]);
     jids.forEach((id) => { const a = A.jns[id], b = B.jns[id], j = a || b; junction(j.cx, j.cy, K * (a && b ? 1 : a ? 1 - seg(u, 0, 0.5) : seg(u, 0.5, 1)), j.signs); });
+    const dids = new Set([...Object.keys(A.dots), ...Object.keys(B.dots)]);
+    dids.forEach((id) => { const a = A.dots[id], b = B.dots[id]; if (a && b) dot(lerp(a[0], b[0], e), lerp(a[1], b[1], e), 9, LINE, K, 0); else if (a) dot(a[0], a[1], 9, LINE, K * (1 - seg(u, 0, 0.5)), 0); else dot(b[0], b[1], 9, LINE, K * seg(u, 0.5, 1), 0); });
     // blocks: sources slide to the merged block and fade, the new block grows in and its label appears after the sources are gone
     const bids = new Set([...Object.keys(A.boxes), ...Object.keys(B.boxes)]);
     const pop = 1 + 0.07 * Math.sin(Math.PI * clamp(u * 1.4));
@@ -164,8 +166,6 @@
         const al = ez(seg(u, 0.45, 0.75)); drawBox(b, K * al, pop, seg(u, 0.65, 0.95), gl[id] || 0, 1);
       }
     });
-    const dids = new Set([...Object.keys(A.dots), ...Object.keys(B.dots)]);
-    dids.forEach((id) => { const a = A.dots[id], b = B.dots[id]; if (a && b) dot(lerp(a[0], b[0], e), lerp(a[1], b[1], e), 9, LINE, K, 0); else if (a) dot(a[0], a[1], 9, LINE, K * (1 - seg(u, 0, 0.5)), 0); else dot(b[0], b[1], 9, LINE, K * seg(u, 0.5, 1), 0); });
   }
   // ---- sequence: the six moves (u_k = linear progress of morph k)
   const mp = (t, k) => clamp((t - M[k]) / T.MD);
@@ -245,7 +245,7 @@
     hl(595, 420, 290, 450, BLUE, hw(T.par - 0.1, M[0] + 0.35) * (1 - tf));
     hl(530, 570, 430, 140, BLUE, hw(T.pick - 0.1, M[1] + 0.35) * (1 - tf));
     hl(380, 815, 130, 170, PURPLE, 0);
-    hl(335, 285, 625, 430, RED, hw(T.inner - 0.1, M[3] + 0.35) * (1 - tf));
+    hl(310, 262, 650, 453, RED, hw(T.inner - 0.1, M[3] + 0.35) * (1 - tf));
     hl(195, 575, 680, 130, PURPLE, hw(T.ser - 0.1, M[4] + 0.35) * (1 - tf));
     hl(105, 575, 870, 410, RED, hw(T.outer - 0.1, M[5] + 0.35) * (1 - tf));
     const hk = hook(t);

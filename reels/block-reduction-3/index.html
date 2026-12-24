@@ -38,7 +38,7 @@ html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
 <audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="24" data-track-index="2" data-volume="1"></audio>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
-<script>window.__CFG = {"DUR":24,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"all":0.18,"snap":1.523,"hend":2.06,"wat":3,"par":3.67,"pare":5.1,"pick":5.4,"picke":7.89,"hov":8.15,"hove":10.94,"inner":11.24,"innere":14.17,"ser":14.47,"sere":15.5,"outer":15.8,"outere":19.27,"six":19.62,"five":20.71,"tf":21.84,"m1":4.4,"m2":6.99,"m3":9.94,"m4":13.47,"m5":14.8,"m6":18.57,"MD":0.8,"h0":0.4,"HR0":2.4,"HR1":2.8},"SEC":[[0,"ans"],[3.62,"c1"],[5.3500000000000005,"c2"],[11.19,"c3"],[14.42,"c4"],[15.75,"c5"],[19.57,"fin"]],"GEO":{"d":{"x":40,"y":255,"w":1000,"h":780},"p":{"x":40,"y":1045,"w":1000,"h":325}},"CAP":{"x":90,"y":1384,"w":900,"h":72},"CAPS":[["All of this...",0,0.839],["is just ONE block.",0.839,2.26],["Watch.",2.9,3.57],["Parallel paths add.",3.57,5.3],["Slide the takeoff",5.3,6.401],["point past that block,",6.401,8.05],["and H1 gets divided",8.05,9.665],["by G3 plus G4.",9.665,11.14],["The inner loop closes",11.14,12.494],["around G2 and that block.",12.494,14.37],["Series with G1.",14.37,15.7],["The outer loop closes",15.7,17.33],["with H1 over G3 plus G4.",17.33,19.47],["Six blocks.",19.52,20.54],["Five moves.",20.61,21.73],["One transfer function.",21.74,23.02]],"M":[4.4,6.99,9.94,13.47,14.8,18.57]};
+<script>window.__CFG = {"DUR":24,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"all":0.18,"snap":1.523,"hend":2.06,"wat":3,"par":3.67,"pare":5.1,"pick":5.4,"picke":7.89,"hov":8.15,"hove":10.94,"inner":11.24,"innere":14.17,"ser":14.47,"sere":15.5,"outer":15.8,"outere":19.27,"six":19.62,"five":20.61,"tf":21.74,"m1":4.4,"m2":6.99,"m3":9.94,"m4":13.47,"m5":14.8,"m6":18.57,"MD":0.8,"h0":0.4,"HR0":2.4,"HR1":2.8},"SEC":[[0,"ans"],[3.62,"c1"],[5.3500000000000005,"c2"],[11.19,"c3"],[14.42,"c4"],[15.75,"c5"],[19.57,"fin"]],"GEO":{"d":{"x":40,"y":255,"w":1000,"h":780},"p":{"x":40,"y":1045,"w":1000,"h":325}},"CAP":{"x":90,"y":1384,"w":900,"h":72},"CAPS":[["All of this...",0,0.839],["is just ONE block.",0.839,2.26],["Watch.",2.9,3.57],["Parallel paths add.",3.57,5.3],["Slide the takeoff",5.3,6.401],["point past that block,",6.401,8.05],["and H1 gets divided",8.05,9.665],["by G3 plus G4.",9.665,11.14],["The inner loop closes",11.14,12.494],["around G2 and that block.",12.494,14.37],["Series with G1.",14.37,15.7],["The outer loop closes",15.7,17.33],["with H1 over G3 plus G4.",17.33,19.47],["Six blocks.",19.52,20.51],["Five moves.",20.51,21.63],["One transfer function.",21.64,22.92]],"M":[4.4,6.99,9.94,13.47,14.8,18.57]};
 // Shared canvas helpers + header / banner / wash / drifting light for the light Liquid Glass reels (inlined into the page).
 // usage in anim.js:  const V = CV({ title, sub, titleSize, banner, stages, sheen });  ...  V.run((t) => { draw content using V.* });
 function CV(opt) {
@@ -257,7 +257,7 @@ function CV(opt) {
   const W = (pts, col = RED, arrow = true, dots = true) => ({ pts, col, arrow, dots });
   const base = () => ({
     boxes: { G1: bx(250, Y, BW, BH, "G₁"), G2: bx(465, Y, BW, BH, "G₂"), G3: bx(730, 470, BW, BH, "G₃"), G4: bx(730, 810, BW, BH, "G₄"), H1: bx(330, 900, BW, BH, "H₁", LINE, 54, PURPLE), H2: bx(640, 330, BW, BH, "H₂", LINE, 54, PURPLE) },
-    jns: { s1: jn(140, Y, [["+", -30, -38], ["−", 32, 46]]), s2: jn(360, Y, [["+", -30, -38], ["−", 32, -46]]), sp: jn(845, Y, [["+", 30, -40], ["+", 30, 50]]) },
+    jns: { s1: jn(140, Y, [["+", -30, -38], ["−", 32, 46]]), s2: jn(360, Y, [["+", 32, 48], ["−", 32, -46]]), sp: jn(845, Y, [["+", 30, -40], ["+", 30, 50]]) },
     dots: { x: [560, Y], sd: [610, Y], ct: [905, Y] },
     wires: { w0: W([[82, Y], [116, Y]]), w1: W([[164, Y], [200, Y]]), w2: W([[300, Y], [336, Y]]), w3: W([[384, Y], [415, Y]]), w4: W([[515, Y], [610, Y]]),
       g3a: W([[610, Y], [610, 470], [680, 470]]), g4a: W([[610, Y], [610, 810], [680, 810]]), g3b: W([[780, 470], [845, 470], [845, Y - 24]]), g4b: W([[780, 810], [845, 810], [845, Y + 24]]), w5: W([[869, Y], [950, Y]]),
@@ -318,6 +318,8 @@ function CV(opt) {
     flow(t);
     const jids = new Set([...Object.keys(A.jns), ...Object.keys(B.jns)]);
     jids.forEach((id) => { const a = A.jns[id], b = B.jns[id], j = a || b; junction(j.cx, j.cy, K * (a && b ? 1 : a ? 1 - seg(u, 0, 0.5) : seg(u, 0.5, 1)), j.signs); });
+    const dids = new Set([...Object.keys(A.dots), ...Object.keys(B.dots)]);
+    dids.forEach((id) => { const a = A.dots[id], b = B.dots[id]; if (a && b) dot(lerp(a[0], b[0], e), lerp(a[1], b[1], e), 9, LINE, K, 0); else if (a) dot(a[0], a[1], 9, LINE, K * (1 - seg(u, 0, 0.5)), 0); else dot(b[0], b[1], 9, LINE, K * seg(u, 0.5, 1), 0); });
     // blocks: sources slide to the merged block and fade, the new block grows in and its label appears after the sources are gone
     const bids = new Set([...Object.keys(A.boxes), ...Object.keys(B.boxes)]);
     const pop = 1 + 0.07 * Math.sin(Math.PI * clamp(u * 1.4));
@@ -336,8 +338,6 @@ function CV(opt) {
         const al = ez(seg(u, 0.45, 0.75)); drawBox(b, K * al, pop, seg(u, 0.65, 0.95), gl[id] || 0, 1);
       }
     });
-    const dids = new Set([...Object.keys(A.dots), ...Object.keys(B.dots)]);
-    dids.forEach((id) => { const a = A.dots[id], b = B.dots[id]; if (a && b) dot(lerp(a[0], b[0], e), lerp(a[1], b[1], e), 9, LINE, K, 0); else if (a) dot(a[0], a[1], 9, LINE, K * (1 - seg(u, 0, 0.5)), 0); else dot(b[0], b[1], 9, LINE, K * seg(u, 0.5, 1), 0); });
   }
   // ---- sequence: the six moves (u_k = linear progress of morph k)
   const mp = (t, k) => clamp((t - M[k]) / T.MD);
@@ -417,7 +417,7 @@ function CV(opt) {
     hl(595, 420, 290, 450, BLUE, hw(T.par - 0.1, M[0] + 0.35) * (1 - tf));
     hl(530, 570, 430, 140, BLUE, hw(T.pick - 0.1, M[1] + 0.35) * (1 - tf));
     hl(380, 815, 130, 170, PURPLE, 0);
-    hl(335, 285, 625, 430, RED, hw(T.inner - 0.1, M[3] + 0.35) * (1 - tf));
+    hl(310, 262, 650, 453, RED, hw(T.inner - 0.1, M[3] + 0.35) * (1 - tf));
     hl(195, 575, 680, 130, PURPLE, hw(T.ser - 0.1, M[4] + 0.35) * (1 - tf));
     hl(105, 575, 870, 410, RED, hw(T.outer - 0.1, M[5] + 0.35) * (1 - tf));
     const hk = hook(t);
