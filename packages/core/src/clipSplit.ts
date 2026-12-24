@@ -489,8 +489,6 @@ function stylesOutside(document: Document, copy: Element): Element[] {
   return styles;
 }
 
-/** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
- * the same @media) for just the selectors naming it, its animations playing on from the cut. */
 /** A delay left as written keeps its parts from playing on, which can leave another one as written too. */
 function settledParts(
   right: RightHalf,
@@ -507,6 +505,8 @@ function settledParts(
   return ownDelay.size > known ? settledParts(right, animating, delaying, ownDelay, plays) : parts;
 }
 
+/** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
+ * the same @media) for just the selectors naming it, its animations playing on from the cut. */
 function copyRules(
   document: Document,
   names: CopyNames,
