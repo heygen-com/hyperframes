@@ -112,7 +112,7 @@ interface ClaimOptions {
   targets?: readonly HistoryTarget[];
   coalesceKey?: string;
   idleMs?: number;
-  /** Holds one step open, whatever other files change, until an empty claim under its key; one at a time. */
+  /** Holds one step open whatever other files change; its host must end it, with an empty claim under its key. */
   whole?: boolean;
   /** Per path, the version (fileContentVersion) the claimer overwrote: earlier changes stay their writer's. */
   overwrote?: Readonly<Record<string, string>>;
@@ -571,7 +571,6 @@ class Engine {
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
-  /** The step a `whole` claim holds open. */
   step: { group: Group; key: string } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
@@ -1736,8 +1735,6 @@ class Engine {
     return { id: entry!.id };
   }
 
-  /** A claim that took nothing still ends a held claim under another key; the open step only one with no paths under
-   * its own. */
   async claimNothing(
     coalesceKey: string | undefined,
     paths: readonly string[],
@@ -1748,7 +1745,6 @@ class Engine {
     return step.group.changes.size ? { id: step.group.id } : null;
   }
 
-  /** Ends the held claim, unless paths were named under its own key; answers the entry it ended under that key. */
   async endClaim(
     coalesceKey: string | undefined,
     paths: readonly string[],
@@ -1760,7 +1756,6 @@ class Engine {
     return own && claimed.group.changes.size ? { id: claimed.group.id } : null;
   }
 
-  /** The entry a claim under `coalesceKey` goes on with, once all that comes before it is filed. */
   async heldOn(
     coalesceKey: string | undefined,
     taken: readonly HistoryFileChange[],
@@ -1808,7 +1803,6 @@ class Engine {
     }
   }
 
-  /** A change by anyone else that breaks what is held: any for a claim, one to its own files for the open step. */
   brokenElsewhere(step: boolean): boolean {
     if (!step) return this.pendingElsewhere();
     const elsewhere = [this.outside, ...this.windows].flatMap((group) => [
@@ -1968,7 +1962,6 @@ class Engine {
     if (!step) return;
     try {
       await this.commitOutsideBefore();
-      // Closed before it is filed, so filing it cannot end it again.
       this.step = null;
       await this.commit(step.group);
     } catch (error) {
@@ -1984,7 +1977,6 @@ class Engine {
     if (this.step?.group !== own && changes.some(follows)) await this.endStep();
   }
 
-  /** What stays pending when the step ends, so is filed after it. */
   outsideAfterStep(): Group | null {
     const after = [...(this.outside?.changes.values() ?? [])].filter(
       (change) => this.step?.group.changes.has(change.path) || this.mayBeSteps(change),
@@ -2031,7 +2023,6 @@ class Engine {
     return { id: randomUUID(), who, label, startedAt: this.now(), changes: new Map() };
   }
 
-  /** A timer's turn to file what others changed; what the open step may still claim waits for the next one. */
   async commitQuietly(): Promise<void> {
     if (!this.step) return this.commitOutside();
     await this.commitOutsideBefore();
@@ -2148,7 +2139,6 @@ class Engine {
     await this.commitPending();
   }
 
-  /** The same for a window, which leaves the open step open: its writer's entry comes after. */
   async settleBeforeWindow(): Promise<void> {
     if (!this.step) return this.settle();
     await this.sweep("every", Infinity, "all", "read");
@@ -2306,7 +2296,6 @@ class Engine {
     return this.endWindow(window);
   }
 
-  /** A clip saved during the turn that ends now, and not claimed yet, is not the turn's. */
   leaveToStep(window: Group): void {
     for (const change of [...window.changes.values()].filter((own) => this.mayBeSteps(own))) {
       window.changes.delete(change.path);
