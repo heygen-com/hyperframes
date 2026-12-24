@@ -39,19 +39,26 @@ export function duckKeyframes(
 ) {
   const base = finiteOr(baseVolume, 1);
   const ducked = round3(base * finiteOr(duck, 0.25));
+  const attackSeconds = finiteOr(attack, 0.15);
+  const releaseSeconds = finiteOr(release, 0.4);
   const keyframes = [];
-  for (const span of spans) {
+  spans.forEach((span, i) => {
+    const start = Math.max(0, finiteOr(span.start, 0));
+    const end = Math.max(start, finiteOr(span.end, 0));
+    // A ramp ends where the next one begins: one still running there would undo the next.
+    const gap = Math.max(0, finiteOr(spans[i + 1]?.start, Infinity) - end);
+    const restored = gap < releaseSeconds ? gap / releaseSeconds : 1;
     keyframes.push({
-      time: round3(Math.max(0, finiteOr(span.start, 0))),
+      time: round3(start),
       volume: ducked,
-      duration: round3(finiteOr(attack, 0.15)),
+      duration: round3(Math.min(attackSeconds, end - start)),
     });
     keyframes.push({
-      time: round3(Math.max(0, finiteOr(span.end, 0))),
-      volume: round3(base),
-      duration: round3(finiteOr(release, 0.4)),
+      time: round3(end),
+      volume: round3(ducked + (base - ducked) * restored),
+      duration: round3(releaseSeconds * restored),
     });
-  }
+  });
   return keyframes.sort((a, b) => a.time - b.time);
 }
 
