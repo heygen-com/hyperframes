@@ -855,10 +855,218 @@ describe("runtime entry", () => {
       },
     );
 
+    // Four cuts of one file, one after the other on one track, the playhead in the long third.
+    const cutsOfOneFile = async (
+      at: number,
+      userAgent: "safari" | "chrome" = "safari",
+      starts = ["0", "3", "6", "12"],
+      end = 15,
+    ) => {
+      spyLoad();
+      inPlayerFrame(userAgent);
+      const cuts = videos(mountRoot(), ...starts);
+      for (const [i, cut] of cuts.entries()) {
+        cut.setAttribute("src", "/source.mp4");
+        cut.dataset.trackIndex = "0";
+        cut.dataset.duration = String(Number(starts[i + 1] ?? end) - Number(starts[i]));
+      }
+      window.__timelines = { main: pausedTimeline(end) };
+      await evaluateRuntime();
+      for (const cut of cuts) if (armed(cut)[0]) setLoading(cut, 4, 1);
+      window.__player?.seek(at);
+      shows((cuts[2] ?? cuts[0])!);
+      for (const cut of cuts) if (armed(cut)[0]) setLoading(cut, 4, 1);
+      return cuts;
+    };
+    const setLoading = (cut: HTMLMediaElement, readyState: number, networkState: number) => {
+      Object.defineProperty(cut, "readyState", { value: readyState, configurable: true });
+      Object.defineProperty(cut, "networkState", { value: networkState, configurable: true });
+    };
+    // The next cut waits until the one on screen has its picture.
+    const shows = (cut: HTMLMediaElement) => {
+      Object.defineProperty(cut, "readyState", { value: 4, configurable: true });
+      cut.dispatchEvent(new Event("seeked"));
+    };
+
+    // fails without the fix: it was freed the moment it left the screen, so deleting the clip after it showed black.
+    it("keeps the clip before the one a paused player shows loaded, and only that one behind it", async () => {
+      const cuts = await cutsOfOneFile(11.5);
+      expect(armed(...cuts)).toEqual([false, true, true, true]);
+      window.__player?.seek(13);
+      shows(cuts[3]!);
+      expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
+
+    // Safari serves one file's requests in turn, so a load for the clip before would hold up the next take.
+    it("asks for the next take after a paused jump, never for a clip before that is not loaded", async () => {
+      const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
+      expect(armed(cuts[2]!)).toEqual([false]);
+      const preloads = new MutationObserver(() => {});
+      for (const cut of cuts) preloads.observe(cut, { attributeFilter: ["preload"] });
+      window.__player?.seek(9.5);
+      shows(cuts[3]!);
+      const asked = preloads
+        .takeRecords()
+        .map(({ target }) => target as HTMLMediaElement)
+        .filter((cut) => cut.preload !== "none")
+        .map((cut) => cuts.indexOf(cut));
+      expect([...new Set(asked)]).toEqual([3, 4]);
+      expect(armed(...cuts)).toEqual([false, false, false, true, true]);
+    });
+
+    it.each([
+      ["nothing", 0, 2, false],
+      ["its first picture", 2, 2, false],
+      ["enough to play through", 4, 2, false],
+      ["its first picture, and no request open", 2, 1, true],
+    ] as const)(
+      "after a paused jump in Safari a clip before that has loaded %s is kept only if it holds up nobody",
+      async (_what, readyState, networkState, kept) => {
+        const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
+        expect(armed(cuts[1]!)).toEqual([true]);
+        setLoading(cuts[1]!, readyState, networkState);
+        window.__player?.seek(7.5);
+        shows(cuts[2]!);
+        expect(armed(...cuts)).toEqual([false, kept, true, true, false]);
+      },
+    );
+
+    it("lets go of a clip that a second jump leaves before it has loaded anything", async () => {
+      const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
+      window.__player?.seek(7.5);
+      setLoading(cuts[2]!, 0, 2);
+      window.__player?.seek(10.5);
+      shows(cuts[3]!);
+      expect(armed(...cuts)).toEqual([false, false, false, true, true]);
+    });
+
+    it.each([
+      ["all", 3, 1, true],
+      ["a part", 2, 1, false],
+      ["all but the last bytes", 2.95, 2, false],
+    ] as const)(
+      "outside Safari keeps the clip before with %s of its file loaded only once no request is open",
+      async (_how, loaded, networkState, kept) => {
+        const cuts = await cutsOfOneFile(4, "chrome");
+        Object.defineProperty(cuts[1]!, "duration", { value: 3, configurable: true });
+        Object.defineProperty(cuts[1]!, "networkState", {
+          value: networkState,
+          configurable: true,
+        });
+        Object.defineProperty(cuts[1]!, "buffered", {
+          value: { length: 1, start: () => 0, end: () => loaded },
+          configurable: true,
+        });
+        window.__player?.seek(11.5);
+        shows(cuts[2]!);
+        expect(armed(...cuts)).toEqual([false, kept, true, true]);
+      },
+    );
+
+    // As in a browser, writing src clears the error.
+    const breaks = (cut: HTMLMediaElement) => {
+      let error: object | null = { code: 2 };
+      Object.defineProperty(cut, "readyState", { value: 0, configurable: true });
+      Object.defineProperty(cut, "error", { get: () => error, configurable: true });
+      const setAttribute = cut.setAttribute.bind(cut);
+      cut.setAttribute = (name, value) => {
+        if (name === "src") error = null;
+        setAttribute(name, value);
+      };
+      cut.dispatchEvent(new Event("error"));
+    };
+
+    it.each([
+      ["safari", "at once", []],
+      ["safari", "after steps that do not ask for it", [11.6, 11.7, 11.8, 11.9]],
+    ] as const)(
+      "in the player on %s a jump to a clip that failed while kept asks for it again, %s",
+      async (userAgent, _when, steps) => {
+        const cuts = await cutsOfOneFile(4, userAgent);
+        window.__player?.seek(11.5);
+        shows(cuts[2]!);
+        expect(armed(cuts[1]!)).toEqual([true]);
+        // The player asks for a freed clip by lifting its preload from none.
+        const preloads = new MutationObserver(() => {});
+        preloads.observe(cuts[1]!, { attributeFilter: ["preload"] });
+        const asked = () =>
+          preloads.takeRecords().length > 0 && cuts[1]!.getAttribute("preload") !== "none";
+        breaks(cuts[1]!);
+        preloads.takeRecords();
+        const askedAt = steps.filter((time) => {
+          window.__player?.seek(time);
+          shows(cuts[2]!);
+          return asked();
+        });
+        expect(askedAt).toEqual([]);
+        window.__player?.seek(5.9);
+        expect(asked()).toBe(true);
+      },
+    );
+
+    it.each(["safari", "chrome"] as const)(
+      "in the player on %s a clip that failed before it was left is freed, not kept",
+      async (userAgent) => {
+        const cuts = await cutsOfOneFile(4, userAgent);
+        breaks(cuts[1]!);
+        window.__player?.seek(11.5);
+        shows(cuts[2]!);
+        expect(armed(cuts[1]!)).toEqual([false]);
+      },
+    );
+
+    it("frees a clip that failed part way and still has its picture", async () => {
+      const cuts = await cutsOfOneFile(4);
+      Object.defineProperty(cuts[1]!, "error", { value: { code: 2 }, configurable: true });
+      window.__player?.seek(11.5);
+      shows(cuts[2]!);
+      expect(armed(cuts[1]!)).toEqual([false]);
+    });
+
+    it("leaves a clip alone that fails again while a jump lands on it", async () => {
+      const [before, after] = await cutsOfOneFile(4, "safari", ["0", "6"]);
+      window.__player?.seek(11.5);
+      shows(after!);
+      expect(armed(before!)).toEqual([true]);
+      breaks(before!);
+      after!.remove();
+      window.__player?.seek(5.9);
+      await Promise.resolve();
+      const requests = new MutationObserver(() => {});
+      requests.observe(before!, { attributeFilter: ["src"] });
+      breaks(before!);
+      expect(requests.takeRecords()).toEqual([]);
+      expect(before!.error).not.toBeNull();
+    });
+
+    it("keeps the clip before the last one at the end of the film", async () => {
+      const cuts = await cutsOfOneFile(11);
+      window.__player?.seek(15);
+      shows(cuts[3]!);
+      expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
+
+    it("counts a clip as left at a cut whose times do not add up exactly", async () => {
+      const cuts = await cutsOfOneFile(3.3, "safari", ["0", "1.1", "3.3"], 9);
+      cuts[1]!.dataset.duration = "2.2";
+      window.__player?.seek(1.5);
+      window.__player?.seek(3.3);
+      shows(cuts[2]!);
+      expect(armed(...cuts)).toEqual([false, true, true]);
+    });
+
+    it("frees the clip before the one on screen once the player plays", async () => {
+      stubPlayback();
+      const cuts = await cutsOfOneFile(11);
+      expect(armed(cuts[1]!)).toEqual([true]);
+      window.__player?.play();
+      window.__player?.seek(11.2, { keepPlaying: true });
+      expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
+
     const jump = (time: number, video: HTMLMediaElement) => {
       window.__player?.seek(time);
-      Object.defineProperty(video, "readyState", { value: 4, configurable: true });
-      video.dispatchEvent(new Event("seeked"));
+      shows(video);
     };
 
     // fails without the fix on safari: the jump freed the next clip, and the next step loaded it anew.

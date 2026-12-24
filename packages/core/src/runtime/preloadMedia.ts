@@ -127,7 +127,7 @@ export function stopMediaDownload(media: HTMLMediaElement): void {
   runtimeLoad(media);
 }
 
-function wholeFileBuffered(media: HTMLMediaElement): boolean {
+export function wholeFileBuffered(media: HTMLMediaElement): boolean {
   const { buffered, duration } = media;
   return (
     Number.isFinite(duration) &&

@@ -31,9 +31,11 @@ import {
   hidingNotPainted,
   prepareUpcomingMedia,
   releaseMedia,
+  isLongSource,
   lengthIsAuthored,
   silentVideoSection,
   stopMediaDownload,
+  wholeFileBuffered,
   waitsForHidingToPaint,
 } from "./preloadMedia";
 import {
@@ -3342,6 +3344,36 @@ export function initSandboxRuntimeModular(): void {
     nextTakes = { t, bound: metadataBoundMedia.size, clips };
     return clips;
   };
+  // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is
+  // black until the next seek. One at most, never while playing: each holds a connection and a decoder.
+  let clipBefore: { t: number; index: MediaClipIndex; el: HTMLMediaElement | null } | null = null;
+  const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
+    if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
+    if (mediaNearPlayhead.get(el) !== true || el.error || el.readyState < 2) return false;
+    // Kept only once loaded, never asked for: an open request holds up the clip a jump lands on and the next take.
+    if (el.networkState === HTMLMediaElement.NETWORK_LOADING) return false;
+    // Chrome and Firefox report no loading for a paused clip whose request is still open with unread bytes.
+    if (isWebKit() ? isLongSource(el) : !wholeFileBuffered(el)) return false;
+    const index = resolveMediaClipIndex(compositionTimingRevision);
+    if (clipBefore?.t !== t || clipBefore.index !== index) {
+      const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
+      const isShown = ({ start, end }: RuntimeMediaClip) =>
+        isClipOnScreenAt(t, start, end, state.canonicalFps, duration);
+      const trackOf = (clip: RuntimeMediaClip) => parseAuthoredTrack(clip.el, Number.NaN);
+      const shown = index.clips.filter((clip) => isShown(clip) && isVideoElement(clip.el));
+      const before = [...index.byEnd]
+        .reverse()
+        .find(
+          (clip) =>
+            clip.start < t &&
+            !isShown(clip) &&
+            isVideoElement(clip.el) &&
+            shown.some((on) => trackOf(on) === trackOf(clip) && hostOf(on.el) === hostOf(clip.el)),
+        );
+      clipBefore = { t, index, el: before?.el ?? null };
+    }
+    return clipBefore.el === el;
+  };
   // Unskipped while within the window on either side of the playhead, so a step or shuttle back
   // across a cut finds the clip it left still loaded; the edge checks catch a clip shorter than it.
   const dueSoon = (
@@ -3633,6 +3665,16 @@ export function initSandboxRuntimeModular(): void {
       else startPrefetch(el);
     }
   };
+  const freeFailedClipBefore = ({ target }: Event) => {
+    if (!clipBefore?.el || target !== clipBefore.el || playingOrHeldForData()) return;
+    // A jump may be landing on it.
+    if (previewSeek?.time !== undefined || clipBefore.t !== clock.now()) return;
+    preloadNearPlayhead(clipBefore.el, false, false, clipBefore.t, false);
+  };
+  document.addEventListener("error", freeFailedClipBefore, true);
+  runtimeCleanupCallbacks.push(() =>
+    document.removeEventListener("error", freeFailedClipBefore, true),
+  );
   const hasVisibleVideoPicture = (el: HTMLMediaElement): boolean =>
     isVideoElement(el) &&
     visibilityDecided.get(el) === true &&
@@ -3652,6 +3694,7 @@ export function initSandboxRuntimeModular(): void {
           (loadsAhead &&
             (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
               hasVisibleVideoPicture(el) ||
+              isClipBefore(el, time) ||
               (playerFrame && !failedToLoad(el) && nextTakeClips(time).has(el))))
         )
           continue;
@@ -3873,7 +3916,7 @@ export function initSandboxRuntimeModular(): void {
           isVisibleNow,
           loadsAhead &&
             (playerFrame
-              ? nextTakeClips(currentTime).has(rawNode)
+              ? nextTakeClips(currentTime).has(rawNode) || isClipBefore(rawNode, currentTime)
               : upcoming || mediaStaysDue(rawNode, visibleAt, currentTime)),
           currentTime,
           loadsAhead && dueAtLoopStart(rawNode, visibleAt),
@@ -3994,6 +4037,7 @@ export function initSandboxRuntimeModular(): void {
   // boundaries crossed in between.
   let lastSyncedMediaTimeSeconds: number | null = null;
   let mediaClipsInWindow: RuntimeMediaClip[] = [];
+  let syncedClipIndex: MediaClipIndex | null = null;
   // Clips due now that could not play: every track holds until they can, so none runs on alone.
 
   // The one definition of "media the transport drives": timed itself, or hosted
@@ -4053,10 +4097,6 @@ export function initSandboxRuntimeModular(): void {
       byStart: [...clips].sort((a, b) => a.start - b.start),
       byEnd: [...clips].sort((a, b) => a.end - b.end),
     };
-    // The windows moved, so what the sweep remembers being in-window is about
-    // clips that no longer describe this composition. Reseed on the next pass.
-    lastSyncedMediaTimeSeconds = null;
-    mediaClipsInWindow = [];
     return mediaClipIndex;
   };
 
@@ -4285,6 +4325,13 @@ export function initSandboxRuntimeModular(): void {
       if (onlyReloaded) return buildRuntimeMediaCache([onlyReloaded]).mediaClips;
       if (!indexed) return buildRuntimeMediaCache().mediaClips;
       const index = resolveMediaClipIndex(timingRevision);
+      if (index !== syncedClipIndex) {
+        // The windows moved, so what the sweep remembers being in-window is about
+        // clips that no longer describe this composition. Reseed on this pass.
+        syncedClipIndex = index;
+        lastSyncedMediaTimeSeconds = null;
+        mediaClipsInWindow = [];
+      }
       // Windows come from the index, but every field handed to `syncRuntimeMedia`
       // is re-read here: `el.duration` is reset by any `el.load()` the retry path
       // made last pass, and a cached copy of it would be exactly the stale

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PLAYER_FRAME_ATTR } from "../studioPreviewMark";
 import { mediaElementTime } from "./mediaClock";
 import type { RuntimeTimelineLike } from "./types";
 import {
@@ -17,16 +18,23 @@ import {
  * below a comparison of the indexed path against the full-visit path, rather
  * than a comparison of two differently-configured runtimes.
  */
-const mediaSpy = vi.hoisted(() => ({ visits: [] as number[], disableNarrowing: false }));
+const mediaSpy = vi.hoisted(() => ({
+  visits: [] as number[],
+  resolved: 0,
+  disableNarrowing: false,
+}));
 
 vi.mock("./media", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./media")>();
   return {
     ...actual,
-    refreshRuntimeMediaCache: (params?: Parameters<typeof actual.refreshRuntimeMediaCache>[0]) =>
-      actual.refreshRuntimeMediaCache(
+    refreshRuntimeMediaCache: (params?: Parameters<typeof actual.refreshRuntimeMediaCache>[0]) => {
+      const cache = actual.refreshRuntimeMediaCache(
         mediaSpy.disableNarrowing && params ? { ...params, elements: undefined } : params,
-      ),
+      );
+      mediaSpy.resolved += cache.mediaClips.length;
+      return cache;
+    },
     syncRuntimeMedia: (params: Parameters<typeof actual.syncRuntimeMedia>[0]) => {
       mediaSpy.visits.push(params.clips.length);
       return actual.syncRuntimeMedia(params);
@@ -82,6 +90,8 @@ describe("per-seek media clip index", () => {
 
   afterEach(() => {
     window.__hfRuntimeTeardown?.();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     window.requestAnimationFrame = originalRequestAnimationFrame;
     window.cancelAnimationFrame = originalCancelAnimationFrame;
     document.body.innerHTML = "";
@@ -122,6 +132,24 @@ describe("per-seek media clip index", () => {
     // A ceiling too: within one frame at t=3.0 only the clip covering [3,4) is
     // in window and no boundary is crossed, so this is the active set alone.
     expect(many).toBeLessThanOrEqual(2);
+  });
+
+  it("works out no clip windows anew to find the clip before the playhead", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+    );
+    const frame = document.createElement("iframe");
+    frame.setAttribute(PLAYER_FRAME_ATTR, "");
+    vi.stubGlobal("frameElement", frame);
+    const [clips, steps] = [32, 10];
+    mountClips(clips);
+    for (const video of document.querySelectorAll("video")) video.dataset.trackIndex = "0";
+    initSandboxRuntimeModular();
+    window.__player!.seek(3.0);
+    mediaSpy.resolved = 0;
+    for (let step = 1; step <= steps; step += 1) window.__player!.seek(3.0 + step / 30);
+    // A paused step in a player works out every window five times; a sixth would be this search.
+    expect(mediaSpy.resolved).toBeLessThan(6 * clips * steps);
   });
 
   it("still visits every clip whose window a long jump crosses", () => {
