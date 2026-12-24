@@ -48,11 +48,14 @@ import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek, HELD_VIDEO_ATTR } from "./previewSeek";
 import {
+  copyLeavingPicture,
   createPausedVideoFrames,
   createPausedPictures,
   createRevealBacking,
   getPausedVideoFrame,
   releasePausedVideoFrame,
+  type ReleasePicture,
+  reportsSeekedBeforePainting,
 } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
 import {
@@ -3801,6 +3804,14 @@ export function initSandboxRuntimeModular(): void {
           revealedByPlayback.push(rawNode);
         shownVideos.add(rawNode);
       }
+      if (
+        !isVisibleNow &&
+        isVideoElement(rawNode) &&
+        visibilityDecided.get(rawNode) === true &&
+        coversCuts() &&
+        clock.isPlaying()
+      )
+        leftByPlayback.push(copyLeavingPicture(rawNode));
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
@@ -3893,6 +3904,13 @@ export function initSandboxRuntimeModular(): void {
   const revealBacking = createRevealBacking();
   runtimeCleanupCallbacks.push(revealBacking.clear);
   let revealedByPlayback: HTMLVideoElement[] = [];
+  let leftByPlayback: (ReleasePicture | null)[] = [];
+  const coversCuts = () =>
+    playerFrame &&
+    !studioPreview &&
+    reportsSeekedBeforePainting() &&
+    !state.nativeMediaSyncDisabled &&
+    !isExportRenderDrivingFrames();
 
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
   // visibility pass: every node costs 2 x (1 + ancestor depth) resolves, and
@@ -3906,9 +3924,12 @@ export function initSandboxRuntimeModular(): void {
   ) =>
     withTimingResolver(() => {
       revealedByPlayback = [];
+      leftByPlayback = [];
       applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds);
       revealBacking.sync();
-      if (revealedByPlayback.length > 0) backRevealedVideos(revealedByPlayback);
+      const left = leftByPlayback.filter((release) => release !== null);
+      if (revealedByPlayback.length > 0) backRevealedVideos(revealedByPlayback, left);
+      else for (const release of left) release();
     });
 
   // Images a seek to `time` would reveal undecoded: skipped with their hidden clip, or still loading.
@@ -5466,16 +5487,18 @@ export function initSandboxRuntimeModular(): void {
         .filter(isVideoElement),
     );
   };
-  const backRevealedVideos = (videos: HTMLVideoElement[]) => {
+  const backRevealedVideos = (videos: HTMLVideoElement[], left: ReleasePicture[]) => {
     if (
       !playerFrame ||
       studioPreview ||
       state.nativeMediaSyncDisabled ||
       isExportRenderDrivingFrames() ||
       window.__HF_EXPORT_RENDER_SEEK_CONFIG
-    )
+    ) {
+      for (const release of left) release();
       return;
-    revealBacking.back(videos);
+    }
+    revealBacking.back(videos, left);
   };
   runtimeCleanupCallbacks.push(pausedPictures.clear);
 
@@ -5668,6 +5691,14 @@ export function initSandboxRuntimeModular(): void {
     },
     clearReveal: revealBacking.clear,
     onReveal: backRevealedVideos,
+    copyLeaving: (leaving) =>
+      coversCuts()
+        ? previewVideoClipsAt(state.currentTime)
+            .map(({ el }) => el)
+            .filter((el): el is HTMLVideoElement => isVideoElement(el) && leaving(el))
+            .map(copyLeavingPicture)
+            .filter((release) => release !== null)
+        : [],
   });
 
   const returnsToShownVideo = (time: number) =>

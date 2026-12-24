@@ -311,13 +311,54 @@ function positionBacking(
   canvas.style.boxShadow = "none";
 }
 
+export type ReleasePicture = () => void;
+
+export const reportsSeekedBeforePainting = isWebKit;
+
+export function copyLeavingPicture(video: HTMLVideoElement): ReleasePicture | null {
+  const css = opaqueSnapshotStyle(video);
+  if (!css || !hasFrame(video)) return null;
+  const canvas = drawNativeFrame(video, false);
+  if (!canvas) return null;
+  markFrameCanvas(canvas);
+  positionFrame(video, canvas, css);
+  return () => {
+    canvas.remove();
+    canvas.width = canvas.height = 0;
+  };
+}
+
 const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
 export function createRevealBacking() {
   const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
+  let uncover = () => {};
   const clear = (only?: (video: HTMLVideoElement) => boolean) => {
+    if (!only) uncover();
     for (const [video, entry] of [...active]) if (!only || only(video)) entry.release();
+  };
+  const coverUntilPainted = (videos: HTMLVideoElement[], left: ReleasePicture[]) => {
+    uncover();
+    const unpainted = new Map<HTMLVideoElement, number | undefined>();
+    let rafId: number | undefined;
+    const release = () => {
+      uncover = () => {};
+      wallClearTimeout(capTimer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      for (const [video, id] of unpainted)
+        if (id !== undefined) video.cancelVideoFrameCallback?.(id);
+      for (const releasePicture of left) releasePicture();
+    };
+    const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    uncover = release;
+    for (const video of videos) {
+      const painted = () => {
+        unpainted.delete(video);
+        if (unpainted.size === 0) rafId = requestAnimationFrame(release);
+      };
+      unpainted.set(video, video.requestVideoFrameCallback?.(painted));
+    }
   };
   const sync = () => {
     if (active.size === 0) return;
@@ -379,8 +420,9 @@ export function createRevealBacking() {
     };
     rafId = requestAnimationFrame(step);
   };
-  const back = (videos: HTMLVideoElement[]) => {
+  const back = (videos: HTMLVideoElement[], left: ReleasePicture[] = []) => {
     clear((video) => videos.includes(video));
+    if (left.length > 0) coverUntilPainted(videos, left);
     if (!isChromium()) return;
     for (const video of videos) backVideo(video);
   };
