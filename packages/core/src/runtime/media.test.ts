@@ -2866,8 +2866,8 @@ describe("syncRuntimeMedia", () => {
         const { clip, el, present } = reportingVideo();
         el.currentTime = 1;
         tick(clip, 1);
-        for (const shown of [8.9, 8.98, 9.9167]) {
-          present(shown); // the long step at 8.98 is not the cadence at the end
+        for (const shown of [8.9, 8.99, 9.9167]) {
+          present(shown); // the long step at 8.99 is not the cadence at the end
           el.currentTime = 1;
         }
         expect(el.pause).not.toHaveBeenCalled();
