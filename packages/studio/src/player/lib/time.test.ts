@@ -105,10 +105,17 @@ describe("frame helpers", () => {
     ]);
   });
 
-  it("counts to the total at the end of a film that ends inside a frame", () => {
-    expect(formatFrameTime(5.02, 5.02, 30)).toBe("151f / 151f");
-    expect(formatFrameTime(10, 10, 29.97)).toBe("300f / 300f");
-  });
+  it.each([
+    [5.02, 30, "150f / 150f", "149f / 150f"],
+    [10, 29.97, "299f / 299f", "298f / 299f"],
+    [10, 30, "300f / 300f", "299f / 300f"],
+  ])(
+    "reaches the total at the end of %s s at %s fps, one step back is one less",
+    (end, fps, last, before) => {
+      expect(formatFrameTime(end, end, fps)).toBe(last);
+      expect(formatFrameTime(stepFrameTime(end, -1, fps), end, fps)).toBe(before);
+    },
+  );
 
   it("clamps frame stepping at zero", () => {
     expect(stepFrameTime(0, -1, 30)).toBe(0);
