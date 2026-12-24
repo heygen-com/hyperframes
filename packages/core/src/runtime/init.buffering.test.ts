@@ -545,6 +545,26 @@ it("a held clip whose player sleeps with its file buffered is sought to its own 
   expect(window.__player!.getTime()).toBeGreaterThan(0.3);
 });
 
+it("a held clip that says it has nothing is woken while its file still arrives, once", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  const arrives = (seconds: number) => {
+    for (let i = 0; i < seconds * 10; i++) {
+      voiceReady.bufferedTo! += 0.1;
+      playFor(0.1);
+    }
+  };
+
+  arrives(0.4);
+  expect(seeks).toEqual([]);
+  arrives(3);
+  expect(seeks).toHaveLength(1);
+  voiceReady.value = 4;
+  arrives(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
 it("a held clip is sought to its own time once per hold, then given up on as before", () => {
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);
