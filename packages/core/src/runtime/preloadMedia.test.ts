@@ -38,6 +38,8 @@ function videoReading(state: { networkState: number; readyState?: number; code?:
   return video;
 }
 
+const SAFARI = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
+
 describe("a video the render replaces with extracted frames", () => {
   const ids = window as Window & { __HF_RENDER_FRAME_VIDEO_IDS?: readonly string[] };
   afterEach(() => delete ids.__HF_RENDER_FRAME_VIDEO_IDS);
@@ -320,7 +322,6 @@ describe("prefetching an upcoming clip", () => {
   const CHROME = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36";
   const EDGE = `${CHROME} Edg/120.0`;
   const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
-  const SAFARI = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
   const ANDROID_CHROME =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
   const IOS_CHROME =
@@ -388,6 +389,32 @@ describe("preparing upcoming video playback", () => {
     expect(element.currentTime).toBe(mediaElementTime(6));
     element.remove();
   });
+
+  // #10220: fails without the fix, as WebKit never ends a seek to within 0.1 s behind what is loaded.
+  it.each([
+    ["Safari", SAFARI, 5.95, false],
+    ["Safari", SAFARI, 5.5, true],
+    ["Safari", SAFARI, 7, true],
+    [
+      "Chrome",
+      "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+      5.95,
+      true,
+    ],
+  ])(
+    "%s (%s), loaded to %d s, moves the clip to second 6 at once: %s",
+    (_, agent, loadedTo, moves) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+      const element = video();
+      Object.defineProperty(element, "buffered", {
+        value: { length: 1, start: () => 0, end: () => loadedTo },
+      });
+      prepareUpcomingMedia(element, () => true);
+      element.dispatchEvent(new Event("loadedmetadata"));
+      expect(element.currentTime).toBe(moves ? mediaElementTime(6) : 0);
+      element.remove();
+    },
+  );
 
   it("cancels preparation when the clip leaves the preload window", () => {
     const element = video();

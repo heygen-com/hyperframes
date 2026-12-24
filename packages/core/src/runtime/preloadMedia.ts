@@ -13,7 +13,7 @@ import { defersMedia } from "./timedClipHide";
 import { capturePageIn, inPlayerFrame, servedToStudio } from "../studioPreviewMark";
 import { swallow } from "./diagnostics";
 import { runtimeLoad } from "./runtimeLoad";
-import { isChromium, isWebKit, seekMediaElement } from "./mediaClock";
+import { isChromium, isWebKit, mediaElementTime, seekMediaElement } from "./mediaClock";
 import { setRuntimePreload } from "./runtimeAttributes";
 
 const MEDIA_EDGE_SECONDS = 0.1;
@@ -85,6 +85,12 @@ export function waitsForHidingToPaint(media: HTMLMediaElement): boolean {
   return !nothingIsPainted && hidingNotPainted.has(media);
 }
 
+const webKitNeverEndsASeekTo = (time: number, { buffered }: HTMLMediaElement): boolean =>
+  isWebKit() &&
+  Array.from({ length: buffered.length }, (_, i) => time - buffered.end(i)).some(
+    (past) => past > 0 && past <= MEDIA_EDGE_SECONDS,
+  );
+
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
   cancelPlaybackStart(media);
   if (isRenderFrameVideo(media)) return;
@@ -92,6 +98,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
     if (!media.isConnected || !media.paused || media.seeking || !isUpcoming()) return;
     const start = readMediaStart(media);
     if (Math.abs(media.currentTime - start) <= 0.02) return;
+    if (webKitNeverEndsASeekTo(mediaElementTime(start), media)) return;
     try {
       seekMediaElement(media, start);
     } catch (error) {
