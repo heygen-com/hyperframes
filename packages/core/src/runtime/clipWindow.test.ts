@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { durationToFrameCount } from "../fps";
 import { isClipOnScreenAt, isClipVisibleAt, isInClipWindow } from "./clipWindow";
 
 describe("isInClipWindow", () => {
@@ -63,6 +64,31 @@ describe("isClipOnScreenAt", () => {
     ["half a frame", 5, 4.985],
   ])("rests on a last clip written %s short of the film, as the export does", (_, film, end) => {
     expect(isClipOnScreenAt(film, 0, end, 30, film)).toBe(true);
+  });
+
+  it.each([
+    [8, 1.0002, 1.0001],
+    [12, 1.0001, 1],
+    [15, 1.0668, 1.0667],
+  ])("keeps the last clip on the last exported frame at %s fps", (fps, film, end) => {
+    const lastExportedFrame = (durationToFrameCount(film, fps) - 1) / fps;
+    expect(isClipOnScreenAt(lastExportedFrame, 0, end, fps, film)).toBe(true);
+    expect(isClipOnScreenAt(film, 0, end, fps, film)).toBe(true);
+  });
+
+  it("cuts a clip at its end in the motion blur of the last frame while the film still runs", () => {
+    const blurSamples = [-0.25, 0, 0.05, 0.25].map((frames) => (149 + frames) / 30);
+    expect(blurSamples.map((t) => isClipOnScreenAt(t, 0, 4.97, 30, 5))).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(isClipOnScreenAt(blurSamples[3]!, 4.97, 5, 30, 5)).toBe(true);
+  });
+
+  it("rests on the last exported frame in motion blur that reaches past the film", () => {
+    expect(isClipOnScreenAt(149.25 / 30, 0, 4.968, 30, 4.97)).toBe(true);
   });
 
   it("still hides a clip that ends a real frame before the film", () => {
