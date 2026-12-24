@@ -34,6 +34,7 @@ import {
   lengthIsAuthored,
   silentVideoSection,
   stopMediaDownload,
+  waitsForHidingToPaint,
 } from "./preloadMedia";
 import {
   heldByMedia,
@@ -3382,7 +3383,7 @@ export function initSandboxRuntimeModular(): void {
   const armedFrom = new WeakSet<HTMLMediaElement>();
   const approachingMedia = new WeakSet<HTMLMediaElement>();
   const prepareInWindow = (el: HTMLMediaElement) => {
-    if (hidingNotPainted.has(el)) return;
+    if (waitsForHidingToPaint(el)) return;
     prepareUpcomingMedia(
       el,
       () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),

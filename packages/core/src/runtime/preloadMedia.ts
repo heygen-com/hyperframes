@@ -80,6 +80,11 @@ function cancelPlaybackStart(media: HTMLMediaElement): void {
 
 export const hidingNotPainted = new WeakMap<HTMLMediaElement, object>();
 
+export function waitsForHidingToPaint(media: HTMLMediaElement): boolean {
+  const nothingIsPainted = document.visibilityState === "hidden";
+  return !nothingIsPainted && hidingNotPainted.has(media);
+}
+
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
   cancelPlaybackStart(media);
   if (isRenderFrameVideo(media)) return;

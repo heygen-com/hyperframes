@@ -1312,6 +1312,18 @@ describe("runtime entry", () => {
       expect(loadsOf(next)).toEqual([0]);
     });
 
+    it("prepares a split at once in a background tab, where no frame is drawn", async () => {
+      servePreview();
+      const [, next] = videos(mountRoot(), "0", "2");
+      next.setAttribute("data-media-start", "6");
+      Object.defineProperty(next, "readyState", { value: 4 });
+      await evaluateRuntime();
+      window.__player?.seek(3.5);
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      window.__player?.seek(0);
+      expect(next.currentTime).toBe(mediaElementTime(6));
+    });
+
     it("arms the next clip on a clip's track when it starts playing, and nothing else", async () => {
       spyLoad();
       servePreview();
