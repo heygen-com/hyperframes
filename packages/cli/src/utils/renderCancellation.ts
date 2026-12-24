@@ -27,6 +27,7 @@ export interface RenderCancellationScopeOptions {
   parentPollIntervalMs?: number;
   platform?: NodeJS.Platform;
   detached?: boolean;
+  ownerPid?: number;
 }
 
 export interface RenderCancellationScope {
@@ -85,6 +86,24 @@ function captureAncestors(
   return ancestors;
 }
 
+function namedOwner(detached: boolean, named: number | undefined): number | undefined {
+  if (detached) return undefined;
+  if (named !== undefined) return named;
+  const pid = Number(process.env.HYPERFRAMES_RENDER_OWNER_PID);
+  return Number.isInteger(pid) && pid > 1 ? pid : undefined;
+}
+
+function upToOwner(
+  ancestors: RenderAncestor[],
+  owner: number | undefined,
+  identityOf: (pid: number) => string | null,
+): RenderAncestor[] {
+  if (owner === undefined) return ancestors;
+  const at = ancestors.findIndex((ancestor) => ancestor.pid === owner);
+  if (at >= 0) return ancestors.slice(0, at + 1);
+  return [...ancestors, { pid: owner, identity: identityOf(owner) ?? "" }];
+}
+
 const isAliveOnWindows = (pid: number): boolean =>
   pid === startingParent ? startingParentAlive() : processIsAlive(pid);
 
@@ -129,13 +148,18 @@ export function createRenderCancellationScope(
   };
 
   const detached = options.detached ?? process.env.HYPERFRAMES_RENDER_DETACHED === "1";
+  const owner = namedOwner(detached, options.ownerPid);
   const signalHandlers = installSignalHandlers(detached, signalTarget, abort);
   setHostHandlesSigint(true);
   const lookupIdentity = options.identity ?? processIdentity;
   const platform = options.platform ?? process.platform;
   const isAlive = options.isAlive ?? (platform === "win32" ? isAliveOnWindows : processIsAlive);
   const pid = options.pid ?? process.pid;
-  const ancestors = captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive);
+  const ancestors = upToOwner(
+    captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive),
+    owner,
+    platform === "linux" ? lookupIdentity : () => null,
+  );
   const checkAncestorLiveness = (): boolean => {
     for (const ancestor of ancestors) {
       if (!isAlive(ancestor.pid)) {
@@ -150,7 +174,7 @@ export function createRenderCancellationScope(
     if (platform !== "linux") return;
     for (const ancestor of ancestors) {
       const currentIdentity = lookupIdentity(ancestor.pid);
-      if (currentIdentity !== null && currentIdentity !== ancestor.identity) {
+      if (ancestor.identity && currentIdentity && currentIdentity !== ancestor.identity) {
         abort("render_cancelled_parent_exited");
         return;
       }

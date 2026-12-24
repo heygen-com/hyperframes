@@ -333,6 +333,7 @@ function spawnDetachedPreview(
         stdio: ["ignore", logFd, logFd],
         env: {
           ...projectEnvForChild(),
+          HYPERFRAMES_RENDER_OWNER_PID: undefined,
           ...(dependencies.projectName && {
             [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName,
             [PREVIEW_PROJECT_DIR_ENV]: projectDir,
