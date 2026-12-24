@@ -6977,7 +6977,6 @@ export function initSandboxRuntimeModular(): void {
       return;
     hold.askedToLoad = true;
     runtimeLoad(el);
-    // After load(): before it, this alone starts the download that load() then throws away.
     setRuntimePreload(el, "auto");
   };
 
