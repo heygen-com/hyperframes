@@ -155,6 +155,18 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
       cancellation.dispose();
     });
 
+    it("keeps a detached render running when the named process exits", () => {
+      const cancellation = createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        detached: true,
+        isAlive: () => false,
+        ownerPid: 50,
+      });
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      cancellation.dispose();
+    });
+
     it("stops a render whose named process was gone before it started", () => {
       const cancellation = open(77, new Set([77]));
       cancellation.checkAncestors();

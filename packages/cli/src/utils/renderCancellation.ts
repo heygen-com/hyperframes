@@ -87,7 +87,8 @@ function captureAncestors(
 }
 
 function namedOwner(detached: boolean, named: number | undefined): number | undefined {
-  if (detached || named !== undefined) return detached ? undefined : named;
+  if (detached) return undefined;
+  if (named !== undefined) return named;
   const pid = Number(process.env.HYPERFRAMES_RENDER_OWNER_PID);
   return Number.isInteger(pid) && pid > 1 ? pid : undefined;
 }
