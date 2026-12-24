@@ -188,7 +188,7 @@ export function flushSync(): void {
   if (payload == null) return;
   eventQueue = [];
   if (process.platform === "win32") {
-    if (!fetchGoesThroughEnvProxy()) sendBeforeExit(`${POSTHOG_HOST}/batch/`, payload, END_WAIT_MS);
+    if (reached) sendBeforeExit(`${POSTHOG_HOST}/batch/`, reached, payload, END_WAIT_MS);
     return;
   }
 
@@ -216,6 +216,7 @@ export function flushSync(): void {
 }
 
 const END_WAIT_MS = 300;
+let reached: string | undefined;
 let sendSoon: (() => void) | undefined;
 
 /**
@@ -224,6 +225,7 @@ let sendSoon: (() => void) | undefined;
  */
 export function sendWhileRunning(): () => Promise<void> {
   if (process.platform !== "win32") return async () => {};
+  reached = undefined;
   const stop = new AbortController();
   const connection = new Agent({ keepAlive: true, maxSockets: 1 });
   let sending: Promise<void> | undefined;
@@ -271,6 +273,7 @@ function post(body: string, signal: AbortSignal, agent: Agent | false): Promise<
     };
     const options = { method: "POST", headers, agent, signal, timeout: FLUSH_TIMEOUT_MS };
     const sending = request(`${POSTHOG_HOST}/batch/`, options, (response) => {
+      reached = response.socket.remoteAddress;
       response.resume().once("end", resolve).once("error", reject);
     });
     sending.once("timeout", () => sending.destroy(new Error("no answer")));

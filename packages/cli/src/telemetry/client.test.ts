@@ -34,7 +34,7 @@ vi.mock("./config.js", () => ({
 }));
 
 const atExit = vi.hoisted(() => ({
-  send: vi.fn<(url: string, body: string, ms: number) => void>(),
+  send: vi.fn<(url: string, address: string, body: string, ms: number) => void>(),
 }));
 vi.mock("./sendBeforeExit.js", () => ({ sendBeforeExit: atExit.send }));
 
@@ -59,7 +59,10 @@ vi.mock("node:https", () => ({
       end: (body: string) => {
         if (options.signal.aborted) return end();
         posts.bodies.push(body);
-        if (posts.answers) answer(new PassThrough().end() as unknown as PassThrough);
+        const reply = Object.assign(new PassThrough(), {
+          socket: { remoteAddress: "203.0.113.7" },
+        });
+        if (posts.answers) answer(reply.end());
         return end();
       },
     });
@@ -400,16 +403,30 @@ describe("telemetry queue delivery", () => {
       expect(posts.bodies).toHaveLength(1);
     });
 
-    it("sends what is left when the process exits without an end, a crash or a closed pipe", () => {
+    it("sends what is left when the process exits without an end, to the address it has reached", async () => {
+      stop = sendWhileRunning();
+      trackEvent("cli_command", { command: "render" });
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["render"]));
+      await new Promise((resolve) => setImmediate(resolve));
       trackEvent("cli_error", { command: "render" });
       flushSync();
-      const [url, body, atMostMs] = atExit.send.mock.calls[0]!;
+      const [url, address, body, atMostMs] = atExit.send.mock.calls[0]!;
       expect(url).toMatch(/^https:.*\/batch\/$/);
-      expect(JSON.parse(body).batch[0].event).toBe("cli_error");
+      expect(address).toBe("203.0.113.7");
+      expect(JSON.parse(body).batch.at(-1).event).toBe("cli_error");
       expect(atMostMs).toBeLessThanOrEqual(300);
       expect(spawnMock).not.toHaveBeenCalled();
       flushSync();
       expect(atExit.send).toHaveBeenCalledOnce();
+    });
+
+    it("sends nothing at the exit when no address was reached, as where the name is blocked", async () => {
+      posts.answers = false;
+      stop = sendWhileRunning();
+      trackEvent("cli_error", { command: "render" });
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
+      flushSync();
+      expect(atExit.send).not.toHaveBeenCalled();
     });
 
     it("tries again with the next event after a failed request", async () => {

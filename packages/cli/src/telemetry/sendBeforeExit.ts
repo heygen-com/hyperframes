@@ -1,11 +1,11 @@
 import { Worker } from "node:worker_threads";
 
-// Not the system's name lookup: one that hangs holds even `process.exit`.
+// `address` is one this process has reached, so a name that is blocked on this computer stays blocked here.
 const SENDER = `
-const { workerData: { url, body, done } } = require("node:worker_threads");
-const { Resolver } = require("node:dns");
+const { workerData: { url, address, body, done } } = require("node:worker_threads");
+const { isIP } = require("node:net");
 const finish = () => { Atomics.store(new Int32Array(done), 0, 1); Atomics.notify(new Int32Array(done), 0); };
-const lookup = (host, _options, answer) => new Resolver({ tries: 1 }).resolve4(host, (error, found) => answer(error, found?.[0], 4));
+const lookup = (_host, _options, answer) => answer(null, address, isIP(address));
 const headers = { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) };
 require(url.startsWith("https:") ? "node:https" : "node:http")
   .request(url, { method: "POST", headers, agent: false, lookup, autoSelectFamily: false }, (reply) => reply.resume().once("close", finish))
@@ -14,10 +14,11 @@ require(url.startsWith("https:") ? "node:https" : "node:http")
 `;
 
 /** Sends from a thread while this one stands still: a run that is over does, prints and writes nothing more. */
-export function sendBeforeExit(url: string, body: string, atMostMs: number): void {
+export function sendBeforeExit(url: string, address: string, body: string, atMostMs: number): void {
   const done = new SharedArrayBuffer(4);
   try {
-    const sender = new Worker(SENDER, { eval: true, workerData: { url, body, done } });
+    const workerData = { url, address, body, done };
+    const sender = new Worker(SENDER, { eval: true, workerData, execArgv: [] });
     sender.on("error", () => {});
     sender.unref();
     Atomics.wait(new Int32Array(done), 0, 0, atMostMs);

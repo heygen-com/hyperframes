@@ -18,14 +18,14 @@ async function server(answers: boolean) {
   const worker = new Worker(SERVER, { eval: true, workerData: { answers } });
   onTestFinished(() => void worker.terminate());
   const [port] = await once(worker, "message");
-  return { url: `http://127.0.0.1:${port}/batch/`, received: once(worker, "message") };
+  return { url: `http://blocked.invalid:${port}/batch/`, received: once(worker, "message") };
 }
 
 it("delivers while nothing else in the process runs", async () => {
   const { url, received } = await server(true);
   let otherWork = 0;
   const timer = setInterval(() => (otherWork += 1), 1);
-  sendBeforeExit(url, '{"batch":["ü"]}', 5_000);
+  sendBeforeExit(url, "127.0.0.1", '{"batch":["ü"]}', 5_000);
   clearInterval(timer);
   expect(otherWork).toBe(0);
   expect((await received)[0]).toBe('{"batch":["ü"]}');
@@ -34,13 +34,13 @@ it("delivers while nothing else in the process runs", async () => {
 it("goes on after the time it was given when no answer comes", async () => {
   const { url, received } = await server(false);
   const asked = performance.now();
-  sendBeforeExit(url, "{}", 300);
+  sendBeforeExit(url, "127.0.0.1", "{}", 300);
   expect(performance.now() - asked).toBeLessThan(2_000);
   expect((await received)[0]).toBe("{}");
 });
 
 it("goes on at once when nobody is there", () => {
   const asked = performance.now();
-  sendBeforeExit("http://127.0.0.1:1/", "{}", 30_000);
+  sendBeforeExit("http://blocked.invalid:1/", "127.0.0.1", "{}", 30_000);
   expect(performance.now() - asked).toBeLessThan(10_000);
 });
