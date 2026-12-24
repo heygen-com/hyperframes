@@ -3335,6 +3335,28 @@ export function initSandboxRuntimeModular(): void {
     nextTakes = { t, bound: metadataBoundMedia.size, clips };
     return clips;
   };
+  // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is
+  // black until the next seek. One at most, never while playing: each holds a connection and a decoder.
+  let clipBefore: { t: number; bound: number; el: HTMLMediaElement | null } | null = null;
+  const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
+    if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
+    if (clipBefore?.t !== t || clipBefore.bound !== metadataBoundMedia.size) {
+      const { mediaClips } = buildRuntimeMediaCache(
+        Array.from(metadataBoundMedia).filter((m) => m.isConnected && isVideoElement(m)),
+      );
+      const trackOf = (clip: RuntimeMediaClip) => parseAuthoredTrack(clip.el, Number.NaN);
+      const shown = mediaClips.filter((clip) => clip.start <= t && t < clip.end);
+      const before = mediaClips
+        .filter(
+          (clip) =>
+            clip.end <= t &&
+            shown.some((on) => trackOf(on) === trackOf(clip) && hostOf(on.el) === hostOf(clip.el)),
+        )
+        .sort((a, b) => b.end - a.end)[0];
+      clipBefore = { t, bound: metadataBoundMedia.size, el: before?.el ?? null };
+    }
+    return clipBefore.el === el;
+  };
   // Unskipped while within the window on either side of the playhead, so a step or shuttle back
   // across a cut finds the clip it left still loaded; the edge checks catch a clip shorter than it.
   const dueSoon = (
@@ -3624,7 +3646,9 @@ export function initSandboxRuntimeModular(): void {
         if (
           visibleForLoad(el, time, visibleAt) ||
           (loadsAhead &&
-            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) || hasVisibleVideoPicture(el)))
+            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
+              hasVisibleVideoPicture(el) ||
+              isClipBefore(el, time)))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
@@ -3841,7 +3865,7 @@ export function initSandboxRuntimeModular(): void {
           isVisibleNow,
           loadsAhead &&
             (playerFrame
-              ? nextTakeClips(currentTime).has(rawNode)
+              ? nextTakeClips(currentTime).has(rawNode) || isClipBefore(rawNode, currentTime)
               : upcoming || mediaStaysDue(rawNode, visibleAt, currentTime)),
           currentTime,
           loadsAhead && dueAtLoopStart(rawNode, visibleAt),

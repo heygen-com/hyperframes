@@ -830,7 +830,7 @@ describe("runtime entry", () => {
     // request to one host shares one HTTP/2 or HTTP/3 window: with each take loaded, the window
     // fills and the next take's request is never answered.
     it.each(["safari", "chrome"] as const)(
-      "in the player on %s a file keeps the take on screen and the next one loading, and frees the rest",
+      "in the player on %s a file keeps the take on screen, the next one and the last picture loading, and frees the rest",
       async (userAgent) => {
         spyLoad();
         inPlayerFrame(userAgent);
@@ -848,12 +848,52 @@ describe("runtime entry", () => {
         Object.defineProperty(video, "readyState", { value: 4, configurable: true });
         video.dispatchEvent(new Event("seeked"));
         expect([first, second, third].map((take) => armed(...take))).toEqual([
-          [false, false],
+          [true, false],
           [true, true],
           [true, true],
         ]);
       },
     );
+
+    // Four cuts of one file, one after the other on one track, the playhead in the long third.
+    const cutsOfOneFile = async (at: number) => {
+      spyLoad();
+      inPlayerFrame("safari");
+      const cuts = videos(mountRoot(), "0", "3", "6", "12");
+      for (const cut of cuts) {
+        cut.setAttribute("src", "/source.mp4");
+        cut.dataset.trackIndex = "0";
+        cut.dataset.duration = cut.dataset.start === "6" ? "6" : "3";
+      }
+      window.__timelines = { main: pausedTimeline(20) };
+      await evaluateRuntime();
+      window.__player?.seek(at);
+      shows(cuts[2]!);
+      return cuts;
+    };
+    // The next cut waits until the one on screen has its picture.
+    const shows = (cut: HTMLMediaElement) => {
+      Object.defineProperty(cut, "readyState", { value: 4, configurable: true });
+      cut.dispatchEvent(new Event("seeked"));
+    };
+
+    // fails without the fix: it was freed the moment it left the screen, so deleting the clip after it showed black.
+    it("keeps the clip before the one a paused player shows loaded, and only that one behind it", async () => {
+      const cuts = await cutsOfOneFile(11.5);
+      expect(armed(...cuts)).toEqual([false, true, true, true]);
+      window.__player?.seek(13);
+      shows(cuts[3]!);
+      expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
+
+    it("frees the clip before the one on screen once the player plays", async () => {
+      stubPlayback();
+      const cuts = await cutsOfOneFile(11);
+      expect(armed(cuts[1]!)).toEqual([true]);
+      window.__player?.play();
+      window.__player?.seek(11.2, { keepPlaying: true });
+      expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
 
     it("fills the player's first three prefetch slots in start order even when the clips are in reverse order", async () => {
       spyLoad();
