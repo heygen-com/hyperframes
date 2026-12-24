@@ -869,6 +869,7 @@ describe("runtime entry", () => {
           video.dispatchEvent(new Event("seeked"));
         };
         jump(9.5, third![0]!);
+        expect(armed(...third!)).toEqual([true, true]);
         const loadsBefore = loadsOf(...third!);
         const writes = new MutationObserver(() => {});
         for (const clip of third!) writes.observe(clip, { attributeFilter: ["src", "preload"] });
