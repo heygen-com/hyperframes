@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   createWriteToken,
@@ -651,17 +652,31 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     expect((await allBack(drop)).at(-1)).toBe("A");
   });
 
-  it("a log that fails once while a turn builds on a clip's save loses neither", async () => {
-    const drop = await served();
-    drop.serve("index.html", "A, clip", "studio");
-    const turn = await drop.history.beginWindow(agent, "Turn");
-    drop.write("index.html", "A, clip, agent");
-    logWrites.fails = 1;
-    await expect(drop.history.checkpoint()).rejects.toThrow("The disk is full.");
-    await turn.close();
-    await drop.done();
-    expect(await allBack(drop)).toEqual(["A, clip, picture", "A, picture", "A"]);
-  });
+  const agentActs = {
+    edits: ({ write }: Dropping) => write("index.html", "A, clip, agent"),
+    deletes: ({ projectDir }: Dropping) => rmSync(join(projectDir, "index.html")),
+  };
+  it.each(
+    Object.entries(agentActs).flatMap(([what, acts]) => [
+      { what, acts, turns: 1 },
+      { what, acts, turns: 2 },
+    ]),
+  )(
+    "a log that fails once while turn $turns $what a page with a clip's save loses nothing",
+    async ({ acts, turns }) => {
+      const drop = await served();
+      const first = turns === 2 ? await drop.history.beginWindow(agent, "Turn") : null;
+      drop.serve("index.html", "A, clip", "studio");
+      const last = await drop.history.beginWindow({ kind: "agent", name: "Other" }, "Turn");
+      acts(drop);
+      logWrites.fails = 1;
+      await expect(drop.history.checkpoint()).rejects.toThrow("The disk is full.");
+      await last.close();
+      await drop.done();
+      await first?.close();
+      expect(await allBack(drop)).toEqual(["A, clip, picture", "A, picture", "A"]);
+    },
+  );
 
   it("a text's claim that takes the clip saved on top of it leaves no clip without its picture", async () => {
     const drop = await served();

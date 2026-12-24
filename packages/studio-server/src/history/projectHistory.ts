@@ -1533,7 +1533,7 @@ class Engine {
       const known = this.tracked.get(path)!;
       this.tracked.delete(path);
       this.forgetWritesBefore(path, null, heard.get(path));
-      await this.record(path, known.hash, null, when);
+      await this.recordOrUntrack(path, known, null, when);
       changed = true;
     }
     if (changed) this.saveStatCache();
@@ -1949,10 +1949,10 @@ class Engine {
     if (window.leftAt) part.leftAt = window.leftAt;
     for (const path of paths) {
       part.changes.set(path, window.changes.get(path)!);
-      window.changes.delete(path);
     }
     (window.parts ??= new Set()).add(part.id);
     window.entry = await this.commit(part);
+    for (const path of paths) window.changes.delete(path);
   }
 
   holdClaim(
