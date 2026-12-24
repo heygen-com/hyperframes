@@ -362,7 +362,7 @@ describe("openInDesktop on Linux", () => {
       const app = join(dir, "HyperFrames.AppImage");
       writeFileSync(
         app,
-        `#!/bin/sh\nprintf '%s|%s' "\${HEYGEN_API_KEY-unset}" "\${ELEVENLABS_API_KEY-unset}" > ${JSON.stringify(seen)}\n`,
+        `#!/bin/sh\nprintf '%s|%s|%s' "\${HEYGEN_API_KEY-unset}" "\${ELEVENLABS_API_KEY-unset}" "\${HYPERFRAMES_RENDER_OWNER_PID-unset}" > ${JSON.stringify(seen)}\n`,
       );
       chmodSync(app, 0o755);
       writeFileSync(
@@ -370,6 +370,7 @@ describe("openInDesktop on Linux", () => {
         "HEYGEN_API_KEY=from-project\nELEVENLABS_API_KEY=from-project\n",
       );
       vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", "4242");
       const before = process.env.HEYGEN_API_KEY;
       delete process.env.HEYGEN_API_KEY;
       loadProjectDotEnv(dir, process.env, () => {});
@@ -385,7 +386,7 @@ describe("openInDesktop on Linux", () => {
         ).toMatchObject({
           opened: true,
         });
-        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toBe("unset|the-person's"));
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toBe("unset|the-person's|unset"));
       } finally {
         if (before === undefined) delete process.env.HEYGEN_API_KEY;
         else process.env.HEYGEN_API_KEY = before;

@@ -89,7 +89,7 @@ function launchApp(executable: string, dir: string): boolean {
   try {
     const child = spawn(executable, [dir], {
       cwd: homedir(),
-      env: withoutProjectEnv(),
+      env: { ...withoutProjectEnv(), HYPERFRAMES_RENDER_OWNER_PID: undefined },
       detached: true,
       stdio: "ignore",
       windowsHide: false,
