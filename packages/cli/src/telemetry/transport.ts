@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
 import { readConfig } from "./config.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
+import { sendBeforeExit } from "./sendBeforeExit.js";
 import { hostAnswers } from "../utils/hostAnswers.js";
 
 // This is a public project API key — safe to embed in client-side code.
@@ -180,13 +181,16 @@ async function postWithFetch(body: string, signal: AbortSignal): Promise<void> {
  * Fire-and-forget flush for use in the `exit` event handler.
  * Spawns a detached child process that sends the HTTP request independently,
  * so the parent process exits immediately without waiting. On Windows no
- * child is started, and what sendWhileRunning() could not send in time is lost.
+ * child is started: a thread sends what is left, END_WAIT_MS at most.
  */
 export function flushSync(): void {
   const payload = buildPayload(eventQueue);
   if (payload == null) return;
   eventQueue = [];
-  if (process.platform === "win32") return;
+  if (process.platform === "win32") {
+    if (!fetchGoesThroughEnvProxy()) sendBeforeExit(`${POSTHOG_HOST}/batch/`, payload, END_WAIT_MS);
+    return;
+  }
 
   // The batch rides in a file, not the command line: Windows caps a command line at 32,767 chars
   // and a render's batch is larger, so the spawn threw and every event was lost.
@@ -218,8 +222,8 @@ let sendSoon: (() => void) | undefined;
  * On Windows no process outlives the command, so its events go out while it runs. The answer ends that:
  * it gives the last request END_WAIT_MS, then drops it.
  */
-export function sendWhileRunning(): (() => Promise<void>) | undefined {
-  if (process.platform !== "win32") return undefined;
+export function sendWhileRunning(): () => Promise<void> {
+  if (process.platform !== "win32") return async () => {};
   const stop = new AbortController();
   const connection = new Agent({ keepAlive: true, maxSockets: 1 });
   let sending: Promise<void> | undefined;
@@ -233,13 +237,15 @@ export function sendWhileRunning(): (() => Promise<void>) | undefined {
     await sending;
     clearTimeout(late);
     connection.destroy();
+    eventQueue = [];
   };
 }
 
 /** For a command that does nothing but send: on Windows it waits for that, a second at most. */
 export async function sendThenExit(): Promise<void> {
-  if (process.platform === "win32") await sendAll(AbortSignal.timeout(1_000));
-  flushSync();
+  if (process.platform !== "win32") return flushSync();
+  await sendAll(AbortSignal.timeout(1_000));
+  eventQueue = [];
 }
 
 async function sendAll(signal: AbortSignal, agent: Agent | false = false): Promise<void> {

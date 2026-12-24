@@ -33,6 +33,11 @@ vi.mock("./config.js", () => ({
   getIdentityWriteOutcome: () => undefined,
 }));
 
+const atExit = vi.hoisted(() => ({
+  send: vi.fn<(url: string, body: string, ms: number) => void>(),
+}));
+vi.mock("./sendBeforeExit.js", () => ({ sendBeforeExit: atExit.send }));
+
 type Answer = (response: PassThrough) => void;
 const posts = vi.hoisted(() => ({
   bodies: [] as string[],
@@ -327,15 +332,16 @@ describe("telemetry queue delivery", () => {
   });
 
   describe("on Windows", () => {
-    let stop: ReturnType<typeof sendWhileRunning>;
+    let stop = async () => {};
     beforeEach(() => {
       onPlatform("win32");
       spawnMock.mockClear();
+      atExit.send.mockClear();
       Object.assign(posts, { bodies: [], answers: true, agents: [] });
       proxy.set = false;
     });
     afterEach(async () => {
-      await stop?.();
+      await stop();
       flushSync();
     });
     const sentCommands = () =>
@@ -371,7 +377,7 @@ describe("telemetry queue delivery", () => {
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
       trackEvent("cli_command_result", { command: "result" });
-      await stop?.();
+      await stop();
       expect(sentCommands()).toEqual(["check", "result"]);
     });
 
@@ -381,16 +387,29 @@ describe("telemetry queue delivery", () => {
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
       const asked = Date.now();
-      await stop?.();
+      await stop();
       expect(Date.now() - asked).toBeLessThan(1_500);
       flushSync();
       expect(spawnMock).not.toHaveBeenCalled();
+      expect(atExit.send).not.toHaveBeenCalled();
       expect(readdirSync(home)).toEqual([]);
 
       posts.answers = true;
       stop = sendWhileRunning();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(posts.bodies).toHaveLength(1);
+    });
+
+    it("sends what is left when the process exits without an end, a crash or a closed pipe", () => {
+      trackEvent("cli_error", { command: "render" });
+      flushSync();
+      const [url, body, atMostMs] = atExit.send.mock.calls[0]!;
+      expect(url).toMatch(/^https:.*\/batch\/$/);
+      expect(JSON.parse(body).batch[0].event).toBe("cli_error");
+      expect(atMostMs).toBeLessThanOrEqual(300);
+      expect(spawnMock).not.toHaveBeenCalled();
+      flushSync();
+      expect(atExit.send).toHaveBeenCalledOnce();
     });
 
     it("tries again with the next event after a failed request", async () => {
@@ -410,7 +429,9 @@ describe("telemetry queue delivery", () => {
       trackEvent("cli_command", { command: "check" });
       stop = sendWhileRunning();
       await new Promise((resolve) => setTimeout(resolve, 20));
+      flushSync();
       expect(posts.bodies).toEqual([]);
+      expect(atExit.send).not.toHaveBeenCalled();
     });
 
     it("waits for the event of a command that only sends, and not for a silent network", async () => {

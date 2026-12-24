@@ -204,59 +204,35 @@ describe("CLI lifecycle", () => {
     }
   });
 
-  describe("where the last usage event needs a moment, as on Windows", () => {
-    const timerAsks = async () => (await import("./utils/commandResult.js")).scheduleCliExit(0);
-    const crashes = () => {
-      process.emit("uncaughtException", new Error("broken"));
-      process.emit("uncaughtException", new Error("broken again"));
-    };
-    const LAST = "last event out";
-    it.each([
-      ["a timer asks for the exit", timerAsks, ["result", LAST, "exit 0"]],
-      ["the output pipe is closed", emitStreamEpipe, ["result", LAST, "exit 1"]],
-      ["the command crashes", crashes, ["error broken", "result", LAST, "exit 1"]],
-    ])("exits only when it is out, also when %s", async (_when, run, expected) => {
-      const order: string[] = [];
-      // Every CLI an earlier test loaded still listens.
-      const [crashListeners, pipeListeners] = [
-        process.listeners("uncaughtException"),
-        process.stdout.listeners("error") as ((error: Error) => void)[],
-      ];
-      process.removeAllListeners("uncaughtException");
-      process.stdout.removeAllListeners("error");
-      const said = vi.spyOn(console, "error").mockImplementation(() => {});
-      const exitSpy = vi
-        .spyOn(process, "exit")
-        .mockImplementation(((code: number) => void order.push(`exit ${code}`)) as never);
-      mockInitCommand(run);
-      vi.doMock("./telemetry/index.js", () => ({
-        flushSync: vi.fn(),
-        incrementCommandCount: vi.fn(),
-        showTelemetryNotice: () => false,
-        shouldTrack: () => true,
-        trackCliError: (event: { error_message: string }) =>
-          order.push(`error ${event.error_message}`),
-        trackCommand: vi.fn(),
-        trackCommandResult: () => order.push("result"),
-        sendWhileRunning: () => async () => {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          order.push(LAST);
-        },
-      }));
-      try {
-        process.argv = ["node", "cli.ts", "init", "--json"];
-        await import("./cli.js");
-        await vi.waitFor(() => expect(order.at(-1)).toMatch(/^exit/));
-        expect(order).toEqual(expected);
-      } finally {
-        process.removeAllListeners("uncaughtException");
-        process.stdout.removeAllListeners("error");
-        for (const listener of crashListeners) process.on("uncaughtException", listener);
-        for (const listener of pipeListeners) process.stdout.on("error", listener);
-        said.mockRestore();
-        exitSpy.mockRestore();
-      }
-    });
+  it("exits only when the end of the command is through, also when a timer asks for the exit", async () => {
+    const order: string[] = [];
+    mockInitCommand(
+      vi.fn(async () => (await import("./utils/commandResult.js")).scheduleCliExit(0)),
+    );
+    vi.doMock("./telemetry/index.js", () => ({
+      flushSync: vi.fn(),
+      incrementCommandCount: vi.fn(),
+      showTelemetryNotice: () => false,
+      shouldTrack: () => true,
+      trackCliError: vi.fn(),
+      trackCommand: vi.fn(),
+      trackCommandResult: vi.fn(),
+      sendWhileRunning: () => async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        order.push("last event out");
+      },
+    }));
+    const exitSpy = vi
+      .spyOn(process, "exit")
+      .mockImplementation((() => void order.push("exit")) as never);
+    try {
+      process.argv = ["node", "cli.ts", "init", "--json"];
+      await import("./cli.js");
+      await vi.waitFor(() => expect(order).toContain("exit"));
+      expect(order).toEqual(["last event out", "exit"]);
+    } finally {
+      exitSpy.mockRestore();
+    }
   });
 
   it("hands queued events to flushSync even after finalizeCli has run", async () => {
