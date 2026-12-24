@@ -125,7 +125,7 @@ async function renderFirstChunk(dir: string, remoteSources: Record<string, strin
 describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
   // Guards a chunk against needing a copy that does not exist. fails without the fix: all three were listed for every chunk.
   it.each([
-    ["an HDR clip", VIDEO("hdr.mp4"), "hdr.mp4"],
+    ["a clip shown for a second", VIDEO("hdr.mp4").replace('"3"', '"1"'), "hdr.mp4"],
     ["a sound-only clip", AUDIO, "sound.mp4"],
     ["an unused clip", "", "unused.mp4"],
   ])(
@@ -207,11 +207,20 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
   }, 60_000);
 
   // Guards the clips chunks do read by URL.
-  it("still lists an SDR clip for the chunks that show it", async () => {
-    const { manifest } = await plan(VIDEO("sdr.mp4"), ["sdr.mp4"]);
-    const artifact = manifest.artifacts.find((a) => a.path === "compiled/sdr.mp4")!;
-    expect(isPlanV2DeferredSourceArtifact(artifact)).toBe(true);
-  }, 60_000);
+  it.each(["sdr.mp4", "hdr.mp4"])(
+    "lists %s for the chunks that show it, which render it from its URL",
+    async (name) => {
+      const { dir, manifest } = await plan(VIDEO(name), [name]);
+      const artifact = manifest.artifacts.find((a) => a.path === `compiled/${name}`)!;
+      expect(isPlanV2DeferredSourceArtifact(artifact)).toBe(true);
+      const server = await serveFileByRange(join(root, name));
+      const chunk = await renderFirstChunk(dir, { [artifact.path]: server.url }).finally(
+        server.close,
+      );
+      expect(chunk).toMatchObject({ framesEncoded: 90 });
+    },
+    60_000,
+  );
 
   // Guards against a blank picture: the page loads the file itself. fails without the fix, last two:
   // the page also plays the file, so its own request for the bytes was taken for the player's.
