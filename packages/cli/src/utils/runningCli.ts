@@ -1,8 +1,19 @@
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hyperframesConfigDir } from "./configDir.js";
 
-/** One empty file per live CLI process, named by pid; the background installer waits until none is alive. */
+/** One file per live CLI process, named by pid; the background installer waits until none is alive. */
 export const runningDir = () => hyperframesConfigDir("running");
 const RUNNING_HEARTBEAT_MS = 30_000;
 export const RUNNING_STALE_MS = 10 * 60_000;
@@ -39,6 +50,34 @@ function pruneExitedClis(dir: string, own: string): void {
   }
 }
 
+const STARTED = `started ${performance.timeOrigin}`;
+
+/** When the CLI process `pid` started, as it says itself; null for any other process. */
+export function runningCliStart(pid: number, dir: string = runningDir()): string | null {
+  let file: number | undefined;
+  try {
+    file = openSync(join(dir, String(pid)), "r");
+    const beating = Date.now() - fstatSync(file).mtimeMs <= 3 * RUNNING_HEARTBEAT_MS;
+    const start = readFileSync(file, "utf8");
+    return beating && isAlive(pid) && start.startsWith("started ") ? start : null;
+  } catch {
+    return null;
+  } finally {
+    if (file !== undefined) closeSync(file);
+  }
+}
+
+/** Writes the same words over themselves, never an empty file first: another process may read it at any time. */
+function beat(dir: string, file: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const own = openSync(file, constants.O_WRONLY | constants.O_CREAT, 0o600);
+  try {
+    writeFileSync(own, STARTED);
+  } finally {
+    closeSync(own);
+  }
+}
+
 let registered = false;
 
 /** Whether this process is on record as running, so an installer would wait for it to exit. */
@@ -52,12 +91,11 @@ export function registerRunningCli(
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const file = join(dir, String(process.pid));
-    writeFileSync(file, "", { mode: 0o600 });
+    writeFileSync(file, STARTED, { mode: 0o600 });
     pruneExitedClis(dir, String(process.pid));
     const heartbeat = setInterval(() => {
       try {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        writeFileSync(file, String(Date.now()), { mode: 0o600 });
+        beat(dir, file);
       } catch {
         /* best-effort */
       }

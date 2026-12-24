@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { withOwner } from "./historyOwner.js";
+import { OUTLASTS_THE_READER, withOwner } from "./historyOwner.js";
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
@@ -28,7 +28,7 @@ export async function withCliWrites<T>(
         outcome = await settle(write);
         await close?.();
       },
-      { ownerWaitMs: 0 },
+      OUTLASTS_THE_READER,
     ).catch(() => {});
   }
   outcome ??= await settle(write);
