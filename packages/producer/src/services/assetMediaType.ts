@@ -296,7 +296,9 @@ export async function preflightCompositionAssetMediaTypes(input: {
   composition.videos = composition.videos.filter(keepUnless(playsSoundOnly));
   if (!input.scriptsHaveRun) return;
   const heard = composition.audios.filter(keepUnless(playsPictureOnly));
-  for (const { id } of composition.audios.filter((audio) => !heard.includes(audio)))
+  const silent = composition.audios.filter((audio) => !heard.includes(audio));
+  const authoredAsAudio = silent.filter(({ type }) => type === "audio");
+  for (const { id } of authoredAsAudio)
     input.scriptsHaveRun.log.warn(
       `[Render] Audio "${id}" plays nothing: its source is a video with no sound track`,
     );

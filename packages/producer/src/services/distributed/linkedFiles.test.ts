@@ -155,18 +155,31 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
     60_000,
   );
 
-  // Guards a film against its silent clips: an audio element on one has nothing to play, and the picture still renders.
+  // Guards a film against its silent clips: they add no sound, and the picture still renders.
   // fails without the fix: ASSET_MEDIA_TYPE_MISMATCH, linked and packed alike.
+  const ON_MUTE = (tag: string, id: string, length: string) =>
+    `<${tag} id="${id}" src="mute.mp4" data-start="0" ${length}></${tag}>`;
+  const LENGTH = `data-duration="3"`;
   it.each([
-    ["linked", true, `data-duration="3"`, VIDEO("mute.mp4")],
-    ["linked, with no length given", true, "", VIDEO("mute.mp4")],
-    ["linked, with no length given and no picture shown", true, "", ""],
-    ["packed", false, `data-duration="3"`, VIDEO("mute.mp4")],
-    ["packed, with no length given", false, "", VIDEO("mute.mp4")],
+    ["an audio element, linked", true, VIDEO("mute.mp4") + ON_MUTE("audio", "a", LENGTH)],
+    [
+      "an audio element with no length, linked",
+      true,
+      VIDEO("mute.mp4") + ON_MUTE("audio", "a", ""),
+    ],
+    ["an audio element alone, linked", true, ON_MUTE("audio", "a", "")],
+    ["an audio element, packed", false, VIDEO("mute.mp4") + ON_MUTE("audio", "a", LENGTH)],
+    [
+      "an audio element with no length, packed",
+      false,
+      VIDEO("mute.mp4") + ON_MUTE("audio", "a", ""),
+    ],
+    ["a video element without muted, linked", true, ON_MUTE("video", "v", LENGTH)],
+    ["a video element without muted or a length, linked", true, ON_MUTE("video", "v", "")],
+    ["a video element without muted, packed", false, ON_MUTE("video", "v", LENGTH)],
   ])(
-    "renders a clip without sound under an audio element, %s",
-    async (_what, linked, length, video) => {
-      const body = `${video}<audio id="a" src="mute.mp4" data-start="0" ${length}></audio>`;
+    "renders a clip without sound under %s",
+    async (_what, linked, body) => {
       const { dir, manifest } = await plan(
         body,
         linked ? ["mute.mp4"] : [],
@@ -175,7 +188,7 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
       );
       expect(manifest.artifacts.some(({ path }) => path.startsWith("audio"))).toBe(false);
       const server = await serveFileByRange(join(root, "mute.mp4"));
-      const shown = linked && video ? { "compiled/mute.mp4": server.url } : {};
+      const shown = linked && body.includes("<video") ? { "compiled/mute.mp4": server.url } : {};
       const chunk = await renderFirstChunk(dir, shown).finally(server.close);
       expect(chunk).toMatchObject({ framesEncoded: 90 });
     },

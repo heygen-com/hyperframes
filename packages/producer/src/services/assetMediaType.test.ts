@@ -212,6 +212,18 @@ describe("preflightCompositionAssetMediaTypes", () => {
     expect(assets.videos.map((video) => video.id)).toEqual(["video-element"]);
   });
 
+  // Guards ordinary silent b-roll against a warning that names an element the page does not have.
+  it("drops an unmuted video's own silent track without a warning", async () => {
+    const assets = composition({ audioSrc: "extensionless-video" });
+    assets.audios = assets.audios.map((audio) => ({ ...audio, type: "video" as const }));
+    const warn = vi.fn();
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn } },
+    });
+    expect([assets.audios, warn.mock.calls]).toEqual([[], []]);
+  });
+
   // Guards a film against losing, unnoticed, a sound that ffmpeg cannot decode.
   it("refuses a video whose sound track cannot be decoded, and takes one with no track", () => {
     const silent = { hasVideoStream: true, hasAudioStream: false, visualKind: "moving" } as const;
