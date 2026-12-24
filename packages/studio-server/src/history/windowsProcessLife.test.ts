@@ -1,31 +1,17 @@
 // @vitest-environment node
-import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { stillAnswers } from "./windowsProcessLife";
 
-const net = vi.hoisted(() => ({ connect: vi.fn() }));
-vi.mock("node:net", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:net")>()),
-  connect: net.connect,
+const fs = vi.hoisted(() => ({ open: vi.fn() }));
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  open: fs.open,
 }));
 
 afterEach(() => vi.clearAllMocks());
 
-/** A connection to an owner's pipe on which `happens` is the next thing. */
-function pipeWhere(happens: (asking: EventEmitter, timedOut: () => void) => void) {
-  net.connect.mockImplementation(() => {
-    let timedOut = () => {};
-    const asking = Object.assign(new EventEmitter(), {
-      destroy: vi.fn(),
-      setTimeout: (_ms: number, then: () => void) => void (timedOut = then),
-    });
-    queueMicrotask(() => happens(asking, () => timedOut()));
-    return asking;
-  });
-}
-
 const refusing = (code: string) =>
-  pipeWhere((asking) => asking.emit("error", Object.assign(new Error(code), { code })));
+  fs.open.mockRejectedValue(Object.assign(new Error(code), { code }));
 
 it.each(["EPERM", "EACCES", "EBUSY", "ETIMEDOUT", "EMFILE", "UNKNOWN"])(
   "takes an owner whose pipe refuses with %s as alive",
@@ -35,9 +21,11 @@ it.each(["EPERM", "EACCES", "EBUSY", "ETIMEDOUT", "EMFILE", "UNKNOWN"])(
   },
 );
 
-it("takes an owner that does not answer in time as alive", async () => {
-  pipeWhere((_asking, timedOut) => timedOut());
+it("closes the pipe of an owner that lets it in", async () => {
+  const close = vi.fn(async () => {});
+  fs.open.mockResolvedValue({ close });
   expect(await stillAnswers(42, "1700000000000")).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("takes an owner as dead only when there is no such pipe", async () => {

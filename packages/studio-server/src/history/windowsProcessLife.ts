@@ -1,7 +1,7 @@
-import { connect, createServer } from "node:net";
+import { open } from "node:fs/promises";
+import { createServer } from "node:net";
 import { performance } from "node:perf_hooks";
 
-const ANSWER_MS = 1_000;
 const HAS_PIPES = process.platform === "win32";
 const pipeOf = (pid: number, start: string) => `\\\\.\\pipe\\hyperframes-${pid}-${start}`;
 
@@ -24,15 +24,11 @@ export function answerWhileAlive(): Promise<boolean> {
   }));
 }
 
-export function stillAnswers(pid: number, start: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const asking = connect(pipeOf(pid, start));
-    const settle = (alive: boolean) => {
-      asking.destroy();
-      resolve(alive);
-    };
-    asking.setTimeout(ANSWER_MS, () => settle(true));
-    asking.once("connect", () => settle(true));
-    asking.on("error", (error) => settle(!pipeIsGone(error)));
-  });
+export async function stillAnswers(pid: number, start: string): Promise<boolean> {
+  try {
+    await (await open(pipeOf(pid, start))).close();
+    return true;
+  } catch (error) {
+    return !pipeIsGone(error as NodeJS.ErrnoException);
+  }
 }

@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HistoryBusyError, takeHistoryOwnership } from "./ownerLock";
 import { ownStart, stillAnswers } from "./windowsProcessLife";
@@ -139,6 +140,19 @@ describe.runIf(onWindows)("the owner of a lock on Windows", () => {
     const asked = Array.from({ length: 8 }, () => stillAnswers(pid, start));
     expect(await Promise.all(asked)).toEqual(asked.map(() => true));
   });
+
+  // fails without the fix: net.connect waited up to 30 s for a busy pipe and held the asking process that long.
+  it("lets a process that asked end at once while the owner is too busy to answer", async () => {
+    const { pid, start } = await owner("blocked");
+    const life = pathToFileURL(join(import.meta.dirname, "windowsProcessLife.ts")).href;
+    const ask = `const { stillAnswers } = await import(${JSON.stringify(life)});
+      for (let i = 0; i < 8; i++) if (!(await stillAnswers(${pid}, "${start}"))) process.exitCode = 3;`;
+    const asking = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", ask], {
+      stdio: "inherit",
+    });
+    onTestFinished(() => void asking.kill("SIGKILL"));
+    expect((await once(asking, "exit"))[0]).toBe(0);
+  }, 15_000);
 
   it("answers for this process while it holds a lock", async () => {
     const release = await takeHistoryOwnership(tempDir(), 0);
