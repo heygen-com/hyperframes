@@ -1698,6 +1698,7 @@ class Engine {
     this.markWentAhead(pending);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
+    this.noLongerSteps(taken);
     const ofStep = whole || this.isStep(coalesceKey);
     const group = (await this.heldOn(coalesceKey, taken, ofStep)) ?? this.newGroup(who, label);
     for (const change of taken) addChange(group, change.path, change.before, change.after);
@@ -1951,6 +1952,10 @@ class Engine {
 
   isStep(key: string | undefined): boolean {
     return key !== undefined && this.step?.key === key;
+  }
+
+  noLongerSteps(claimed: readonly HistoryFileChange[]): void {
+    for (const { path, after } of claimed) this.step?.saves.delete(`${path}\n${after}`);
   }
 
   /** A save sent with a write token and not claimed yet: it may be the open step's. */

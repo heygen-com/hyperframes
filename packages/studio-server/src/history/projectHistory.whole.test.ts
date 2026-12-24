@@ -540,7 +540,7 @@ it.each(SEEDS)(
   },
 );
 
-describe("claim, whole: a write through the app's server that names no writer", () => {
+describe("claim, whole: a write through the app's server that nobody claims for it", () => {
   /** What a terminal or another tool sends: no write token, and no claim after it. */
   async function served(options = {}) {
     const drop = await dropping({ undoScope: "everyone", ...options });
@@ -584,6 +584,32 @@ describe("claim, whole: a write through the app's server that names no writer", 
     await done();
     expect(steps(history)).toEqual(["agent: b.html", "person: clip.png, index.html"]);
     expect(entry?.files.map((file) => file.path)).toEqual(["b.html"]);
+  });
+
+  it("another save claimed beside the drop is a step of its own before it, and a later clip still joins", async () => {
+    const { history, serve, clip, done, read, has } = await served();
+    serve("b.html", "B, text", "second window");
+    await history.claim(you, "Text", ["b.html"], {
+      overwrote: { "b.html": fileContentVersion("B") },
+    });
+    await clip("A, clip", "A");
+    await done();
+    expect(steps(history)).toEqual(["person: b.html", "person: clip.png, index.html"]);
+    await back(history);
+    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual(["B, text", "A", false]);
+  });
+
+  it("a save sent with a token and never claimed waits no longer than the step, and is filed after it", async () => {
+    const { history, serve, clip, done, read } = await served({ quietMs: 1 });
+    serve("b.html", "B, nobody's", "studio");
+    await clip("A, clip", "A");
+    await done();
+    await vi.waitFor(() =>
+      expect(steps(history)).toEqual(["person: clip.png, index.html", "outside: b.html"]),
+    );
+    await back(history);
+    await back(history);
+    expect([read("b.html"), read("index.html")]).toEqual(["B", "A"]);
   });
 
   it("to the clip's page before the clip leaves the drop one step", async () => {
