@@ -3528,7 +3528,7 @@ export function initSandboxRuntimeModular(): void {
   const expectData = (el: HTMLMediaElement) => {
     wallClearTimeout(takingTheLine.get(el));
     const noDataCame = () => {
-      if (!needsTheLine(el)) return;
+      if (!needsTheLine(el)) return expectData(el);
       getsNothing.add(el);
       fillPrefetchSlots();
     };

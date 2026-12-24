@@ -1015,6 +1015,21 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([due]);
     });
 
+    it("a clip that had enough, then runs short and gets nothing, holds no later one back", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { now, later } = await clipOnScreenAndLaterOnes();
+        setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+        vi.advanceTimersByTime(4001);
+        setLoading(now, 2, HTMLMediaElement.NETWORK_LOADING);
+        expect(armed(later)).toEqual([false]);
+        vi.advanceTimersByTime(4000);
+        expect(armed(later)).toEqual([true]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
       spyLoad();
       stubPlayback();
