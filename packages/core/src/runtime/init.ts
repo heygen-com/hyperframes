@@ -16,6 +16,7 @@ import {
   parkedTimelineScenes,
   park as parkScene,
   rememberScene,
+  isInScene,
   scenesWanted,
   unpark,
   windowedScenes,
@@ -5311,9 +5312,7 @@ export function initSandboxRuntimeModular(): void {
   moveSceneWindow = (time: number): boolean => {
     if (windowScenes.length === 0 || state.tornDown) return false;
     const parked = (name: string) => parkedNames.has(name);
-    const landed = windowScenes.find(
-      ({ name, start, end }) => start <= time && time <= end && parked(name),
-    );
+    const landed = windowScenes.find((scene) => isInScene(scene, time) && parked(scene.name));
     if (windowWork) {
       if (landed)
         registerSeekCompletion(
@@ -5627,9 +5626,7 @@ export function initSandboxRuntimeModular(): void {
       );
     },
     scenesReadyAt: (time) =>
-      !windowScenes.some(
-        ({ name, start, end }) => start <= time && time <= end && parkedNames.has(name),
-      ) &&
+      !windowScenes.some((scene) => isInScene(scene, time) && parkedNames.has(scene.name)) &&
       previewVideoClipsAt(time).every(
         ({ el }) => !isVideoElement(el) || el.videoWidth > 0 || isUnplayable(el),
       ),
