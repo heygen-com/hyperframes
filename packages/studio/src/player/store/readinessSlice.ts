@@ -12,9 +12,11 @@ export interface PlaybackReadinessSlice {
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
   previewFailed: boolean;
-  /** A page loads in place of the failed one: Retry, another composition, a preview put back. */
+  /** A page loads in place of the failed one, whose error card is gone. */
   previewReloading: boolean;
   markPreviewReloading: () => void;
+  /** The preview left the screen: nothing loads, and a Play waiting for it is not kept for its return. */
+  dropPreviewLoad: () => void;
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
   setPreviewFailed: (failed: boolean) => void;
@@ -68,6 +70,7 @@ export function createPlaybackReadinessSlice(
     previewFailed: false,
     previewReloading: false,
     markPreviewReloading: () => set({ previewReloading: true }),
+    dropPreviewLoad: () => set({ previewReloading: false, playWhenReady: false }),
     markPreviewBooted: () => set({ previewBooted: true }),
     setPreviewFailed: (failed) =>
       set({

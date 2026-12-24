@@ -118,6 +118,7 @@ describe("a reload behind the host's still", () => {
       await Promise.resolve();
     });
 
+    expect(usePlayerStore.getState().previewReloading, "behind the still").toBe(true);
     act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS));
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(harness.getApi().previewSlots).toEqual([{ gen: 0, role: "live" }]);

@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTimelinePlayer } from "../../player/hooks/useTimelinePlayer";
 import { NLEPreview, getPreviewPlayerKey } from "./NLEPreview";
+import { usePlayerStore } from "../../player/store/playerStore";
 import { resolvePreviewStageSize } from "./previewStage";
 import { readPreviewComplexity } from "../../player/hooks/usePreviewFirstFrameTelemetry";
 
@@ -644,6 +645,22 @@ describe("NLEPreview", () => {
       view.cleanup();
     },
   );
+
+  it("keeps a Play pressed after the panel of a failed preview is put back, and drops it when the panel closes", () => {
+    const store = usePlayerStore.getState;
+    renderPreview().cleanup();
+    act(() => store().setPreviewFailed(true));
+    store().setPlayWhenReady(true);
+    expect(store().playWhenReady, "nothing loads").toBe(false);
+    const again = renderPreview();
+    store().setPlayWhenReady(true);
+    expect(store().playWhenReady, "its page loads").toBe(true);
+    again.cleanup();
+    expect(store().playWhenReady, "closed").toBe(false);
+    store().setPlayWhenReady(true);
+    expect(store().playWhenReady, "still closed").toBe(false);
+    act(() => store().setPreviewFailed(false));
+  });
 
   it("covers the live preview with the cached frame-0 poster until it is ready to show", () => {
     const view = renderPreview();

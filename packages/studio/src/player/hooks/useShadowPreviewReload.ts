@@ -180,7 +180,6 @@ export function useShadowPreviewReload({
     (held: HeldStill) => {
       dropRestoring();
       setPreviewSlots([held.liveSlot]);
-      usePlayerStore.getState().markPreviewReloading();
       pendingSeekRef.current = held.time;
       restoringRef.current = held.release;
       setTimeout(() => {
@@ -497,6 +496,7 @@ export function useShadowPreviewReload({
       savesAtRequestRef.current = gestureSavesOnScreen();
       revisionAtRequestRef.current = studioFileRevision();
       armReadyTimer(gen);
+      if (alone) usePlayerStore.getState().markPreviewReloading();
       setPreviewSlots((prev) =>
         alone ? planShadowAlone(gen, url) : planShadowReload(prev, gen, url),
       );
