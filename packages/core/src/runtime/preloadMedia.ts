@@ -105,7 +105,6 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
   const cancel = () => {
     media.removeEventListener("loadedmetadata", loaded);
     media.removeEventListener("error", cancel);
-    media.removeEventListener("abort", cancel);
     pendingPlaybackStart.delete(media);
   };
   const loaded = () => {
@@ -115,7 +114,6 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
   pendingPlaybackStart.set(media, cancel);
   media.addEventListener("loadedmetadata", loaded);
   media.addEventListener("error", cancel);
-  media.addEventListener("abort", cancel);
 }
 
 /** Ends a fetch in flight for good, which preload none alone does not. */

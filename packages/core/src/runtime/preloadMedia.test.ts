@@ -378,6 +378,17 @@ describe("preparing upcoming video playback", () => {
     element.remove();
   });
 
+  // fails without the fix: the clip was sought at its cut, and what it had loaded was from the wrong place.
+  it("still prepares a clip whose own load() reports an abort before its metadata", () => {
+    const element = video();
+    prepareUpcomingMedia(element, () => true);
+    element.dispatchEvent(new Event("abort"));
+    element.dispatchEvent(new Event("emptied"));
+    element.dispatchEvent(new Event("loadedmetadata"));
+    expect(element.currentTime).toBe(mediaElementTime(6));
+    element.remove();
+  });
+
   it("cancels preparation when the clip leaves the preload window", () => {
     const element = video();
     prepareUpcomingMedia(element, () => true);
