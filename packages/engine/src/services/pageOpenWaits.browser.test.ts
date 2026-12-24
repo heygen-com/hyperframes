@@ -16,6 +16,7 @@ import {
   initializeSession,
 } from "./frameCapture.js";
 import { ownerFilesOf } from "./ownerFiles.js";
+import { distributeFrames, executeParallelCapture } from "./parallelCoordinator.js";
 
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
@@ -68,6 +69,10 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
         const type = req.url.endsWith("mp4") ? "video/mp4" : "image/png";
         res.writeHead(200, { "content-type": type, "content-length": "1000" });
         return void res.write("\x89PNG");
+      }
+      if (req.url?.startsWith("/gone-")) {
+        res.writeHead(404);
+        return void res.end();
       }
       if (!req.url?.startsWith("/index.html")) {
         res.writeHead(200, { "content-type": "image/gif" });
@@ -170,6 +175,81 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       }
     },
     60_000,
+  );
+
+  // fails without the fix: these kept the script's address in the error whatever the host asked.
+  it.each([
+    [
+      "a script that threw while the page opened",
+      `<script>window.__hf = undefined; window.__hfStartupError =
+        "Error: no scene [thrown at: at init (" + location.origin + "/js/scene.js:12:5)]"</script>`,
+      "Error: no scene [thrown at: at init (SITE/….js:12:5)]",
+    ],
+    [
+      "a video effect that failed",
+      `<script>console.error("[HyperFrames] composition script error: vfx:glow at " + location.origin + "/js/scene.js:3")</script>`,
+      "A VFX chain failed, so its frames would render without the effect (runtime-error:vfx:glow at SITE/….js:3)",
+    ],
+  ])(
+    "does not name %s when file names are off, and has its path beside the text",
+    async (_name, body, message) => {
+      const spies = (["warn", "error"] as const).map((method) =>
+        vi.spyOn(console, method).mockImplementation(() => {}),
+      );
+      try {
+        const page = film("", "").replace("</body>", `${body}</body>`);
+        const stopped = await open(page, undefined, { fileNamesInErrors: false }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(stopped).toMatchObject({ message: message.replace("SITE", origin) });
+        expect(ownerFilesOf(stopped)).toEqual(["js/scene.js"]);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    },
+    60_000,
+  );
+
+  // fails without the fix: each worker's browser lines went into the error with the full address.
+  it.each([
+    [false, []],
+    [true, ["gone-photo", "gone-spoken", "picture"]],
+  ])(
+    "with file names in errors %s, a render by two workers stops with these names: %j",
+    async (fileNamesInErrors, names) => {
+      html = film(
+        neverDecodes,
+        `<img src="/art/picture.gif"><img src="/gone-photo.png"><script>console.error(location.origin + "/gone-spoken.png")</script>`,
+      );
+      const spies = (["warn", "error"] as const).map((method) =>
+        vi.spyOn(console, method).mockImplementation(() => {}),
+      );
+      try {
+        const stopped = await executeParallelCapture(
+          origin,
+          outputDir,
+          distributeFrames(4, 2, outputDir),
+          { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
+          () => null,
+          undefined,
+          undefined,
+          undefined,
+          { forceScreenshot: true, playerReadyTimeout: READY_MS, fileNamesInErrors },
+        ).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        const { message } = stopped as Error;
+        expect(message).toContain("; diagnostics: ");
+        expect(message).toContain("[Browser:HTTP404] GET");
+        expect([...new Set(message.match(/gone-[a-z]+|picture(?=\.gif)/g))].sort()).toEqual(names);
+        expect(ownerFilesOf(stopped)).toEqual(["art/picture.gif"]);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    },
+    90_000,
   );
 
   it.each([

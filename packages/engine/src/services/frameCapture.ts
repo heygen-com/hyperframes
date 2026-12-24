@@ -139,6 +139,7 @@ import {
 import { getAvailableMemoryMb } from "./systemMemory.js";
 import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
 import { redactUrlQueriesDeep } from "../utils/urlInput.js";
+import { pageText, urlsIn } from "../utils/withoutFileNames.js";
 import {
   DEFAULT_CONFIG,
   applyConcreteGpuScreenshotClamp,
@@ -2171,25 +2172,34 @@ function buildReadyRejectionExpr(message: string): string {
   })()`;
 }
 
-function startupRuntimeError(message: string): Error {
-  const error = new Error(message);
+function startupRuntimeError(message: string, shown: string): Error {
+  const error = new Error(shown);
   if (isCompositionScriptStartupError(message)) {
     Object.assign(error, { code: "COMPOSITION_SCRIPT_FAILED" });
   }
   return error;
 }
 
-async function startupError(page: Page, message: string): Promise<Error> {
+async function startupError(
+  page: Page,
+  message: string,
+  config: Partial<EngineConfig> | undefined,
+): Promise<Error> {
+  const error = await typedStartupError(page, message, pageText(config, message));
+  return withOwnerFiles(error, urlsIn(message), originOf(page));
+}
+
+async function typedStartupError(page: Page, message: string, shown: string): Promise<Error> {
   try {
     const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
-    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message);
+    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message, shown);
     const diag = await evaluateHfDiagnostic(page);
     return new CompositionSetupError(
-      message,
+      shown,
       pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
     );
   } catch {
-    return startupRuntimeError(message);
+    return startupRuntimeError(message, shown);
   }
 }
 
@@ -2265,7 +2275,7 @@ async function gpuContextRefused(page: Page): Promise<boolean> {
 export async function pollHfReadyForSession(
   session: Pick<
     CaptureSession,
-    "requestFailed" | "requestsInFlight" | "requestsSettled" | "scriptLoadFailures"
+    "config" | "requestFailed" | "requestsInFlight" | "requestsSettled" | "scriptLoadFailures"
   >,
   page: Page,
   timeoutMs: number,
@@ -2277,10 +2287,11 @@ export async function pollHfReadyForSession(
   let settledBeforeLastPoll = session.requestsSettled ?? 0;
   let settledBeforeThisPoll = settledBeforeLastPoll;
   try {
-    await pollHfReady(page, timeoutMs, intervalMs, () => {
+    const beforeEachPoll = () => {
       settledBeforeLastPoll = settledBeforeThisPoll;
       settledBeforeThisPoll = session.requestsSettled ?? 0;
-    });
+    };
+    await pollHfReady(page, timeoutMs, intervalMs, beforeEachPoll, session.config);
   } catch (error) {
     if (
       error instanceof CompositionSetupError &&
@@ -2313,6 +2324,7 @@ export async function pollHfReady(
   timeoutMs: number,
   intervalMs: number = 100,
   beforeEachPoll?: () => void,
+  config?: Partial<EngineConfig>,
 ): Promise<void> {
   const readyExpr = `!!(window.__hf && typeof window.__hf.seek === "function" && window.__hf.duration > 0)`;
   const FAST_FAIL_AFTER_MS = 10_000;
@@ -2329,7 +2341,7 @@ export async function pollHfReady(
   while (Date.now() < deadline) {
     beforeEachPoll?.();
     const state = await page.evaluate(stateExpr);
-    if (typeof state === "string") throw await startupError(page, state);
+    if (typeof state === "string") throw await startupError(page, state, config);
     if (state) return;
 
     const elapsed = timeoutMs - (deadline - Date.now());
@@ -2370,7 +2382,7 @@ export async function pollHfReady(
   beforeEachPoll?.();
   const stateAfterSlowLastAnswer = await page.evaluate(stateExpr);
   if (typeof stateAfterSlowLastAnswer === "string") {
-    throw await startupError(page, stateAfterSlowLastAnswer);
+    throw await startupError(page, stateAfterSlowLastAnswer, config);
   }
   if (stateAfterSlowLastAnswer) return;
 
@@ -2902,7 +2914,8 @@ export function recordCaptureWarnings(
 ): void {
   for (const raw of warnings) {
     const budget = (session.warningBudget ??= warningBudgetOf(session.warnings));
-    const warning = keptWithinBudget(budget, raw);
+    const message = pageText(session.config, raw.message);
+    const warning = keptWithinBudget(budget, { ...raw, message });
     if (!warning) continue;
     session.warnings.push(warning);
     console.warn(
@@ -3471,7 +3484,11 @@ class TooManyServedScriptsError extends Error {
 }
 
 function assertCaptureIntact(session: CaptureSession): void {
-  if (session.vfxFailure) throw new VfxFailureError(session.vfxFailure);
+  const vfx = session.vfxFailure;
+  if (vfx) {
+    const stopped = new VfxFailureError(pageText(session.config, vfx));
+    throw withOwnerFiles(stopped, urlsIn(vfx), originOf(session.page));
+  }
   if (session.tooManyServedScripts) throw new TooManyServedScriptsError();
 }
 
@@ -5021,7 +5038,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       namesFilesInErrors(session),
     );
     await page.evaluate(`window.__hfFlushSync?.()`);
-    await pollHfReady(page, pageReadyTimeout);
+    await pollHfReady(page, pageReadyTimeout, undefined, undefined, session.config);
     await pollSubCompositionTimelines(page, pageReadyTimeout, {
       getScriptLoadFailures: () => session.scriptLoadFailures,
       knownUnregisteredIds: session.subTimelineWaitMemo.unregisteredIds,

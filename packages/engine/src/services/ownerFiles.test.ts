@@ -17,7 +17,12 @@ describe("ownerFilesOf", () => {
     "blob:http://localhost:42957/1",
     "assets/logo.png",
     `${PAGE}/`,
-    `${PAGE}/_remote_media/download_1.png`,
+    `${PAGE}/_remote_media/copy_1.png`,
+    `${PAGE}/_animated_gif/copy_1.png`,
+    `${PAGE}/_heif_images/copy_1.png`,
+    `${PAGE}/__hf_runtime_audio/copy_1.png`,
+    `${PAGE}/__hyperframes_video_frames/copy_1.png`,
+    `${PAGE}/__hyperframes_video_frames__/copy_1.png`,
     `${PAGE}/%ZZ.png`,
     "",
   ])("has nothing for %j, which is not a file of the project", (source) => {

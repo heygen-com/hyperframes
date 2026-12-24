@@ -192,7 +192,8 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
-export { ownerFilesOf } from "./services/ownerFiles.js";
+export { ownerFilesOf, RENDER_FOLDERS, withOwnerFiles } from "./services/ownerFiles.js";
+export { pageText, urlsIn } from "./utils/withoutFileNames.js";
 export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,

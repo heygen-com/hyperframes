@@ -270,8 +270,8 @@ export interface EngineConfig {
 
   // ── Runtime ──────────────────────────────────────────────────────────
   /**
-   * Whether the error that stops a render names the page files that did not load. When false it counts them;
-   * `ownerFilesOf(error)` has their paths either way. Warnings and other log lines are not covered.
+   * Whether an error about the open page names the files behind it. When false it counts them or cuts their addresses;
+   * `ownerFilesOf(error)` has their paths either way. Errors from before the page opens, warnings and other log lines are not covered.
    *
    * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
    */

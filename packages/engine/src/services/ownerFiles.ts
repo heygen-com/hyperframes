@@ -1,8 +1,16 @@
 const OWNER_FILES = Symbol.for("hyperframes.ownerFiles");
 const MAX_FILES = 3;
 const MAX_CAUSES = 8;
-/** The folders a render writes its own copies to: `_remote_media/`, `_animated_gif/`, `_heif_images/`. */
-const RENDERER_FOLDER = /^_(?:remote_media|animated_gif|heif_images)\//;
+/** The folders of the page's server that hold what the render wrote, not a project file. */
+export const RENDER_FOLDERS = {
+  remoteMedia: "_remote_media",
+  animatedGif: "_animated_gif",
+  heifImages: "_heif_images",
+  runtimeAudio: "__hf_runtime_audio",
+  videoFrames: "__hyperframes_video_frames",
+  injectedFrames: "__hyperframes_video_frames__",
+} as const;
+const renderFolders: ReadonlySet<string> = new Set(Object.values(RENDER_FOLDERS));
 
 /** The project path of a file the page's own server sent, or undefined: no other address, inline file or folder has one, nor a copy the render made. */
 function projectPath(source: string, pageOrigin: string): string | undefined {
@@ -11,7 +19,7 @@ function projectPath(source: string, pageOrigin: string): string | undefined {
   if (!/^https?:$/.test(url.protocol) || url.origin !== pageOrigin) return undefined;
   try {
     const path = decodeURIComponent(url.pathname.slice(1));
-    return path === "" || RENDERER_FOLDER.test(path) ? undefined : path;
+    return path === "" || renderFolders.has(path.split("/", 1)[0] ?? "") ? undefined : path;
   } catch {
     return undefined;
   }

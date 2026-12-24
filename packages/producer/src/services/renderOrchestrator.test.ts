@@ -24,6 +24,7 @@ import {
   DrawElementCaptureError,
   executeParallelCapture,
   mergeWorkerFrames,
+  ownerFilesOf,
   PageScriptBusyError,
   readCaptureOverrides,
 } from "@hyperframes/engine";
@@ -5264,6 +5265,24 @@ describe("applyRenderWarningPolicy", () => {
       details: { sources: ["runtime-error:vfx: #host: unknown effect"] },
     };
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
+  });
+
+  it("keeps the project paths of the files that stopped the render, and of no other address", () => {
+    const page = "http://localhost:4173";
+    const blocked = new RenderQualityError([
+      {
+        code: "vfx_failure",
+        message: "A VFX chain failed",
+        details: {
+          sources: [
+            "https://cdn.example/lib.js",
+            `runtime-error:vfx: glow at ${page}/js/scene.js:3:1`,
+          ],
+        },
+      },
+    ]);
+    expect(ownerFilesOf(blocked)).toEqual(["js/scene.js"]);
+    expect(ownerFilesOf(new RenderQualityError([]))).toEqual([]);
   });
 
   it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
