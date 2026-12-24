@@ -29,6 +29,7 @@ import { Hono } from "hono";
 import {
   recordArtifact,
   recordedHistoryDir,
+  takeHistoryOwnership,
   type VideoState,
 } from "@hyperframes/studio-server/history";
 import { captureArtifactRevision } from "./artifactCapture.js";
@@ -233,6 +234,25 @@ it.skipIf(isWindows)(
     expect(readdirSync(f.dir).sort()).toEqual(["a.mp4", "index.html"]);
   },
 );
+it("does not wait for a history the app keeps open, only for the reader", async () => {
+  const f = await leftFilm({});
+  const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
+  const change = (text: string) => writeFileSync(join(f.dir, "index.html"), `<html>${text}</html>`);
+  const releaseApp = await takeHistoryOwnership(home, 0);
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const looksAgain = () => timers.mock.calls.filter(([, ms]) => ms === 50).length;
+  change("beside the app");
+  expect((await captureArtifactRevision(f.dir)).revision).toBeNull();
+  expect(looksAgain()).toBe(0);
+
+  const releaseReader = await takeHistoryOwnership(join(home, "reader"), 0);
+  change("beside the reader");
+  const capture = captureArtifactRevision(f.dir);
+  await expect.poll(looksAgain).toBeGreaterThan(0);
+  await releaseApp();
+  expect((await capture).revision).toBeTruthy();
+  await releaseReader();
+});
 it("answers as ever when no reader can be started", async () => {
   const f = await leftFilm({ "a.mp4": LARGE });
   historyDeps.startLeftReader = () => Promise.reject(new Error("EISDIR"));
