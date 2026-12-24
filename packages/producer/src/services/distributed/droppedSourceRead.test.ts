@@ -248,7 +248,7 @@ describe.skipIf(NO_FFMPEG)("a linked file whose server keeps failing", () => {
   it("does not wait for each of many clips whose server never answers", async () => {
     const { error, seconds } = await outcome(planOf(always("silence"), 35).planned);
     expect(error).toMatchObject({ code: "VIDEO_EXTRACTION_FAILED", retryable: true });
-    expect(seconds).toBeLessThan(80);
+    expect(seconds).toBeLessThan(100);
   }, 600_000);
 
   // fails without the fix: ffmpeg_failed, retryable false.

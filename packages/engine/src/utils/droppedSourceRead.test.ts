@@ -132,12 +132,6 @@ describe("retryDroppedReads", () => {
     expect(await giveUpAfter(3, 50, budget)).toEqual({ seconds: 0.05, tries: 3 });
   });
 
-  it("does not run a file that is not linked again", async () => {
-    const read = vi.fn(async () => "dropped");
-    await retryDroppedReads(undefined, read, () => 0);
-    expect(read).toHaveBeenCalledTimes(1);
-  });
-
   it("stops waiting when the render is cancelled", async () => {
     const cancel = new AbortController();
     const read = vi.fn(async () => "dropped");

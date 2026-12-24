@@ -6,6 +6,8 @@ const LONGEST_WAIT_MS = 4_000;
 export class ReadRetryBudget {
   private spentMs = 0;
   private countedUntil = 0;
+  /** Sources whose read failed once the budget was spent. */
+  readonly gaveUpOn = new Set<string>();
 
   get spent(): boolean {
     return this.spentMs >= LIMIT_MS;
@@ -74,7 +76,7 @@ const waitUnlessAborted = (ms: number, signal?: AbortSignal) =>
 
 /** Runs `read` again, after growing waits, while it reports a dropped read (by how long it ran) and the budget lasts. */
 export async function retryDroppedReads<T>(
-  budget: ReadRetryBudget | undefined,
+  budget: ReadRetryBudget,
   read: () => Promise<T>,
   droppedAfterMs: (outcome: T) => number | undefined,
   signal?: AbortSignal,
@@ -82,11 +84,11 @@ export async function retryDroppedReads<T>(
   let failingSince: number | undefined;
   for (let waitMs = FIRST_WAIT_MS; ; waitMs = Math.min(waitMs * 2, LONGEST_WAIT_MS)) {
     const outcome = await read();
-    const ranMs = budget && droppedAfterMs(outcome);
+    const ranMs = droppedAfterMs(outcome);
     if (ranMs === undefined || signal?.aborted) return outcome;
     failingSince ??= Date.now() - ranMs;
     const pauseMs = Math.round(waitMs * (0.5 + Math.random()));
-    if (!budget!.take(failingSince, Date.now() + pauseMs)) return outcome;
+    if (!budget.take(failingSince, Date.now() + pauseMs)) return outcome;
     await waitUnlessAborted(pauseMs, signal);
   }
 }

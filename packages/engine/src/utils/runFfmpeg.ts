@@ -220,9 +220,13 @@ export function withFfmpegProgress<T>(onProgress: () => void, work: () => Promis
 
 export function runFfmpeg(args: string[], opts?: RunFfmpegOptions): Promise<RunFfmpegResult> {
   const onProgress = progressListener.getStore();
+  const run = () =>
+    retrySpawnWhileLocked(getFfmpegBinary(), () => runFfmpegAttempt(args, opts, onProgress));
+  const retries = sourceRetryBudget(ffmpegInputIndexes(args).map((at) => args[at]!));
+  if (!retries) return run();
   return retryDroppedReads(
-    sourceRetryBudget(ffmpegInputIndexes(args).map((at) => args[at]!)),
-    () => retrySpawnWhileLocked(getFfmpegBinary(), () => runFfmpegAttempt(args, opts, onProgress)),
+    retries,
+    run,
     (result) => (result.sourceReadDropped ? result.durationMs : undefined),
     opts?.signal,
   );

@@ -127,17 +127,25 @@ export function runFfprobe(
 }
 
 async function runFfprobeWhileDropped(...args: Parameters<typeof runFfprobeOnce>): Promise<string> {
-  const settled = await retryDroppedReads(
-    sourceRetryBudget([args[0]]),
-    async () => (await Promise.allSettled([runFfprobeOnce(...args)]))[0]!,
-    (probe) =>
-      probe.status === "rejected" && probe.reason instanceof SourceReadDroppedError
-        ? probe.reason.durationMs
-        : undefined,
-    args[2],
+  const [source, , signal] = args;
+  const retries = sourceRetryBudget([source]);
+  if (!retries) return runFfprobeOnce(...args);
+  if (retries.gaveUpOn.has(source)) {
+    throw new SourceReadDroppedError("[FFmpeg] the linked file could not be read before", 0);
+  }
+  const outcome = await retryDroppedReads(
+    retries,
+    () =>
+      runFfprobeOnce(...args).catch((error: unknown) => {
+        if (error instanceof SourceReadDroppedError) return error;
+        throw error;
+      }),
+    (probe) => (typeof probe === "string" ? undefined : probe.durationMs),
+    signal,
   );
-  if (settled.status === "rejected") throw settled.reason;
-  return settled.value;
+  if (typeof outcome === "string") return outcome;
+  if (retries.spent) retries.gaveUpOn.add(source);
+  throw outcome;
 }
 
 async function runFfprobeOnce(
@@ -274,14 +282,14 @@ async function spawnFfprobe(
     throw outcome.error ?? new Error(outcome.stderr);
   }
   const succeeded = outcome.reason === "exit" && outcome.exitCode === 0;
-  if (retries && drops.sawDrop(outcome.stderr, succeeded)) {
+  const unanswered = outcome.reason === "deadline";
+  if (retries && (unanswered || drops.sawDrop(outcome.stderr, succeeded))) {
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
     throw new SourceReadDroppedError(
       `[FFmpeg] ffprobe could not read the linked file: ${diagnostic}`,
       outcome.durationMs,
     );
   }
-  if (outcome.reason === "deadline") retries?.take(Date.now() - outcome.durationMs, Date.now());
   if (!succeeded) {
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
