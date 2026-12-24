@@ -593,6 +593,7 @@ const MEDIA_URL_ATTRS = new Map([
 ]);
 
 const SLOW_IDLE_HEARTBEAT_MS = 1000;
+const STILL_AFTER_MS = 5000;
 const HIDDEN_TRANSPORT_TICK_MS = 16;
 
 // One document.getAnimations() per seek and the pause after it, read on first use, shared by all adapters.
@@ -6022,6 +6023,7 @@ export function initSandboxRuntimeModular(): void {
       applyPlaybackRate(rate);
       clock.setRate(state.playbackRate);
       applyWebAudioRate();
+      wakeTransport();
     },
     getPlaybackRate: () => state.playbackRate,
   };
@@ -6281,6 +6283,7 @@ export function initSandboxRuntimeModular(): void {
   // Set while the transport is parked (see scheduleNextTransportFrame).
   let transportParkTimerId: ReturnType<typeof wallSetTimeout> | null = null;
   let slowIdleHeartbeat = false;
+  let parkedBeats = 0;
   let transportWakeRequested = false;
   let parkedPollWitness = "";
   let lastSeenTimingRevision = -1;
@@ -6666,8 +6669,8 @@ export function initSandboxRuntimeModular(): void {
    * The parked loop has two jobs:
    *
    * 1. Keep the control bridge's paused heartbeat on its documented interval
-   *    (`state.bridgeMaxPostIntervalMs`; a second after `set-idle-heartbeat`,
-   *    once the whole timeline is bound) so a paused timeline confirms its position.
+   *    (`state.bridgeMaxPostIntervalMs`; a second after `STILL_AFTER_MS`, or
+   *    with `set-idle-heartbeat` once the whole timeline is bound).
    * 2. Re-read everything nothing can push (`readParkedPollWitness`) on that
    *    same beat: a timer, not a frame loop, is what keeps a paused runtime
    *    cheap.
@@ -6694,7 +6697,8 @@ export function initSandboxRuntimeModular(): void {
   const armParkTimer = () => {
     transportParkTimerId = wallSetTimeout(
       parkedTransportHeartbeat,
-      slowIdleHeartbeat && state.capturedTimeline && childrenBound
+      (slowIdleHeartbeat && state.capturedTimeline && childrenBound) ||
+        parkedBeats * state.bridgeMaxPostIntervalMs >= STILL_AFTER_MS
         ? SLOW_IDLE_HEARTBEAT_MS
         : state.bridgeMaxPostIntervalMs,
     );
@@ -6715,6 +6719,7 @@ export function initSandboxRuntimeModular(): void {
       wakeTransport();
       return;
     }
+    parkedBeats += 1;
     postState(false);
     armParkTimer();
   };
@@ -6765,6 +6770,7 @@ export function initSandboxRuntimeModular(): void {
     // observer watches. Parking on the pre-postTimeline revision would make
     // the very first heartbeat see a change and wake for the loop's own writes.
     parkedPollWitness = readParkedPollWitness();
+    parkedBeats = 0;
     armParkTimer();
   };
 
@@ -6934,7 +6940,8 @@ export function initSandboxRuntimeModular(): void {
     sinceMs: number;
     checkedTick: number;
     gaveUp?: boolean;
-    wokenBySeek?: boolean;
+    askedToLoad?: boolean;
+    idleSinceMs?: number;
   };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
@@ -6962,18 +6969,51 @@ export function initSandboxRuntimeModular(): void {
     return hold.gaveUp;
   };
 
-  const wakeIfSuspended = (el: HTMLMediaElement): void => {
+  const loadIfLetGo = (el: HTMLMediaElement): void => {
     const hold = holdsWithoutData.get(el);
+    if (!hold || hold.askedToLoad || el.readyState > 0) return;
+    if (el.networkState !== HTMLMediaElement.NETWORK_IDLE) {
+      hold.idleSinceMs = undefined;
+      return;
+    }
+    // Also idle for a moment: a file that has just arrived whole and is not opened yet.
+    hold.idleSinceMs ??= performance.now();
+    if (performance.now() - hold.idleSinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS)
+      return;
+    hold.askedToLoad = true;
+    runtimeLoad(el);
+    setRuntimePreload(el, "auto");
+  };
+
+  const staysInPlaceIfSought = ({ seekable, currentTime }: HTMLMediaElement): boolean =>
+    seekable.length > 0 && seekable.end(seekable.length - 1) >= currentTime;
+  type DataAhead = { src: string; sinceMs: number; checkedTick: number; wokenAtMs?: number };
+  const dataAhead = new WeakMap<HTMLMediaElement, DataAhead>();
+  const wakeIfSuspended = (el: HTMLMediaElement): void => {
+    if (freezesIfSoughtBeforeFirstPicture(el) || !buffersAhead(el) || !staysInPlaceIfSought(el))
+      return;
+    const now = performance.now();
+    let ahead = dataAhead.get(el);
+    if (ahead?.src !== el.currentSrc || ahead.checkedTick < transportTickCount - 1) {
+      ahead = { src: el.currentSrc, sinceMs: now, checkedTick: transportTickCount };
+      dataAhead.set(el, ahead);
+    }
+    ahead.checkedTick = transportTickCount;
+    const patience = el.seeking
+      ? A_SEEK_HANGS_AFTER_MS
+      : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS;
+    // A wake counts for a lull only if the data had been quiet: one made while it came may not have helped.
+    const quietSinceMs = holdsWithoutData.get(el)?.sinceMs ?? now;
+    const { wokenAtMs } = ahead;
     if (
-      !hold ||
-      hold.wokenBySeek ||
-      freezesIfSoughtBeforeFirstPicture(el) ||
-      performance.now() - hold.sinceMs <=
-        (el.seeking ? A_SEEK_HANGS_AFTER_MS : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS) ||
-      !buffersAhead(el)
+      wokenAtMs !== undefined &&
+      wokenAtMs - quietSinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS
     )
       return;
-    hold.wokenBySeek = true;
+    const waitsSinceMs =
+      wokenAtMs === undefined ? ahead.sinceMs : Math.max(quietSinceMs, wokenAtMs);
+    if (now - waitsSinceMs <= patience) return;
+    ahead.wokenAtMs = now;
     seekMediaElement(el, el.currentTime);
   };
 
@@ -7255,6 +7295,8 @@ export function initSandboxRuntimeModular(): void {
       } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();
       }
+      // Last: right after load() a clip reads as refused, and the film would go on for one frame.
+      for (const el of notReady) loadIfLetGo(el);
       if (clock.isPlaying()) revealBacking.filmRunsOn();
       postState(false);
     } finally {
@@ -7521,6 +7563,7 @@ export function initSandboxRuntimeModular(): void {
         if (!isMediaElement(el)) continue;
         el.muted = effective || el.defaultMuted || isMutedForVolume(el);
       }
+      wakeTransport();
     },
     onSetVolume: (volume) => {
       state.bridgeVolume = volume;
@@ -7607,11 +7650,7 @@ export function initSandboxRuntimeModular(): void {
         syncMediaForCurrentState();
       }
     },
-    onSetPlaybackRate: (rate) => {
-      applyPlaybackRate(rate);
-      if (state.transportClock) state.transportClock.setRate(state.playbackRate);
-      applyWebAudioRate();
-    },
+    onSetPlaybackRate: (rate) => transport.setPlaybackRate(rate),
     onSetDisplayScale: (scale) => {
       setProxyDisplayScale(scale);
       setPreviewRasterScale(scale);

@@ -1750,6 +1750,57 @@ describe("core rules", () => {
     });
   });
 
+  describe("extra_closing_tag", () => {
+    const lintExtra = async (rootContent: string, prefix = "") => {
+      const result = await lintHyperframeHtml(compositionWithBodyPrefix(prefix, rootContent));
+      return result.findings.filter((f) => f.code === "extra_closing_tag");
+    };
+
+    it("reports an extra </div> that closes the root early", async () => {
+      const timed = 'data-start="1" data-duration="1"';
+      const findings = await lintExtra(
+        `</div><div id="b" ${timed}></div><section ${timed}></section>`,
+      );
+      expect(findings).toMatchObject([{ severity: "error", elementId: "b" }]);
+      expect(findings[0]?.message).toContain("1 </div> with no opening <div>.");
+      expect(findings[0]?.message).toContain("sit outside it: #b, <section>.");
+      expect(await lintExtra("</div><div></div>")).toMatchObject([{ severity: "warning" }]);
+    });
+
+    it("only warns when the stray tag cannot have closed the root", async () => {
+      const html = compositionWithBodyPrefix("").replace(
+        "<script>",
+        '<audio data-start="0" data-duration="1"></audio></section><script>',
+      );
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.filter((f) => f.code === "extra_closing_tag")).toMatchObject([
+        { severity: "warning", message: "This file has 1 </section> with no opening <section>." },
+      ]);
+    });
+
+    it("only warns when a browser ignores the stray tag, as inside a <template>", async () => {
+      const inside = '<template><div></div></div></template><div data-start="0"></div>';
+      expect(await lintExtra(inside)).toMatchObject([
+        { severity: "warning", message: "This file has 1 </div> with no opening <div>." },
+      ]);
+    });
+
+    it("ignores closing tags in comments, scripts, styles, attributes and raw text", async () => {
+      const hidden = `<!-- </div> --><script>const s = "</div>";</script><style>/* </div> */</style>
+        <p title="</div>"></p><textarea></div></textarea>`;
+      expect(await lintExtra(hidden)).toEqual([]);
+    });
+
+    it("accepts balanced markup, a <template> file and nested svg", async () => {
+      const balanced = "<section><svg><g><g/></g\n></svg><p><span>A</span\n></p></section>";
+      expect(await lintExtra(balanced)).toEqual([]);
+      expect(await lintExtra("", `<template><div>${balanced}</div></template>`)).toEqual([]);
+      const file = `<template><div data-composition-id="s">${balanced}</div></template>`;
+      const { findings } = await lintHyperframeHtml(file, { isSubComposition: true });
+      expect(findings.filter((f) => f.code === "extra_closing_tag")).toEqual([]);
+    });
+  });
+
   describe("css_parse_error — malformed CSS is reported instead of silently swallowed", () => {
     it("reports a css_parse_error finding for unparseable CSS", async () => {
       const html = `<html><body>

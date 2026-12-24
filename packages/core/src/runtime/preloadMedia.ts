@@ -115,7 +115,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
   pendingPlaybackStart.set(media, cancel);
   media.addEventListener("loadedmetadata", loaded);
   media.addEventListener("error", cancel);
-  media.addEventListener("abort", cancel);
+  if (isWebKit()) media.addEventListener("abort", cancel);
 }
 
 /** Ends a fetch in flight for good, which preload none alone does not. */

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   checkDisk,
   extractMajorVersion,
@@ -9,6 +9,7 @@ import {
   resolveRenderBrowser,
   runEnvironmentChecks,
 } from "./preflight.js";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import * as manager from "./manager.js";
 import * as linuxDeps from "./linuxDeps.js";
 
@@ -291,6 +292,56 @@ describe("runEnvironmentChecks", () => {
       expect(result.outcomes.find((outcome) => outcome.name === "Chrome")).toMatchObject({
         ok: true,
         versionMajor: 131,
+      });
+      expect(runProcess).not.toHaveBeenCalledWith(
+        process.execPath,
+        ["--version"],
+        expect.anything(),
+      );
+    });
+
+    describe("with the pinned headless shell", () => {
+      let shell: string;
+      beforeEach(() => {
+        shell = join(mkdtempSync(join(tmpdir(), "hf-preflight-")), "chrome-headless-shell.exe");
+        writeFileSync(shell, "");
+        fileVersion.mockResolvedValue(158);
+      });
+      afterEach(() => rmSync(dirname(shell), { recursive: true, force: true }));
+
+      const chromeWhen = async (error: Error & { code?: string; status?: number }) => {
+        runProcess.mockImplementation((binaryPath: string) => {
+          if (binaryPath === shell) return Promise.reject(error);
+          return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
+        });
+        const result = await runEnvironmentChecks({ includeBrowser: true, browserPath: shell });
+        return result.outcomes.find((outcome) => outcome.name === "Chrome");
+      };
+
+      it.each(["EPERM", "EACCES", "UNKNOWN"])(
+        "says Chrome cannot start when Windows refuses it with %s, in the engine's words that callers match",
+        async (code) => {
+          const refused = Object.assign(new Error(`spawn ${code}`), { code });
+          expect(await chromeWhen(refused)).toMatchObject({
+            ok: false,
+            title: "Chrome cannot start",
+            detail: `Windows refused to start the browser at ${shell} (spawn ${code}).`,
+            hint: REFUSED_CHROME_ADVICE,
+          });
+        },
+      );
+
+      it("takes a start that times out as a start", async () => {
+        const slow = Object.assign(new Error("Process timed out after 60000 ms"), {
+          code: "ETIMEDOUT",
+          killed: true,
+        });
+        expect(await chromeWhen(slow)).toMatchObject({ ok: true, versionMajor: 158 });
+      });
+
+      it("takes a start that ends with an exit code as a start", async () => {
+        const exited = Object.assign(new Error("exit 21"), { status: 21 });
+        expect(await chromeWhen(exited)).toMatchObject({ ok: true, versionMajor: 158 });
       });
     });
 

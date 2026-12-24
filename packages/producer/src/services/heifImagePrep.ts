@@ -20,6 +20,7 @@ import {
   runFfmpeg,
   runFfprobe,
   urlInputArgs,
+  RENDER_FOLDERS,
 } from "@hyperframes/engine";
 import { readHeifPrimaryRotation } from "./heifRotation.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
@@ -29,7 +30,7 @@ import {
   splitUrlSuffix,
 } from "./animatedGifPrep.js";
 
-const PREPARED_HEIF_SUBDIR = "_heif_images";
+const PREPARED_HEIF_SUBDIR = RENDER_FOLDERS.heifImages;
 const CACHE_SCHEMA = "hfheif-v1";
 const DEFAULT_TIMEOUT_MS = 120_000;
 export const HEIF_IMAGE_CONVERSION_FAILED = "HEIF_IMAGE_CONVERSION_FAILED" as const;
