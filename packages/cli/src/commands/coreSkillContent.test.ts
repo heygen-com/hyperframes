@@ -130,6 +130,7 @@ describe("agent preview instructions", () => {
         .map((entry) => join(entry.parentPath, entry.name).slice(REPO_ROOT.length + 1)),
       "packages/cli/src/templates/_shared/AGENTS.md",
       "packages/cli/src/templates/_shared/CLAUDE.md",
+      "packages/cli/src/templates/_shared/GEMINI.md",
     ];
     const problems: string[] = [];
     for (const file of files) {
@@ -159,6 +160,9 @@ describe("agent preview instructions", () => {
         "npx hyperframes memory --json",
       );
     }
+    expect(read("packages", "cli", "src", "templates", "_shared", "GEMINI.md").trim()).toBe(
+      "@AGENTS.md",
+    );
   });
 });
 

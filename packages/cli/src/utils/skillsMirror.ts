@@ -47,7 +47,7 @@ import {
  * in ADDITION to their own agent-specific directory. Mirroring into their own
  * dir makes every skill discoverable twice.
  *
- * Pi and Codex are known cases. Pi (earendil-works/pi) reads both `~/.pi/agent/skills/`
+ * Pi, Gemini CLI and Codex are known cases. Pi (earendil-works/pi) reads both `~/.pi/agent/skills/`
  * and `~/.agents/skills/` as global locations (pi's packages/coding-agent/docs/
  * skills.md#locations), so a mirrored entry collides with the universal copy
  * and Pi skips the universal one on name conflict (#3294). Codex likewise
@@ -57,7 +57,7 @@ import {
  * (agent, base, sub) list synced from vercel-labs/skills — so the set lives
  * here next to the mirror logic that needs it.
  */
-const UNIVERSAL_STORE_READERS = new Set(["pi", "codex"]);
+const UNIVERSAL_STORE_READERS = new Set(["pi", "codex", "gemini-cli"]);
 
 const EXTRA_GLOBAL_DIRS: readonly AgentGlobalDir[] = [
   { agent: "antigravity", base: "home", sub: ".gemini/config/skills" },
