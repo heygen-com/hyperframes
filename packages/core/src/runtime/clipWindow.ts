@@ -1,5 +1,5 @@
 import { sameInstant } from "../clipFacts";
-import { exportClipWindow, snapTimeToFrameBoundary } from "../inline-scripts/parityContract";
+import { exportClipWindow } from "../inline-scripts/parityContract";
 
 export const hasClipStarted = (time: number, start: number) =>
   time >= start || sameInstant(time, start);
@@ -9,6 +9,8 @@ export const isInClipWindow = (time: number, start: number, end: number): boolea
   hasClipStarted(time, start) && time < end && !sameInstant(time, end);
 
 const TERMINAL_EPSILON_SECONDS = 1e-6;
+const reachesFilmEnd = (end: number, compositionDuration: number): boolean =>
+  compositionDuration > 0 && end >= compositionDuration - TERMINAL_EPSILON_SECONDS;
 
 /**
  * Visibility window: half-open, except a clip that runs to the composition's end also owns
@@ -21,9 +23,7 @@ export const isClipVisibleAt = (
   compositionDuration: number,
 ): boolean =>
   isInClipWindow(time, start, end) ||
-  (hasClipStarted(time, start) &&
-    compositionDuration > 0 &&
-    end >= compositionDuration - TERMINAL_EPSILON_SECONDS);
+  (hasClipStarted(time, start) && reachesFilmEnd(end, compositionDuration));
 
 /** The one on-screen rule render, snapshot and preview share: edges a hair off a frame count as on it. */
 export const isClipOnScreenAt = (
@@ -34,7 +34,7 @@ export const isClipOnScreenAt = (
   compositionDuration: number,
 ): boolean => {
   const snapped = exportClipWindow(start, end, fps);
-  // The film's end is snapped like the clip's, or a last clip that ends with the film would end a hair before it.
-  const filmEnd = snapTimeToFrameBoundary(compositionDuration, fps);
+  // Asked of the written ends too: the frame snap can put the clip's end a hair before the film's.
+  const filmEnd = reachesFilmEnd(end, compositionDuration) ? snapped.end : compositionDuration;
   return isClipVisibleAt(time, snapped.start, snapped.end, filmEnd);
 };
