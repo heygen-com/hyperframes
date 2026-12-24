@@ -3327,7 +3327,9 @@ function kindsOf(requests: readonly HTTPRequest[]): string {
 
 function logUnansweredRequests(session: CaptureSession): void {
   const kinds = kindsOf([...(session.requestsInFlight ?? [])].filter(unanswered));
-  if (kinds) console.warn(`[FrameCapture] page ready for capture; no answer yet: ${kinds}`);
+  if (kinds) {
+    console.warn(terminalText(`[FrameCapture] page ready for capture; no answer yet: ${kinds}`));
+  }
 }
 
 interface UnloadedFont {
