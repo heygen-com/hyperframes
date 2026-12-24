@@ -7010,7 +7010,8 @@ export function initSandboxRuntimeModular(): void {
       wokenAtMs - quietSinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS
     )
       return;
-    const waitsSinceMs = wokenAtMs === undefined ? ahead.sinceMs : quietSinceMs;
+    const waitsSinceMs =
+      wokenAtMs === undefined ? ahead.sinceMs : Math.max(quietSinceMs, wokenAtMs);
     if (now - waitsSinceMs <= patience) return;
     ahead.wokenAtMs = now;
     seekMediaElement(el, el.currentTime);

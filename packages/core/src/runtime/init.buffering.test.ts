@@ -613,7 +613,24 @@ it("a held clip woken right as its data stopped is woken again after half a seco
   expect(seeks).toHaveLength(2);
 });
 
-it("a held clip is sought to its own time once per hold, then given up on as before", () => {
+it("a wake whose seek has just landed gets half a second to help before the next one", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 1.1;
+  arrivesInto(voiceReady, playFor)(0.3);
+  while (seeks.length === 0) playFor(0.02);
+  Object.defineProperty(voice, "seeking", { value: true, configurable: true });
+  playFor(0.2);
+  Object.defineProperty(voice, "seeking", { value: false, configurable: true });
+
+  playFor(0.2);
+  expect(seeks).toHaveLength(1);
+  playFor(0.2);
+  expect(seeks).toHaveLength(2);
+});
+
+it("a held clip is sought to its own time once per lull, then given up on as before", () => {
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);
 
