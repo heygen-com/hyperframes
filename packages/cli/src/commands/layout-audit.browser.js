@@ -1316,9 +1316,9 @@
         .flatMap((element) =>
           texts
             .filter((text) => isForeignElement(text, element) && isSolidScene(element, text, frame))
-            .map((text) => ({ element, text, above: false })),
+            .map((text) => ({ element, box: element.getBoundingClientRect(), text, above: false })),
         );
-      covers = covers.filter((cover) => staysOver(cover, stack));
+      covers = covers.filter((cover) => staysOver(cover, stack, x, y));
       if (covers.length === 0) return false;
     }
     return !!covers && covers.some((cover) => cover.above);
@@ -1340,7 +1340,10 @@
 
   // Glyphs can hang out of their box, where the text cannot be hit: the cover must be there, and be above the
   // text wherever both are hit. Without one such point nothing says which of them is in front.
-  function staysOver(cover, stack) {
+  function staysOver(cover, stack, x, y) {
+    // Its ::before, ::after and overflowing text are hit as the element too, outside the box its background fills.
+    const { left, top, right, bottom } = cover.box;
+    if (x < left || x > right || y < top || y > bottom) return false;
     const coverAt = stack.indexOf(cover.element);
     const textAt = stack.findIndex((hit) => cover.text.contains(hit));
     if (textAt !== -1) cover.above = true;
@@ -1356,12 +1359,26 @@
     if (box.width < frame.width - 2 || box.height < frame.height - 2) return false;
     if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
       return false;
+    if (!paintsItsWholeRect(element)) return false;
     if (sharedPreserve3d(covered, element) || hasMaskImage(element, covered)) return false;
     for (let layer = element; layer && !layer.contains(covered); layer = layer.parentElement) {
       const { filter, mixBlendMode, clipPath } = getComputedStyle(layer);
       if (!isUnset(filter) || mixBlendMode !== "normal") return false;
       // Any other clip can cut a hole that falls between the probes.
       if (!isUnset(clipPath) && !/^(inset|circle|ellipse)\(/.test(clipPath)) return false;
+    }
+    return true;
+  }
+
+  // Whether the background fills the bounding rect: not on a hidden box, at a rounded corner, or once turned.
+  function paintsItsWholeRect(element) {
+    const style = getComputedStyle(element);
+    if (style.visibility !== "visible" || element.getClientRects().length !== 1) return false;
+    const corners = ["TopLeft", "TopRight", "BottomRight", "BottomLeft"];
+    if (corners.some((corner) => Number.parseFloat(style[`border${corner}Radius`]) > 0))
+      return false;
+    for (let current = element; current; current = current.parentElement) {
+      if (!straightTransform(current)) return false;
     }
     return true;
   }

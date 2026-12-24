@@ -848,6 +848,14 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
       overlap: true,
     },
     {
+      name: "a see-through edge that hangs off an opaque scene",
+      body:
+        `<style>#in::before{content:"";position:absolute;inset:0 100% 0 -1000px;background:rgba(0,0,0,.3)}</style>` +
+        scene(heading(300, "Outgoing headline") + heading(330, "Colliding words"), "", "out") +
+        scene("", "transform:translateX(1000px);background:#123").replace("<div", '<div id="in"'),
+      overlap: true,
+    },
+    {
       name: "a pill that covers part of a headline",
       body:
         outgoing +
