@@ -3541,10 +3541,11 @@ export function initSandboxRuntimeModular(): void {
     if (type === "progress" || type === "emptied") expectData(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
   };
-  const giveUpTheLine = (el: HTMLMediaElement) => {
+  const giveUpTheLine = (el: HTMLMediaElement): boolean => {
+    if (!takingTheLine.has(el)) return false;
     for (const type of LINE_IS_FREE_EVENTS) el.removeEventListener(type, lineMayBeFree, true);
     wallClearTimeout(takingTheLine.get(el));
-    takingTheLine.delete(el);
+    return takingTheLine.delete(el);
   };
   runtimeCleanupCallbacks.push(() => {
     for (const el of takingTheLine.keys()) giveUpTheLine(el);
@@ -3558,7 +3559,8 @@ export function initSandboxRuntimeModular(): void {
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
     for (const other of takingTheLine.keys()) {
-      if (!other.isConnected) giveUpTheLine(other);
+      const loaded = other.networkState === HTMLMediaElement.NETWORK_IDLE && other.readyState >= 3;
+      if (loaded || !other.isConnected) giveUpTheLine(other);
       else if (other !== el && needsTheLine(other)) {
         start ??= preloadStart(el);
         if (start <= clock.now() + DUE_SOON_SECONDS * state.playbackRate) return false;
@@ -3703,8 +3705,8 @@ export function initSandboxRuntimeModular(): void {
     const armer = armedBy.get(el);
     const armed = armer !== undefined && armedFrom.has(armer);
     const decided = mediaNearPlayhead.get(el);
-    const unslotted = !visible && !armed && decided !== true && noSlotFor(el);
-    if (unslotted && upcoming) addWaitingForSlot(el);
+    const unslotted = upcoming && !visible && !armed && decided !== true && noSlotFor(el);
+    if (unslotted) addWaitingForSlot(el);
     else removeWaitingForSlot(el);
     // While playing, a clip that has passed is not fetched again, and one still downloading is released:
     // either only takes bandwidth from the next ones. A loaded clip stays for a scrub back.
@@ -3719,7 +3721,9 @@ export function initSandboxRuntimeModular(): void {
     const near = visible || armed || (upcoming && !unslotted && !spent);
     decideFileTurn(el, visible);
     if (near) giveBackWhenDue(el);
-    if ((visible || !near) && endPrefetch(el)) queueMicrotask(fillPrefetchSlots);
+    const slotIsFree = (visible || !near) && endPrefetch(el);
+    const lineIsFree = !near && giveUpTheLine(el);
+    if (slotIsFree || lineIsFree) queueMicrotask(fillPrefetchSlots);
     const approaching = near && !visible && preloadStart(el) > clock.now();
     const wasApproaching = approachingMedia.has(el);
     if (approaching) approachingMedia.add(el);

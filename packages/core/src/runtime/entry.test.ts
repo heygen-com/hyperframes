@@ -1030,6 +1030,31 @@ describe("runtime entry", () => {
       }
     });
 
+    it.each([20, 200])(
+      "asks no more clips who is loading once %i of them are loaded",
+      async (n) => {
+        spyLoad();
+        inPlayerFrame("chrome");
+        const clips = videos(mountRoot(), ...Array.from({ length: n }, (_, i) => String(i * 2)));
+        let reads = 0;
+        for (const [i, clip] of clips.entries()) {
+          clip.dataset.duration = "2";
+          clip.setAttribute("src", `/clip-${i}.mp4`);
+          Object.defineProperty(clip, "readyState", { value: 4, configurable: true });
+          Object.defineProperty(clip, "networkState", {
+            get: () => (reads++, 1),
+            configurable: true,
+          });
+        }
+        window.__timelines = { main: pausedTimeline(n * 2) };
+        await evaluateRuntime();
+        for (let i = 0; i < n; i++) window.__player?.seek(i * 2 + 0.5);
+        reads = 0;
+        window.__player?.seek(n + 0.5);
+        expect(reads).toBeLessThanOrEqual(n);
+      },
+    );
+
     it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
       spyLoad();
       stubPlayback();
