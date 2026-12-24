@@ -1306,55 +1306,62 @@
   const MEETING_PROBE_FRACTIONS = [0.02, 0.5, 0.98];
 
   function hiddenWhereTheyMeet(a, b, frame) {
-    const stacks = [];
-    for (const aRect of glyphRects(a)) {
-      for (const bRect of glyphRects(b)) {
+    // Each pairs a scene that could hide one of the texts with that text; most pairs have none after one probe.
+    const texts = [a.element, b.element];
+    let covers = null;
+    for (const [x, y] of meetingProbes(glyphRects(a), glyphRects(b))) {
+      const stack = document.elementsFromPoint(x, y);
+      covers ??= stack
+        .filter((element) => !texts.includes(element))
+        .flatMap((element) =>
+          texts
+            .filter((text) => isForeignElement(text, element) && isSolidScene(element, text, frame))
+            .map((text) => ({ element, text, above: false })),
+        );
+      covers = covers.filter((cover) => staysOver(cover, stack));
+      if (covers.length === 0) return false;
+    }
+    return !!covers && covers.some((cover) => cover.above);
+  }
+
+  function* meetingProbes(aRects, bRects) {
+    for (const aRect of aRects) {
+      for (const bRect of bRects) {
         if (intersectionArea(aRect, bRect) === 0) continue;
         const [left, top] = [Math.max(aRect.left, bRect.left), Math.max(aRect.top, bRect.top)];
         const width = Math.min(aRect.right, bRect.right) - left;
         const height = Math.min(aRect.bottom, bRect.bottom) - top;
         for (const fy of MEETING_PROBE_FRACTIONS) {
-          for (const fx of MEETING_PROBE_FRACTIONS) {
-            stacks.push(document.elementsFromPoint(left + width * fx, top + height * fy));
-          }
+          for (const fx of MEETING_PROBE_FRACTIONS) yield [left + width * fx, top + height * fy];
         }
       }
     }
-    const hides = (cover, text) =>
-      isForeignElement(text, cover) &&
-      paintsOverAtEvery(stacks, cover, text) &&
-      isSolidScene(cover, text, frame);
-    return (stacks[0] || []).some(
-      (cover) =>
-        (cover !== b.element && hides(cover, a.element)) ||
-        (cover !== a.element && hides(cover, b.element)),
-    );
   }
 
   // Glyphs can hang out of their box, where the text cannot be hit: the cover must be there, and be above the
   // text wherever both are hit. Without one such point nothing says which of them is in front.
-  function paintsOverAtEvery(stacks, cover, text) {
-    let above = false;
-    for (const stack of stacks) {
-      const coverAt = stack.indexOf(cover);
-      const textAt = stack.findIndex((hit) => text.contains(hit));
-      if (coverAt === -1 || (textAt !== -1 && textAt < coverAt)) return false;
-      if (textAt !== -1) above = true;
-    }
-    return above;
+  function staysOver(cover, stack) {
+    const coverAt = stack.indexOf(cover.element);
+    const textAt = stack.findIndex((hit) => cover.text.contains(hit));
+    if (textAt !== -1) cover.above = true;
+    return coverAt !== -1 && (textAt === -1 || coverAt < textAt);
   }
 
   // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a frame-sized
   // cover counts: a label's own pill over a headline is a collision.
   function isSolidScene(element, covered, frame) {
+    // An SVG shape paints its fill, never its CSS background.
+    if (element.ownerSVGElement) return false;
     const box = element.getBoundingClientRect();
     if (box.width < frame.width - 2 || box.height < frame.height - 2) return false;
     if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
       return false;
     if (sharedPreserve3d(covered, element) || hasMaskImage(element, covered)) return false;
     for (let layer = element; layer && !layer.contains(covered); layer = layer.parentElement) {
-      const { filter, mixBlendMode } = getComputedStyle(layer);
+      const { filter, mixBlendMode, clipPath } = getComputedStyle(layer);
       if (!isUnset(filter) || mixBlendMode !== "normal") return false;
+      // Any other clip can cut a hole that falls between the probes.
+      if (!isUnset(clipPath) && !/^(inset|circle|ellipse)\(/.test(clipPath)) return false;
     }
     return true;
   }

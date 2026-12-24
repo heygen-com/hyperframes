@@ -1839,8 +1839,9 @@ The check runs alongside the browser pass, up to four files at a time. A clip
 longer than 3 s is first sampled at three 1-second spots and decoded in full
 only if all three are silent.
 
-Two texts do not overlap where a solid, frame-sized scene hides one of them, as when
-an opaque scene slides over the last one. A crossfade still counts: both texts show.
+Two texts do not overlap where a frame-sized scene with an opaque background colour or
+gradient hides one of them, as when it slides over the last scene. A crossfade still
+counts: both texts show.
 
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)

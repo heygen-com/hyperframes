@@ -843,8 +843,8 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
       overlap: true,
     },
     {
-      name: "an opaque scene whose title runs past its right edge",
-      body: incoming("background:#123;transform:translateX(-50%)", "left:1700px"),
+      name: "an opaque scene that covers the middle of the meeting but not its end",
+      body: incoming("background:#123;transform:translateX(-50%)", "left:1600px"),
       overlap: true,
     },
     {
@@ -873,13 +873,18 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
       await page.setViewport({ width: 1920, height: 1080 });
       await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
       await page.addScriptTag({ content: script });
-      const [main, dense] = await page.evaluate(() =>
-        [
+      const result = await page.evaluate(() => {
+        const pointerEvents = () =>
+          Array.from(document.querySelectorAll("*"), (el) => getComputedStyle(el).pointerEvents);
+        const before = pointerEvents().join();
+        const [main, dense] = [
           window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
           window.__hyperframesOverlapAudit({ time: 1 }),
-        ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length),
-      );
-      expect({ main, dense }).toEqual({ main: Number(overlap), dense: Number(overlap) });
+        ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length);
+        return { main, dense, restored: pointerEvents().join() === before };
+      });
+      const count = Number(overlap);
+      expect(result).toEqual({ main: count, dense: count, restored: true });
     } finally {
       await page.close();
     }
