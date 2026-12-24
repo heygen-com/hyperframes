@@ -52,25 +52,30 @@ function sealedFilm() {
   };
   const lastAction = () =>
     actions.filter((action) => action === "play" || action === "pause").at(-1);
-  return { api, root, report, reportTimeline, lastAction };
+  const plays = () => actions.filter((action) => action === "play").length;
+  return { api, root, report, reportTimeline, lastAction, plays };
 }
 
 it.each([1, 2])(
   "a Play pressed on a sealed preview runs on after its load step (reports before the load: %i)",
   async (reports) => {
-    const { api, root, report, reportTimeline, lastAction } = sealedFilm();
+    const { api, root, report, reportTimeline, lastAction, plays } = sealedFilm();
     act(() => api.togglePlay());
     await reportTimeline();
     // The first report has the player listen, the second gives it the film's length.
     if (reports === 2) act(report);
     expect(store().isPlaying || store().playWhenReady).toBe(true);
 
+    const before = plays();
     act(() => api.onIframeLoad());
     act(report);
     await act(() => vi.waitFor(() => expect(store().isPlaying).toBe(true)));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await act(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
     expect(store()).toMatchObject({ isPlaying: true, playWhenReady: false });
     expect(lastAction()).toBe("play");
+    expect(plays() - before).toBe(1);
     act(() => root.unmount());
   },
 );

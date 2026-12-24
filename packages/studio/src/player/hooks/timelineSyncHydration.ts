@@ -320,6 +320,17 @@ export function reseekPreviewAtTime(
   preview.seek(target);
 }
 
+/** A Play that began in this page before its load step goes on from where it got to; a new page is not playing. */
+export function resumesRunningPlay(
+  adapter: PlaybackAdapter,
+  pendingSeekRef: { current: number | null },
+): boolean {
+  const { isPlaying, requestedSeekTime } = usePlayerStore.getState();
+  if (!isPlaying || !adapter.isPlaying()) return false;
+  pendingSeekRef.current ??= requestedSeekTime ?? adapter.getTime();
+  return true;
+}
+
 export function seekAdapterToRestorePoint(
   adapter: PlaybackAdapter,
   pendingSeekRef: { current: number | null },

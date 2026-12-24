@@ -8,7 +8,7 @@
  *  - onIframeLoad             — orchestrates initializeAdapter with a message-based fallback
  */
 
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useRef } from "react";
 import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
@@ -37,6 +37,7 @@ import {
   safeContentDocument,
   declaredDurationSeconds,
   sanitizeDurationSeconds,
+  resumesRunningPlay,
   seekAdapterToRestorePoint,
   syncAdapterDuration,
   type RuntimeTimelineMessage,
@@ -61,8 +62,6 @@ export interface UseTimelineSyncCallbacksParams {
   setDuration: (v: number) => void;
   setCurrentTime: (v: number) => void;
   requestTimelineReady: (doc: Document | null) => void;
-  /** Which way the film plays; without it, a Play started before the load step is not carried over it. */
-  shuttleDirectionRef?: RefObject<"forward" | "backward" | null>;
   attachIframeShortcutListeners: () => void;
   applyPreviewAudioState: () => void;
   /**
@@ -201,7 +200,6 @@ export function useTimelineSyncCallbacks({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
-  shuttleDirectionRef,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onAdapterReady = revealAndCommit,
@@ -348,9 +346,12 @@ export function useTimelineSyncCallbacks({
       const adapter = getAdapter();
       if (!adapter || adapter.getDuration() <= 0) return false;
 
+      const started = !isRefreshingRef.current && resumesRunningPlay(adapter, pendingSeekRef);
       adapter.pause();
       const startTime = seekAdapterToRestorePoint(adapter, pendingSeekRef, iframeRef.current);
       const commit = () => {
+        const { playWhenReady } = usePlayerStore.getState();
+        usePlayerStore.setState({ isPlaying: false, playWhenReady: false });
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
@@ -360,13 +361,7 @@ export function useTimelineSyncCallbacks({
           readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
         );
         setCurrentTime(startTime);
-        // The rewind above stopped the film: a Play asked for, or started before this load step, goes on after it.
-        const { isPlaying, playWhenReady } = usePlayerStore.getState();
-        const started = isPlaying && shuttleDirectionRef?.current === "forward";
-        usePlayerStore.setState({
-          isPlaying: false,
-          playWhenReady: playWhenReady || (started && !isRefreshingRef.current),
-        });
+        usePlayerStore.setState({ playWhenReady: started || playWhenReady });
         if (!isRefreshingRef.current || !usePlayerStore.getState().timelineReady) {
           // Enables Play from actual play-readiness, not just a known duration, and starts a Play already asked for.
           requestTimelineReady(safeContentDocument(iframeRef.current));
@@ -392,7 +387,6 @@ export function useTimelineSyncCallbacks({
       setDuration,
       setCurrentTime,
       requestTimelineReady,
-      shuttleDirectionRef,
       processTimelineMessage,
       readSealedTimeline,
       enrichMissingCompositions,

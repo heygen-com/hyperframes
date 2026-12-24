@@ -168,15 +168,14 @@ export function useTimelinePlayer({
     [],
   );
 
-  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopLoops, stopPlayhead } =
-    useTimelinePlayerLoop({
-      rafRef,
-      reverseRafRef,
-      getAdapter,
-      setCurrentTime,
-      setIsPlaying,
-      iframeRef,
-    });
+  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopPlayhead } = useTimelinePlayerLoop({
+    rafRef,
+    reverseRafRef,
+    getAdapter,
+    setCurrentTime,
+    setIsPlaying,
+    iframeRef,
+  });
 
   const applyPlaybackRate = useCallback((rate: number) => {
     const iframe = iframeRef.current;
@@ -205,7 +204,8 @@ export function useTimelinePlayer({
     const { timelineReady, playLocked, setPlayWhenReady } = usePlayerStore.getState();
     setPlayWhenReady(!timelineReady && !playLocked);
     if (!timelineReady || playLocked) return;
-    stopLoops();
+    stopRAFLoop();
+    stopReverseLoop();
     stopScrubPreviewAudio();
     const adapter = getAdapter();
     if (!adapter) return;
@@ -224,7 +224,8 @@ export function useTimelinePlayer({
     startRAFLoop,
     applyPlaybackRate,
     applyPreviewAudioState,
-    stopLoops,
+    stopRAFLoop,
+    stopReverseLoop,
   ]);
   const playBackward = useCallback(
     (rate: number) => {
@@ -243,6 +244,7 @@ export function useTimelinePlayer({
       let startedAt = performance.now();
 
       const tick = (now: number) => {
+        if (!usePlayerStore.getState().isPlaying) return;
         const elapsed = ((now - startedAt) / 1000) * speed;
         let nextTime = startTime - elapsed;
         const { inPoint, outPoint } = usePlayerStore.getState();
@@ -267,7 +269,6 @@ export function useTimelinePlayer({
         }
         adapter.seek(Math.max(0, nextTime));
         liveTime.notify(Math.max(0, nextTime));
-        setIsPlaying(true);
         reverseRafRef.current = requestAnimationFrame(tick);
       };
 
@@ -398,7 +399,6 @@ export function useTimelinePlayer({
     onIframeLoad,
     cancelPendingLoad,
   } = useTimelineSyncCallbacks({
-    shuttleDirectionRef,
     iframeRef,
     probeIntervalRef,
     pendingSeekRef,
@@ -435,7 +435,6 @@ export function useTimelinePlayer({
     attachIframeShortcutListeners,
     applyPreviewAudioState,
     onPromoted: onShadowPromoted,
-    stopLoops,
     onReloadFailed: onPreviewReloadFailed,
     holdStill: holdPreviewStill,
     beforePromote: beforePreviewShown,

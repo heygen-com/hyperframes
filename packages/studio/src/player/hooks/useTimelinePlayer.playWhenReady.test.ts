@@ -44,6 +44,9 @@ function loadingFilm() {
   return { api, adapter, iframe, load, unmount };
 }
 
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+const twoFrames = () => act(async () => void (await nextFrame(), await nextFrame()));
+
 type Film = ReturnType<typeof loadingFilm>;
 
 const press = (key: string, code: string) =>
@@ -123,8 +126,10 @@ it.each([
     act(() => {
       film.api.iframeRef.current = makeFakeIframe(win);
     });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const left = film.adapter.getTime();
+    await twoFrames();
     expect(store().isPlaying).toBe(false);
+    expect(film.adapter.getTime(), "the first one is left alone").toBe(left);
     await film.load();
     expect(adapter.play).not.toHaveBeenCalled();
   },
@@ -135,11 +140,12 @@ it("Space while the next composition loads plays that one, though the first was 
   await film.load();
   act(() => film.api.play());
   act(() => film.api.resetPreviewSlots());
+  act(() => usePlayerStore.setState({ duration: 0 }));
   film.api.iframeRef.current = null;
   press(" ", "Space");
   const next = makeAdapterWindow({ duration: 0 });
   film.api.iframeRef.current = makeFakeIframe(next.win);
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  await twoFrames();
   next.adapter.getDuration = () => 10;
   await film.load();
   expect(next.adapter.play).toHaveBeenCalledTimes(1);
@@ -194,8 +200,10 @@ it("a Play that started just before the load step goes on after it, and playing 
   const film = loadingFilm();
   act(() => usePlayerStore.setState({ timelineReady: true }));
   act(() => film.api.play());
+  film.adapter.seek(3); // as far as it got
   await film.load();
   expect(film.adapter.play).toHaveBeenCalledTimes(2);
+  expect(film.adapter.getTime()).toBe(3);
   expect(store().isPlaying).toBe(true);
   film.unmount();
   act(() => store().reset());
