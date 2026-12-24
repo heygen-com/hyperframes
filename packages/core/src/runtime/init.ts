@@ -3509,9 +3509,9 @@ export function initSandboxRuntimeModular(): void {
     "emptied",
   ];
   const getsNothing = new WeakSet<HTMLMediaElement>();
-  // Loading, and without all it plays: the others would take the line from it. Real Safari gained nothing by waiting.
+  // Loading, and without all it plays: the others would take the line from it.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
-    if (!isChromium() || !el.isConnected || mediaNearPlayhead.get(el) === false) return false;
+    if (!el.isConnected || mediaNearPlayhead.get(el) === false) return false;
     if (el.closest("[data-hidden]")) return false;
     if (el.error || getsNothing.has(el)) return false;
     if (el.networkState !== HTMLMediaElement.NETWORK_LOADING) return false;
@@ -3536,9 +3536,9 @@ export function initSandboxRuntimeModular(): void {
     takingTheLine.delete(el);
   };
   const takeTheLine = (el: HTMLMediaElement) => {
-    if (takingTheLine.has(el)) return;
+    if (!isChromium() || takingTheLine.has(el)) return;
     takingTheLine.add(el);
-    // Captured: a failed <source> reports on itself, and that does not bubble.
+    // Captured: a failed <source> reports on itself, and that does not bubble. Real Safari gains nothing by this.
     for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
