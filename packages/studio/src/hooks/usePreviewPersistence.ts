@@ -19,6 +19,7 @@ import {
 import {
   flushStudioPendingEdits,
   hasStudioPendingEdits,
+  studioEditPutBack,
   type StudioPendingEditsDrainResult,
 } from "../utils/studioPendingEdits";
 import { trackStudioEvent } from "../utils/studioTelemetry";
@@ -35,6 +36,7 @@ import {
   syncStoredAutomationFromFrame,
   syncStoredAutomationFromPreview,
 } from "../player/lib/automationStoreSync";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 /** The restore payload the undo/redo preview-sync consumes (from the history store). */
 interface HistoryPreviewRestore {
@@ -44,12 +46,6 @@ interface HistoryPreviewRestore {
 }
 
 // ── Types ──
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 export interface UsePreviewPersistenceParams {
   showToast: (message: string, tone?: "error" | "info") => void;
@@ -104,8 +100,10 @@ export async function drainStudioSaveQueues(
   waitForDomQueue: () => Promise<DomEditSaveDrainResult>,
 ): Promise<StudioPendingEditsDrainResult | DomEditSaveDrainResult> {
   const pending = await flushPendingFields();
-  if (pending.status !== "clean") return pending;
-  return waitForDomQueue();
+  if (pending.status === "clean") return waitForDomQueue();
+  if (pending.status !== "failed" || !studioEditPutBack(pending.error)) return pending;
+  const queue = await waitForDomQueue();
+  return queue.status === "clean" ? pending : queue;
 }
 
 // fallow-ignore-next-line complexity

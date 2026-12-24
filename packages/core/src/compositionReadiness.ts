@@ -1,3 +1,4 @@
+import { isIOS } from "./runtime/mediaClock.js";
 import { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 import { isRuntimeElementVisibleAt } from "./runtime/timeline.js";
 import type { RuntimeTimelineLike } from "./runtime/types.js";
@@ -25,12 +26,31 @@ export const FIRST_FRAME_READINESS_SCOPE: CompositionReadinessScope = "first-fra
 
 export interface CompositionReadinessOptions {
   scope?: CompositionReadinessScope;
+  /** The second a Play pressed at `time` starts from: the start again at the film's end or outside a play range. */
+  playsFrom?: (time: number) => number;
 }
 
-// HTMLMediaElement.HAVE_FUTURE_DATA per spec, used as a literal because not
-// every DOM implementation defines the named static (e.g. happy-dom leaves
-// it undefined).
+interface MediaReadinessOptions extends CompositionReadinessOptions {
+  /** The other waits: what the film shows counts once they are over, since it can move until then. */
+  after?: Promise<unknown>;
+}
+
+// HTMLMediaElement's own constants as literals: not every DOM implementation
+// defines the named statics (happy-dom leaves them undefined).
+const HAVE_METADATA = 1;
 const HAVE_FUTURE_DATA = 3;
+const NETWORK_IDLE = 1;
+
+/** iOS loads a clip only to its metadata until the first play, and a seek asked for before that does not land: once
+ * loading stops there, only the timeout would end the wait. */
+function isMediaPending(el: HTMLMediaElement): boolean {
+  const stopped = el.paused && el.readyState >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
+  if (stopped && isIOS()) return false;
+  return el.seeking || el.readyState < HAVE_FUTURE_DATA;
+}
+
+const MEDIA_SETTLE_EVENTS = ["canplay", "seeked", "error"];
+const IOS_MEDIA_SETTLE_EVENTS = [...MEDIA_SETTLE_EVENTS, "suspend", "loadedmetadata"];
 
 // `doc` is a foreign (same-origin) iframe document, so its elements belong to
 // that iframe's own realm — instanceof checks against this window's globals
@@ -50,11 +70,19 @@ export function isRealmHtmlMediaElement(node: Node): node is HTMLMediaElement {
   return node instanceof HTMLMediaElement;
 }
 
+type ReadinessWindow = Window & {
+  __timelines?: Record<string, RuntimeTimelineLike | undefined>;
+  __player?: { getTime?(): number; getDuration?(): number };
+};
+
 function isTimedElement(element: Element): boolean {
   return element.hasAttribute("data-start") || element.hasAttribute("data-track-index");
 }
 
-function isActiveAtFirstFrame(
+const FILM_START = { currentTime: 0, compositionDuration: Number.POSITIVE_INFINITY };
+
+function isActiveAt(
+  { currentTime, compositionDuration }: { currentTime: number; compositionDuration: number },
   element: Element,
   resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
   timelineRegistry: Record<string, RuntimeTimelineLike | undefined>,
@@ -64,8 +92,8 @@ function isActiveAtFirstFrame(
     if (isTimedElement(current)) {
       if (
         !isRuntimeElementVisibleAt(current, {
-          currentTime: 0,
-          compositionDuration: Number.POSITIVE_INFINITY,
+          currentTime,
+          compositionDuration,
           canonicalFps: 30,
           timelineRegistry,
           resolver,
@@ -85,7 +113,7 @@ function shouldIncludeAsset(
   timelineRegistry: Record<string, RuntimeTimelineLike | undefined>,
 ): boolean {
   if (scope === "all") return true;
-  return isActiveAtFirstFrame(element, resolver, timelineRegistry);
+  return isActiveAt(FILM_START, element, resolver, timelineRegistry);
 }
 
 /** One DOM pass for every declared-media asset not yet ready. */
@@ -93,11 +121,7 @@ export function scanPendingCompositionAssets(
   doc: Document,
   { scope = "all" }: CompositionReadinessOptions = {},
 ): PendingCompositionAssets {
-  const runtimeWindow = doc.defaultView as
-    | (Window & {
-        __timelines?: Record<string, import("./runtime/types").RuntimeTimelineLike | undefined>;
-      })
-    | null;
+  const runtimeWindow = doc.defaultView as ReadinessWindow | null;
   const resolver = createRuntimeStartTimeResolver({
     documentRef: doc,
     timelineRegistry: runtimeWindow?.__timelines,
@@ -115,7 +139,7 @@ export function scanPendingCompositionAssets(
         runtimeWindow?.__timelines ?? {},
       ),
     )
-    .filter((el) => el.readyState < HAVE_FUTURE_DATA);
+    .filter(isMediaPending);
   // A lazy image off the first frame loads only once shown, so no scope can wait on it.
   const pendingImages = Array.from(doc.querySelectorAll("img"))
     .filter((img) =>
@@ -131,10 +155,67 @@ export function scanPendingCompositionAssets(
   return { pendingMedia, pendingImages, fontsLoading };
 }
 
+/** An SVG's `<image>` has no `complete`, so an `<img>` of the same file is asked. */
+function pictureLoads(doc: Document): (picture: Element) => boolean {
+  const asked = new Map<string, HTMLImageElement>();
+  return (picture) => {
+    if (picture.localName === "img") return !(picture as HTMLImageElement).complete;
+    const href = picture.getAttribute("href") ?? picture.getAttribute("xlink:href");
+    if (!href) return false;
+    let same = asked.get(href);
+    if (!same) {
+      same = doc.createElement("img");
+      same.src = href;
+      asked.set(href, same);
+    }
+    return !same.complete;
+  };
+}
+
+/** Resolves once, `after` the other waits, the film stands still where Play shows nothing that still loads. */
+function standsWithout(
+  doc: Document,
+  waitingFor: ReadonlySet<Element>,
+  signal: AbortSignal,
+  { playsFrom, after }: MediaReadinessOptions,
+): Promise<void> {
+  const player = () => (doc.defaultView as ReadinessWindow | null)?.__player;
+  const filmLength = () => player()?.getDuration?.() || Number.POSITIVE_INFINITY;
+  const startOf = playsFrom ?? ((time: number) => (time < filmLength() ? time : 0));
+  const loadsAt = (currentTime: number) => {
+    if (doc.fonts?.status === "loading") return true;
+    const moment = { currentTime, compositionDuration: filmLength() };
+    const timelineRegistry = (doc.defaultView as ReadinessWindow | null)?.__timelines ?? {};
+    const resolver = createRuntimeStartTimeResolver({
+      documentRef: doc,
+      timelineRegistry,
+      includeAuthoredTimingAttrs: true,
+    });
+    const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
+    if ([...waitingFor].some(shown)) return true;
+    const pictures = [...doc.querySelectorAll("img, svg image")].filter((el) => !awaited.has(el));
+    return pictures.some((el) => shown(el) && loads(el));
+  };
+  const loads = pictureLoads(doc);
+  const awaited = new Set(waitingFor);
+  let last = false;
+  void Promise.resolve(after).then(() => (last = true));
+  return new Promise((resolve) => {
+    const poll = (before: number) => {
+      const time = startOf(player()?.getTime?.() ?? 0);
+      const stands = last && time > 0 && time === before;
+      if (signal.aborted || (stands && !loadsAt(time))) resolve();
+      else setTimeout(poll, RENDER_READY_POLL_MS, time);
+    };
+    poll(0);
+  });
+}
+
 function collectPendingCompositionAssets(
   doc: Document,
   { pendingMedia, pendingImages, fontsLoading }: PendingCompositionAssets,
   signal: AbortSignal,
+  opts: MediaReadinessOptions,
 ): Promise<void> {
   const mediaReady = pendingMedia.map(
     (el) =>
@@ -146,14 +227,15 @@ function collectPendingCompositionAssets(
           resolve();
           return;
         }
-        const onSettled = () => {
-          el.removeEventListener("canplay", onSettled);
-          el.removeEventListener("error", onSettled);
+        const settleEvents = isIOS() ? IOS_MEDIA_SETTLE_EVENTS : MEDIA_SETTLE_EVENTS;
+        const onSettled = (event: Event) => {
+          const ended = event.type === "error" || event.type === "abort";
+          if (!ended && (event.type === "canplay" ? el.seeking : isMediaPending(el))) return;
+          for (const type of settleEvents) el.removeEventListener(type, onSettled);
           signal.removeEventListener("abort", onSettled);
           resolve();
         };
-        el.addEventListener("canplay", onSettled);
-        el.addEventListener("error", onSettled);
+        for (const type of settleEvents) el.addEventListener(type, onSettled);
         signal.addEventListener("abort", onSettled, { once: true });
       }),
   );
@@ -161,7 +243,16 @@ function collectPendingCompositionAssets(
     img.decode ? img.decode().catch(() => {}) : Promise.resolve(),
   );
   const fontsReady = fontsLoading && doc.fonts ? doc.fonts.ready.then(() => {}) : Promise.resolve();
-  return Promise.all([...mediaReady, ...imagesReady, fontsReady]).then(() => {});
+  const waits = [...mediaReady, ...imagesReady];
+  const loaded = Promise.all(waits);
+  if (opts.scope !== FIRST_FRAME_READINESS_SCOPE)
+    return Promise.all([loaded, fontsReady]).then(() => {});
+  const waitingFor = new Set<Element>([...pendingMedia, ...pendingImages]);
+  for (const [index, el] of [...waitingFor].entries())
+    void waits[index]!.then(() => waitingFor.delete(el));
+  const after = Promise.all([opts.after, fontsReady]);
+  const left = standsWithout(doc, waitingFor, signal, { ...opts, after });
+  return Promise.all([Promise.race([loaded, left]), fontsReady]).then(() => {});
 }
 
 /** Declared-media readiness input: waits on the composition's own video,
@@ -169,13 +260,13 @@ function collectPendingCompositionAssets(
 export function mediaReadinessInput(
   doc: Document,
   signal: AbortSignal,
-  { scope = "all" }: CompositionReadinessOptions = {},
+  opts: MediaReadinessOptions = {},
 ): Promise<void> | null {
-  const scan = scanPendingCompositionAssets(doc, { scope });
+  const scan = scanPendingCompositionAssets(doc, opts);
   if (scan.pendingMedia.length === 0 && scan.pendingImages.length === 0 && !scan.fontsLoading) {
     return null;
   }
-  return collectPendingCompositionAssets(doc, scan, signal);
+  return collectPendingCompositionAssets(doc, scan, signal, opts);
 }
 
 const RENDER_READY_POLL_MS = 50;
@@ -312,15 +403,12 @@ export function settleCompositionReadiness(
     timeoutMs?: number;
   } = {},
 ): void {
-  const inputs = opts.inputs ?? [
-    (inputDoc, signal) => mediaReadinessInput(inputDoc, signal, { scope: opts.scope }),
-    computeReadinessInput,
-    paintAndIdleReadinessInput,
-  ];
   const controller = new AbortController();
-  const pending = inputs
-    .map((input) => input(doc, controller.signal))
-    .filter((p): p is Promise<void> => p !== null);
+  const others = [computeReadinessInput, paintAndIdleReadinessInput];
+  const waits = (opts.inputs ?? others).map((input) => input(doc, controller.signal));
+  if (!opts.inputs)
+    waits.push(mediaReadinessInput(doc, controller.signal, { ...opts, after: Promise.all(waits) }));
+  const pending = waits.filter((p): p is Promise<void> => p !== null);
   if (pending.length === 0) {
     onSettled({ timedOut: false });
     return;

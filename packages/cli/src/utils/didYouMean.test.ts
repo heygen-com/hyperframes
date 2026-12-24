@@ -31,13 +31,13 @@ describe("fileHint", () => {
 
   it("names the commands to put before a file given to a group", () => {
     expect(fileHint("package.json", ["measure"], ops)).toBe(
-      "'package.json' is a file; name a command first: 'hyperframes measure <probe|cuts> package.json'.",
+      "'package.json' is a file; name a command first: `hyperframes measure <probe|cuts> package.json`.",
     );
   });
 
   it("names them for a path that does not exist yet too", () => {
     expect(fileHint("clips/no-such-file.mp4", ["measure"], ops)).toBe(
-      "'clips/no-such-file.mp4' looks like a file; name a command first: 'hyperframes measure <probe|cuts> clips/no-such-file.mp4'.",
+      "'clips/no-such-file.mp4' looks like a file; name a command first: `hyperframes measure <probe|cuts> clips/no-such-file.mp4`.",
     );
   });
 

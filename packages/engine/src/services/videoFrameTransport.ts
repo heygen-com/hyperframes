@@ -1,3 +1,4 @@
+import { RENDER_FOLDERS } from "./ownerFiles.js";
 import { randomUUID } from "node:crypto";
 import { type CDPSession, type Page } from "puppeteer-core";
 
@@ -28,7 +29,7 @@ async function createTransport(page: Page): Promise<FrameTransport> {
   const origin = /^https?:$/.test(pageUrl.protocol)
     ? pageUrl.origin
     : "https://hyperframes-render.invalid";
-  const prefix = `${origin}/__hyperframes_video_frames__/${randomUUID()}/`;
+  const prefix = `${origin}/${RENDER_FOLDERS.injectedFrames}/${randomUUID()}/`;
   const responses = new Map<string, FrameResponse>();
   const client = await page.createCDPSession();
   client.on("Fetch.requestPaused", (event) => {

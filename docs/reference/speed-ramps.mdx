@@ -1,13 +1,14 @@
 ---
-title: "Speed ramps"
+title: "Speed Ramp: What It Is and How to Speed Ramp a Video"
 sidebarTitle: "Speed ramps"
-description: "Change a clip's playback speed over time with a rate lane in data-automation. One curve drives the preview, the render and the browser editor."
+description: "A speed ramp smoothly speeds a clip up or slows it down while it plays. Speed ramp a video in HyperFrames with a preset like Montage or Bullet, your own curve, or a rate lane in code."
 ---
 
-A speed ramp changes how fast a `<video>` or `<audio>` clip plays while it
-plays: slow into a beat, fast out of it. It is a `rate` lane in
-[`data-automation`](/reference/audio-effects#the-four-attributes), the same
-attribute that carries volume envelopes.
+A speed ramp is an edit where a clip's playback speed changes smoothly while it plays, for example slowing into a beat and rushing out of it. Editors use it to land a cut on the music, to hold an action moment in slow motion, or to rush into the next shot. To speed ramp a video in HyperFrames, select the clip and pick a speed preset, draw your own curve, or ask your agent for one.
+
+In HyperFrames, a speed ramp is a `rate` lane in
+[`data-automation`](/reference/audio-effects#the-four-attributes), the same attribute that carries volume envelopes, on a
+`<video>` or `<audio>` clip: the preview and the render show the same frames, and the audio follows the curve closely with its pitch kept.
 
 ```html
 <video
@@ -18,6 +19,18 @@ attribute that carries volume envelopes.
   data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":2,"v":4},{"t":4,"v":0.5}]}]}'
 ></video>
 ```
+
+## Ways to add a speed ramp
+
+Speeds run from 0.1x to 10x. The Speed slider on its own sets one constant speed; the A toggle next to it is what makes the speed change over time.
+
+| Way | How | Good for |
+| --- | --- | --- |
+| Speed preset menu (browser editor) | Pick Montage, Hero, Bullet, Jump cut, Flash in or Flash out | A ready-made ramp |
+| A toggle next to the Speed slider | Turns on a rate lane on the clip, edited like the volume lane | Your own curve, by hand |
+| Your coding agent | Ask for a ramp; it writes the points | Describing the feel in words |
+| `data-automation` rate lane | Write the points in HTML, as in the example above | Exact control in code |
+| [HyperFrames Studio app](https://hyperframes.studio/tools/video-speed-changer) | Ask the agent for a speed ramp; Studio plays it on your clip | Ramping your own footage |
 
 ## The lane
 
@@ -47,11 +60,19 @@ The render time-stretches audio in short constant-speed slices (a quarter
 second, coarser on clips longer than a minute), which approximates the curve
 while keeping pitch, so the sound follows the ramp closely rather than exactly.
 
-## Presets
+## Speed ramp presets and when to use them
 
-the browser editor's **Speed preset** menu draws a ready curve over the clip: Montage,
-Hero, Bullet, Jump cut, Flash in and Flash out. An agent can write the same
-points by hand.
+The browser editor's **Speed preset** menu, shown for video clips, draws a ready curve over the clip,
+stretched to its length. An agent can write the same points by hand.
+
+| Preset | What the speed does | Use it for |
+| --- | --- | --- |
+| Montage | Slows to 0.3x near the start, rushes to 2.5x in the middle, slows to 0.3x near the end | A fast middle between two held moments |
+| Hero | Speeds up to 1.6x, drops to 0.25x slow motion at the middle, then speeds up again | One action moment in slow motion |
+| Bullet | Runs at 3x, plunges to 0.15x at the middle, then back to 3x | A bullet-time freeze in a fast clip |
+| Jump cut | Snaps between 0.5x and 3x twice | Choppy, rhythmic energy |
+| Flash in | Starts at 0.3x and rushes to 5x at the end | Speeding into the next cut |
+| Flash out | Starts at 5x and settles to 0.3x | Landing out of a cut |
 
 ## Editing in the browser editor
 

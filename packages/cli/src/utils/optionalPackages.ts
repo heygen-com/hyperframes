@@ -21,6 +21,7 @@ import {
   sealCacheInstall,
   trustedCacheRoot,
 } from "@hyperframes/core/cache-dir";
+import { pathArg } from "./shellArg.js";
 
 /** Module type of each optional package; the keys are the only names the loader accepts. */
 export interface OptionalPackageModules {
@@ -224,7 +225,7 @@ async function installAndLoad(
       : "Retry";
     throw new Error(
       `${feature} needs ${name}, and installing it failed (${output.split("\n")[0]}). ` +
-        `${advice}, or install it yourself: npm install ${name}@${version} --prefix "${dir}"`,
+        `${advice}, or install it yourself: npm install ${name}@${version} --prefix ${pathArg(dir) ?? "<folder>"}`,
     );
   }
   const loaded = deps.loadInstalled(dir, name);

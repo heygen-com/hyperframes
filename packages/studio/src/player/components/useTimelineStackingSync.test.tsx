@@ -119,4 +119,91 @@ describe("useTimelineStackingSync", () => {
     mocks.actions = null;
     iframe.remove();
   });
+
+  // fails without the fix: a scene's host is written in its parent file, but the preview reports its own file, so the
+  // selection lookup missed it, its z read as unknown and a row move left it out of the restack.
+  it("reads and patches a sub-composition scene's host", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const host = doc.createElement("div");
+    host.id = "morning";
+    host.setAttribute("data-composition-id", "morning");
+    host.setAttribute("data-composition-src", "compositions/morning.html");
+    host.setAttribute("data-composition-file", "compositions/morning.html");
+    host.style.zIndex = "4";
+    doc.body.appendChild(host);
+    const commit = vi.fn().mockResolvedValue(undefined);
+    mocks.actions = { previewIframeRef: { current: iframe }, handleDomZIndexReorderCommit: commit };
+    const scene: TimelineElement = {
+      id: "morning",
+      key: "index.html#morning",
+      domId: "morning",
+      kind: "composition",
+      compositionSrc: "compositions/morning.html",
+      sourceFile: "index.html",
+      tag: "div",
+      start: 0,
+      duration: 5,
+      track: 0,
+    };
+    let sync: ReturnType<typeof useTimelineStackingSync> | null = null;
+    function Harness() {
+      sync = useTimelineStackingSync({ expandedElementsRef: { current: [scene] } });
+      return null;
+    }
+    const root = mountReactHarness(<Harness />);
+
+    expect(await sync!.readClipZIndex(scene)).toBe(4);
+    await act(async () => {
+      await sync!.applyStackingPatches([{ key: "index.html#morning", zIndex: 5 }]);
+    });
+    expect(commit).toHaveBeenCalledWith(
+      [expect.objectContaining({ element: host, zIndex: 5, sourceFile: "index.html" })],
+      undefined,
+    );
+    act(() => root.unmount());
+    mocks.actions = null;
+    iframe.remove();
+  });
+
+  it("leaves a scene host with no id out, as before, so a second use never restacks the first", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    for (const z of ["4", "7"]) {
+      const host = doc.createElement("div");
+      host.setAttribute("data-composition-id", "morning");
+      host.setAttribute("data-composition-src", "compositions/morning.html");
+      host.setAttribute("data-composition-file", "compositions/morning.html");
+      host.style.zIndex = z;
+      doc.body.appendChild(host);
+    }
+    mocks.actions = {
+      previewIframeRef: { current: iframe },
+      handleDomZIndexReorderCommit: vi.fn(),
+    };
+    const second: TimelineElement = {
+      id: "morning",
+      key: "index.html#morning-2",
+      kind: "composition",
+      compositionSrc: "compositions/morning.html",
+      sourceFile: "index.html",
+      tag: "div",
+      start: 0,
+      duration: 5,
+      track: 1,
+    };
+    let sync: ReturnType<typeof useTimelineStackingSync> | null = null;
+    function Harness() {
+      sync = useTimelineStackingSync({ expandedElementsRef: { current: [second] } });
+      return null;
+    }
+    const root = mountReactHarness(<Harness />);
+
+    expect(await sync!.readClipZIndex(second)).toBeNaN();
+    act(() => root.unmount());
+    mocks.actions = null;
+    iframe.remove();
+  });
 });

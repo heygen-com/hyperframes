@@ -160,18 +160,42 @@ describe("config writes across processes", () => {
     expect(consentOnDisk()).toBe(false);
   });
 
-  it("never lets a copy read before a no to agent-run usage turn it back into a yes", async () => {
-    const { readConfig, setHarnessUsageAllowed, writeConfig } = await import("./config.js");
-    expect(setHarnessUsageAllowed(true)).toBe(true);
+  it("never lets a copy read before a no to one tool's usage turn it back into a yes", async () => {
+    const { readConfig, setHarnessUsageConsent, writeConfig } = await import("./config.js");
+    expect(setHarnessUsageConsent("codex", true)).toBe(true);
     const early = readConfig();
     writeFileSync(
       join(configDir, "config.json"),
-      JSON.stringify({ ...early, harnessUsageAllowed: false }),
+      JSON.stringify({
+        ...early,
+        harnessUsageAllowed: false,
+        harnessUsageConsent: { codex: false },
+      }),
     );
 
     writeConfig({ ...early, commandCount: early.commandCount + 1 });
     const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.harnessUsageConsent).toEqual({ codex: false });
     expect(onDisk.harnessUsageAllowed).toBe(false);
     expect(onDisk.commandCount).toBe(early.commandCount + 1);
+  });
+
+  it("drops an older single yes once one tool has its own answer", async () => {
+    const { setHarnessUsageConsent } = await import("./config.js");
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({ harnessUsageAllowed: true }));
+    expect(setHarnessUsageConsent("codex", false)).toBe(true);
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.harnessUsageAllowed).toBeUndefined();
+  });
+
+  it("never lets a copy read before `telemetry enable` take the yes back", async () => {
+    const { readConfig, setTelemetryChoice, writeConfig } = await import("./config.js");
+    const early = readConfig();
+    expect(setTelemetryChoice(true).ok).toBe(true);
+    expect(readConfig().telemetryNoticeShown).toBe(true);
+
+    writeConfig({ ...early, commandCount: early.commandCount + 1 });
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.telemetryConsent).toBe("yes");
   });
 });

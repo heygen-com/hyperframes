@@ -684,6 +684,45 @@ describe("probeMediaProfile", () => {
     }
   });
 
+  it("tells a sound track ffmpeg cannot decode from no sound track", async () => {
+    const video = { codec_type: "video", codec_name: "h264" };
+    const answers = [[video], [video, { codec_type: "audio" }]].map((streams) => ({
+      kind: "exit" as const,
+      code: 0,
+      stdout: JSON.stringify({ streams, format: { format_name: "mov,mp4" } }),
+    }));
+    const { spawn } = createSpawnSpy(answers);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const none = await probeMediaProfile("http://media.example/silent");
+    const unreadable = await probeMediaProfile("http://media.example/spatial");
+    expect([none.hasAudioStream, none.hasUndecodableAudio]).toEqual([false, undefined]);
+    expect([unreadable.hasAudioStream, unreadable.hasUndecodableAudio]).toEqual([false, true]);
+  });
+
+  it("classifies AVIF read at a URL from the brand ffprobe reports", async () => {
+    const { spawn } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [{ codec_type: "video", codec_name: "av1" }],
+          format: {
+            format_name: "mov,mp4,m4a,3gp,3g2,mj2",
+            tags: { major_brand: "avif", compatible_brands: "avifmif1miafMA1B" },
+          },
+        }),
+      },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    await expect(probeMediaProfile("http://media.example/still")).resolves.toMatchObject({
+      visualKind: "still",
+    });
+  });
+
   it("uses any non-attached video stream when cover art precedes moving video", async () => {
     const { spawn } = createSpawnSpy([
       {
@@ -2218,7 +2257,7 @@ describe("final video frame timestamp probes", () => {
     expect(calls[1]?.args).not.toContain("-read_intervals");
   });
 
-  it("does not share a caller-cancellable probe across render consumers", async () => {
+  it("shares one probe across render consumers, and stopping one render leaves the other's probe running", async () => {
     type KillableFakeProc = FakeProc & { kill: (signal?: NodeJS.Signals) => boolean };
     const processes: KillableFakeProc[] = [];
     const spawn = () => {
@@ -2252,15 +2291,14 @@ describe("final video frame timestamp probes", () => {
       metadata,
       secondController.signal,
     );
-    await vi.waitFor(() => expect(processes).toHaveLength(2));
 
     firstController.abort();
-    await expect(first).rejects.toThrow(/ffprobe abort/);
-    expect(processes[0]?.kill).toHaveBeenCalledWith("SIGTERM");
-    expect(processes[1]?.kill).not.toHaveBeenCalled();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(processes).toHaveLength(1);
+    expect(processes[0]?.kill).not.toHaveBeenCalled();
 
-    processes[1]?.stdout.emit("data", Buffer.from("2.000000\n"));
-    processes[1]?.emit("close", 0, null);
+    processes[0]?.stdout.emit("data", Buffer.from("2.000000\n"));
+    processes[0]?.emit("close", 0, null);
     await expect(second).resolves.toBe(2);
 
     expect(secondController.signal.aborted).toBe(false);

@@ -3,12 +3,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ActiveServer } from "../server/portUtils.js";
 
@@ -26,11 +28,15 @@ import {
   PreviewPortUnavailableError,
   buildBackgroundPreviewArgs,
   listBackgroundPreviewStatuses,
+  PREVIEW_PROJECT_DIR_ENV,
+  PREVIEW_PROJECT_NAME_ENV,
+  takeHandedProjectName,
   previewSessionPath,
   readBackgroundPreviewStatus,
   recordPreviewPort,
   recordedPreviewPorts,
   startBackgroundPreview,
+  withProjectFolder,
   stopBackgroundPreview,
   writePreviewSession,
 } from "./previewLifecycle.js";
@@ -251,6 +257,22 @@ describe("background preview lifecycle", () => {
       "--no-open",
       "--force-new",
     ]);
+  });
+
+  it.each([
+    [[], ["/work/film"]],
+    [["."], ["/work/film"]],
+    [
+      ["--port", "3003", "film"],
+      ["--port", "3003", "/work/film"],
+    ],
+    [
+      ["3003", "--port", "3003", "--background"],
+      ["/work/film", "--port", "3003", "--background"],
+    ],
+    [["--port=3003"], ["/work/film", "--port=3003"]],
+  ])("names the project by its full path for %j", (typed, expected) => {
+    expect(withProjectFolder(typed, "/work/film", new Set(["--port"]))).toEqual(expected);
   });
 
   it("makes the detached child start its own server, never reuse a sibling launch's", () => {
@@ -549,6 +571,50 @@ describe("background preview lifecycle", () => {
     expect(spawn).toHaveBeenCalledOnce();
   });
 
+  it("sees a child started on the real path of a linked folder as the one it launched, and hands it the shell's name", async () => {
+    const real = realpathSync(tempDir("hf-preview-real-"));
+    const link = join(tempDir("hf-preview-link-"), "film");
+    symlinkSync(real, link);
+    let reported: string | null = null;
+    const spawn = vi.fn((_exec: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      reported = args[args.indexOf("preview") + 1] ?? null;
+      expect(options.env[PREVIEW_PROJECT_NAME_ENV]).toBe("film");
+      expect(options.env[PREVIEW_PROJECT_DIR_ENV]).toBe(real);
+      return { pid: 5432, unref: vi.fn() };
+    });
+    const scan = vi.fn(async () =>
+      reported ? [{ ...server, port: 3211, pid: "5432", projectDir: reported }] : [],
+    );
+
+    const result = await startBackgroundPreview(real, 3002, {
+      projectName: basename(link),
+      argv: ["/opt/hyperframes/cli.js", "preview", real, "--background"],
+      execPath: "/usr/bin/node",
+      scan,
+      spawn,
+      sleep: async () => {},
+      stateHome: tempDir("hf-preview-state-"),
+    });
+
+    expect(result).toMatchObject({ type: "started", port: 3211, pid: 5432 });
+  });
+
+  it("takes the handed name once, only for the folder it was made for, and leaves nothing for what the child starts", () => {
+    vi.stubEnv(PREVIEW_PROJECT_NAME_ENV, "film");
+    vi.stubEnv(PREVIEW_PROJECT_DIR_ENV, "/work/real");
+
+    expect(takeHandedProjectName("/work/real")).toBe("film");
+    expect(process.env[PREVIEW_PROJECT_NAME_ENV]).toBeUndefined();
+    expect(process.env[PREVIEW_PROJECT_DIR_ENV]).toBeUndefined();
+    expect(takeHandedProjectName("/work/real")).toBeUndefined();
+
+    vi.stubEnv(PREVIEW_PROJECT_NAME_ENV, "film");
+    vi.stubEnv(PREVIEW_PROJECT_DIR_ENV, "/work/real");
+    expect(takeHandedProjectName("/work/other")).toBeUndefined();
+    expect(process.env[PREVIEW_PROJECT_NAME_ENV]).toBeUndefined();
+    vi.unstubAllEnvs();
+  });
+
   it.each([
     ["force-new", true],
     ["a GPU-policy change", false],
@@ -786,6 +852,20 @@ describe("background preview lifecycle", () => {
       if (before === undefined) delete process.env.OPENROUTER_API_KEY;
       else process.env.OPENROUTER_API_KEY = before;
     }
+  });
+
+  it("starts where a Vite child listens and the system names no parents", async () => {
+    let spawned = false;
+    const result = await startBackgroundPreview(projectDir, 3002, {
+      scan: async () => (spawned ? [{ ...server, pid: "9876", wrapperPid: 4321 }] : []),
+      spawn: () => {
+        spawned = true;
+        return { pid: 4321, unref: vi.fn() };
+      },
+      isDescendant: () => false,
+      stateHome: tempDir("hf-preview-state-"),
+    });
+    expect(result).toMatchObject({ type: "started", pid: 9876 });
   });
 
   it("reports the live server PID while retaining the wrapper PID for cleanup", async () => {
@@ -1468,36 +1548,40 @@ describe("background preview lifecycle", () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
-  it("stops only its own saved wrapper when the listener's PID is self-reported", async () => {
-    const stateHome = tempDir("hf-preview-state-");
-    writePreviewSession(
-      {
-        pid: 4321,
-        wrapperIdentity: "wrapper-birth",
-        port: 3210,
-        projectDir,
-        logPath: "/tmp/p.log",
-      },
-      stateHome,
-    );
-    let running = true;
-    const claimed = { ...server, pid: "999", pidSource: "self-reported" as const };
-    const kill = vi.fn((pid: number) => {
-      if (pid === 4321) running = false;
-    });
+  // On Windows the record alone does not place a server: see the test for it below.
+  it.skipIf(process.platform === "win32")(
+    "stops only its own saved wrapper when the listener's PID is self-reported",
+    async () => {
+      const stateHome = tempDir("hf-preview-state-");
+      writePreviewSession(
+        {
+          pid: 4321,
+          wrapperIdentity: "wrapper-birth",
+          port: 3210,
+          projectDir,
+          logPath: "/tmp/p.log",
+        },
+        stateHome,
+      );
+      let running = true;
+      const claimed = { ...server, pid: "999", pidSource: "self-reported" as const };
+      const kill = vi.fn((pid: number) => {
+        if (pid === 4321) running = false;
+      });
 
-    const result = await stopBackgroundPreview(projectDir, 3002, {
-      probe: async () => (running ? claimed : null),
-      kill,
-      isDescendant: () => false,
-      identity: (pid) => (pid === 4321 ? "wrapper-birth" : null),
-      sleep: async () => {},
-      stateHome,
-    });
+      const result = await stopBackgroundPreview(projectDir, 3002, {
+        probe: async () => (running ? claimed : null),
+        kill,
+        isDescendant: () => false,
+        identity: (pid) => (pid === 4321 ? "wrapper-birth" : null),
+        sleep: async () => {},
+        stateHome,
+      });
 
-    expect(result).toBe(true);
-    expect(kill.mock.calls).toEqual([[4321]]);
-  });
+      expect(result).toBe(true);
+      expect(kill.mock.calls).toEqual([[4321]]);
+    },
+  );
 
   it("refuses a self-reported PID when the saved wrapper's birth identity has changed", async () => {
     const stateHome = tempDir("hf-preview-state-");
@@ -1524,6 +1608,36 @@ describe("background preview lifecycle", () => {
       }),
     ).rejects.toThrow(/ownership could not be proven/);
 
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("on Windows, never ends the recorded pid for a server that is not the record's own", async () => {
+    const stateHome = tempDir("hf-preview-state-");
+    writePreviewSession(
+      {
+        pid: 4321,
+        wrapperIdentity: "wrapper-birth",
+        port: 3210,
+        projectDir,
+        logPath: "/tmp/p.log",
+      },
+      stateHome,
+    );
+    const claimed = { ...server, pid: "999", pidSource: "self-reported" as const };
+    const kill = vi.fn();
+    const platform = process.platform;
+    onTestFinished(() => void Object.defineProperty(process, "platform", { value: platform }));
+    Object.defineProperty(process, "platform", { value: "win32" });
+    await expect(
+      stopBackgroundPreview(projectDir, 3002, {
+        probe: async () => claimed,
+        kill,
+        identity: () => "wrapper-birth",
+        isDescendant: () => false,
+        sleep: async () => {},
+        stateHome,
+      }),
+    ).rejects.toThrow(/ownership could not be proven/);
     expect(kill).not.toHaveBeenCalled();
   });
 

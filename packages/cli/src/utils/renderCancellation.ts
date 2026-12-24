@@ -6,6 +6,7 @@ import {
   type ProcessAncestor,
 } from "./orphanCleanup.js";
 import { processIsAlive } from "./processTree.js";
+import { startingParent, startingParentAlive } from "./startingParent.js";
 
 type RenderCancellationSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 
@@ -50,6 +51,16 @@ export function stoppedByCancelSignal(stop: {
   return RENDER_CANCELLATION_SIGNALS.some((signal) => signal === stop.signal);
 }
 
+export function renderCancellationAdvice(reason: string): string | null {
+  if (reason !== "render_cancelled_parent_exited") return null;
+  return (
+    "A process that started this render (its launcher, or a shell above it) exited, so the render stopped with it. " +
+    "To keep a render running after its launcher exits, start it with --background. " +
+    "To detach it yourself, set HYPERFRAMES_RENDER_DETACHED=1 and start it in its own process group; " +
+    "nohup or & alone does not do that."
+  );
+}
+
 function captureAncestors(
   pid: number,
   lookupParentPid: (pid: number) => number | null,
@@ -73,6 +84,9 @@ function captureAncestors(
 
   return ancestors;
 }
+
+const isAliveOnWindows = (pid: number): boolean =>
+  pid === startingParent ? startingParentAlive() : processIsAlive(pid);
 
 function captureRenderAncestors(
   options: RenderCancellationScopeOptions,
@@ -118,8 +132,8 @@ export function createRenderCancellationScope(
   const signalHandlers = installSignalHandlers(detached, signalTarget, abort);
   setHostHandlesSigint(true);
   const lookupIdentity = options.identity ?? processIdentity;
-  const isAlive = options.isAlive ?? processIsAlive;
   const platform = options.platform ?? process.platform;
+  const isAlive = options.isAlive ?? (platform === "win32" ? isAliveOnWindows : processIsAlive);
   const pid = options.pid ?? process.pid;
   const ancestors = captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive);
   const checkAncestorLiveness = (): boolean => {

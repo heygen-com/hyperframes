@@ -20,3 +20,4 @@ export {
   MAX_AUDIO_FX_CHAIN_NODES,
   type AudioAttribute,
 } from "./rules/audioAttributes.js";
+export { MAX_DATA_VOLUME } from "./rules/media.js";

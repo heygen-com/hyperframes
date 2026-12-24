@@ -1,7 +1,13 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
+import {
+  MAX_PAGE_BYTES,
+  readBoundedText,
+  readBoundedTextSync,
+} from "@hyperframes/core/bounded-text";
 import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   defaultTreeAdapter,
@@ -190,7 +196,7 @@ export function stampProjectHfIdsAsync(projectDir: string): Promise<void> {
  * fs, sandbox) — serving stamped content without persisting is still correct;
  * ids are content-keyed so the SDK mints the same ones from the same bytes.
  *
- * Returns null when the file is missing, unreadable, or not a regular file.
+ * Returns null for missing, unreadable, oversized, changing or non-regular files.
  *
  * A write that lands while ids are minted is kept: the file is replaced only if
  * it still holds the bytes that were stamped, else it is left for the next open or save.
@@ -225,7 +231,9 @@ function* stampPass(projectDir: string): Pass<void> {
 function* hashAfterStamp(absPath: string, recorded: string | undefined): Pass<string | null> {
   let html: string;
   try {
-    html = (yield { kind: "read", path: absPath }) as string;
+    const text = yield { kind: "read", path: absPath };
+    if (typeof text !== "string") return null;
+    html = text;
   } catch {
     return null;
   }
@@ -245,11 +253,11 @@ function* stampFile(filePath: string): Pass<string | null> {
     // quote style/whitespace even when no ids were minted.
     const idsBefore = (html.match(/\bdata-hf-id=/g) ?? []).length;
     const idsAfter = (normalized.match(/\bdata-hf-id=/g) ?? []).length;
-    if (writable && idsAfter > idsBefore)
+    if (writable && idsAfter > idsBefore && Buffer.byteLength(normalized) <= MAX_PAGE_BYTES)
       yield { kind: "replace", path: filePath, expected: html, content: normalized, mode };
     return normalized;
   } catch (err) {
-    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", err);
+    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", terminalFailure(err));
     return null;
   }
 }
@@ -284,16 +292,18 @@ async function runAsync<T>(pass: Pass<T>): Promise<T> {
   return step.value;
 }
 
+const textOf = (opened: Opened | null) => opened?.html;
+
 function answerSync(step: FileStep): unknown {
   switch (step.kind) {
     case "list":
       return walkDir(step.dir);
     case "read":
-      return readFileSync(step.path, "utf-8");
+      return textOf(openSyncForStamp(step.path, false));
     case "open":
       return openSyncForStamp(step.path);
     case "replace":
-      if (unchangedSync(step.path, step.expected))
+      if (textOf(openSyncForStamp(step.path, false)) === step.expected)
         replaceFileAtomically(step.path, step.content, step.mode);
       return undefined;
     case "record":
@@ -312,11 +322,11 @@ async function answerAsync(step: FileStep): Promise<unknown> {
     case "list":
       return walkDirAsync(step.dir);
     case "read":
-      return readFile(step.path, "utf-8");
+      return textOf(await openAsyncForStamp(step.path, false));
     case "open":
       return openAsyncForStamp(step.path);
     case "replace":
-      if (await unchangedAsync(step.path, step.expected))
+      if (textOf(await openAsyncForStamp(step.path, false)) === step.expected)
         await replaceFileAtomicallyAsync(step.path, step.content, step.mode);
       return undefined;
     case "record":
@@ -336,22 +346,21 @@ function unknownStep(step: never): never {
 
 function openNoFollow(filePath: string, flags: number): number | null {
   try {
-    return openSync(filePath, flags | NO_FOLLOW);
+    return openSync(filePath, flags | NO_FOLLOW | (constants.O_NONBLOCK ?? 0));
   } catch {
     return null;
   }
 }
 
-/** Opened for writing when it can be, else read only; null when it can't be opened or is not a regular file. */
-function openSyncForStamp(filePath: string): Opened | null {
-  let fd = openNoFollow(filePath, constants.O_RDWR);
+function openSyncForStamp(filePath: string, tryWrite = true): Opened | null {
+  let fd = tryWrite ? openNoFollow(filePath, constants.O_RDWR) : null;
   const writable = fd !== null;
   fd ??= openNoFollow(filePath, constants.O_RDONLY);
   if (fd === null) return null;
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile()) return null;
-    return { html: readFileSync(fd, "utf-8"), mode: stat.mode, writable };
+    const html = readBoundedTextSync(fd, stat);
+    return html === null ? null : { html, mode: stat.mode, writable };
   } finally {
     closeSync(fd);
   }
@@ -359,41 +368,21 @@ function openSyncForStamp(filePath: string): Opened | null {
 
 async function openNoFollowAsync(filePath: string, flags: number) {
   try {
-    return await open(filePath, flags | NO_FOLLOW);
+    return await open(filePath, flags | NO_FOLLOW | (constants.O_NONBLOCK ?? 0));
   } catch {
     return null;
   }
 }
 
-async function openAsyncForStamp(filePath: string): Promise<Opened | null> {
-  let handle = await openNoFollowAsync(filePath, constants.O_RDWR);
+async function openAsyncForStamp(filePath: string, tryWrite = true): Promise<Opened | null> {
+  let handle = tryWrite ? await openNoFollowAsync(filePath, constants.O_RDWR) : null;
   const writable = handle !== null;
   handle ??= await openNoFollowAsync(filePath, constants.O_RDONLY);
   if (handle === null) return null;
   try {
     const stat = await handle.stat();
-    if (!stat.isFile()) return null;
-    return { html: await handle.readFile("utf-8"), mode: stat.mode, writable };
-  } finally {
-    await handle.close();
-  }
-}
-
-function unchangedSync(filePath: string, expected: string): boolean {
-  const fd = openNoFollow(filePath, constants.O_RDONLY);
-  if (fd === null) return false;
-  try {
-    return readFileSync(fd, "utf-8") === expected;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-async function unchangedAsync(filePath: string, expected: string): Promise<boolean> {
-  const handle = await openNoFollowAsync(filePath, constants.O_RDONLY);
-  if (handle === null) return false;
-  try {
-    return (await handle.readFile("utf-8")) === expected;
+    const html = await readBoundedText(handle, stat);
+    return html === null ? null : { html, mode: stat.mode, writable };
   } finally {
     await handle.close();
   }

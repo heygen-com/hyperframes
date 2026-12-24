@@ -232,8 +232,8 @@ export { useElementPicker } from "./hooks/useElementPicker";
 export type { PickedElement } from "./hooks/useElementPicker";
 
 // Utilities
-export { resolveSourceFile, applyPatch } from "./utils/sourcePatcher";
-export type { PatchOperation } from "./utils/sourcePatcher";
+export { resolveSourceFile, applyPatch, applyPatchByTarget } from "./utils/sourcePatcher";
+export type { PatchOperation, PatchTarget } from "./utils/sourcePatcher";
 export { parseStyleString, mergeStyleIntoTag, findElementBlock } from "./utils/htmlEditor";
 
 // Timeline editing: Studio's own hand-edit path, undo/redo, the
@@ -246,9 +246,17 @@ export type {
   TimelineZIndexReorderCommit,
   UseTimelineEditingOptions,
 } from "./hooks/useTimelineEditingTypes";
-// A host's own waitForPendingDomEditSaves must also call this, or undo/redo
-// can race a write still in flight (see useTrackPendingTimelineEdit.ts).
-export { flushStudioPendingEdits } from "./utils/studioPendingEdits";
+export type { RecordEditInput } from "./utils/studioFileHistory";
+// Only openTrackedStudioEdit starts older debounced saves. Neither opener waits.
+// Before ordered edits, await a clean flushStudioPendingEdits; before undo/redo, one with onlyCurrent.
+export {
+  flushStudioPendingEdits,
+  inStudioEdit,
+  openStudioEdit,
+  openTrackedStudioEdit,
+} from "./utils/studioPendingEdits";
+export type { StudioEditIds } from "./utils/studioPendingEdits";
+export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
 export { setStudioTextEditAway } from "./hooks/textEditAway";
@@ -283,6 +291,11 @@ export type { TimelinePaneProps } from "./components/nle/TimelinePane";
 export { TimelineEditProvider } from "./contexts/TimelineEditContext";
 export type { TimelineEditCallbacks } from "./player/components/timelineCallbacks";
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
+export {
+  getTimelineEditCapabilities,
+  UNADDRESSABLE_CLIP,
+  type TimelineEditCapabilities,
+} from "./player/components/timelineEditCapabilities";
 export { TimelineToolbar } from "./components/TimelineToolbar";
 export type { TimelineToolbarProps } from "./components/TimelineToolbar";
 export { TimelineHistoryButtons } from "./components/TimelineHistoryButtons";

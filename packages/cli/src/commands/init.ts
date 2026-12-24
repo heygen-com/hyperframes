@@ -3,9 +3,11 @@
 // This branch only repointed the scaffolded npm scripts; the refactor is its
 // own task.
 // fallow-ignore-file complexity
+import { fileId } from "@hyperframes/core/file-id";
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 import { writeNewFileSync } from "../utils/writeNewFile.js";
 import { runCommand } from "citty";
 import { defineCommand } from "../utils/defineCommand.js";
@@ -45,6 +47,7 @@ import { execFileSync, spawn } from "node:child_process";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { isUnattended } from "../utils/attendedTerminal.js";
+import { isDevMode } from "../utils/env.js";
 import { printBanner } from "../ui/banner.js";
 import {
   BUNDLED_TEMPLATES,
@@ -76,7 +79,7 @@ import {
 } from "@hyperframes/parsers";
 import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { cliSourced } from "../utils/sourceTag.js";
-import { shellArg } from "../utils/shellArg.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 function resolveScaffoldTemplateId(exampleFlag: string | undefined, hasMediaFile: boolean): string {
   const example = exampleFlag === "agent" ? "blank" : exampleFlag;
@@ -306,18 +309,23 @@ function resolveAssetDir(devSegments: string[], builtSegments: string[]): string
   return existsSync(devPath) ? devPath : builtPath;
 }
 
-// Resolves bundled templates shipped inside the CLI package
-// (packages/cli/src/templates/<id> in dev, dist/templates/<id> when packed).
-// Dev-mode also checks registry/examples/<id> so that smoke CI tests pick up
-// PR-branch template changes before the PR is merged to main.
+// A published build reads only dist/templates beside its chunks. src/templates and the
+// repo's registry/examples (so smoke CI sees unmerged example changes) apply from source only.
+export function resolveStaticTemplateDir(
+  moduleDir: string,
+  templateId: string,
+  devMode: boolean,
+): string {
+  const bundled = resolve(moduleDir, "templates", templateId);
+  if (!devMode) return bundled;
+  const inSource = resolve(moduleDir, "..", "templates", templateId);
+  if (existsSync(inSource)) return inSource;
+  const inRegistry = resolve(moduleDir, "..", "..", "..", "..", "registry", "examples", templateId);
+  return existsSync(inRegistry) ? inRegistry : bundled;
+}
+
 function getStaticTemplateDir(templateId: string): string {
-  const base = dirname(fileURLToPath(import.meta.url));
-  const devPath = resolve(base, "..", "templates", templateId);
-  if (existsSync(devPath)) return devPath;
-  // fallback: repo-root registry/examples/<id> (4 levels up from src/commands/)
-  const registryPath = resolve(base, "..", "..", "..", "..", "registry", "examples", templateId);
-  if (existsSync(registryPath)) return registryPath;
-  return resolve(base, "templates", templateId);
+  return resolveStaticTemplateDir(dirname(fileURLToPath(import.meta.url)), templateId, isDevMode());
 }
 
 function getSharedTemplateDir(): string {
@@ -329,8 +337,7 @@ const MEDIA_THE_SCAFFOLD_NEVER_WRITES =
 
 function fileOnDisk(path: string): string | undefined {
   try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
+    return fileId(statSync(path, { bigint: true })) ?? undefined;
   } catch {
     return undefined;
   }
@@ -340,12 +347,13 @@ function holdsFilesBesideProjectConfigOrSources(
   dir: string,
   sources: (string | undefined)[] = [],
 ): boolean {
-  const kept = new Set(
-    sources.flatMap((s) => (s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s) ? [fileOnDisk(s)] : [])),
-  );
-  kept.delete(undefined);
+  const media = sources.filter((s): s is string => !!s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s));
+  const keptPaths = new Set(media.map((s) => resolve(s)));
+  const keptFiles = new Set(media.map(fileOnDisk));
+  keptFiles.delete(undefined);
   const isKeptSource = (name: string) =>
-    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) && kept.has(fileOnDisk(resolve(dir, name)));
+    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) &&
+    (keptPaths.has(resolve(dir, name)) || keptFiles.has(fileOnDisk(resolve(dir, name))));
   return (
     existsSync(dir) &&
     readdirSync(dir).some((name) => name !== "hyperframes.json" && !isKeptSource(name))
@@ -548,16 +556,19 @@ function patchVideoSrc(dir: string, media: InitMediaOptions): void {
 }
 
 async function finishScaffold(destDir: string, templateId: string, tailwind: boolean) {
+  addOwnProject(destDir);
   trackInitTemplate(templateId, { tailwind });
   const transcriptFile = resolve(destDir, TRANSCRIPT_FILE);
   if (existsSync(transcriptFile)) await patchTranscript(destDir, transcriptFile);
 }
 
 async function patchTranscript(dir: string, transcriptPath: string): Promise<void> {
-  const { loadTranscript, patchCaptionHtml } = await import("../whisper/normalize.js");
+  const { loadTranscript, patchCaptionHtml, captionPatchLines } =
+    await import("../whisper/normalize.js");
   const { words } = loadTranscript(transcriptPath);
   if (words.length === 0) return;
-  patchCaptionHtml(dir, words);
+  for (const line of captionPatchLines(words.length, patchCaptionHtml(dir, words)))
+    console.log(c.dim(terminalText(line)));
 }
 
 async function refuseInteractive(path: string): Promise<void> {
@@ -972,7 +983,7 @@ export default defineCommand({
       const template = args.template;
       printFailureLine(() =>
         c.error(
-          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --example ${shellArg(template) ?? "<example>"}`,
+          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --example ${wordArg(template, "<example>")}`,
         ),
       );
       failUsage();
@@ -981,7 +992,7 @@ export default defineCommand({
       const legacy = args["video-legacy"];
       printFailureLine(() =>
         c.error(
-          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --video ${shellArg(legacy) ?? "<file>"}`,
+          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --video ${pathArg(legacy) ?? "<file>"}`,
         ),
       );
       failUsage();
@@ -1156,7 +1167,7 @@ export default defineCommand({
         await keepSkillsCurrent(destDir, false);
       }
 
-      const shownName = shellArg(name);
+      const shownName = pathArg(name);
       const inFolder = (command: string) =>
         shownName === null
           ? c.accent(command)

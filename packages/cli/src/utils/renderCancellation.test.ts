@@ -1,5 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRenderCancellationScope, stoppedByCancelSignal } from "./renderCancellation.js";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  createRenderCancellationScope,
+  renderCancellationAdvice,
+  stoppedByCancelSignal,
+} from "./renderCancellation.js";
 
 const { setHostHandlesSigint } = vi.hoisted(() => ({ setHostHandlesSigint: vi.fn() }));
 vi.mock("@hyperframes/engine", () => ({ setHostHandlesSigint }));
@@ -28,6 +32,37 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
     expect(cancellation.signal.aborted).toBe(false);
     expect(isAlive).toHaveBeenCalledTimes(1);
     expect(lookupIdentity).toHaveBeenCalledTimes(alive ? 1 : 0);
+    cancellation.dispose();
+  });
+
+  it("ends a Windows render whose parent ended, though a process it started got the parent's number", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const platform = process.platform;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    onTestFinished(() => {
+      Object.defineProperty(process, "platform", { value: platform });
+      kill.mockRestore();
+    });
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const { startingParentAlive } = await import("./startingParent.js");
+    const { createRenderCancellationScope: open } = await import("./renderCancellation.js");
+    const cancellation = open({ signalTarget: { on: vi.fn(), off: vi.fn() }, detached: false });
+    const unread = vi.spyOn(process, "ppid", "get").mockReturnValue(-1);
+    kill.mockImplementation((pid) => {
+      if (pid === -1) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      return true;
+    });
+    vi.advanceTimersByTime(2_000);
+    expect(cancellation.signal.aborted).toBe(false);
+    unread.mockRestore();
+
+    kill.mockImplementationOnce(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    startingParentAlive();
+    vi.advanceTimersByTime(2_000);
+    expect(cancellation.signal.aborted).toBe(true);
     cancellation.dispose();
   });
 
@@ -187,5 +222,22 @@ describe("stoppedByCancelSignal", () => {
     expect(stoppedByCancelSignal({ error: new Error("ETIMEDOUT"), signal: "SIGTERM" })).toBe(false);
     expect(stoppedByCancelSignal({ signal: "SIGKILL" })).toBe(false);
     expect(stoppedByCancelSignal({ code: 1, signal: null })).toBe(false);
+  });
+});
+
+describe("renderCancellationAdvice", () => {
+  it("says a launcher exited and names the switch that lets a render outlive it", () => {
+    const advice = renderCancellationAdvice("render_cancelled_parent_exited");
+    expect(advice).toContain("exited, so the render stopped with it");
+    expect(advice).toContain("start it with --background");
+    expect(advice).toContain("HYPERFRAMES_RENDER_DETACHED=1");
+  });
+
+  it.each([
+    "render_cancelled_by_sigint",
+    "render_cancelled_by_sigterm",
+    "render_cancelled_by_sighup",
+  ])("adds nothing to %s, which the person sent themselves", (reason) => {
+    expect(renderCancellationAdvice(reason)).toBeNull();
   });
 });

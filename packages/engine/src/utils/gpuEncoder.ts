@@ -170,6 +170,24 @@ export function getGpuEncoderName(encoder: GpuEncoder, codec: "h264" | "h265"): 
   }
 }
 
+/** nvenc, qsv and vaapi read 0 as "not set" and take their own default, so 0 is sent as 1. */
+export function gpuQualityArgs(
+  encoder: Exclude<ConcreteGpuEncoder, "videotoolbox">,
+  quality: number,
+): string[] {
+  const best = String(Math.max(1, quality));
+  switch (encoder) {
+    case "nvenc":
+      return ["-cq", best];
+    case "qsv":
+      return ["-global_quality", best];
+    case "vaapi":
+      return ["-qp", best];
+    case "amf":
+      return ["-rc", "cqp", "-qp_i", String(quality), "-qp_p", String(quality)];
+  }
+}
+
 export function buildVideoToolboxRateControlArgs(input: {
   bitrate?: string;
   width: number;

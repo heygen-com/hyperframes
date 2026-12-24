@@ -13,7 +13,7 @@ import { defersMedia } from "./timedClipHide";
 import { capturePageIn, inPlayerFrame, servedToStudio } from "../studioPreviewMark";
 import { swallow } from "./diagnostics";
 import { runtimeLoad } from "./runtimeLoad";
-import { isChromium, isWebKit, mediaElementTime } from "./mediaClock";
+import { isChromium, isWebKit, seekMediaElement } from "./mediaClock";
 import { setRuntimePreload } from "./runtimeAttributes";
 
 const MEDIA_EDGE_SECONDS = 0.1;
@@ -78,6 +78,13 @@ function cancelPlaybackStart(media: HTMLMediaElement): void {
   pendingPlaybackStart.get(media)?.();
 }
 
+export const hidingNotPainted = new WeakMap<HTMLMediaElement, object>();
+
+export function waitsForHidingToPaint(media: HTMLMediaElement): boolean {
+  const nothingIsPainted = document.visibilityState === "hidden";
+  return !nothingIsPainted && hidingNotPainted.has(media);
+}
+
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
   cancelPlaybackStart(media);
   if (isRenderFrameVideo(media)) return;
@@ -86,7 +93,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
     const start = readMediaStart(media);
     if (Math.abs(media.currentTime - start) <= 0.02) return;
     try {
-      media.currentTime = mediaElementTime(start);
+      seekMediaElement(media, start);
     } catch (error) {
       swallow("runtime.preload.playbackStart", error);
     }
@@ -108,7 +115,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
   pendingPlaybackStart.set(media, cancel);
   media.addEventListener("loadedmetadata", loaded);
   media.addEventListener("error", cancel);
-  media.addEventListener("abort", cancel);
+  if (isWebKit()) media.addEventListener("abort", cancel);
 }
 
 /** Ends a fetch in flight for good, which preload none alone does not. */
@@ -120,7 +127,7 @@ export function stopMediaDownload(media: HTMLMediaElement): void {
   runtimeLoad(media);
 }
 
-function wholeFileBuffered(media: HTMLMediaElement): boolean {
+export function wholeFileBuffered(media: HTMLMediaElement): boolean {
   const { buffered, duration } = media;
   return (
     Number.isFinite(duration) &&
@@ -144,6 +151,21 @@ export function releaseMedia(media: HTMLMediaElement, whenBuffered = false): voi
   loadedFor.delete(media);
   media.removeAttribute("src");
   media.setAttribute("src", src);
+}
+
+const COMPOSITION_HOST = "[data-composition-src], [data-composition-id], [data-composition-file]";
+
+export function silentVideoSection(element: Element): Element | null {
+  if (isWebKit()) return null;
+  if (element.localName !== "video" || !element.hasAttribute("muted")) return null;
+  if (!element.hasAttribute("data-hf-auto-start") || element.getAttribute("data-start") !== "0")
+    return null;
+  const section = element.parentElement?.closest(`[data-start], ${COMPOSITION_HOST}`);
+  return section &&
+    !section.matches(COMPOSITION_HOST) &&
+    (parseStrictFiniteTimingNumber(section.getAttribute("data-duration")) ?? 0) > 0
+    ? section
+    : null;
 }
 
 export function lengthIsAuthored(media: Element): boolean {
@@ -248,6 +270,14 @@ function openLongSourceAtInPoint(
   });
 }
 
+function waitsForSection(el: Element): boolean {
+  return servedToStudio(document) && silentVideoSection(el) !== null;
+}
+
+function canDeferMedia(el: Element, section: boolean): boolean {
+  return section || lengthIsAuthored(el) || capturePageIn(document);
+}
+
 type DeferralWindow = Window & { __hfMediaDeferral?: MutationObserver };
 
 /** Preview only: later clips parse at preload none, as Chromium ignores a none set mid-fetch.
@@ -259,10 +289,11 @@ export function deferMediaUntilDue(): void {
   if (!defersMedia()) return;
   const defer = (el: Element, startInFilm: (el: Element) => number, parsedEarly = false) => {
     const start = parseStrictFiniteTimingNumber(el.getAttribute("data-start"));
-    if (start == null || (!lengthIsAuthored(el) && !capturePageIn(document))) return;
+    const section = waitsForSection(el);
+    if (start == null || !canDeferMedia(el, section)) return;
     const media = el as HTMLMediaElement;
     const authoredPreload = media.preload;
-    const later = startInFilm(el) > 0;
+    const later = section || startInFilm(el) > 0;
     if (later) setRuntimePreload(media, "none");
     const restore = () => setRuntimePreload(media, authoredPreload);
     openLongSourceAtInPoint(media, later, restore, later && parsedEarly ? restore : undefined);

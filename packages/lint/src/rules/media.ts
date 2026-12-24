@@ -450,45 +450,43 @@ const VOID_ELEMENTS = new Set([
   "wbr",
 ]);
 
-const literalCloseTag = (name: string) => new RegExp(`</${escapeRegExp(name)}>`, "gi");
+type TimedWrapper = { name: string; id?: string; start: string; duration: string | null };
 
-function innermostTimedWrapper(
-  source: string,
-  tags: OpenTag[],
-  media: OpenTag,
-): { name: string; id?: string; start: string; duration: string | null } | null {
-  let found: ReturnType<typeof innermostTimedWrapper> = null;
-  for (const parent of tags) {
-    if (parent.index >= media.index) break;
-    if (parent.name === "video" || parent.name === "audio" || VOID_ELEMENTS.has(parent.name))
-      continue;
-    // The composition root uses data-start as a playback anchor, not as a clip timer
-    if (readDecodedAttr(parent.raw, "data-composition-id")) continue;
-    const start = readAttr(parent.raw, "data-start");
-    if (!start) continue;
-    const events: Array<[at: number, delta: 1 | -1]> = [
-      ...tags
-        .filter((t) => t.name === parent.name && t.index > parent.index && t.index < media.index)
-        .map((t): [number, 1] => [t.index, 1]),
-      ...[
-        ...source.substring(parent.index, media.index).matchAll(literalCloseTag(parent.name)),
-      ].map((m): [number, -1] => [parent.index + m.index, -1]),
-    ];
-    let depth = 1;
-    for (const [, delta] of events.sort((x, y) => x[0] - y[0])) {
-      depth += delta;
-      if (depth === 0) break;
+function timedWrapper(tag: OpenTag): TimedWrapper | null {
+  if (tag.name === "video" || tag.name === "audio" || VOID_ELEMENTS.has(tag.name)) return null;
+  // The composition root uses data-start as a playback anchor, not as a clip timer
+  if (readDecodedAttr(tag.raw, "data-composition-id")) return null;
+  const start = readAttr(tag.raw, "data-start");
+  if (!start) return null;
+  return {
+    name: tag.name,
+    id: readAttr(tag.raw, "id") || undefined,
+    start,
+    duration: readAttr(tag.raw, "data-duration"),
+  };
+}
+
+function timedWrappersOfVideos(source: string, tags: OpenTag[]): Map<OpenTag, TimedWrapper> {
+  const wrappers = new Map<OpenTag, TimedWrapper>();
+  if (!tags.some((tag) => tag.name === "video")) return wrappers;
+  const openByName = new Map<string, OpenTag[]>();
+  const openTimed = new Map<OpenTag, TimedWrapper>();
+  const closes = [...source.matchAll(/<\/([^\t\n\f\r />]+)>/g)];
+  let nextClose = 0;
+  for (const tag of tags) {
+    for (; nextClose < closes.length && closes[nextClose]!.index < tag.index; nextClose += 1) {
+      const closed = openByName.get(closes[nextClose]![1]!.toLowerCase())?.pop();
+      if (closed) openTimed.delete(closed);
     }
-    if (depth > 0) {
-      found = {
-        name: parent.name,
-        id: readAttr(parent.raw, "id") || undefined,
-        start,
-        duration: readAttr(parent.raw, "data-duration"),
-      };
-    }
+    const innermost = tag.name === "video" ? [...openTimed.values()].at(-1) : undefined;
+    if (innermost) wrappers.set(tag, innermost);
+    const open = openByName.get(tag.name);
+    if (open) open.push(tag);
+    else openByName.set(tag.name, [tag]);
+    const timed = timedWrapper(tag);
+    if (timed) openTimed.set(tag, timed);
   }
-  return found;
+  return wrappers;
 }
 
 export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
@@ -508,6 +506,8 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
         existing.push(tag);
         mediaById.set(elementId, existing);
       }
+      const timedByEnclosingScene = !readAttr(tag.raw, "data-start");
+      if (timedByEnclosingScene) continue;
       const fingerprint = [
         tag.name,
         readAttr(tag.raw, "src") || "",
@@ -641,10 +641,11 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // video_nested_in_timed_element
   ({ source, tags }) => {
     const findings: HyperframeLintFinding[] = [];
+    const wrappers = timedWrappersOfVideos(source, tags);
     for (const tag of tags) {
       if (tag.name !== "video") continue;
       if (!readAttr(tag.raw, "data-start")) continue;
-      const parent = innermostTimedWrapper(source, tags, tag);
+      const parent = wrappers.get(tag);
       if (!parent) continue;
       findings.push({
         code: "video_nested_in_timed_element",
@@ -737,13 +738,14 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // media_missing_data_start + media_missing_id + media_missing_src + media_preload_none
   ({ source, tags }) => {
     const findings: HyperframeLintFinding[] = [];
+    const wrappers = timedWrappersOfVideos(source, tags);
     for (const tag of tags) {
       if (tag.name !== "video" && tag.name !== "audio") continue;
       const hasDataStart = readAttr(tag.raw, "data-start");
       const hasId = readAttr(tag.raw, "id");
       const hasSrc = mediaHasResolvableSrc(tag, tags);
       if (hasSrc && !hasDataStart) {
-        const wrapper = tag.name === "video" ? innermostTimedWrapper(source, tags, tag) : null;
+        const wrapper = wrappers.get(tag);
         findings.push({
           code: "media_missing_data_start",
           severity: "error",
@@ -882,6 +884,9 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
 
   // audio_volume_tween_overrides_gain
   findVolumeTweenOverridesGainFindings,
+
+  // media_invalid_data_volume
+  findInvalidDataVolumeFindings,
   // audio_carve_ungrouped_sources
   findCarveUngroupedSourcesFindings,
 
@@ -941,6 +946,44 @@ function findVolumeTweenOverridesGainFindings(ctx: LintContext): HyperframeLintF
           ? 'This clip is authored silent (`data-volume="0"`). To keep it silent, drop the volume tween; to let the tween carry the level, set `data-volume="1"` and choose its absolute volume targets deliberately. '
           : `Keep the level you set: use an absolute gain for each level the tween should reach. Use \`volume: ${volume}\` where it should reach this clip's authored level; keep \`volume: 0\` at endpoints intended to be silent. `) +
         "If the level is in doubt, measure the rendered file with `hyperframes audio render.mp4` (replace render.mp4 with your output file) before changing it.",
+      snippet: truncateSnippet(tag.raw),
+    });
+  }
+  return findings;
+}
+
+/** +12 dB as Studio's fader writes it; core's audio gain test keeps it equal to `MAX_AUDIO_GAIN`, which lint cannot import. */
+export const MAX_DATA_VOLUME = 3.981072;
+
+function gainText(gain: number): string {
+  if (gain === 0) return "0 (silence)";
+  const db = 20 * Math.log10(gain);
+  const dbText = Math.abs(db) < 0.05 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
+  return `${Number(gain.toFixed(2))} (${dbText})`;
+}
+
+/** The runtime clamps `data-volume` to 0..+12 dB and plays a non-number at 1, silently: "80" meant as 80% is +12 dB. */
+function findInvalidDataVolumeFindings(ctx: LintContext): HyperframeLintFinding[] {
+  const findings: HyperframeLintFinding[] = [];
+  for (const tag of ctx.tags) {
+    if (tag.name !== "video" && tag.name !== "audio" && tag.name !== "hf-audio-group") continue;
+    const raw = readAttr(tag.raw, "data-volume");
+    if (raw === null) continue;
+    const parsed = Number.parseFloat(raw);
+    const value = raw.trim() !== "" && Number(raw) === parsed ? parsed : Number.NaN;
+    if (value >= 0 && value <= MAX_DATA_VOLUME) continue;
+    const plays = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_DATA_VOLUME, parsed)) : 1;
+    const id = readAttr(tag.raw, "id");
+    const problem = Number.isNaN(value)
+      ? "is not a number"
+      : "is outside the supported range of 0 to 3.98 (+12 dB)";
+    findings.push({
+      code: "media_invalid_data_volume",
+      severity: "warning",
+      message: `${id ? `#${id}` : `<${tag.name}>`} has data-volume="${raw}", which ${problem}, so it plays at ${gainText(plays)}.`,
+      elementId: id || undefined,
+      fixHint:
+        'Write a linear gain from 0 (silence) to 3.98 (+12 dB), where 1 is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.',
       snippet: truncateSnippet(tag.raw),
     });
   }

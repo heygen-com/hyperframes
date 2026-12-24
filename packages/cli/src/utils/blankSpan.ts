@@ -1,8 +1,8 @@
-import type { CraftFinding, CraftFrame } from "./checkTypes.js";
+import type { CraftFinding, CraftFrame, StageLook } from "./checkTypes.js";
 import { filmFinding } from "./craftFinding.js";
 
-/** Seeks to `time` and says whether its rendered frame shows only the bare stage. */
-export type StageProbe = (time: number) => Promise<boolean>;
+/** Seeks to `time` and says what its rendered frame shows. */
+export type StageProbe = (time: number, onlyStage?: boolean) => Promise<StageLook>;
 
 const BLANK_SPAN = {
   minSec: 0.5,
@@ -24,11 +24,11 @@ interface Stretch {
 export async function detectBlankSpans(
   frames: CraftFrame[],
   frameAt: (time: number) => Promise<CraftFrame>,
-  stageIsEmpty: StageProbe,
+  stageLook: StageProbe,
 ): Promise<CraftFinding[]> {
   const findings: CraftFinding[] = [];
   for (const stretch of interiorUnpaintedStretches(frames)) {
-    if (await isBlankBetweenCuts(stretch, frameAt, stageIsEmpty)) {
+    if (await isBlankBetweenCuts(stretch, frameAt, stageLook)) {
       findings.push(blankSpanFinding(stretch));
     }
   }
@@ -65,14 +65,14 @@ function interiorUnpaintedStretches(frames: CraftFrame[]): Stretch[] {
 async function isBlankBetweenCuts(
   stretch: Stretch,
   frameAt: (time: number) => Promise<CraftFrame>,
-  stageIsEmpty: StageProbe,
+  stageLook: StageProbe,
 ): Promise<boolean> {
   const before = await frameAt(stretch.start - BLANK_SPAN.edgeProbeSec);
   if (before.presence < BLANK_SPAN.cutPresence) return false;
   const after = await frameAt(stretch.end + BLANK_SPAN.edgeProbeSec);
   if (after.presence < BLANK_SPAN.cutPresence) return false;
   const verdicts: boolean[] = [];
-  for (const time of stretch.times) verdicts.push(await stageIsEmpty(time));
+  for (const time of stretch.times) verdicts.push((await stageLook(time, true)) === "stage");
   return verdicts.every(Boolean);
 }
 

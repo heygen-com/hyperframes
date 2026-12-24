@@ -67,6 +67,13 @@ describe("later clips of a long file in the player on WebKit", () => {
     expect(src("v2")).toBe(`${file}#t=70`);
   });
 
+  it("are let go once passed, the film's first one too, which was never held", () => {
+    window.__player?.seek(1);
+    expect(clip("v0").preload).toBe("auto");
+    window.__player?.seek(21);
+    expect(clip("v0").preload).toBe("none");
+  });
+
   it("keep a src a binding sets while one is held, and play that one when due", () => {
     clip("v2").setAttribute("src", "/m/other.mp4");
     window.__player?.seek(41);

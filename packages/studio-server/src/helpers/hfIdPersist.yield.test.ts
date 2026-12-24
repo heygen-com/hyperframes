@@ -1,8 +1,19 @@
+import { MAX_COMPOSITION_HTML_BYTES } from "@hyperframes/core/compiler/composition-size-limit";
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  ftruncateSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  truncateSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stampProjectHfIds, stampProjectHfIdsAsync } from "./hfIdPersist.js";
+import { stampFileHfIds, stampProjectHfIds, stampProjectHfIdsAsync } from "./hfIdPersist.js";
 
 const PAGE = '<main data-composition-id="c"><div class="clip"><span>Hi</span></div></main>';
 const dirs: string[] = [];
@@ -51,4 +62,44 @@ describe("stampProjectHfIdsAsync", () => {
       readFileSync(join(sync, "p3.html"), "utf-8"),
     );
   });
+});
+
+it.each([stampProjectHfIds, stampProjectHfIdsAsync])(
+  "skips an oversized page without recording it or missing a neighboring page with %s",
+  async (stamp) => {
+    const dir = project(2);
+    const oversized = join(dir, "p0.html");
+    truncateSync(oversized, MAX_COMPOSITION_HTML_BYTES + 1);
+    const boundary = join(dir, "boundary.html");
+    writeFileSync(boundary, "");
+    truncateSync(boundary, MAX_COMPOSITION_HTML_BYTES);
+    await stamp(dir);
+    const recorded = () =>
+      Object.keys(
+        JSON.parse(readFileSync(join(dir, ".hyperframes", "hf-ids-stamped.json"), "utf8")),
+      ).sort();
+    expect(recorded()).toEqual(["boundary.html", "p1.html"]);
+    expect(readFileSync(join(dir, "p1.html"), "utf8")).toContain("data-hf-id");
+    expect(stampFileHfIds(oversized)).toBeNull();
+    const fd = openSync(oversized, "r+");
+    try {
+      const bytes = readFileSync(fd);
+      expect(bytes.length).toBe(MAX_COMPOSITION_HTML_BYTES + 1);
+      expect(bytes.toString("utf8", 0, PAGE.length)).toBe(PAGE);
+      ftruncateSync(fd, PAGE.length);
+    } finally {
+      closeSync(fd);
+    }
+    await stamp(dir);
+    expect(recorded()).toEqual(["boundary.html", "p0.html", "p1.html"]);
+  },
+);
+
+it("keeps a page within the compiler limit when its new IDs would push it over", () => {
+  const file = join(project(1), "p0.html");
+  const page = PAGE + "<!--" + "x".repeat(MAX_COMPOSITION_HTML_BYTES - PAGE.length - 7) + "-->";
+  writeFileSync(file, page);
+  const stamped = stampFileHfIds(file);
+  expect(stamped?.includes("data-hf-id")).toBe(true);
+  expect(readFileSync(file, "utf8") === page).toBe(true);
 });

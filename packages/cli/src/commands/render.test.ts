@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 
 const producerState = vi.hoisted(() => ({
   createdJobs: [] as Array<Record<string, unknown>>,
@@ -757,12 +758,28 @@ describe("renderLocal browser GPU config", () => {
 
   it.each([
     { name: "a received entry", files: ["index.html"], allowed: false },
-    { name: "a record listing only an image", files: ["assets/in.png"], allowed: true },
+    { name: "a record listing only an image", files: ["assets/in.png"], allowed: false },
+    {
+      name: "a record listing only an image, own",
+      files: ["assets/in.png"],
+      own: true,
+      allowed: true,
+    },
     { name: "a record listing a received stylesheet", files: ["style.css"], allowed: false },
-    { name: "a record listing no files", files: [], allowed: true },
-    { name: "no received-files record", files: undefined, allowed: true },
-  ])("brings in outside files for $name: $allowed", async ({ files, allowed }) => {
+    { name: "a record listing no files", files: [], allowed: false },
+    { name: "a record listing no files, own", files: [], own: true, allowed: true },
+    { name: "no received-files record, not the person's own", files: undefined, allowed: false },
+    { name: "no received-files record, own", files: undefined, own: true, allowed: true },
+    {
+      name: "no received-files record, with --include-outside-files",
+      files: undefined,
+      include: true,
+      allowed: true,
+    },
+  ])("brings in outside files for $name: $allowed", async ({ files, own, include, allowed }) => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-received-"));
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(projectDir, ".config-home"));
+    if (own) addOwnProject(projectDir);
     writeFileSync(join(projectDir, "index.html"), "<div></div>");
     mkdirSync(join(projectDir, "assets"));
     writeFileSync(
@@ -786,9 +803,11 @@ describe("renderLocal browser GPU config", () => {
         hdrMode: "auto",
         quiet: true,
         throwOnError: true,
+        includeOutsideScripts: include,
       });
       expect(producerState.createdJobs.at(-1)?.allowOutsideProjectAssets).toBe(allowed);
     } finally {
+      vi.unstubAllEnvs();
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
@@ -2634,6 +2653,10 @@ describe("render command explicit composition", () => {
           String(line).includes("Render cancelled: render_cancelled_parent_exited"),
         ),
       ).toEqual([["Render cancelled: render_cancelled_parent_exited\n"]]);
+      const printed = stderr.mock.calls.map(([line]) => String(line));
+      expect(
+        printed[printed.indexOf("Render cancelled: render_cancelled_parent_exited\n") + 1],
+      ).toContain("HYPERFRAMES_RENDER_DETACHED=1");
     } finally {
       releasePreparation();
       const { consumeCommandResult } = await import("../utils/commandResult.js");
@@ -2681,6 +2704,65 @@ describe("render command explicit composition", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("render --background", () => {
+  const launch = vi.fn();
+  async function run(args = {}, rows?: string) {
+    const launcher = { startBackgroundRender: launch, stopRenderCommand: vi.fn() };
+    vi.doMock("../utils/backgroundRender.js", () => launcher);
+    const dir = mkdtempSync(join(tmpdir(), "hf-render-background-"));
+    const html = `<html data-composition-variables='[{"id":"title","type":"string","label":"T","default":""}]'>`;
+    writeFileSync(join(dir, "index.html"), html);
+    const batch = rows && join(dir, "rows.json");
+    if (batch) writeFileSync(batch, rows);
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const all = { dir, background: true, batch, ...args };
+      const ran = renderModule.default.run?.({ args: all } as never);
+      const error = await Promise.resolve(ran).catch((reason: unknown) => reason);
+      return { dir, error, out: stdout.mock.calls.join("\n"), err: stderr.mock.calls.join() };
+    } finally {
+      vi.doUnmock("../utils/backgroundRender.js");
+      stdout.mockRestore();
+      stderr.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("fails with the code and the reason of a render that died at once or was stopped", async () => {
+    const { CliRuntimeError, consumeCommandResult } = await import("../utils/commandResult.js");
+    launch.mockRejectedValue(new CliRuntimeError("no such composition", { exitCode: 3 }));
+    const { error, err } = await run();
+    expect(error).toMatchObject({ result: { exitCode: 3 } });
+    expect(err).toContain("no such composition");
+    const code = "background_render_stopped";
+    launch.mockRejectedValue(new CliRuntimeError("It was stopped", { exitCode: 130, code }));
+    expect(await run()).toMatchObject({ err: "It was stopped", error: undefined });
+    expect(consumeCommandResult().exitCode).toBe(130);
+    expect(JSON.parse((await run({ json: true })).out).error.code).toBe(code);
+  });
+
+  it("reports where the render writes, from the start time that both share", async () => {
+    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
+    vi.stubEnv("HYPERFRAMES_RENDER_DETACHED", "1");
+    vi.stubEnv("HYPERFRAMES_RENDER_STARTED_AT", "1700000000000");
+    const { out } = await run({ json: true });
+    expect(process.env.HYPERFRAMES_RENDER_STARTED_AT).toBeUndefined();
+    vi.unstubAllEnvs();
+    expect(JSON.parse(out).outputPath).toMatch(/renders.hf-render-.*_2023-11-1\d_.*\.mp4$/);
+    expect(launch.mock.lastCall?.[2]).toEqual(new Date(1700000000000));
+    const given = await run({ json: true, output: "a.mp4" });
+    expect(JSON.parse(given.out).outputPath).toBe(resolve("a.mp4"));
+    expect(launch.mock.lastCall?.[0]).toEqual([...process.execArgv, ...process.argv.slice(1)]);
+  });
+
+  it("reports a batch's manifest, and the variable that --strict-variables rejects", async () => {
+    const { dir, out } = await run({ json: true }, "[{}, {}]");
+    expect(JSON.parse(out).manifestPath).toBe(join(dir, "renders", "manifest.json"));
+    expect((await run({ "strict-variables": true }, '[{ "titel": "" }]')).out).toContain("titel");
+  });
 });
 
 describe("render command batch options", () => {
@@ -2731,48 +2813,11 @@ describe("dockerRenderOptions", () => {
     quiet: true,
   } as const;
 
-  function receivedProject(files: string[] | undefined): { root: string; projectDir: string } {
-    const root = mkdtempSync(join(tmpdir(), "hf-docker-received-"));
-    const projectDir = join(root, "scene");
-    mkdirSync(projectDir);
-    writeFileSync(join(projectDir, "index.html"), '<img src="../output/photo.png">');
-    writeFileSync(
-      join(projectDir, "photo.png"),
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  it("always tells the container to leave out outside files, which it could reach only in the output folder", () => {
+    expect(dockerRenderOptions(options).refuseOutsideFiles).toBe(true);
+    expect(dockerRenderOptions({ ...options, refuseOutsideFiles: false }).refuseOutsideFiles).toBe(
+      true,
     );
-    if (files) {
-      mkdirSync(join(root, ".hyperframes"));
-      writeFileSync(join(root, ".hyperframes", "received-files.json"), JSON.stringify({ files }));
-    }
-    return { root, projectDir };
-  }
-
-  it("refuses outside files when a record in a folder above the project lists its entry", () => {
-    const { root, projectDir } = receivedProject(["scene/index.html"]);
-    mkdirSync(join(root, "output"));
-    writeFileSync(join(root, "output", "photo.png"), "secret");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect(dockerRenderOptions(projectDir, options).refuseOutsideFiles).toBe(true);
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(/came from someone else.*photo\.png/),
-      );
-    } finally {
-      warn.mockRestore();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it.each([
-    { name: "no received-files record", files: undefined },
-    { name: "a record listing only an image", files: ["scene/photo.png"] },
-  ])("leaves outside files in for $name", ({ files }) => {
-    const { root, projectDir } = receivedProject(files);
-    try {
-      expect(dockerRenderOptions(projectDir, options).refuseOutsideFiles).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 });
 

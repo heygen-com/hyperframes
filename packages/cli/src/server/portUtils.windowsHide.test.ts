@@ -84,7 +84,7 @@ describe("port listener lookup child-process options", () => {
       (_command: string, _args: string[], _options: unknown, callback: ExecCallback) => {
         callback(
           null,
-          `  TCP    127.0.0.1:${port}         0.0.0.0:0              LISTENING       1234\r\n`,
+          `  TCP    127.0.0.1:${port}         0.0.0.0:0              ABHÖREN         1234\r\n`,
           "",
         );
       },

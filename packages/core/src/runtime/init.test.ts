@@ -4459,6 +4459,109 @@ describe("initSandboxRuntimeModular", () => {
     }
   });
 
+  it("ignores the async media-metadata duration rebind on a still-capture page once renderSeek has started", async () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const video = document.createElement("video");
+    video.setAttribute("data-start", "0");
+    document.body.appendChild(video);
+
+    (
+      window as unknown as {
+        gsap?: { timeline: () => ReturnType<typeof createPaddableMockTimeline> };
+      }
+    ).gsap = {
+      timeline: () => createPaddableMockTimeline(0),
+    };
+    window.__timelines = { main: createMockTimeline(0) };
+    // A still-capture page (check / snapshot / validate / compare) sets this
+    // before navigation (openSettledCompositionPage); no export render-seek
+    // config is present, exactly as on a real check page. Once the sweep has
+    // started driving frames with renderSeek, a metadata rebind racing the
+    // sweep would rewind the scene timelines to 0 between the seek and the
+    // read, so the rebind must be ignored.
+    window.__HF_REPLAY_SKIPPED_FRAMES = true;
+
+    const postMessageSpy = vi.spyOn(window, "postMessage");
+
+    try {
+      initSandboxRuntimeModular();
+
+      // The check sweep has claimed the timeline and is now driving frames
+      // deterministically (window.__hf.seek(t) -> player.renderSeek(t)).
+      window.__player?.renderSeek(0);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // A clip's metadata resolves late, mid-sweep.
+      Object.defineProperty(video, "duration", { value: 12, configurable: true });
+      video.dispatchEvent(new Event("loadedmetadata"));
+
+      // Clears init.ts's internal METADATA_REBIND_DEBOUNCE_MS (100ms, not exported).
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const rebindMessages = postMessageSpy.mock.calls
+        .map(([message]) => message as { code?: string } | undefined)
+        .filter((message) => message?.code === "timeline_rebind_after_media_metadata");
+      expect(rebindMessages).toHaveLength(0);
+    } finally {
+      delete (window as { gsap?: unknown }).gsap;
+    }
+  });
+
+  it("still applies the media-metadata duration rebind on a still-capture page before any renderSeek", async () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-root", "true");
+    root.setAttribute("data-start", "0");
+    root.setAttribute("data-width", "1920");
+    root.setAttribute("data-height", "1080");
+    document.body.appendChild(root);
+
+    const video = document.createElement("video");
+    video.setAttribute("data-start", "0");
+    document.body.appendChild(video);
+
+    (
+      window as unknown as {
+        gsap?: { timeline: () => ReturnType<typeof createPaddableMockTimeline> };
+      }
+    ).gsap = {
+      timeline: () => createPaddableMockTimeline(0),
+    };
+    window.__timelines = { main: createMockTimeline(0) };
+    // The flag is set, but no seek has claimed the timeline yet: the
+    // self-correction must still fire, as on a Studio preview page.
+    window.__HF_REPLAY_SKIPPED_FRAMES = true;
+
+    const postMessageSpy = vi.spyOn(window, "postMessage");
+
+    try {
+      initSandboxRuntimeModular();
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      Object.defineProperty(video, "duration", { value: 12, configurable: true });
+      video.dispatchEvent(new Event("loadedmetadata"));
+
+      // Clears init.ts's internal METADATA_REBIND_DEBOUNCE_MS (100ms, not exported).
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const rebindMessages = postMessageSpy.mock.calls
+        .map(([message]) => message as { code?: string } | undefined)
+        .filter((message) => message?.code === "timeline_rebind_after_media_metadata");
+      expect(rebindMessages).toHaveLength(1);
+    } finally {
+      delete (window as { gsap?: unknown }).gsap;
+    }
+  });
+
   it("keeps a root rebound during playback paused on GSAP's ticker", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     let nowMs = 1000;
@@ -5485,6 +5588,42 @@ describe("initSandboxRuntimeModular", () => {
 
     expect(seekTimes.length).toBeGreaterThanOrEqual(2);
     expect(seekTimes[seekTimes.length - 1]).toBe(0);
+  });
+
+  it("posts assets-ready past a stalled opening picture, but not where a play range goes back to it", async () => {
+    document.body.innerHTML = `<div data-composition-id="root" data-root="true" data-duration="5" data-width="1920" data-height="1080">
+      <img data-start="0" data-duration="1"></div>`;
+    const img = document.querySelector("img")!;
+    Object.defineProperty(img, "complete", { value: false });
+    img.decode = () => new Promise<void>(() => {});
+    window.__timelines = { root: createMockTimeline(5) };
+    const types: unknown[] = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation((message: unknown) => {
+      types.push((message as { type?: unknown } | null)?.type);
+    });
+
+    initSandboxRuntimeModular();
+    const range = (startSeconds: number, endSeconds: number | null) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: "hf-parent",
+            type: "control",
+            action: "set-play-range",
+            startSeconds,
+            endSeconds,
+          },
+        }),
+      );
+    range(0, 2);
+    window.__player!.seek(3);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(types).not.toContain("assets-ready");
+
+    range(0, null);
+    window.__player!.seek(3);
+    await vi.waitFor(() => expect(types).toContain("assets-ready"), { timeout: 4000 });
   });
 
   it("posts assets-ready once, after the timeline, and only once a pending image settles", async () => {

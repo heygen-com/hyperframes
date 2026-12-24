@@ -358,6 +358,34 @@ describe("classifyPageError", () => {
     expect(session.scriptLoadCauses?.map((cause) => cause.origin)).toEqual(["remote", "remote"]);
   });
 
+  it("forwards page console lines and page errors without URL queries", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { session, pageListeners } = await listenedSession();
+      const gif =
+        "https://cdn.example.com/media/g.gif?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+      pageListeners.get("console")?.({
+        type: () => "warn",
+        text: () =>
+          `[hyperframes] unreadable GIF: ${gif}, a GIF set by a script or a variable that this page cannot read`,
+        location: () => ({ url: "" }),
+      });
+      pageListeners.get("pageerror")?.(new Error(`Error: could not load ${gif} for the scene`));
+
+      const shown = [
+        ...stderr.mock.calls.map((call) => call.join(" ")),
+        ...session.browserConsoleBuffer,
+      ];
+      expect(shown).toHaveLength(4);
+      for (const line of shown) {
+        expect(line).toContain("https://cdn.example.com/media/g.gif?…");
+        expect(line).not.toMatch(/Signature=SIGVALUE|Key-Pair-Id=K|Expires=1767/);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("still fails fast on a blocked integrity check whose URL is long", async () => {
     const { session, pageListeners } = await listenedSession();
     const url = `https://cdn.example.com/lib.js?signature=${"s".repeat(1_900)}`;
@@ -618,6 +646,7 @@ describe("classifyPageError", () => {
   it("refuses to capture another frame once a VFX chain has failed", async () => {
     const session = {
       isInitialized: true,
+      page: { url: () => "http://localhost:4173/index.html" },
       vfxFailure: "runtime-error:vfx: #host: unknown effect",
       options: { fps: { num: 30, den: 1 } },
     } as unknown as CaptureSession;
@@ -965,6 +994,7 @@ describe("pollHfReady", () => {
   it("fails at once with the runtime's start-up error instead of waiting out the timeout", async () => {
     const startupError = "HyperFrames runtime failed: TypeError: boom";
     const page = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) =>
         String(expr).includes("__hfStartupError") ? startupError : false,
     } as unknown as Parameters<typeof pollHfReady>[0];
@@ -977,6 +1007,7 @@ describe("pollHfReady", () => {
       "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
       "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)].";
     const page = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) =>
         String(expr).includes("__hfStartupError") ? compositionError : null,
     } as unknown as Parameters<typeof pollHfReady>[0];
@@ -987,6 +1018,7 @@ describe("pollHfReady", () => {
 
     const runtimeOnly = "HyperFrames runtime failed: TypeError: boom";
     const runtimePage = {
+      url: () => "http://localhost:4173/index.html",
       evaluate: async (expr: unknown) =>
         String(expr).includes("__hfStartupError") ? runtimeOnly : null,
     } as unknown as Parameters<typeof pollHfReady>[0];
@@ -1014,6 +1046,7 @@ describe("pollHfReady", () => {
     function slowPage(later: unknown) {
       let asked = 0;
       return {
+        url: () => "http://localhost:4173/index.html",
         evaluate: async (expr: unknown) => {
           if (expr === HF_READY_DIAGNOSTIC_EXPR) return notReadyDiag;
           asked += 1;

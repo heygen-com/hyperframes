@@ -96,19 +96,52 @@ describe("character references are read as the markup a template writes reads th
   );
 });
 
+// Each holds markup that a foreign target's parser builds as elements, where an HTML reader sees style text.
+const IN_FOREIGN_STYLE: [string, string][] = [
+  [
+    "a frame in a foreign object",
+    "<style><foreignObject><iframe></iframe></foreignObject></style>",
+  ],
+  [
+    "an address in a foreign object",
+    '<style><foreignObject><img src="https://elsewhere.example/x.png"></foreignObject></style>',
+  ],
+  ["a link with a script address", '<style><a href="javascript&#58;go()">x</a></style>'],
+  ["a frame inside MathML text", "<style><mi><iframe></iframe></mi></style>"],
+];
+
+// Each sheet asks for another host once read as a foreign target's style sheet is, from its own text alone.
+const SPLIT_SHEETS: [string, string][] = [
+  [
+    "a url() with an element inside it",
+    "<style>.a { background: url(/<g>x</g>/elsewhere.example/y.png) }</style>",
+  ],
+  [
+    "an @import with an element inside it",
+    '<style>@import "/<g>x</g>/elsewhere.example/y.css";</style>',
+  ],
+  [
+    "a url() finished by a CDATA section",
+    "<style>.a { background: url(/<![CDATA[/elsewhere.example/y.png) }]]></style>",
+  ],
+];
+
+const LEADS = ["<br>", "<b></b>"];
+
 describe("markup a script writes is read in every context its target can give it", () => {
-  it.each([
-    [
-      "a frame in a foreign object",
-      "<style><foreignObject><iframe></iframe></foreignObject></style>",
-    ],
-    [
-      "an address in a foreign object",
-      '<style><foreignObject><img src="https://elsewhere.example/x.png"></foreignObject></style>',
-    ],
-    ["a link with a script address", '<style><a href="javascript&#58;go()">x</a></style>'],
-    ["a frame inside MathML text", "<style><mi><iframe></iframe></mi></style>"],
-  ])("refuses style text holding %s", (_, name) => {
+  it.each(IN_FOREIGN_STYLE)("refuses style text holding %s", (_, name) => {
+    expect(reachAdded(PAGE, withName(name))).not.toBeNull();
+  });
+
+  it.each(SPLIT_SHEETS)("refuses a style sheet holding %s", (_, name) => {
+    expect(reachAdded(PAGE, withName(name))).toMatch(/elsewhere\.example/);
+  });
+
+  it.each(
+    LEADS.flatMap((lead) =>
+      [...IN_FOREIGN_STYLE, ...SPLIT_SHEETS].map(([what, name]) => [what, lead, `${lead}${name}`]),
+    ),
+  )("refuses style text holding %s after a leading %s", (_, __, name) => {
     expect(reachAdded(PAGE, withName(name))).not.toBeNull();
   });
 
@@ -116,6 +149,9 @@ describe("markup a script writes is read in every context its target can give it
     "<style>.sale { color: #e11; }</style><b>Sale</b>",
     "<b>Big</b> <em>sale</em>",
     '<svg viewBox="0 0 4 4"><style>.dot { fill: #e11; }</style><circle class="dot" r="2"/></svg>',
+    "<br><style>.sale { color: #e11; }</style><b>Sale</b>",
+    '<b></b><svg viewBox="0 0 4 4"><style>.dot { fill: #e11; }</style><circle class="dot" r="2"/></svg>',
+    "<style>.a { background: url(pic.png) }<g>x</g></style>",
   ])("keeps %s", (name) => {
     expect(reachAdded(PAGE, withName(name))).toBeNull();
   });
