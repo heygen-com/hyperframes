@@ -856,16 +856,21 @@ describe("runtime entry", () => {
     );
 
     // Four cuts of one file, one after the other on one track, the playhead in the long third.
-    const cutsOfOneFile = async (at: number) => {
+    const cutsOfOneFile = async (
+      at: number,
+      userAgent: "safari" | "chrome" = "safari",
+      starts = ["0", "3", "6", "12"],
+      end = 15,
+    ) => {
       spyLoad();
-      inPlayerFrame("safari");
-      const cuts = videos(mountRoot(), "0", "3", "6", "12");
-      for (const cut of cuts) {
+      inPlayerFrame(userAgent);
+      const cuts = videos(mountRoot(), ...starts);
+      for (const [i, cut] of cuts.entries()) {
         cut.setAttribute("src", "/source.mp4");
         cut.dataset.trackIndex = "0";
-        cut.dataset.duration = cut.dataset.start === "6" ? "6" : "3";
+        cut.dataset.duration = String(Number(starts[i + 1] ?? end) - Number(starts[i]));
       }
-      window.__timelines = { main: pausedTimeline(20) };
+      window.__timelines = { main: pausedTimeline(end) };
       await evaluateRuntime();
       window.__player?.seek(at);
       shows(cuts[2]!);
@@ -886,16 +891,39 @@ describe("runtime entry", () => {
       expect(armed(...cuts)).toEqual([false, false, true, true]);
     });
 
-    it("fetches the clip before the one on screen again when its loading failed", async () => {
-      const cuts = await cutsOfOneFile(11);
-      window.__player?.seek(4);
-      Object.defineProperty(cuts[1]!, "error", { value: { code: 2 }, configurable: true });
-      const requests = new MutationObserver(() => {});
-      requests.observe(cuts[1]!, { attributeFilter: ["src"] });
-      window.__player?.seek(11.5);
+    it.each(["safari", "chrome"] as const)(
+      "in the player on %s the clip before is asked for again when its loading failed",
+      async (userAgent) => {
+        const cuts = await cutsOfOneFile(4, userAgent);
+        const failed = cuts[1]!;
+        Object.defineProperty(failed, "error", { value: { code: 2 }, configurable: true });
+        const requests = new MutationObserver(() => {});
+        requests.observe(failed, { attributeFilter: ["src"] });
+        window.__player?.seek(11.5);
+        shows(cuts[2]!);
+        expect(requests.takeRecords()).not.toEqual([]);
+        // A new request clears the error in a browser.
+        Object.defineProperty(failed, "error", { value: null, configurable: true });
+        window.__player?.seek(11.6);
+        shows(cuts[2]!);
+        expect(armed(failed)).toEqual([true]);
+      },
+    );
+
+    it("keeps the clip before the last one at the end of the film", async () => {
+      const cuts = await cutsOfOneFile(13);
+      window.__player?.seek(15);
+      shows(cuts[3]!);
+      expect(armed(...cuts)).toEqual([false, false, true, true]);
+    });
+
+    it("counts a clip as left at a cut whose times do not add up exactly", async () => {
+      const cuts = await cutsOfOneFile(3.3, "safari", ["0", "1.1", "3.3"], 9);
+      cuts[1]!.dataset.duration = "2.2";
+      window.__player?.seek(1.5);
+      window.__player?.seek(3.3);
       shows(cuts[2]!);
-      expect(requests.takeRecords()).not.toEqual([]);
-      expect(armed(cuts[1]!)).toEqual([true]);
+      expect(armed(...cuts)).toEqual([false, true, true]);
     });
 
     it("frees the clip before the one on screen once the player plays", async () => {
