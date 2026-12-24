@@ -516,8 +516,10 @@ describe("claim, whole: what stays true around it", () => {
   });
 });
 
-it("in any order of drops, turns and other writers, each step follows the last one, names its writer and keeps its drop whole", async () => {
-  for (let seed = 1; seed <= 40; seed++) {
+const SEEDS = Array.from({ length: 40 }, (_, index) => index + 1);
+it.each(SEEDS)(
+  "seed %d: in any order of drops, turns and other writers, each step follows the last one, names its writer and keeps its drop whole",
+  async (seed) => {
     const { entries, textOf, trace, clips } = await randomSteps(seed);
     const last = new Map<string, string | null | undefined>();
     for (const { who, files } of entries) {
@@ -531,8 +533,8 @@ it("in any order of drops, turns and other writers, each step follows the last o
         last.set(path, textOf(after));
       }
     }
-  }
-}, 60_000);
+  },
+);
 
 describe("claim without whole is held as before", () => {
   it("no paths under its own key end it and name its entry; a save that changed nothing leaves it held", async () => {
