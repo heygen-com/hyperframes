@@ -3538,7 +3538,7 @@ export function initSandboxRuntimeModular(): void {
     const el = currentTarget as HTMLMediaElement;
     if (type === "stalled" || type === "error") getsNothing.add(el);
     else getsNothing.delete(el);
-    if (type === "progress") expectData(el);
+    if (type === "progress" || type === "emptied") expectData(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
   };
   const giveUpTheLine = (el: HTMLMediaElement) => {
@@ -3559,8 +3559,12 @@ export function initSandboxRuntimeModular(): void {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
     for (const other of takingTheLine.keys()) {
       if (!other.isConnected) giveUpTheLine(other);
-      else if (other !== el && needsTheLine(other))
-        return (start ?? preloadStart(el)) > clock.now() + DUE_SOON_SECONDS * state.playbackRate;
+      else if (other !== el && needsTheLine(other)) {
+        start ??= preloadStart(el);
+        if (start <= clock.now() + DUE_SOON_SECONDS * state.playbackRate) return false;
+        // The next clip on a track loads however late it starts; it holds back none that comes before it.
+        if (preloadStart(other) < start) return true;
+      }
     }
     return false;
   };

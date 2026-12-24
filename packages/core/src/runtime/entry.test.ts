@@ -1015,6 +1015,45 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([due]);
     });
 
+    it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
+      spyLoad();
+      stubPlayback();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "0", "30", "8");
+      const [now, nextOnTrack, overlay] = clips;
+      for (const [i, clip] of clips.entries()) {
+        clip.setAttribute("src", `/clip-${i}.mp4`);
+        clip.dataset.duration = "30";
+        clip.dataset.trackIndex = clip === overlay ? "1" : "0";
+      }
+      window.__timelines = { main: pausedTimeline(60) };
+      const arrives = downloading(now);
+      downloading(nextOnTrack);
+      await evaluateRuntime();
+      window.__player?.play();
+      window.__player?.seek(0.1, { keepPlaying: true });
+      expect(armed(now, nextOnTrack, overlay)).toEqual([true, true, false]);
+      arrives(9);
+      expect(armed(overlay)).toEqual([true]);
+    });
+
+    it("a clip that is given another file and gets nothing of it holds no later one back", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { now, later } = await clipOnScreenAndLaterOnes();
+        setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+        vi.advanceTimersByTime(5000);
+        setLoading(now, 0, HTMLMediaElement.NETWORK_LOADING);
+        now.dispatchEvent(new Event("emptied"));
+        vi.advanceTimersByTime(3000);
+        expect(armed(later)).toEqual([false]);
+        vi.advanceTimersByTime(1001);
+        expect(armed(later)).toEqual([true]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("Safari loads the later clips at once, as before", async () => {
       const { later } = await clipOnScreenAndLaterOnes("safari");
       expect(armed(later)).toEqual([true]);
