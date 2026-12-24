@@ -1075,6 +1075,29 @@ describe("runtime entry", () => {
       expect(armed(now!, later!)).toEqual([true, false]);
     });
 
+    it("a jump gives the line to a clip of known length, not to one nothing would take it back from", async () => {
+      spyLoad();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "0", "15");
+      const [unknown, known] = clips;
+      for (const [i, clip] of clips.entries()) {
+        clip.setAttribute("src", `/clip-${i}.mp4`);
+        Object.defineProperty(clip, "videoWidth", { value: 1280 });
+      }
+      unknown!.removeAttribute("data-duration");
+      known!.dataset.duration = "5";
+      window.__timelines = { main: pausedTimeline(45) };
+      downloading(unknown!);
+      const heard = clips.map((clip) => vi.spyOn(clip, "addEventListener"));
+      await evaluateRuntime();
+      window.__player?.seek(16);
+      window.__player?.seek(1);
+      setLoading(known!, 4, HTMLMediaElement.NETWORK_IDLE);
+      window.__player?.seek(16);
+      const inLine = heard.map((spy) => spy.mock.calls.some(([type]) => type === "stalled"));
+      expect(inLine).toEqual([false, true]);
+    });
+
     it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
       spyLoad();
       stubPlayback();
