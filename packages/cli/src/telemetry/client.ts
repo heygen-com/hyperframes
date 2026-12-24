@@ -24,13 +24,7 @@ import { configuredTelemetryStatus, telemetryRuntimeOverride } from "./policy.js
 // `./client.js` unchanged.
 // ---------------------------------------------------------------------------
 
-export {
-  flush,
-  flushSync,
-  sendKeptEvents,
-  sendKeptFromBackground,
-  dropKeptEvents,
-} from "./transport.js";
+export { flush, flushSync, sendThenExit, sendWhileRunning } from "./transport.js";
 
 let telemetryEnabled: boolean | null = null;
 
