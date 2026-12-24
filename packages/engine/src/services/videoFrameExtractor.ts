@@ -288,6 +288,7 @@ export interface DeferredFrameRange {
   startTime: number;
   durationSeconds: number;
   format: "jpg" | "png";
+  toneMapFrom?: ToneMapFrameColour;
 }
 
 export interface ExtractionOptions {
@@ -298,6 +299,7 @@ export interface ExtractionOptions {
   format?: VideoFrameFormat;
   sdrToHdrTransfer?: HdrTransfer;
   toneMapHdrToSdr?: boolean;
+  toneMapFrom?: ToneMapFrameColour;
   /** Extract exactly one frame at `startTime`. Used only after ffprobe has
    *  resolved the actual final decoded-frame timestamp for a held tail. */
   finalFrameOnly?: boolean;
@@ -1382,7 +1384,7 @@ function videoFilterChain(
     );
   }
   if (toneMapFrom) {
-    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
+    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom, undefined, 1));
   }
   const halved =
     format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
@@ -1680,7 +1682,7 @@ async function extractVideoFramesRangeUnredacted(
         ];
 
   const frameColour = toneMappedToSdr
-    ? await readFirstFrameColour(videoPath, metadata.videoCodec)
+    ? (options.toneMapFrom ?? (await readFirstFrameColour(videoPath, metadata.videoCodec)))
     : undefined;
   const filtersFor = videoFilterChain({
     metadata,
@@ -3016,7 +3018,7 @@ export async function extractAllVideoFrames(
     if (
       work.finalFrameOnly ||
       work.sdrToHdrTransfer !== undefined ||
-      work.hdrToSdrTransformKey !== undefined
+      work.hdrToSdrTransformKey === HDR_TO_SDR_VIDEOTOOLBOX_TRANSFORM_KEY
     ) {
       return null;
     }
@@ -3036,7 +3038,11 @@ export async function extractAllVideoFrames(
     const isTooShort = (totalFrames: number) =>
       totalFrames < Math.min(expectedFrames, framesToSourceEnd) - 1 ||
       totalFrames <= expectedFrames * 0.6;
-    const deferred = (totalFrames: number): ExtractedFrames => {
+    const deferred = async (totalFrames: number): Promise<ExtractedFrames> => {
+      const toneMapFrom =
+        work.hdrToSdrTransformKey === undefined
+          ? undefined
+          : await readFirstFrameColour(work.videoPath, work.metadata.videoCodec);
       const outputDir = join(options.outputDir, mediaIdPathSegment(work.video.id));
       mkdirSync(outputDir, { recursive: true });
       return {
@@ -3052,6 +3058,7 @@ export async function extractAllVideoFrames(
           startTime: work.extractionMediaStart,
           durationSeconds: work.videoDuration,
           format: work.format,
+          ...(toneMapFrom && { toneMapFrom }),
         },
       };
     };
@@ -3095,6 +3102,7 @@ export async function extractAllVideoFrames(
         work.videoDuration,
         {
           ...scopedExtractionOptions(work),
+          toneMapHdrToSdr: false,
           frameRanges: [{ firstFrame: firstTailFrame, frames: tailFrames }],
           tailProbe: true,
         },
