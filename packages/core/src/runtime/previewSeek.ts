@@ -14,6 +14,7 @@ import {
   nativeSnapshotStyle,
   captureNativeVideoFrame,
   type PreparedPausedVideoFrames,
+  takeOutOfFlow,
   type ReleasePicture,
 } from "./pausedVideoFrames";
 
@@ -62,7 +63,11 @@ function stopItsTransition(video: HTMLVideoElement): () => void {
 }
 
 /** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
-type HeldFrame = { showVideo: () => void; dropPicture: ReleasePicture };
+type HeldFrame = {
+  canvas: HTMLCanvasElement;
+  showVideo: () => void;
+  dropPicture: ReleasePicture;
+};
 
 function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): HeldFrame | undefined {
   const css = nativeSnapshotStyle(video);
@@ -82,6 +87,7 @@ function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): HeldFr
   const giveTransitionBack = stopItsTransition(video);
   video.setAttribute(HELD_VIDEO_ATTR, "");
   return {
+    canvas,
     showVideo: () => {
       video.removeAttribute(HELD_VIDEO_ATTR);
       void getComputedStyle(video).visibility;
@@ -116,9 +122,11 @@ function holdVideoFrames(videos: HTMLVideoElement[], borrow?: BorrowPicture): Re
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return (leaving) => {
     const left: ReleasePicture[] = [];
-    for (const { video, showVideo, dropPicture } of held) {
-      if (leaving?.(video)) left.push(dropPicture);
-      else dropPicture();
+    for (const { video, canvas, showVideo, dropPicture } of held) {
+      if (leaving?.(video)) {
+        takeOutOfFlow(canvas);
+        left.push(dropPicture);
+      } else dropPicture();
       showVideo();
     }
     document.documentElement.removeAttribute(PREVIEW_SEEK_HOLD_ATTR);

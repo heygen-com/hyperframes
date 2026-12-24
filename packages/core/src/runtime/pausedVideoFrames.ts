@@ -241,6 +241,19 @@ function refresh(entry: Presented): void {
   video.setAttribute(FRAME_ATTR, "");
 }
 
+function pinAt(canvas: HTMLCanvasElement, left: number, top: number): void {
+  canvas.style.position = "absolute";
+  canvas.style.inset = "auto";
+  canvas.style.left = `${left}px`;
+  canvas.style.top = `${top}px`;
+  canvas.style.margin = "0";
+}
+
+export function takeOutOfFlow(canvas: HTMLCanvasElement): void {
+  if (canvas.style.position === "absolute" || canvas.style.position === "fixed") return;
+  pinAt(canvas, canvas.offsetLeft, canvas.offsetTop);
+}
+
 function positionFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
@@ -252,10 +265,7 @@ function positionFrame(
   }
   if (css.position !== "absolute" && css.position !== "fixed") {
     canvas.style.position = "absolute";
-    canvas.style.inset = "auto";
-    canvas.style.left = `${video.offsetLeft}px`;
-    canvas.style.top = `${video.offsetTop}px`;
-    canvas.style.margin = "0";
+    pinAt(canvas, video.offsetLeft, video.offsetTop);
   }
   applyNativeVideoLook(canvas, video, css.filter || "none");
   canvas.style.setProperty("pointer-events", "none", "important");

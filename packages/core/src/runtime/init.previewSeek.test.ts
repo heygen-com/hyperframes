@@ -1866,8 +1866,9 @@ it("keeps the verified seek hold if the outgoing iOS video unloads", async () =>
 describe("in WebKit, which reports a seek before it paints, a cut on iOS", () => {
   const pictureOf = ({ video }: { video: HTMLVideoElement }) =>
     video.previousElementSibling instanceof HTMLCanvasElement;
-  const cutToNext = async () => {
+  const cutToNext = async (oldPosition = "absolute") => {
     const shown = pausedIOSFilm(true);
+    for (const { video } of shown.old) video.style.position = oldPosition;
     pauseFilm(shown.old, shown.paint);
     shown.next.forEach((v) => v.presentAt(0));
     const cut = window.__player!.seek(6);
@@ -1889,6 +1890,15 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     reportPainted();
     tick();
     expect(old.map(pictureOf)).toEqual([false, false]);
+  });
+
+  it("pins the old picture where it stood when its video is part of the page's flow", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(40);
+    const { old } = await cutToNext("relative");
+    for (const { video } of old) {
+      const picture = video.previousElementSibling as HTMLCanvasElement;
+      expect([picture.style.position, picture.style.top]).toEqual(["absolute", "40px"]);
+    }
   });
 
   const playOverCut = async (nextClip: "loaded" | "without data") => {
