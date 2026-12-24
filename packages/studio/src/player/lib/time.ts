@@ -40,7 +40,7 @@ export function stepFrameTime(time: number, deltaFrames: number, fps: number): n
 }
 
 export function formatFrameTime(time: number, duration: number, fps: number): string {
-  const currentFrame = frameOnScreen(time, fps);
   const totalFrames = secondsToFrame(duration, fps);
+  const currentFrame = time >= duration ? totalFrames : frameOnScreen(time, fps);
   return `${currentFrame}f / ${totalFrames}f`;
 }

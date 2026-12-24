@@ -105,6 +105,11 @@ describe("frame helpers", () => {
     ]);
   });
 
+  it("counts to the total at the end of a film that ends inside a frame", () => {
+    expect(formatFrameTime(5.02, 5.02, 30)).toBe("151f / 151f");
+    expect(formatFrameTime(10, 10, 29.97)).toBe("300f / 300f");
+  });
+
   it("clamps frame stepping at zero", () => {
     expect(stepFrameTime(0, -1, 30)).toBe(0);
   });
