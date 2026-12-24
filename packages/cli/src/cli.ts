@@ -288,7 +288,7 @@ let _printStalePinNotice: (() => void) | undefined;
 let _printSkillsUpdateNotice: (() => void) | undefined;
 let telemetryReady: Promise<void> = Promise.resolve();
 let telemetryNoticeRun = false;
-let stopSending = async () => {};
+let stopSending: (() => Promise<void>) | undefined;
 
 // `events` is a telemetry-internal beacon: it self-tracks + self-flushes, so it
 // skips the per-command wrapper (no duplicate cli_command, no first-run notice
@@ -405,6 +405,14 @@ async function finalizeOnce(result: CommandResult): Promise<void> {
   // Render shows every failure it knows (errorBox); lint, diff and the like end non-zero as their answer.
   if (command === "render" && exitCode !== 0 && !errorReported && !failureShown())
     sayNoMessage(exitCode);
+  trackResult(exitCode);
+  if (result.kind !== "usage_error") printNotices();
+  process.exitCode = exitCode;
+  // No network wait but a short one on Windows: the exit handler's flushSync() delivers what is still queued.
+  await stopSending?.();
+}
+
+function trackResult(exitCode: number): void {
   _trackCommandResult?.({
     command,
     success: exitCode === 0 && commandSucceededForTelemetry(),
@@ -412,10 +420,15 @@ async function finalizeOnce(result: CommandResult): Promise<void> {
     durationMs: Date.now() - commandStart,
     runId,
   });
-  if (result.kind !== "usage_error") printNotices();
-  process.exitCode = exitCode;
-  // No network wait but a short one on Windows: the exit handler's flushSync() delivers what is still queued.
-  await stopSending();
+}
+
+/** Ends a run that cannot go on. On Windows the last usage events get their short wait here too. */
+let exiting = false;
+function exitNow(exitCode: number): void {
+  exiting = true;
+  if (!stopSending) return process.exit(exitCode);
+  if (!finalizing) trackResult(exitCode);
+  finalizing = (finalizing ?? stopSending()).finally(() => process.exit(exitCode));
 }
 
 /** A second caller, such as scheduleCliExit's timer, waits for the end the first one began. */
@@ -462,15 +475,7 @@ process.on(
   "exit",
   // fallow-ignore-next-line complexity
   (code) => {
-    if (!finalizing) {
-      _trackCommandResult?.({
-        command,
-        success: code === 0 && commandSucceededForTelemetry(),
-        exitCode: code,
-        durationMs: Date.now() - commandStart,
-        runId,
-      });
-    }
+    if (!finalizing) trackResult(code);
     // Unconditional: this is the exit-time delivery for every command (gating it on `finalized`
     // was the 0.7.65 render_complete loss). Empty queue is a no-op; uuids make re-sends idempotent.
     _flushSync?.();
@@ -520,19 +525,17 @@ function exitAfterPostRenderTermination(
   label: "uncaughtException" | "unhandledRejection",
   kind: "uncaught_exception" | "unhandled_rejection",
   error: Error,
-): never {
+): void {
   reportPostRenderTerminationEvent(label, kind, error);
-  _flushSync?.();
-  process.exit(0);
+  exitNow(0);
 }
 
 // A closed pipe (EPIPE) is the normal teardown under a piped agent: exit without a crash. A run that had not delivered
 // (a refused or interrupted render) still exits 1, so `| head` cannot turn a failure into success.
-// The `exit` handler's flushSync() delivers anything still queued.
-function handleStreamEpipe(): never {
+function handleStreamEpipe(): void {
   const delivered = isRunDelivered();
   if (!delivered) commandFailed = true;
-  process.exit(delivered ? 0 : 1);
+  exitNow(delivered ? 0 : 1);
 }
 
 // Success gate for the cli_command_result telemetry field. `commandFailed`
@@ -589,22 +592,22 @@ function sayNoMessage(exitCode: number): void {
 function exitAfterCliFailure(
   kind: "uncaught_exception" | "unhandled_rejection",
   error: Error,
-): never {
+): void {
   commandFailed = true;
   sayCrash(error);
   emitCliErrorEvent(kind, error);
   sayRenderCode(error, kind.toUpperCase());
-  _flushSync?.();
-  process.exit(1);
+  exitNow(1);
 }
 
 process.on("uncaughtException", (error) => {
+  if (exiting) return;
   // Post-artifact-validated shutdown throws must not turn a valid render
   // into an exit-1 "no final error message" failure. The render command
   // sets `renderSucceeded` right after the producer resolves and the
   // artifact is committed.
   if (isRunDelivered()) {
-    exitAfterPostRenderTermination("uncaughtException", "uncaught_exception", error);
+    return exitAfterPostRenderTermination("uncaughtException", "uncaught_exception", error);
   }
   exitAfterCliFailure("uncaught_exception", error);
 });

@@ -218,8 +218,8 @@ let sendSoon: (() => void) | undefined;
  * On Windows no process outlives the command, so its events go out while it runs. The answer ends that:
  * it gives the last request END_WAIT_MS, then drops it.
  */
-export function sendWhileRunning(): () => Promise<void> {
-  if (process.platform !== "win32") return async () => {};
+export function sendWhileRunning(): (() => Promise<void>) | undefined {
+  if (process.platform !== "win32") return undefined;
   const stop = new AbortController();
   const connection = new Agent({ keepAlive: true, maxSockets: 1 });
   let sending: Promise<void> | undefined;

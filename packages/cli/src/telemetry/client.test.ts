@@ -327,7 +327,7 @@ describe("telemetry queue delivery", () => {
   });
 
   describe("on Windows", () => {
-    let stop = async () => {};
+    let stop: ReturnType<typeof sendWhileRunning>;
     beforeEach(() => {
       onPlatform("win32");
       spawnMock.mockClear();
@@ -335,7 +335,7 @@ describe("telemetry queue delivery", () => {
       proxy.set = false;
     });
     afterEach(async () => {
-      await stop();
+      await stop?.();
       flushSync();
     });
     const sentCommands = () =>
@@ -371,7 +371,7 @@ describe("telemetry queue delivery", () => {
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
       trackEvent("cli_command_result", { command: "result" });
-      await stop();
+      await stop?.();
       expect(sentCommands()).toEqual(["check", "result"]);
     });
 
@@ -381,7 +381,7 @@ describe("telemetry queue delivery", () => {
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
       const asked = Date.now();
-      await stop();
+      await stop?.();
       expect(Date.now() - asked).toBeLessThan(1_500);
       flushSync();
       expect(spawnMock).not.toHaveBeenCalled();
