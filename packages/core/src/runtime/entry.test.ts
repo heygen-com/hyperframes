@@ -908,10 +908,13 @@ describe("runtime entry", () => {
         el.dispatchEvent(new Event("progress"));
       };
     };
-    const clipOnScreenAndLaterOnes = async (userAgent: "safari" | "chrome" = "chrome") => {
+    const clipOnScreenAndLaterOnes = async (
+      userAgent: "safari" | "chrome" = "chrome",
+      laterAt = "20",
+    ) => {
       spyLoad();
       inPlayerFrame(userAgent);
-      const clips = videos(mountRoot(), "0", "1.5", "20");
+      const clips = videos(mountRoot(), "0", "1.5", laterAt);
       for (const [i, clip] of clips.entries()) clip.setAttribute("src", `/clip-${i}.mp4`);
       const [now, soon, later] = clips;
       now.setAttribute("data-duration", "20");
@@ -973,6 +976,43 @@ describe("runtime entry", () => {
       setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
       shows(now);
       expect(armed(left, now, later)).toEqual([false, true, true]);
+    });
+
+    it("a clip on screen that gets nothing for four seconds holds no later one back", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { later, arrives } = await clipOnScreenAndLaterOnes();
+        vi.advanceTimersByTime(3000);
+        arrives(1);
+        vi.advanceTimersByTime(3000);
+        expect(armed(later)).toEqual([false]);
+        vi.advanceTimersByTime(1001);
+        expect(armed(later)).toEqual([true]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      [1, false],
+      [2, true],
+    ])("at speed %d a clip 3.5 seconds of film away is due: %s", async (speed, due) => {
+      stubPlayback();
+      const { later } = await clipOnScreenAndLaterOnes("chrome", "3.5");
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: "hf-parent",
+            type: "control",
+            action: "set-playback-rate",
+            playbackRate: speed,
+          },
+        }),
+      );
+      window.__player?.play();
+      window.__player?.seek(0.1, { keepPlaying: true });
+      expect(armed(later)).toEqual([due]);
     });
 
     it("Safari loads the later clips at once, as before", async () => {

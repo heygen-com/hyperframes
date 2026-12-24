@@ -3511,10 +3511,9 @@ export function initSandboxRuntimeModular(): void {
   const getsNothing = new WeakSet<HTMLMediaElement>();
   // Loading, and without all it plays: the others would take the line from it.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
-    if (!el.isConnected || mediaNearPlayhead.get(el) === false) return false;
+    if (el.networkState !== HTMLMediaElement.NETWORK_LOADING || el.error) return false;
+    if (!el.isConnected || mediaNearPlayhead.get(el) === false || getsNothing.has(el)) return false;
     if (el.closest("[data-hidden]")) return false;
-    if (el.error || getsNothing.has(el)) return false;
-    if (el.networkState !== HTMLMediaElement.NETWORK_LOADING) return false;
     const inPoint = readMediaStart(el);
     const from = Math.max(el.currentTime, inPoint);
     const outPoint =
@@ -3524,32 +3523,44 @@ export function initSandboxRuntimeModular(): void {
       if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return false;
     return true;
   };
-  const takingTheLine = new Set<HTMLMediaElement>();
+  const NO_DATA_FOR_MS = 4000;
+  const takingTheLine = new Map<HTMLMediaElement, ReturnType<typeof wallSetTimeout>>();
+  const expectData = (el: HTMLMediaElement) => {
+    wallClearTimeout(takingTheLine.get(el));
+    const noDataCame = () => {
+      if (!needsTheLine(el)) return;
+      getsNothing.add(el);
+      fillPrefetchSlots();
+    };
+    takingTheLine.set(el, wallSetTimeout(noDataCame, NO_DATA_FOR_MS));
+  };
   const lineMayBeFree = ({ currentTarget, type }: Event) => {
     const el = currentTarget as HTMLMediaElement;
     if (type === "stalled" || type === "error") getsNothing.add(el);
     else getsNothing.delete(el);
+    if (type === "progress") expectData(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
   };
   const giveUpTheLine = (el: HTMLMediaElement) => {
     for (const type of LINE_IS_FREE_EVENTS) el.removeEventListener(type, lineMayBeFree, true);
+    wallClearTimeout(takingTheLine.get(el));
     takingTheLine.delete(el);
   };
+  runtimeCleanupCallbacks.push(() => {
+    for (const el of takingTheLine.keys()) giveUpTheLine(el);
+  });
   const takeTheLine = (el: HTMLMediaElement) => {
     if (!isChromium() || takingTheLine.has(el)) return;
-    takingTheLine.add(el);
+    expectData(el);
     // Captured: a failed <source> reports on itself, and that does not bubble. Real Safari gains nothing by this.
     for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
-    for (const other of takingTheLine) {
+    for (const other of takingTheLine.keys()) {
       if (!other.isConnected) giveUpTheLine(other);
-      else if (other !== el && needsTheLine(other)) {
-        start ??= preloadStart(el);
-        if (start <= clock.now() + DUE_SOON_SECONDS) return false;
-        if (preloadStart(other) < start) return true;
-      }
+      else if (other !== el && needsTheLine(other))
+        return (start ?? preloadStart(el)) > clock.now() + DUE_SOON_SECONDS * state.playbackRate;
     }
     return false;
   };
