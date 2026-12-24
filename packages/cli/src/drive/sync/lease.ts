@@ -5,7 +5,7 @@ import {
   LeaseLostError,
   LeaseUnavailableError,
 } from "./errors.js";
-import type { Clock, LeasePort } from "./types.js";
+import type { Clock, LeaseAnswer, LeasePort } from "./types.js";
 
 const FALLBACK_TTL_S = 60;
 const RENEW_RATIO = 1 / 3;
@@ -21,6 +21,14 @@ export interface HeldLease {
 function reasonOf(error: unknown): string {
   if (error instanceof ApiError) return `${error.status} ${error.apiCode}`;
   return error instanceof Error ? error.message : String(error);
+}
+
+function within<T>(pending: Promise<T>, clock: Clock, ms: number): Promise<T | undefined> {
+  let cancel = (): void => undefined;
+  const timer = new Promise<undefined>((resolve) => {
+    cancel = clock.after(() => resolve(undefined), ms);
+  });
+  return Promise.race([pending, timer]).finally(() => cancel());
 }
 
 export function leaseTimings(ttlS: number | undefined): { renewMs: number; giveUpMs: number } {
@@ -46,6 +54,7 @@ export async function holdLease(
   let renewing = false;
   let closing = false;
   let inflight: Promise<void> = Promise.resolve();
+  let lastCall: Promise<LeaseAnswer | undefined> = Promise.resolve(undefined);
 
   const lose = (): void => controller.abort(new LeaseLostError());
   const renew = async (): Promise<void> => {
@@ -55,7 +64,9 @@ export async function holdLease(
       cancel = clock.after(() => reject(new Error("renewal timed out")), renewTimeoutMs);
     });
     try {
-      const answer = await Promise.race([port.acquire(), timedOut]);
+      const call = port.acquire();
+      lastCall = call.catch(() => undefined);
+      const answer = await Promise.race([call, timedOut]);
       if (answer.kind === "held") return closing ? undefined : lose();
       leaseId = answer.leaseId;
       renewedAt = clock.now();
@@ -87,6 +98,8 @@ export async function holdLease(
       stopTimer();
       outer?.removeEventListener("abort", onOuter);
       await inflight;
+      const late = await within(lastCall, clock, renewTimeoutMs);
+      if (late?.kind === "acquired") leaseId = late.leaseId;
       await port.release(leaseId).catch(() => undefined);
     },
   };

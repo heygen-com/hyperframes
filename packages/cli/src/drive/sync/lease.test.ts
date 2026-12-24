@@ -126,7 +126,7 @@ describe("holdLease", () => {
   it("aborts when a renewal hangs past its own timeout", async () => {
     const time = fakeClock();
     const hang = (): Promise<LeaseAnswer> => new Promise(() => undefined);
-    const { port } = fakePort([ok(), hang]);
+    const { port, log } = fakePort([ok(), hang]);
     const lease = await holdLease(port, time.clock);
     time.advance(20_000);
     await flush();
@@ -137,7 +137,11 @@ describe("holdLease", () => {
     time.advance(1);
     await flush();
     expect(lease.signal.aborted).toBe(true);
-    await lease.release();
+    const released = lease.release();
+    await flush();
+    time.advance(10_000);
+    await released;
+    expect(log).toEqual(["acquire", "acquire", "release:L1"]);
   });
 
   it("caps the renewal timeout at the renew interval", async () => {
@@ -151,7 +155,10 @@ describe("holdLease", () => {
     time.advance(5_000);
     await flush();
     expect(lease.signal.aborted).toBe(true);
-    await lease.release();
+    const released = lease.release();
+    await flush();
+    time.advance(5_000);
+    await released;
   });
 
   it("keeps the give-up timer as a backstop", async () => {
@@ -170,6 +177,25 @@ describe("holdLease", () => {
     const { port, log } = fakePort([ok(), pending]);
     const lease = await holdLease(port, time.clock);
     time.advance(20_000);
+    const released = lease.release();
+    await flush();
+    expect(log).toEqual(["acquire", "acquire"]);
+    land({ kind: "acquired", leaseId: "L2", ttlS: 60 });
+    await released;
+    expect(log).toEqual(["acquire", "acquire", "release:L2"]);
+  });
+
+  it("releases the lease id of a renewal that lands after its timeout", async () => {
+    const time = fakeClock();
+    let land: (answer: LeaseAnswer) => void = () => undefined;
+    const pending = (): Promise<LeaseAnswer> => new Promise((resolve) => void (land = resolve));
+    const { port, log } = fakePort([ok(), pending]);
+    const lease = await holdLease(port, time.clock);
+    time.advance(20_000);
+    await flush();
+    time.advance(10_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(true);
     const released = lease.release();
     await flush();
     expect(log).toEqual(["acquire", "acquire"]);
