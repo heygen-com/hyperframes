@@ -22,6 +22,11 @@ const systemClock: Clock = {
     timer.unref();
     return () => clearInterval(timer);
   },
+  after(run, ms) {
+    const timer = setTimeout(run, ms);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
 };
 
 export function createDriveContext(identity: { backend: string; account: string }): DriveContext {

@@ -7,6 +7,7 @@ function fakeClock() {
   let now = 0;
   let tick: (() => void) | null = null;
   let every = 0;
+  const timers = new Set<{ at: number; run: () => void }>();
   const clock: Clock = {
     now: () => now,
     every(run, ms) {
@@ -14,11 +15,21 @@ function fakeClock() {
       every = ms;
       return () => void (tick = null);
     },
+    after(run, ms) {
+      const timer = { at: now + ms, run };
+      timers.add(timer);
+      return () => void timers.delete(timer);
+    },
   };
   return {
     clock,
     advance(ms: number) {
       now += ms;
+      for (const timer of [...timers]) {
+        if (timer.at > now) continue;
+        timers.delete(timer);
+        timer.run();
+      }
       tick?.();
     },
     get every() {
@@ -98,32 +109,56 @@ describe("holdLease", () => {
     await lease.release();
   });
 
-  it("aborts after 45 s without a successful renewal", async () => {
+  it("aborts on the tick of the first renewal that throws", async () => {
     const time = fakeClock();
     const failing = async (): Promise<LeaseAnswer> => {
       throw new Error("offline");
     };
-    const { port } = fakePort([ok(), failing, failing]);
+    const { port } = fakePort([ok(), failing]);
     const lease = await holdLease(port, time.clock);
     time.advance(20_000);
     await flush();
-    expect(lease.signal.aborted).toBe(false);
-    time.advance(20_000);
-    await flush();
-    expect(lease.signal.aborted).toBe(false);
-    time.advance(5_000);
     expect(lease.signal.aborted).toBe(true);
+    expect(lease.signal.reason).toBeInstanceOf(LeaseLostError);
     await lease.release();
   });
 
-  it("aborts on silence even while a renewal is still pending", async () => {
+  it("aborts when a renewal hangs past its own timeout", async () => {
     const time = fakeClock();
     const hang = (): Promise<LeaseAnswer> => new Promise(() => undefined);
     const { port } = fakePort([ok(), hang]);
     const lease = await holdLease(port, time.clock);
     time.advance(20_000);
-    time.advance(20_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(false);
+    time.advance(9_999);
+    await flush();
+    expect(lease.signal.aborted).toBe(false);
+    time.advance(1);
+    await flush();
+    expect(lease.signal.aborted).toBe(true);
+    await lease.release();
+  });
+
+  it("caps the renewal timeout at the renew interval", async () => {
+    const time = fakeClock();
+    const hang = (): Promise<LeaseAnswer> => new Promise(() => undefined);
+    const { port } = fakePort([ok(15), hang]);
+    const lease = await holdLease(port, time.clock);
     time.advance(5_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(false);
+    time.advance(5_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(true);
+    await lease.release();
+  });
+
+  it("keeps the give-up timer as a backstop", async () => {
+    const time = fakeClock();
+    const { port } = fakePort([ok()]);
+    const lease = await holdLease(port, time.clock);
+    time.advance(60_000);
     expect(lease.signal.aborted).toBe(true);
     await lease.release();
   });

@@ -9,6 +9,7 @@ import type { Clock, LeasePort } from "./types.js";
 
 const FALLBACK_TTL_S = 60;
 const RENEW_RATIO = 1 / 3;
+const RENEW_TIMEOUT_MS = 10_000;
 const GIVE_UP_RATIO = 0.75;
 
 export interface HeldLease {
@@ -38,6 +39,7 @@ export async function holdLease(
   });
   if (first.kind === "held") throw new LeaseHeldError(first.holder);
   const { renewMs, giveUpMs } = leaseTimings(first.ttlS);
+  const renewTimeoutMs = Math.min(RENEW_TIMEOUT_MS, renewMs);
   const controller = new AbortController();
   let leaseId = first.leaseId;
   let renewedAt = clock.now();
@@ -47,15 +49,20 @@ export async function holdLease(
   const lose = (): void => controller.abort(new LeaseLostError());
   const renew = async (): Promise<void> => {
     renewing = true;
+    let cancel = (): void => undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      cancel = clock.after(() => reject(new Error("renewal timed out")), renewTimeoutMs);
+    });
     try {
-      const answer = await port.acquire();
+      const answer = await Promise.race([port.acquire(), timedOut]);
       if (released) return;
       if (answer.kind === "held") return lose();
       leaseId = answer.leaseId;
       renewedAt = clock.now();
     } catch {
-      return;
+      if (!released) lose();
     } finally {
+      cancel();
       renewing = false;
     }
   };

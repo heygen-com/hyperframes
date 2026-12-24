@@ -64,6 +64,7 @@ export interface LeasePort {
 export interface Clock {
   now(): number;
   every(run: () => void, ms: number): () => void;
+  after(run: () => void, ms: number): () => void;
 }
 
 export interface Plan {

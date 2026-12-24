@@ -51,7 +51,11 @@ describe("drive pull and push against fakes", () => {
         release: async () => void leaseCalls.push("release"),
       }),
     };
-    const clock: Clock = { now: () => Date.now(), every: () => () => undefined };
+    const clock: Clock = {
+      now: () => Date.now(),
+      every: () => () => undefined,
+      after: () => () => undefined,
+    };
     ctx = {
       backend: "https://api.example.test",
       account: "tester",
