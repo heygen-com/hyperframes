@@ -1278,13 +1278,99 @@
       }
       participating.push(block);
     }
+    const overlaps = [];
     for (let i = 0; i < participating.length; i++) {
       for (let j = i + 1; j < participating.length; j++) {
-        const issue = overlapIssue(participating[i], participating[j], time);
-        if (issue) issues.push(issue);
+        const [a, b] = [participating[i], participating[j]];
+        const issue = overlapIssue(a, b, time);
+        if (issue) overlaps.push({ a, b, issue });
       }
     }
+    issues.push(...overlapsThatShow(overlaps, root).map(({ issue }) => issue));
     return issues;
+  }
+
+  // Runs at every sample of the dense grid, so hit testing is set up only once two texts do overlap.
+  function overlapsThatShow(overlaps, root) {
+    if (overlaps.length === 0 || typeof document.elementsFromPoint !== "function") return overlaps;
+    const frame = rootRectFor(root);
+    const restoreHits = restoreHitTesting(root);
+    try {
+      return overlaps.filter(({ a, b }) => !hiddenWhereTheyMeet(a, b, frame));
+    } finally {
+      restoreHits();
+    }
+  }
+
+  // Close to the edges, so a cover that stops short of where the texts meet leaves a probe uncovered.
+  const MEETING_PROBE_FRACTIONS = [0.02, 0.5, 0.98];
+
+  function hiddenWhereTheyMeet(a, b, frame) {
+    const stacks = [];
+    for (const aRect of glyphRects(a)) {
+      for (const bRect of glyphRects(b)) {
+        if (intersectionArea(aRect, bRect) === 0) continue;
+        const [left, top] = [Math.max(aRect.left, bRect.left), Math.max(aRect.top, bRect.top)];
+        const width = Math.min(aRect.right, bRect.right) - left;
+        const height = Math.min(aRect.bottom, bRect.bottom) - top;
+        for (const fy of MEETING_PROBE_FRACTIONS) {
+          for (const fx of MEETING_PROBE_FRACTIONS) {
+            stacks.push(document.elementsFromPoint(left + width * fx, top + height * fy));
+          }
+        }
+      }
+    }
+    const hides = (cover, text) =>
+      isForeignElement(text, cover) &&
+      paintsOverAtEvery(stacks, cover, text) &&
+      isSolidScene(cover, text, frame);
+    return (stacks[0] || []).some(
+      (cover) =>
+        (cover !== b.element && hides(cover, a.element)) ||
+        (cover !== a.element && hides(cover, b.element)),
+    );
+  }
+
+  // Glyphs can hang out of their box, where the text cannot be hit: the cover must be there, and be above the
+  // text wherever both are hit. Without one such point nothing says which of them is in front.
+  function paintsOverAtEvery(stacks, cover, text) {
+    let above = false;
+    for (const stack of stacks) {
+      const coverAt = stack.indexOf(cover);
+      const textAt = stack.findIndex((hit) => text.contains(hit));
+      if (coverAt === -1 || (textAt !== -1 && textAt < coverAt)) return false;
+      if (textAt !== -1) above = true;
+    }
+    return above;
+  }
+
+  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a frame-sized
+  // cover counts: a label's own pill over a headline is a collision.
+  function isSolidScene(element, covered, frame) {
+    const box = element.getBoundingClientRect();
+    if (box.width < frame.width - 2 || box.height < frame.height - 2) return false;
+    if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
+      return false;
+    if (sharedPreserve3d(covered, element) || hasMaskImage(element, covered)) return false;
+    for (let layer = element; layer && !layer.contains(covered); layer = layer.parentElement) {
+      const { filter, mixBlendMode } = getComputedStyle(layer);
+      if (!isUnset(filter) || mixBlendMode !== "normal") return false;
+    }
+    return true;
+  }
+
+  function hasSolidBackground(style) {
+    const everyLayerIs = (value, keyword) =>
+      splitTopLevelCommas(value).every((layer) => layer.trim() === keyword);
+    if (!everyLayerIs(style.backgroundClip, "border-box")) return false;
+    if (colorAlpha(style.backgroundColor) === 1) return true;
+    if (!everyLayerIs(style.backgroundSize, "auto")) return false;
+    if (!everyLayerIs(style.backgroundRepeat, "repeat")) return false;
+    return splitTopLevelCommas(style.backgroundImage).some((layer) => {
+      const stops = layer.match(new RegExp(COLOR_FN, "gi")) || [];
+      const solid = stops.length > 0 && stops.every((color) => colorAlpha(color) === 1);
+      return solid && layer.includes("gradient(") && !namesAColor(withoutScoredColors(layer));
+    });
   }
 
   function hasOpaqueBackground(style) {
