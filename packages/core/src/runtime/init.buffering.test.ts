@@ -616,6 +616,21 @@ it.each([
   expect(stood.seeks).toBe(seeks);
 });
 
+it("on iPhone a video that stands with a second loaded goes on as soon as more is there", () => {
+  const { voice, voiceReady, stood, states, playFor } = runsThenStands();
+  voiceReady.value = 3;
+  voiceReady.bufferedTo = voice.currentTime + 1;
+  stood.runsAgain = false;
+  const at = window.__player!.getTime();
+  playFor(4);
+  expect(window.__player!.getTime() - at).toBeLessThan(0.4);
+  stood.runsAgain = true;
+  voiceReady.bufferedTo = 8;
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(Math.abs(voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
+});
+
 it("Pause ends the starts of a standing video", () => {
   const { voice, stood, states, playFor } = runsThenStands();
   stood.runsAgain = false;

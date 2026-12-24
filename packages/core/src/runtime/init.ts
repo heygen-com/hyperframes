@@ -77,6 +77,7 @@ import {
   isMutedForVolume,
   isWebKit,
   seekMediaElement,
+  playInPage,
 } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
@@ -3528,7 +3529,7 @@ export function initSandboxRuntimeModular(): void {
   // Loaded clips that stood though they played. Each is started alone, and the film goes on once it moves.
   const startingAlone = new Map<
     HTMLMediaElement,
-    { from: number; askedMs: number; tries: number }
+    { from: number; askedMs: number; tries: number; loaded?: boolean }
   >();
   // A sealed player copies only the clips this list names. ponytail: once blocked, every watched
   // change re-reads all media; scope the observer to media records if that shows in a profile.
@@ -7046,18 +7047,20 @@ export function initSandboxRuntimeModular(): void {
         continue;
       }
       const now = performance.now();
-      if (
-        start.tries > 0 &&
-        now - start.askedMs < MOVES_AFTER_ITS_START_WITHIN_MS * 2 ** (start.tries - 1)
-      )
-        continue;
+      const loaded =
+        el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA ||
+        buffersAhead(el, el.currentTime, secondsToStart(el));
+      const dataCame = loaded && start.loaded === false;
+      start.loaded = loaded;
+      const nextTryMs = MOVES_AFTER_ITS_START_WITHIN_MS * 2 ** (start.tries - 1);
+      if (start.tries > 0 && !dataCame && now - start.askedMs < nextTryMs) continue;
       start.from = mediaSourceTimeAt(clip, state.currentTime);
       start.askedMs = now;
       start.tries++;
       el.pause();
       // WebKit ignores a seek to the very time a clip is at.
       seekMediaElement(el, start.from + start.tries * 1e-5);
-      void el.play().catch(() => {});
+      void playInPage(el).catch(() => {});
     }
   };
   const waitIsOver = (): boolean => {
