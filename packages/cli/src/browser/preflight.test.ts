@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   checkDisk,
   extractMajorVersion,
@@ -291,6 +291,42 @@ describe("runEnvironmentChecks", () => {
       expect(result.outcomes.find((outcome) => outcome.name === "Chrome")).toMatchObject({
         ok: true,
         versionMajor: 131,
+      });
+    });
+
+    describe("with the pinned headless shell", () => {
+      const shell = join(tmpdir(), `hf-preflight-${process.pid}`, "chrome-headless-shell.exe");
+      beforeEach(() => {
+        mkdirSync(dirname(shell), { recursive: true });
+        writeFileSync(shell, "");
+        fileVersion.mockResolvedValue(158);
+      });
+      afterEach(() => rmSync(dirname(shell), { recursive: true, force: true }));
+
+      const chromeWhen = async (error: Error & { code?: string; status?: number }) => {
+        runProcess.mockImplementation((binaryPath: string) => {
+          if (binaryPath === shell) return Promise.reject(error);
+          return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
+        });
+        const result = await runEnvironmentChecks({ includeBrowser: true, browserPath: shell });
+        return result.outcomes.find((outcome) => outcome.name === "Chrome");
+      };
+
+      it.each(["EPERM", "EACCES", "UNKNOWN"])(
+        "says Chrome cannot start when Windows refuses it with %s",
+        async (code) => {
+          const refused = Object.assign(new Error(`spawn ${code}`), { code });
+          expect(await chromeWhen(refused)).toMatchObject({
+            ok: false,
+            title: "Chrome cannot start",
+            detail: expect.stringContaining(`(${code})`),
+          });
+        },
+      );
+
+      it("takes a start that ends with an exit code as a start", async () => {
+        const exited = Object.assign(new Error("exit 21"), { status: 21 });
+        expect(await chromeWhen(exited)).toMatchObject({ ok: true, versionMajor: 158 });
       });
     });
 

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { platform } from "node:os";
+import { win32 } from "node:path";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import {
@@ -335,6 +336,8 @@ async function chromeLaunchOutcome(
   const libraries = await chromeSharedLibOutcome(executablePath, found, signal);
   if (!libraries.ok) return libraries;
   if (process.platform === "win32") {
+    const refusal = await windowsRefusal(executablePath, signal);
+    if (refusal) return cannotStart(executablePath, refusal);
     return { ...found, versionMajor: await windowsFileVersionMajor(executablePath) };
   }
   try {
@@ -347,18 +350,45 @@ async function chromeLaunchOutcome(
     return { ...found, versionMajor: extractMajorVersion(stdout) };
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
-    const details = chromeLaunchFailureDetails(error);
-    return {
-      name: "Chrome",
-      ok: false,
-      level: "error",
-      title: "Chrome cannot start",
-      detail: `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
-      hint:
-        "Select a working Chrome/Chromium binary for this OS and architecture with " +
-        "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force",
-      path: executablePath,
-    };
+    return cannotStart(executablePath, chromeLaunchFailureDetails(error));
+  }
+}
+
+function cannotStart(executablePath: string, details: string): EnvironmentCheckOutcome {
+  return {
+    name: "Chrome",
+    ok: false,
+    level: "error",
+    title: "Chrome cannot start",
+    detail: `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
+    hint:
+      "Select a working Chrome/Chromium binary for this OS and architecture with " +
+      "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force",
+    path: executablePath,
+  };
+}
+
+const REFUSED_STARTS = ["EPERM", "EACCES", "UNKNOWN"];
+
+/** An installed chrome.exe or msedge.exe is not asked: `--version` can open a window there. */
+async function windowsRefusal(
+  executablePath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (win32.basename(executablePath).toLowerCase() !== "chrome-headless-shell.exe")
+    return undefined;
+  try {
+    await runCancellableProcess(executablePath, ["--version"], {
+      env: buildChromeLaunchEnv(),
+      signal,
+      timeoutMs: FIRST_LAUNCH_TIMEOUT_MS,
+      maxBufferBytes: 64 * 1024,
+    });
+    return undefined;
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    const { code } = error as NodeJS.ErrnoException;
+    return code !== undefined && REFUSED_STARTS.includes(code) ? code : undefined;
   }
 }
 
