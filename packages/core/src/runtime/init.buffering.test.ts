@@ -564,11 +564,21 @@ it("on iPhone a loaded video that stands while it plays is started again, and th
 });
 
 it("on iPhone the film stays where a loaded video stands that does not start again", () => {
-  const { stood, playFor } = runsThenStands();
+  const { voice, stood, playFor } = runsThenStands();
   stood.runsAgain = false;
+  const sought: number[] = [];
+  const { get } = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  Object.defineProperty(voice, "currentTime", {
+    get,
+    set: (at) => sought.push(at),
+    configurable: true,
+  });
   const at = window.__player!.getTime();
   playFor(6);
-  expect(window.__player!.getTime() - at).toBeLessThan(0.7);
+  expect(window.__player!.getTime() - at).toBeLessThan(0.4);
+  // WebKit ignores a seek to the time a clip is at, so no two tries ask for the same one.
+  expect(stood.asked).toBeGreaterThan(2);
+  expect(new Set(sought.slice(-3)).size).toBe(3);
 });
 
 it("on iPhone a video that never moves holds the film for 20 s at most", () => {

@@ -6900,8 +6900,17 @@ export function initSandboxRuntimeModular(): void {
   // On a slow line WebKit does not move a video it was asked to play with a second buffered. The film then waits
   // for it, and each time that happens the video needs twice as much before it is started again.
   const STANDS_AFTER_MS = 500;
+  // A start takes longer than a picture in the middle of a run.
+  const STANDS_AFTER_RUNNING_MS = 300;
   const LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS = 100;
-  type Start = { src: string; at: number; seenMs: number; stoodMs: number; needsSeconds: number };
+  type Start = {
+    src: string;
+    at: number;
+    ran: boolean;
+    seenMs: number;
+    stoodMs: number;
+    needsSeconds: number;
+  };
   const starts = new WeakMap<HTMLMediaElement, Start>();
   const secondsToStart = (el: HTMLMediaElement): number => {
     const start = starts.get(el);
@@ -6913,18 +6922,21 @@ export function initSandboxRuntimeModular(): void {
     const start: Start = {
       src: el.currentSrc,
       at,
+      ran: false,
       seenMs: now,
       stoodMs: 0,
       needsSeconds: secondsToStart(el),
     };
     starts.set(el, start);
     const meansToMove = !el.paused && el.playbackRate > 0 && !(at >= el.duration - 0.05);
-    if (!meansToMove || before?.src !== start.src || before.at !== at) return false;
+    if (!meansToMove || el.seeking || before?.src !== start.src) return false;
+    start.ran = before.ran || before.at !== at;
+    if (before.at !== at) return false;
     const seen = el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true;
     if (!seen) return false;
     start.stoodMs =
       before.stoodMs + Math.min(now - before.seenMs, LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS);
-    if (start.stoodMs < STANDS_AFTER_MS) return false;
+    if (start.stoodMs < (start.ran ? STANDS_AFTER_RUNNING_MS : STANDS_AFTER_MS)) return false;
     start.stoodMs = 0;
     start.needsSeconds *= 2;
     return true;
@@ -7033,7 +7045,8 @@ export function initSandboxRuntimeModular(): void {
       start.askedMs = now;
       start.tries++;
       el.pause();
-      seekMediaElement(el, start.from);
+      // WebKit ignores a seek to the very time a clip is at.
+      seekMediaElement(el, start.from + start.tries * 1e-5);
       void el.play().catch(() => {});
     }
   };
