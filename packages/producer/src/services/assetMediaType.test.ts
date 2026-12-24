@@ -202,6 +202,9 @@ describe("preflightCompositionAssetMediaTypes", () => {
   // fails without the fix: the error said how many files were wrong and never which.
   it("names the wrong file to whoever asks, and to nobody who logs the error", async () => {
     const error = await run({ imageSrc: "extensionless-audio" }).catch((e: unknown) => e);
+    expect((error as AssetMediaTypeMismatchError).publicMetadata).toEqual({
+      mismatchedMediaTypes: [{ expected: "image", detected: "audio" }],
+    });
     expect((error as AssetMediaTypeMismatchError).files).toEqual([
       { path: "extensionless-audio", expected: "image", detected: "audio" },
     ]);

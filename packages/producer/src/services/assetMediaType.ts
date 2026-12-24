@@ -33,11 +33,17 @@ export interface AssetMediaTypeMismatch {
   elementFingerprint: string;
 }
 
-/** A mismatched file by its path in the project, for the project's owner to read. */
-export interface MismatchedProjectFile {
+type MediaTypePair = Pick<AssetMediaTypeMismatch, "expected" | "detected">;
+
+export interface MismatchedProjectFile extends MediaTypePair {
   path: string;
-  expected: AssetElementMediaType;
-  detected: DetectedAssetMediaType;
+}
+
+function distinctMediaTypePairs(mismatches: readonly MediaTypePair[]): MediaTypePair[] {
+  const byPair = new Map(
+    mismatches.map(({ expected, detected }) => [`${expected}:${detected}`, { expected, detected }]),
+  );
+  return [...byPair.values()];
 }
 
 export class AssetMediaTypeMismatchError extends Error {
@@ -48,6 +54,7 @@ export class AssetMediaTypeMismatchError extends Error {
   // fallow-ignore-next-line unused-class-member
   readonly retryable = false as const;
   readonly mismatches: readonly AssetMediaTypeMismatch[];
+  readonly publicMetadata: Readonly<{ mismatchedMediaTypes: readonly MediaTypePair[] }>;
   readonly #files: readonly MismatchedProjectFile[];
 
   constructor(
@@ -61,11 +68,11 @@ export class AssetMediaTypeMismatchError extends Error {
     );
     this.name = "AssetMediaTypeMismatchError";
     this.mismatches = mismatches;
+    this.publicMetadata = { mismatchedMediaTypes: distinctMediaTypePairs(mismatches) };
     this.#files = files;
   }
 
-  /** The wrong files by name. Private, so an error logged or serialized whole carries no file name. */
-  // fallow-ignore-next-line unused-class-member
+  /** Private, so an error logged or serialized whole carries no file name. */
   get files(): readonly MismatchedProjectFile[] {
     return this.#files;
   }
@@ -90,7 +97,6 @@ export function mediaProfileMatchesElementType(
   return profile.visualKind === "moving" || playsSoundOnly(profile);
 }
 
-/** `path` as the project names it, or null when it is in neither folder. */
 function projectPathOf(path: string, roots: readonly string[]): string | null {
   const root = roots.find((candidate) => isPathInside(path, candidate));
   return root === undefined ? null : relative(root, path).split(sep).join("/");
@@ -172,12 +178,30 @@ async function notMediaReferences(
   return (await playlistLeavesItsFolder(path)) ? references : [];
 }
 
+function referencesCutShortPngFails(error: unknown, references: MediaReference[]) {
+  if (!isStructurallyIncompletePngError(error)) return [];
+  return references.filter((reference) => reference.expected === "video");
+}
+
+async function probeOrReport(
+  source: string,
+  signal: AbortSignal | undefined,
+  reportUnreadable: (error: unknown) => void,
+): Promise<MediaProbeProfile | null> {
+  try {
+    return await probeMediaProfile(source, { signal });
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
+    reportUnreadable(error);
+    return null;
+  }
+}
+
 /**
  * Fail early when a probed local asset cannot satisfy its HTML element, a PNG
  * cut short under a <video> included. Other missing, corrupt, remote-at-runtime
  * and unprobeable inputs deliberately remain untouched so their existing
- * source/download/invalid-media classification is preserved downstream. A file
- * listed in `urlByAbsentLocalPath` is probed at its URL, as if it were there.
+ * source/download/invalid-media classification is preserved downstream.
  */
 export async function preflightCompositionAssetMediaTypes(input: {
   projectDir: string;
@@ -240,16 +264,11 @@ export async function preflightCompositionAssetMediaTypes(input: {
           return;
         }
 
-        let profile: MediaProbeProfile;
-        try {
-          profile = await probeMediaProfile(url ?? resolvedPath, { signal: input.signal });
-        } catch (error) {
-          if (input.signal?.aborted) throw input.signal.reason ?? error;
-          if (isStructurallyIncompletePngError(error))
-            for (const reference of pathReferences)
-              if (reference.expected === "video") addMismatch(resolvedPath, reference, "image");
-          return;
-        }
+        const profile = await probeOrReport(url ?? resolvedPath, input.signal, (error) => {
+          for (const reference of referencesCutShortPngFails(error, pathReferences))
+            addMismatch(resolvedPath, reference, "image");
+        });
+        if (profile === null) return;
         profiles.set(resolvedPath, profile);
         for (const reference of pathReferences) {
           if (mediaProfileMatchesElementType(reference.expected, profile)) continue;
