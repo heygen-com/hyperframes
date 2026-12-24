@@ -596,6 +596,23 @@ it("a held clip whose wake did not help while data came is woken again once the 
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+it("a held clip woken right as its data stopped is woken again after half a second of quiet", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 1.1;
+  const arrives = arrivesInto(voiceReady, playFor);
+  for (let i = 0; i < 20 && seeks.length === 0; i++) arrives(0.1);
+  expect(seeks).toHaveLength(1);
+
+  playFor(0.4);
+  expect(seeks).toHaveLength(1);
+  playFor(0.4);
+  expect(seeks).toHaveLength(2);
+  playFor(3);
+  expect(seeks).toHaveLength(2);
+});
+
 it("a held clip is sought to its own time once per hold, then given up on as before", () => {
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);

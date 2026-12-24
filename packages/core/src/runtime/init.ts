@@ -7002,14 +7002,15 @@ export function initSandboxRuntimeModular(): void {
     const patience = el.seeking
       ? A_SEEK_HANGS_AFTER_MS
       : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS;
-    // A seek made while data came may not help: once more each time the data stops after it.
-    const stoppedAtMs = holdsWithoutData.get(el)?.sinceMs ?? now;
-    const waitsSinceMs =
-      ahead.wokenAtMs === undefined
-        ? ahead.sinceMs
-        : stoppedAtMs > ahead.wokenAtMs
-          ? stoppedAtMs
-          : now;
+    // A wake counts for a lull only if the data had been quiet: one made while it came may not have helped.
+    const quietSinceMs = holdsWithoutData.get(el)?.sinceMs ?? now;
+    const { wokenAtMs } = ahead;
+    if (
+      wokenAtMs !== undefined &&
+      wokenAtMs - quietSinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS
+    )
+      return;
+    const waitsSinceMs = wokenAtMs === undefined ? ahead.sinceMs : quietSinceMs;
     if (now - waitsSinceMs <= patience) return;
     ahead.wokenAtMs = now;
     seekMediaElement(el, el.currentTime);
