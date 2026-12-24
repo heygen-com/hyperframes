@@ -1839,6 +1839,10 @@ The check runs alongside the browser pass, up to four files at a time. A clip
 longer than 3 s is first sampled at three 1-second spots and decoded in full
 only if all three are silent.
 
+Two texts do not overlap where a frame-sized scene with an opaque background colour or
+gradient hides one of them, as when it slides over the last scene. A crossfade still
+counts: both texts show.
+
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
 keeps from painting does not count.
@@ -2462,6 +2466,9 @@ npx hyperframes render --format hls --output stream
 
 npx hyperframes render --output output.mp4 --fps 60 --quality high
 npx hyperframes render --gpu --output gpu.mp4
+
+# Keep a long render running after this command exits
+npx hyperframes render --background --output output.mp4
 ```
 
 The flags that come up most:
@@ -2478,6 +2485,7 @@ The flags that come up most:
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
 | `--batch`           | —                             | Render one output per variables row, from a JSON array or a `{ "rows": [...] }` object                                                             |
+| `--background`      | off                           | Return within a few seconds and keep the render running, or waiting its turn behind another. See [Background renders](#background-renders).        |
 | `--json`            | off                           | With `--batch`, print one final JSON result document instead of progress                                                                            |
 
 Quality and file size:
@@ -2629,6 +2637,40 @@ cloud credentials and API keys, stay with the CLI. If your Chrome needs a
 variable that is not passed through, list its name in
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH`, separated by commas, for example
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH=KRB5CCNAME,RADV_PERFTEST`.
+
+#### Background renders
+
+A render stops when the process that started it exits, such as an agent's shell
+or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
+is the way to keep it running: the command watches the render for up to 3
+seconds, prints its process id, the file it writes, its log file and the command
+that stops it, then returns. By then the render may still be waiting for another
+one to finish. A render that fails in those seconds fails the command with the
+same exit code and the last lines of its log. After that, read the log: it ends
+with the result or the reason for the failure, unless the render was killed
+outright or run with `--quiet`.
+
+```bash
+npx hyperframes render --background --output output.mp4
+# Rendering in the background (process 4321).
+# Output: /path/to/project/output.mp4
+# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z-4320.log
+# Stop it with: kill 4321
+```
+
+Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
+`taskkill /PID <pid> /T /F`. Ctrl+C before the command returns stops the render
+too, and the command exits 130. With `--json` the command prints
+`{ "ok": true, "background": true, "pid": 4321, "outputPath": "...", "logPath": "...", "finished": false }`;
+`finished` is `true` when the render was already done. `--background` cannot be
+combined with `--docker`, or with variables read from stdin.
+
+With `--batch` (a regular file, not a pipe) the command prints the path of the
+batch's `manifest.json` instead of an output file (`manifestPath` with `--json`).
+The render writes it when the batch starts and updates it as rows finish; until
+then the folder may hold an earlier batch's. Once the process has ended, read the
+results there: `--batch --json --background` does not print the final result
+document.
 
 #### When a render times out
 

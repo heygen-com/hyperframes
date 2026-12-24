@@ -269,6 +269,14 @@ export interface EngineConfig {
   pageNavigationTimeout: number;
 
   // ── Runtime ──────────────────────────────────────────────────────────
+  /**
+   * Whether errors and log lines about the open page name the files behind them. When false they count them or cut their
+   * addresses; `ownerFilesOf(error)` has their paths either way. Not covered: names or relative paths the page prints without
+   * an address, errors and lines from before the page opens, audio mix errors, and the engine's own exported file server.
+   *
+   * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
+   */
+  fileNamesInErrors: boolean;
   /** Verify Hyperframe runtime SHA256 checksums. */
   verifyRuntime: boolean;
   /** Custom manifest path for Hyperframe runtime. */
@@ -524,6 +532,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   renderReadyTimeout: 15_000,
   pageNavigationTimeout: 60_000,
 
+  fileNamesInErrors: true,
   verifyRuntime: true,
 
   extractCacheMaxBytes: 2 * 1024 ** 3,
@@ -572,6 +581,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "enableStreamingEncode",
   "streamingEncodeDurationCapEnabled",
   "hdrAutoDetect",
+  "fileNamesInErrors",
   "verifyRuntime",
   "debug",
 ] as const;
@@ -792,10 +802,19 @@ export function validateEngineConfigSnapshot(value: unknown): asserts value is E
   parseEngineConfigSnapshot(value);
 }
 
+function fileNamesInErrorsFromEnv(): boolean {
+  const raw = process.env.PRODUCER_FILE_NAMES_IN_ERRORS?.trim().toLowerCase();
+  return !(raw === "false" || raw === "off" || raw === "0");
+}
+
 /** The snapshot, validated, with any field added after it was written set to its default. */
 export function parseEngineConfigSnapshot(value: unknown): EngineConfig {
   if (!isPlainObject(value)) throw new Error("Engine config snapshot must be a plain object");
-  const config: Record<string, unknown> = { ...LATER_ENGINE_CONFIG_DEFAULTS, ...value };
+  const config: Record<string, unknown> = {
+    ...LATER_ENGINE_CONFIG_DEFAULTS,
+    ...value,
+    fileNamesInErrors: fileNamesInErrorsFromEnv(),
+  };
   validateRequiredEngineConfigFields(config);
   validateEngineConfigScalars(config);
   validateEngineConfigParallelism(config);
@@ -1248,6 +1267,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ),
     pageNavigationTimeout: resolvePageNavigationTimeout(),
 
+    fileNamesInErrors: fileNamesInErrorsFromEnv(),
     verifyRuntime: env("PRODUCER_VERIFY_HYPERFRAME_RUNTIME") !== "false",
     runtimeManifestPath: env("PRODUCER_HYPERFRAME_MANIFEST_PATH"),
 

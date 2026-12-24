@@ -142,6 +142,7 @@ import {
   parseMasterFxChain,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  RENDER_FOLDERS,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -2034,7 +2035,7 @@ export function collectExternalAssets(
   };
 }
 
-export const REMOTE_MEDIA_SUBDIR = "_remote_media";
+export const REMOTE_MEDIA_SUBDIR = RENDER_FOLDERS.remoteMedia;
 /**
  * Download a set of remote URLs in parallel into `remoteDir`, build the
  * `{ relPath → absPath }` asset map, and rewrite every occurrence of each
