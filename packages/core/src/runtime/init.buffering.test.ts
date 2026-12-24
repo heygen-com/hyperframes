@@ -581,6 +581,52 @@ it("on iPhone the film stays where a loaded video stands that does not start aga
   expect(new Set(sought.slice(-3)).size).toBe(3);
 });
 
+it("Pause ends the starts of a standing video", () => {
+  const { voice, stood, states, playFor } = runsThenStands();
+  stood.runsAgain = false;
+  playFor(0.7);
+  expect(stood.asked).toBeGreaterThan(0);
+  window.__player!.pause();
+  playFor(0.1);
+  const asked = stood.asked;
+  playFor(5);
+  expect(stood.asked).toBe(asked);
+  expect(voice.paused).toBe(true);
+  expect(states.at(-1)).toEqual({ isPlaying: false, buffering: false });
+});
+
+it("a jump out of the wait for a standing video lands, and the film plays on from there", () => {
+  const { voice, stood, states, playFor } = runsThenStands();
+  stood.runsAgain = false;
+  playFor(0.7);
+  stood.runsAgain = true;
+  window.__player!.seek(5, { keepPlaying: true });
+  playFor(1.5);
+  expect(window.__player!.getTime()).toBeGreaterThan(5.5);
+  expect(Math.abs(voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("the film plays on once a standing video it waits for is deleted", () => {
+  const { voice, stood, states, playFor } = runsThenStands();
+  stood.runsAgain = false;
+  playFor(0.7);
+  const at = window.__player!.getTime();
+  voice.remove();
+  playFor(1.5);
+  expect(window.__player!.getTime()).toBeGreaterThan(at + 0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a video that never moves again holds the film no longer than one without data", () => {
+  const { stood, states, playFor } = runsThenStands();
+  stood.runsAgain = false;
+  const at = window.__player!.getTime();
+  playFor(21);
+  expect(window.__player!.getTime()).toBeGreaterThan(at + 1);
+  expect(states.at(-1)!.buffering).toBe(false);
+});
+
 it("on iPhone a video that never moves holds the film for 20 s at most", () => {
   const film = startsButStands();
   dripInto(film, 60);
