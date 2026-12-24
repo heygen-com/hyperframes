@@ -19,6 +19,7 @@ import {
   recordedHistoryDir,
   READ_BEFORE_ANSWER_BYTES,
   liveHolder,
+  namesLiveOwner,
 } from "@hyperframes/studio-server/history";
 
 import { startLeftReader } from "./startLeftReader.js";
@@ -351,7 +352,7 @@ type Opening = { ownerWaitMs?: number; readerWaitMs?: number; readsAtMostBytes?:
 async function isReaderOrGone(projectDir: string, pid: number): Promise<boolean> {
   const home = await recordedHistoryDir(projectDir, historyDeps.historyRoot);
   if (home === null) return false;
-  return (await liveHolder(join(home, "reader"))) === pid || (await liveHolder(home)) !== pid;
+  return (await liveHolder(join(home, "reader"))) === pid || !(await namesLiveOwner(home, pid));
 }
 
 const SAY_PROGRESS_EVERY_MS = 3_000;
