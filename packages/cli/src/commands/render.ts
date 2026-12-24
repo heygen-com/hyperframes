@@ -583,10 +583,10 @@ async function renderInBackground(plan: RenderPlan): Promise<void> {
     console.log(
       finished
         ? "Render finished in the background."
-        : `Rendering in the background (process ${pid}).`,
+        : `Rendering in the background (process ${terminalText(String(pid))}).`,
     );
     console.log(`Log: ${terminalText(logPath)}`);
-    if (!finished) console.log(`Stop it with: ${stopRenderCommand(pid)}`);
+    if (!finished) console.log(`Stop it with: ${terminalText(stopRenderCommand(pid))}`);
   } catch (error) {
     errorBox("The background render did not start", normalizeErrorMessage(error));
     failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
