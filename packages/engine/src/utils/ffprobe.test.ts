@@ -701,7 +701,7 @@ describe("probeMediaProfile", () => {
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
     const { probeMediaProfile } = await import("./ffprobe.js");
-    await expect(probeMediaProfile("https://media.example/still")).resolves.toMatchObject({
+    await expect(probeMediaProfile("http://media.example/still")).resolves.toMatchObject({
       visualKind: "still",
     });
   });
