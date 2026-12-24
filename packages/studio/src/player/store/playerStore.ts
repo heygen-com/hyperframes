@@ -420,8 +420,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setSubCompositionHostState: (state) => set({ subCompositionHostState: state }),
 
   setIsPlaying: (playing) => {
-    if (get().isPlaying === playing) return;
-    set({ isPlaying: playing });
+    if (get().isPlaying === playing && !get().playWhenReady) return;
+    set({ isPlaying: playing, playWhenReady: false });
   },
   setPlaybackRate: (rate) => {
     writeStudioUiPreferences({ playbackRate: rate });

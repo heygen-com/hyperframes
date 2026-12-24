@@ -1391,6 +1391,34 @@ describe("a host's sandbox origin", () => {
     expect(player.hasAttribute("src-carries-runtime")).toBe(true);
   });
 
+  it("loads a sealed preview on ready too, once, and again on a later page", async () => {
+    const onLoad = vi.fn();
+    stubFrameToken({ token });
+    const { player } = await mountPlayer({ sandboxOrigin: "opaque", onLoad });
+    await settle();
+    const iframe = (player as TestHyperframesPlayer).iframeElement;
+    Object.defineProperty(iframe, "contentDocument", { get: () => null });
+    const refuse = () => {
+      throw new Error("a sealed page lets nobody read it");
+    };
+    const page = Object.defineProperties(
+      {},
+      { document: { get: refuse }, __playerReady: { get: refuse } },
+    );
+    Object.defineProperty(iframe, "contentWindow", { get: () => page });
+
+    act(() => void player.dispatchEvent(new Event("ready")));
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(onLoad, "a stalled font holds the load event").toHaveBeenCalledTimes(1);
+    act(() => void iframe.dispatchEvent(new Event("load")));
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(onLoad).toHaveBeenCalledTimes(1);
+
+    act(() => void iframe.dispatchEvent(new Event("load")));
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(onLoad).toHaveBeenCalledTimes(2);
+  });
+
   it("vouches for no page a host hands it directly", async () => {
     stubFrameToken({ token });
     const { player } = await mountPlayer({ sandboxOrigin: "opaque" });

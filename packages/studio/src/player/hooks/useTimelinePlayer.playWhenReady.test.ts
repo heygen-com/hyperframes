@@ -1,0 +1,193 @@
+// @vitest-environment happy-dom
+
+import { act } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  makeAdapterWindow,
+  makeFakeIframe,
+  renderTimelinePlayerHarness,
+  resetPlayerStore,
+} from "./timelinePlayerTestHarness";
+import { usePlayerStore } from "../store/playerStore";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const unmounts: Array<() => void> = [];
+afterEach(() => {
+  for (const unmount of unmounts.splice(0)) unmount();
+  document.body.innerHTML = "";
+  usePlayerStore.getState().setPlayLocked(false);
+  resetPlayerStore();
+  vi.restoreAllMocks();
+});
+
+const store = () => usePlayerStore.getState();
+
+/** A film whose runtime is up and whose load has not been seen yet; `load` makes it ready the way the app does. */
+function loadingFilm() {
+  const { api, root } = renderTimelinePlayerHarness();
+  const { adapter, win } = makeAdapterWindow();
+  const iframe = makeFakeIframe(win);
+  act(() => {
+    api.iframeRef.current = iframe;
+  });
+  let mounted = true;
+  const unmount = () => {
+    if (mounted) act(() => root.unmount());
+    mounted = false;
+  };
+  unmounts.push(unmount);
+  const load = async () => {
+    act(() => api.onIframeLoad());
+    await act(() => vi.waitFor(() => expect(store().timelineReady).toBe(true)));
+  };
+  return { api, adapter, iframe, load, unmount };
+}
+
+type Film = ReturnType<typeof loadingFilm>;
+
+const press = (key: string, code: string) =>
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { key, code }));
+  });
+
+it.each<[string, (film: Film) => void]>([
+  [
+    "the tab is hidden",
+    () => {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+  ],
+  [
+    "the host holds playback and lets go again",
+    () => {
+      store().setPlayLocked(true);
+      store().setPlayLocked(false);
+    },
+  ],
+  ["another composition opens", ({ api }) => api.resetPreviewSlots()],
+  [
+    "the preview fails",
+    () => {
+      store().setPreviewFailed(true);
+      store().setPreviewFailed(false);
+    },
+  ],
+  ["something else in Studio stops playback", () => store().setIsPlaying(false)],
+])("a Play pressed during the load does not start once %s", async (_when, stop) => {
+  const film = loadingFilm();
+  press(" ", "Space");
+  expect(store().playWhenReady).toBe(true);
+  act(() => stop(film));
+  await film.load();
+  expect(film.adapter.play).not.toHaveBeenCalled();
+  expect(store().isPlaying).toBe(false);
+});
+
+it("a Play pressed while the host holds playback does not start later", async () => {
+  const film = loadingFilm();
+  act(() => store().setPlayLocked(true));
+  press(" ", "Space");
+  act(() => store().setPlayLocked(false));
+  await film.load();
+  expect(film.adapter.play).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "Space, then J, does not end up playing forward (preview there: %s)",
+  async (there) => {
+    const film = loadingFilm();
+    if (!there) film.api.iframeRef.current = null;
+    press(" ", "Space");
+    press("j", "KeyJ");
+    film.api.iframeRef.current = film.iframe;
+    await film.load();
+    expect(film.adapter.play).not.toHaveBeenCalled();
+  },
+);
+
+it("a Play pressed on a preview that failed does not start after a retry", async () => {
+  const film = loadingFilm();
+  act(() => store().setPreviewFailed(true));
+  press(" ", "Space");
+  act(() => store().setPreviewFailed(false));
+  await film.load();
+  expect(film.adapter.play).not.toHaveBeenCalled();
+});
+
+it("another composition opened while the first plays does not start by itself", async () => {
+  const film = loadingFilm();
+  await film.load();
+  act(() => film.api.play());
+  expect(store().isPlaying).toBe(true);
+  act(() => film.api.resetPreviewSlots());
+  const { adapter, win } = makeAdapterWindow();
+  act(() => {
+    film.api.iframeRef.current = makeFakeIframe(win);
+  });
+  await film.load();
+  expect(adapter.play).not.toHaveBeenCalled();
+});
+
+it("a jump during the load keeps the Play, which starts from there", async () => {
+  const film = loadingFilm();
+  press(" ", "Space");
+  act(() => store().requestSeek(4));
+  await film.load();
+  expect(film.adapter.play).toHaveBeenCalledTimes(1);
+  expect(film.adapter.getTime()).toBe(4);
+});
+
+it("a player that is gone leaves no Play behind for the next one", async () => {
+  const first = loadingFilm();
+  press(" ", "Space");
+  first.unmount();
+  const next = loadingFilm();
+  await next.load();
+  expect(next.adapter.play).not.toHaveBeenCalled();
+});
+
+it("a Play pressed during the load starts in the page an edit reloaded meanwhile", async () => {
+  const { getApi, root } = renderTimelinePlayerHarness();
+  unmounts.push(() => act(() => root.unmount()));
+  const page = (path: string) => {
+    const { adapter, win } = makeAdapterWindow();
+    const iframe = makeFakeIframe(win);
+    iframe.src = `http://localhost/api/projects/demo/preview${path}`;
+    return { adapter, iframe };
+  };
+  const first = page("");
+  act(() => {
+    getApi().iframeRef.current = first.iframe;
+  });
+  press(" ", "Space");
+  act(() => getApi().refreshPlayer());
+  const reload = getApi().previewSlots.find((slot) => slot.role === "shadow");
+  const second = page("?_t=1");
+  act(() => {
+    getApi().setShadowIframeNode(second.iframe);
+    getApi().onShadowIframeLoad(reload!.gen);
+    getApi().onShadowReadyChange(reload!.gen, true);
+  });
+  await act(() => vi.waitFor(() => expect(store().isPlaying).toBe(true)));
+  expect(getApi().iframeRef.current).toBe(second.iframe);
+  expect(second.adapter.play).toHaveBeenCalled();
+});
+
+it("a Play that started just before the load step goes on after it, and playing backward does not turn round", async () => {
+  const film = loadingFilm();
+  act(() => usePlayerStore.setState({ timelineReady: true }));
+  act(() => film.api.play());
+  await film.load();
+  expect(film.adapter.play).toHaveBeenCalledTimes(2);
+  expect(store().isPlaying).toBe(true);
+  film.unmount();
+  act(() => store().reset());
+
+  const back = loadingFilm();
+  press("j", "KeyJ");
+  await back.load();
+  expect(back.adapter.play).not.toHaveBeenCalled();
+});

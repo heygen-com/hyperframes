@@ -121,7 +121,6 @@ export function useShadowPreviewReload({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
-  setIsPlaying,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onPromoted,
@@ -398,7 +397,6 @@ export function useShadowPreviewReload({
     setDuration,
     setCurrentTime,
     requestTimelineReady,
-    setIsPlaying,
     // A hidden shadow gets neither: shortcuts and audio state apply once it is promoted.
     attachIframeShortcutListeners: () => {},
     applyPreviewAudioState: () => {},
@@ -558,6 +556,7 @@ export function useShadowPreviewReload({
     isRefreshingRef.current = false;
     pendingSeekRef.current = null;
     usePlayerStore.getState().setTimelineReady(false);
+    usePlayerStore.getState().setIsPlaying(false);
     const held = heldRef.current;
     heldRef.current = null;
     holdingUrlRef.current = null;

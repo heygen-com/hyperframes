@@ -135,6 +135,7 @@ export function usePlaybackKeyboard({
       if (direction === "forward") {
         play();
       } else {
+        usePlayerStore.getState().setPlayWhenReady(false);
         playBackward(speed);
       }
     },

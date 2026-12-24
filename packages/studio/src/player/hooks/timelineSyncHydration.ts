@@ -18,6 +18,7 @@ import { LOOP_INFLATED_TIMELINE_SECONDS } from "@hyperframes/core/runtime/compos
 import type { ClipTree } from "@hyperframes/core/runtime/clipTree";
 import { HF_AUDIO_GROUP_ATTR } from "@hyperframes/core/audio-groups";
 import { groupInfoFor } from "../lib/timelineGroupInfo";
+import type { PreviewLoad } from "../store/readinessSlice";
 import type { PlaybackAdapter, ClipManifestClip, IframeWindow } from "../lib/playbackTypes";
 import {
   buildStandaloneRootTimelineElement,
@@ -211,6 +212,9 @@ export function safeContentDocument(iframe: HTMLIFrameElement | null): Document 
     return null;
   }
 }
+
+export const previewLoadOf = (iframe: HTMLIFrameElement | null): PreviewLoad | null =>
+  safeContentDocument(iframe) ?? (iframe && previewFrameOpaque(iframe) ? iframe : null);
 
 /**
  * The manifest's root clips as TimelineElements, each bound to the live DOM node

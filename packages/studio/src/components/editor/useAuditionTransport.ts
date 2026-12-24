@@ -54,14 +54,14 @@ export function useAuditionTransport(): (on: boolean, spans?: readonly AuditionS
   const auditionReturn = useRef<number | null>(null);
 
   /**
-   * Already playing, this does nothing in either direction. The author started
+   * Already playing, or about to, this does nothing in either direction. The author started
    * that, and stopping their transport because they passed over a preset would
    * be the UI taking a decision that was not offered to it.
    */
   return (on: boolean, spans?: readonly AuditionSpan[]): void => {
     const store = usePlayerStore.getState();
     if (on) {
-      if (store.isPlaying || auditionReturn.current !== null) return;
+      if (store.isPlaying || store.playWhenReady || auditionReturn.current !== null) return;
       // Recorded BEFORE the seek, so leaving returns the author to where they
       // actually were rather than to the clip this jumped to.
       auditionReturn.current = store.currentTime;

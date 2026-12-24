@@ -8,9 +8,10 @@
  *  - onIframeLoad             — orchestrates initializeAdapter with a message-based fallback
  */
 
-import { useCallback, useRef } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
+import type { PreviewLoad } from "../store/readinessSlice";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
 import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../lib/timelineDOM";
@@ -34,6 +35,7 @@ import {
   collectSubCompositionHostState,
   hydrateTimelineFromPreview,
   isPreviewReadinessMessage,
+  previewLoadOf,
   safeContentDocument,
   declaredDurationSeconds,
   sanitizeDurationSeconds,
@@ -60,8 +62,9 @@ export interface UseTimelineSyncCallbacksParams {
   syncTimelineElements: (elements: TimelineElement[], nextDuration?: number) => void;
   setDuration: (v: number) => void;
   setCurrentTime: (v: number) => void;
-  requestTimelineReady: (doc: Document | null) => void;
-  setIsPlaying: (v: boolean) => void;
+  requestTimelineReady: (load: PreviewLoad | null) => void;
+  /** Which way the film plays; without it, a Play started before the load step is not carried over it. */
+  shuttleDirectionRef?: RefObject<"forward" | "backward" | null>;
   attachIframeShortcutListeners: () => void;
   applyPreviewAudioState: () => void;
   /**
@@ -200,7 +203,7 @@ export function useTimelineSyncCallbacks({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
-  setIsPlaying,
+  shuttleDirectionRef,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onAdapterReady = revealAndCommit,
@@ -359,12 +362,16 @@ export function useTimelineSyncCallbacks({
           readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
         );
         setCurrentTime(startTime);
-        setIsPlaying(false);
-        if (!isRefreshingRef.current) {
-          // Enables Play from actual play-readiness, not just a known duration, and starts a
-          // Play already asked for: a click before this used to start the timeline with media,
-          // images or fonts still loading and never recover.
-          requestTimelineReady(safeContentDocument(iframeRef.current));
+        // The rewind above stopped the film: a Play asked for, or started before this load step, goes on after it.
+        const { isPlaying, playWhenReady } = usePlayerStore.getState();
+        const started = isPlaying && shuttleDirectionRef?.current === "forward";
+        usePlayerStore.setState({
+          isPlaying: false,
+          playWhenReady: playWhenReady || (started && !isRefreshingRef.current),
+        });
+        if (!isRefreshingRef.current || !usePlayerStore.getState().timelineReady) {
+          // Enables Play from actual play-readiness, not just a known duration, and starts a Play already asked for.
+          requestTimelineReady(previewLoadOf(iframeRef.current));
         }
         isRefreshingRef.current = false;
 
@@ -387,7 +394,7 @@ export function useTimelineSyncCallbacks({
       setDuration,
       setCurrentTime,
       requestTimelineReady,
-      setIsPlaying,
+      shuttleDirectionRef,
       processTimelineMessage,
       readSealedTimeline,
       enrichMissingCompositions,
@@ -408,8 +415,8 @@ export function useTimelineSyncCallbacks({
   const onIframeLoad = useCallback(
     (context?: number) => {
       if (onScreen() === iframeRef.current) supersedeTimelineReads();
-      const loadedDoc = safeContentDocument(iframeRef.current);
-      if (loadedDoc) usePlayerStore.getState().markPreviewLoadStep(loadedDoc);
+      const loaded = previewLoadOf(iframeRef.current);
+      if (loaded) usePlayerStore.getState().markPreviewLoadStep(loaded);
       applyPreviewAudioState();
       if (probeIntervalRef.current) clearInterval(probeIntervalRef.current);
       stopWaitingRef.current?.();

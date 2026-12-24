@@ -44,7 +44,7 @@ import { isStudioManualEditGestureLiveIn } from "../../components/editor/manualE
 import { createPreviewMessageHandler } from "./previewMessageRouter";
 import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
 import { keepUnchangedElements, timelineElementsChanged } from "./timelinePlayerSync";
-import { safeContentDocument } from "./timelineSyncHydration";
+import { previewLoadOf } from "./timelineSyncHydration";
 import { gestureDocumentOf } from "../../components/editor/previewSelection";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
 
@@ -129,7 +129,7 @@ export function useTimelinePlayer({
         // message-based fallback for compositions that report their duration
         // via clip manifest rather than the direct adapter, and it must not
         // enable Play any earlier than that path does.
-        requestTimelineReady(safeContentDocument(iframeRef.current));
+        requestTimelineReady(previewLoadOf(iframeRef.current));
       }
 
       // Asynchronously enrich media elements still missing sourceDuration
@@ -201,8 +201,9 @@ export function useTimelinePlayer({
     applyPreviewAudioFlags(iframeRef.current, audioMuted, audioVolume);
   }, []);
   const play = useCallback(() => {
-    const { timelineReady, playLocked, setPlayWhenReady } = usePlayerStore.getState();
-    setPlayWhenReady(!timelineReady && !playLocked);
+    const { timelineReady, playLocked, previewFailed, setPlayWhenReady } =
+      usePlayerStore.getState();
+    setPlayWhenReady(!timelineReady && !playLocked && !previewFailed);
     if (!timelineReady || playLocked) return;
     stopRAFLoop();
     stopReverseLoop();
@@ -287,7 +288,6 @@ export function useTimelinePlayer({
     ],
   );
   const pause = useCallback(() => {
-    usePlayerStore.getState().setPlayWhenReady(false);
     stopReverseLoop();
     const adapter = getAdapter();
     adapter?.pause();
@@ -357,9 +357,9 @@ export function useTimelinePlayer({
   useEffect(() => {
     return usePlayerStore.subscribe((state, prev) => {
       if (state.playLocked && !prev.playLocked && state.isPlaying) pause();
-      if (state.timelineReady && !prev.timelineReady && state.playWhenReady) play();
+      if (state.timelineReady && state.playWhenReady && getAdapter()?.getDuration()) play();
     });
-  }, [pause, play]);
+  }, [pause, play, getAdapter]);
   useEffect(() => {
     return usePlayerStore.subscribe((state, prev) => {
       if (state.requestedSeekTime !== null && state.requestedSeekTime !== prev.requestedSeekTime) {
@@ -400,6 +400,7 @@ export function useTimelinePlayer({
     onIframeLoad,
     cancelPendingLoad,
   } = useTimelineSyncCallbacks({
+    shuttleDirectionRef,
     iframeRef,
     probeIntervalRef,
     pendingSeekRef,
@@ -409,7 +410,6 @@ export function useTimelinePlayer({
     setDuration,
     setCurrentTime,
     requestTimelineReady,
-    setIsPlaying,
     attachIframeShortcutListeners,
     applyPreviewAudioState,
   });
@@ -434,7 +434,6 @@ export function useTimelinePlayer({
     setDuration,
     setCurrentTime,
     requestTimelineReady,
-    setIsPlaying,
     attachIframeShortcutListeners,
     applyPreviewAudioState,
     onPromoted: onShadowPromoted,
@@ -476,9 +475,9 @@ export function useTimelinePlayer({
     stopReverseLoop();
     if (keepPlaying) return true;
     stopRAFLoop();
-    setIsPlaying(false);
+    usePlayerStore.setState({ isPlaying: false });
     return false;
-  }, [getAdapter, stopRAFLoop, setIsPlaying, stopReverseLoop]);
+  }, [getAdapter, stopRAFLoop, stopReverseLoop]);
   const reloadWholeFilm = useCallback(
     (url: string) => {
       // The old iframe is no longer navigated away, so stop its playback (and audio) here.
@@ -528,7 +527,8 @@ export function useTimelinePlayer({
     });
 
     const handleVisibilityChange = () => {
-      if (document.hidden && usePlayerStore.getState().isPlaying) pauseRef.current();
+      const { isPlaying, playWhenReady } = usePlayerStore.getState();
+      if (document.hidden && (isPlaying || playWhenReady)) pauseRef.current();
     };
 
     window.addEventListener("keydown", handleWindowKeyDown, true);
@@ -547,6 +547,7 @@ export function useTimelinePlayer({
       stopScrubPreviewAudio();
       releaseStaticSeekCache(staticSeekAdapterRef, staticSeekWarnedRef);
       cancelPendingLoad();
+      usePlayerStore.getState().setPlayWhenReady(false);
     };
   });
 
