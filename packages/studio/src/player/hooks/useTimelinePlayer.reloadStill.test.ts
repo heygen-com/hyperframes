@@ -121,6 +121,7 @@ describe("a reload behind the host's still", () => {
     act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS));
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(harness.getApi().previewSlots).toEqual([{ gen: 0, role: "live" }]);
+    expect(usePlayerStore.getState().previewReloading, "a Play pressed now is kept").toBe(true);
     expect(release).not.toHaveBeenCalled();
 
     // The live slot mounts again and loads at once, as a cached page does: that load drops the still.

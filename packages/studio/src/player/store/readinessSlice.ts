@@ -12,6 +12,9 @@ export interface PlaybackReadinessSlice {
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
   previewFailed: boolean;
+  /** A page loads in place of the failed one: Retry, another composition, a preview put back. */
+  previewReloading: boolean;
+  markPreviewReloading: () => void;
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
   setPreviewFailed: (failed: boolean) => void;
@@ -40,10 +43,16 @@ let awaitingLoadStep: { doc: Document; generation: number } | null = null;
  * wait in flight can never resolve into what replaced it. */
 export function resetPlaybackReadinessState(): Pick<
   PlaybackReadinessSlice,
-  "timelineReady" | "previewBooted" | "previewFailed" | "playWhenReady"
+  "timelineReady" | "previewBooted" | "previewFailed" | "previewReloading" | "playWhenReady"
 > {
   timelineReadyGeneration++;
-  return { timelineReady: false, previewBooted: false, previewFailed: false, playWhenReady: false };
+  return {
+    timelineReady: false,
+    previewBooted: false,
+    previewFailed: false,
+    previewReloading: false,
+    playWhenReady: false,
+  };
 }
 
 export function createPlaybackReadinessSlice(
@@ -57,11 +66,21 @@ export function createPlaybackReadinessSlice(
     timelineReady: false,
     previewBooted: false,
     previewFailed: false,
+    previewReloading: false,
+    markPreviewReloading: () => set({ previewReloading: true }),
     markPreviewBooted: () => set({ previewBooted: true }),
     setPreviewFailed: (failed) =>
-      set(failed ? { previewFailed: true, playWhenReady: false } : { previewFailed: false }),
+      set({
+        previewFailed: failed,
+        previewReloading: false,
+        ...(failed && { playWhenReady: false }),
+      }),
     playWhenReady: false,
-    setPlayWhenReady: (asked) => set({ playWhenReady: asked }),
+    setPlayWhenReady: (asked) =>
+      set((state) => ({
+        playWhenReady:
+          asked && !state.playLocked && (!state.previewFailed || state.previewReloading),
+      })),
     playLocked: false,
     setPlayLocked: (locked) =>
       set(locked ? { playLocked: true, playWhenReady: false } : { playLocked: false }),

@@ -231,6 +231,7 @@ describe("preview errors", () => {
       isPlaying: false,
       playWhenReady: false,
       timelineReady: true, // the clips stay on screen
+      previewReloading: true, // so a press from here on waits for the new page
     });
 
     const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;

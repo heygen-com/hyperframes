@@ -180,6 +180,7 @@ export function useShadowPreviewReload({
     (held: HeldStill) => {
       dropRestoring();
       setPreviewSlots([held.liveSlot]);
+      usePlayerStore.getState().markPreviewReloading();
       pendingSeekRef.current = held.time;
       restoringRef.current = held.release;
       setTimeout(() => {
@@ -558,6 +559,7 @@ export function useShadowPreviewReload({
     pendingSeekRef.current = null;
     usePlayerStore.getState().setTimelineReady(false);
     usePlayerStore.getState().setIsPlaying(false);
+    usePlayerStore.getState().markPreviewReloading();
     const held = heldRef.current;
     heldRef.current = null;
     holdingUrlRef.current = null;

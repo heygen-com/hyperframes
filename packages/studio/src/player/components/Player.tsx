@@ -234,7 +234,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
 
       const retryPreview = () => {
         const attempt = ++retryCountRef.current;
-        usePlayerStore.getState().setIsPlaying(false);
+        usePlayerStore.setState({ isPlaying: false, playWhenReady: false, previewReloading: true });
         setPreviewError(null);
         setCompositionLoading(true);
         const from = knownSrc ?? plainSrc;
