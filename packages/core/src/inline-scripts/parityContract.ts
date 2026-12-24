@@ -35,7 +35,7 @@ export const MEDIA_VISUAL_STYLE_PROPERTIES = [
 
 export type MediaVisualStyleProperty = (typeof MEDIA_VISUAL_STYLE_PROPERTIES)[number];
 
-export const FRAME_BOUNDARY_EPSILON = 1e-3;
+const FRAME_BOUNDARY_EPSILON = 1e-3;
 
 export function safeFps(fps: number): number {
   return Number.isFinite(fps) && fps > 0 ? fps : 30;

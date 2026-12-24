@@ -57,6 +57,14 @@ describe("isClipOnScreenAt", () => {
     expect(isClipOnScreenAt(16.6667, 0, 500 / 30, 30, 16.6667)).toBe(true);
   });
 
+  // fails without the fix: the export showed such a clip on its last frame, the preview ended on black.
+  it.each([
+    ["a hair", 1, 0.9999],
+    ["half a frame", 5, 4.985],
+  ])("rests on a last clip written %s short of the film, as the export does", (_, film, end) => {
+    expect(isClipOnScreenAt(film, 0, end, 30, film)).toBe(true);
+  });
+
   it("still hides a clip that ends a real frame before the film", () => {
     expect(isClipOnScreenAt(5, 0, 5 - 1 / 30, 30, 5)).toBe(false);
   });

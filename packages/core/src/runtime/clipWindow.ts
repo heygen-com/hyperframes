@@ -1,9 +1,6 @@
 import { sameInstant } from "../clipFacts";
-import {
-  exportClipWindow,
-  FRAME_BOUNDARY_EPSILON,
-  safeFps,
-} from "../inline-scripts/parityContract";
+import { durationToFrameCount } from "../fps";
+import { exportClipWindow, safeFps } from "../inline-scripts/parityContract";
 
 export const hasClipStarted = (time: number, start: number) =>
   time >= start || sameInstant(time, start);
@@ -38,9 +35,9 @@ export const isClipOnScreenAt = (
   compositionDuration: number,
 ): boolean => {
   const snapped = exportClipWindow(start, end, fps);
-  const farthestSnapMovesBothEnds = (2 * FRAME_BOUNDARY_EPSILON) / safeFps(fps);
-  const endsWithFilm =
-    compositionDuration > 0 && end >= compositionDuration - farthestSnapMovesBothEnds;
-  const filmEnd = endsWithFilm ? snapped.end : compositionDuration;
+  const rate = safeFps(fps);
+  const lastExportedFrame = (durationToFrameCount(compositionDuration, rate) - 1) / rate;
+  const isInLastExportedFrame = isInClipWindow(lastExportedFrame, snapped.start, snapped.end);
+  const filmEnd = isInLastExportedFrame ? snapped.end : compositionDuration;
   return isClipVisibleAt(time, snapped.start, snapped.end, filmEnd);
 };
