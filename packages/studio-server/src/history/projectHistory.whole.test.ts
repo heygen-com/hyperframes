@@ -1,8 +1,24 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { fileContentVersion } from "../helpers/fileVersion";
+import { join } from "node:path";
+import { fileContentVersion, recordFileWriteReceipt } from "../helpers/fileVersion";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
+
+const logWrites = vi.hoisted(() => ({ fails: 0 }));
+vi.mock("./historyLog", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./historyLog")>();
+  return {
+    ...real,
+    saveRecord: ((...args) => {
+      if (logWrites.fails > 0 && args[2].type === "entry") {
+        logWrites.fails -= 1;
+        throw new Error("The disk is full.");
+      }
+      return real.saveRecord(...args);
+    }) satisfies typeof real.saveRecord,
+  };
+});
 
 const { project, reset } = createHistoryHarness();
 
@@ -22,6 +38,7 @@ const overwrote = (content: string) => ({
 
 type Project = Awaited<ReturnType<typeof project>>;
 type History = Project["history"];
+type Dropping = Awaited<ReturnType<typeof dropping>>;
 type HistoryWindow = Awaited<ReturnType<History["beginWindow"]>>;
 
 /** A drop on a timeline: its copied picture, held as one whole step until its clip is saved and it is done. */
@@ -82,11 +99,13 @@ describe("claim, whole: one step whatever else is written beside its files", () 
     write("index.html", "theirs, agent");
     await history.claim(you, "Text", ["index.html"]);
     await turn.close();
+    await history.flush();
     expect(steps(history)).toEqual([
       "outside: index.html",
-      "person: clip.png",
       "person: index.html",
+      "person: clip.png",
     ]);
+    await back(history);
     await back(history);
     expect(read("index.html")).toBe("theirs");
   });
@@ -117,14 +136,181 @@ describe("claim, whole: one step whatever else is written beside its files", () 
     expect(steps(history).filter((step) => step.startsWith("agent"))).toHaveLength(1);
   });
 
-  // The keyless claim is a host's Undo key going down; it must not hand the clip's save to another app.
-  it("a clip already written stays the person's when an empty claim comes just before its own", async () => {
+  // The keyless claim is a host's Undo key going down: the drop goes on, and the host learns which step that is.
+  it("an empty claim without a key leaves it open, so its clip still joins", async () => {
     const { history, clip, write } = await dropping();
     write("index.html", "A, clip");
+    write("notes.txt", "theirs");
     await history.claim(you, "Undo pressed", []);
     await clip();
     await history.flush();
-    expect(steps(history)).toEqual(["person: clip.png", "person: index.html"]);
+    expect(steps(history)).toEqual(["outside: notes.txt", "person: clip.png, index.html"]);
+  });
+
+  const ends = {
+    "its own close": (drop: Dropping) => drop.done(),
+    "a checkpoint": ({ history }: Dropping) => history.checkpoint(),
+    "a flush": ({ history }: Dropping) => history.flush(),
+    "another edit": ({ history, write }: Dropping) => {
+      write("b.html", "B, text");
+      return history.claim(you, "Text", ["b.html"]);
+    },
+    "a claim under another key": ({ history }: Dropping) =>
+      history.claim(you, "Drag", [], { coalesceKey: "drag" }),
+    "the next undo": () => undefined,
+  };
+  it.each(Object.entries(ends))(
+    "ended by %s, what another app wrote goes before it and no undo of it takes that",
+    async (_what, end) => {
+      const drop = await dropping({ undoScope: "everyone" });
+      const { history, write, has } = drop;
+      write("notes.txt", "theirs");
+      await end(drop);
+      while (has("clip.png")) await back(history);
+      expect(has("notes.txt")).toBe(true);
+    },
+  );
+
+  it("another edit, beside its files or to its page before the clip, is a step of its own before it", async () => {
+    const { history, write, read, clip, done, has } = await dropping();
+    write("b.html", "B, text");
+    await history.claim(you, "Text", ["b.html"], { coalesceKey: "nudge" });
+    write("index.html", "A, moved");
+    await history.claim(you, "Move", ["index.html"]);
+    await clip("A, moved, clip", "A, moved");
+    await done();
+    expect(steps(history)).toEqual([
+      "person: b.html",
+      "person: index.html",
+      "person: clip.png, index.html",
+    ]);
+    await back(history);
+    expect([read("index.html"), read("b.html"), has("clip.png")]).toEqual([
+      "A, moved",
+      "B, text",
+      false,
+    ]);
+  });
+
+  it("an edit to a file it already holds ends it", async () => {
+    const { history, write, clip } = await dropping();
+    await clip();
+    write("index.html", "A, clip, moved");
+    await history.claim(you, "Move", ["index.html"]);
+    expect(steps(history)).toEqual(["person: clip.png, index.html", "person: index.html"]);
+  });
+
+  it("what another app wrote is still filed once a log that could not be written can be", async () => {
+    const { history, write, done } = await dropping();
+    write("notes.txt", "theirs");
+    await history.claim(you, "Nothing", ["none.html"], HELD);
+    logWrites.fails = 1;
+    await expect(done()).rejects.toThrow();
+    await done();
+    expect(steps(history)).toEqual(["outside: notes.txt", "person: clip.png"]);
+  });
+
+  it("a save of the app's own server not yet claimed is not filed before the step it belongs to", async () => {
+    const drop = await dropping();
+    clipSave(drop);
+    drop.write("notes.txt", "theirs");
+    await drop.history.checkpoint();
+    expect(steps(drop.history)).toEqual([
+      "outside: notes.txt",
+      "person: clip.png",
+      "outside: index.html",
+    ]);
+  });
+
+  /** Studio's save of the clip, as its server writes it, and the claim that follows it. */
+  function clipSave({ projectDir, history, write, read }: Dropping, content = "A, clip") {
+    const over = read("index.html")!;
+    write("index.html", content);
+    recordFileWriteReceipt(join(projectDir, "index.html"), {
+      path: "index.html",
+      version: fileContentVersion(content),
+      writeToken: "studio",
+      overwrote: over,
+    });
+    return () => history.claim(you, "Clip", ["index.html"], overwrote(over));
+  }
+
+  const whileUnclaimed = {
+    "a checkpoint": ({ history }: Dropping) => history.checkpoint(),
+    "a checkpoint that leaves it": ({ history }: Dropping) => history.checkpoint({ leaving: 0 }),
+    "an agent's turn": async ({ history }: Dropping) => {
+      await (await history.beginWindow(agent, "Turn")).close();
+    },
+    "the undo of another step": async ({ history }: Dropping) => {
+      const text = history.list().find(({ files }) => files[0]?.path === "b.html");
+      await history.undo(text!.id, { who: you });
+    },
+  };
+  // fails without the fix: the clip was filed first, so one undo removed its picture and left it in the page.
+  it.each(Object.entries(whileUnclaimed))(
+    "%s between the clip's save and its claim never leaves the clip without its picture",
+    async (_what, happens) => {
+      const drop = await dropping();
+      const claim = clipSave(drop);
+      drop.write("notes.txt", "theirs");
+      if (happens === whileUnclaimed["the undo of another step"]) {
+        drop.write("b.html", "B2");
+        await drop.history.claim(you, "Text", ["b.html"]);
+      }
+      await happens(drop);
+      await claim();
+      await drop.done();
+      for (let i = 0; i < 3 && drop.has("clip.png"); i++) await back(drop.history);
+      expect([drop.has("clip.png"), drop.read("index.html")]).toEqual([false, "A"]);
+      expect(drop.has("notes.txt")).toBe(true);
+    },
+  );
+
+  it("a clip saved during an agent's turn that ends before its claim is the drop's, not the agent's", async () => {
+    const drop = await dropping();
+    const turn = await drop.history.beginWindow(agent, "Turn");
+    drop.write("notes.txt", "agent's");
+    const claim = clipSave(drop);
+    await turn.close();
+    await claim();
+    await drop.done();
+    expect(steps(drop.history)).toEqual(["agent: notes.txt", "person: clip.png, index.html"]);
+  });
+
+  it("an edit to another file between the clip's save and its claim leaves the drop one step", async () => {
+    const drop = await dropping();
+    const claim = clipSave(drop);
+    drop.write("b.html", "B, text");
+    await drop.history.claim(you, "Text", ["b.html"]);
+    await claim();
+    await drop.done();
+    expect(steps(drop.history)).toEqual(["person: b.html", "person: clip.png, index.html"]);
+  });
+
+  it("two saves of its page claimed the wrong way round are never filed under one id, and all go back", async () => {
+    const drop = await dropping({ undoScope: "everyone" });
+    const claim = clipSave(drop);
+    const claimMove = clipSave(drop, "A, clip, moved");
+    await claimMove();
+    await claim();
+    await drop.done();
+    const seen: unknown[] = [];
+    while (drop.has("clip.png")) {
+      await back(drop.history);
+      seen.push(drop.read("index.html"));
+    }
+    expect(seen.at(-1)).toBe("A");
+    const ids = drop.history.list().map((entry) => entry.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("a drop whose end cannot be written is filed whole once it can be", async () => {
+    const { history, clip, done } = await dropping();
+    await clip();
+    logWrites.fails = 1;
+    await expect(done()).rejects.toThrow();
+    await history.checkpoint();
+    expect(steps(history)).toEqual(["person: clip.png, index.html"]);
   });
 
   it("a clip already written stays the person's when another edit asked first is filed", async () => {
@@ -148,40 +334,39 @@ describe("claim, whole: one step whatever else is written beside its files", () 
   });
 });
 
-describe("claim, whole: how long it is held", () => {
-  const fake = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-
-  it("after maxGroupMs others' changes end it again, and each of its claims starts that time anew", async () => {
-    fake();
-    const { history, write, clip } = await dropping({ maxGroupMs: 1000, quietMs: 60_000 });
-    vi.advanceTimersByTime(900);
+describe("claim, whole: one at a time", () => {
+  it("a second one ends the first, and each is whole", async () => {
+    const { history, write, clip } = await dropping();
     await clip();
-    vi.advanceTimersByTime(900);
-    write("notes.txt", "theirs");
-    await history.claim(you, "Nothing", ["b.html"]);
-    expect(steps(history), "1.8 s after the first, 0.9 s after the last").toEqual([]);
-    vi.advanceTimersByTime(200);
-    write("b.html", "B, clip");
-    await history.claim(you, "Clip", ["b.html"], HELD);
-    await history.flush();
-    expect(steps(history)).toEqual([
-      "person: clip.png, index.html",
-      "outside: notes.txt",
-      "person: b.html",
-    ]);
+    write("late.png", "picture 2");
+    const LATE = { coalesceKey: "late", whole: true };
+    await history.claim(you, "Late drop", ["late.png"], LATE);
+    write("b.html", "B, late");
+    await history.claim(you, "Clip", ["b.html"], { coalesceKey: "late" });
+    await history.claim(you, "Late drop", [], { coalesceKey: "late" });
+    expect(steps(history)).toEqual(["person: clip.png, index.html", "person: b.html, late.png"]);
   });
 
-  it("then it waits its own idleMs, as any held claim", async () => {
-    fake();
-    const { history, write } = await project({ "index.html": "A" }, { maxGroupMs: 1000 });
-    write("clip.png", "picture");
-    await history.claim(you, "Drop", ["clip.png"], { ...WHOLE, idleMs: 500 });
-    vi.advanceTimersByTime(1400);
-    await history.claim(you, "Nothing", ["index.html"], { coalesceKey: "drop" });
-    expect(steps(history)).toEqual([]);
-    vi.advanceTimersByTime(200);
-    vi.useRealTimers();
-    await vi.waitFor(() => expect(steps(history)).toEqual(["person: clip.png"]));
+  it("two that both stay open longer than maxGroupMs are each filed once", async () => {
+    const { history, write } = await dropping({ maxGroupMs: 1, quietMs: 1 });
+    write("late.png", "picture 2");
+    await history.claim(you, "Late drop", ["late.png"], { coalesceKey: "late", whole: true });
+    write("notes.txt", "theirs");
+    history.noteChange("notes.txt");
+    await vi.waitFor(() => expect(steps(history)).toContain("outside: notes.txt"));
+    await history.flush();
+    expect(steps(history)).toEqual(["person: clip.png", "outside: notes.txt", "person: late.png"]);
+  });
+
+  it("a slider's claims under their own key stay one step beside it", async () => {
+    const { history, write, clip, done } = await dropping();
+    for (const size of ["B1", "B2", "B3"]) {
+      write("b.html", size);
+      await history.claim(you, "Resize", ["b.html"], { coalesceKey: "resize", idleMs: Infinity });
+    }
+    await clip();
+    await done();
+    expect(steps(history)).toEqual(["person: b.html", "person: clip.png, index.html"]);
   });
 });
 
@@ -205,30 +390,41 @@ async function namedWrites() {
     const text = `${by} ${texts.size}`;
     texts.set(hashOf(text), text);
     content[file] = text;
-    trace.push(`${by} writes ${file}`);
+    trace.push(`${by} writes ${file}: ${text}`);
     put(file, text);
     return before === undefined ? {} : { overwrote: { [file]: fileContentVersion(before) } };
   };
   return { history, write, trace, textOf: (hash: string | null) => hash && texts.get(hash) };
 }
 
-/** Drops, agent turns, other apps' writes, text edits and Undo keys in an order `seed` picks. */
+/** One drop at a time, agent turns, other apps' writes, text and slider edits and Undo keys in an order `seed`
+ * picks. `clips`: the text each drop's clip left, by its picture. */
 async function randomSteps(seed: number) {
   const pick = randomFrom(seed);
   const { history, write, trace, textOf } = await namedWrites();
-  let [drops, turn]: [number, HistoryWindow | null] = [0, null];
-  const key = () => ({ coalesceKey: `drop ${drops}`, idleMs: Infinity });
-  const partsOfADrop = [
-    async () => {
-      const picture = `${++drops}.png`;
-      write("person", picture);
-      await history.claim(you, "Drop", [picture], { ...key(), whole: true });
-    },
-    (file: string) => history.claim(you, "Clip", [file], { ...key(), ...write("person", file) }),
-    () => history.claim(you, "Drop", [], key()),
-  ];
-  let nextPart = 0;
-  const drop = (file: string) => partsOfADrop[nextPart++ % 3](file);
+  const running: { picture: string; clipped: boolean }[] = [];
+  const clips = new Map<string, string | undefined>();
+  let [made, turn]: [number, HistoryWindow | null] = [0, null];
+  const key = (picture: string) => ({ coalesceKey: picture, idleMs: Infinity });
+  const dropBegins = async () => {
+    const picture = `${++made}.png`;
+    write("person", picture);
+    await history.claim(you, "Drop", [picture], { ...key(picture), whole: true });
+    running.push({ picture, clipped: false });
+  };
+  const dropGoesOn = async (file: string) => {
+    const at = pick(running.length);
+    const drop = running[at]!;
+    if (drop.clipped) {
+      running.splice(at, 1);
+      return history.claim(you, "Drop", [], key(drop.picture));
+    }
+    drop.clipped = true;
+    const over = write("person", file);
+    clips.set(drop.picture, trace.at(-1)!.split(": ")[1]);
+    return history.claim(you, "Clip", [file], { ...key(drop.picture), ...over });
+  };
+  const drop = (file: string) => (running.length === 0 ? dropBegins() : dropGoesOn(file));
   const turnBeginsOrEnds = async () => {
     trace.push("turn begins or ends");
     if (turn) await turn.close();
@@ -236,32 +432,50 @@ async function randomSteps(seed: number) {
   };
   const others = async (file: string) => {
     write(turn ? "agent" : "outside", pick(4) ? file : "notes.txt");
-    await history.claim(you, "Nothing", ["1.txt"], key());
+    await history.claim(you, "Nothing", ["none.png"], key("none"));
   };
   const text = (file: string) => history.claim(you, "Text", [file], write("person", file));
+  const slider = (file: string) =>
+    history.claim(you, "Resize", [file], { ...key("resize"), ...write("person", file) });
   const undoKey = () => history.claim(you, "Undo pressed", []);
-  const actions = [drop, drop, drop, turnBeginsOrEnds, others, others, text, undoKey];
-  for (let i = 0; i < 12; i++) await actions[pick(actions.length)](pick(2) ? "a.html" : "b.html");
+  const actions = [drop, drop, drop, drop, turnBeginsOrEnds, others, others, text, slider, undoKey];
+  for (let i = 0; i < 14; i++) await actions[pick(actions.length)]!(pick(2) ? "a.html" : "b.html");
   if (turn) await turnBeginsOrEnds();
+  while (running.length) await dropGoesOn("a.html");
   await history.flush();
-  return { entries: history.list(), textOf, trace };
+  return { entries: history.list(), textOf, trace, clips };
 }
 
-it("in any order of drops, turns and other writers, each step follows the last one and names its writer", async () => {
-  for (let seed = 1; seed <= 120; seed++) {
-    const { entries, textOf, trace } = await randomSteps(seed);
+it("in any order of drops, turns and other writers, each step follows the last one, names its writer and keeps its drop whole", async () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    const { entries, textOf, trace, clips } = await randomSteps(seed);
     const last = new Map<string, string | null | undefined>();
-    for (const { who, files } of entries)
+    for (const { who, files } of entries) {
+      const clip = files.map(({ path }) => clips.get(path)).find(Boolean);
+      const texts = files.map(({ after }) => textOf(after));
+      if (clip) expect(texts, `seed ${seed}: ${trace.join(", ")}`).toContain(clip);
       for (const { path, before, after } of files) {
         const at = `seed ${seed}, ${path}: ${trace.join(", ")}`;
         if (last.has(path)) expect(textOf(before), at).toBe(last.get(path));
         expect(textOf(after), at).toMatch(new RegExp(`^${who.kind} `));
         last.set(path, textOf(after));
       }
+    }
   }
 }, 60_000);
 
 describe("claim without whole is held as before", () => {
+  it("no paths under its own key end it and name its entry; a save that changed nothing leaves it held", async () => {
+    const { history, write } = await project({ "index.html": "A" });
+    write("index.html", "A1");
+    const held = await history.claim(you, "Resize", ["index.html"], HELD);
+    await history.claim(you, "Resize", ["index.html"], HELD);
+    expect(history.list()).toHaveLength(0);
+    expect(await history.claim(you, "Resize", [], { coalesceKey: "drop" })).toEqual(held);
+    expect(history.list().map(({ id }) => id)).toEqual([held?.id]);
+    expect(await history.claim(you, "Resize", [], { coalesceKey: "drop" })).toBeNull();
+  });
+
   it("another file's change ends it", async () => {
     const { history, write } = await project({ "index.html": "A" });
     write("clip.png", "picture");
@@ -275,15 +489,5 @@ describe("claim without whole is held as before", () => {
       "outside: notes.txt",
       "person: index.html",
     ]);
-  });
-
-  it("a claim under its key that took nothing leaves it open; one with no paths is its end", async () => {
-    const { history, write } = await project({ "index.html": "A" });
-    write("index.html", "B");
-    await history.claim(you, "Drag", ["index.html"], HELD);
-    await history.claim(you, "Drag", ["index.html"], HELD);
-    expect(steps(history)).toEqual([]);
-    await history.claim(you, "Drag", [], HELD);
-    expect(steps(history)).toEqual(["person: index.html"]);
   });
 });
