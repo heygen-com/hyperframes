@@ -446,6 +446,76 @@ async function randomSteps(seed: number) {
   return { entries: history.list(), textOf, trace, clips };
 }
 
+describe("claim, whole: what stays true around it", () => {
+  it("a claim that turns whole while another step is open ends that one first, and both undo", async () => {
+    const { history, write, read, has } = await dropping();
+    const second = { coalesceKey: "second", idleMs: Infinity };
+    write("b.html", "B1");
+    await history.claim(you, "Second", ["b.html"], second);
+    write("b.html", "B2");
+    await history.claim(you, "Second", ["b.html"], { ...second, whole: true });
+    await history.claim(you, "Second", [], { coalesceKey: "second" });
+    expect(steps(history)).toContain("person: clip.png");
+    while (history.next("back", you)) await back(history);
+    expect([has("clip.png"), read("b.html")]).toEqual([false, "B"]);
+  });
+
+  const beside = {
+    "a text edit of the person's": async ({ history, write }: Dropping) => {
+      write("b.html", "B, typed");
+      await history.claim(you, "Text", ["b.html"], { coalesceKey: "text", idleMs: Infinity });
+    },
+    "another app's file": async ({ history, write }: Dropping) => {
+      write("notes.txt", "theirs");
+      await history.claim(you, "Nothing", ["none.html"], { coalesceKey: "none" });
+    },
+    "another app's change to its own file": async ({ history, write }: Dropping) => {
+      write("clip.png", "theirs");
+      await history.claim(you, "Nothing", ["none.html"], { coalesceKey: "none" });
+    },
+  };
+  it.each(Object.entries(beside))("%s beside it: undo takes the step it names", async (_, act) => {
+    const dropped = await dropping();
+    await act(dropped);
+    const { history } = dropped;
+    for (let named = history.next("back", you); named; named = history.next("back", you)) {
+      const paths = named.files.map(({ path }) => path);
+      expect(await history.step("back", you)).toMatchObject({ ok: true });
+      expect(
+        history
+          .list()
+          .at(-1)
+          ?.files.map(({ path }) => path),
+      ).toEqual(paths);
+    }
+  });
+
+  it("a program that writes without pause is still filed by maxGroupMs after a step it outlasted", async () => {
+    const opened = await project({ "index.html": "A" }, { quietMs: 60_000, maxGroupMs: 100 });
+    const { history, write } = opened;
+    write("clip.png", "picture");
+    await history.claim(you, "Drop", ["clip.png"], WHOLE);
+    const theirs = async (name: string) => {
+      write(name, "theirs");
+      await history.claim(you, "Nothing", ["none.html"], { coalesceKey: "none" });
+      await vi.waitFor(() => expect(steps(history)).toContain(`outside: ${name}`));
+    };
+    await theirs("during.txt");
+    await history.claim(you, "Drop", [], { coalesceKey: "drop" });
+    await theirs("after.txt");
+  });
+
+  it("a step whose files are back as they were ends as nothing, and names no entry", async () => {
+    const { history, write } = await project({ "index.html": "A" });
+    for (const page of ["A2", "A"]) {
+      write("index.html", page);
+      await history.claim(you, "Drop", ["index.html"], WHOLE);
+    }
+    expect(await history.claim(you, "Drop", [], { coalesceKey: "drop" })).toBeNull();
+    expect(history.list()).toEqual([]);
+  });
+});
+
 it("in any order of drops, turns and other writers, each step follows the last one, names its writer and keeps its drop whole", async () => {
   for (let seed = 1; seed <= 40; seed++) {
     const { entries, textOf, trace, clips } = await randomSteps(seed);

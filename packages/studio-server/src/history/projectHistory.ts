@@ -1745,7 +1745,7 @@ class Engine {
     const { step } = this;
     if (!step || step.key !== coalesceKey) return this.endClaim(coalesceKey, paths);
     if (!paths.length) await this.endStep();
-    return { id: step.group.id };
+    return step.group.changes.size ? { id: step.group.id } : null;
   }
 
   /** Ends the held claim, unless paths were named under its own key; answers the entry it ended under that key. */
@@ -1767,7 +1767,7 @@ class Engine {
     ofStep: boolean,
   ): Promise<Group | null> {
     const held = this.heldFor(coalesceKey, taken);
-    if (ofStep && !held) await this.endStep();
+    if (ofStep && this.step?.group !== held) await this.endStep();
     if (ofStep || !held) await this.commitClaim();
     await this.commitPendingUnasked(taken);
     await this.endStepBefore(taken, held);
@@ -1984,6 +1984,16 @@ class Engine {
     if (this.step?.group !== own && changes.some(follows)) await this.endStep();
   }
 
+  /** What stays pending when the step ends, so is filed after it. */
+  outsideAfterStep(): Group | null {
+    const after = [...(this.outside?.changes.values() ?? [])].filter(
+      (change) => this.step?.group.changes.has(change.path) || this.mayBeSteps(change),
+    );
+    return after.length
+      ? { ...this.outside!, changes: new Map(after.map((change) => [change.path, change])) }
+      : null;
+  }
+
   /** A change to a held file comes after what holds it, and a save not claimed yet waits for its claim. */
   async commitOutsideBefore(): Promise<void> {
     const { outside } = this;
@@ -2025,7 +2035,11 @@ class Engine {
   async commitQuietly(): Promise<void> {
     if (!this.step) return this.commitOutside();
     await this.commitOutsideBefore();
-    if (this.outside?.changes.size) this.outsideGroup();
+    const left = [...(this.outside?.changes.values() ?? [])];
+    clearTimeout(this.quietTimer);
+    clearTimeout(this.maxTimer);
+    this.outside = null;
+    for (const change of left) this.outsideGroup().changes.set(change.path, change);
   }
 
   async commitOutside(): Promise<void> {
@@ -2515,9 +2529,10 @@ class Engine {
     const writes = (paths: Iterable<string>) => [...paths].some(this.studioWouldWrite);
     const pending = [
       ...[...this.windows].reverse(),
+      this.step ? this.outsideAfterStep() : this.outside,
+      this.step?.group,
       this.outside,
       this.claimed?.group,
-      this.step?.group,
     ].find(
       (group) =>
         group && writes([...group.changes.keys(), ...(group.wentAheadOf ?? [])]) && mine(group.who),
