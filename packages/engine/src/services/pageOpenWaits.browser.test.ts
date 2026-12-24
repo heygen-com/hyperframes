@@ -56,10 +56,15 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
 
   beforeAll(async () => {
     server = createServer((req, res) => {
-      if (req.url?.startsWith("/never.woff2")) return;
+      if (req.url?.startsWith("/never.")) return;
       if (req.url === "/late.woff2") {
         setTimeout(() => res.end(readFileSync(FONT)), READY_MS / 4);
         return;
+      }
+      if (req.url?.startsWith("/half.")) {
+        const type = req.url.endsWith("mp4") ? "video/mp4" : "image/png";
+        res.writeHead(200, { "content-type": type, "content-length": "1000" });
+        return void res.write("\x89PNG");
       }
       if (!req.url?.startsWith("/index.html")) {
         res.writeHead(200, { "content-type": "image/gif" });
@@ -153,4 +158,59 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     },
     60_000,
   );
+
+  // Guards the owner from being told about a font when the page has none and another file never arrived.
+  it.each([
+    ["an image", `<img src="/never.png?key=hidden">`, "1 image", "image=1"],
+    ["a background", `<div style="background: url(/never.png)">x</div>`, "1 image", "image=1"],
+    [
+      "two images and a script",
+      `<img src="/never.png"><img src="/never.gif"><script>document.head.append(Object.assign(document.createElement("script"), { src: "/never.js" }))</script>`,
+      "2 images, 1 script",
+      "image=2 script=1",
+    ],
+    ["a clip", `<video src="/never.mp4"></video>`, "1 audio or video file", "media=1"],
+    [
+      "a stylesheet, past a fetch that never answers",
+      `<script>fetch("/never.json");
+        document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/never.css" }))</script>`,
+      "1 stylesheet",
+      "fetch=1 stylesheet=1",
+    ],
+    ["a clip whose body never ends", `<video src="/half.mp4"></video>`, "", "none"],
+    ["an image whose body never ends", `<img src="/half.png">`, "1 image", "none"],
+  ])(
+    "stops and counts %s that never arrives on a page with no font",
+    async (_name, body, missing, kinds) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await expect(open(film("", body))).rejects.toMatchObject({
+          name: "PageNotReadyError",
+          message: `A file didn't load, so the export stopped.${missing && ` Still missing: ${missing}.`}`,
+        });
+        const lines = warn.mock.calls.map((call) => String(call[0]));
+        const line = lines.find((text) => text.includes("font wait ran out"));
+        expect(line).toMatch(new RegExp(`; no answer yet: ${kinds}$`));
+      } finally {
+        warn.mockRestore();
+      }
+    },
+    60_000,
+  );
+
+  it("logs only the kinds of the files a page with a loaded font still waits for", async () => {
+    // Guards the count of films captured without a file, and that the render goes on as before.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const late = `<div style="mask-image: url(/never.png?key=hidden)">x</div>`;
+      const opened = await open(film(slowFont("Late", "/late.woff2"), late), fontStates);
+      expect(opened).toEqual({ warnings: [], read: "loaded" });
+      const lines = warn.mock.calls.map((call) => String(call[0]));
+      expect(lines.filter((text) => text.includes("no answer yet"))).toEqual([
+        "[FrameCapture] page ready for capture; no answer yet: image=1",
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  }, 60_000);
 });

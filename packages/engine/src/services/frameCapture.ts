@@ -282,7 +282,7 @@ export interface CaptureSession {
   /** A request of any kind failed or answered HTTP >= 400: a rejected setup after it may not repeat. */
   requestFailed?: boolean;
   /** Requests the page sent that have neither finished nor failed. */
-  requestsInFlight?: Set<unknown>;
+  requestsInFlight?: Set<HTTPRequest>;
   /** How many of the page's requests have finished or failed so far. */
   requestsSettled?: number;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
@@ -2925,11 +2925,14 @@ function recordReadiness(session: CaptureSession, warnings: readonly CaptureWarn
 export class PageNotReadyError extends Error {
   readonly code = "PAGE_ASSET_NOT_READY" as const;
 
-  constructor(what: "font" | "picture", name?: string) {
+  constructor(what: "font" | "picture" | "file", name?: string, missing?: string) {
     const named = terminalText(name ?? "")
       .trim()
       .slice(0, 80);
-    super(`${named ? `The ${what} ${named}` : `A ${what}`} didn't load, so the export stopped.`);
+    super(
+      `${named ? `The ${what} ${named}` : `A ${what}`} didn't load, so the export stopped.` +
+        (missing ? ` Still missing: ${missing}.` : ""),
+    );
     this.name = "PageNotReadyError";
   }
 }
@@ -3257,15 +3260,74 @@ export async function applyVideoMetadataHints(
   );
 }
 
-async function waitForFonts(page: Page, timeoutMs: number): Promise<void> {
+async function waitForFonts(
+  page: Page,
+  timeoutMs: number,
+  requestsInFlight?: ReadonlySet<HTTPRequest>,
+): Promise<void> {
   if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
+  const inFlight = [...(requestsInFlight ?? [])];
   const face = await askPage(page, firstUnloadedFont);
   console.warn(
     terminalText(
-      `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}`,
+      `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}` +
+        (requestsInFlight
+          ? `; no answer yet: ${kindsOf(inFlight.filter(unanswered)) || "none"}`
+          : ""),
     ),
   );
+  // With no font to load, the browser calls its fonts ready only once the page's other files have loaded.
+  const blocking = inFlight.filter((request) => request.resourceType() in LOAD_BLOCKING_KINDS);
+  if (face === null && blocking.length > 0)
+    throw new PageNotReadyError("file", undefined, lateFiles(blocking));
   throw new PageNotReadyError("font", face?.status === "loading" ? face.family : undefined);
+}
+
+/** The kinds of request that hold back the page's load event, as the error counts them. */
+const LOAD_BLOCKING_KINDS: Record<string, string> = {
+  image: "image",
+  media: "audio or video file",
+  stylesheet: "stylesheet",
+  script: "script",
+  font: "font",
+  document: "embedded page",
+};
+
+const unanswered = (request: HTTPRequest) => request.response() === null;
+
+function countByKind(requests: readonly HTTPRequest[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const request of requests) {
+    const kind = request.resourceType();
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * The files the page's load waits for, as `2 images, 1 script`. A media request can stay open once its element
+ * has enough data, so an answered one is not counted.
+ */
+function lateFiles(blocking: readonly HTTPRequest[]): string {
+  const counts = countByKind(
+    blocking.filter((request) => unanswered(request) || request.resourceType() !== "media"),
+  );
+  return Object.entries(LOAD_BLOCKING_KINDS)
+    .flatMap(([kind, name]) => {
+      const count = counts.get(kind);
+      return count ? `${count} ${name}${count === 1 ? "" : "s"}` : [];
+    })
+    .join(", ");
+}
+
+/** Such as `image=2 script=1`: kinds and counts only. */
+function kindsOf(requests: readonly HTTPRequest[]): string {
+  return [...countByKind(requests)].map(([kind, count]) => `${kind}=${count}`).join(" ");
+}
+
+function logUnansweredRequests(session: CaptureSession): void {
+  const kinds = kindsOf([...(session.requestsInFlight ?? [])].filter(unanswered));
+  if (kinds) console.warn(`[FrameCapture] page ready for capture; no answer yet: ${kinds}`);
 }
 
 interface UnloadedFont {
@@ -3512,7 +3574,7 @@ export function recordFailedRequest(
   const resourceType = request.resourceType();
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
-  session.requestsInFlight?.delete(request);
+  session.requestsInFlight?.delete(request as HTTPRequest);
   session.requestsSettled = (session.requestsSettled ?? 0) + 1;
   if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED || isDataRequest(resourceType)) {
     session.requestFailed = true;
@@ -3670,7 +3732,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     appendBrowserDiagnostic(session, text);
   });
 
-  const requestsInFlight = new Set<unknown>();
+  const requestsInFlight = new Set<HTTPRequest>();
   session.requestsInFlight = requestsInFlight;
   const counted = (request: HTTPRequest) => !isBrowsersOwnIconRequest(request, serverUrl);
   page.on("request", (request) => {
@@ -3844,7 +3906,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
           ),
         stopOnUndecoded,
       ),
-      waitForFonts(page, pageReadyTimeout),
+      waitForFonts(page, pageReadyTimeout, session.requestsInFlight),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -3875,6 +3937,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await recordLiveMapWarning(session, page);
 
     await recordSessionInitTelemetry(session, initStart);
+    logUnansweredRequests(session);
 
     // Ground-truth-check the upstream captureBeyondViewport request (see
     // pageContentExceedsCaptureHeight) now that the page is fully settled —
@@ -4006,7 +4069,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
           ),
         stopOnUndecoded,
       ),
-      waitForFonts(page, pageReadyTimeout),
+      waitForFonts(page, pageReadyTimeout, session.requestsInFlight),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -4037,6 +4100,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await recordLiveMapWarning(session, page);
 
     await recordSessionInitTelemetry(session, initStart);
+    logUnansweredRequests(session);
   });
 
   // Stop warmup, then drain the loop in BOTH modes before any further
