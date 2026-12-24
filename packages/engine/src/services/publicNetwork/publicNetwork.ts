@@ -232,7 +232,7 @@ function systemLookupInTurn(host: string, deadline: number): Promise<string[]> {
   return answers;
 }
 
-const SYSTEM_LOOKUP = `require("node:dns").lookup(process.argv[1], { all: true, family: 4 }, (error, answers) =>
+const SYSTEM_LOOKUP = `require("node:dns").lookup(process.argv[2], { all: true, family: 4 }, (error, answers) =>
   error ? process.stderr.write(String(error.code)) : process.stdout.write(JSON.stringify(answers.map((a) => a.address))))`;
 
 const liveLookups = new Set<ChildProcess>();
@@ -249,7 +249,7 @@ export function systemLookupInKillableChild(host: string, timeoutMs: number): Pr
   return new Promise<string[]>((resolve, reject) => {
     const child = execFile(
       process.execPath,
-      ["-e", SYSTEM_LOOKUP, host],
+      ["-", host],
       {
         timeout: Math.max(1, timeoutMs),
         killSignal: "SIGKILL",
@@ -268,6 +268,8 @@ export function systemLookupInKillableChild(host: string, timeoutMs: number): Pr
         }
       },
     );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(SYSTEM_LOOKUP);
     liveLookups.add(child);
     child.once("exit", () => liveLookups.delete(child));
   });

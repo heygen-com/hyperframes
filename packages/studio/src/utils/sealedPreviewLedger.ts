@@ -9,6 +9,7 @@ import {
   previewEditingClient,
   previewFrameOpaque,
 } from "../player/lib/previewChannel";
+import { whilePreviewApplies } from "../player/previewReloading";
 import { studioFileRevision } from "./studioFileVersion";
 import { timelineKeys } from "@hyperframes/core/runtime/soft-reload";
 
@@ -124,13 +125,14 @@ export function sendPreviewWrite<K extends EditingRequestKind>(
   params: EditingParams<K>,
   timeoutMs?: number,
 ) {
-  return previewAnswer(ticket.iframe, kind, params, timeoutMs, () => {
+  const admit = () => {
     const ledger = ledgerOf(ticket.load);
     if (ticket.version < ledger.sentVersion) return false;
     ledger.sentVersion = ticket.version;
     if (ticket.sent.rerun) confirmPreviewRerun(ticket);
     return true;
-  });
+  };
+  return whilePreviewApplies(() => previewAnswer(ticket.iframe, kind, params, timeoutMs, admit));
 }
 
 /** The load now in `iframe` shows the saved file at `revision`: an older write is not sent to it. */

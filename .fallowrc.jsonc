@@ -85,8 +85,11 @@
     "packages/studio-server/src/helpers/subCompositionWorker.dev.mjs",
     // Update/skills cache refresh, spawned detached by path from backgroundChecks.ts.
     "packages/cli/src/backgroundChecksWorker.ts",
+    "packages/cli/src/autoInstall.ts",
     // Parakeet decode worker, spawned by path from whisper/sherpa.ts.
     "packages/cli/src/whisper/sherpaWorker.ts",
+    // Face-detection worker, spawned by path from measure/face.ts.
+    "packages/cli/src/measure/faceWorker.ts",
     // Warm-check client, spawned by path from warmCheck.process.test.ts.
     "packages/cli/src/warmCheckClient.fixture.ts",
     "packages/cli/src/browser/chromeOrphans.fixture.ts",
@@ -105,6 +108,8 @@
     "packages/producer/src/services/__fixtures__/compileWorkerFake.mjs",
     "packages/producer/src/services/__fixtures__/compileWorkerTs.mjs",
     "scripts/**/*.{ts,mjs,js}",
+    // Run by .github/scripts/windows-processes.ps1.
+    ".github/scripts/windows-command-end.mjs",
     "scripts/*/run.mjs",
     // Keyframe UI components — wired dynamically via EaseCurveSection/MotionPanel.
     "packages/studio/src/components/editor/KeyframeDiamond.tsx",

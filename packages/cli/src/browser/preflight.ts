@@ -26,7 +26,7 @@ import {
 import { getFreeDiskMb } from "../telemetry/system.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
-import { processReadArgs } from "../utils/windowsProcesses.js";
+import { windowsFileVersionMajor } from "../utils/windowsFileVersion.js";
 
 export type EnvironmentCheckLevel = "ok" | "warn" | "error";
 
@@ -327,24 +327,6 @@ function chromeLaunchFailureDetails(error: unknown): string {
     .join(", ");
 }
 
-// Windows chrome.exe prints nothing for --version and can exit 21 while rendering fine: read the file's version.
-async function windowsChromeVersionMajor(
-  executablePath: string,
-  signal?: AbortSignal,
-): Promise<number | undefined> {
-  try {
-    const { stdout } = await runCancellableProcess(
-      "powershell.exe",
-      processReadArgs("version", executablePath),
-      { signal, timeoutMs: 10_000, maxBufferBytes: 4 * 1024 },
-    );
-    return extractMajorVersion(stdout);
-  } catch {
-    if (signal?.aborted) signal.throwIfAborted();
-    return undefined;
-  }
-}
-
 async function chromeLaunchOutcome(
   executablePath: string,
   found: EnvironmentCheckOutcome,
@@ -353,7 +335,7 @@ async function chromeLaunchOutcome(
   const libraries = await chromeSharedLibOutcome(executablePath, found, signal);
   if (!libraries.ok) return libraries;
   if (process.platform === "win32") {
-    return { ...found, versionMajor: await windowsChromeVersionMajor(executablePath, signal) };
+    return { ...found, versionMajor: await windowsFileVersionMajor(executablePath) };
   }
   try {
     const { stdout } = await runCancellableProcess(executablePath, ["--version"], {

@@ -7,6 +7,7 @@ import {
   seekGsapTimeline,
 } from "./gsap";
 import { stampAuthoredOrder } from "./gsapAuthoredOrder";
+import { stopPutOffWrites } from "../init";
 import { producerStandIn } from "./gsapStandIn.test-helpers";
 import type { RuntimeTimelineLike } from "../types";
 
@@ -201,6 +202,71 @@ describe("a render that captures frames out of order", () => {
     seek(at + 1 / FPS);
     expect(title).toMatchObject({ visibility: "visible", opacity: 1 });
   });
+
+  type Film = (timeline: gsap.core.Timeline, box: Element) => void;
+  const FILMS: Record<string, Film> = {
+    "an entrance and a later one": (tl, box) =>
+      tl.from(box, { x: 100, duration: 0.8 }, 0).from(box, { x: 300, duration: 0.5 }, 1.2),
+    "two entrances that overlap": (tl, box) =>
+      tl.from(box, { x: 120, duration: 0.8 }, 0.3).from(box, { x: -60, duration: 0.8 }, 0.7),
+    "a fromTo and a later entrance": (tl, box) =>
+      tl
+        .fromTo(box, { x: 120 }, { x: 0, duration: 0.4 }, 0.3)
+        .from(box, { x: -60, duration: 0.5 }, 1.2),
+    "a set and a later entrance": (tl, box) =>
+      tl.set(box, { x: 80 }, 0.6).from(box, { x: -60, duration: 0.5 }, 1.2),
+    "a longer move with a shorter one inside": (tl, box) =>
+      tl.to(box, { x: 120, duration: 1.5 }, 0.3).to(box, { x: 40, duration: 0.5 }, 0.6),
+    "entrances in two nested timelines": (tl, box) =>
+      tl
+        .add(gsap.timeline().from(box, { x: 120, duration: 0.4 }), 0.3)
+        .add(gsap.timeline().from(box, { x: -60, duration: 0.5 }), 1.2),
+    "keyframes and a later entrance": (tl, box) =>
+      tl
+        .to(
+          box,
+          {
+            keyframes: [
+              { x: 100, duration: 0.3 },
+              { x: 20, duration: 0.3 },
+            ],
+          },
+          0.2,
+        )
+        .from(box, { x: 300, duration: 0.5 }, 1.2),
+    "a stagger and a later entrance": (tl, box) =>
+      tl
+        .to([box], { x: 100, duration: 0.4, stagger: 0.1 }, 0.2)
+        .from([box], { x: 300, duration: 0.5, stagger: 0.1 }, 1.2),
+    "steps that add to each other": (tl, box) =>
+      tl.to(box, { x: "+=40", duration: 0.3 }, 0.3).to(box, { x: "+=40", duration: 0.3 }, 1.2),
+  };
+
+  it.each(Object.entries(FILMS))(
+    "gives every frame the same value wherever a worker starts: %s",
+    (_, film) => {
+      const captureFrom = (first: number) => {
+        const box = document.createElement("div");
+        const timeline = gsap.timeline({ paused: true });
+        film(timeline, box);
+        const seek = (frame: number) => {
+          seekGsapTimeline(timeline as never, frame / FPS, true, undefined, FPS);
+          return Number(Number(gsap.getProperty(box, "x")).toFixed(4));
+        };
+        // As the runtime binds a page's timeline: GSAP has not ticked yet, so it puts off its first writes.
+        gsap.ticker.frame++;
+        stopPutOffWrites(timeline as never);
+        timeline.progress(0.0001, true).totalTime(0, false);
+        seek(0);
+        return range(first, FRAMES).map(seek);
+      };
+      const wanted = captureFrom(0);
+      const wrong = range(1, FRAMES).filter(
+        (first) => captureFrom(first).join() !== wanted.slice(first).join(),
+      );
+      expect(wrong).toEqual([]);
+    },
+  );
 
   it("gives every frame the same value when 8 workers each capture every 8th frame", () => {
     for (let worker = 0; worker < 8; worker++) {

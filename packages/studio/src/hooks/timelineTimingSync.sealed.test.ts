@@ -11,6 +11,13 @@ vi.mock("../player/lib/previewChannel", async (importOriginal) => ({
   previewAnswer: previewRequest,
 }));
 
+const readNestedFiles = vi.hoisted(() => vi.fn<() => Promise<Map<string, string>> | null>());
+vi.mock("../utils/gsapSoftReload", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/gsapSoftReload")>()),
+  readNestedFiles,
+}));
+
+import { isPreviewChanging } from "../player/previewReloading";
 import { finishTimelineTimingFallback } from "./timelineTimingSync";
 import { inOrder } from "./sealedTimingQueue";
 import { usePlayerStore } from "../player/store/playerStore";
@@ -57,6 +64,28 @@ it("takes a sealed timing edit's saved clip and film timing to the frame with th
     ],
   ]);
   expect(reloadPreview).not.toHaveBeenCalled();
+});
+
+it("counts as changing while it reads the files a script re-run needs", async () => {
+  previewRequest.mockImplementation(async (_iframe: unknown, kind: string) =>
+    kind === "soft-reload" ? { result: "applied" } : { result: "unchanged" },
+  );
+  let filesRead: (files: Map<string, string>) => void = () => {};
+  readNestedFiles.mockReturnValueOnce(new Promise((resolve) => (filesRead = resolve)));
+  const outcome = { mutated: true, scriptText: script(3), before: file(1), after: file(3) };
+  const finished = finishTimelineTimingFallback({
+    iframe: document.createElement("iframe"),
+    projectId: "p",
+    reloadPreview: vi.fn(),
+    gsapMutation: async () => outcome,
+    onGsapError: vi.fn(),
+    rebindWhenUnmutated: true,
+  });
+  await vi.waitFor(() => expect(readNestedFiles).toHaveBeenCalled());
+  expect(isPreviewChanging()).toBe(true);
+  filesRead(new Map());
+  await finished;
+  await vi.waitFor(() => expect(isPreviewChanging()).toBe(false));
 });
 
 it("a queued rebind takes the playhead the person scrubbed to while it waited", async () => {

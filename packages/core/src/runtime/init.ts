@@ -16,6 +16,7 @@ import {
   parkedTimelineScenes,
   park as parkScene,
   rememberScene,
+  isInScene,
   scenesWanted,
   unpark,
   windowedScenes,
@@ -133,6 +134,7 @@ import { createWaapiAdapter } from "./adapters/waapi";
 import {
   MEDIA_SYNC_TOLERANCE_SECONDS,
   MEDIA_HARD_SYNC_SECONDS,
+  failedToLoad,
   isUnplayable,
   mediaSourceTimeAt,
   primeMediaForLaterStarts,
@@ -532,6 +534,19 @@ function flattenCachedGsapElements(root: ParentNode): void {
     const cache = (el as Element & { _gsap?: { force3D?: boolean | "auto" } })._gsap;
     if (cache?.force3D === "auto") cache.force3D = false;
     if (el.shadowRoot) flattenCachedGsapElements(el.shadowRoot);
+  }
+}
+
+// A put-off (lazy) write lands over an earlier move at the next seek. Building scripts may still measure before it.
+export function stopPutOffWrites(timeline: RuntimeTimelineLike, seen = new Set<unknown>()): void {
+  if (seen.has(timeline)) return;
+  seen.add(timeline);
+  const tweens: unknown = timeline.getChildren?.(true, true, false);
+  if (!Array.isArray(tweens)) return;
+  for (const tween of tweens) {
+    if (tween?.vars) tween.vars.lazy ??= false;
+    const keyframesOrStagger = tween?.timeline;
+    if (keyframesOrStagger) stopPutOffWrites(keyframesOrStagger, seen);
   }
 }
 
@@ -1796,6 +1811,13 @@ export function initSandboxRuntimeModular(): void {
   };
   const resolveRootTimelineFromDocument = (): TimelineResolution => {
     const timelines = (window.__timelines ?? {}) as Record<string, RuntimeTimelineLike | undefined>;
+    for (const timeline of Object.values(timelines)) {
+      try {
+        if (timeline) stopPutOffWrites(timeline);
+      } catch (err) {
+        swallow("runtime.init.site18", err);
+      }
+    }
     // DX fallback (#6): when the root timeline cannot be resolved by id but
     // EXACTLY ONE usable timeline is registered, bind it rather than silently
     // rendering the frozen t=0 DOM. Safe because with a single registered
@@ -3604,7 +3626,9 @@ export function initSandboxRuntimeModular(): void {
         if (
           visibleForLoad(el, time, visibleAt) ||
           (loadsAhead &&
-            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) || hasVisibleVideoPicture(el)))
+            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
+              hasVisibleVideoPicture(el) ||
+              (playerFrame && !failedToLoad(el) && nextTakeClips(time).has(el))))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
@@ -4259,6 +4283,7 @@ export function initSandboxRuntimeModular(): void {
           state.currentTime > lastSyncedMediaTimeSeconds,
         getCompositionDuration: () =>
           getSafeTimelineDurationSeconds(state.capturedTimeline, 0, timingRevision),
+        canonicalFps: state.canonicalFps,
         onElementVolume: (el, _effectiveVolume, authorVolume, clipGain, unfadedVolume) =>
           webAudio.setElementVolume(el, authorVolume, clipGain, unfadedVolume),
         isWebAudioOwned: (el) => webAudio.ownsElement(el) || claimedByParent(el),
@@ -4440,11 +4465,14 @@ export function initSandboxRuntimeModular(): void {
     postRuntimeMessage(timelineMessage(payload));
     if (!assetsReadyStarted) {
       assetsReadyStarted = true;
-      settleFirstFrameCompositionReadiness(document, ({ timedOut }) => {
+      const playsFrom = (time: number) =>
+        time >= clock.getPlayStart() && time < clock.getStopTime() ? time : clock.getPlayStart();
+      const settled = ({ timedOut }: { timedOut: boolean }) => {
         if (state.tornDown) return;
         assetsSettled = true;
         postRuntimeMessage({ source: "hf-preview", type: "assets-ready", timedOut });
-      });
+      };
+      settleFirstFrameCompositionReadiness(document, settled, { playsFrom });
     }
     scheduleRootStageLayoutDiagnostics();
   };
@@ -5284,11 +5312,20 @@ export function initSandboxRuntimeModular(): void {
   // Scenes held mounted whatever the playhead does: Studio's for selecting or editing, the inspector's for a query.
   const holds = new Map<string, Set<string>>();
   let heldScenes = new Set<string>();
+  const sceneOnScreenAt = (time: number, start: number, end: number): boolean =>
+    time - end < 1 / state.canonicalFps &&
+    isClipOnScreenAt(
+      time,
+      start,
+      end,
+      state.canonicalFps,
+      getSafeTimelineDurationSeconds(state.capturedTimeline, 0),
+    );
   moveSceneWindow = (time: number): boolean => {
     if (windowScenes.length === 0 || state.tornDown) return false;
     const parked = (name: string) => parkedNames.has(name);
     const landed = windowScenes.find(
-      ({ name, start, end }) => start <= time && time <= end && parked(name),
+      (scene) => isInScene(scene, time, sceneOnScreenAt) && parked(scene.name),
     );
     if (windowWork) {
       if (landed)
@@ -5298,7 +5335,7 @@ export function initSandboxRuntimeModular(): void {
         );
       return landed !== undefined;
     }
-    const near = scenesWanted(windowScenes, time, clock.isPlaying());
+    const near = scenesWanted(windowScenes, time, clock.isPlaying(), sceneOnScreenAt);
     for (const name of heldScenes) near.add(name);
     const key = [...near].join("\n");
     if (key === windowNear) return landed !== undefined;
@@ -5321,6 +5358,7 @@ export function initSandboxRuntimeModular(): void {
         windowScenes,
         previewSeek?.targetTime ?? state.currentTime,
         clock.isPlaying(),
+        sceneOnScreenAt,
       ).has(name);
     const parkedBeforeStep = parkedNames.size;
     windowWork = (async () => {
@@ -5604,7 +5642,7 @@ export function initSandboxRuntimeModular(): void {
     },
     scenesReadyAt: (time) =>
       !windowScenes.some(
-        ({ name, start, end }) => start <= time && time <= end && parkedNames.has(name),
+        (scene) => isInScene(scene, time, sceneOnScreenAt) && parkedNames.has(scene.name),
       ) &&
       previewVideoClipsAt(time).every(
         ({ el }) => !isVideoElement(el) || el.videoWidth > 0 || isUnplayable(el),
@@ -5625,6 +5663,7 @@ export function initSandboxRuntimeModular(): void {
         playbackRate: state.playbackRate,
         forceSync: true,
         getCompositionDuration: () => getSafeTimelineDurationSeconds(state.capturedTimeline, 0),
+        canonicalFps: state.canonicalFps,
       });
     },
     commit: (time) => {

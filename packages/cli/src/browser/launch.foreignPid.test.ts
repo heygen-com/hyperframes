@@ -1,5 +1,4 @@
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
 import type { Browser } from "puppeteer-core";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -10,7 +9,6 @@ vi.mock("../utils/processTree.js", async (importOriginal) => ({
 }));
 
 import { closeManagedBrowser } from "./launch.js";
-import { watchChromeTree } from "./windowsChromeWatchdog.js";
 
 const platform = process.platform;
 afterEach(() => Object.defineProperty(process, "platform", { value: platform }));
@@ -23,7 +21,7 @@ const handedPid = () =>
     kill: () => true,
   });
 
-it("on Windows, a forced close or a watchdog ends only a process the CLI started, never a pid it was handed", async () => {
+it("on Windows, a forced close ends only a process the CLI started, never a pid it was handed", async () => {
   Object.defineProperty(process, "platform", { value: "win32" });
   const child = handedPid();
   const browser = {
@@ -34,5 +32,4 @@ it("on Windows, a forced close or a watchdog ends only a process the CLI started
     "Browser process did not exit after forced shutdown.",
   );
   expect(treeEnds).not.toHaveBeenCalled();
-  expect(watchChromeTree(handedPid() as unknown as ChildProcess)).toBeUndefined();
 });

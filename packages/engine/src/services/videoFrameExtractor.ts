@@ -2222,19 +2222,11 @@ export async function resolveFinalFrameExtractionWindow(
 ): Promise<TimelineExtractionWindow> {
   if (!window.ensureFinalFrame) return window;
   const playableDuration = resolvePlayableVideoDuration(metadata);
-  const videoStreamLead = metadata.videoStreamLeadSeconds ?? 0;
   const lastInstantTheBrowserPlays = playableDuration - FINAL_FRAME_LOGICAL_DURATION_SECONDS;
   const finalFrameTimestamp = Math.min(
     lastInstantTheBrowserPlays,
     videoStartOnMediaTimeline(metadata) +
-      (await extractFinalVideoFrameTimestamp(
-        videoPath,
-        {
-          videoStreamDurationSeconds: playableDuration - videoStreamLead,
-          videoStreamStartSeconds: metadata.videoStreamStartSeconds,
-        },
-        signal,
-      )),
+      (await extractFinalVideoFrameTimestamp(videoPath, metadata, signal)),
   );
   if (window.mediaStart < finalFrameTimestamp - 1e-9) return window;
 
