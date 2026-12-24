@@ -643,6 +643,41 @@ it("a file that has just arrived whole and is not opened yet is not fetched agai
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+it("the film stands still from the wait until the clip it asked for can play", () => {
+  const { load, network, voiceReady, states, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
+  playFor(0.4);
+  const stoodAt = window.__player!.getTime();
+  const wentOn = () => states.filter(({ isPlaying, buffering }) => isPlaying && !buffering).length;
+  const before = wentOn();
+  // A browser calls the clip refused while load() runs, and loading right after.
+  load.mockImplementation(() => {
+    const askedAt = performance.now();
+    Object.defineProperty(network, "value", {
+      get: () =>
+        performance.now() === askedAt
+          ? HTMLMediaElement.NETWORK_NO_SOURCE
+          : HTMLMediaElement.NETWORK_LOADING,
+    });
+  });
+  playFor(3);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(window.__player!.getTime()).toBe(stoodAt);
+  expect(wentOn()).toBe(before);
+  voiceReady.value = 4;
+  playFor(0.2);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("two short rests around a load do not add up to a clip that was let go", () => {
+  const { load, network, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
+  playFor(0.3);
+  network.value = HTMLMediaElement.NETWORK_LOADING;
+  playFor(2);
+  network.value = HTMLMediaElement.NETWORK_IDLE;
+  playFor(0.3);
+  expect(load).not.toHaveBeenCalled();
+});
+
 it("a clip that has its length and no picture yet is not asked to load", () => {
   const { load, voiceReady, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
   voiceReady.value = 1;

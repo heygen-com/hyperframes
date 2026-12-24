@@ -7265,10 +7265,7 @@ export function initSandboxRuntimeModular(): void {
       // After media sync, so a clip that just fell due was asked to play, and fetch, before it holds.
       waitAgainForClipsThatCanPlay();
       const notReady = mediaNotReadyAt(state.currentTime);
-      for (const el of notReady) {
-        loadIfLetGo(el);
-        wakeIfSuspended(el);
-      }
+      for (const el of notReady) wakeIfSuspended(el);
       if (clock.isPlaying() && notReady.length > 0) {
         bufferingFor = notReady;
         haltPlayback(true);
@@ -7277,6 +7274,8 @@ export function initSandboxRuntimeModular(): void {
       } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();
       }
+      // Last: right after load() a clip reads as refused, and the film would go on for one frame.
+      for (const el of notReady) loadIfLetGo(el);
       if (clock.isPlaying()) revealBacking.filmRunsOn();
       postState(false);
     } finally {
