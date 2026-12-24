@@ -10,7 +10,7 @@ const telemetry = vi.hoisted(() => ({
 vi.mock("../telemetry/client.js", () => telemetry);
 
 describe("events", () => {
-  it("queues the event, then hands it to the detached sender without waiting on the network", async () => {
+  it("queues the event, then sends it", async () => {
     telemetry.trackEvent.mockImplementation(() => order.push("track"));
     telemetry.sendThenExit.mockImplementation(() => order.push("sendThenExit"));
     const { default: events } = await import("./events.js");
