@@ -386,6 +386,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
     compiledDir: join(workDir, "compiled"),
     composition,
     urlByAbsentLocalPath: input.urlByAbsentLocalPath,
+    log,
     signal: abortSignal,
   });
   assertNotAborted();

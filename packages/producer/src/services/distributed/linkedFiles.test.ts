@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { serveFileByRange } from "../../__test_utils__/serveFileByRange.js";
 import { MissingFileRequests } from "./linkedFiles.js";
 import {
   isPlanV2DeferredSourceArtifact,
@@ -40,6 +41,7 @@ beforeAll(() => {
     encode(name, h264, ["-metadata", `title=${name}`]);
   const sound = ["-f", "lavfi", "-i", "sine=duration=3", "-c:a", "aac", join(root, "voice.mp4")];
   if (spawnSync(FFMPEG, sound, { stdio: "pipe" }).status !== 0) throw new Error("no voice.mp4");
+  encode("mute.mp4", h264, ["-an"]);
   encode("hdr.mp4", [
     ...["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params"],
     "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
@@ -112,9 +114,11 @@ const LATE_REQUEST = `<script>(function look() {
   else requestAnimationFrame(look);
 })()</script>`;
 
-async function renderFirstChunk(dir: string) {
+async function renderFirstChunk(dir: string, remoteSources: Record<string, string> = {}) {
   const chunk = join(dir, "chunk");
-  materializePlanV2Target(join(dir, "v2"), { role: "chunk", chunkIndex: 0 }, chunk);
+  materializePlanV2Target(join(dir, "v2"), { role: "chunk", chunkIndex: 0 }, chunk, {
+    remoteSources,
+  });
   return renderChunk(chunk, 0, join(dir, "out.mp4")).catch((error: unknown) => error);
 }
 
@@ -147,6 +151,33 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
       const { dir, manifest } = await plan(body, linked, true, linked.length ? [] : ["voice.mp4"]);
       expect(manifest.artifacts.some(({ path }) => path.startsWith("audio"))).toBe(sounds);
       expect(await renderFirstChunk(dir)).toMatchObject({ framesEncoded: 90 });
+    },
+    60_000,
+  );
+
+  // Guards a film against its silent clips: an audio element on one has nothing to play, and the picture still renders.
+  // fails without the fix: ASSET_MEDIA_TYPE_MISMATCH, linked and packed alike.
+  it.each([
+    ["linked", true, `data-duration="3"`, VIDEO("mute.mp4")],
+    ["linked, with no length given", true, "", VIDEO("mute.mp4")],
+    ["linked, with no length given and no picture shown", true, "", ""],
+    ["packed", false, `data-duration="3"`, VIDEO("mute.mp4")],
+    ["packed, with no length given", false, "", VIDEO("mute.mp4")],
+  ])(
+    "renders a clip without sound under an audio element, %s",
+    async (_what, linked, length, video) => {
+      const body = `${video}<audio id="a" src="mute.mp4" data-start="0" ${length}></audio>`;
+      const { dir, manifest } = await plan(
+        body,
+        linked ? ["mute.mp4"] : [],
+        true,
+        linked ? [] : ["mute.mp4"],
+      );
+      expect(manifest.artifacts.some(({ path }) => path.startsWith("audio"))).toBe(false);
+      const server = await serveFileByRange(join(root, "mute.mp4"));
+      const shown = linked && video ? { "compiled/mute.mp4": server.url } : {};
+      const chunk = await renderFirstChunk(dir, shown).finally(server.close);
+      expect(chunk).toMatchObject({ framesEncoded: 90 });
     },
     60_000,
   );
