@@ -1892,12 +1892,22 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(old.map(pictureOf)).toEqual([false, false]);
   });
 
-  it("pins the old picture where it stood when its video is part of the page's flow", async () => {
-    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(40);
+  it("pins every old picture where it stood when its video is part of the page's flow", async () => {
+    const placeWhileBothAreHeld = (px: number) =>
+      function (this: HTMLElement) {
+        const held = document.querySelectorAll("[data-hf-seek-video]").length;
+        return this instanceof HTMLCanvasElement && held === 2 ? px : px + 5;
+      };
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
+      placeWhileBothAreHeld(40),
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(
+      placeWhileBothAreHeld(20),
+    );
     const { old } = await cutToNext("relative");
     for (const { video } of old) {
-      const picture = video.previousElementSibling as HTMLCanvasElement;
-      expect([picture.style.position, picture.style.top]).toEqual(["absolute", "40px"]);
+      const { position, top, left } = (video.previousElementSibling as HTMLCanvasElement).style;
+      expect([position, top, left]).toEqual(["absolute", "40px", "20px"]);
     }
   });
 

@@ -249,9 +249,11 @@ function pinAt(canvas: HTMLCanvasElement, left: number, top: number): void {
   canvas.style.margin = "0";
 }
 
-export function takeOutOfFlow(canvas: HTMLCanvasElement): void {
-  if (canvas.style.position === "absolute" || canvas.style.position === "fixed") return;
-  pinAt(canvas, canvas.offsetLeft, canvas.offsetTop);
+export function takeOutOfFlow(canvases: HTMLCanvasElement[]): void {
+  const places = canvases
+    .filter(({ style }) => style.position !== "absolute" && style.position !== "fixed")
+    .map((canvas) => ({ canvas, left: canvas.offsetLeft, top: canvas.offsetTop }));
+  for (const { canvas, left, top } of places) pinAt(canvas, left, top);
 }
 
 function positionFrame(

@@ -122,11 +122,10 @@ function holdVideoFrames(videos: HTMLVideoElement[], borrow?: BorrowPicture): Re
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return (leaving) => {
     const left: ReleasePicture[] = [];
-    for (const { video, canvas, showVideo, dropPicture } of held) {
-      if (leaving?.(video)) {
-        takeOutOfFlow(canvas);
-        left.push(dropPicture);
-      } else dropPicture();
+    takeOutOfFlow(held.filter(({ video }) => leaving?.(video)).map(({ canvas }) => canvas));
+    for (const { video, showVideo, dropPicture } of held) {
+      if (leaving?.(video)) left.push(dropPicture);
+      else dropPicture();
       showVideo();
     }
     document.documentElement.removeAttribute(PREVIEW_SEEK_HOLD_ATTR);
