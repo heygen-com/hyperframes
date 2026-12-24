@@ -17,7 +17,7 @@ const R=[];const line=(n,name,ok,msg)=>{R.push([n,name,ok,msg]);console.log(`${S
 // 1 + 2: text boxes every 0.25 s
 let worstGap=1e9,worstGapAt="",minSize=1e9,minSizeTxt="",worstMargin=1e9,maxY=0,hits={};
 for(let t=0;t<DUR;t+=0.25){await seek(t);const tb=await p.evaluate(()=>(window.__TB||[]).map(r=>({...r})));
- for(const r of tb){const h=r.y1-r.y0;if(!/\//.test(r.s)&&h>70&&r.s.includes(" ")){const c=(r.y0+r.y1)/2,nh=h/2.2*1.15;r.y0=c-nh/2;r.y1=c+nh/2}}   // composite expression boxes are padded 2.2x for fractions; shrink the ones without a fraction
+ for(const r of tb){if(r.ex){const h=r.y1-r.y0,c=(r.y0+r.y1)/2,nh=h/1.8*1.15;r.y0=c-nh/2;r.y1=c+nh/2}}   // expr() boxes are recorded 1.8x the font size tall (room for fractions)
  for(const r of tb){const m=Math.min(r.x0,1080-r.x1);if(m<worstMargin)worstMargin=m;if(r.y1>maxY)maxY=r.y1;const h=r.y1-r.y0;if(h<minSize&&r.s&&r.s.trim().length>0&&!/^[+−]$/.test(r.s.trim())&&!/MAE\.Academy/.test(r.s)){minSize=h;minSizeTxt=`"${r.s.slice(0,24)}" at t=${t}`}}
  for(let i=0;i<tb.length;i++)for(let j=i+1;j<tb.length;j++){const A=tb[i],B=tb[j];const xo=Math.min(A.x1,B.x1)-Math.max(A.x0,B.x0);if(xo<=2)continue;const gap=Math.max(A.y0,B.y0)-Math.min(A.y1,B.y1);const inside=(P,Q)=>P.x0>=Q.x0-8&&P.x1<=Q.x1+8&&P.y0>=Q.y0-10&&P.y1<=Q.y1+10;if(inside(A,B)||inside(B,A))continue;if(Math.abs((A.x0+A.x1)/2-(B.x0+B.x1)/2)<6&&gap>=0)continue;   // numerator and denominator of one fraction (the bar sits between them)
 if(gap<24&&A.s!==B.s&&!/MAE\.Academy/.test(A.s+B.s)){const key=A.s.slice(0,14)+"|"+B.s.slice(0,14);(hits[key]=hits[key]||[]).push([t,gap])}}}

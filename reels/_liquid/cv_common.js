@@ -72,6 +72,7 @@ function CV(opt) {
       x += w + gap;
     });
     rec(items.map((it) => (typeof it === "string" ? it : it.f.join("/"))).join(" "), (o.align === "left" ? cx + total / 2 : cx), cy, total, size * 2 * 0.9);
+    TB[TB.length - 1].ex = true;
     return total;
   }
   // ---- header (opening punch: big in frame 0, settles in 0.4 s, swells back at the end of the loop so the seam is closed)
