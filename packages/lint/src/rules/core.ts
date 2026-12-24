@@ -43,6 +43,12 @@ const SCRIPT_SYNTAX_EXEMPT_TYPES = new Set([
 
 const END_TAG_PATTERN = /<\/(div|section|main|article|template|svg|g)(?=[\s/>])/gi;
 const RAW_TEXT_ELEMENTS = new Set(["script", "style", "textarea", "title"]);
+// A browser ignores an end tag that would have to close one of these on the way.
+const SCOPE_BOUNDARIES = new Set(
+  "applet caption html table td th marquee object template mi mo mn ms mtext annotation-xml foreignobject desc title".split(
+    " ",
+  ),
+);
 
 function findExtraEndTags(source: string, tags: readonly OpenTag[]): Map<string, number[]> {
   // closeIndex can sit on the previous end tag's `>` when that tag had a space before it.
@@ -63,6 +69,24 @@ function findExtraEndTags(source: string, tags: readonly OpenTag[]): Map<string,
     extra.set(tagName, [...(extra.get(tagName) ?? []), index]);
   }
   return extra;
+}
+
+function dropIgnoredRootClose(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null,
+  extra: Map<string, number[]>,
+): boolean {
+  const rootEnd = rootTag?.closeIndex;
+  if (rootTag === null || rootEnd === undefined) return false;
+  const swept = tags.filter((tag) => tag.index > rootTag.index && tag.closeIndex === rootEnd);
+  if (!swept.some((tag) => SCOPE_BOUNDARIES.has(tag.name))) return false;
+  for (const { name } of swept) {
+    const at = extra.get(name) ?? [];
+    const own = at.findIndex((index) => index > rootEnd);
+    if (own >= 0) at.splice(own, 1);
+    if (at.length === 0) extra.delete(name);
+  }
+  return true;
 }
 
 /** Timed elements after the root's end that an extra end tag of the root's own name explains. */
@@ -860,8 +884,9 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
     // A swallowed tag is unclosed_tag_swallowed_element's finding.
     if (tags.some((tag) => hasUnquotedLessThan(tag.attrs))) return [];
     const extra = findExtraEndTags(source, tags);
+    const ignored = dropIgnoredRootClose(tags, rootTag, extra);
     if (extra.size === 0) return [];
-    const expelled = findExpelledTimedElements(tags, rootTag, extra);
+    const expelled = ignored ? [] : findExpelledTimedElements(tags, rootTag, extra);
     const counts = [...extra].map(
       ([name, at]) => `${at.length} </${name}> with no opening <${name}>`,
     );

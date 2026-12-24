@@ -1778,6 +1778,13 @@ describe("core rules", () => {
       ]);
     });
 
+    it("only warns when a browser ignores the stray tag, as inside a <template>", async () => {
+      const inside = '<template><div></div></div></template><div data-start="0"></div>';
+      expect(await lintExtra(inside)).toMatchObject([
+        { severity: "warning", message: "This file has 1 </div> with no opening <div>." },
+      ]);
+    });
+
     it("ignores closing tags in comments, scripts, styles, attributes and raw text", async () => {
       const hidden = `<!-- </div> --><script>const s = "</div>";</script><style>/* </div> */</style>
         <p title="</div>"></p><textarea></div></textarea>`;
