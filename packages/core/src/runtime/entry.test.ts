@@ -1055,6 +1055,29 @@ describe("runtime entry", () => {
       },
     );
 
+    it("a jump back to a clip written last in the page gives it the line before the later ones ask", async () => {
+      spyLoad();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "20", "40", "50", "0");
+      const [later, , far, now] = clips;
+      for (const [i, clip] of clips.entries()) {
+        clip!.setAttribute("src", `/clip-${i}.mp4`);
+        clip!.dataset.duration = clip === now ? "14" : "5";
+      }
+      window.__timelines = { main: pausedTimeline(55) };
+      Object.defineProperty(now!, "videoWidth", { value: 1280 });
+      downloading(now!);
+      await evaluateRuntime();
+      expect(armed(later!)).toEqual([false]);
+      window.__player?.seek(51);
+      setLoading(far!, 4, HTMLMediaElement.NETWORK_IDLE);
+      shows(far!);
+      setLoading(now!, 1, HTMLMediaElement.NETWORK_LOADING);
+      window.__player?.seek(1);
+      shows(now!);
+      expect(armed(now!, later!)).toEqual([true, false]);
+    });
+
     it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
       spyLoad();
       stubPlayback();

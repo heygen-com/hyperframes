@@ -3767,6 +3767,8 @@ export function initSandboxRuntimeModular(): void {
     !getPausedVideoFrame(el);
   const moveMediaWindow = (time: number, clips: RuntimeMediaClip[]) =>
     withTimingResolver(() => {
+      // Before any later clip asks, wherever it stands in the page.
+      for (const { el } of clips) takeTheLine(el);
       const visibleAt = timedVisibilityAt();
       for (const el of metadataBoundMedia) armedFrom.delete(el);
       for (const el of metadataBoundMedia) {
