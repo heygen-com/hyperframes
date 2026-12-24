@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  statSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -43,8 +44,10 @@ it("rewrites the file on each heartbeat, so a removed file comes back", async ()
   registerRunningCli(join(dir, "running"), 20);
   const file = join(dir, "running", String(process.pid));
   unlinkSync(file);
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  expect(existsSync(file)).toBe(true);
+  await expect.poll(() => runningCliStart(process.pid, join(dir, "running"))).toBeTruthy();
+  utimesSync(file, new Date(0), new Date(0));
+  await expect.poll(() => statSync(file).mtimeMs).toBeGreaterThan(0);
+  expect(runningCliStart(process.pid, join(dir, "running"))).toMatch(/^started [\d.]+$/);
 
   for (const listener of process.listeners("exit").filter((l) => !before.includes(l))) {
     listener(0);

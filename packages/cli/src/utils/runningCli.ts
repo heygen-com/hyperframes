@@ -1,11 +1,13 @@
 import {
-  existsSync,
+  closeSync,
+  constants,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   statSync,
   unlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -52,20 +54,28 @@ const STARTED = `started ${performance.timeOrigin}`;
 
 /** When the CLI process `pid` started, as it says itself; null for any other process. */
 export function runningCliStart(pid: number, dir: string = runningDir()): string | null {
+  let file: number | undefined;
   try {
-    const file = join(dir, String(pid));
-    const beating = Date.now() - statSync(file).mtimeMs <= 3 * RUNNING_HEARTBEAT_MS;
+    file = openSync(join(dir, String(pid)), "r");
+    const beating = Date.now() - fstatSync(file).mtimeMs <= 3 * RUNNING_HEARTBEAT_MS;
     const start = readFileSync(file, "utf8");
     return beating && isAlive(pid) && start.startsWith("started ") ? start : null;
   } catch {
     return null;
+  } finally {
+    if (file !== undefined) closeSync(file);
   }
 }
 
+/** Writes the same words over themselves, never an empty file first: another process may read it at any time. */
 function beat(dir: string, file: string): void {
-  if (existsSync(file)) return utimesSync(file, new Date(), new Date());
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(file, STARTED, { mode: 0o600 });
+  const own = openSync(file, constants.O_WRONLY | constants.O_CREAT, 0o600);
+  try {
+    writeFileSync(own, STARTED);
+  } finally {
+    closeSync(own);
+  }
 }
 
 let registered = false;
