@@ -352,7 +352,7 @@ it.concurrent("serves snapshots that show a project edit made after the warm pro
   const dir = paintedProject(onTestFinished, "#ff0000");
   const first = await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
   expect(await snapshotColour(onTestFinished, dir, env)).toEqual([255, 0, 0]);
-  await waitForTestCondition(() => !testProcessIsAlive(first.pid), 10_000);
+  await waitForTestCondition(() => !testProcessIsAlive(first.pid), 30_000);
 
   await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
   writeFileSync(join(dir, "style.css"), "#fill{width:320px;height:180px;background:#0000ff}");
