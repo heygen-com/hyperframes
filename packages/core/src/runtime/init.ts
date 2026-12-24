@@ -3632,6 +3632,8 @@ export function initSandboxRuntimeModular(): void {
       }
       for (const { el } of clips) {
         cancelPlaybackStart(el);
+        // Prepared anew if a newer seek leaves it ahead of the playhead after all.
+        approachingMedia.delete(el);
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
       }
     });

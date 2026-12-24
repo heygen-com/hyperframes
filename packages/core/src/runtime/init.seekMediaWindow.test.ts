@@ -364,3 +364,30 @@ it("does not rewind a clip that a jump back hid once the next seek is on its way
   expect(plate!.video.currentTime).toBeCloseTo(2, 2);
   matte!.land();
 });
+
+// fails without forgetting that the clip was approaching: it kept the picture the first jump left it on.
+it("rewinds a clip after all when the seek onto it is given up for one before it", async () => {
+  const { at } = film([0, 5]);
+  for (const clip of at(5)) clip.finishLoad();
+  const settle = async (seconds: number, start: number) => {
+    const landed = window.__player!.seek(seconds);
+    for (const clip of at(start)) clip.finishLoad();
+    for (const clip of at(start)) clip.land();
+    await landed;
+  };
+  await settle(6, 5);
+  const frames: FrameRequestCallback[] = [];
+  vi.mocked(window.requestAnimationFrame).mockImplementation((run) => frames.push(run));
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames[id - 1] = () => {};
+  });
+  await settle(1, 0);
+  void window.__player!.seek(7);
+  at(5)[0]!.land();
+  const back = window.__player!.seek(2);
+  for (const clip of [...at(5), ...at(0)]) clip.land();
+  await back;
+  for (let drawn = 0, i = 0; drawn < 3; drawn++)
+    for (const until = frames.length; i < until; i++) frames[i]!(0);
+  expect(at(5).map(({ video }) => Math.round(video.currentTime))).toEqual([0, 0]);
+});
