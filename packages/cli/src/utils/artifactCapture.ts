@@ -1,5 +1,6 @@
 import { HistoryBusyError, beginArtifactCapture } from "@hyperframes/studio-server/history";
 import { OUTLASTS_THE_READER, historyDeps, withOwner } from "./historyOwner.js";
+import { readersRestWhileThisRuns } from "./startLeftReader.js";
 
 function unlessAnotherProcessKeepsTheHistory(error: unknown): void {
   if (!(error instanceof HistoryBusyError)) throw error;
@@ -21,6 +22,7 @@ export async function captureArtifactRevision(projectDir: string) {
       (owner) => owner.checkpoint(),
       OUTLASTS_THE_READER,
     ).catch(unlessAnotherProcessKeepsTheHistory);
+    await readersRestWhileThisRuns(projectDir, historyDeps.historyRoot).catch(() => undefined);
     return await beginArtifactCapture(projectDir, historyDeps.historyRoot, left ?? []);
   } finally {
     clearTimeout(notice);

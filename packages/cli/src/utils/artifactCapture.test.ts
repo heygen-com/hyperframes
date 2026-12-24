@@ -23,7 +23,7 @@ import {
   openProjectHistory,
   type StudioApiAdapter,
 } from "@hyperframes/studio-server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import {
@@ -34,14 +34,17 @@ import {
 import { captureArtifactRevision } from "./artifactCapture.js";
 import { historyDeps, withOwner, writeTurn } from "./historyOwner.js";
 import { readLeftFiles } from "./readLeftFiles.js";
-import { commandStarts, mayLeaveReader } from "./startLeftReader.js";
+import { commandStarts, commandsStillRun, mayLeaveReader } from "./startLeftReader.js";
 import { consumeCommandResult } from "./commandResult.js";
 import check from "../commands/check.js";
 const roots: string[] = [];
 const originalRoot = historyDeps.historyRoot;
 const originalFindServer = historyDeps.findServer;
 const originalStartLeftReader = historyDeps.startLeftReader;
+// In CI no command leaves a reader. Set here, or this process would count as a command until the file ends.
+beforeEach(() => void vi.stubEnv("CI", "1"));
 afterEach(() => {
+  vi.unstubAllEnvs();
   historyDeps.historyRoot = originalRoot;
   historyDeps.findServer = originalFindServer;
   historyDeps.startLeftReader = originalStartLeftReader;
@@ -161,6 +164,43 @@ it("rests until every command that left files is over, also when one that began 
   await reading;
   expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
 });
+it.skipIf(process.platform === "win32")(
+  "counts a command that leaves no file, until it is over",
+  async () => {
+    const f = await leftFilm({});
+    vi.stubEnv("CI", "");
+    vi.stubEnv("HYPERFRAMES_NO_WARM_CHECK", "");
+    const atExit = process.listeners("exit");
+    expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
+    const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
+    expect(f.asked).toEqual([]);
+    expect(commandsStillRun(home)()).toBe(true);
+    const added = process.listeners("exit").filter((listener) => !atExit.includes(listener));
+    for (const listener of added) {
+      process.off("exit", listener);
+      listener(0);
+    }
+    expect(commandsStillRun(home)()).toBe(false);
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "does not take another process under a killed command's number for that command",
+  async () => {
+    const f = await leftFilm({});
+    const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
+    const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    onTestFinished(() => void other.kill());
+    commandStarts(home, other.pid);
+    expect(commandsStillRun(home)()).toBe(true);
+    const file = join(home, "commands", String(other.pid));
+    writeFileSync(file, `${readFileSync(file, "utf8")}0`);
+    expect(commandsStillRun(home)()).toBe(false);
+    commandStarts(home)();
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, "");
+    expect(commandsStillRun(home)()).toBe(true);
+  },
+);
 it("reads nothing while an agent's turn is open, and leaves the turn whole", async () => {
   const f = await leftFilm({ "a.mp4": LARGE });
   const who = { kind: "agent", name: "bot" } as const;
@@ -207,7 +247,6 @@ it("leaves no process behind on Windows", () => {
   expect([mayLeaveReader("win32"), mayLeaveReader("darwin")]).toEqual([false, true]);
   vi.stubEnv("HYPERFRAMES_NO_WARM_CHECK", "1");
   expect(mayLeaveReader("darwin")).toBe(false);
-  vi.unstubAllEnvs();
 });
 it("does not assign results when inputs change during capture", async () => {
   const f = await fixture();

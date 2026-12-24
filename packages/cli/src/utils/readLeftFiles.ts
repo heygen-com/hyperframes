@@ -9,14 +9,16 @@ import {
   takeHistoryOwnership,
 } from "@hyperframes/studio-server/history";
 import { historyDeps, readTurn, withOwner } from "./historyOwner.js";
-import { commandStillRuns } from "./startLeftReader.js";
+import { commandsStillRun } from "./startLeftReader.js";
 
 const LOOK_EVERY_MS = 250;
 const READS_AT_MOST_MS = 30 * 60_000;
 const FILES_HASHES_ONLY = { readsAtMostBytes: 0 };
 
-const commandUses = async (home: string) =>
-  commandStillRuns(home) || (await liveHolder(home)) !== null;
+function commandsUse(home: string): () => Promise<boolean> {
+  const stillRun = commandsStillRun(home);
+  return async () => stillRun() || (await liveHolder(home)) !== null;
+}
 
 /** Lets the caller go on once no command runs, looking at most every LOOK_EVERY_MS. */
 function whileNoCommandRuns(isCommandRunning: () => Promise<boolean>): () => Promise<void> {
@@ -52,7 +54,7 @@ async function readEach(projectDir: string, home: string, mayGoOn: () => Promise
 /** Reads the large files the last commands left; one reader per project, and it rests while a command runs. */
 export async function readLeftFiles(
   projectDir: string,
-  isCommandRunning = commandUses,
+  isCommandRunning?: () => Promise<boolean>,
 ): Promise<void> {
   const home = await recordedHistoryDir(projectDir, historyDeps.historyRoot);
   if (!home) return;
@@ -62,11 +64,7 @@ export async function readLeftFiles(
   });
   if (!release) return;
   try {
-    await readEach(
-      projectDir,
-      home,
-      whileNoCommandRuns(() => isCommandRunning(home)),
-    );
+    await readEach(projectDir, home, whileNoCommandRuns(isCommandRunning ?? commandsUse(home)));
   } finally {
     await release();
   }
