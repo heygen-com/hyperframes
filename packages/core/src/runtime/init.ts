@@ -3388,6 +3388,7 @@ export function initSandboxRuntimeModular(): void {
       () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),
     );
   };
+  // Moved in the step that hides it, a video can show its new picture before the screen gets the hiding.
   const prepareOnceHidingIsPainted = (el: HTMLVideoElement) => {
     if (!loadsAhead || window.__HF_EXPORT_RENDER_SEEK_CONFIG) return;
     const hiding = {};

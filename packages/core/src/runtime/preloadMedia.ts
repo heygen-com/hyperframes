@@ -78,10 +78,6 @@ function cancelPlaybackStart(media: HTMLMediaElement): void {
   pendingPlaybackStart.get(media)?.();
 }
 
-/**
- * Videos whose hiding is not on screen yet, each with the hide it waits for. Moved in the step that hides it, a video
- * can show the picture it moves to: the screen gets that before the hiding.
- */
 export const hidingNotPainted = new WeakMap<HTMLMediaElement, object>();
 
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
