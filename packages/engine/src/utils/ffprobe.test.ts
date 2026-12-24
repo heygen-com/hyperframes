@@ -695,8 +695,8 @@ describe("probeMediaProfile", () => {
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
     const { probeMediaProfile } = await import("./ffprobe.js");
-    const none = await probeMediaProfile("https://media.example/silent");
-    const unreadable = await probeMediaProfile("https://media.example/spatial");
+    const none = await probeMediaProfile("http://media.example/silent");
+    const unreadable = await probeMediaProfile("http://media.example/spatial");
     expect([none.hasAudioStream, none.hasUndecodableAudio]).toEqual([false, undefined]);
     expect([unreadable.hasAudioStream, unreadable.hasUndecodableAudio]).toEqual([false, true]);
   });
