@@ -18,17 +18,19 @@ export const stopRenderCommand = (pid: number): string =>
     ? `taskkill ${windowsProcessTreeKillArgs(pid).join(" ")}`
     : `kill ${pid}`;
 
-type Exit = { code: number | null; signal: string | null };
+type Exit = { code: number | null; signal: string | null; stoppedBy?: NodeJS.Signals };
 
 /** How the child ended within the wait, or null while it still runs. */
 function earlyExit(child: ChildProcess, waitMs: number): Promise<Exit | null> {
+  let stoppedBy: NodeJS.Signals | undefined;
   return new Promise((resolve, reject) => {
     const release = () => {
       clearTimeout(timer);
       process.off("SIGINT", stop).off("SIGTERM", stop);
     };
     // Nobody knows the process id yet, so Ctrl+C here has to stop the render too.
-    const stop = () => {
+    const stop = (signal: NodeJS.Signals) => {
+      stoppedBy = signal;
       clearTimeout(timer);
       if (process.platform === "win32" && child.pid) {
         void terminateProcessTree(child.pid, { child }).catch(() => undefined);
@@ -44,7 +46,7 @@ function earlyExit(child: ChildProcess, waitMs: number): Promise<Exit | null> {
       release();
       reject(error);
     });
-    child.once("exit", (code, signal) => settle({ code, signal }));
+    child.once("exit", (code, signal) => settle({ code, signal, stoppedBy }));
   });
 }
 
@@ -52,6 +54,7 @@ function earlyExit(child: ChildProcess, waitMs: number): Promise<Exit | null> {
 export async function startBackgroundRender(
   argv: string[],
   projectDir: string,
+  startedAt = new Date(),
   waitMs = 3_000,
 ): Promise<{ pid: number; logPath: string; finished: boolean }> {
   const folder = recordFolder(projectDir, "renders");
@@ -60,7 +63,8 @@ export async function startBackgroundRender(
       `Its log needs the folder ${join(projectDir, ".hyperframes", "renders")}, which is a link, a file or not writable`,
     );
   }
-  const logPath = join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}.log`);
+  const logTime = startedAt.toISOString().replace(/[:.]/g, "-");
+  const logPath = join(folder, `${logTime}-${process.pid}.log`);
   const logFd = openSync(logPath, "ax", 0o600);
   let child: ChildProcess;
   try {
@@ -68,7 +72,11 @@ export async function startBackgroundRender(
       detached: true,
       windowsHide: true,
       stdio: ["ignore", logFd, logFd],
-      env: { ...projectEnvForChild(), HYPERFRAMES_RENDER_DETACHED: "1" },
+      env: {
+        ...projectEnvForChild(),
+        HYPERFRAMES_RENDER_DETACHED: "1",
+        HYPERFRAMES_RENDER_STARTED_AT: String(startedAt.getTime()),
+      },
     });
     // The launcher may be killed before it prints this.
     if (child.pid)
@@ -77,6 +85,12 @@ export async function startBackgroundRender(
     closeSync(logFd);
   }
   const exit = await earlyExit(child, waitMs);
+  if (exit?.stoppedBy && exit.code !== 0) {
+    throw new CliRuntimeError(`The render was stopped; see ${logPath}`, {
+      exitCode: exit.stoppedBy === "SIGINT" ? 130 : 143,
+      code: "background_render_stopped",
+    });
+  }
   if (!child.pid || (exit && exit.code !== 0)) {
     const how = exit?.signal ? `signal ${exit.signal}` : `exit code ${exit?.code}`;
     throw new CliRuntimeError(

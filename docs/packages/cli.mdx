@@ -2643,25 +2643,34 @@ variable that is not passed through, list its name in
 A render stops when the process that started it exits, such as an agent's shell
 or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
 is the way to keep it running: the command watches the render for up to 3
-seconds, prints its process id, its log file and the command that stops it, then
-returns. By then the render may still be waiting for another one to finish. A
-render that fails in those seconds fails the command with the same exit code and
-the last lines of its log. After that, read the log: it ends with the result or
-the reason for the failure, unless the render was killed outright or run with
-`--quiet`.
+seconds, prints its process id, the file it writes, its log file and the command
+that stops it, then returns. By then the render may still be waiting for another
+one to finish. A render that fails in those seconds fails the command with the
+same exit code and the last lines of its log. After that, read the log: it ends
+with the result or the reason for the failure, unless the render was killed
+outright or run with `--quiet`.
 
 ```bash
 npx hyperframes render --background --output output.mp4
 # Rendering in the background (process 4321).
-# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z.log
+# Output: /path/to/project/output.mp4
+# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z-4320.log
 # Stop it with: kill 4321
 ```
 
 Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
-`taskkill /PID <pid> /T /F`. With `--json` the command prints
-`{ "ok": true, "background": true, "pid": 4321, "logPath": "...", "finished": false }`;
+`taskkill /PID <pid> /T /F`. Ctrl+C before the command returns stops the render
+too, and the command exits 130. With `--json` the command prints
+`{ "ok": true, "background": true, "pid": 4321, "outputPath": "...", "logPath": "...", "finished": false }`;
 `finished` is `true` when the render was already done. `--background` cannot be
 combined with `--docker`, or with variables read from stdin.
+
+With `--batch` (a regular file, not a pipe) the command prints the path of the
+batch's `manifest.json` instead of an output file (`manifestPath` with `--json`).
+The render writes it when the batch starts and updates it as rows finish; until
+then the folder may hold an earlier batch's. Once the process has ended, read the
+results there: `--batch --json --background` does not print the final result
+document.
 
 #### When a render times out
 

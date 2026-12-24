@@ -3,10 +3,12 @@ import { captureArtifactRevision } from "../utils/artifactCapture.js";
 import { recordRenderSuccess, registerRenderOutput } from "@hyperframes/studio-server/history";
 import { resolveGsapVendorDir } from "../server/gsapVendor.js";
 import {
+  CliRuntimeError,
   commandResultForError,
   failCommand,
   requestCliExit,
   scheduleCliExit,
+  setCommandExitCode,
 } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
@@ -169,7 +171,7 @@ import {
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
 import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
-import { recordFailure } from "../utils/jsonError.js";
+import { jsonFailure, recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   sandboxDeniedRemediation,
@@ -287,7 +289,7 @@ export default defineCommand({
       type: "boolean",
       description:
         "Return within a few seconds and keep the render running, or waiting its turn, after this command and the shell that started it exit. " +
-        "Prints its process id, its log file and the command that stops it. Not with --docker.",
+        "Prints its process id, where the output goes, its log file and the command that stops it. Not with --docker.",
       default: false,
     },
     hdr: {
@@ -533,8 +535,9 @@ export default defineCommand({
   },
   // Keep the transport adapter thin: each phase has one ownership boundary.
   async run({ args }) {
-    const plan = createRenderPlan(args);
-    if (args.background) return renderInBackground(plan);
+    const now = launcherStartTime() ?? new Date();
+    const plan = createRenderPlan(args, now);
+    if (args.background) return renderInBackground(plan, now);
     const cancellation = plan.useDocker ? undefined : createRenderCancellationScope();
     try {
       // Teach the project its owning skill from an explicit --skill so every
@@ -568,16 +571,46 @@ export default defineCommand({
   },
 });
 
-async function renderInBackground(plan: RenderPlan): Promise<void> {
+/** A background render names its default output after the time its launcher already reported. */
+function launcherStartTime(): Date | undefined {
+  const time = process.env.HYPERFRAMES_RENDER_STARTED_AT ?? "";
+  delete process.env.HYPERFRAMES_RENDER_STARTED_AT;
+  const launched = process.env.HYPERFRAMES_RENDER_DETACHED === "1" && /^\d{13}$/.test(time);
+  return launched ? new Date(Number(time)) : undefined;
+}
+
+/** Where to find the result: the file, or the manifest that lists a batch's files. */
+async function backgroundRenderResult(plan: RenderPlan) {
+  const { outputPath } = plan;
+  if (!plan.batchPath) return { json: { outputPath }, line: `Output: ${outputPath}` };
+  const { prepareBatchRender, exitBatchRenderInputError } = await import("./batchRender.js");
+  try {
+    const { manifestPath } = prepareBatchRender({
+      batchPath: plan.batchPath,
+      outputTemplate: plan.batchOutputTemplate,
+      indexPath: plan.renderTarget,
+      strictVariables: plan.strictVariables,
+      quiet: plan.quiet || plan.batchJson,
+      json: plan.batchJson,
+    });
+    return { json: { manifestPath }, line: `Manifest: ${manifestPath}` };
+  } catch (error) {
+    return exitBatchRenderInputError(error);
+  }
+}
+
+async function renderInBackground(plan: RenderPlan, now: Date): Promise<void> {
+  const { json, line } = await backgroundRenderResult(plan);
   const { startBackgroundRender, stopRenderCommand } = await import("../utils/backgroundRender.js");
   try {
     // execArgv carries the TypeScript loader when the CLI runs from source.
     const { pid, logPath, finished } = await startBackgroundRender(
       [...process.execArgv, ...process.argv.slice(1)],
       plan.project.dir,
+      now,
     );
     if (plan.batchJson) {
-      console.log(JSON.stringify({ ok: true, background: true, pid, logPath, finished }));
+      console.log(JSON.stringify({ ok: true, background: true, pid, ...json, logPath, finished }));
       return;
     }
     console.log(
@@ -585,9 +618,17 @@ async function renderInBackground(plan: RenderPlan): Promise<void> {
         ? "Render finished in the background."
         : `Rendering in the background (process ${terminalText(String(pid))}).`,
     );
+    console.log(terminalText(line));
     console.log(`Log: ${terminalText(logPath)}`);
     if (!finished) console.log(`Stop it with: ${terminalText(stopRenderCommand(pid))}`);
   } catch (error) {
+    if (error instanceof CliRuntimeError && error.code === "background_render_stopped") {
+      if (plan.batchJson) console.log(JSON.stringify(jsonFailure(error.code, error.message)));
+      else console.error(terminalText(error.message));
+      recordFailure(error.message);
+      setCommandExitCode(error.result.exitCode);
+      return;
+    }
     errorBox("The background render did not start", normalizeErrorMessage(error));
     failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
   }
