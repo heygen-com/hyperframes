@@ -264,6 +264,26 @@ describe("drive pull and push against fakes", () => {
     expect(readFileSync(join(dir(), copy), "utf8")).toBe("remote fresh");
   });
 
+  it("pull --force keeps a remote-removed file edited while the pull runs", async () => {
+    await pull();
+    fake.put(`${ROOT}/scene.html`, "newer");
+    fake.files.delete(`${ROOT}/notes/a.md`.toLowerCase());
+    fake.files.delete(`${ROOT}/assets/logo.txt`.toLowerCase());
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/download") write("notes/a.md", "edited during the pull");
+      return undefined;
+    };
+    const summary = await pull(true);
+    expect(summary.downloaded).toEqual(["scene.html"]);
+    expect(summary.keptLocal).toEqual(["notes/a.md"]);
+    expect(summary.removed).toEqual(["assets/logo.txt"]);
+    expect(readFileSync(join(dir(), "notes/a.md"), "utf8")).toBe("edited during the pull");
+    expect(existsSync(join(dir(), "assets/logo.txt"))).toBe(false);
+    const index = await ctx.store.readIndex(realpathSync.native(dir()));
+    expect(index.files["notes/a.md"]).toBeUndefined();
+    expect(index.files["assets/logo.txt"]).toBeUndefined();
+  });
+
   it("still downloads a file that stays untouched during the pull", async () => {
     await pull();
     fake.put(`${ROOT}/scene.html`, "newer");

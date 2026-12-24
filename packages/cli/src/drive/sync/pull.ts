@@ -145,8 +145,25 @@ function adopt(options: PullOptions, path: string): void {
 
 async function dropRemoved(options: PullOptions, result: PullResult): Promise<void> {
   for (const path of options.plan.remoteRemoved) {
-    await rm(await prepareTarget(options.root, path), { force: true });
+    const target = await prepareTarget(options.root, path);
     delete options.index.files[path];
-    result.removed.push(path);
+    if (await unchanged(target, options.local.get(path))) {
+      await rm(target, { force: true });
+      result.removed.push(path);
+    } else if (await exists(target)) {
+      result.keptLocal.push(path);
+    } else {
+      result.removed.push(path);
+    }
+  }
+}
+
+async function exists(target: string): Promise<boolean> {
+  try {
+    await lstat(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
