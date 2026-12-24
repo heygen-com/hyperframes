@@ -848,8 +848,7 @@ describe("runtime entry", () => {
         Object.defineProperty(video, "readyState", { value: 4, configurable: true });
         video.dispatchEvent(new Event("seeked"));
         expect([first, second, third].map((take) => armed(...take))).toEqual([
-          // Safari also keeps the last picture before the playhead; elsewhere that would be a third open request.
-          [userAgent === "safari", false],
+          [false, false],
           [true, true],
           [true, true],
         ]);
@@ -873,9 +872,15 @@ describe("runtime entry", () => {
       }
       window.__timelines = { main: pausedTimeline(end) };
       await evaluateRuntime();
+      for (const cut of cuts) if (armed(cut)[0]) setLoading(cut, 4, 1);
       window.__player?.seek(at);
       shows((cuts[2] ?? cuts[0])!);
+      for (const cut of cuts) if (armed(cut)[0]) setLoading(cut, 4, 1);
       return cuts;
+    };
+    const setLoading = (cut: HTMLMediaElement, readyState: number, networkState: number) => {
+      Object.defineProperty(cut, "readyState", { value: readyState, configurable: true });
+      Object.defineProperty(cut, "networkState", { value: networkState, configurable: true });
     };
     // The next cut waits until the one on screen has its picture.
     const shows = (cut: HTMLMediaElement) => {
@@ -906,6 +911,32 @@ describe("runtime entry", () => {
         .filter((cut) => cut.preload !== "none")
         .map((cut) => cuts.indexOf(cut));
       expect([...new Set(asked)]).toEqual([3, 4]);
+      expect(armed(...cuts)).toEqual([false, false, false, true, true]);
+    });
+
+    it.each([
+      ["nothing", 0, 2, false],
+      ["its first picture", 2, 2, false],
+      ["enough to play through", 4, 2, true],
+      ["its first picture, and no request open", 2, 1, true],
+    ] as const)(
+      "after a paused jump in Safari a clip before that has loaded %s is kept only if it holds up nobody",
+      async (_what, readyState, networkState, kept) => {
+        const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
+        expect(armed(cuts[1]!)).toEqual([true]);
+        setLoading(cuts[1]!, readyState, networkState);
+        window.__player?.seek(7.5);
+        shows(cuts[2]!);
+        expect(armed(...cuts)).toEqual([false, kept, true, true, false]);
+      },
+    );
+
+    it("lets go of a clip that a second jump leaves before it has loaded anything", async () => {
+      const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
+      window.__player?.seek(7.5);
+      setLoading(cuts[2]!, 0, 2);
+      window.__player?.seek(10.5);
+      shows(cuts[3]!);
       expect(armed(...cuts)).toEqual([false, false, false, true, true]);
     });
 
@@ -998,20 +1029,6 @@ describe("runtime entry", () => {
       breaks(before!);
       expect(requests.takeRecords()).toEqual([]);
       expect(before!.error).not.toBeNull();
-    });
-
-    it("does not take a clip that is only just asked for as a failed one", async () => {
-      const cuts = await cutsOfOneFile(11);
-      const before = cuts[1]!;
-      expect(armed(before)).toEqual([true]);
-      // A browser reports no source for a moment after every load.
-      Object.defineProperty(before, "networkState", { value: 3, configurable: true });
-      window.__player?.seek(11.1);
-      shows(cuts[2]!);
-      Object.defineProperty(before, "networkState", { value: 1, configurable: true });
-      window.__player?.seek(11.2);
-      shows(cuts[2]!);
-      expect(armed(before)).toEqual([true]);
     });
 
     it("keeps the clip before the last one at the end of the film", async () => {

@@ -3344,8 +3344,10 @@ export function initSandboxRuntimeModular(): void {
   let clipBefore: { t: number; index: MediaClipIndex; el: HTMLMediaElement | null } | null = null;
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
     if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
-    // Only kept, never asked for: in Safari its request would go ahead of the next take's.
+    // Kept only once loaded, never asked for: in Safari its request would go ahead of the next take's.
     if (mediaNearPlayhead.get(el) !== true || el.error) return false;
+    const downloading = el.networkState === HTMLMediaElement.NETWORK_LOADING && el.readyState < 4;
+    if (el.readyState < 2 || downloading) return false;
     // Chrome and Firefox leave a paused clip's request open, which takes from the clip a jump lands on.
     const requestIsOpen =
       el.networkState === HTMLMediaElement.NETWORK_LOADING || !wholeFileBuffered(el);
