@@ -20,7 +20,7 @@ interface Group {
 }
 
 /** Registered but not for people: skills call `events` to report their own usage. */
-export const HIDDEN_COMMANDS: readonly string[] = ["events"];
+export const HIDDEN_COMMANDS: readonly string[] = ["events", "drive"];
 
 export const GROUPS: Group[] = [
   {

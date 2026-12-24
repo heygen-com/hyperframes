@@ -28,6 +28,7 @@
   "commands/diff.ts": 14,
   "commands/docs.ts": 6,
   "commands/doctor.ts": 1,
+  "commands/drive/push.ts": 1,
   "commands/feedback.ts": 1,
   "commands/figma/asset.ts": 1,
   "commands/figma/component.ts": 1,

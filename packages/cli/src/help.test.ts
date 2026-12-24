@@ -18,7 +18,7 @@ function registeredCommands(): string[] {
 }
 
 // Registered commands whose files carry no examples yet; help prints their options only.
-const NO_EXAMPLES = new Set(["events"]);
+const NO_EXAMPLES = new Set(["events", "drive"]);
 
 function commandSources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

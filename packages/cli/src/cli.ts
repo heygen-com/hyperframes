@@ -212,12 +212,20 @@ const commandLoaders = {
   cloud: () => import("./commands/cloud.js").then((m) => m.default),
   auth: () => import("./commands/auth.js").then((m) => m.default),
   figma: () => import("./commands/figma.js").then((m) => m.default),
+  drive: () => import("./commands/drive.js").then((m) => m.default),
 };
+
+// `drive` is off unless HYPERFRAMES_DRIVE=1: without it the word is an unknown command.
+const activeLoaders: Partial<typeof commandLoaders> = Object.fromEntries(
+  Object.entries(commandLoaders).filter(
+    ([name]) => name !== "drive" || process.env["HYPERFRAMES_DRIVE"] === "1",
+  ),
+);
 
 // `hyperframes <dir>` is `hyperframes open <dir>`; every later read of the command sees `open`.
 process.argv = [
   ...process.argv.slice(0, 2),
-  ...registryAliasArgv(openShortcutArgv(argv, new Set(Object.keys(commandLoaders)))),
+  ...registryAliasArgv(openShortcutArgv(argv, new Set(Object.keys(activeLoaders)))),
 ];
 argv = process.argv.slice(2);
 
@@ -236,7 +244,7 @@ if (argv[commandWordIndex(argv)] === "measure") {
 }
 
 const subCommands = Object.fromEntries(
-  Object.entries(commandLoaders).map(([name, load]) => [name, trackCommandFailures(load)]),
+  Object.entries(activeLoaders).map(([name, load]) => [name, trackCommandFailures(load)]),
 );
 
 const main = defineCommand({
