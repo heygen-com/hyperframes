@@ -70,7 +70,7 @@ updates this table.
 
 | Hold                | Taken by                                                                            | Ended by                                                      | While held                                                        |
 | ------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Until due           | `preloadMedia.ts` `holdUntilDue`: a long idle source                                | `giveBackWhenDue`: the clip is due, unless a copy hold has it | nothing loads                                                     |
+| Until due           | `preloadMedia.ts` `holdUntilDue`: a long idle source, or a half loaded one let go   | `giveBackWhenDue`: the clip is due, unless a copy hold has it | nothing loads                                                     |
 | For a copy          | `mediaProxy.ts` `holdForCopy`: the copy job, for a file too large for the shown box | `decideFileTurn` or `endCopyHold`, see below                  | frame captures wait for the copy (5 s cap); stills below          |
 | For a capture still | `holdForCaptureStill`: a one-shot capture page                                      | never: the file is not decoded there                          | `standInCaptureStill` sets the server's frame as poster each pass |
 

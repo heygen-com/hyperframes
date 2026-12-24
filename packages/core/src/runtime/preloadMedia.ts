@@ -2,11 +2,14 @@ import { parseStrictFiniteTimingNumber, readMediaStart } from "./playbackRate";
 import {
   authoredSrcOf,
   holdsWhenIdle,
+  inPointOf,
   isHeldUntilDue,
   recordOpenedAtInPoint,
   unproxiedSrc,
   heldForCopy,
+  swappedElements,
 } from "./proxySrc";
+import { isVideoElement } from "./domRealm";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { readMediaRenderId } from "./renderFrameSibling";
 import { defersMedia } from "./timedClipHide";
@@ -131,10 +134,15 @@ function wholeFileBuffered(media: HTMLMediaElement): boolean {
   );
 }
 
-export function releaseMedia(media: HTMLMediaElement, whenBuffered = false): void {
+export function releaseMedia(
+  media: HTMLMediaElement,
+  whenBuffered = false,
+  mayStayWithoutFile = true,
+): void {
   if (media.querySelector("source") || (!whenBuffered && wholeFileBuffered(media))) return;
-  if (holdsWhenIdle(media)) return holdUntilDue(media);
   const src = media.getAttribute("src");
+  if (mayStayWithoutFile && (holdsWhenIdle(media) || loadsAgainOnRelease(media, src)))
+    return holdUntilDue(media);
   if (src === null || servedToStudio(document)) {
     stopMediaDownload(media);
     if (src !== null) media.setAttribute("src", src);
@@ -221,7 +229,19 @@ function openAtInPoint(el: HTMLMediaElement): void {
   el.setAttribute("src", written);
 }
 
-// WebKit opens the file for any clip that has a src, whatever its preload: a later clip of a long file has none.
+const playsItsOwnFile = (el: HTMLMediaElement, src: string) =>
+  !swappedElements.has(el) && (!src.includes("#") || inPointOf(el)?.written === src);
+
+// WebKit opens the file for any clip that has a src, whatever its preload.
+const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
+  isWebKit() &&
+  inPlayerFrame(document) &&
+  !servedToStudio(document) &&
+  isVideoElement(el) &&
+  !el.loop &&
+  src !== null &&
+  playsItsOwnFile(el, src);
+
 function holdUntilDue(el: HTMLMediaElement): void {
   const authored = unproxiedSrc(el);
   if (authored === null) return;
@@ -229,8 +249,10 @@ function holdUntilDue(el: HTMLMediaElement): void {
   stopMediaDownload(el);
 }
 
+export const comesBackWhenDue = (el: Element) => isHeldUntilDue(el) && !heldForCopy.has(el);
+
 export function giveBackWhenDue(el: HTMLMediaElement): void {
-  if (!isHeldUntilDue(el) || heldForCopy.has(el)) return;
+  if (!comesBackWhenDue(el)) return;
   const authored = authoredSrcOf(el)!;
   const start = readMediaStart(el);
   const written = start > 0 ? `${authored}#t=${start}` : authored;

@@ -12,6 +12,7 @@ import {
   PLAYER_FRAME_ATTR,
 } from "../studioPreviewMark";
 import { hasDecodedVideoFrame } from "./pausedVideoFrames";
+import { heldForCopy, recordOpenedAtInPoint } from "./proxySrc";
 import type {
   PausedVideoFrame,
   PausedVideoFrameProvider,
@@ -1210,28 +1211,55 @@ it.each([
   },
 );
 
-function playerAtSecondClip() {
+/** An iPhone moves a new clip only once it shows its first picture. */
+function firstPicture({ video, presentAt }: ReturnType<typeof decoder>) {
+  presentAt(0);
+  video.dispatchEvent(new Event("loadeddata"));
+}
+
+function playerAtSecondClip(iPhone = false) {
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
   vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
-  const { main, old, next } = film(false, false);
+  const { main, old, next } = iPhone ? safariPlayerFilm(true) : film(false, false);
   void window.__player!.seek(6);
+  if (iPhone) next.forEach(firstPicture);
   for (const video of next) video.land();
   for (const video of old) video.metadataAt(3);
   return { main, old, next };
 }
 
-it("holds the picture when a standalone player returns to a released video", async () => {
-  const { main, old } = playerAtSecondClip();
+it.each([
+  ["a standalone player", false],
+  ["the player on iPhone, where that video has no src meanwhile,", true],
+])("holds the picture when %s returns to a released video", async (_, iPhone) => {
+  const { main, old } = playerAtSecondClip(iPhone);
+  if (iPhone) expect(old.map(({ video }) => video.getAttribute("src"))).toEqual([null, null]);
   const returned = window.__player!.seek(0);
+  expect(old.map(({ video }) => video.getAttribute("src"))).toEqual(["/plate.mp4", "/matte.mp4"]);
   expect(main.time?.()).toBe(6);
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  if (iPhone) firstPicture(old[0]!);
   old[0]!.land();
   expect(main.time?.()).toBe(6);
+  if (iPhone) firstPicture(old[1]!);
   old[1]!.land();
   await returned;
   expect(main.time?.()).toBe(0);
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+});
+
+it("lands a jump at once on a clip still held for its copy, which only the copy can end", () => {
+  const { main, next } = safariPlayerFilm(true);
+  for (const { video } of next) {
+    const src = video.getAttribute("src")!;
+    heldForCopy.set(video, undefined);
+    recordOpenedAtInPoint(video, src, null);
+    video.removeAttribute("src");
+    Object.defineProperty(video, "videoWidth", { value: 0 });
+  }
+  void window.__player!.seek(6);
+  expect(main.time?.()).toBe(6);
 });
 
 it("holds a returning picture when Play immediately follows seek", async () => {
