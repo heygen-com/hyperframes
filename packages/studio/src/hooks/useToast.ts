@@ -4,19 +4,17 @@ import type { AppToast } from "../utils/studioHelpers";
 
 interface ToastItem extends AppToast {
   id: number;
+  persists: boolean;
+  slot: string | null;
 }
 
 const AUTO_DISMISS_MS = 4000;
 const MAX_TOASTS = 3;
 
-/** Error toasts persist until dismissed so failures can't silently vanish. */
-export const toastPersists = (tone: AppToast["tone"]) => tone === "error";
-
 let nextToastId = 1;
 
-/**
- * Stacked toasts (max 3). Info toasts auto-dismiss after 4s; error toasts persist, one per message.
- */
+// Stacked (max 3 unslotted). Info toasts leave after 4s; errors and slotted toasts stay until
+// dismissed, and a slotted toast is outside the cap so later toasts cannot push it off.
 export function useToast() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
@@ -47,21 +45,20 @@ export function useToast() {
     [clearTimer],
   );
 
-  const showToast = useCallback(
-    (message: string, tone: AppToast["tone"] = "error"): number => {
+  const push = useCallback(
+    (toast: Omit<ToastItem, "id">, replaces: (shown: ToastItem) => boolean): number => {
       const id = nextToastId++;
       setToasts((prev) => {
-        const repeats = (shown: ToastItem) =>
-          toastPersists(tone) && shown.tone === tone && shown.message === message;
-        const next = [...prev.filter((shown) => !repeats(shown)), { id, message, tone }];
-        // Cap the stack; drop the oldest (and its pending timer).
-        while (next.length > MAX_TOASTS) {
-          const dropped = next.shift();
+        for (const shown of prev) if (replaces(shown)) clearTimer(shown.id);
+        const next = [...prev.filter((shown) => !replaces(shown)), { ...toast, id }];
+        while (next.filter((shown) => shown.slot === null).length > MAX_TOASTS) {
+          const at = next.findIndex((shown) => shown.slot === null);
+          const [dropped] = next.splice(at, 1);
           if (dropped) clearTimer(dropped.id);
         }
         return next;
       });
-      if (!toastPersists(tone)) {
+      if (!toast.persists) {
         const timer = setTimeout(() => dismissToast(id), AUTO_DISMISS_MS);
         timersRef.current.set(id, timer);
       }
@@ -70,10 +67,31 @@ export function useToast() {
     [clearTimer, dismissToast],
   );
 
+  const showToast = useCallback(
+    (message: string, tone: AppToast["tone"] = "error"): number => {
+      const persists = tone === "error";
+      return push({ message, tone, persists, slot: null }, (shown) => {
+        return persists && shown.tone === tone && shown.message === message;
+      });
+    },
+    [push],
+  );
+
+  const replaceToast = useCallback(
+    (slot: string, message: string | null, tone: AppToast["tone"] = "info"): void => {
+      if (message === null) {
+        setToasts((prev) => prev.filter((shown) => shown.slot !== slot));
+        return;
+      }
+      push({ message, tone, persists: true, slot }, (shown) => shown.slot === slot);
+    },
+    [push],
+  );
+
   useMountEffect(() => () => {
     for (const timer of timersRef.current.values()) clearTimeout(timer);
     timersRef.current.clear();
   });
 
-  return { toasts, showToast, dismissToast, dismissToastsSaying };
+  return { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying };
 }

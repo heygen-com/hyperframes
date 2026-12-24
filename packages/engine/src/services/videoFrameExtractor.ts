@@ -59,6 +59,7 @@ import {
   decodableStart,
   mediaFileIdentity,
   readMetadataCache,
+  lastStoredPicture,
   readStoredFinalFrame,
   resolvePlayableVideoDuration,
   runFfprobe,
@@ -300,6 +301,8 @@ export interface ExtractionOptions {
   /** Extract exactly one frame at `startTime`. Used only after ffprobe has
    *  resolved the actual final decoded-frame timestamp for a held tail. */
   finalFrameOnly?: boolean;
+  /** With `finalFrameOnly`: the file has a frame index, so FFmpeg can seek there instead of decoding up to it. */
+  seekByIndex?: boolean;
   /**
    * Absolute composition/timeline end in seconds. Applied only after source
    * metadata resolves open-ended/natural-duration media. Invisible negative
@@ -320,7 +323,7 @@ export interface ExtractionOptions {
   /** Extract only these runs of output frames, named as a full extraction names them. CFR only. */
   frameRanges?: readonly FrameRange[];
   onProgress?: (progress: { planned?: number; done?: number }) => void;
-  /** A short decode of a remote source, only to count its frames: it waits on the network, so it runs wider. */
+  /** A short decode, only to count its frames: a full read answers its failure. */
   tailProbe?: boolean;
   /**
    * Leave CFR windows longer than a second unextracted, returning `deferredRange` and an exact
@@ -1128,10 +1131,68 @@ async function whileExtractionRunsArePlanned<T>(runs: number, task: () => Promis
     extractionRunsPlanned -= runs;
   }
 }
-function withThreadShareOfPlannedRuns(args: string[]): string[] {
+/** Runs `task` once every extraction slot is free, and holds them until it ends. Remote tail probes have their own. */
+const oneAloneAtATime = createConcurrencyLimit(1);
+function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return oneAloneAtATime(async () => {
+    let giveBack = () => {};
+    const ended = new Promise<void>((resolve) => (giveBack = resolve));
+    await new Promise<void>((allHeld) => {
+      let held = 0;
+      const hold = () => {
+        if (++held === EXTRACTION_SLOTS) allHeld();
+        return ended;
+      };
+      for (let slot = 0; slot < EXTRACTION_SLOTS; slot++) void inExtractionSlot(hold, signal);
+    });
+    try {
+      return await task();
+    } finally {
+      giveBack();
+    }
+  }, signal);
+}
+const exitedFailing = (result: RunFfmpegResult): boolean =>
+  result.terminationReason === "exit" &&
+  !result.success &&
+  !result.failureReason &&
+  !DISK_FULL.test(result.stderr);
+
+interface ExtractionRun {
+  gate: typeof inExtractionSlot;
+  readsAgain: boolean;
+  signal?: AbortSignal;
+  onProgress?: ExtractionOptions["onProgress"];
+}
+
+/** Short of memory, ffmpeg fails on a healthy file in many ways, so a failed run gets one try with the least of it. */
+async function runOnceMoreAlone(
+  { gate, readsAgain, signal, onProgress }: ExtractionRun,
+  run: (
+    alone: boolean,
+    onStderr: ReturnType<typeof framesWrittenReader>,
+  ) => Promise<RunFfmpegResult>,
+): Promise<RunFfmpegResult> {
+  let written = 0;
+  const counted: ExtractionOptions["onProgress"] =
+    onProgress &&
+    ((progress) => {
+      written += progress.done ?? 0;
+      onProgress(progress);
+    });
+  const first = await gate(() => run(false, framesWrittenReader(counted)), signal);
+  if (!readsAgain || !exitedFailing(first) || SEEK_INDEX_MISSING.test(first.stderr)) return first;
+  return aloneInExtraction(() => {
+    onProgress?.({ planned: written });
+    return run(true, framesWrittenReader(onProgress));
+  }, signal);
+}
+
+function withThreadShareOfPlannedRuns(alone: boolean, args: string[]): string[] {
   const runsSharingTheCpus = Math.min(EXTRACTION_SLOTS, Math.max(1, extractionRunsPlanned));
-  if (runsSharingTheCpus === 1) return args;
-  const threads = String(Math.floor(cpuBudget() / runsSharingTheCpus) + 1);
+  if (runsSharingTheCpus === 1 && !alone) return args;
+  // Each decoder thread holds frames of its own: 4K HEVC takes 1,002 MB on eight threads, 360 MB on one.
+  const threads = alone ? "1" : String(Math.floor(cpuBudget() / runsSharingTheCpus) + 1);
   return [
     ...["-filter_threads", threads, "-threads", threads],
     ...args.slice(0, -1),
@@ -1151,6 +1212,7 @@ interface SegmentedExtraction {
   sourceFps: number;
   segments: readonly FrameRange[];
   gate: typeof inExtractionSlot;
+  readsAgain: boolean;
   runOptions: { signal?: AbortSignal; timeout: number };
   onProgress?: ExtractionOptions["onProgress"];
 }
@@ -1186,8 +1248,7 @@ function splitFrameRanges(
 }
 
 async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmpegResult> {
-  const { decodeArgs, filterAndEncodeArgs, videoPath, startTime, fps, sourceFps, segments, gate } =
-    job;
+  const { decodeArgs, filterAndEncodeArgs, videoPath, startTime, fps, sourceFps, segments } = job;
   const segmentCount = segments.length;
   // One failed segment fails the range, so stop the others instead of finishing them.
   const failed = new AbortController();
@@ -1201,10 +1262,10 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       const index = next++;
       const { firstFrame, frames } = segments[index]!;
       const seek = startTime + firstFrame / fps;
-      const result = await gate(async () => {
+      const result = await runOnceMoreAlone({ ...job, signal }, async (alone, onStderr) => {
         const start = await decodableStartUnlessAborted(videoPath, seek, signal);
         return runFfmpeg(
-          withThreadShareOfPlannedRuns([
+          withThreadShareOfPlannedRuns(alone, [
             ...decodeArgs,
             "-noaccurate_seek",
             "-ss",
@@ -1223,11 +1284,11 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
           {
             ...job.runOptions,
             signal,
-            onStderr: framesWrittenReader(job.onProgress),
+            onStderr,
             timeout: stallTimeoutMs(job.runOptions.timeout, start.leadInSeconds, sourceFps),
           },
         );
-      }, signal);
+      });
       results[index] = result;
       if (!result.success) failed.abort();
     }
@@ -1479,6 +1540,38 @@ async function streamCopyWithRebuiltSeekIndex(
   }
 }
 
+const SAME_PICTURE_SECONDS = 0.001;
+const LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS = 10;
+
+/**
+ * Slots before the source's end that its last picture stays on screen for: FFmpeg can lose how long that is. 0 unless
+ * the file is whole and the delivered frames reach that picture, so a damaged file stays short.
+ */
+async function slotsHoldingTheLastPicture(input: {
+  videoPath: string;
+  metadata: VideoMetadata;
+  startTime: number;
+  fps: number;
+  delivered: number;
+  expected: number;
+  signal?: AbortSignal;
+}): Promise<{ slots: number; pictureAt: number }> {
+  const { videoPath, metadata, startTime, fps, delivered, expected, signal } = input;
+  const none = { slots: 0, pictureAt: 0 };
+  if (delivered >= expected) return none;
+  try {
+    const stored = await lastStoredPicture(videoPath, metadata, { signal });
+    const decoded = await extractFinalVideoFrameTimestamp(videoPath, metadata, signal);
+    if (!stored.isWhole || Math.abs(stored.seconds - decoded) > SAME_PICTURE_SECONDS) return none;
+    const pictureAt = videoStartOnMediaTimeline(metadata) + decoded;
+    const slotOfThePicture = Math.floor((pictureAt - startTime) * fps);
+    return delivered >= slotOfThePicture ? { slots: expected - delivered, pictureAt } : none;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return none; // The clip stays as short as FFmpeg made it, for the coverage check to judge.
+  }
+}
+
 async function extractVideoFramesRangeUnredacted(
   videoPath: string,
   videoId: string,
@@ -1566,14 +1659,10 @@ async function extractVideoFramesRangeUnredacted(
     // sample. This is intentionally reserved for the one-frame path: input
     // seeking is faster, but valid unindexed transports (notably MPEG-TS with
     // a negative timestamp base) can seek to EOF and emit zero frames.
-    args.push(
-      "-i",
-      videoPath,
-      "-ss",
-      formatFfmpegSeconds(Math.max(0, ffmpegSeek(startTime))),
-      "-frames:v",
-      "1",
-    );
+    const input = ["-i", videoPath];
+    const seek = ["-ss", formatFfmpegSeconds(Math.max(0, ffmpegSeek(startTime)))];
+    args.push(...(options.seekByIndex ? [...seek, ...input] : [...input, ...seek]));
+    args.push("-frames:v", "1");
   } else {
     // An accurate seek drops the frame on screen at startTime; the fps sampling below needs it.
     if (sampleAtOutputFps) args.push("-noaccurate_seek");
@@ -1624,7 +1713,15 @@ async function extractVideoFramesRangeUnredacted(
   const totalFrames = metadata.isVFR ? windowFrames : Math.min(windowFrames, framesBeforeSourceEnd);
   // A `-t` window ends at the nearest slot; segments read a frame past and keep exactly their own.
   // A decimal rate counts zero frames here and keeps the `-t` window.
-  const extract = (hwaccel: string[]) =>
+  let framesReported = 0;
+  const onProgress: ExtractionOptions["onProgress"] =
+    options.onProgress &&
+    ((progress) => {
+      framesReported += progress.done ?? 0;
+      options.onProgress?.(progress);
+    });
+  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
+  const extract = (hwaccel: string[], readsAgain: boolean) =>
     sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
       ? runSegmentedExtraction({
           decodeArgs: [...hwaccel, ...decodeArgs],
@@ -1637,47 +1734,53 @@ async function extractVideoFramesRangeUnredacted(
           startTime,
           fps,
           sourceFps: metadata.fps,
-          gate: options.tailProbe ? inTailProbeSlot : inExtractionSlot,
+          gate: options.tailProbe && isHttpUrl(videoPath) ? inTailProbeSlot : inExtractionSlot,
+          readsAgain,
           segments: splitFrameRanges(
             options.frameRanges ?? [{ firstFrame: 0, frames: totalFrames }],
             segmentFrames,
             totalFrames > 0 ? totalFrames : Number.POSITIVE_INFINITY,
           ),
           runOptions,
-          onProgress: options.onProgress,
+          onProgress,
         })
-      : inExtractionSlot(async () => {
-          const start = options.finalFrameOnly
-            ? { from: startTime, leadInSeconds: startTime }
-            : await decodableStartUnlessAborted(videoPath, startTime, signal);
-          return runFfmpeg(
-            withThreadShareOfPlannedRuns([
-              ...hwaccel,
-              ...args,
-              ...inputFrom(start.from),
-              ...filterArgsFor(startTime, start.from),
-              ...encodeArgs,
-            ]),
-            {
-              ...runOptions,
-              onStderr: framesWrittenReader(options.onProgress),
-              timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
-            },
-          );
-        }, signal);
+      : runOnceMoreAlone(
+          { gate: inExtractionSlot, readsAgain, signal, onProgress },
+          async (alone, onStderr) => {
+            const start = options.finalFrameOnly
+              ? { from: startTime, leadInSeconds: startTime }
+              : await decodableStartUnlessAborted(videoPath, startTime, signal);
+            return runFfmpeg(
+              withThreadShareOfPlannedRuns(alone, [
+                ...hwaccel,
+                ...args,
+                ...inputFrom(start.from),
+                ...filterArgsFor(startTime, start.from),
+                ...encodeArgs,
+              ]),
+              {
+                ...runOptions,
+                onStderr,
+                timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
+              },
+            );
+          },
+        );
   options.onProgress?.({
     planned: options.frameRanges
       ? options.frameRanges.reduce((sum, range) => sum + range.frames, 0)
       : totalFrames,
   });
-  let processResult = await extract(optionalHwaccel ? ["-hwaccel", optionalHwaccel] : []);
-  const ffmpegExitedFailing =
-    processResult.terminationReason === "exit" &&
-    !processResult.success &&
-    !processResult.failureReason;
-  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
-  if (ffmpegExitedFailing && hwaccelWasOptional && !DISK_FULL.test(processResult.stderr))
-    processResult = await extract([]);
+  // A tail probe that fails is answered by a full read already.
+  const readsAgain = !options.tailProbe;
+  let processResult = await extract(
+    optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [],
+    readsAgain && !hwaccelWasOptional,
+  );
+  if (exitedFailing(processResult) && hwaccelWasOptional) {
+    options.onProgress?.({ planned: framesReported });
+    processResult = await extract([], readsAgain);
+  }
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
     processResult.terminationReason === "exit" &&
@@ -1782,6 +1885,44 @@ async function extractVideoFramesRangeUnredacted(
       "Video source produced no decodable frames",
       `FFmpeg exited successfully but produced no frames (start=${startTime}, duration=${duration})`,
     );
+  }
+
+  if (!options.finalFrameOnly && !options.frameRanges) {
+    const slotsToSourceEnd = extractionFrameCountForDuration(
+      playableDuration - startTime,
+      normalizedFps,
+      metadata.isVFR,
+    );
+    const { slots, pictureAt } = await slotsHoldingTheLastPicture({
+      videoPath,
+      metadata,
+      startTime,
+      fps,
+      delivered: framePaths.size,
+      expected: Math.min(windowFrames, slotsToSourceEnd),
+      signal,
+    });
+    if (slots > 0) {
+      const pictureDir = `${videoOutputDir}.last-picture`;
+      const only = { finalFrameOnly: true, seekByIndex: true, onProgress: undefined };
+      const lastPicture = { ...options, format, ...only };
+      try {
+        const { framePaths: found } = await extractVideoFramesRangeUnredacted(
+          ...([videoPath, videoId, pictureAt, duration, lastPicture] as const),
+          ...([signal, config, pictureDir, seekIndexRebuilt] as const),
+        );
+        const picture = found.get(0)!;
+        for (let i = framePaths.size, end = i + slots; i < end; i += 1) {
+          const held = join(videoOutputDir, frameFileName(i + 1, format));
+          linkOrCopyFrame(picture, held);
+          framePaths.set(i, held);
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      } finally {
+        rmSync(pictureDir, { recursive: true, force: true });
+      }
+    }
   }
 
   // Post-extraction reconciliation: when FFmpeg delivers <=60% of the
@@ -2861,6 +3002,20 @@ export async function extractAllVideoFrames(
     };
   }
 
+  async function lastPictureStartsBefore(work: PreparedExtraction, mediaTime: number) {
+    const { videoPath, metadata } = work;
+    const start = videoStartOnMediaTimeline(metadata);
+    try {
+      const last = await lastStoredPicture(videoPath, metadata, {
+        from: mediaTime - start,
+        signal,
+      });
+      return start + last.seconds < mediaTime;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Every output slot before the source's end holds a frame, so decoding the last second gives
    * the exact count. Anything unusual returns null and takes the normal path.
@@ -2880,6 +3035,15 @@ export async function extractAllVideoFrames(
     );
     const tailFrames = Math.min(expectedFrames, Math.ceil(fps));
     if (expectedFrames <= tailFrames) return null;
+    const framesToSourceEnd = extractionFrameCountForDuration(
+      resolvePlayableVideoDuration(work.metadata) - work.extractionMediaStart,
+      configuredFps,
+      false,
+    );
+    // Short of the source's end, only a full extraction can tell a held last picture from a damaged file.
+    const isTooShort = (totalFrames: number) =>
+      totalFrames < Math.min(expectedFrames, framesToSourceEnd) - 1 ||
+      totalFrames <= expectedFrames * 0.6;
     const deferred = (totalFrames: number): ExtractedFrames => {
       const outputDir = join(options.outputDir, mediaIdPathSegment(work.video.id));
       mkdirSync(outputDir, { recursive: true });
@@ -2899,12 +3063,15 @@ export async function extractAllVideoFrames(
         },
       };
     };
-    // A window that ends a second or more inside the source cannot run out of frames: its count is the expected one.
-    if (
-      work.extractionMediaStart + work.videoDuration + 1 <=
-      resolvePlayableVideoDuration(work.metadata)
-    ) {
-      return deferred(expectedFrames);
+    // A window that ends a second or more inside the source has every frame, unless the last picture holds that long.
+    const windowEnd = work.extractionMediaStart + work.videoDuration;
+    const secondsLeft = resolvePlayableVideoDuration(work.metadata) - windowEnd;
+    if (secondsLeft >= 1) {
+      const canHoldThatLong =
+        !isHttpUrl(work.videoPath) && secondsLeft < LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS;
+      return canHoldThatLong && (await lastPictureStartsBefore(work, windowEnd))
+        ? null
+        : deferred(expectedFrames);
     }
     const firstTailFrame = expectedFrames - tailFrames;
     const storedFinalFrame = work.metadata.isVFR
@@ -2925,7 +3092,7 @@ export async function extractAllVideoFrames(
           });
     if (storedTailFrames !== null) {
       const totalFrames = firstTailFrame + storedTailFrames;
-      return totalFrames <= expectedFrames * 0.6 ? null : deferred(totalFrames);
+      return isTooShort(totalFrames) ? null : deferred(totalFrames);
     }
     const probeDir = join(options.outputDir, `${mediaIdPathSegment(work.video.id)}.tail-probe`);
     try {
@@ -2937,15 +3104,14 @@ export async function extractAllVideoFrames(
         {
           ...scopedExtractionOptions(work),
           frameRanges: [{ firstFrame: firstTailFrame, frames: tailFrames }],
-          tailProbe: isHttpUrl(work.videoPath),
+          tailProbe: true,
         },
         signal,
         config,
         probeDir,
       );
       const totalFrames = firstTailFrame + tail.totalFrames;
-      // A full extraction this short rewrites the probed duration; let it.
-      if (totalFrames <= expectedFrames * 0.6) return null;
+      if (isTooShort(totalFrames)) return null;
       return deferred(totalFrames);
     } catch {
       return null;
@@ -3470,12 +3636,14 @@ export class FrameLookupTable {
 
   cleanup(): void {
     for (const video of this.videos.values()) {
-      // Cache-hit / cache-write entries are owned by the extraction cache —
-      // a single render must not delete them, or the next render's lookup
-      // would miss and re-extract unnecessarily.
+      // Cache-hit / cache-write entries are owned by the extraction cache:
+      // deleting them would make the next render's lookup miss and re-extract.
       if (video.extracted.ownedByLookup) continue;
-      if (existsSync(video.extracted.outputDir)) {
-        rmSync(video.extracted.outputDir, { recursive: true, force: true });
+      try {
+        const options = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
+        rmSync(video.extracted.outputDir, options);
+      } catch {
+        // Only saves disk: a folder something else holds goes with the caller's work dir, never fails its render.
       }
     }
     this.videos.clear();

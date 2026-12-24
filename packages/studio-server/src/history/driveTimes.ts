@@ -77,7 +77,7 @@ export class DriveTimes {
     return this.promptly;
   }
 
-  /** The file's stat once the drive's own clock is MARGIN_MS past its last change, so any later write must move it; none where the drive does not date a write through an open file at once (macOS exFAT, FAT, some network mounts), which keep the 2 s rule. */
+  /** The file's stat once the drive's own clock is MARGIN_MS past its last change, so any later write must move it; none where datesWritesPromptly fails (FAT on its write and put-back checks, macOS exFAT on the put-back check), which keep the 2 s rule; network mounts are untested. */
   async provenStat(absPath: string): Promise<string | undefined> {
     const clock = recordPath(this.projectDir, CLOCK_PATH);
     if (!clock || !(await this.datesPromptly())) return undefined;

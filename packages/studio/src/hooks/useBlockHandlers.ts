@@ -10,17 +10,14 @@ import { selectAndRevealTimelineElement } from "../player/components/timelineDro
 import type { BlockParam } from "@hyperframes/core/registry";
 import type { RightPanelTab } from "../utils/studioHelpers";
 import type { MediaOverlayPlacement } from "../components/editor/propertyPanelTypes";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 interface BlockCtxDeps {
   activeCompPath: string | null;
   timelineElements: TimelineElement[];
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  recordEdit: (entry: {
-    label: string;
-    coalesceKey?: string;
-    files: Record<string, { before: string; after: string }>;
-  }) => Promise<void>;
+  recordEdit: (entry: RecordEditInput) => Promise<void>;
   refreshFileTree: () => Promise<void>;
   reloadPreview: () => void;
   showToast: (message: string, tone?: "error" | "info") => number;

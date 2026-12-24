@@ -3,7 +3,10 @@ import { resolve } from "node:path";
 import puppeteer, { type Browser, type Page } from "puppeteer";
 import { MAX_AUDIO_GAIN } from "@hyperframes/core/audio-gain";
 import type {} from "../../../core/src/runtime/window";
-import { discoverAudioVolumeAutomationFromTimeline } from "./htmlCompiler.js";
+import {
+  discoverAudioVolumeAutomationFromTimeline,
+  discoverVideoVisibilityFromTimeline,
+} from "./htmlCompiler.js";
 
 const GSAP_PATH = resolve(import.meta.dirname, "../../../core/node_modules/gsap/dist/gsap.min.js");
 const DURATION = 6;
@@ -154,6 +157,18 @@ async function openFixture(
   return page;
 }
 
+/** Makes every seek keep the page busy, so a walk takes several browser calls. */
+const slowDown = (page: Page, seekMs: number) =>
+  page.evaluate((busyMs) => {
+    const tl = (window as unknown as { __timelines: Record<string, any> }).__timelines.root;
+    const totalTime = tl.totalTime.bind(tl);
+    tl.totalTime = (...args: unknown[]) => {
+      const until = performance.now() + (args.length > 0 ? busyMs : 0);
+      while (performance.now() < until);
+      return totalTime(...args);
+    };
+  }, seekMs);
+
 const WALK_INPUT: WalkInput = {
   clips: CLIPS,
   duration: DURATION,
@@ -237,6 +252,71 @@ describe("audio volume sampling with clips that share a walk", () => {
       await after.close();
     }
   }, 60_000);
+
+  it("gives the per-clip walk's keyframes when a slow page takes several browser calls", async () => {
+    const before = await openFixture(browser, TWEENS);
+    const after = await openFixture(browser, TWEENS);
+    try {
+      await slowDown(after, 4);
+      const reports: number[] = [];
+      const actual = await discoverAudioVolumeAutomationFromTimeline(
+        after,
+        IDS,
+        DURATION,
+        FPS,
+        (done) => reports.push(done),
+      );
+      expect(actual).toEqual(await before.evaluate(perClipWalk, WALK_INPUT));
+      expect(reports.length).toBeGreaterThan(2);
+      expect(await seekCount(after)).toBe(SEEKS_AFTER);
+    } finally {
+      await before.close();
+      await after.close();
+    }
+  }, 60_000);
+
+  it.each(["", "transition: opacity .5s"])(
+    "finds the same time on screen in one browser call and in several, with %j on the scene",
+    async (style) => {
+      const film = async (seekMs: number) => {
+        const page = await browser.newPage();
+        try {
+          await page.setContent(
+            `<!doctype html>
+            <div data-composition-id="root"><div class="scene" style="opacity: 0; ${style}">
+            <video id="v" data-hf-auto-start></video></div></div>`,
+          );
+          await page.evaluate(() => {
+            const scene = document.querySelector<HTMLElement>(".scene")!;
+            const totalTime = (time: number) =>
+              (scene.style.opacity = time >= 4 && time < 14 ? "1" : "0");
+            Object.assign(window, { __timelines: { root: { totalTime } } });
+          });
+          await slowDown(page, seekMs);
+          let calls = 0;
+          // Frames drawn between two calls are what lets a fade run on.
+          const drawing = {
+            evaluate: async (...call: Parameters<Page["evaluate"]>) => {
+              await page.evaluate(async () => {
+                for (let n = 0; n < 5; n++) await new Promise(requestAnimationFrame);
+              });
+              return page.evaluate(...call);
+            },
+          } as unknown as Page;
+          const found = await discoverVideoVisibilityFromTimeline(drawing, 20, () => (calls += 1));
+          return { found, calls };
+        } finally {
+          await page.close();
+        }
+      };
+      const [quick, slow] = [await film(0), await film(20)];
+      expect(quick.calls).toBe(1);
+      expect(slow.calls).toBeGreaterThan(2);
+      expect(slow.found).toEqual(quick.found);
+      if (!style) expect(slow.found[0]?.visibleStart).toBeCloseTo(4, 1);
+    },
+    60_000,
+  );
 
   // Fails without the fix: a clip with nothing to walk counted as a walk that ended at its window.
   it("lets no clip share a walk after a clip that starts past the end", async () => {

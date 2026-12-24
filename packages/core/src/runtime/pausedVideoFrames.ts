@@ -1,5 +1,6 @@
 import { sourceFactsOf } from "./mediaSourceLookup";
-import { isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { isChromium, isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
@@ -91,6 +92,13 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
+const reportsReadyBeforeDecodingAFrame = isChromium;
+
+export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
+  if (!reportsReadyBeforeDecodingAFrame() || !hasFrame(video)) return true;
+  return (video as { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount !== 0;
+}
+
 function hasVisiblePixels(canvas: CanvasImageSource, partial = false) {
   const sample = document.createElement("canvas");
   sample.width = sample.height = 8;
@@ -166,13 +174,20 @@ function hasFrame(video: HTMLVideoElement) {
   return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
 }
 
+export function isHiddenFromPaint(el: HTMLElement): boolean {
+  if (getComputedStyle(el).visibility === "hidden") return true;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === "none") return true;
+  }
+  return false;
+}
+
 function visibleSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
   if (getPausedVideoFrame(video)) return null;
   // Its grading canvas already holds the picture; hiding the source would retire that canvas on refresh.
   if (video.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) return null;
-  const css = getComputedStyle(video);
-  if (css.display === "none" || css.visibility === "hidden") return null;
-  return css;
+  if (isHiddenFromPaint(video)) return null;
+  return getComputedStyle(video);
 }
 
 function virtualTime(entry: Presented): void {
@@ -253,7 +268,7 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   const css = visibleSnapshotStyle(video);
   if (
     !css ||
-    css.position === "static" ||
+    ["", "static"].includes(css.position) ||
     !["", "1"].includes(css.opacity) ||
     !["", "normal"].includes(css.mixBlendMode)
   )
@@ -265,6 +280,112 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
 export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
+
+const FILE_CHROMIUM_NEVER_PLAYS_TRANSPARENT = /\.(mp4|m4v)(?:[?#]|$)/i;
+
+function isOpaquePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean {
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 8;
+  const context = sample.getContext("2d");
+  if (!context) return false;
+  context.drawImage(canvas, 0, 0, 8, 8);
+  try {
+    return context.getImageData(0, 0, 8, 8).data.every((value, i) => i % 4 !== 3 || value === 255);
+  } catch {
+    return FILE_CHROMIUM_NEVER_PLAYS_TRANSPARENT.test(video.currentSrc || video.src);
+  }
+}
+
+function revealBackingStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
+  const css = opaqueSnapshotStyle(video);
+  if (!css || css.filter.includes("drop-shadow(")) return null;
+  return ["", "none"].includes(css.getPropertyValue("mask-image")) ? css : null;
+}
+
+function positionBacking(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  css: CSSStyleDeclaration,
+): void {
+  positionFrame(video, canvas, css);
+  canvas.style.boxShadow = "none";
+}
+
+const REVEAL_BACKING_FRAMES = 6;
+const REVEAL_BACKING_CAP_MS = 250;
+
+export function createRevealBacking() {
+  const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
+  const clear = (only?: (video: HTMLVideoElement) => boolean) => {
+    for (const [video, entry] of [...active]) if (!only || only(video)) entry.release();
+  };
+  const sync = () => {
+    if (active.size === 0) return;
+    for (const entry of [...active.values()]) entry.sync();
+  };
+  const backVideo = (video: HTMLVideoElement) => {
+    const css = revealBackingStyle(video);
+    if (video.seeking || !css || !hasFrame(video) || !hasDecodedVideoFrame(video)) return;
+    const canvas = captureNativeVideoFrame(video);
+    if (!canvas) return;
+    if (!isOpaquePicture(video, canvas)) {
+      canvas.width = canvas.height = 0;
+      return;
+    }
+    markFrameCanvas(canvas);
+    positionBacking(video, canvas, css);
+    const controller = new AbortController();
+    let remaining = REVEAL_BACKING_FRAMES;
+    let rafId: number | undefined;
+    let vfcId: number | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (active.get(video) === entry) active.delete(video);
+      controller.abort();
+      wallClearTimeout(capTimer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      if (vfcId !== undefined && typeof video.cancelVideoFrameCallback === "function") {
+        video.cancelVideoFrameCallback(vfcId);
+      }
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+    };
+    const syncOne = () => {
+      if (released) return;
+      const currentCss = revealBackingStyle(video);
+      if (!video.isConnected || video.seeking || !currentCss) return release();
+      positionBacking(video, canvas, currentCss);
+    };
+    const entry = { release, sync: syncOne };
+    const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    active.set(video, entry);
+    for (const type of ["seeking", "emptied", "error"] as const) {
+      video.addEventListener(type, release, { signal: controller.signal });
+    }
+    if (typeof video.requestVideoFrameCallback === "function") {
+      vfcId = video.requestVideoFrameCallback(() => {
+        vfcId = undefined;
+        remaining = Math.min(remaining, 1);
+      });
+    }
+    const step = () => {
+      rafId = undefined;
+      syncOne();
+      if (released) return;
+      if (--remaining <= 0) return release();
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+  };
+  const back = (videos: HTMLVideoElement[]) => {
+    clear((video) => videos.includes(video));
+    if (!isChromium()) return;
+    for (const video of videos) backVideo(video);
+  };
+  return { back, clear, sync };
+}
 
 export function createPausedPictures() {
   const pictures = new Map<

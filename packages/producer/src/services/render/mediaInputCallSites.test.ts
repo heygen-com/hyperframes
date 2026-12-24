@@ -53,7 +53,7 @@ const INPUT_SITES: Record<string, Site[]> = {
     SHARED,
     SHARED,
     carried("args.push(", EXTRACTOR_ARGS),
-    carried("const inputFrom", "...args,\n              ...inputFrom("),
+    carried("const inputFrom", "...args,\n                ...inputFrom("),
   ],
   "engine/src/utils/gpuEncoder.ts": [own("a colour that ffmpeg generates")],
   "engine/src/utils/psnr.ts": [own("two captured frames"), own("two captured frames")],

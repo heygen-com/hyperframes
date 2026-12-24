@@ -62,6 +62,24 @@ describe("studioTelemetry — shared opt-out and canary properties", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(["timer", "beacon"] as const)(
+    "drops queued events when sending is turned off before the %s flush",
+    async (path) => {
+      const beacon = vi.fn((_url: string, _body: string) => true);
+      vi.stubGlobal("navigator", { userAgent: "test", sendBeacon: beacon });
+      const { flushViaBeacon } = await import("./studioTelemetry");
+      trackStudioEvent("thing_happened");
+      policyState.allowed = false;
+      if (path === "beacon") flushViaBeacon();
+      else await vi.runOnlyPendingTimersAsync();
+      policyState.allowed = true;
+      flushViaBeacon();
+      await vi.runOnlyPendingTimersAsync();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(beacon).not.toHaveBeenCalled();
+    },
+  );
+
   it("attaches canary assignments to every event", async () => {
     trackStudioEvent("thing_happened");
     const events = await sentEvents();

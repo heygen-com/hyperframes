@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
 import { readProjectHistory, type HistoryEntry } from "@hyperframes/studio-server/history";
 import { afterEach, describe, expect, it } from "vitest";
 import { waitForTestCondition } from "../utils/processTestUtils.js";
@@ -47,7 +48,7 @@ async function startPreview(projectDir: string, env: NodeJS.ProcessEnv) {
   return async (path: string, body: object = {}) => {
     const response = await fetch(`http://127.0.0.1:${port()}/api/projects/film/history${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { ...studioKeyHeaders(), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     const answer = await response.json();

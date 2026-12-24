@@ -32,6 +32,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { managedChromeVersion } from "./manager.js";
 
 const CHROME_VERSION = managedChromeVersion();
@@ -1894,7 +1895,7 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
 
       const caught = await caughtFrom({ preferManagedChrome: true });
 
-      expect(caught.message).toContain(`export HYPERFRAMES_BROWSER_PATH="${installed}"`);
+      expect(caught.message).toContain(`export HYPERFRAMES_BROWSER_PATH=${pathArg(installed)}`);
       expect(caught.message).toContain(rawMsg);
       expect(caught.cause).toBe(originalError);
     },
@@ -1918,7 +1919,7 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
       expect(caught.message).toContain("HYPERFRAMES_BROWSER_PATH");
       expect(caught.message).toContain("No Chrome or Chromium was found on this machine");
       expect(caught.message).toContain("hyperframes doctor");
-      expect(caught.message).not.toContain('export HYPERFRAMES_BROWSER_PATH="');
+      expect(caught.message).not.toContain("export HYPERFRAMES_BROWSER_PATH=");
       expect(caught.message).not.toContain("set HYPERFRAMES_BROWSER_PATH=");
       expect(caught.cause).toBe(originalError);
     },

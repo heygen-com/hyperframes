@@ -309,6 +309,7 @@ describe("a clip without an id attribute", () => {
       after: "<before>",
     });
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview: vi.fn(), recordEdit: vi.fn(async () => {}) }),
       clip,
       edit,
@@ -399,6 +400,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
       clip: {},
@@ -427,6 +429,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
       clip: {},
@@ -459,6 +462,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
     });
@@ -476,6 +480,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
       clip: {},
@@ -493,6 +498,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
       clip: {},
@@ -516,6 +522,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
     });
@@ -538,6 +545,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
     });
@@ -556,6 +564,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const element = { sourceFile: "index.html" } as TimelineElement;
 
     await finishGroupTimingGsapFallback({
+      editIds: ["edit-id"],
       writeProjectFile,
       projectId: "p1",
       iframe,
@@ -584,6 +593,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishGroupTimingGsapFallback({
+      editIds: ["edit-id"],
       writeProjectFile,
       projectId: "p1",
       iframe,
@@ -639,6 +649,7 @@ describe("a timing edit's soft reload restores what GSAP wrote from the files", 
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
       sdkGsap: { mutated: true, scriptText: script(1), after },
@@ -734,6 +745,7 @@ function runOwnedChain(
     reloadPreview: options.reloadPreview ?? vi.fn(),
     gsapMutation: () =>
       foldGsapMutationIntoHistory({
+        editIds: ["edit-id"],
         writeFile: writeProjectFile,
         paths: ["index.html"],
         projectId: "p1",

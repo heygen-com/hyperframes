@@ -188,37 +188,50 @@ jobs:
           done
 
       # download-artifact took 111 s for the 1.8 GB image and docker load then took 51 s more; streamed, they overlap.
+      # An attempt gets 420 s: good loads took up to 275 s, and a load can hang without tripping the stall limit.
       - name: Load test Docker image
-        timeout-minutes: 10
+        timeout-minutes: 23
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.build-image.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ needs.build-image.outputs.artifact-digest }}
         run: |
-          set -o pipefail
           command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
           : "${ARTIFACT_ID:?missing build-image artifact-id output}"
           : "${ARTIFACT_DIGEST:?missing build-image artifact-digest output}"
-          expected="${ARTIFACT_DIGEST#sha256:}"
-          stall_seconds="${STALL_SECONDS:-30}"
-          url=$(curl -fsS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")
-          tmp_dir=$(mktemp -d)
-          sha_pid=""
-          trap '[ -n "$sha_pid" ] && kill "$sha_pid" 2>/dev/null || true; rm -rf "${tmp_dir:?}"' EXIT
-          mkfifo "$tmp_dir/stream.fifo"
-          sha256sum < "$tmp_dir/stream.fifo" > "$tmp_dir/digest" &
-          sha_pid=$!
-          curl -fsSL --connect-timeout 15 --speed-time "$stall_seconds" --speed-limit 1024 "${url:?}" \
-            | tee "$tmp_dir/stream.fifo" | zstd -dc | docker load
-          wait "$sha_pid"
-          sha_pid=""
-          actual=$(awk '{print $1}' "$tmp_dir/digest")
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::artifact digest mismatch: expected $expected, got ${actual:-empty}"
-            exit 1
-          fi
+          load_image() {
+            expected="${ARTIFACT_DIGEST#sha256:}"
+            url=$(curl -fsS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")
+            # Checked here: inside the pipeline below an empty link would leave tee waiting for a reader.
+            : "${url:?the artifact API answered without a download link}"
+            tmp_dir=$(mktemp -d)
+            sha_pid=""
+            trap '[ -n "$sha_pid" ] && kill "$sha_pid" 2>/dev/null || true; rm -rf "${tmp_dir:?}"' EXIT
+            mkfifo "$tmp_dir/stream.fifo"
+            sha256sum < "$tmp_dir/stream.fifo" > "$tmp_dir/digest" &
+            sha_pid=$!
+            curl -fsSL --connect-timeout 15 --speed-time "${STALL_SECONDS:-30}" --speed-limit 1024 "$url" \
+              | tee "$tmp_dir/stream.fifo" | zstd -dc | docker load
+            wait "$sha_pid"
+            sha_pid=""
+            actual=$(awk '{print $1}' "$tmp_dir/digest")
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::artifact digest mismatch: expected $expected, got ${actual:-empty}"
+              exit 110
+            fi
+          }
+          export -f load_image
+          for attempt in 1 2 3; do
+            status=0
+            timeout --kill-after=10 "${ATTEMPT_SECONDS:-420}" bash -eo pipefail -c load_image || status=$?
+            [ "$status" -ne 0 ] || exit 0
+            # A new link serves the same artifact, so a wrong digest is final. 110 is only used for it.
+            [ "$status" -ne 110 ] || exit 110
+            echo "::warning::loading the test image failed (exit $status) on attempt $attempt of 3"
+          done
+          exit "$status"
 
       - name: "Run regression shard: ${{ matrix.shard }} (${{ matrix.mode }})"
         run: |

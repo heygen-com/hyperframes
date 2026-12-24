@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { parseAutomation, sampleAutomationLane } from "./audioAutomation";
+import { fadeGain, readElementFades } from "./audioFade";
+import { gainTimesLane } from "./audioGain";
 import { applySplit, planSplit } from "./clipSplit";
+import { parseRateLane, sourceTimeAt, speedPresetLane } from "./speedRamp";
 
 const stage = (body: string) =>
   `<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="8">${body}</div>`;
@@ -161,5 +166,253 @@ window.__timelines = { stage: tl };</script>`),
     expect(copy.querySelector("label")!.getAttribute("for")).toBe("f-split");
     expect(copy.querySelector("input")!.getAttribute("aria-describedby")).toBe("f-split hint");
     expect(doc.querySelector("#a rect")!.getAttribute("fill")).toBe("url(#g)");
+  });
+});
+
+describe("splitting a clip with automation", () => {
+  const ramp = speedPresetLane("bullet", 10);
+  const volume = {
+    target: "volume",
+    points: [
+      { t: 0, v: 0 },
+      { t: 4, v: 1 },
+    ],
+  };
+  const automation = JSON.stringify({ version: 1, lanes: [ramp, volume] });
+  const halves = (tag: string, attrs: string) => {
+    split(
+      stage(
+        `<${tag} id="v" data-hf-id="hf-v" data-start="2" data-duration="10" ${attrs} data-automation='${automation}'></${tag}>`,
+      ),
+      "hf-v",
+      5,
+    );
+    return [doc.getElementById("v")!, doc.getElementById("v-split")!] as const;
+  };
+
+  it("plays the right half on from where the ramp had taken the media", () => {
+    const [left, right] = halves("video", 'data-media-start="1"');
+    const inPoint = Number(right.getAttribute("data-media-start"));
+    const lane = parseRateLane(right.getAttribute("data-automation"))!;
+    for (const t of [0, 1, 3, 7])
+      expect(inPoint + sourceTimeAt(lane, t)).toBeCloseTo(1 + sourceTimeAt(ramp, t + 3), 2);
+    expect(left.getAttribute("data-media-start")).toBe("1");
+    expect(left.getAttribute("data-automation")).toBe(automation);
+  });
+
+  const levelAt = (clip: Element, t: number) => {
+    const written = clip.getAttribute("data-automation");
+    const lane = written && parseAutomation(written).lanes.find((l) => l.target === "volume");
+    const length = Number(clip.getAttribute("data-duration"));
+    const gain = Number(clip.getAttribute("data-volume") ?? 1);
+    const heard = gainTimesLane(gain, lane ? sampleAutomationLane(lane, t) : 1);
+    return heard * fadeGain(t, length, readElementFades(clip));
+  };
+
+  it.each([
+    ["between the fades", 'data-fade-in="1" data-fade-out="1"', { fadeIn: 1, fadeOut: 1 }],
+    ["inside the fade-in", 'data-fade-in="6" data-fade-out="1"', { fadeIn: 6, fadeOut: 1 }],
+    ["inside the fade-out", 'data-fade-in="1" data-fade-out="8"', { fadeIn: 1, fadeOut: 8 }],
+    [
+      "with fades longer than the clip",
+      'data-fade-in="8" data-fade-out="24"',
+      { fadeIn: 8, fadeOut: 24 },
+    ],
+  ])("sounds the same after a cut %s", (_where, attrs, fades) => {
+    split(
+      stage(`<audio id="v" data-hf-id="hf-v" data-start="2" data-duration="10" ${attrs}></audio>`),
+      "hf-v",
+      5,
+    );
+    const [left, right] = [doc.getElementById("v")!, doc.getElementById("v-split")!];
+    for (const t of [0, 0.5, 1, 2, 2.9, 3])
+      expect(levelAt(left, t)).toBeCloseTo(fadeGain(t, 10, fades), 3);
+    for (const t of [3, 3.1, 4, 6, 9, 9.5, 10])
+      expect(levelAt(right, t - 3)).toBeCloseTo(fadeGain(t, 10, fades), 3);
+  });
+
+  const ducked = `<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-in="3"></audio>
+<script>const tl = gsap.timeline(); tl.to("#v", { volume: 0.2, duration: 1 }, 6);</script>`;
+  const scene = (body: string) => `<div data-composition-id="s" data-duration="10">${body}</div>`;
+
+  it.each([
+    ["a script", stage(ducked)],
+    ["a script in a template", `<template>${scene(ducked)}</template>`],
+    [
+      "a module's own file",
+      stage(
+        `${ducked.split("<script>")[0]}<script src="gsap.min.js"></script><script type="module">import { film } from "./film.js"; film();</script>`,
+      ),
+    ],
+    ["a script file", stage(`${ducked.split("<script>")[0]}<script src="film.js"></script>`)],
+  ])(
+    "adds no volume lane where %s may change the volume, which the lane would replace",
+    (_, page) => {
+      // The server's own parser: a template's children are plain elements there.
+      const { document } = parseHTML(`<html><body>${page}</body></html>`);
+      const all = [document, ...document.querySelectorAll("template")];
+      const find = (id: string) => all.map((root) => root.querySelector(id)).find(Boolean)!;
+      const plan = planSplit(find("#v"), 2);
+      if ("refusal" in plan) throw new Error(plan.refusal);
+      applySplit(document, plan);
+      expect(find("#v-split").hasAttribute("data-automation")).toBe(false);
+      expect(levelAt(find("#v-split"), 0)).toBe(1);
+    },
+  );
+
+  it.each(["gsap.min.js", "vendor/gsap.min.js?v=3", "./lib/gsap-3.15.0.js"])(
+    "shares a fade out in a film that loads GSAP from its own folder (%s)",
+    (src) => {
+      const { document } = parseHTML(
+        `<html><body>${stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-in="8"></audio><script src="${src}"></script>`)}</body></html>`,
+      );
+      const plan = planSplit(document.querySelector("#v")!, 4);
+      if ("refusal" in plan) throw new Error(plan.refusal);
+      applySplit(document, plan);
+      expect(levelAt(document.querySelector("#v")!, 2)).toBeCloseTo(0.25, 3);
+      expect(levelAt(document.querySelector("#v-split")!, 0)).toBeCloseTo(0.5, 3);
+    },
+  );
+
+  it.each([
+    ["out", 9, [3, 5, 7, 8.9]],
+    ["in", 1, [1.1, 2, 4, 7]],
+  ])(
+    "keeps the longer part of a fade-%s cut near its silent end, where no lane can be added",
+    (edge, cut, times) => {
+      split(
+        stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-${edge}="8"></audio>
+<script>const volume = 1;</script>`),
+        "hf-v",
+        cut,
+      );
+      const fades = { fadeIn: edge === "in" ? 8 : 0, fadeOut: edge === "out" ? 8 : 0 };
+      const [left, right] = [doc.getElementById("v")!, doc.getElementById("v-split")!];
+      for (const t of times) {
+        const level = t < cut ? levelAt(left, t) : levelAt(right, t - cut);
+        expect(Math.abs(level - fadeGain(t, 10, fades))).toBeLessThan(0.13);
+      }
+    },
+  );
+
+  it("keeps a fade as written when the cut is exactly at its end", () => {
+    split(
+      stage(
+        `<audio id="v" data-hf-id="hf-v" data-start="0.2" data-duration="3" data-fade-in="0.5"></audio>`,
+      ),
+      "hf-v",
+      0.7,
+    );
+    expect(doc.getElementById("v")!.getAttribute("data-fade-in")).toBe("0.5");
+    expect(doc.getElementById("v")!.hasAttribute("data-automation")).toBe(false);
+  });
+
+  it("leaves an element without sound as it is", () => {
+    const [left, right] = halves("div", 'data-fade-in="6"');
+    for (const half of [left, right]) expect(half.getAttribute("data-fade-in")).toBe("6");
+  });
+
+  const curve = (points: object[]) =>
+    `data-automation='${JSON.stringify({ version: 1, lanes: [{ target: "volume", points }] })}'`;
+  const RISE = curve([
+    { t: 1, v: 0.2 },
+    { t: 4, v: 1 },
+    { t: 9, v: 0.5 },
+  ]);
+  const BENT = curve([
+    { t: 0, v: 0.1, curve: 0.8 },
+    { t: 7, v: 1 },
+  ]);
+
+  const PULLED = curve([
+    { t: 0, v: 0.1, viaX: 0.3, viaY: 0.8 },
+    { t: 7, v: 1 },
+  ]);
+
+  // fails without the fix: the short piece got the whole fade again, up to 0.8 of full volume off.
+  it.each([
+    ["both fades", 'data-fade-in="3" data-fade-out="3"'],
+    ["fades that meet", 'data-fade-in="7" data-fade-out="3"'],
+    ["a volume curve and a fade-out", `data-fade-out="3" ${RISE}`],
+    ["a volume curve and a fade-in", `data-fade-in="6" ${RISE}`],
+    ["a bent volume curve and both fades", `data-fade-in="4" data-fade-out="5" ${BENT}`],
+    ["a pulled volume curve a fade-out starts in", `data-fade-out="6" ${PULLED}`],
+  ])("sounds the same after any number of cuts through %s", (_what, attrs) => {
+    const clip = `<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" ${attrs}></audio>`;
+    const page = document.implementation.createHTMLDocument("");
+    page.body.innerHTML = clip;
+    const uncut = page.querySelector("audio")!;
+    for (const cuts of [[8.5], [1, 2.5, 8.5], [8.5, 1, 2.5], [6, 1, 7.5, 4.5, 2]]) {
+      page.body.innerHTML = clip;
+      const pieces = () =>
+        [...page.querySelectorAll("audio")].map((el) => {
+          const start = Number(el.getAttribute("data-start"));
+          return { el, start, end: start + Number(el.getAttribute("data-duration")) };
+        });
+      const at = (t: number) => pieces().find(({ start, end }) => t >= start && t < end)!;
+      for (const cut of cuts) {
+        const plan = planSplit(at(cut).el, cut);
+        if ("refusal" in plan) throw new Error(plan.refusal);
+        applySplit(page, plan);
+      }
+      for (let t = 0.05; t < 10; t += 0.1) {
+        const { el, start } = at(t);
+        const off = Math.abs(levelAt(el, t - start) - levelAt(uncut, t));
+        expect(off, `${cuts} at ${t.toFixed(2)} s`).toBeLessThan(0.005);
+      }
+    }
+  });
+
+  const longClip = (attrs: string, cut: number) => {
+    const page = document.implementation.createHTMLDocument("");
+    page.body.innerHTML = `<audio id="v" data-start="0" data-duration="60" ${attrs}></audio>`;
+    const uncut = page.querySelector("audio")!.cloneNode() as Element;
+    const plan = planSplit(page.querySelector("audio")!, cut);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    const right = applySplit(page, plan).rightHalf;
+    const left = page.getElementById("v")!;
+    return (t: number) =>
+      Math.abs((t < cut ? levelAt(left, t) : levelAt(right, t - cut)) - levelAt(uncut, t));
+  };
+
+  it.each([{ curve: -1 }, { curve: 1 }, { viaX: 0.05, viaY: 0.95 }, { viaX: 0.2, viaY: 0.8 }])(
+    "keeps a long bent curve %o far from the cut",
+    (shape) => {
+      const points = [
+        { t: 0, v: 0, ...shape },
+        { t: 60, v: 1 },
+      ];
+      const off = longClip(`data-fade-out="3" ${curve(points)}`, 58.5);
+      for (let t = 0.05; t < 60; t += 0.1) expect(off(t), `${t} s`).toBeLessThan(0.005);
+    },
+  );
+
+  it.each([
+    [{ t: 0, v: 3 }],
+    [
+      { t: 0, v: 0.5 },
+      { t: 40, v: 3.5, curve: 0.5 },
+      { t: 60, v: 1 },
+    ],
+  ])("keeps a boosted clip at the loudest it may play, then fades it", (...points) => {
+    const boosted = `data-volume="2" data-fade-in="30" ${curve(points)}`;
+    const off = longClip(boosted, 20);
+    for (let t = 0.05; t < 60; t += 0.1) expect(off(t), `${t} s`).toBeLessThan(0.01);
+  });
+
+  it("keeps the end of a curve that has no room for more points", () => {
+    const dense = curve(
+      Array.from({ length: 480 }, (_, i) => ({ t: (i * 60) / 479, v: i % 2 ? 1 : 0.2 })),
+    );
+    const off = longClip(`data-fade-in="3" ${dense}`, 1.5);
+    for (const t of [30, 55, 59.5, 59.95]) expect(off(t), `${t} s`).toBeLessThan(0.005);
+  });
+
+  it.each(["audio", "div"])("keeps the volume of a split %s at its place in the film", (tag) => {
+    const [, right] = halves(tag, "");
+    expect(parseAutomation(right.getAttribute("data-automation")!).lanes[1]!.points).toEqual([
+      { t: 0, v: 0.75 },
+      { t: 1, v: 1 },
+    ]);
   });
 });

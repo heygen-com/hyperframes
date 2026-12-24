@@ -67,7 +67,7 @@ describe("a capture session's entry page", () => {
     const session = await createCaptureSession(
       "http://localhost:0",
       dir,
-      { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg" },
+      { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg", requiresWebGpu: false },
       null,
       { forceScreenshot: true, browserGpuMode: "auto" },
     );
@@ -91,7 +91,7 @@ describe("a capture session's entry page", () => {
     const session = await createCaptureSession(
       "http://localhost:0",
       dir,
-      { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg" },
+      { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg", requiresWebGpu: false },
       null,
       { forceScreenshot: true, browserGpuMode: "auto", pageUnresponsiveTimeoutMs: 10_000 },
     );

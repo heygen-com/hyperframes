@@ -151,6 +151,10 @@ describe("studio dev server host check", () => {
     const { default: fresh } = await import("./vite.config");
     expect(fresh.server?.allowedHosts).toEqual(["studio.tunnel.example"]);
   });
+
+  it("gives the frames Studio embeds only its origin as referrer, never its path or query", () => {
+    expect(config.server?.headers).toMatchObject({ "Referrer-Policy": "strict-origin" });
+  });
 });
 
 // Dev and local-studio `preview` run this Vite server, whose SPA fallback serves the shell anywhere.

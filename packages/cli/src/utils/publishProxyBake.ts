@@ -16,7 +16,7 @@
  * HEVC-less browser, so an `<audio>` sharing a hostile video's src plays the
  * original untouched. On-disk project files are never modified — only the
  * in-memory archive file map passed in by `publish.ts` (built via
- * `buildPublishFileMap`, baked here, then zipped via `zipPublishFileMap`).
+ * `buildPublishFileMap`, baked here, then zipped via `zipForPublishing`).
  * `cloud render` never calls this: it builds and zips the file map without an
  * intermediate baking transform (R2 in the plan).
  *
