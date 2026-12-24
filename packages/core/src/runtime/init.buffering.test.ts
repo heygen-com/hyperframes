@@ -513,12 +513,19 @@ it("waits for real data ahead: a starved clip reporting a little future data doe
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+function canBeSoughtTo(voice: HTMLMediaElement, seconds: number) {
+  const seekable = { length: 1, start: () => 0, end: () => seconds };
+  Object.defineProperty(voice, "seekable", { value: seekable, configurable: true });
+}
+
 function suspendedWithItsFile(
   voice: HTMLMediaElement,
   voiceReady: { value: number; bufferedTo?: number },
   wakes: boolean,
+  seekableTo = 30,
 ) {
   voiceReady.bufferedTo = 4;
+  canBeSoughtTo(voice, seekableTo);
   const { get, set } = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
   const seeks: number[] = [];
   Object.defineProperty(voice, "currentTime", {
@@ -574,6 +581,17 @@ it("a held clip is sought to its own time once per hold, then given up on as bef
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
   playFor(2);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip from a server without byte ranges is not sought: the browser would send it to 0", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  voiceReady.value = 4;
+  playFor(1);
+  const seeks = suspendedWithItsFile(voice, voiceReady, false, 0);
+  voiceReady.value = 2;
+
+  playFor(3);
+  expect(seeks).toEqual([]);
 });
 
 it("a held clip is woken at the time it stopped on, not at the clip's start", () => {
@@ -1073,6 +1091,7 @@ it("a given up clip whose seek hangs comes back once its data is there", () => {
   const seeks = seeksTake(film, 60_000, 10);
   film.voiceReady.value = 4;
   film.voiceReady.bufferedTo = 1.2;
+  canBeSoughtTo(film.voice, 30);
   film.playFor(3);
   expect(seeks()).toBe(1);
   film.playFor(3);

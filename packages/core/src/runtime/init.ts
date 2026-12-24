@@ -6985,10 +6985,13 @@ export function initSandboxRuntimeModular(): void {
     setRuntimePreload(el, "auto");
   };
 
+  const staysInPlaceIfSought = ({ seekable, currentTime }: HTMLMediaElement): boolean =>
+    seekable.length > 0 && seekable.end(seekable.length - 1) >= currentTime;
   type DataAhead = { src: string; sinceMs: number; checkedTick: number; wokenBySeek?: boolean };
   const dataAhead = new WeakMap<HTMLMediaElement, DataAhead>();
   const wakeIfSuspended = (el: HTMLMediaElement): void => {
-    if (freezesIfSoughtBeforeFirstPicture(el) || !buffersAhead(el)) return;
+    if (freezesIfSoughtBeforeFirstPicture(el) || !buffersAhead(el) || !staysInPlaceIfSought(el))
+      return;
     const now = performance.now();
     let ahead = dataAhead.get(el);
     if (ahead?.src !== el.currentSrc || ahead.checkedTick < transportTickCount - 1) {
