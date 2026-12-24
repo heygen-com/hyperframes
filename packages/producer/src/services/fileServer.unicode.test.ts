@@ -36,27 +36,37 @@ it.each([
   }
 });
 
-it("warns once about a refused outside link, not again on the other-form pass", async () => {
-  const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-unicode-refused-"));
-  const outside = mkdtempSync(join(tmpdir(), "hf-file-server-unicode-outside-"));
-  projects.push(projectDir, outside);
-  writeFileSync(join(projectDir, "index.html"), "<!doctype html><html></html>");
-  writeFileSync(join(outside, "tool.mjs"), "export const OUTSIDE = 1;");
-  symlinkSync(join(outside, "tool.mjs"), join(projectDir, "linked.mjs"));
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const server = await createFileServer({
-    projectDir,
-    preHeadScripts: [],
-    headScripts: [],
-    bodyScripts: [],
-    allowOutsideProjectAssets: true,
-  });
-  try {
-    expect((await fetch(`${server.url}/linked.mjs`)).status).toBe(404);
-    const aboutLink = warn.mock.calls.filter((args) => String(args[0]).includes("linked"));
-    expect(aboutLink.filter((args) => !String(args[0]).includes("404"))).toHaveLength(1);
-  } finally {
-    server.close();
-    warn.mockRestore();
-  }
-});
+// fails without the fix: with names off, both lines named the link and the file it leads to.
+it.each([
+  [undefined, /^\[FileServer\] .*linked\.mjs.*tool\.mjs/, "/linked.mjs"],
+  [false, /^\[FileServer\] Left a project file out of the render$/, "a project file"],
+])(
+  "with file names in errors %j, warns once about a refused outside link, not again on the other-form pass",
+  async (fileNamesInErrors, leftOut, missing) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-unicode-refused-"));
+    const outside = mkdtempSync(join(tmpdir(), "hf-file-server-unicode-outside-"));
+    projects.push(projectDir, outside);
+    writeFileSync(join(projectDir, "index.html"), "<!doctype html><html></html>");
+    writeFileSync(join(outside, "tool.mjs"), "export const OUTSIDE = 1;");
+    symlinkSync(join(outside, "tool.mjs"), join(projectDir, "linked.mjs"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const server = await createFileServer({
+      projectDir,
+      preHeadScripts: [],
+      headScripts: [],
+      bodyScripts: [],
+      allowOutsideProjectAssets: true,
+      fileNamesInErrors,
+    });
+    try {
+      expect((await fetch(`${server.url}/linked.mjs`)).status).toBe(404);
+      expect(warn.mock.calls).toEqual([
+        [expect.stringMatching(leftOut)],
+        [`[FileServer] 404 Not Found: ${missing}`],
+      ]);
+    } finally {
+      server.close();
+      warn.mockRestore();
+    }
+  },
+);

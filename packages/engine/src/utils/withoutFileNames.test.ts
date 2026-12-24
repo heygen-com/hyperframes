@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageText, urlsIn, withoutFileNames } from "./withoutFileNames.js";
+import { pageText, urlsIn, withoutFileNames, withoutFileNamesDeep } from "./withoutFileNames.js";
 
 describe("withoutFileNames", () => {
   it.each([
@@ -19,6 +19,7 @@ describe("withoutFileNames", () => {
       "at http://127.0.0.1:9 and http://127.0.0.1:9/",
       "at http://127.0.0.1:9 and http://127.0.0.1:9/",
     ],
+    ["GET http://h.test/favicon.ico", "GET http://h.test/…/favicon.ico"],
     ["no address here: 3 images", "no address here: 3 images"],
   ])("%j becomes %j", (text, expected) => {
     expect(withoutFileNames(text)).toBe(expected);
@@ -38,5 +39,14 @@ describe("withoutFileNames", () => {
     const started = performance.now();
     expect(withoutFileNames(text)).toBe("http://h.test/…");
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("reaches every string in a value and keeps the rest", () => {
+    const value = { sources: ["http://h.test/a.png"], timeoutMs: 5, in: { at: "http://h.test/b" } };
+    expect(withoutFileNamesDeep(value)).toEqual({
+      sources: ["http://h.test/….png"],
+      timeoutMs: 5,
+      in: { at: "http://h.test/…" },
+    });
   });
 });

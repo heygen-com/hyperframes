@@ -4286,6 +4286,7 @@ async function executeRenderPipeline(input: {
           preHeadScripts: [VIRTUAL_TIME_SHIM],
           fps: job.config.fps,
           captureOverrides: cfg.captureOverrides,
+          fileNamesInErrors: cfg.fileNamesInErrors,
           allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
           includeOutsideScripts: job.config.includeOutsideScripts,
         });

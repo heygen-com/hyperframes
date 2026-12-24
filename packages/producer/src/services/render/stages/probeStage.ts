@@ -634,6 +634,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
         captureOverrides: cfg.captureOverrides,
+        fileNamesInErrors: cfg.fileNamesInErrors,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
         onMissingFile: input.onMissingFile,

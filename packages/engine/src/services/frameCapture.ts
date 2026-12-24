@@ -139,7 +139,7 @@ import {
 import { getAvailableMemoryMb } from "./systemMemory.js";
 import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
 import { redactUrlQueriesDeep } from "../utils/urlInput.js";
-import { pageText, urlsIn } from "../utils/withoutFileNames.js";
+import { pageText, urlsIn, withoutFileNamesDeep } from "../utils/withoutFileNames.js";
 import {
   DEFAULT_CONFIG,
   applyConcreteGpuScreenshotClamp,
@@ -683,7 +683,7 @@ const THROW_SITE_LOOKUP_MAX = 10;
 const QUERY_OR_FRAGMENT = /[?#].*$/s;
 
 function appendBrowserDiagnostic(session: CaptureSession, text: string): void {
-  session.browserConsoleBuffer.push(boundedPageText(text));
+  session.browserConsoleBuffer.push(boundedPageText(pageText(session.config, text)));
   if (session.browserConsoleBuffer.length > BROWSER_CONSOLE_BUFFER_SIZE) {
     session.browserConsoleBuffer.shift();
   }
@@ -2493,6 +2493,7 @@ export async function waitForSubCompositionTimelines(
     },
     shouldStop: () => session.vfxFailure !== undefined,
     knownUnregisteredIds: memo.unregisteredIds,
+    shown: (failures) => pageText(session.config, failures),
   });
   if (isScriptFailure(session) && session.scriptLoadFailures.length === 0) {
     session.isolatedCompositions = await isolateUnregisteredCompositions(page);
@@ -2608,6 +2609,8 @@ export interface SubTimelinePollOptions {
   shouldStop?: () => boolean;
   // Ids an earlier session of this render already timed out on: not waited for again.
   knownUnregisteredIds?: readonly string[];
+  // What a log line shows of the failed scripts.
+  shown?: (failures: string) => string;
 }
 
 export async function pollSubCompositionTimelines(
@@ -2622,6 +2625,7 @@ export async function pollSubCompositionTimelines(
     onPending,
     shouldStop,
     knownUnregisteredIds = [],
+    shown = (failures) => failures,
   }: SubTimelinePollOptions = {},
 ): Promise<SubTimelineWaitOutcome> {
   // Hosts may opt out of the timeline wait with `data-no-timeline` —
@@ -2678,7 +2682,7 @@ export async function pollSubCompositionTimelines(
       console.warn(
         terminalText(
           `[FrameCapture] Sub-composition timeline wait cut short after ${now - start}ms: ` +
-            `script(s) failed (${redactUrlQueryStrings(listedInMessage(failed))}), so ` +
+            `script(s) failed (${shown(redactUrlQueryStrings(listedInMessage(failed)))}), so ` +
             `the timeline registration they carry can never arrive. ` +
             `Fix the script.`,
         ),
@@ -2918,9 +2922,10 @@ export function recordCaptureWarnings(
     const warning = keptWithinBudget(budget, { ...raw, message });
     if (!warning) continue;
     session.warnings.push(warning);
+    const details = redactUrlQueriesDeep(warning.details ?? {});
     console.warn(
       `[FrameCapture:${warning.code}] ${terminalText(redactUrlQueryStrings(warning.message))}`,
-      terminalTextDeep(redactUrlQueriesDeep(warning.details ?? {})),
+      terminalTextDeep(namesFilesInErrors(session) ? details : withoutFileNamesDeep(details)),
     );
   }
 }
@@ -3301,7 +3306,7 @@ async function waitForFonts(
   const face = await askPage(page, firstUnloadedFont);
   console.warn(
     terminalText(
-      `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}` +
+      `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face, namesFiles)}` +
         (requestsInFlight
           ? `; no answer yet: ${kindsOf(inFlight.filter(unanswered)) || "none"}`
           : ""),
@@ -3416,10 +3421,11 @@ function firstUnloadedFont(): UnloadedFont | null {
   return { family, status: face.status === "loading" ? "loading" : "error", source };
 }
 
-function describeUnloadedFont(face: UnloadedFont | null | undefined): string {
+function describeUnloadedFont(face: UnloadedFont | null | undefined, namesFiles: boolean): string {
   if (face === undefined) return "page did not answer";
   if (face === null) return "no font loading or failed";
-  return `font=${face.family.slice(0, 80)} status=${face.status} host=${fontHostOf(face.source)}`;
+  const name = namesFiles ? `font=${face.family.slice(0, 80)} ` : "";
+  return `${name}status=${face.status} host=${fontHostOf(face.source)}`;
 }
 
 function fontHostOf(source: string | undefined): string {
@@ -3764,7 +3770,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       !quietRuntimeDetail(text) &&
       !loggedEarlierInRender(session, text)
     ) {
-      console.error(terminalText(boundedPageText(shown)));
+      console.error(terminalText(boundedPageText(pageText(session.config, shown))));
     }
     appendBrowserDiagnostic(session, shown);
 
@@ -3780,7 +3786,8 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const text = `[Browser:PAGEERROR] ${redactUrlQueryStrings(message)}`;
 
     // Benign play/pause race during frame capture — suppress terminal noise, keep in buffer.
-    if (!isPlayPauseAbort(message)) console.error(terminalText(boundedPageText(text)));
+    if (!isPlayPauseAbort(message))
+      console.error(terminalText(boundedPageText(pageText(session.config, text))));
 
     appendBrowserDiagnostic(session, text);
   });
@@ -3954,7 +3961,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
           console.warn(
             terminalText(
               redactUrlQueryStrings(
-                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${pageText(session.config, failedImages)}. ` +
                   `Continuing render. Affected images may appear blank/missing in early frames.`,
               ),
             ),
@@ -3979,7 +3986,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       console.warn(
         terminalText(
           redactUrlQueryStrings(
-            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
+            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${pageText(session.config, failedVideos)}. ` +
               `Continuing render. Affected videos will appear as blank/black frames.`,
           ),
         ),
@@ -4117,7 +4124,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
           console.warn(
             terminalText(
               redactUrlQueryStrings(
-                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${pageText(session.config, failedImages)}. ` +
                   `Continuing render. Affected images may appear blank/missing in early frames.`,
               ),
             ),
@@ -4142,7 +4149,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       console.warn(
         terminalText(
           redactUrlQueryStrings(
-            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
+            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${pageText(session.config, failedVideos)}. ` +
               `Continuing render. Affected videos will appear as blank/black frames.`,
           ),
         ),
@@ -5042,6 +5049,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
     await pollSubCompositionTimelines(page, pageReadyTimeout, {
       getScriptLoadFailures: () => session.scriptLoadFailures,
       knownUnregisteredIds: session.subTimelineWaitMemo.unregisteredIds,
+      shown: (failures) => pageText(session.config, failures),
     });
     await applyVideoMetadataHints(page, session.options.videoMetadataHints);
 

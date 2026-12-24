@@ -263,13 +263,21 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
       () => film(noFonts, image),
       () => "no font loading or failed",
     ],
+    [
+      "the font's host without its name when file names are off",
+      () => film(cssFont("Css Font", `${origin}/never.woff2`), image),
+      () => `ran out after ${READY_MS}ms: status=loading host=${new URL(origin).host}`,
+      { fileNamesInErrors: false },
+    ],
   ])(
     "logs %s when the font wait runs out",
-    async (_name, page, logged) => {
+    async (_name, page, logged, config?: Partial<EngineConfig>) => {
       // Guards the timeout log line: without it a font failure gives no clue which font or host stalled.
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
-        await expect(open(page())).rejects.toMatchObject({ name: "PageNotReadyError" });
+        await expect(open(page(), undefined, config)).rejects.toMatchObject({
+          name: "PageNotReadyError",
+        });
         const lines = warn.mock.calls.map((call) => String(call[0]));
         const line = lines.find((text) => text.includes("font wait ran out"));
         expect(line).toContain(logged());
@@ -315,6 +323,52 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
         expect(line).toMatch(new RegExp(`; no answer yet: ${kinds}$`));
       } finally {
         warn.mockRestore();
+      }
+    },
+    60_000,
+  );
+
+  // fails without the fix: these lines named the files of a project whose host keeps names out of its logs.
+  it.each([
+    [false, []],
+    [
+      true,
+      [
+        "gone-picture",
+        "gone-clip",
+        "gone-late",
+        "gone-film",
+        "gone-script",
+        "gone-spoken",
+        "gone-thrown",
+      ],
+    ],
+  ])(
+    "with file names in errors %s, its log lines hold these names: %j",
+    async (fileNamesInErrors, names) => {
+      const lines: unknown[] = [];
+      const kept = (["warn", "error", "log", "info"] as const).map((method) =>
+        vi.spyOn(console, method).mockImplementation((...line) => void lines.push(line)),
+      );
+      html = film(
+        slowFont("Late", "/late.woff2"),
+        `<div data-composition-id="child"></div><img src="/half.gone-late.png"><video src="/half.gone-film.mp4"></video><img src="/gone-picture.png"><video src="/gone-clip.mp4"></video>
+        <script src="/gone-script.js"></script><script>console.error(location.origin + "/gone-spoken.png")</script>
+        <script>throw new Error("cannot read " + location.origin + "/gone-thrown.json")</script>`,
+      );
+      const session = await newSession({ fileNamesInErrors, playerReadyTimeout: 2 * READY_MS });
+      try {
+        await initializeSession(session);
+        const logged = inspect([lines, session.browserConsoleBuffer], { depth: 9 });
+        const found = logged.match(/gone-[a-z]+/g) ?? [];
+        expect([...new Set(found)].sort()).toEqual([...names].sort());
+        expect(logged).toContain("Some image elements did not load");
+        expect(logged).toContain("Some video elements did not decode");
+        expect(logged).toContain("[Browser:HTTP404] GET");
+        expect(logged).toContain("script(s) failed (");
+      } finally {
+        await closeCaptureSession(session);
+        for (const spy of kept) spy.mockRestore();
       }
     },
     60_000,
