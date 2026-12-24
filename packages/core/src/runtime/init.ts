@@ -1,4 +1,5 @@
 // fallow-ignore-file code-duplication complexity
+import { readMediaStart } from "./playbackRate";
 import { setRuntimeVolume } from "./runtimeVolume";
 import { rememberSourceLength, sourceLengthOf } from "./sourceLength";
 import { restSceneAt, sceneRestingAt, takeSceneRedrawDue } from "./sceneRest";
@@ -3496,6 +3497,58 @@ export function initSandboxRuntimeModular(): void {
   const removeWaitingForSlot = (element: HTMLMediaElement) => {
     if (waitingForSlot.delete(element)) compactWaitingForSlot();
   };
+  const DUE_SOON_SECONDS = 2;
+  const PLENTY_AHEAD_SECONDS = 8;
+  const LINE_IS_FREE_EVENTS = [
+    "progress",
+    "suspend",
+    "canplaythrough",
+    "stalled",
+    "error",
+    "emptied",
+  ];
+  const getsNothing = new WeakSet<HTMLMediaElement>();
+  // Loading, and without all it plays: the others would take the line from it.
+  const needsTheLine = (el: HTMLMediaElement): boolean => {
+    if (el.error || getsNothing.has(el)) return false;
+    if (el.networkState !== HTMLMediaElement.NETWORK_LOADING) return false;
+    const inPoint = readMediaStart(el);
+    const from = Math.max(el.currentTime, inPoint);
+    const outPoint =
+      inPoint + (resolveDurationForElement(el) ?? Infinity) * (el.defaultPlaybackRate || 1);
+    const until = Math.min(from + PLENTY_AHEAD_SECONDS, outPoint, el.duration || Infinity) - 0.1;
+    for (let i = 0; i < el.buffered.length; i++)
+      if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return false;
+    return true;
+  };
+  const takingTheLine = new Set<HTMLMediaElement>();
+  const lineMayBeFree = ({ currentTarget, type }: Event) => {
+    const el = currentTarget as HTMLMediaElement;
+    if (type === "stalled") getsNothing.add(el);
+    else getsNothing.delete(el);
+    if (!needsTheLine(el)) fillPrefetchSlots();
+  };
+  const giveUpTheLine = (el: HTMLMediaElement) => {
+    for (const type of LINE_IS_FREE_EVENTS) el.removeEventListener(type, lineMayBeFree);
+    takingTheLine.delete(el);
+  };
+  const takeTheLine = (el: HTMLMediaElement) => {
+    if (takingTheLine.has(el)) return;
+    takingTheLine.add(el);
+    for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree);
+  };
+  const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
+    if (prefetching.size >= PREFETCH_SLOTS) return true;
+    for (const other of takingTheLine) {
+      if (!other.isConnected) giveUpTheLine(other);
+      else if (other !== el && needsTheLine(other)) {
+        start ??= preloadStart(el);
+        if (start <= clock.now() + DUE_SOON_SECONDS) return false;
+        if (preloadStart(other) < start) return true;
+      }
+    }
+    return false;
+  };
   const PREFETCH_SETTLED_EVENTS = ["canplay", "suspend", "error"];
   const endPrefetch = (el: HTMLMediaElement) => {
     for (const type of PREFETCH_SETTLED_EVENTS) el.removeEventListener(type, onPrefetchSettled);
@@ -3510,8 +3563,11 @@ export function initSandboxRuntimeModular(): void {
   };
   const fillPrefetchSlots = () => {
     withTimingResolver(() => refreshWaitingForSlotOrder(readCompositionTimingRevision()));
-    while (prefetching.size < PREFETCH_SLOTS && waitingForSlotHead < waitingForSlotOrder.length) {
-      const entry = waitingForSlotOrder[waitingForSlotHead++]!;
+    while (waitingForSlotHead < waitingForSlotOrder.length) {
+      const entry = waitingForSlotOrder[waitingForSlotHead]!;
+      if (waitingForSlot.get(entry.element) === entry && noSlotFor(entry.element, entry.start))
+        break;
+      waitingForSlotHead++;
       if (waitingForSlot.get(entry.element) !== entry) continue;
       waitingForSlot.delete(entry.element);
       if (entry.element.isConnected) syncTimedElementVisibility(state.currentTime, [entry.element]);
@@ -3520,6 +3576,7 @@ export function initSandboxRuntimeModular(): void {
   };
   const startPrefetch = (el: HTMLMediaElement) => {
     prefetchMedia(el);
+    takeTheLine(el);
     prepareInWindow(el);
     if (prefetching.has(el) || el.readyState >= 3) return;
     prefetching.add(el);
@@ -3617,6 +3674,7 @@ export function initSandboxRuntimeModular(): void {
   ) => {
     // A hold for data is still playing: fetching other clips now would take bandwidth from the starved one.
     const playing = clock.isPlaying() || bufferingFor.length > 0;
+    if (visible) takeTheLine(el);
     if (!(visible && playing)) armedFrom.delete(el);
     else if (!armedFrom.has(el)) {
       armedFrom.add(el);
@@ -3626,7 +3684,7 @@ export function initSandboxRuntimeModular(): void {
     const armer = armedBy.get(el);
     const armed = armer !== undefined && armedFrom.has(armer);
     const decided = mediaNearPlayhead.get(el);
-    const unslotted = !visible && !armed && decided !== true && prefetching.size >= PREFETCH_SLOTS;
+    const unslotted = !visible && !armed && decided !== true && noSlotFor(el);
     if (unslotted && upcoming) addWaitingForSlot(el);
     else removeWaitingForSlot(el);
     // While playing, a clip that has passed is not fetched again, and one still downloading is released:

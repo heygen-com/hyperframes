@@ -897,6 +897,57 @@ describe("runtime entry", () => {
       expect(armed(...cuts)).toEqual([false, false, true, true]);
     });
 
+    const downloading = (el: HTMLMediaElement) => {
+      setLoading(el, 1, HTMLMediaElement.NETWORK_LOADING);
+      let loadedSeconds = 0;
+      Object.defineProperty(el, "buffered", {
+        get: () => ({ length: 1, start: () => 0, end: () => loadedSeconds }),
+      });
+      return (seconds: number) => {
+        loadedSeconds = seconds;
+        el.dispatchEvent(new Event("progress"));
+      };
+    };
+    const clipOnScreenAndLaterOnes = async () => {
+      spyLoad();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "0", "1.5", "20");
+      for (const [i, clip] of clips.entries()) clip.setAttribute("src", `/clip-${i}.mp4`);
+      const [now, soon, later] = clips;
+      now.setAttribute("data-duration", "20");
+      const arrives = downloading(now);
+      await evaluateRuntime();
+      return { now, soon, later, arrives };
+    };
+
+    it("the clip on screen has the line until enough of it is there; one due within two seconds never waits", async () => {
+      const { now, soon, later, arrives } = await clipOnScreenAndLaterOnes();
+      expect(armed(now, soon, later)).toEqual([true, true, false]);
+      arrives(5);
+      expect(armed(later)).toEqual([false]);
+      arrives(8);
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it.each(["stalled", "error"])(
+      "a clip on screen that reports %s holds no later one back",
+      async (type) => {
+        const { now, later } = await clipOnScreenAndLaterOnes();
+        expect(armed(later)).toEqual([false]);
+        if (type === "error") Object.defineProperty(now, "error", { value: { code: 2 } });
+        now.dispatchEvent(new Event(type));
+        expect(armed(later)).toEqual([true]);
+      },
+    );
+
+    it("a clip that is taken out of the film holds no later one back", async () => {
+      const { now, soon, later } = await clipOnScreenAndLaterOnes();
+      now.remove();
+      setLoading(soon, 4, HTMLMediaElement.NETWORK_IDLE);
+      soon.dispatchEvent(new Event("canplay"));
+      expect(armed(later)).toEqual([true]);
+    });
+
     // Safari serves one file's requests in turn, so a load for the clip before would hold up the next take.
     it("asks for the next take after a paused jump, never for a clip before that is not loaded", async () => {
       const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
