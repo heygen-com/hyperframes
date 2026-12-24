@@ -1099,6 +1099,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       compiledDir: join(workDir, "compiled"),
       composition,
       urlByAbsentLocalPath: input.urlByAbsentLocalPath,
+      scriptsHaveRun: { log },
       signal: abortSignal,
     });
     // Keep the final cancellation check inside the ownership guard: an abort

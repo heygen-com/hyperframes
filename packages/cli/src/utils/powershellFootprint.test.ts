@@ -38,9 +38,8 @@ describe("what every package starts on Windows", () => {
     ]);
   });
 
-  it("passes PowerShell command text or an execution policy only where the history looks for its owner", () => {
-    expect(filesWith(/["'`]-(?:Command|EncodedCommand|ExecutionPolicy)["'`]/i)).toEqual([
-      "studio-server/src/history/windowsProcessCreation.ts",
-    ]);
+  it("is never PowerShell", () => {
+    const shown = ["cli/src/utils/homeCliCommand.ts"];
+    expect(filesWith(/powershell\.exe|["'`]pwsh/i)).toEqual(shown);
   });
 });

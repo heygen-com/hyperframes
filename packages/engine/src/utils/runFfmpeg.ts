@@ -11,7 +11,8 @@ import { spawn, type ChildProcess } from "child_process";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ffmpegInputIndexes, withPublicOnlyProxy } from "./urlInput.js";
-import { ifMatchArgs, sourceRefusalWatcher } from "./sourceEtags.js";
+import { DroppedReadWatcher, retryDroppedReads } from "./droppedSourceRead.js";
+import { ifMatchArgs, sourceRefusalWatcher, sourceRetryBudget } from "./sourceEtags.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import {
@@ -35,6 +36,8 @@ export interface RunFfmpegResult {
   durationMs: number;
   terminationReason: ManagedProcessTerminationReason;
   failureReason?: "external_interruption";
+  /** A linked file could not be read for now, after retries; set also for a run that exited 0 without the rest of it. */
+  sourceReadDropped?: { stalledMs: number };
   error?: Error;
 }
 
@@ -217,7 +220,16 @@ export function withFfmpegProgress<T>(onProgress: () => void, work: () => Promis
 
 export function runFfmpeg(args: string[], opts?: RunFfmpegOptions): Promise<RunFfmpegResult> {
   const onProgress = progressListener.getStore();
-  return retrySpawnWhileLocked(getFfmpegBinary(), () => runFfmpegAttempt(args, opts, onProgress));
+  const run = () =>
+    retrySpawnWhileLocked(getFfmpegBinary(), () => runFfmpegAttempt(args, opts, onProgress));
+  const retries = sourceRetryBudget(ffmpegInputIndexes(args).map((at) => args[at]!));
+  if (!retries) return run();
+  return retryDroppedReads(
+    retries,
+    run,
+    (result) => result.sourceReadDropped?.stalledMs,
+    opts?.signal,
+  );
 }
 
 function runFfmpegAttempt(
@@ -236,6 +248,16 @@ function withIfMatch(args: string[]): string[] {
   );
 }
 
+function markDroppedRead(
+  result: RunFfmpegResult,
+  inputs: readonly string[],
+  drops: DroppedReadWatcher,
+): RunFfmpegResult {
+  if (!sourceRetryBudget(inputs)) return result;
+  const stalledMs = drops.droppedAfterStall(result.stderr, result.success, result.durationMs);
+  return stalledMs === undefined ? result : { ...result, sourceReadDropped: { stalledMs } };
+}
+
 async function runFfmpegOnce(
   callerArgs: string[],
   opts: RunFfmpegOptions | undefined,
@@ -244,7 +266,9 @@ async function runFfmpegOnce(
   // With a restricted page network, a URL input not declared by the render reaches only public hosts.
   const args = withIfMatch(callerArgs);
   const inputAt = ffmpegInputIndexes(args);
-  const noteRefusal = sourceRefusalWatcher(inputAt.map((at) => args[at]!));
+  const inputs = inputAt.map((at) => args[at]!);
+  const noteRefusal = sourceRefusalWatcher(inputs);
+  const drops = new DroppedReadWatcher();
   const proxying = withPublicOnlyProxy(args, inputAt);
   const routed = proxying && (await proxying);
   let framesWritten = 0;
@@ -264,10 +288,11 @@ async function runFfmpegOnce(
       onStderr: (chunk) => {
         readStats(chunk);
         noteRefusal?.(chunk);
+        drops.read(chunk);
         opts?.onStderr?.(chunk);
       },
     });
-    return toResult(await managed.wait());
+    return markDroppedRead(toResult(await managed.wait()), inputs, drops);
   } finally {
     await routed?.close();
   }

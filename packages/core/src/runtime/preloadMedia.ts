@@ -78,6 +78,13 @@ function cancelPlaybackStart(media: HTMLMediaElement): void {
   pendingPlaybackStart.get(media)?.();
 }
 
+export const hidingNotPainted = new WeakMap<HTMLMediaElement, object>();
+
+export function waitsForHidingToPaint(media: HTMLMediaElement): boolean {
+  const nothingIsPainted = document.visibilityState === "hidden";
+  return !nothingIsPainted && hidingNotPainted.has(media);
+}
+
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
   cancelPlaybackStart(media);
   if (isRenderFrameVideo(media)) return;
@@ -108,7 +115,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
   pendingPlaybackStart.set(media, cancel);
   media.addEventListener("loadedmetadata", loaded);
   media.addEventListener("error", cancel);
-  media.addEventListener("abort", cancel);
+  if (isWebKit()) media.addEventListener("abort", cancel);
 }
 
 /** Ends a fetch in flight for good, which preload none alone does not. */
@@ -120,7 +127,7 @@ export function stopMediaDownload(media: HTMLMediaElement): void {
   runtimeLoad(media);
 }
 
-function wholeFileBuffered(media: HTMLMediaElement): boolean {
+export function wholeFileBuffered(media: HTMLMediaElement): boolean {
   const { buffered, duration } = media;
   return (
     Number.isFinite(duration) &&

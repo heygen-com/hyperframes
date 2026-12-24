@@ -684,6 +684,23 @@ describe("probeMediaProfile", () => {
     }
   });
 
+  it("tells a sound track ffmpeg cannot decode from no sound track", async () => {
+    const video = { codec_type: "video", codec_name: "h264" };
+    const answers = [[video], [video, { codec_type: "audio" }]].map((streams) => ({
+      kind: "exit" as const,
+      code: 0,
+      stdout: JSON.stringify({ streams, format: { format_name: "mov,mp4" } }),
+    }));
+    const { spawn } = createSpawnSpy(answers);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const none = await probeMediaProfile("http://media.example/silent");
+    const unreadable = await probeMediaProfile("http://media.example/spatial");
+    expect([none.hasAudioStream, none.hasUndecodableAudio]).toEqual([false, undefined]);
+    expect([unreadable.hasAudioStream, unreadable.hasUndecodableAudio]).toEqual([false, true]);
+  });
+
   it("classifies AVIF read at a URL from the brand ffprobe reports", async () => {
     const { spawn } = createSpawnSpy([
       {

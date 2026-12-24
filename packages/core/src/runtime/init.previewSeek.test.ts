@@ -1,7 +1,7 @@
 import { loadedByRuntime } from "./runtimeLoad";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { isElementVisibleThroughAncestors } from "./editingGeometry";
-import { afterEach, expect, it, vi } from "vitest";
+import { describe, afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { hideTimedClipsUntilFirstPass } from "./timedClipHide";
 import { resetSeekDispatchState } from "./adapters/seek-dispatch";
@@ -1370,6 +1370,20 @@ function pausedIOSFilm(opaque = false) {
   vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
     frames.delete(id);
   });
+  const awaitingPaint = new Map<number, () => void>();
+  for (const { video } of film.next) {
+    video.requestVideoFrameCallback = (report) => {
+      awaitingPaint.set(++sequence, () => report(0, {} as VideoFrameCallbackMetadata));
+      return sequence;
+    };
+    video.cancelVideoFrameCallback = (id) => void awaitingPaint.delete(id);
+  }
+  const reportPainted = () => {
+    for (const [id, report] of [...awaitingPaint]) {
+      awaitingPaint.delete(id);
+      report();
+    }
+  };
   const tick = () => {
     for (const id of [...frames.keys()]) {
       const fn = frames.get(id);
@@ -1378,9 +1392,10 @@ function pausedIOSFilm(opaque = false) {
     }
   };
   const paint = () => {
+    reportPainted();
     for (let i = 0; i < 3; i++) tick();
   };
-  return { ...film, paint, tick };
+  return { ...film, paint, tick, reportPainted };
 }
 
 function pauseFilm(old: ReturnType<typeof pausedIOSFilm>["old"], paint: () => void) {
@@ -1842,7 +1857,163 @@ it("keeps the verified seek hold if the outgoing iOS video unloads", async () =>
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
   next.forEach((v) => v.land());
   await cut;
-  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  paint();
+  for (const { video } of old)
+    expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+});
+
+describe("in WebKit, which reports a seek before it paints, a cut on iOS", () => {
+  const pictureOf = ({ video }: { video: HTMLVideoElement }) =>
+    video.previousElementSibling instanceof HTMLCanvasElement;
+  const cutToNext = async (oldPosition = "absolute") => {
+    const shown = pausedIOSFilm(true);
+    for (const { video } of shown.old) video.style.position = oldPosition;
+    pauseFilm(shown.old, shown.paint);
+    shown.next.forEach((v) => v.presentAt(0));
+    const cut = window.__player!.seek(6);
+    shown.next.forEach((v) => v.land());
+    await cut;
+    return shown;
+  };
+
+  // fails without the fix: the old picture went as soon as the new clip had landed, and the screen was black.
+  it("keeps the old picture until every new clip has painted", async () => {
+    const { old, next, tick, reportPainted } = await cutToNext();
+    for (const { video } of next) expect(video.style.visibility).toBe("visible");
+    for (let i = 0; i < 4; i++) tick();
+    expect(old.map(pictureOf)).toEqual([true, true]);
+    expect(old.map(({ video }) => video.hasAttribute("data-hf-seek-video"))).toEqual([
+      false,
+      false,
+    ]);
+    reportPainted();
+    tick();
+    expect(old.map(pictureOf)).toEqual([false, false]);
+  });
+
+  it("pins every old picture where it stood when its video is part of the page's flow", async () => {
+    const placeWhileBothAreHeld = (px: number) =>
+      function (this: HTMLElement) {
+        const held = document.querySelectorAll("[data-hf-seek-video]").length;
+        return this instanceof HTMLCanvasElement && held === 2 ? px : px + 5;
+      };
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
+      placeWhileBothAreHeld(40),
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(
+      placeWhileBothAreHeld(20),
+    );
+    const { old } = await cutToNext("relative");
+    for (const { video } of old) {
+      const { position, top, left } = (video.previousElementSibling as HTMLCanvasElement).style;
+      expect([position, top, left]).toEqual(["absolute", "40px", "20px"]);
+    }
+  });
+
+  const playOverCut = async (nextClip: "loaded" | "without data") => {
+    let nowMs = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const { clips, rafs } = playerLoopFilm(
+      "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile Safari/604.1",
+    );
+    const [old, next] = [clips[0]!, clips[1]!];
+    const painted: (() => void)[] = [];
+    next.video.requestVideoFrameCallback = (report) =>
+      painted.push(() => report(nowMs, {} as VideoFrameCallbackMetadata));
+    void window.__player!.seek(2.98);
+    old.land();
+    window.__player!.play();
+    await Promise.resolve();
+    old.land();
+    if (nextClip === "loaded") next.presentAt(0);
+    const step = () => {
+      nowMs += 16;
+      for (const cb of rafs.splice(0)) cb(nowMs);
+    };
+    for (let i = 0; i < 8 && next.video.style.visibility !== "visible"; i++) step();
+    expect(next.video.style.visibility).toBe("visible");
+    expect(pictureOf(old)).toBe(true);
+    return {
+      old,
+      next,
+      step,
+      reportPainted: () => painted.splice(0).forEach((report) => report()),
+    };
+  };
+
+  // fails without the fix: Play over a cut hid the old clip before the next one had painted.
+  it("keeps the old picture in Play over the cut too", async () => {
+    const { old, step, reportPainted } = await playOverCut("loaded");
+    reportPainted();
+    step();
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("keeps the old picture while the new clip has no data, then 250 ms at most", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, next } = await playOverCut("without data");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pictureOf(old)).toBe(true);
+    next.presentAt(0);
+    next.video.dispatchEvent(new Event("loadeddata"));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("lets go of the old picture 250 ms after the new clip fails to load", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, next } = await playOverCut("without data");
+    Object.defineProperty(next.video, "error", { value: { code: 4 }, configurable: true });
+    next.video.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("keeps the old picture as long as the film waits, and 250 ms once it runs on without the clip", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, step } = await playOverCut("without data");
+    const cutAt = window.__player!.getTime();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(pictureOf(old)).toBe(true);
+    for (let i = 0; i < 700 && window.__player!.getTime() <= cutAt; i++) step();
+    expect(window.__player!.getTime()).toBeGreaterThan(cutAt);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("lets go of the old picture 8 s into a pause when the new clip never loads", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old } = await playOverCut("without data");
+    window.__player!.pause();
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("lets go of the old picture after 250 ms when a new clip never reports", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old } = await cutToNext();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(old.map(pictureOf)).toEqual([true, true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(old.map(pictureOf)).toEqual([false, false]);
+  });
+
+  it("drops the old picture at once when the next jump lands", async () => {
+    const { old, next } = await cutToNext();
+    const step = window.__player!.seek(6.5);
+    next.forEach((v) => v.land());
+    await step;
+    expect(old.map(pictureOf)).toEqual([false, false]);
+  });
 });
 
 it("skips readback for foreign iOS videos without crossorigin", async () => {
@@ -2070,10 +2241,17 @@ it("keeps the final iOS picture when a host tick ends playback", () => {
     expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
 });
 
-function chromiumPlayerLoopFilm(setupDom?: (clips: ReturnType<typeof decoder>[]) => void) {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+const chromiumPlayerLoopFilm = (setupDom?: (clips: ReturnType<typeof decoder>[]) => void) =>
+  playerLoopFilm(
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
+    setupDom,
   );
+
+function playerLoopFilm(
+  userAgent: string,
+  setupDom?: (clips: ReturnType<typeof decoder>[]) => void,
+) {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
   vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);

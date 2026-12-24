@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { serveFileByRange } from "../../__test_utils__/serveFileByRange.js";
 import { MissingFileRequests } from "./linkedFiles.js";
 import {
   isPlanV2DeferredSourceArtifact,
@@ -40,6 +41,7 @@ beforeAll(() => {
     encode(name, h264, ["-metadata", `title=${name}`]);
   const sound = ["-f", "lavfi", "-i", "sine=duration=3", "-c:a", "aac", join(root, "voice.mp4")];
   if (spawnSync(FFMPEG, sound, { stdio: "pipe" }).status !== 0) throw new Error("no voice.mp4");
+  encode("mute.mp4", h264, ["-an"]);
   encode("hdr.mp4", [
     ...["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-x265-params"],
     "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
@@ -112,16 +114,18 @@ const LATE_REQUEST = `<script>(function look() {
   else requestAnimationFrame(look);
 })()</script>`;
 
-async function renderFirstChunk(dir: string) {
+async function renderFirstChunk(dir: string, remoteSources: Record<string, string> = {}) {
   const chunk = join(dir, "chunk");
-  materializePlanV2Target(join(dir, "v2"), { role: "chunk", chunkIndex: 0 }, chunk);
+  materializePlanV2Target(join(dir, "v2"), { role: "chunk", chunkIndex: 0 }, chunk, {
+    remoteSources,
+  });
   return renderChunk(chunk, 0, join(dir, "out.mp4")).catch((error: unknown) => error);
 }
 
 describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
   // Guards a chunk against needing a copy that does not exist. fails without the fix: all three were listed for every chunk.
   it.each([
-    ["an HDR clip", VIDEO("hdr.mp4"), "hdr.mp4"],
+    ["a clip shown for a second", VIDEO("hdr.mp4").replace('"3"', '"1"'), "hdr.mp4"],
     ["a sound-only clip", AUDIO, "sound.mp4"],
     ["an unused clip", "", "unused.mp4"],
   ])(
@@ -151,6 +155,46 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
     60_000,
   );
 
+  // Guards a film against its silent clips: they add no sound, and the picture still renders.
+  // fails without the fix: ASSET_MEDIA_TYPE_MISMATCH, linked and packed alike.
+  const ON_MUTE = (tag: string, id: string, length: string) =>
+    `<${tag} id="${id}" src="mute.mp4" data-start="0" ${length}></${tag}>`;
+  const LENGTH = `data-duration="3"`;
+  it.each([
+    ["an audio element, linked", true, VIDEO("mute.mp4") + ON_MUTE("audio", "a", LENGTH)],
+    [
+      "an audio element with no length, linked",
+      true,
+      VIDEO("mute.mp4") + ON_MUTE("audio", "a", ""),
+    ],
+    ["an audio element alone, linked", true, ON_MUTE("audio", "a", "")],
+    ["an audio element, packed", false, VIDEO("mute.mp4") + ON_MUTE("audio", "a", LENGTH)],
+    [
+      "an audio element with no length, packed",
+      false,
+      VIDEO("mute.mp4") + ON_MUTE("audio", "a", ""),
+    ],
+    ["a video element without muted, linked", true, ON_MUTE("video", "v", LENGTH)],
+    ["a video element without muted or a length, linked", true, ON_MUTE("video", "v", "")],
+    ["a video element without muted, packed", false, ON_MUTE("video", "v", LENGTH)],
+  ])(
+    "renders a clip without sound under %s",
+    async (_what, linked, body) => {
+      const { dir, manifest } = await plan(
+        body,
+        linked ? ["mute.mp4"] : [],
+        true,
+        linked ? [] : ["mute.mp4"],
+      );
+      expect(manifest.artifacts.some(({ path }) => path.startsWith("audio"))).toBe(false);
+      const server = await serveFileByRange(join(root, "mute.mp4"));
+      const shown = linked && body.includes("<video") ? { "compiled/mute.mp4": server.url } : {};
+      const chunk = await renderFirstChunk(dir, shown).finally(server.close);
+      expect(chunk).toMatchObject({ framesEncoded: 90 });
+    },
+    60_000,
+  );
+
   // fails without the fix: it failed as a file the page needs whole, which named no reason a person could act on.
   it("names a linked video under an image tag", async () => {
     const error = await plan(`<img id="i" src="sdr.mp4" data-start="0" data-duration="3">`, [
@@ -163,11 +207,20 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
   }, 60_000);
 
   // Guards the clips chunks do read by URL.
-  it("still lists an SDR clip for the chunks that show it", async () => {
-    const { manifest } = await plan(VIDEO("sdr.mp4"), ["sdr.mp4"]);
-    const artifact = manifest.artifacts.find((a) => a.path === "compiled/sdr.mp4")!;
-    expect(isPlanV2DeferredSourceArtifact(artifact)).toBe(true);
-  }, 60_000);
+  it.each(["sdr.mp4", "hdr.mp4"])(
+    "lists %s for the chunks that show it, which render it from its URL",
+    async (name) => {
+      const { dir, manifest } = await plan(VIDEO(name), [name]);
+      const artifact = manifest.artifacts.find((a) => a.path === `compiled/${name}`)!;
+      expect(isPlanV2DeferredSourceArtifact(artifact)).toBe(true);
+      const server = await serveFileByRange(join(root, name));
+      const chunk = await renderFirstChunk(dir, { [artifact.path]: server.url }).finally(
+        server.close,
+      );
+      expect(chunk).toMatchObject({ framesEncoded: 90 });
+    },
+    60_000,
+  );
 
   // Guards against a blank picture: the page loads the file itself. fails without the fix, last two:
   // the page also plays the file, so its own request for the bytes was taken for the player's.
