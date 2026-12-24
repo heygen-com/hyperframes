@@ -646,20 +646,13 @@ describe("NLEPreview", () => {
     },
   );
 
-  it("keeps a Play pressed after the panel of a failed preview is put back, and drops it when the panel closes", () => {
+  it("drops a waiting Play when the panel closes, so the film does not start on its return", () => {
     const store = usePlayerStore.getState;
-    renderPreview().cleanup();
-    act(() => store().setPreviewFailed(true));
+    const view = renderPreview();
     store().setPlayWhenReady(true);
-    expect(store().playWhenReady, "nothing loads").toBe(false);
-    const again = renderPreview();
-    store().setPlayWhenReady(true);
-    expect(store().playWhenReady, "its page loads").toBe(true);
-    again.cleanup();
-    expect(store().playWhenReady, "closed").toBe(false);
-    store().setPlayWhenReady(true);
-    expect(store().playWhenReady, "still closed").toBe(false);
-    act(() => store().setPreviewFailed(false));
+    expect(store().playWhenReady).toBe(true);
+    view.cleanup();
+    expect(store().playWhenReady).toBe(false);
   });
 
   it("covers the live preview with the cached frame-0 poster until it is ready to show", () => {

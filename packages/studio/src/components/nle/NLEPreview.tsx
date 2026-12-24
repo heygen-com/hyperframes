@@ -103,10 +103,7 @@ export const NLEPreview = memo(function NLEPreview({
     onStageRef?.(stageRef);
   }, [onStageRef]);
 
-  useEffect(() => {
-    usePlayerStore.getState().markPreviewReloading();
-    return () => usePlayerStore.getState().dropPreviewLoad();
-  }, []);
+  useEffect(() => () => usePlayerStore.getState().setPlayWhenReady(false), []);
 
   // Composition switch: drop any in-flight shadow reload (skipped on first mount).
   const previousActiveKeyRef = useRef(activeKey);

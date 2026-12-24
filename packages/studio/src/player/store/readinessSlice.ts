@@ -12,11 +12,9 @@ export interface PlaybackReadinessSlice {
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
   previewFailed: boolean;
-  /** A page loads in place of the failed one, whose error card is gone. */
-  previewReloading: boolean;
-  markPreviewReloading: () => void;
-  /** The preview left the screen: nothing loads, and a Play waiting for it is not kept for its return. */
-  dropPreviewLoad: () => void;
+  /** Error cards on screen, counted by the card itself: a Play pressed on one is dropped, not kept for later. */
+  errorCards: number;
+  showErrorCard: () => () => void;
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
   setPreviewFailed: (failed: boolean) => void;
@@ -45,16 +43,10 @@ let awaitingLoadStep: { doc: Document; generation: number } | null = null;
  * wait in flight can never resolve into what replaced it. */
 export function resetPlaybackReadinessState(): Pick<
   PlaybackReadinessSlice,
-  "timelineReady" | "previewBooted" | "previewFailed" | "previewReloading" | "playWhenReady"
+  "timelineReady" | "previewBooted" | "previewFailed" | "playWhenReady"
 > {
   timelineReadyGeneration++;
-  return {
-    timelineReady: false,
-    previewBooted: false,
-    previewFailed: false,
-    previewReloading: false,
-    playWhenReady: false,
-  };
+  return { timelineReady: false, previewBooted: false, previewFailed: false, playWhenReady: false };
 }
 
 export function createPlaybackReadinessSlice(
@@ -68,21 +60,18 @@ export function createPlaybackReadinessSlice(
     timelineReady: false,
     previewBooted: false,
     previewFailed: false,
-    previewReloading: false,
-    markPreviewReloading: () => set({ previewReloading: true }),
-    dropPreviewLoad: () => set({ previewReloading: false, playWhenReady: false }),
+    errorCards: 0,
+    showErrorCard: () => {
+      set((state) => ({ errorCards: state.errorCards + 1, playWhenReady: false }));
+      return () => set((state) => ({ errorCards: state.errorCards - 1 }));
+    },
     markPreviewBooted: () => set({ previewBooted: true }),
     setPreviewFailed: (failed) =>
-      set({
-        previewFailed: failed,
-        previewReloading: false,
-        ...(failed && { playWhenReady: false }),
-      }),
+      set(failed ? { previewFailed: true, playWhenReady: false } : { previewFailed: false }),
     playWhenReady: false,
     setPlayWhenReady: (asked) =>
       set((state) => ({
-        playWhenReady:
-          asked && !state.playLocked && (!state.previewFailed || state.previewReloading),
+        playWhenReady: asked && !state.playLocked && state.errorCards === 0,
       })),
     playLocked: false,
     setPlayLocked: (locked) =>

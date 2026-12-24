@@ -496,7 +496,6 @@ export function useShadowPreviewReload({
       savesAtRequestRef.current = gestureSavesOnScreen();
       revisionAtRequestRef.current = studioFileRevision();
       armReadyTimer(gen);
-      if (alone) usePlayerStore.getState().markPreviewReloading();
       setPreviewSlots((prev) =>
         alone ? planShadowAlone(gen, url) : planShadowReload(prev, gen, url),
       );
@@ -559,7 +558,6 @@ export function useShadowPreviewReload({
     pendingSeekRef.current = null;
     usePlayerStore.getState().setTimelineReady(false);
     usePlayerStore.getState().setIsPlaying(false);
-    usePlayerStore.getState().markPreviewReloading();
     const held = heldRef.current;
     heldRef.current = null;
     holdingUrlRef.current = null;

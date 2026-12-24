@@ -231,7 +231,7 @@ describe("preview errors", () => {
       isPlaying: false,
       playWhenReady: false,
       timelineReady: true, // the clips stay on screen
-      previewReloading: true, // so a press from here on waits for the new page
+      errorCards: 0, // so a press from here on waits for the new page
     });
 
     const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
@@ -245,6 +245,43 @@ describe("preview errors", () => {
     expect(retryUrl.searchParams.get("_hfStudioRetry")).toBe("1");
     expect(host.querySelector('[data-testid="composition-preview-error"]')).toBeNull();
     expect(onPainted.mock.calls.map(([details]) => details.loadId)).toEqual([1, 2]);
+  });
+
+  /** The card is up, and a Play pressed on it is dropped; `kept` says whether one pressed now waits. */
+  const failingFilm = async () => {
+    const store = usePlayerStore.getState;
+    const mounted = await mountPlayer({ onPreviewError: () => store().setPreviewFailed(true) });
+    const kept = () => {
+      store().setPlayWhenReady(true);
+      const { playWhenReady } = store();
+      store().setPlayWhenReady(false);
+      return playWhenReady;
+    };
+    act(() => {
+      mounted.player.dispatchEvent(
+        new CustomEvent("error", { detail: { message: "Took too long" } }),
+      );
+    });
+    expect(mounted.host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+    expect(kept(), "on the card").toBe(false);
+    return { ...mounted, kept };
+  };
+
+  it("keeps a Play pressed once a failed preview gets ready late, before it is shown", async () => {
+    const { player, kept } = await failingFilm();
+    const other = await mountPlayer();
+    act(() => void other.player.dispatchEvent(new Event("ready")));
+    expect(kept(), "another page got ready, the card still shows").toBe(false);
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(usePlayerStore.getState().previewFailed, "not shown yet").toBe(true);
+    expect(kept()).toBe(true);
+  });
+
+  // Another composition, the panel put back, a still in its place: each takes the failed player off the page.
+  it("keeps a Play pressed after the failed player left the page", async () => {
+    const { rerender, kept } = await failingFilm();
+    await rerender({ key: "next" } as Partial<PlayerProps>);
+    expect(kept()).toBe(true);
   });
 
   // fails without the fix: Chromium fires a synchronous about:blank load when the
@@ -948,6 +985,28 @@ describe("a host's sandbox origin", () => {
       expect(players()).toEqual([original]);
       expect(failedLoadShown()).toBe(false);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a Play pressed once a background reload takes the failed preview's place", async () => {
+    const store = usePlayerStore.getState;
+    try {
+      const { players, original } = await staleFilm(() => TICKET);
+      const candidate = players().at(-1)!;
+      act(() => {
+        original.dispatchEvent(new CustomEvent("error", { detail: { message: "Took too long" } }));
+      });
+      expect(failedLoadShown()).toBe(true);
+      store().setPlayWhenReady(true);
+      expect(store().playWhenReady, "on the card").toBe(false);
+      act(() => void candidate.dispatchEvent(new Event("painted")));
+      expect(players()).toEqual([candidate]);
+      expect(failedLoadShown()).toBe(false);
+      store().setPlayWhenReady(true);
+      expect(store().playWhenReady).toBe(true);
+    } finally {
+      store().setPlayWhenReady(false);
       vi.useRealTimers();
     }
   });

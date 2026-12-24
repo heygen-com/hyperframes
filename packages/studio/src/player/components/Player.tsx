@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { installAcceleratedCanvasTracker } from "@hyperframes/core/page-motion-blur";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { HyperframesLoader } from "../../components/ui";
-import { PreviewFailed } from "./PreviewFailed";
+import { FilmPreviewFailed } from "./PreviewFailed";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
 import {
@@ -234,7 +234,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
 
       const retryPreview = () => {
         const attempt = ++retryCountRef.current;
-        usePlayerStore.setState({ isPlaying: false, playWhenReady: false, previewReloading: true });
+        usePlayerStore.getState().setIsPlaying(false);
         setPreviewError(null);
         setCompositionLoading(true);
         const from = knownSrc ?? plainSrc;
@@ -590,7 +590,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           </div>
         )}
         {previewError && (
-          <PreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
+          <FilmPreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
         )}
       </div>
     );
