@@ -87,6 +87,8 @@ import {
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
 import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
+import { SourceReadDroppedError } from "../utils/droppedSourceRead.js";
+import { sourceRetriesSpent } from "../utils/sourceEtags.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -698,6 +700,14 @@ export function classifyVideoExtractionError(error: unknown): VideoSourceExtract
       diagnostic,
     );
   }
+  if (error instanceof SourceReadDroppedError) {
+    return new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      diagnostic,
+    );
+  }
   if (error instanceof NotMediaPayloadError) {
     return new VideoSourceExtractionError(
       "invalid_media",
@@ -838,7 +848,8 @@ export async function runVideoExtractionWithRetry<T>(
       if (
         classified.kind === "cancelled" ||
         !classified.retryable ||
-        retries >= maxTransientRetries
+        retries >= maxTransientRetries ||
+        sourceRetriesSpent()
       ) {
         throw classified;
       }
@@ -1156,6 +1167,7 @@ const exitedFailing = (result: RunFfmpegResult): boolean =>
   result.terminationReason === "exit" &&
   !result.success &&
   !result.failureReason &&
+  !result.sourceReadDropped &&
   !DISK_FULL.test(result.stderr);
 
 interface ExtractionRun {
@@ -1315,7 +1327,7 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       terminationReason: "abort",
     };
   }
-  return ran[ran.length - 1]!;
+  return ran.find((r) => r.sourceReadDropped) ?? ran[ran.length - 1]!;
 }
 
 export async function extractVideoFramesRange(
@@ -1780,6 +1792,15 @@ async function extractVideoFramesRangeUnredacted(
   if (exitedFailing(processResult) && hwaccelWasOptional) {
     options.onProgress?.({ planned: framesReported });
     processResult = await extract([], readsAgain);
+  }
+  if (processResult.sourceReadDropped && processResult.terminationReason !== "abort") {
+    throw new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      `FFmpeg could not read the linked file: ${processResult.stderr.slice(-500)}`,
+      ffmpegReasonFrom(processResult.stderr, [videoPath, basename(videoPath), videoOutputDir]),
+    );
   }
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (

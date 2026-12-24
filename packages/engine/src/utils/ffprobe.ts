@@ -29,7 +29,17 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
-import { ifMatchArgs, sourceRefusalWatcher, sourceVersionOf } from "./sourceEtags.js";
+import {
+  DroppedReadWatcher,
+  retryDroppedReads,
+  SourceReadDroppedError,
+} from "./droppedSourceRead.js";
+import {
+  ifMatchArgs,
+  sourceRefusalWatcher,
+  sourceRetryBudget,
+  sourceVersionOf,
+} from "./sourceEtags.js";
 import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
@@ -38,6 +48,8 @@ import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
 const FFPROBE_DEADLINE_MS = 30_000;
+/** For a linked file once others failed for as long as they may, so many silent ones do not add up. */
+const LAST_TRY_DEADLINE_MS = 1_000;
 export const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
 const ffprobeSlots = createSlotPool(FFPROBE_SLOTS);
 const shareProbe = createSharedProbes();
@@ -108,10 +120,24 @@ export function runFfprobe(
     key,
     (probeSignal) =>
       retrySpawnWhileLocked(getFfprobeBinary(), () =>
-        runFfprobeOnce(filePath, argsWithoutInput, probeSignal, stdoutOptions),
+        runFfprobeWhileDropped(filePath, argsWithoutInput, probeSignal, stdoutOptions),
       ),
     signal,
   );
+}
+
+async function runFfprobeWhileDropped(...args: Parameters<typeof runFfprobeOnce>): Promise<string> {
+  const settled = await retryDroppedReads(
+    sourceRetryBudget([args[0]]),
+    async () => (await Promise.allSettled([runFfprobeOnce(...args)]))[0]!,
+    (probe) =>
+      probe.status === "rejected" && probe.reason instanceof SourceReadDroppedError
+        ? probe.reason.durationMs
+        : undefined,
+    args[2],
+  );
+  if (settled.status === "rejected") throw settled.reason;
+  return settled.value;
 }
 
 async function runFfprobeOnce(
@@ -217,11 +243,17 @@ async function spawnFfprobe(
       }
     }
   });
+  const noteRefusal = sourceRefusalWatcher([filePath]);
+  const drops = new DroppedReadWatcher();
+  const retries = sourceRetryBudget([filePath]);
   const managed = new ManagedChildProcess(proc, {
     signal,
-    deadlineAtMs: Date.now() + FFPROBE_DEADLINE_MS,
+    deadlineAtMs: Date.now() + (retries?.spent ? LAST_TRY_DEADLINE_MS : FFPROBE_DEADLINE_MS),
     stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
-    onStderr: sourceRefusalWatcher([filePath]),
+    onStderr: (chunk) => {
+      noteRefusal?.(chunk);
+      drops.read(chunk);
+    },
   });
   const outcome = await managed.wait();
   stdout += decoder.end();
@@ -241,7 +273,16 @@ async function spawnFfprobe(
     }
     throw outcome.error ?? new Error(outcome.stderr);
   }
-  if (outcome.reason !== "exit" || outcome.exitCode !== 0) {
+  const succeeded = outcome.reason === "exit" && outcome.exitCode === 0;
+  if (retries && drops.sawDrop(outcome.stderr, succeeded)) {
+    const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
+    throw new SourceReadDroppedError(
+      `[FFmpeg] ffprobe could not read the linked file: ${diagnostic}`,
+      outcome.durationMs,
+    );
+  }
+  if (outcome.reason === "deadline") retries?.take(Date.now() - outcome.durationMs, Date.now());
+  if (!succeeded) {
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
     throw new Error(
