@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { HF_COLOR_GRADING_ATTR, serializeHfColorGrading } from "../colorGrading";
 import {
@@ -1088,6 +1088,44 @@ describe("runtime entry", () => {
         expect(armed(now!, later!)).toEqual([true, false]);
       },
     );
+
+    it("a jump to a clip whose <source> failed before holds no later one back", async () => {
+      spyLoad();
+      inPlayerFrame("chrome");
+      const [now, broken, later] = videos(mountRoot(), "0", "10", "40");
+      for (const clip of [now, later]) clip!.setAttribute("src", "/clip.mp4");
+      later!.dataset.trackIndex = "2";
+      window.__timelines = { main: pausedTimeline(45) };
+      downloading(now!);
+      setLoading(broken!, 0, HTMLMediaElement.NETWORK_NO_SOURCE);
+      await evaluateRuntime();
+      setLoading(now!, 4, HTMLMediaElement.NETWORK_IDLE);
+      window.__player?.seek(10.5);
+      expect(armed(later!)).toEqual([true]);
+    });
+
+    it("at a cut the clip that leaves gives up its file before the one that comes asks for its own", async () => {
+      const turns = vi.fn();
+      vi.doMock("./mediaProxy", async (original) => ({
+        ...(await original<typeof import("./mediaProxy")>()),
+        decideFileTurn: turns,
+      }));
+      onTestFinished(() => vi.doUnmock("./mediaProxy"));
+      spyLoad();
+      servePreview();
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("AppleWebKit/537.36 Chrome/155.0");
+      const [leaves, comes] = videos(mountRoot(), "0", "5");
+      window.__timelines = { main: pausedTimeline(10) };
+      await evaluateRuntime();
+      window.__player?.seek(4.9);
+      turns.mockClear();
+      window.__player?.seek(5.1);
+      const asked = turns.mock.calls.filter(([el]) => el === leaves || el === comes);
+      expect(asked.slice(0, 2)).toEqual([
+        [leaves, false],
+        [comes, true],
+      ]);
+    });
 
     it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
       spyLoad();

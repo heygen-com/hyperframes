@@ -3512,7 +3512,8 @@ export function initSandboxRuntimeModular(): void {
   // Loading, and without all it plays: the others would take the line from it.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
     const { networkState } = el;
-    const starts = networkState === HTMLMediaElement.NETWORK_NO_SOURCE && el.readyState === 0;
+    // Without a `src` this state also means every <source> failed, with no error on the clip.
+    const starts = networkState === HTMLMediaElement.NETWORK_NO_SOURCE && el.hasAttribute("src");
     if ((networkState !== HTMLMediaElement.NETWORK_LOADING && !starts) || el.error) return false;
     if (!el.isConnected || mediaNearPlayhead.get(el) === false || getsNothing.has(el)) return false;
     if (el.closest("[data-hidden]")) return false;
@@ -4005,8 +4006,11 @@ export function initSandboxRuntimeModular(): void {
         const forLoop = loadsAhead && dueAtLoopStart(rawNode, visibleAt);
         const decide = () =>
           preloadNearPlayhead(rawNode, isVisibleNow, stays, currentTime, forLoop);
-        if (stays && !isVisibleNow && isChromium()) decideAfterThoseOnScreen.push(decide);
-        else decide();
+        if (stays && !isVisibleNow && isChromium()) {
+          // The clip on screen may be waiting for the turn this one has.
+          decideFileTurn(rawNode, false);
+          decideAfterThoseOnScreen.push(decide);
+        } else decide();
       }
       if (isMediaElement(rawNode)) {
         standInCaptureStill(rawNode, isVisibleNow);
