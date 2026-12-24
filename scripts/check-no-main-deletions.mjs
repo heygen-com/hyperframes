@@ -779,6 +779,10 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/studio-server/src/history/windowsProcessCreation.ts",
+    "the owner of a history holds a pipe now; windowsProcessLife.ts",
+  ],
+  [
     "packages/cli/src/utils/processes.ps1",
     "preview reads who a process is from the CLI's own running file, so no script is left to run",
   ],
