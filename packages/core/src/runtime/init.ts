@@ -4460,11 +4460,14 @@ export function initSandboxRuntimeModular(): void {
     postRuntimeMessage(timelineMessage(payload));
     if (!assetsReadyStarted) {
       assetsReadyStarted = true;
-      settleFirstFrameCompositionReadiness(document, ({ timedOut }) => {
+      const playsFrom = (time: number) =>
+        time >= clock.getPlayStart() && time < clock.getStopTime() ? time : clock.getPlayStart();
+      const settled = ({ timedOut }: { timedOut: boolean }) => {
         if (state.tornDown) return;
         assetsSettled = true;
         postRuntimeMessage({ source: "hf-preview", type: "assets-ready", timedOut });
-      });
+      };
+      settleFirstFrameCompositionReadiness(document, settled, { playsFrom });
     }
     scheduleRootStageLayoutDiagnostics();
   };
