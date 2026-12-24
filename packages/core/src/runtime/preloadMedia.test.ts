@@ -404,6 +404,17 @@ describe("preparing upcoming video playback", () => {
     element.remove();
   });
 
+  it("leaves a clip alone that stops being due while load() opens it", () => {
+    let due = true;
+    const element = video();
+    prepareUpcomingMedia(element, () => due);
+    element.dispatchEvent(new Event("abort"));
+    due = false;
+    element.dispatchEvent(new Event("loadedmetadata"));
+    expect(element.currentTime).toBe(0);
+    element.remove();
+  });
+
   it("reads the current offset after metadata instead of an offset from an earlier edit", () => {
     const element = video();
     prepareUpcomingMedia(element, () => true);
