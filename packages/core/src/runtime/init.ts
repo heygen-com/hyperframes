@@ -3346,10 +3346,14 @@ export function initSandboxRuntimeModular(): void {
     revision: number;
     el: HTMLMediaElement | null;
   } | null = null;
+  // Freed until due, so a jump to one asks for it again and a file that is gone is not asked for at every step.
+  const failedWhileOff = new WeakSet<HTMLMediaElement>();
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
     if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
-    // Safari is made to let a long file go once it has played, and a failed one is freed so it is asked for again.
-    if (failedToLoad(el) || (isWebKit() && isLongSource(el))) return false;
+    if (failedToLoad(el)) failedWhileOff.add(el);
+    else if (el.readyState >= 2) failedWhileOff.delete(el);
+    // Safari is made to let a long file go once it has played.
+    if (failedWhileOff.has(el) || (isWebKit() && isLongSource(el))) return false;
     const bound = metadataBoundMedia.size;
     const revision = compositionTimingRevision;
     if (clipBefore?.t !== t || clipBefore.bound !== bound || clipBefore.revision !== revision) {
@@ -3645,6 +3649,15 @@ export function initSandboxRuntimeModular(): void {
       else startPrefetch(el);
     }
   };
+  const freeFailedClipBefore = ({ target }: Event) => {
+    if (!clipBefore?.el || target !== clipBefore.el || playingOrHeldForData()) return;
+    failedWhileOff.add(clipBefore.el);
+    preloadNearPlayhead(clipBefore.el, false, false, clipBefore.t, false);
+  };
+  document.addEventListener("error", freeFailedClipBefore, true);
+  runtimeCleanupCallbacks.push(() =>
+    document.removeEventListener("error", freeFailedClipBefore, true),
+  );
   const hasVisibleVideoPicture = (el: HTMLMediaElement): boolean =>
     isVideoElement(el) &&
     visibilityDecided.get(el) === true &&

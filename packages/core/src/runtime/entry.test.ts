@@ -891,22 +891,57 @@ describe("runtime entry", () => {
       expect(armed(...cuts)).toEqual([false, false, true, true]);
     });
 
-    it.each(["safari", "chrome"] as const)(
-      "in the player on %s the clip before is asked for again when its loading failed",
-      async (userAgent) => {
+    // As in a browser, writing src clears the error.
+    const breaks = (cut: HTMLMediaElement) => {
+      let error: object | null = { code: 2 };
+      Object.defineProperty(cut, "readyState", { value: 0, configurable: true });
+      Object.defineProperty(cut, "error", { get: () => error, configurable: true });
+      const setAttribute = cut.setAttribute.bind(cut);
+      cut.setAttribute = (name, value) => {
+        if (name === "src") error = null;
+        setAttribute(name, value);
+      };
+      cut.dispatchEvent(new Event("error"));
+    };
+
+    it.each([
+      ["safari", "at once", []],
+      ["chrome", "at once", []],
+      ["safari", "after steps that do not ask for it", [11.6, 11.7, 11.8, 11.9]],
+      ["chrome", "after steps that do not ask for it", [11.6, 11.7, 11.8, 11.9]],
+    ] as const)(
+      "in the player on %s a jump to a clip that failed while kept asks for it again, %s",
+      async (userAgent, _when, steps) => {
         const cuts = await cutsOfOneFile(4, userAgent);
-        const failed = cuts[1]!;
-        Object.defineProperty(failed, "error", { value: { code: 2 }, configurable: true });
-        const requests = new MutationObserver(() => {});
-        requests.observe(failed, { attributeFilter: ["src"] });
         window.__player?.seek(11.5);
         shows(cuts[2]!);
-        expect(requests.takeRecords()).not.toEqual([]);
-        // A new request clears the error in a browser.
-        Object.defineProperty(failed, "error", { value: null, configurable: true });
-        window.__player?.seek(11.6);
+        expect(armed(cuts[1]!)).toEqual([true]);
+        // The player asks for a freed clip by lifting its preload from none.
+        const preloads = new MutationObserver(() => {});
+        preloads.observe(cuts[1]!, { attributeFilter: ["preload"] });
+        const asked = () =>
+          preloads.takeRecords().length > 0 && cuts[1]!.getAttribute("preload") !== "none";
+        breaks(cuts[1]!);
+        preloads.takeRecords();
+        const askedAt = steps.filter((time) => {
+          window.__player?.seek(time);
+          shows(cuts[2]!);
+          return asked();
+        });
+        expect(askedAt).toEqual([]);
+        window.__player?.seek(5.9);
+        expect(asked()).toBe(true);
+      },
+    );
+
+    it.each(["safari", "chrome"] as const)(
+      "in the player on %s a clip that failed before it was left is freed, not kept",
+      async (userAgent) => {
+        const cuts = await cutsOfOneFile(4, userAgent);
+        breaks(cuts[1]!);
+        window.__player?.seek(11.5);
         shows(cuts[2]!);
-        expect(armed(failed)).toEqual([true]);
+        expect(armed(cuts[1]!)).toEqual([false]);
       },
     );
 
