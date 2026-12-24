@@ -87,6 +87,7 @@ import {
   type VideoFrameFormat,
   closeCaptureSession,
   createCaptureSession,
+  createStaticVerificationPage,
   initializeSession,
   type CaptureOptions,
   type CaptureVideoMetadataHint,
@@ -3916,10 +3917,11 @@ async function executeRenderPipeline(input: {
       : probeResult.duration;
     captureTotalFrames = totalFrames;
     // Before the video layer may close the probe page; no box means full size, as before.
+    const measuredSession = probeSession;
     const shownBoxes =
-      largerThanCanvas.length > 0 && probeSession?.isInitialized
+      largerThanCanvas.length > 0 && measuredSession?.isInitialized
         ? await measureLocalShownBoxes(
-            probeSession.page,
+            () => createStaticVerificationPage(measuredSession),
             largerThanCanvas,
             job.config.fps,
             probeResult.duration,
@@ -4026,16 +4028,17 @@ async function executeRenderPipeline(input: {
       if (failed || !probeSession) {
         log.info(`[Render] Video layer passthrough off: ${failed ?? "probe_page"}`);
       } else {
+        const planPage = await createStaticVerificationPage(probeSession);
         videoLayerPlan = await planVideoLayerPassthrough({
           videos: composition.videos,
           duration: probeResult.duration,
           fps: job.config.fps,
           canvas: { width, height },
-          page: probeSession.page,
+          page: planPage,
           projectDir,
           compiledDir: join(workDir, "compiled"),
           signal: executionSignal,
-        });
+        }).finally(() => planPage.close().catch(() => {}));
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
