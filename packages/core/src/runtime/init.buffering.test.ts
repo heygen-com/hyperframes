@@ -610,7 +610,7 @@ it.each([
   expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: true });
   expect(stood.seeks).toBe(0);
   if (startsAfter < 1) stood.moves = true;
-  playFor(1);
+  playFor(1.5);
   expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: false });
   expect(window.__player!.getTime()).toBeGreaterThan(2.6);
   expect(stood.seeks).toBe(seeks);
@@ -629,6 +629,87 @@ it("on iPhone a video that stands with a second loaded goes on as soon as more i
   playFor(0.5);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
   expect(Math.abs(voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
+});
+
+/** A loaded video that takes `ms` to move after each start from pause and after each seek, as WebKit's do. */
+function startsSlowly(el: HTMLMediaElement, ms: number) {
+  let [paused, position, movesFrom] = [true, 0, 0];
+  const read = () =>
+    paused ? position : position + Math.max(0, performance.now() - movesFrom) / 1000;
+  const ranges = { length: 1, start: () => 0, end: () => 60 };
+  Object.defineProperties(el, {
+    duration: { value: 60, configurable: true },
+    readyState: { value: 4, configurable: true },
+    buffered: { value: ranges, configurable: true },
+    paused: { get: () => paused, configurable: true },
+    currentTime: {
+      get: read,
+      set: (at: number) => ([position, movesFrom] = [at, performance.now() + ms]),
+      configurable: true,
+    },
+  });
+  el.play = vi.fn(() => {
+    if (paused) movesFrom = performance.now() + ms;
+    paused = false;
+    return Promise.resolve();
+  });
+  el.pause = vi.fn(() => {
+    position = read();
+    paused = true;
+  });
+  el.load = vi.fn();
+}
+const waits = (states: Array<{ buffering: boolean }>) =>
+  states.filter(({ buffering }, i) => buffering && !states[i - 1]?.buffering).length;
+
+it.each([200, 400, 700, 1050])(
+  "on iPhone a video that takes %i ms to start at a cut stops the film once at most",
+  (ms) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+    const film = playPodcast(2, "video", "", 8, (voice) => startsSlowly(voice, ms));
+    film.playFor(8);
+    // It starts 0.1 s before the cut, so 400 ms is not seen as standing.
+    expect(waits(film.states)).toBe(ms > 400 ? 1 : 0);
+    // Once to be allowed to start later, once at the cut: the wait neither pauses it nor starts it over.
+    expect(film.voice.play).toHaveBeenCalledTimes(2);
+    expect(film.voice.pause).toHaveBeenCalledTimes(1);
+    expect(window.__player!.getTime()).toBeGreaterThan(8 - ms / 1000 - 0.3);
+  },
+);
+
+it.each([400, 1050])("two videos on screen that take %i ms to start never stop the film", (ms) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+  const other =
+    '<video id="other" data-track-index="1" data-start="0" data-duration="10" src="/other.mp4"></video>';
+  const film = playPodcast(2, "video", other, 8, (voice) => {
+    startsSlowly(voice, ms);
+    startsSlowly(document.getElementById("other") as HTMLMediaElement, 100);
+  });
+  film.playFor(8);
+  expect(waits(film.states)).toBe(0);
+  expect(window.__player!.getTime()).toBeGreaterThan(7.9);
+});
+
+it("a standing video whose new start is refused does not hold the film", async () => {
+  const { voice, states, playFor } = runsThenStands();
+  voice.play = vi.fn(() => Promise.reject(new DOMException("refused", "NotAllowedError")));
+  const at = window.__player!.getTime();
+  playFor(0.5);
+  expect(voice.play).toHaveBeenCalled();
+  await Promise.resolve();
+  await Promise.resolve();
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(at + 0.8);
+  expect(states.at(-1)!.buffering).toBe(false);
+});
+
+it("a video that stands in a hidden tab does not stop the film", () => {
+  const { stood, states, playFor } = runsThenStands();
+  stood.runsAgain = false;
+  vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  playFor(2);
+  expect(waits(states)).toBe(0);
+  expect(window.__player!.getTime()).toBeGreaterThan(2.9);
 });
 
 it("Pause ends the starts of a standing video", () => {

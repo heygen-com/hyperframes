@@ -3526,10 +3526,11 @@ export function initSandboxRuntimeModular(): void {
   const playedOnWithout = new Map<HTMLMediaElement, { src: string; soughtAtMs?: number }>();
   const isPlayedWithout = (el: HTMLMediaElement): boolean =>
     playedOnWithout.get(el)?.src === el.currentSrc;
-  // Loaded clips that stood though they played. Each is started alone, and the film goes on once it moves.
+  // Loaded clips that stood though they played. The film goes on once each moves, and until it plays again the
+  // media sync leaves them alone: a pause would start them over.
   const startingAlone = new Map<
     HTMLMediaElement,
-    { from: number; askedMs: number; tries: number; loaded?: boolean }
+    { from: number; askedMs: number; tries: number; ran: boolean; loaded?: boolean; done?: boolean }
   >();
   // A sealed player copies only the clips this list names. ponytail: once blocked, every watched
   // change re-reads all media; scope the observer to media records if that shows in a profile.
@@ -6870,23 +6871,24 @@ export function initSandboxRuntimeModular(): void {
   const READY_AHEAD_SECONDS = 1;
   // WebKit reports a paused element as HAVE_CURRENT_DATA however much it has buffered, so its ranges count too.
   const hasDataAhead = (el: HTMLMediaElement): boolean => {
-    if (startingAlone.has(el)) return false;
+    const starting = startingAlone.get(el);
+    if (starting) return starting.done === true;
     const stands = isWebKit() && standsThoughStarted(el);
     if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
       return isWebKit() && !stands && canResumeFrom(el);
-    // One that has not moved since its start is slow to start, and a seek would start it over.
     if (stands)
-      startingAlone.set(
-        el,
-        starts.get(el)?.ran
-          ? { from: Number.NaN, askedMs: 0, tries: 0 }
-          : { from: el.currentTime, askedMs: performance.now(), tries: 1 },
-      );
+      startingAlone.set(el, {
+        from: Number.NaN,
+        askedMs: 0,
+        tries: 0,
+        ran: starts.get(el)?.ran === true,
+      });
     return !stands;
   };
   // HAVE_FUTURE_DATA can mean one frame, so a held film resumes only on the stricter reading.
   const canResumeFrom = (el: HTMLMediaElement): boolean => {
-    if (startingAlone.has(el)) return false;
+    const starting = startingAlone.get(el);
+    if (starting) return starting.done === true;
     if (el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) return true;
     const least = isWebKit()
       ? HTMLMediaElement.HAVE_CURRENT_DATA
@@ -6908,7 +6910,7 @@ export function initSandboxRuntimeModular(): void {
   // On a slow line WebKit does not move a video it was asked to play with a second buffered. The film then waits
   // for it, and each time that happens the video needs twice as much before it is started again.
   const STANDS_AFTER_MS = 300;
-  const MOVES_AFTER_ITS_START_WITHIN_MS = 500;
+  const MOVES_AFTER_ITS_START_WITHIN_MS = 1000;
   const LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS = 100;
   type Start = {
     src: string;
@@ -6918,13 +6920,27 @@ export function initSandboxRuntimeModular(): void {
     stoodMs: number;
     needsSeconds: number;
   };
-  const starts = new WeakMap<HTMLMediaElement, Start>();
+  let starts = new WeakMap<HTMLMediaElement, Start>();
   const secondsToStart = (el: HTMLMediaElement): number => {
     const start = starts.get(el);
     return start?.src === el.currentSrc ? start.needsSeconds : READY_AHEAD_SECONDS;
   };
+  const isSeen = (el: HTMLMediaElement): boolean =>
+    el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true;
+  // A wait pauses every other video, and each then needs its own start, so with two on screen they would stop each
+  // other in turn.
+  const isTheOnlyVideoOnScreen = (el: HTMLMediaElement): boolean =>
+    isSeen(el) &&
+    !mediaClipsInWindow.some(
+      ({ el: other, start, end }) =>
+        other !== el &&
+        isVideoElement(other) &&
+        isInClipWindow(state.currentTime, start, end) &&
+        isPlayableTrack(other) &&
+        isSeen(other),
+    );
   const standsThoughStarted = (el: HTMLMediaElement): boolean => {
-    if (!isVideoElement(el)) return false;
+    if (!isVideoElement(el) || document.hidden) return false;
     const [now, at, before] = [performance.now(), el.currentTime, starts.get(el)];
     const start: Start = {
       src: el.currentSrc,
@@ -6939,13 +6955,12 @@ export function initSandboxRuntimeModular(): void {
     if (!meansToMove || el.seeking || before?.src !== start.src) return false;
     start.ran = before.ran || before.at !== at;
     if (before.at !== at) return false;
-    const seen = el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true;
-    if (!seen) return false;
     start.stoodMs =
       before.stoodMs + Math.min(now - before.seenMs, LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS);
-    if (start.stoodMs < STANDS_AFTER_MS) return false;
+    if (start.stoodMs < STANDS_AFTER_MS || !isTheOnlyVideoOnScreen(el)) return false;
     start.stoodMs = 0;
-    start.needsSeconds *= 2;
+    // With twice as much there, it is not the line that holds it up.
+    if (!buffersAhead(el, at, start.needsSeconds * 2)) start.needsSeconds *= 2;
     return true;
   };
 
@@ -7011,6 +7026,7 @@ export function initSandboxRuntimeModular(): void {
   };
   const waitForEveryClipAgain = () => {
     startWaiting();
+    starts = new WeakMap();
     playedOnWithout.clear();
   };
   const IN_STEP_SECONDS = 0.1;
@@ -7033,7 +7049,7 @@ export function initSandboxRuntimeModular(): void {
       if (Math.abs(el.currentTime - filmIsAt) > IN_STEP_SECONDS) seekMediaElement(el, filmIsAt);
     }
   };
-  const MOVED_SECONDS = 0.02;
+  const MOVED_SECONDS = 0.1;
   const startStandingClips = () => {
     for (const [el, start] of startingAlone) {
       const clip = mediaClipsInWindow.find((inWindow) => inWindow.el === el);
@@ -7041,9 +7057,9 @@ export function initSandboxRuntimeModular(): void {
         startingAlone.delete(el);
         continue;
       }
-      if (el.seeking) continue;
-      if (el.currentTime > start.from + MOVED_SECONDS) {
-        startingAlone.delete(el);
+      if (el.seeking || start.done) continue;
+      if (document.hidden || el.currentTime > start.from + MOVED_SECONDS) {
+        start.done = true;
         continue;
       }
       const now = performance.now();
@@ -7054,13 +7070,20 @@ export function initSandboxRuntimeModular(): void {
       start.loaded = loaded;
       const nextTryMs = MOVES_AFTER_ITS_START_WITHIN_MS * 2 ** (start.tries - 1);
       if (start.tries > 0 && !dataCame && now - start.askedMs < nextTryMs) continue;
-      start.from = mediaSourceTimeAt(clip, state.currentTime);
       start.askedMs = now;
-      start.tries++;
+      // One that has not moved since its start is slow to start, and a seek would start it over.
+      if (start.tries++ === 0 && !start.ran) {
+        start.from = el.currentTime;
+        continue;
+      }
+      start.from = mediaSourceTimeAt(clip, state.currentTime);
       el.pause();
       // WebKit ignores a seek to the very time a clip is at.
       seekMediaElement(el, start.from + start.tries * 1e-5);
-      void playInPage(el).catch(() => {});
+      // Refused, it is the media sync's again, which mutes it or reports it.
+      void playInPage(el).catch((error: unknown) => {
+        if ((error as Error | null)?.name === "NotAllowedError") start.done = true;
+      });
     }
   };
   const waitIsOver = (): boolean => {
