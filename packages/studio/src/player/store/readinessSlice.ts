@@ -12,6 +12,9 @@ export interface PlaybackReadinessSlice {
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
   previewFailed: boolean;
+  /** Error cards on the player that Play acts on, counted by the card: a Play pressed on one is dropped, not kept. */
+  errorCards: number;
+  showErrorCard: () => () => void;
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
   setPreviewFailed: (failed: boolean) => void;
@@ -57,11 +60,19 @@ export function createPlaybackReadinessSlice(
     timelineReady: false,
     previewBooted: false,
     previewFailed: false,
+    errorCards: 0,
+    showErrorCard: () => {
+      set((state) => ({ errorCards: state.errorCards + 1, playWhenReady: false }));
+      return () => set((state) => ({ errorCards: state.errorCards - 1 }));
+    },
     markPreviewBooted: () => set({ previewBooted: true }),
     setPreviewFailed: (failed) =>
       set(failed ? { previewFailed: true, playWhenReady: false } : { previewFailed: false }),
     playWhenReady: false,
-    setPlayWhenReady: (asked) => set({ playWhenReady: asked }),
+    setPlayWhenReady: (asked) =>
+      set((state) => ({
+        playWhenReady: asked && !state.playLocked && state.errorCards === 0,
+      })),
     playLocked: false,
     setPlayLocked: (locked) =>
       set(locked ? { playLocked: true, playWhenReady: false } : { playLocked: false }),
