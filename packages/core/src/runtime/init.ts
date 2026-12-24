@@ -3499,7 +3499,7 @@ export function initSandboxRuntimeModular(): void {
     if (waitingForSlot.delete(element)) compactWaitingForSlot();
   };
   const DUE_SOON_SECONDS = 2;
-  // Enough for its picture and a start. More would keep an insert on another track, due soon, off the line.
+  // Enough for its picture and a start. More would hold back the first insert on another track until it is late.
   const ENOUGH_AHEAD_SECONDS = 1;
   const LINE_IS_FREE_EVENTS = [
     "progress",
@@ -3510,7 +3510,7 @@ export function initSandboxRuntimeModular(): void {
     "emptied",
   ];
   const getsNothing = new WeakSet<HTMLMediaElement>();
-  // Loading, and without all it plays: the others would take the line from it.
+  // Loading, and without its next second: the others would take the line from it.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
     const { networkState } = el;
     // Without a `src` this state also means every <source> failed, with no error on the clip.

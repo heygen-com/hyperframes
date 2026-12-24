@@ -932,6 +932,15 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([true]);
     });
 
+    it("enough is counted from where the clip on screen stands", async () => {
+      const { now, later, arrives } = await clipOnScreenAndLaterOnes();
+      Object.defineProperty(now, "currentTime", { value: 0.5, configurable: true, writable: true });
+      arrives(1);
+      expect(armed(later)).toEqual([false]);
+      arrives(1.5);
+      expect(armed(later)).toEqual([true]);
+    });
+
     it.each(["stalled", "error"])(
       "a clip on screen that reports %s holds no later one back",
       async (type) => {
@@ -956,7 +965,7 @@ describe("runtime entry", () => {
     ])("a clip that is %s while it loads holds no later one back", async (_what, leave) => {
       const { now, later, arrives } = await clipOnScreenAndLaterOnes();
       leave(now);
-      arrives(1);
+      arrives(0.5);
       expect(armed(later)).toEqual([true]);
     });
 
