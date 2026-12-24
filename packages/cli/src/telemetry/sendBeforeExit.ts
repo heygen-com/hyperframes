@@ -21,7 +21,5 @@ export function sendBeforeExit(url: string, body: string, atMostMs: number): voi
     sender.on("error", () => {});
     sender.unref();
     Atomics.wait(new Int32Array(done), 0, 0, atMostMs);
-  } catch {
-    // expected: no thread to be had; usage events never fail a command
-  }
+  } catch {}
 }
