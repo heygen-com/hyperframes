@@ -88,11 +88,14 @@ function detectedAssetMediaType(profile: MediaProbeProfile): DetectedAssetMediaT
 export const playsSoundOnly = (profile: MediaProbeProfile): boolean =>
   profile.visualKind === "none" && profile.hasAudioStream;
 
+export const playsPictureOnly = (profile: MediaProbeProfile): boolean =>
+  profile.visualKind === "moving" && !profile.hasAudioStream && !profile.hasUndecodableAudio;
+
 export function mediaProfileMatchesElementType(
   expected: AssetElementMediaType,
   profile: MediaProbeProfile,
 ): boolean {
-  if (expected === "audio") return profile.hasAudioStream;
+  if (expected === "audio") return profile.hasAudioStream || playsPictureOnly(profile);
   if (expected === "image") return profile.visualKind === "still";
   return profile.visualKind === "moving" || playsSoundOnly(profile);
 }
@@ -208,6 +211,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
   compiledDir: string;
   composition: CompositionMediaAssets;
   urlByAbsentLocalPath?: ReadonlyMap<string, string>;
+  scriptsHaveRun?: { log: ProducerLogger };
   signal?: AbortSignal;
 }): Promise<void> {
   const references: MediaReference[] = [
@@ -282,12 +286,21 @@ export async function preflightCompositionAssetMediaTypes(input: {
   // actionable diagnosis, while the type mismatch it also produces is a symptom.
   if (notMediaFingerprints.length > 0) throw new NotMediaPayloadError(notMediaFingerprints);
   if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches, files);
-  const soundOnlyIds = new Set(
-    [...profiles]
-      .filter(([, profile]) => playsSoundOnly(profile))
-      .flatMap(([path]) => byPath.get(path)!.map((reference) => reference.id)),
-  );
-  input.composition.videos = input.composition.videos.filter(
-    (video) => !soundOnlyIds.has(video.id),
-  );
+  const { composition, projectDir, compiledDir } = input;
+  const keepUnless =
+    (hasNothingToPlay: (profile: MediaProbeProfile) => boolean) =>
+    ({ src }: { src: string }) => {
+      const profile = profiles.get(resolveProjectRelativeSrc(src, projectDir, compiledDir));
+      return profile === undefined || !hasNothingToPlay(profile);
+    };
+  composition.videos = composition.videos.filter(keepUnless(playsSoundOnly));
+  if (!input.scriptsHaveRun) return;
+  const heard = composition.audios.filter(keepUnless(playsPictureOnly));
+  const silent = composition.audios.filter((audio) => !heard.includes(audio));
+  const authoredAsAudio = silent.filter(({ type }) => type === "audio");
+  for (const { id } of authoredAsAudio)
+    input.scriptsHaveRun.log.warn(
+      `[Render] Audio "${id}" plays nothing: its source is a video with no sound track`,
+    );
+  composition.audios = heard;
 }

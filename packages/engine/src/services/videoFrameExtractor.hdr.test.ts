@@ -215,6 +215,84 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
     60_000,
   );
 
+  it.each([
+    ["PQ", "smpte2084", "colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9"],
+    ["HLG", "arib-std-b67", "colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9"],
+    [
+      "HLG with no matrix or primaries tag",
+      "arib-std-b67",
+      "colour_primaries=2:transfer_characteristics=18:matrix_coefficients=2",
+    ],
+    [
+      "HLG with no transfer tag in its stream",
+      "arib-std-b67",
+      "colour_primaries=9:transfer_characteristics=2:matrix_coefficients=9",
+    ],
+  ])(
+    "defers a %s clip, and each part's own frames match a full extraction without reading its colours again",
+    async (name, transfer, vui) => {
+      const slug = `defer-${name}`.replace(/\W+/g, "-");
+      const source = join(fixtureDir, `${slug}.mp4`);
+      const synthesized = await runFfmpeg([
+        ...["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=4"],
+        ...["-vf", `zscale=pin=bt709:tin=bt709:min=bt709:p=bt2020:t=${transfer}:m=bt2020nc:r=tv`],
+        ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-g", "45"],
+        ...["-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc"],
+        ...["-bsf:v", `h264_metadata=${vui}`, source],
+      ]);
+      if (!synthesized.success) throw new Error(synthesized.stderr.slice(-400));
+      const options = { fps: 30, format: "png", toneMapHdrToSdr: true } as const;
+      const { extracted, errors } = await extractAllVideoFrames(
+        [
+          {
+            id: slug,
+            src: source,
+            start: 0,
+            end: 3,
+            mediaStart: 0.5,
+            loop: false,
+            hasAudio: false,
+          },
+        ],
+        fixtureDir,
+        { ...options, outputDir: join(fixtureDir, `${slug}-plan`), deferRangeExtraction: true },
+      );
+      expect(errors).toEqual([]);
+      const { deferredRange, framePaths, totalFrames, metadata } = extracted[0]!;
+      expect(framePaths.size).toBe(0);
+      expect(totalFrames).toBe(90);
+      expect(deferredRange?.toneMapFrom !== undefined).toBe(
+        metadata.colorSpace?.colorTransfer === transfer,
+      );
+
+      const { startTime, durationSeconds, toneMapFrom } = deferredRange!;
+      const full = await extractVideoFramesRange(source, slug, startTime, durationSeconds, {
+        ...options,
+        outputDir: join(fixtureDir, `${slug}-full`),
+      });
+      const before = colourProbeRuns();
+      for (const [firstFrame, frames] of [
+        [0, 37],
+        [37, 30],
+        [67, 23],
+      ] as const) {
+        const part = await extractVideoFramesRange(source, slug, startTime, durationSeconds, {
+          ...options,
+          outputDir: join(fixtureDir, `${slug}-part-${firstFrame}`),
+          frameRanges: [{ firstFrame, frames }],
+          toneMapFrom,
+        });
+        expect([...part.framePaths.keys()]).toEqual(
+          Array.from({ length: frames }, (_, i) => firstFrame + i),
+        );
+        for (const [index, path] of part.framePaths)
+          expect(readFileSync(path).equals(readFileSync(full.framePaths.get(index)!))).toBe(true);
+      }
+      expect(colourProbesSince(before)).toEqual({ firstFrame: 0, keyframes: 0 });
+    },
+    60_000,
+  );
+
   it("probes each source's first frame once, however many cuts of it extract together", async () => {
     const sources = ["a", "b"].map((name) => join(fixtureDir, `cuts-${name}.mp4`));
     for (const source of sources) await synthesizeHlgClip(source);
@@ -441,6 +519,23 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
     const expected = readFirstFramePixel(fromPq.framePaths.get(0)!, 40, 40);
     expect(Math.max(...shown.map((v, i) => Math.abs(v - expected[i]!)))).toBeLessThanOrEqual(2);
   }, 60_000);
+
+  // Parts of one render share the CPUs differently; the picture must not change with the thread count.
+  it("tone-maps on one thread", async () => {
+    const source = join(fixtureDir, "hlg-one-thread.mp4");
+    await synthesizeHlgClip(source);
+    await extractVideoFramesRange(source, "one-thread", 0, 1, {
+      fps: 1,
+      outputDir: join(fixtureDir, "one-thread"),
+      format: "png",
+      toneMapHdrToSdr: true,
+    });
+    const filters = vi
+      .mocked(runFfmpeg)
+      .mock.calls.filter(([args]) => args.includes(source))
+      .flatMap(([args]) => args.filter((arg) => arg.includes("tonemap=")));
+    expect(filters).toEqual([expect.stringContaining(":threads=1,tonemap=")]);
+  });
 
   it("matches Studio's HLG tone map and isolates transformed cache entries", async () => {
     const source = join(fixtureDir, "hlg-warm.mp4");

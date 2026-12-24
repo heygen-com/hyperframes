@@ -3,6 +3,7 @@ import {
   buildWeightedChunkSlices,
   effectiveChunkFrames,
   planFrameWeights,
+  toneMappedMegapixelsPerFrame,
 } from "./chunkWeights.js";
 import {
   buildChunkSlices,
@@ -198,6 +199,46 @@ describe("planFrameWeights", () => {
     expect(weights).toHaveLength(100);
     expect(weights[0]).toBeCloseTo(0.7 + (1920 * 1080) / 1e6);
     expect(weights[99]).toBeCloseTo(0.7 + (1920 * 1080) / 1e6);
+  });
+
+  const hdr = (entry: PlanVideosJson["extracted"][number]) => ({
+    ...entry,
+    deferredRange: { sourcePath: "a", startTime: 0, durationSeconds: 1, toneMapFrom: {} },
+  });
+  const inParts = (entry: PlanVideosJson["extracted"][number]) => ({
+    ...entry,
+    deferredRange: { sourcePath: "a", startTime: 0, durationSeconds: 1 },
+  });
+
+  it("cuts a stretch of HDR clips into shorter chunks than the same clips in SDR", () => {
+    const frames = 1200;
+    const shown = {
+      totalFrames: frames,
+      fps: 30,
+      videos: [video("first", 0, 20), video("second", 20, 40)],
+      extracted: [
+        inParts(extractedVideo("first", 3840, 2160)),
+        hdr(extractedVideo("second", 3840, 2160)),
+      ] as PlanVideosJson["extracted"],
+    };
+    const weights = planFrameWeights({ ...shown, width: 1920, height: 1080 });
+    expect(weights[900]! / weights[300]!).toBeGreaterThan(1.8);
+    const slices = buildPlanChunkSlices(weights, {}, 4, 300);
+    expectExactCover(slices, frames);
+    expect(slices.filter((slice) => slice.startFrame >= 550).length).toBeGreaterThan(1);
+    expect(toneMappedMegapixelsPerFrame(shown)).toBeCloseTo(uhd / 2);
+  });
+
+  it("prices a clip nobody converts in a chunk exactly as before", () => {
+    const videos = [video("a", 1, 3), video("hidden", 0, 10, true)];
+    const plain = [extractedVideo("a", 3840, 2160), hdr(extractedVideo("hidden", 3840, 2160))];
+    const extracted = plain as PlanVideosJson["extracted"];
+    const deferred = [inParts(plain[0]!), plain[1]] as PlanVideosJson["extracted"];
+    for (const shown of [extracted, deferred]) {
+      const weights = planFrameWeights({ ...base, videos, extracted: shown });
+      expect(weights[15]).toBe(0.7 + uhd);
+      expect(toneMappedMegapixelsPerFrame({ ...base, videos, extracted: shown })).toBe(0);
+    }
   });
 
   it("holds every chunk to the worker time limit's frame cap", () => {

@@ -25,13 +25,14 @@ function known(value: string | undefined): string | undefined {
 }
 
 /**
- * HDR to SDR BT.709 with zscale and hable. zscale reads each frame's own tags, so only those the
- * first frame lacks are set: from ffprobe, which may see the container's, else BT.2020.
+ * HDR to SDR BT.709 with zscale and hable. zscale reads each frame's own tags, so only those the first frame lacks are
+ * set: from ffprobe, which may see the container's, else BT.2020. zscale's chroma changes with `threads`.
  */
 export function hdrToSdrToneMapFilter(
   probed: ToneMapSourceColour,
   firstFrame: ToneMapFrameColour,
   size?: { width: string; height: string },
+  threads?: number,
 ): string {
   const fill = (key: keyof ToneMapSourceColour, fallback?: string) =>
     known(firstFrame[key]) ? undefined : (known(probed[key]) ?? fallback);
@@ -48,7 +49,8 @@ export function hdrToSdrToneMapFilter(
       transfer === "unspecified" ? (stream ?? transfer) : transfer,
     ),
   );
-  return `${setTags}zscale=${resizeBeforeToneMap}t=linear:npl=${npl},tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv`;
+  const pinned = threads ? `:threads=${threads}` : "";
+  return `${setTags}zscale=${resizeBeforeToneMap}t=linear:npl=${npl}${pinned},tonemap=hable:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv`;
 }
 
 /** ffmpeg args printing the first shown frame's tags; ffprobe's packet-bounded reads miss edit-list pre-roll. */

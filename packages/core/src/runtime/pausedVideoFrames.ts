@@ -241,6 +241,21 @@ function refresh(entry: Presented): void {
   video.setAttribute(FRAME_ATTR, "");
 }
 
+function pinAt(canvas: HTMLCanvasElement, left: number, top: number): void {
+  canvas.style.position = "absolute";
+  canvas.style.inset = "auto";
+  canvas.style.left = `${left}px`;
+  canvas.style.top = `${top}px`;
+  canvas.style.margin = "0";
+}
+
+export function takeOutOfFlow(canvases: HTMLCanvasElement[]): void {
+  const places = canvases
+    .filter(({ style }) => style.position !== "absolute" && style.position !== "fixed")
+    .map((canvas) => ({ canvas, left: canvas.offsetLeft, top: canvas.offsetTop }));
+  for (const { canvas, left, top } of places) pinAt(canvas, left, top);
+}
+
 function positionFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
@@ -252,10 +267,7 @@ function positionFrame(
   }
   if (css.position !== "absolute" && css.position !== "fixed") {
     canvas.style.position = "absolute";
-    canvas.style.inset = "auto";
-    canvas.style.left = `${video.offsetLeft}px`;
-    canvas.style.top = `${video.offsetTop}px`;
-    canvas.style.margin = "0";
+    pinAt(canvas, video.offsetLeft, video.offsetTop);
   }
   applyNativeVideoLook(canvas, video, css.filter || "none");
   canvas.style.setProperty("pointer-events", "none", "important");
@@ -311,13 +323,74 @@ function positionBacking(
   canvas.style.boxShadow = "none";
 }
 
+export type ReleasePicture = () => void;
+
+export const reportsSeekedBeforePainting = isWebKit;
+
+export function copyLeavingPicture(video: HTMLVideoElement): ReleasePicture | null {
+  const css = opaqueSnapshotStyle(video);
+  if (!css || !hasFrame(video)) return null;
+  const canvas = drawNativeFrame(video, false);
+  if (!canvas) return null;
+  markFrameCanvas(canvas);
+  positionFrame(video, canvas, css);
+  return () => {
+    canvas.remove();
+    canvas.width = canvas.height = 0;
+  };
+}
+
 const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
-export function createRevealBacking() {
+export function createRevealBacking(longestPausedWaitMs: number, filmWaits: () => boolean) {
   const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
+  let uncover = () => {};
+  let filmRunsOn = () => {};
   const clear = (only?: (video: HTMLVideoElement) => boolean) => {
+    if (!only) uncover();
     for (const [video, entry] of [...active]) if (!only || only(video)) entry.release();
+  };
+  const coverUntilPainted = (videos: HTMLVideoElement[], left: ReleasePicture[]) => {
+    uncover();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const unpainted = new Map<HTMLVideoElement, number | undefined>();
+    let paintCap: ReturnType<typeof wallSetTimeout> | undefined;
+    let rafId: number | undefined;
+    const release = () => {
+      uncover = filmRunsOn = () => {};
+      controller.abort();
+      wallClearTimeout(paintCap);
+      wallClearTimeout(dataCap);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      for (const [video, id] of unpainted)
+        if (id !== undefined) video.cancelVideoFrameCallback?.(id);
+      for (const releasePicture of left) releasePicture();
+    };
+    const giveUpUnlessFilmWaits = () => {
+      if (filmWaits()) dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+      else release();
+    };
+    let dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+    const startPaintCap = () => {
+      paintCap ??= wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    };
+    const capOnceNoneWaitsForData = () => {
+      if (videos.every((video) => hasFrame(video) || video.error)) startPaintCap();
+    };
+    uncover = release;
+    filmRunsOn = startPaintCap;
+    for (const video of videos) {
+      const painted = () => {
+        unpainted.delete(video);
+        if (unpainted.size === 0) rafId = requestAnimationFrame(release);
+      };
+      unpainted.set(video, video.requestVideoFrameCallback?.(painted));
+      for (const type of ["loadeddata", "seeked", "canplay", "error"] as const)
+        video.addEventListener(type, capOnceNoneWaitsForData, { signal });
+    }
+    capOnceNoneWaitsForData();
   };
   const sync = () => {
     if (active.size === 0) return;
@@ -379,12 +452,13 @@ export function createRevealBacking() {
     };
     rafId = requestAnimationFrame(step);
   };
-  const back = (videos: HTMLVideoElement[]) => {
+  const back = (videos: HTMLVideoElement[], left: ReleasePicture[] = []) => {
     clear((video) => videos.includes(video));
+    if (left.length > 0) coverUntilPainted(videos, left);
     if (!isChromium()) return;
     for (const video of videos) backVideo(video);
   };
-  return { back, clear, sync };
+  return { back, clear, sync, filmRunsOn: () => filmRunsOn() };
 }
 
 export function createPausedPictures() {

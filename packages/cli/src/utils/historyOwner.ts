@@ -18,6 +18,8 @@ import {
   isHistoryId,
   recordedHistoryDir,
   READ_BEFORE_ANSWER_BYTES,
+  liveHolder,
+  namesLiveOwner,
 } from "@hyperframes/studio-server/history";
 
 import { startLeftReader } from "./startLeftReader.js";
@@ -342,8 +344,16 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
-/** Skips a history somebody else keeps, but not one leftReader holds for the moment it files a hash. */
-export const OUTLASTS_THE_READER = { ownerWaitMs: 1_000 };
+/** Skips a history somebody else keeps, but not leftReader's, which lets go of the history before its own lock. */
+export const OUTLASTS_THE_READER = { ownerWaitMs: 0, readerWaitMs: 1_000 };
+
+type Opening = { ownerWaitMs?: number; readerWaitMs?: number; readsAtMostBytes?: number };
+
+async function isReaderOrGone(projectDir: string, pid: number): Promise<boolean> {
+  const home = await recordedHistoryDir(projectDir, historyDeps.historyRoot);
+  if (home === null) return false;
+  return (await liveHolder(join(home, "reader"))) === pid || !(await namesLiveOwner(home, pid));
+}
 
 const SAY_PROGRESS_EVERY_MS = 3_000;
 
@@ -368,33 +378,42 @@ function readingProgress() {
 
 async function directOwner(
   projectDir: string,
-  ownerWaitMs = historyDeps.ownerWaitMs,
-  readsAtMostBytes = READ_BEFORE_ANSWER_BYTES,
+  {
+    ownerWaitMs = historyDeps.ownerWaitMs,
+    readerWaitMs,
+    readsAtMostBytes = READ_BEFORE_ANSWER_BYTES,
+  }: Opening,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   let turn: Turn | null = null;
   const progress = readingProgress();
-  const history = await openProjectHistory({
-    readsAtMostBytes,
-    onHashProgress: progress.onBytes,
-    projectDir,
-    historyRoot: historyDeps.historyRoot,
-    now: () => historyDeps.now(),
-    pruneGoneProjectsBudgetMs: 1000,
-    ownerWaitMs,
-    closedWindowAfterOwnership: async () => {
-      turn = readTurnAt(await turnHome(projectDir), projectDir);
-      return turn
-        ? {
-            id: turn.id,
-            who: turn.who,
-            label: turn.label,
-            startedAt: turn.startedAt,
-            lastWriteAt: turn.lastWriteAt,
-            lastWriteFileTime: lastWriteFileTime(projectDir, turn),
-            idleMs: historyDeps.turnIdleMs,
-          }
-        : undefined;
-    },
+  const open = (ownerWaitMs: number | undefined) =>
+    openProjectHistory({
+      readsAtMostBytes,
+      onHashProgress: progress.onBytes,
+      projectDir,
+      historyRoot: historyDeps.historyRoot,
+      now: () => historyDeps.now(),
+      pruneGoneProjectsBudgetMs: 1000,
+      ownerWaitMs,
+      closedWindowAfterOwnership: async () => {
+        turn = readTurnAt(await turnHome(projectDir), projectDir);
+        return turn
+          ? {
+              id: turn.id,
+              who: turn.who,
+              label: turn.label,
+              startedAt: turn.startedAt,
+              lastWriteAt: turn.lastWriteAt,
+              lastWriteFileTime: lastWriteFileTime(projectDir, turn),
+              idleMs: historyDeps.turnIdleMs,
+            }
+          : undefined;
+      },
+    });
+  const history = await open(ownerWaitMs).catch(async (error: unknown) => {
+    const waits = readerWaitMs !== undefined && error instanceof HistoryBusyError;
+    if (!waits || !(await isReaderOrGone(projectDir, error.pid))) throw error;
+    return open(readerWaitMs);
   });
   return {
     turn,
@@ -446,8 +465,7 @@ async function directOwner(
 /** One owner: a preview that keeps this project's history, else the engine, which refuses a second opener. */
 async function connect(
   projectDir: string,
-  ownerWaitMs?: number,
-  readsAtMostBytes?: number,
+  opening: Opening,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   const route = await previewHistoryRoute(projectDir, historyDeps);
   if (route) {
@@ -463,17 +481,17 @@ async function connect(
     if (status !== 404 && status !== 401)
       return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
-  return directOwner(projectDir, ownerWaitMs, readsAtMostBytes);
+  return directOwner(projectDir, opening);
 }
 
 /** Runs `task` with the project's history. ponytail: with no preview, a command mid-turn splits the turn in two. */
 export async function withOwner<T>(
   dir: string | undefined,
   task: (owner: Owner, turn: Turn | null, projectDir: string) => Promise<T>,
-  { ownerWaitMs, readsAtMostBytes }: { ownerWaitMs?: number; readsAtMostBytes?: number } = {},
+  opening: Opening = {},
 ): Promise<T> {
   const { dir: projectDir } = resolveProject(dir, { allowEmptyIndex: true });
-  const { owner, turn } = await connect(projectDir, ownerWaitMs, readsAtMostBytes);
+  const { owner, turn } = await connect(projectDir, opening);
   try {
     return await task(owner, turn, projectDir);
   } finally {

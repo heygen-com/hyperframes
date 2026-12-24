@@ -82,6 +82,7 @@ export interface RenderCommandArgs {
   "page-motion-blur"?: string;
   workers?: string;
   docker?: boolean;
+  background?: boolean;
   hdr?: boolean;
   sdr?: boolean;
   crf?: string;
@@ -542,6 +543,18 @@ export function createRenderPlan(args: RenderCommandArgs, now = new Date()): Ren
       "Browser GPU is local-only",
       "--browser-gpu uses the host Chrome GPU backend. Docker mode keeps browser rendering deterministic and does not expose a cross-platform Chrome GPU backend.",
       "Run without --docker, or use --gpu for Docker GPU encoding where your Docker host supports GPU passthrough.",
+    );
+    failUsage();
+  }
+
+  const readsStdin = [args.variables, args["variables-file"]].some((arg) => arg?.trim() === "-");
+  if (args.background && (useDocker || readsStdin)) {
+    errorBox(
+      "Conflicting flags",
+      useDocker
+        ? "--background cannot be combined with --docker."
+        : "--background cannot read variables from stdin.",
+      useDocker ? "Drop one of them." : "Save them to a file and pass --variables-file <file>.",
     );
     failUsage();
   }
