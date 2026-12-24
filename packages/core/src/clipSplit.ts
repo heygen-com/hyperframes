@@ -396,6 +396,7 @@ const animates = (rule: postcss.Rule) =>
 
 const onlyInReducedMotion = ({ parent }: postcss.Rule) =>
   parent?.type === "atrule" &&
+  !/\bnot\b/i.test((parent as postcss.AtRule).params) &&
   /prefers-reduced-motion(?!\s*:\s*no-preference)/.test((parent as postcss.AtRule).params);
 
 /** Whether the rule both animates and says when, so that its copy can play on. */
@@ -422,21 +423,28 @@ interface AnimatedParts {
   plays: (rule: postcss.Rule, selector: string) => boolean;
 }
 
+/** Whether a copied rule's delay moves for the parts this selector styles. */
+function moves(
+  rule: postcss.Rule,
+  selector: string,
+  right: RightHalf,
+  { playingOn, restarting, plays }: AnimatedParts,
+): boolean {
+  if (timesItsAnimation(rule)) return plays(rule, selector);
+  if (!declares(rule, "animation-delay")) return false;
+  const parts = partsOnClockOf(right, selector);
+  return (
+    parts.some((part) => playingOn.has(part)) &&
+    !parts.some((part) => restarting.has(part) && !playingOn.has(part))
+  );
+}
+
 function rulesForCopy(
   { rule, selectors }: CopiedRule,
   right: RightHalf,
-  { playingOn, restarting, plays }: AnimatedParts,
+  parts: AnimatedParts,
 ): postcss.Rule[] {
-  const own = timesItsAnimation(rule);
-  const playing = selectors.filter((sel) => {
-    if (own) return plays(rule, sel);
-    if (!declares(rule, "animation-delay")) return false;
-    const parts = partsOnClockOf(right, sel);
-    return (
-      parts.some((part) => playingOn.has(part)) &&
-      !parts.some((part) => restarting.has(part) && !playingOn.has(part))
-    );
-  });
+  const playing = selectors.filter((sel) => moves(rule, sel, right, parts));
   const others = selectors.filter((sel) => !playing.includes(sel));
   const copies = [others, playing].filter((sels) => sels.length > 0);
   return copies.map((sels) => {
@@ -483,6 +491,22 @@ function stylesOutside(document: Document, copy: Element): Element[] {
 
 /** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
  * the same @media) for just the selectors naming it, its animations playing on from the cut. */
+/** A delay left as written keeps its parts from playing on, which can leave another one as written too. */
+function settledParts(
+  right: RightHalf,
+  animating: CopiedRule[],
+  delaying: CopiedRule[],
+  ownDelay: Set<Element>,
+  plays: AnimatedParts["plays"],
+): AnimatedParts {
+  const parts = animatedParts(right, animating, plays);
+  const known = ownDelay.size;
+  for (const { rule, selectors } of delaying)
+    for (const sel of selectors.filter((each) => !moves(rule, each, right, parts)))
+      for (const part of partsOf(right, sel)) ownDelay.add(part);
+  return ownDelay.size > known ? settledParts(right, animating, delaying, ownDelay, plays) : parts;
+}
+
 function copyRules(
   document: Document,
   names: CopyNames,
@@ -526,7 +550,11 @@ function copyRules(
     const on = timed.has(rule) && namesCopy(sel) ? partsOnClockOf(right, sel) : [];
     return on.length > 0 && !on.some((part) => ownDelay.has(part));
   };
-  const parts = animatedParts(right, animating, plays);
+  const delaying = sheets.flatMap(({ copied }) =>
+    copied.filter(({ rule }) => declares(rule, "animation-delay") && !animates(rule)),
+  );
+  const settled = delaying.filter(({ rule }) => !onlyInReducedMotion(rule));
+  const parts = settledParts(right, animating, settled, ownDelay, plays);
   for (const { element, before, root, stale, copied } of sheets) {
     for (const rule of stale) rule.remove();
     for (const one of copied) one.rule.after(rulesForCopy(one, right, parts));

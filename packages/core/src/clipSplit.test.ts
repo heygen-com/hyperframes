@@ -278,6 +278,16 @@ describe("splitting a clip that CSS animates", () => {
       "@media (prefers-reduced-motion: no-preference) { .w + .w { animation-delay: .2s; } }",
       `<i class="w"></i>`,
     ],
+    [
+      "one written with not",
+      "@media not (prefers-reduced-motion: reduce) { .w + .w { animation-delay: .2s; } }",
+      `<i class="w"></i>`,
+    ],
+    [
+      "a copied rule that another part keeps as written",
+      `[data-hf-id="hf-a"] i.w + i { animation-delay: .2s; } .x { animation: k 3s both; }`,
+      `<i class="w"></i><i class="x"></i>`,
+    ],
   ])("leaves a rule as written when one of its parts takes its delay from %s", (_, css, part) => {
     const animated = `[data-hf-id="hf-a"] .w { animation: k 3s both; } ${css}`;
     const html = `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="w"></i>${part}</div>`;
