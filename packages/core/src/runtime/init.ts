@@ -225,7 +225,7 @@ import {
   forgetPositionEdit,
   installPositionEditsSeekReapply,
 } from "./positionEdits";
-import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
+import { holdsWhenIdle, stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
 import { holdRenderUntilRuntimeGifsAreRead, scriptSetGifs } from "./runtimeGif";
 import { createColorGradingRuntime } from "./colorGrading";
@@ -3341,7 +3341,8 @@ export function initSandboxRuntimeModular(): void {
   // black until the next seek. One at most, never while playing: each holds a connection and a decoder.
   let clipBefore: { t: number; bound: number; el: HTMLMediaElement | null } | null = null;
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
-    if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
+    if (!playerFrame || !isVideoElement(el) || holdsWhenIdle(el) || playingOrHeldForData())
+      return false;
     if (clipBefore?.t !== t || clipBefore.bound !== metadataBoundMedia.size) {
       const { mediaClips } = buildRuntimeMediaCache(
         Array.from(metadataBoundMedia).filter((m) => m.isConnected && isVideoElement(m)),
