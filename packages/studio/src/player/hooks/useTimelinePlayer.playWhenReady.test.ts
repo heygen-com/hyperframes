@@ -169,7 +169,10 @@ it("a player that is gone leaves no Play behind for the next one", async () => {
   expect(next.adapter.play).not.toHaveBeenCalled();
 });
 
-it("a Play pressed during the load starts in the page an edit reloaded meanwhile", async () => {
+it.each([
+  ["during the load", false],
+  ["after the preview failed", true],
+])("a Play pressed %s starts in the page an edit reloads", async (_when, failed) => {
   const { getApi, root } = renderTimelinePlayerHarness();
   unmounts.push(() => act(() => root.unmount()));
   const page = (path: string) => {
@@ -182,6 +185,7 @@ it("a Play pressed during the load starts in the page an edit reloaded meanwhile
   act(() => {
     getApi().iframeRef.current = first.iframe;
   });
+  act(() => store().setPreviewFailed(failed));
   press(" ", "Space");
   act(() => getApi().refreshPlayer());
   const reload = getApi().previewSlots.find((slot) => slot.role === "shadow");
@@ -194,6 +198,7 @@ it("a Play pressed during the load starts in the page an edit reloaded meanwhile
   await act(() => vi.waitFor(() => expect(store().isPlaying).toBe(true)));
   expect(getApi().iframeRef.current).toBe(second.iframe);
   expect(second.adapter.play).toHaveBeenCalled();
+  expect(store().previewFailed, "repaired by the edit").toBe(false);
 });
 
 it("a Play that started just before the load step goes on after it, and playing backward does not turn round", async () => {
@@ -254,4 +259,20 @@ it("a Play right before the load step does not take over the last composition's 
     film.api.onIframeLoad();
   });
   expect(next.adapter.getTime()).toBe(0);
+});
+
+it("a Play pressed after a failed preview is retried waits for the new page", async () => {
+  const film = loadingFilm();
+  await film.load();
+  act(() => film.api.play());
+  act(() => store().setPreviewFailed(true));
+  act(() => store().setIsPlaying(false)); // Retry
+  await twoFrames();
+  press(" ", "Space");
+  expect(film.adapter.play, "the failed page is not started again").toHaveBeenCalledTimes(1);
+  const next = makeAdapterWindow();
+  film.api.iframeRef.current = makeFakeIframe(next.win);
+  await film.load();
+  expect(next.adapter.play).toHaveBeenCalledTimes(1);
+  expect(store().previewFailed, "a page that loaded has not failed").toBe(false);
 });

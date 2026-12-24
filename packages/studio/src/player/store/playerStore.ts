@@ -22,6 +22,7 @@ import { createPreviewQualitySlice, type PreviewQualitySlice } from "./previewQu
 import { createTimelineFocusRequest, type TimelineFocusRequest } from "./timelineFocusState";
 import { createThumbnailSlice, type ThumbnailSlice } from "./thumbnailSlice";
 import { createPlaybackReadinessSlice } from "./readinessSlice";
+export { canPlay } from "./readinessSlice";
 import { createRangeSelectionSlice, type RangeSelectionSlice } from "./rangeSelectionSlice";
 import { createTimelineResetState } from "./timelineResetState";
 import { patchElements, queueElementPatch } from "./elementPatchQueue";

@@ -230,7 +230,7 @@ describe("preview errors", () => {
     expect(usePlayerStore.getState(), "what the failed page played").toMatchObject({
       isPlaying: false,
       playWhenReady: false,
-      timelineReady: false, // so a press from here on waits for the new page
+      timelineReady: true, // the clips stay on screen
     });
 
     const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;

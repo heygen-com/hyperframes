@@ -12,7 +12,6 @@ export interface PlaybackReadinessSlice {
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
   previewFailed: boolean;
-  /** Not ready also means stopped: the page that played is no longer the film's. */
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
   setPreviewFailed: (failed: boolean) => void;
@@ -30,6 +29,9 @@ export interface PlaybackReadinessSlice {
   markPreviewLoadStep: (doc: Document) => void;
 }
 
+export const canPlay = (state: PlaybackReadinessSlice) =>
+  state.timelineReady && !state.previewFailed && !state.playLocked;
+
 let timelineReadyGeneration = 0;
 const loadStepDocs = new WeakSet<Document>();
 let awaitingLoadStep: { doc: Document; generation: number } | null = null;
@@ -45,7 +47,7 @@ export function resetPlaybackReadinessState(): Pick<
 }
 
 export function createPlaybackReadinessSlice(
-  set: StoreApi<PlaybackReadinessSlice & { isPlaying: boolean }>["setState"],
+  set: StoreApi<PlaybackReadinessSlice>["setState"],
 ): PlaybackReadinessSlice {
   const settle = (doc: Document, generation: number) =>
     settleCompositionReadiness(doc, () => {
@@ -65,11 +67,7 @@ export function createPlaybackReadinessSlice(
       set(locked ? { playLocked: true, playWhenReady: false } : { playLocked: false }),
     setTimelineReady: (ready) => {
       timelineReadyGeneration++;
-      set(
-        ready
-          ? { timelineReady: true }
-          : { timelineReady: false, isPlaying: false, playWhenReady: false },
-      );
+      set(ready ? { timelineReady: true } : { timelineReady: false, playWhenReady: false });
     },
     requestTimelineReady: (doc) => {
       const generation = ++timelineReadyGeneration;

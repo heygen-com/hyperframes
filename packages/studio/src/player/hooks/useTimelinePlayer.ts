@@ -1,5 +1,5 @@
 import { useRef, useCallback, useEffect } from "react";
-import { usePlayerStore, liveTime, type TimelineElement } from "../store/playerStore";
+import { canPlay, usePlayerStore, liveTime, type TimelineElement } from "../store/playerStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePlaybackKeyboard } from "./usePlaybackKeyboard";
 import { useTimelineSyncCallbacks } from "./useTimelineSyncCallbacks";
@@ -201,9 +201,9 @@ export function useTimelinePlayer({
     applyPreviewAudioFlags(iframeRef.current, audioMuted, audioVolume);
   }, []);
   const play = useCallback(() => {
-    const { timelineReady, playLocked, setPlayWhenReady } = usePlayerStore.getState();
-    setPlayWhenReady(!timelineReady && !playLocked);
-    if (!timelineReady || playLocked) return;
+    const state = usePlayerStore.getState();
+    state.setPlayWhenReady(!canPlay(state) && !state.playLocked);
+    if (!canPlay(state)) return;
     stopRAFLoop();
     stopReverseLoop();
     stopScrubPreviewAudio();
@@ -357,7 +357,7 @@ export function useTimelinePlayer({
   useEffect(() => {
     return usePlayerStore.subscribe((state, prev) => {
       if (state.playLocked && !prev.playLocked && state.isPlaying) pause();
-      if (state.timelineReady && state.playWhenReady && getAdapter()?.getDuration()) play();
+      if (canPlay(state) && state.playWhenReady && getAdapter()?.getDuration()) play();
     });
   }, [pause, play, getAdapter]);
   useEffect(() => {
