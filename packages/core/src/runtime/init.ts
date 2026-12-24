@@ -6873,7 +6873,14 @@ export function initSandboxRuntimeModular(): void {
     const stands = isWebKit() && standsThoughStarted(el);
     if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
       return isWebKit() && !stands && canResumeFrom(el);
-    if (stands) startingAlone.set(el, { from: Number.NaN, askedMs: 0, tries: 0 });
+    // One that has not moved since its start is slow to start, and a seek would start it over.
+    if (stands)
+      startingAlone.set(
+        el,
+        starts.get(el)?.ran
+          ? { from: Number.NaN, askedMs: 0, tries: 0 }
+          : { from: el.currentTime, askedMs: performance.now(), tries: 1 },
+      );
     return !stands;
   };
   // HAVE_FUTURE_DATA can mean one frame, so a held film resumes only on the stricter reading.
@@ -6899,9 +6906,8 @@ export function initSandboxRuntimeModular(): void {
 
   // On a slow line WebKit does not move a video it was asked to play with a second buffered. The film then waits
   // for it, and each time that happens the video needs twice as much before it is started again.
-  const STANDS_AFTER_MS = 500;
-  // A start takes longer than a picture in the middle of a run.
-  const STANDS_AFTER_RUNNING_MS = 300;
+  const STANDS_AFTER_MS = 300;
+  const MOVES_AFTER_ITS_START_WITHIN_MS = 500;
   const LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS = 100;
   type Start = {
     src: string;
@@ -6936,7 +6942,7 @@ export function initSandboxRuntimeModular(): void {
     if (!seen) return false;
     start.stoodMs =
       before.stoodMs + Math.min(now - before.seenMs, LONGEST_TICK_THAT_COUNTS_AS_STANDING_MS);
-    if (start.stoodMs < (start.ran ? STANDS_AFTER_RUNNING_MS : STANDS_AFTER_MS)) return false;
+    if (start.stoodMs < STANDS_AFTER_MS) return false;
     start.stoodMs = 0;
     start.needsSeconds *= 2;
     return true;
@@ -6983,6 +6989,7 @@ export function initSandboxRuntimeModular(): void {
     if (
       !hold ||
       hold.wokenBySeek ||
+      startingAlone.has(el) ||
       freezesIfSoughtBeforeFirstPicture(el) ||
       performance.now() - hold.sinceMs <=
         (el.seeking ? A_SEEK_HANGS_AFTER_MS : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS) ||
@@ -7039,7 +7046,10 @@ export function initSandboxRuntimeModular(): void {
         continue;
       }
       const now = performance.now();
-      if (start.tries > 0 && now - start.askedMs < STANDS_AFTER_MS * 2 ** (start.tries - 1))
+      if (
+        start.tries > 0 &&
+        now - start.askedMs < MOVES_AFTER_ITS_START_WITHIN_MS * 2 ** (start.tries - 1)
+      )
         continue;
       start.from = mediaSourceTimeAt(clip, state.currentTime);
       start.askedMs = now;

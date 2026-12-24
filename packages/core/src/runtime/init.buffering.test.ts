@@ -581,6 +581,41 @@ it("on iPhone the film stays where a loaded video stands that does not start aga
   expect(new Set(sought.slice(-3)).size).toBe(3);
 });
 
+// fails without the fix: the clock ran on for the whole second the next clip took to start.
+it.each([
+  ["by itself after 0.7 s", 0.7, 0],
+  ["only when started again", 9, 1],
+])("on iPhone the film waits at a cut for a loaded clip that moves %s", (_, startsAfter, seeks) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+  const film = playPodcast(2, "video", "", 6);
+  const { voice, playFor } = film;
+  film.voiceReady.value = 4;
+  film.voiceReady.bufferedTo = 6;
+  playFor(1.5);
+  const running = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  const stood = { seeks: 0, moves: false };
+  Object.defineProperty(voice, "currentTime", {
+    get: () => (stood.moves ? running.get!.call(voice) : 0),
+    set: (at: number) => {
+      if (window.__player!.getTime() > 2.1) {
+        stood.seeks++;
+        stood.moves = true;
+      }
+      running.set!.call(voice, at);
+    },
+    configurable: true,
+  });
+  playFor(0.5 + Math.min(startsAfter, 0.7));
+  expect(window.__player!.getTime()).toBeLessThan(2.4);
+  expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  expect(stood.seeks).toBe(0);
+  if (startsAfter < 1) stood.moves = true;
+  playFor(1);
+  expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(2.6);
+  expect(stood.seeks).toBe(seeks);
+});
+
 it("Pause ends the starts of a standing video", () => {
   const { voice, stood, states, playFor } = runsThenStands();
   stood.runsAgain = false;
