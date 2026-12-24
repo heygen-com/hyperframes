@@ -552,7 +552,7 @@ const PROBE_JSON_ARGS = ["-print_format", "json", "-show_format", "-show_streams
 
 interface StoredProbeFacts {
   ffprobe: FFProbeOutput;
-  /** `major.minor` of the ffprobe that read the facts: another release may date the streams differently. */
+  /** `major.minor` of the ffprobe that read the facts; absent when it could not be read. */
   ffprobeRelease?: string;
   /** What `extractFinalVideoFrameTimestamp` answers for the stream window it names. */
   finalFrame?: {
@@ -569,7 +569,23 @@ const storedFacts = new Map<
   { promise?: Promise<StoredProbeFacts | null>; value?: StoredProbeFacts | null }
 >();
 
-/** The facts this ffprobe release stored for a declared URL, fetched once; null when there are none to use. */
+const FIRST_FFMPEG_THAT_STARTS_WEBM_OPUS_AT_ZERO = 8.1;
+
+function webmOpusStartRule(release: string): boolean | string {
+  const version = Number.parseFloat(release);
+  const unnumberedBuildMatchesOnlyItself = release;
+  if (Number.isNaN(version)) return unnumberedBuildMatchesOnlyItself;
+  return version >= FIRST_FFMPEG_THAT_STARTS_WEBM_OPUS_AT_ZERO;
+}
+
+async function datesStreamsAsThisFfprobe(facts: StoredProbeFacts): Promise<boolean> {
+  if (!facts.ffprobe.format?.format_name?.includes("matroska")) return true;
+  const running = await ffprobeRelease();
+  if (!facts.ffprobeRelease || !running) return false;
+  return webmOpusStartRule(facts.ffprobeRelease) === webmOpusStartRule(running);
+}
+
+/** The facts stored for a declared URL, fetched once; null when there are none this ffprobe can use. */
 function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | undefined {
   if (!/^https?:\/\//i.test(filePath)) return undefined;
   const factsUrl = probeFactsUrls.get(withoutQuery(filePath));
@@ -583,8 +599,8 @@ function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | u
       const response = await fetch(factsUrl, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) return null;
       const parsed = JSON.parse(await response.text()) as StoredProbeFacts;
-      if (!Array.isArray(parsed.ffprobe?.streams) || !parsed.ffprobeRelease) return null;
-      return parsed.ffprobeRelease === (await ffprobeRelease()) ? parsed : null;
+      if (!Array.isArray(parsed.ffprobe?.streams)) return null;
+      return (await datesStreamsAsThisFfprobe(parsed)) ? parsed : null;
     } catch {
       return null;
     }
@@ -1356,8 +1372,11 @@ export function readStoredFinalFrame(
     filePath,
     metadata,
   );
-  return readStoredFacts(filePath)?.then((facts) => {
+  return readStoredFacts(filePath)?.then(async (facts) => {
     const stored = facts?.finalFrame;
+    // Another major version may place the final frame or stream start differently: probe instead.
+    const storedMajor = facts?.ffprobeRelease?.split(".", 1)[0];
+    if (storedMajor && storedMajor !== (await ffprobeRelease())?.split(".", 1)[0]) return undefined;
     return stored &&
       stored.streamStart === videoStreamStartSeconds &&
       stored.streamDuration === videoStreamDurationSeconds
