@@ -3499,7 +3499,8 @@ export function initSandboxRuntimeModular(): void {
     if (waitingForSlot.delete(element)) compactWaitingForSlot();
   };
   const DUE_SOON_SECONDS = 2;
-  const PLENTY_AHEAD_SECONDS = 8;
+  // Enough for its picture and a start. More would keep an insert on another track, due soon, off the line.
+  const ENOUGH_AHEAD_SECONDS = 1;
   const LINE_IS_FREE_EVENTS = [
     "progress",
     "suspend",
@@ -3521,7 +3522,7 @@ export function initSandboxRuntimeModular(): void {
     const from = Math.max(el.currentTime, inPoint);
     const outPoint =
       inPoint + (resolveDurationForElement(el) ?? Infinity) * (el.defaultPlaybackRate || 1);
-    const until = Math.min(from + PLENTY_AHEAD_SECONDS, outPoint, el.duration || Infinity) - 0.1;
+    const until = Math.min(from + ENOUGH_AHEAD_SECONDS, outPoint, el.duration || Infinity) - 0.1;
     for (let i = 0; i < el.buffered.length; i++)
       if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return false;
     return true;

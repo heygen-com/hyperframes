@@ -926,9 +926,9 @@ describe("runtime entry", () => {
     it("the clip on screen has the line until enough of it is there; one due within two seconds never waits", async () => {
       const { now, soon, later, arrives } = await clipOnScreenAndLaterOnes();
       expect(armed(now, soon, later)).toEqual([true, true, false]);
-      arrives(5);
+      arrives(0.5);
       expect(armed(later)).toEqual([false]);
-      arrives(8);
+      arrives(1);
       expect(armed(later)).toEqual([true]);
     });
 
@@ -983,7 +983,7 @@ describe("runtime entry", () => {
       try {
         const { later, arrives } = await clipOnScreenAndLaterOnes();
         vi.advanceTimersByTime(3000);
-        arrives(1);
+        arrives(0.5);
         vi.advanceTimersByTime(3000);
         expect(armed(later)).toEqual([false]);
         vi.advanceTimersByTime(1001);
