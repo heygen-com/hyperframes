@@ -409,3 +409,57 @@ it.each(MODES.flatMap((mode) => Object.keys(LEAVING).map((how) => [mode, how] as
     expect(await frame.evaluate(() => document.body.dataset.firstMove)).toBe("hidden on screen");
   },
 );
+
+// fails without the fix: the clock ran on while the next clip stood on its first picture, as WebKit can leave it.
+it.each(MODES)("a %s player waits at a cut until the next loaded clip moves", async (mode) => {
+  const clip = (id: string, start: number) =>
+    `<video id="${id}" class="clip" src="/films/red.mp4" data-start="${start}" data-duration="3" data-track-index="1" muted playsinline style="position:absolute;inset:0"></video>`;
+  const { page, frame } = await openPlayer(
+    iphoneBrowser,
+    mode,
+    film(clip("first", 0) + clip("next", 3)).replace('data-duration="4"', 'data-duration="6"'),
+  );
+  await frame.waitForFunction(
+    () => [...document.querySelectorAll("video")].every((video) => video.readyState >= 1),
+    { timeout: 10_000 },
+  );
+  await frame.evaluate(() => {
+    const next = document.getElementById("next") as HTMLVideoElement;
+    const [play, pause] = [next.play.bind(next), next.pause.bind(next)];
+    let starts = 0;
+    let stands = false;
+    next.play = () => {
+      stands = ++starts === 1;
+      return stands ? Promise.resolve() : play();
+    };
+    next.pause = () => {
+      stands = false;
+      pause();
+    };
+    const paused = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "paused")!;
+    Object.defineProperty(next, "paused", { get: () => !stands && paused.get!.call(next) });
+    let furthestAhead = 0;
+    const look = () => {
+      const film = (window as unknown as { __player: { getTime(): number } }).__player.getTime();
+      if (starts > 0 && film > 3 && film < 5.5)
+        furthestAhead = Math.max(furthestAhead, film - 3 - next.currentTime);
+      document.body.dataset.ran = JSON.stringify({ film, furthestAhead, starts });
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await play(page);
+  const ran = () =>
+    frame.evaluate(
+      () =>
+        JSON.parse(document.body.dataset.ran!) as {
+          film: number;
+          furthestAhead: number;
+          starts: number;
+        },
+    );
+  await expect.poll(async () => (await ran()).film, { timeout: 30_000 }).toBeGreaterThan(5.4);
+  const { furthestAhead, starts } = await ran();
+  expect(furthestAhead).toBeLessThan(1);
+  expect(starts).toBeGreaterThan(1);
+});
