@@ -395,6 +395,7 @@ interface FFProbeFormat {
   start_time?: string;
   bit_rate?: string;
   format_name?: string;
+  tags?: Record<string, string>;
 }
 
 interface FFProbeOutput {
@@ -455,13 +456,21 @@ async function hasAvifFileBrand(filePath: string): Promise<boolean> {
   }
 }
 
+/** The brand as ffprobe reports it, which also answers for a source read at its URL. */
+function reportsAvifBrand({ major_brand = "", compatible_brands = "" }: Record<string, string>) {
+  const brands = `${major_brand}${compatible_brands}`.match(/.{4}/g) ?? [];
+  return brands.some((brand) => brand === "avif" || brand === "avis");
+}
+
 async function isStillImageVisual(output: FFProbeOutput, filePath: string): Promise<boolean> {
   const formatNames = (output.format.format_name ?? "")
     .split(",")
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
   return (
-    formatNames.some((name) => STILL_IMAGE_DEMUXERS.has(name)) || (await hasAvifFileBrand(filePath))
+    formatNames.some((name) => STILL_IMAGE_DEMUXERS.has(name)) ||
+    reportsAvifBrand(output.format.tags ?? {}) ||
+    (await hasAvifFileBrand(filePath))
   );
 }
 

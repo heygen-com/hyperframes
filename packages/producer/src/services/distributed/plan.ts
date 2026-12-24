@@ -1447,6 +1447,7 @@ async function compilePlanComposition(
   // ── Probe ──
   stageStarted = Date.now();
   const probeResult = await runProbeStage({
+    urlByAbsentLocalPath,
     onMissingFile: missingFiles.note,
     recordReferenceBackground: createReferenceBackgroundRecorder((result) =>
       Object.assign(job, result),
