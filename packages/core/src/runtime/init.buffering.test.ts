@@ -573,9 +573,8 @@ it("a held clip is woken at the time it stopped on, not at the clip's start", ()
 
 /** The voice as Chromium leaves a clip whose file was let go: nothing loaded, and `networkState` says what goes on. */
 function letGo(networkState: number, playedFor = 0) {
-  const network = { value: networkState };
   const podcast = playPodcast(0, "video", "", 4, (el) => {
-    Object.defineProperty(el, "networkState", { get: () => network.value, configurable: true });
+    Object.defineProperty(el, "networkState", { get: () => networkState, configurable: true });
   });
   if (playedFor > 0) {
     podcast.voiceReady.value = 4;
@@ -584,7 +583,7 @@ function letGo(networkState: number, playedFor = 0) {
   podcast.voiceReady.value = 0;
   const load = vi.mocked(podcast.voice.load);
   load.mockClear();
-  return { ...podcast, network, load };
+  return { ...podcast, load };
 }
 
 it("a held clip with nothing loaded and no load under way is asked to load, and the film resumes", () => {
