@@ -40,9 +40,13 @@ describe.skipIf(!HAS_FFMPEG)("probing a file held at a URL", { timeout: 60_000 }
     server = createServer((req, res) => {
       requests++;
       if (req.url?.startsWith("/facts/")) return void res.writeHead(200).end(factsJson);
-      if (req.url?.startsWith("/facts-other-major/")) {
-        const other = { ...JSON.parse(factsJson), ffprobeMajor: 99 };
+      if (req.url?.startsWith("/facts-other-release/")) {
+        const other = { ...JSON.parse(factsJson), ffprobeRelease: "99.1" };
         return void res.writeHead(200).end(JSON.stringify(other));
+      }
+      if (req.url?.startsWith("/facts-no-release/")) {
+        const { ffprobeRelease: _, ...older } = JSON.parse(factsJson);
+        return void res.writeHead(200).end(JSON.stringify(older));
       }
       if (req.url?.startsWith("/gone/")) return void res.writeHead(404).end("gone");
       const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
@@ -129,19 +133,26 @@ describe.skipIf(!HAS_FFMPEG)("probing a file held at a URL", { timeout: 60_000 }
     expect(stored?.lastPacketSeconds).toBeCloseTo(0.04, 3);
   });
 
-  it("ignores the stored final frame when another ffprobe major version stored it", async () => {
-    const url = `${base}/gone/major.mp4`;
-    declareProbeFactsUrl(url, `${base}/facts-other-major/major.json`);
-    const metadata = await extractMediaMetadata(url);
+  it.each(["facts-other-release", "facts-no-release"])(
+    "probes the media itself when its stored copy is from %s",
+    async (folder) => {
+      const url = `${base}/content/${folder}.mp4`;
+      declareProbeFactsUrl(url, `${base}/${folder}/stored.json`);
+      requests = 0;
+      const metadata = await extractMediaMetadata(url);
 
-    expect(await readStoredFinalFrame(url, metadata)).toBeUndefined();
-  });
+      expect(metadata.width).toBe(64);
+      expect(requests).toBeGreaterThan(1);
+      expect(await readStoredFinalFrame(url, metadata)).toBeUndefined();
+    },
+  );
 
-  it("records the ffprobe major version beside the facts, when the build reports one", () => {
+  it("records which ffprobe release read the facts", () => {
     const binary = getFfprobeBinary();
     const banner = spawnSync(binary, ["-version"], { encoding: "utf-8" }).stdout;
-    const major = Number(/version n?(\d+)/.exec(banner)?.[1]) || undefined;
-    expect(JSON.parse(factsJson).ffprobeMajor).toBe(major);
+    const { ffprobeRelease } = JSON.parse(factsJson);
+    expect(ffprobeRelease).toBeTruthy();
+    expect(banner).toContain(ffprobeRelease);
   });
 
   it("probes the media itself when its stored JSON cannot be read", async () => {

@@ -333,6 +333,12 @@ describe.skipIf(!HAS_FFMPEG)("MP4 and WebM sources whose first timestamp is afte
       join(dir, "late.webm"),
     ]);
     ffmpeg([...picture(3.125), ...h264, "-output_ts_offset", "1.5", join(dir, "edit-list.mp4")]);
+    ffmpeg([
+      ...picture(3),
+      ...["-f", "lavfi", "-i", "sine=duration=2.9:sample_rate=48000"],
+      ...["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"],
+      join(dir, "sound-before-0.webm"),
+    ]);
   }, 60_000);
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }), 30_000);
@@ -350,6 +356,7 @@ describe.skipIf(!HAS_FFMPEG)("MP4 and WebM sources whose first timestamp is afte
     { source: "fragment-cut.mp4", firstFrameAt: 0.25 },
     { source: "late.webm", firstFrameAt: 0.52 },
     { source: "edit-list.mp4", firstFrameAt: 1.5 },
+    { source: "sound-before-0.webm", firstFrameAt: 0 },
   ])(
     "$source extracts every frame the browser plays, each at its timestamp",
     async ({ source, firstFrameAt }) => {
