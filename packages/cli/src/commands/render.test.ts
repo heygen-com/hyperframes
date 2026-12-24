@@ -2706,6 +2706,30 @@ describe("render command explicit composition", () => {
   }, 60_000);
 });
 
+describe("render --background", () => {
+  it("fails with the exit code and the reason of a render that died at once", async () => {
+    const { CliRuntimeError } = await import("../utils/commandResult.js");
+    const died = new CliRuntimeError("no such composition", { exitCode: 3 });
+    vi.doMock("../utils/backgroundRender.js", () => ({
+      startBackgroundRender: () => Promise.reject(died),
+      stopRenderCommand: vi.fn(),
+    }));
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-render-background-"));
+    writeFileSync(join(projectDir, "index.html"), '<div data-composition-id="main"></div>');
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        renderModule.default.run?.({ args: { dir: projectDir, background: true } } as never),
+      ).rejects.toMatchObject({ result: { exitCode: 3 } });
+      expect(stderr.mock.calls.join("\n")).toContain("no such composition");
+    } finally {
+      vi.doUnmock("../utils/backgroundRender.js");
+      stderr.mockRestore();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("render command batch options", () => {
   it("forwards gif loop and video frame format to batch row renders", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-batch-options-"));
