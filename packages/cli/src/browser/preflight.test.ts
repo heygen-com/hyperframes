@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -301,9 +301,9 @@ describe("runEnvironmentChecks", () => {
     });
 
     describe("with the pinned headless shell", () => {
-      const shell = join(tmpdir(), `hf-preflight-${process.pid}`, "chrome-headless-shell.exe");
+      let shell: string;
       beforeEach(() => {
-        mkdirSync(dirname(shell), { recursive: true });
+        shell = join(mkdtempSync(join(tmpdir(), "hf-preflight-")), "chrome-headless-shell.exe");
         writeFileSync(shell, "");
         fileVersion.mockResolvedValue(158);
       });
