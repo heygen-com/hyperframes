@@ -207,7 +207,7 @@ describe("preview errors", () => {
 
   it("retries a failed preview with a fresh player URL", async () => {
     const onPainted = vi.fn();
-    const { host, player } = await mountPlayer({ onPainted });
+    const { host, player } = await mountPlayer({ onPainted, isPlayTarget: true });
 
     act(() => void player.dispatchEvent(new Event("painted")));
 
@@ -250,7 +250,10 @@ describe("preview errors", () => {
   /** The card is up, and a Play pressed on it is dropped; `kept` says whether one pressed now waits. */
   const failingFilm = async () => {
     const store = usePlayerStore.getState;
-    const mounted = await mountPlayer({ onPreviewError: () => store().setPreviewFailed(true) });
+    const mounted = await mountPlayer({
+      isPlayTarget: true,
+      onPreviewError: () => store().setPreviewFailed(true),
+    });
     const kept = () => {
       store().setPlayWhenReady(true);
       const { playWhenReady } = store();
@@ -275,6 +278,18 @@ describe("preview errors", () => {
     act(() => void player.dispatchEvent(new Event("ready")));
     expect(usePlayerStore.getState().previewFailed, "not shown yet").toBe(true);
     expect(kept()).toBe(true);
+  });
+
+  it("leaves a waiting Play alone when a film behind the played one fails", async () => {
+    const store = usePlayerStore.getState;
+    const { host, player } = await mountPlayer();
+    store().setPlayWhenReady(true);
+    act(() => {
+      player.dispatchEvent(new CustomEvent("error", { detail: { message: "Took too long" } }));
+    });
+    expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+    expect(store().playWhenReady).toBe(true);
+    store().setPlayWhenReady(false);
   });
 
   // Another composition, the panel put back, a still in its place: each takes the failed player off the page.
@@ -992,7 +1007,7 @@ describe("a host's sandbox origin", () => {
   it("keeps a Play pressed once a background reload takes the failed preview's place", async () => {
     const store = usePlayerStore.getState;
     try {
-      const { players, original } = await staleFilm(() => TICKET);
+      const { players, original } = await staleFilm(() => TICKET, { isPlayTarget: true });
       const candidate = players().at(-1)!;
       act(() => {
         original.dispatchEvent(new CustomEvent("error", { detail: { message: "Took too long" } }));

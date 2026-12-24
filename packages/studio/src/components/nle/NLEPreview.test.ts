@@ -32,6 +32,7 @@ vi.mock("../../player", async () => {
         readyWhileShaderWarms?: boolean;
         style?: React.CSSProperties;
         sandboxOrigin?: "opaque";
+        isPlayTarget?: boolean;
       },
       ref: React.ForwardedRef<HTMLIFrameElement>,
     ) {
@@ -44,6 +45,7 @@ vi.mock("../../player", async () => {
         ref: ref as React.ForwardedRef<HTMLDivElement>,
         "data-testid": "mock-player",
         "data-sandbox-origin": props.sandboxOrigin,
+        "data-play-target": props.isPlayTarget,
         "data-ready-while-shader-warms": props.readyWhileShaderWarms,
         style: props.style,
       });
@@ -645,6 +647,17 @@ describe("NLEPreview", () => {
       view.cleanup();
     },
   );
+
+  it("lets Play act on the opened component, not on the film shown behind it", () => {
+    const view = renderPreview();
+    view.render("/api/projects/p/preview/components/card.html", "p");
+    const players = [...view.stage.querySelectorAll('[data-testid="mock-player"]')];
+    expect(players.map((player) => player.getAttribute("data-play-target"))).toEqual([
+      null,
+      "true",
+    ]);
+    view.cleanup();
+  });
 
   it("drops a waiting Play when the panel closes, so the film does not start on its return", () => {
     const store = usePlayerStore.getState;

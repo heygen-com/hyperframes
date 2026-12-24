@@ -1,9 +1,13 @@
 import { useLayoutEffect } from "react";
 import { usePlayerStore } from "../store/playerStore";
 
-export function FilmPreviewFailed(props: { message: string; onRetry: () => void }) {
-  useLayoutEffect(() => usePlayerStore.getState().showErrorCard(), []);
-  return <PreviewFailed {...props} />;
+type FilmPreviewFailedProps = { message: string; onRetry: () => void; isPlayTarget?: boolean };
+
+export function FilmPreviewFailed({ isPlayTarget, ...card }: FilmPreviewFailedProps) {
+  useLayoutEffect(() => {
+    if (isPlayTarget) return usePlayerStore.getState().showErrorCard();
+  }, [isPlayTarget]);
+  return <PreviewFailed {...card} />;
 }
 
 /** A preview that could not load, over its frame, with the one way back. */

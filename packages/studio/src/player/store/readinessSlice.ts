@@ -12,7 +12,7 @@ export interface PlaybackReadinessSlice {
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
   previewFailed: boolean;
-  /** Error cards on screen, counted by the card itself: a Play pressed on one is dropped, not kept for later. */
+  /** Error cards on the player that Play acts on, counted by the card: a Play pressed on one is dropped, not kept. */
   errorCards: number;
   showErrorCard: () => () => void;
   setTimelineReady: (ready: boolean) => void;

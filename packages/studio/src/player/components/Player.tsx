@@ -53,6 +53,7 @@ interface PlayerProps {
   loadingUi?: "studio" | "host";
   noLoadTimeout?: boolean;
   sandboxOrigin?: "opaque";
+  isPlayTarget?: boolean;
 }
 
 type Attempt = { role: "first" | "retry" | "background"; reads: AbortController };
@@ -129,13 +130,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const retryPreviewRef = useRef<(() => void) | null>(null);
     const loadIdRef = useRef(0);
     const retryCountRef = useRef(0);
-    const committed = useCommitted({
-      onLoad,
-      onReadyToShowChange,
-      onPreviewError,
-      onPainted,
-      ref,
-    });
+    const committed = useCommitted({ onLoad, onReadyToShowChange, onPreviewError, onPainted, ref });
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
     const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
@@ -590,7 +585,11 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           </div>
         )}
         {previewError && (
-          <FilmPreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
+          <FilmPreviewFailed
+            message={previewError}
+            isPlayTarget={host.isPlayTarget}
+            onRetry={() => retryPreviewRef.current?.()}
+          />
         )}
       </div>
     );

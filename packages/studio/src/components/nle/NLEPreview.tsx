@@ -524,6 +524,7 @@ export const NLEPreview = memo(function NLEPreview({
                     applyInitialZoom();
                   }}
                   onCompositionLoadingChange={onCompositionLoadingChange}
+                  isPlayTarget
                   onReadyToShowChange={onLiveReadyToShowChange}
                   onPreviewError={onLivePreviewError}
                   onPainted={(details) => reportPreviewFirstFrame(slot, details)}
