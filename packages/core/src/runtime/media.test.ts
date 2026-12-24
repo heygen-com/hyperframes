@@ -1476,6 +1476,21 @@ describe("syncRuntimeMedia", () => {
     expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(6.4), 9);
   });
 
+  // fails without the shared rule: the clip counted as on screen there, but its video was never sought.
+  it("holds a video whose end is written with other decimals than the composition's", () => {
+    const end = 500 / 30;
+    const clip = createMockClip({ start: 10, end, duration: end - 10, sourceDuration: 20 });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 16.6667,
+      playing: false,
+      playbackRate: 1,
+      canonicalFps: 30,
+      getCompositionDuration: () => 16.6667,
+    });
+    expect(clip.el.currentTime).toBeCloseTo(end - 10, 3);
+  });
+
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
     const lane: HfAutomationLane = {
       target: "rate",
