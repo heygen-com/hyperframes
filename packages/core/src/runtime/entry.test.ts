@@ -873,7 +873,7 @@ describe("runtime entry", () => {
       window.__timelines = { main: pausedTimeline(end) };
       await evaluateRuntime();
       window.__player?.seek(at);
-      shows(cuts[2]!);
+      shows((cuts[2] ?? cuts[0])!);
       return cuts;
     };
     // The next cut waits until the one on screen has its picture.
@@ -944,6 +944,36 @@ describe("runtime entry", () => {
         expect(armed(cuts[1]!)).toEqual([false]);
       },
     );
+
+    it("leaves a clip alone that fails again while a jump lands on it", async () => {
+      const [before, after] = await cutsOfOneFile(4, "safari", ["0", "6"]);
+      window.__player?.seek(11.5);
+      shows(after!);
+      expect(armed(before!)).toEqual([true]);
+      breaks(before!);
+      after!.remove();
+      window.__player?.seek(5.9);
+      await Promise.resolve();
+      const requests = new MutationObserver(() => {});
+      requests.observe(before!, { attributeFilter: ["src"] });
+      breaks(before!);
+      expect(requests.takeRecords()).toEqual([]);
+      expect(before!.error).not.toBeNull();
+    });
+
+    it("does not take a clip that is only just asked for as a failed one", async () => {
+      const cuts = await cutsOfOneFile(11);
+      const before = cuts[1]!;
+      expect(armed(before)).toEqual([true]);
+      // A browser reports no source for a moment after every load.
+      Object.defineProperty(before, "networkState", { value: 3, configurable: true });
+      window.__player?.seek(11.1);
+      shows(cuts[2]!);
+      Object.defineProperty(before, "networkState", { value: 1, configurable: true });
+      window.__player?.seek(11.2);
+      shows(cuts[2]!);
+      expect(armed(before)).toEqual([true]);
+    });
 
     it("keeps the clip before the last one at the end of the film", async () => {
       const cuts = await cutsOfOneFile(13);

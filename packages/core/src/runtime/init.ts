@@ -3350,10 +3350,11 @@ export function initSandboxRuntimeModular(): void {
   const failedWhileOff = new WeakSet<HTMLMediaElement>();
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
     if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
-    if (failedToLoad(el)) failedWhileOff.add(el);
+    if (el.error) failedWhileOff.add(el);
     else if (el.readyState >= 2) failedWhileOff.delete(el);
     // Safari is made to let a long file go once it has played.
-    if (failedWhileOff.has(el) || (isWebKit() && isLongSource(el))) return false;
+    if (failedToLoad(el) || failedWhileOff.has(el) || (isWebKit() && isLongSource(el)))
+      return false;
     const bound = metadataBoundMedia.size;
     const revision = compositionTimingRevision;
     if (clipBefore?.t !== t || clipBefore.bound !== bound || clipBefore.revision !== revision) {
@@ -3651,6 +3652,8 @@ export function initSandboxRuntimeModular(): void {
   };
   const freeFailedClipBefore = ({ target }: Event) => {
     if (!clipBefore?.el || target !== clipBefore.el || playingOrHeldForData()) return;
+    // A jump may be landing on it.
+    if (previewSeek?.time !== undefined || clipBefore.t !== clock.now()) return;
     failedWhileOff.add(clipBefore.el);
     preloadNearPlayhead(clipBefore.el, false, false, clipBefore.t, false);
   };
