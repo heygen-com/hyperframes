@@ -50,8 +50,10 @@ export function useTimelinePlayerLoop({
   }, [reverseRafRef]);
 
   const startRAFLoop = useCallback(() => {
+    const startedOn = iframeRef.current;
     // fallow-ignore-next-line complexity
     const tick = () => {
+      if (iframeRef.current !== startedOn) return;
       const adapter = getAdapter();
       if (!usePlayerStore.getState().isPlaying)
         return void (adapter?.isPlaying() && adapter.pause());

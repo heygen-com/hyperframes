@@ -223,6 +223,7 @@ it("a page that takes over from the one playing plays on from there", async () =
   await twoFrames();
   const next = makeAdapterWindow();
   film.api.iframeRef.current = makeFakeIframe(next.win);
+  await twoFrames(); // shown before its load step
   await film.load();
   expect(next.adapter.play).toHaveBeenCalledTimes(1);
   expect(next.adapter.getTime()).toBe(3);

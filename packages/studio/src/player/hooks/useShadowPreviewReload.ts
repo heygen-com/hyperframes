@@ -556,7 +556,6 @@ export function useShadowPreviewReload({
     isRefreshingRef.current = false;
     pendingSeekRef.current = null;
     usePlayerStore.getState().setTimelineReady(false);
-    usePlayerStore.getState().setIsPlaying(false);
     const held = heldRef.current;
     heldRef.current = null;
     holdingUrlRef.current = null;
