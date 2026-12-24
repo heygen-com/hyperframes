@@ -49,8 +49,8 @@ Feedback carries an email only when the app that launched the CLI sets
 Where privacy law expects consent, usage data is off until you say yes. The CLI
 tells your region apart offline, from your system time zone, so a computer set to
 a time zone outside these regions is treated as outside them, and one whose time
-zone cannot be read is treated as inside. It prints once that
-usage data is off, and sends nothing until you run:
+zone cannot be read or is set to UTC (common on servers and containers) is treated
+as inside. It prints once that usage data is off, and sends nothing until you run:
 
 ```bash
 npx hyperframes telemetry enable

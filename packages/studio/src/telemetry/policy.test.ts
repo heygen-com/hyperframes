@@ -45,7 +45,7 @@ describe("browserTelemetryAllowed", () => {
     expect(browserTelemetryAllowed()).toBe(true);
   });
 
-  it.each(["", "Etc/Unknown"])(
+  it.each(["", "Etc/Unknown", "UTC"])(
     "treats an unreadable time zone (%j) as one that needs a yes",
     (zone) => {
       inTimeZone(zone);
