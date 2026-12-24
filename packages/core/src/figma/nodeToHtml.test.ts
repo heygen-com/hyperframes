@@ -335,6 +335,73 @@ describe("nodeToHtml", () => {
   });
 });
 
+describe("nodeToHtml paint opacity and shadows", () => {
+  const BLACK = { r: 0, g: 0, b: 0, a: 1 };
+  const shape = (over: Partial<FigmaNodeDocument>): FigmaNodeDocument => ({
+    id: "3:1",
+    name: "Scrim",
+    type: "RECTANGLE",
+    absoluteBoundingBox: BOX(0, 0, 10, 10),
+    ...over,
+  });
+
+  it("keeps the opacity of a solid paint", () => {
+    const node = shape({ fills: [{ type: "SOLID", opacity: 0.5, color: BLACK }] });
+    const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
+    expect(html).toContain("background-color: rgba(0, 0, 0, 0.5)");
+  });
+
+  it("multiplies a gradient paint's opacity into each stop", () => {
+    const gradientStops = [
+      { color: BLACK, position: 0 },
+      { color: { ...BLACK, a: 0.5 }, position: 1 },
+    ];
+    const node = shape({ fills: [{ type: "GRADIENT_LINEAR", opacity: 0.4, gradientStops }] });
+    const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
+    expect(html).toContain(
+      "linear-gradient(180deg, rgba(0, 0, 0, 0.4) 0%, rgba(0, 0, 0, 0.2) 100%)",
+    );
+  });
+
+  it("bakes and flags a token-bound paint that is translucent", () => {
+    const node = shape({ fills: [{ type: "SOLID", opacity: 0.1, color: BLACK }] });
+    const { html } = nodeToHtml(frame([node]), {
+      resolved: [
+        { nodeId: "3:1", property: "fills", figmaId: "V:1", compositionVariableId: "figma:Ink" },
+      ],
+      unresolved: [],
+    });
+    expect(html).toContain("background-color: rgba(0, 0, 0, 0.1)");
+    expect(html).toContain('data-figma-unresolved="fills"');
+    expect(html).not.toContain("var(");
+  });
+
+  const shadow = (y: number, radius: number) => ({
+    type: "DROP_SHADOW",
+    color: { ...BLACK, a: 0.25 },
+    offset: { x: 0, y },
+    radius,
+  });
+
+  it("draws every stacked drop shadow in one declaration", () => {
+    const node = shape({
+      effects: [shadow(1, 2), { ...shadow(9, 9), visible: false }, shadow(8, 24)],
+    });
+    const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
+    expect(html).toContain(
+      "box-shadow: 0px 1px 2px rgba(0, 0, 0, 0.25), 0px 8px 24px rgba(0, 0, 0, 0.25)",
+    );
+    expect(html.match(/box-shadow/g)).toHaveLength(1);
+  });
+
+  it("puts a text layer's shadow on its letters", () => {
+    const node = shape({ type: "TEXT", characters: "Hi", effects: [shadow(2, 4)] });
+    const { html } = nodeToHtml(frame([node]), { resolved: [], unresolved: [] });
+    expect(html).toContain("text-shadow: 0px 2px 4px rgba(0, 0, 0, 0.25)");
+    expect(html).not.toContain("box-shadow");
+  });
+});
+
 describe("nodeToHtml review fixes", () => {
   it("routes TEXT color through the binding-aware path (var() when resolved)", () => {
     const text: FigmaNodeDocument = {
