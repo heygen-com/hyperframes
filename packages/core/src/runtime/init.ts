@@ -3901,7 +3901,8 @@ export function initSandboxRuntimeModular(): void {
     if (stale.length > 0) syncTimedElementVisibility(currentTime, stale);
   };
 
-  const revealBacking = createRevealBacking();
+  const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
+  const revealBacking = createRevealBacking(STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS);
   runtimeCleanupCallbacks.push(revealBacking.clear);
   let revealedByPlayback: HTMLVideoElement[] = [];
   let leftByPlayback: (ReleasePicture | null)[] = [];
@@ -6841,7 +6842,6 @@ export function initSandboxRuntimeModular(): void {
     return false;
   };
 
-  const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   const A_SEEK_HANGS_AFTER_MS = 4000;
   type HoldWithoutData = {

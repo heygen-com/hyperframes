@@ -331,7 +331,7 @@ export function copyLeavingPicture(video: HTMLVideoElement): ReleasePicture | nu
 const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
-export function createRevealBacking() {
+export function createRevealBacking(longestWaitForDataMs: number) {
   const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
   let uncover = () => {};
   const clear = (only?: (video: HTMLVideoElement) => boolean) => {
@@ -340,17 +340,26 @@ export function createRevealBacking() {
   };
   const coverUntilPainted = (videos: HTMLVideoElement[], left: ReleasePicture[]) => {
     uncover();
+    const controller = new AbortController();
+    const { signal } = controller;
     const unpainted = new Map<HTMLVideoElement, number | undefined>();
+    let paintCap: ReturnType<typeof wallSetTimeout> | undefined;
     let rafId: number | undefined;
     const release = () => {
       uncover = () => {};
-      wallClearTimeout(capTimer);
+      controller.abort();
+      wallClearTimeout(paintCap);
+      wallClearTimeout(dataCap);
       if (rafId !== undefined) cancelAnimationFrame(rafId);
       for (const [video, id] of unpainted)
         if (id !== undefined) video.cancelVideoFrameCallback?.(id);
       for (const releasePicture of left) releasePicture();
     };
-    const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    const dataCap = wallSetTimeout(release, longestWaitForDataMs);
+    const capOnceNoneWaitsForData = () => {
+      if (paintCap === undefined && videos.every((video) => hasFrame(video) || video.error))
+        paintCap = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    };
     uncover = release;
     for (const video of videos) {
       const painted = () => {
@@ -358,7 +367,10 @@ export function createRevealBacking() {
         if (unpainted.size === 0) rafId = requestAnimationFrame(release);
       };
       unpainted.set(video, video.requestVideoFrameCallback?.(painted));
+      for (const type of ["loadeddata", "seeked", "canplay", "error"] as const)
+        video.addEventListener(type, capOnceNoneWaitsForData, { signal });
     }
+    capOnceNoneWaitsForData();
   };
   const sync = () => {
     if (active.size === 0) return;

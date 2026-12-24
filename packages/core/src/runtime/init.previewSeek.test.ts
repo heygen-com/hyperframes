@@ -1891,25 +1891,22 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(old.map(pictureOf)).toEqual([false, false]);
   });
 
-  // fails without the fix: Play over a cut hid the old clip before the next one had painted.
-  it("keeps the old picture in Play over the cut too", async () => {
+  const playOverCut = async (nextClip: "loaded" | "without data") => {
     let nowMs = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => nowMs);
     const { clips, rafs } = playerLoopFilm(
       "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile Safari/604.1",
     );
     const [old, next] = [clips[0]!, clips[1]!];
-    let reportPainted = () => {};
-    next.video.requestVideoFrameCallback = (report) => {
-      reportPainted = () => report(nowMs, {} as VideoFrameCallbackMetadata);
-      return 1;
-    };
+    const painted: (() => void)[] = [];
+    next.video.requestVideoFrameCallback = (report) =>
+      painted.push(() => report(nowMs, {} as VideoFrameCallbackMetadata));
     void window.__player!.seek(2.98);
     old.land();
     window.__player!.play();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await Promise.resolve();
     old.land();
-    next.presentAt(0);
+    if (nextClip === "loaded") next.presentAt(0);
     const step = () => {
       nowMs += 16;
       for (const cb of rafs.splice(0)) cb(nowMs);
@@ -1917,8 +1914,48 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     for (let i = 0; i < 8 && next.video.style.visibility !== "visible"; i++) step();
     expect(next.video.style.visibility).toBe("visible");
     expect(pictureOf(old)).toBe(true);
+    return {
+      old,
+      next,
+      step,
+      reportPainted: () => painted.splice(0).forEach((report) => report()),
+    };
+  };
+
+  // fails without the fix: Play over a cut hid the old clip before the next one had painted.
+  it("keeps the old picture in Play over the cut too", async () => {
+    const { old, step, reportPainted } = await playOverCut("loaded");
     reportPainted();
     step();
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("keeps the old picture while the new clip has no data, then 250 ms at most", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, next } = await playOverCut("without data");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(pictureOf(old)).toBe(true);
+    next.presentAt(0);
+    next.video.dispatchEvent(new Event("loadeddata"));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it.each([
+    ["fails to load", 250],
+    ["never loads", 8000],
+  ] as const)("lets go of the old picture when the new clip %s", async (how, afterMs) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, next } = await playOverCut("without data");
+    if (how === "fails to load") {
+      Object.defineProperty(next.video, "error", { value: { code: 4 }, configurable: true });
+      next.video.dispatchEvent(new Event("error"));
+    }
+    await vi.advanceTimersByTimeAsync(afterMs - 1);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
     expect(pictureOf(old)).toBe(false);
   });
 
