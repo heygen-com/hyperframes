@@ -380,41 +380,20 @@ describe("preparing upcoming video playback", () => {
   });
 
   // fails without the fix: the clip was sought at its cut, and what it had loaded was from the wrong place.
-  it("still prepares a clip whose own load() reports an abort before its metadata", () => {
+  // load() reports an abort for the empty element before it opens the file.
+  it.each([
+    ["Chrome", "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36", 6],
+    ["Firefox", "Gecko/20100101 Firefox/140.0", 6],
+    ["Safari, where an early seek can hang", SAFARI, 0],
+  ])("moves a clip to second 6 once load() has opened it: %s", (_, agent, second) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
     const element = video();
     prepareUpcomingMedia(element, () => true);
-    element.dispatchEvent(new Event("abort"));
-    element.dispatchEvent(new Event("emptied"));
-    element.dispatchEvent(new Event("loadedmetadata"));
-    expect(element.currentTime).toBe(mediaElementTime(6));
+    for (const type of ["abort", "emptied", "loadedmetadata"])
+      element.dispatchEvent(new Event(type));
+    expect(element.currentTime).toBe(second && mediaElementTime(second));
     element.remove();
   });
-
-  // #10220: fails without the fix, as WebKit never ends a seek to within 0.1 s behind what is loaded.
-  it.each([
-    ["Safari", SAFARI, 5.95, false],
-    ["Safari", SAFARI, 5.5, true],
-    ["Safari", SAFARI, 7, true],
-    [
-      "Chrome",
-      "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
-      5.95,
-      true,
-    ],
-  ])(
-    "%s (%s), loaded to %d s, moves the clip to second 6 at once: %s",
-    (_, agent, loadedTo, moves) => {
-      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
-      const element = video();
-      Object.defineProperty(element, "buffered", {
-        value: { length: 1, start: () => 0, end: () => loadedTo },
-      });
-      prepareUpcomingMedia(element, () => true);
-      element.dispatchEvent(new Event("loadedmetadata"));
-      expect(element.currentTime).toBe(moves ? mediaElementTime(6) : 0);
-      element.remove();
-    },
-  );
 
   it("cancels preparation when the clip leaves the preload window", () => {
     const element = video();
