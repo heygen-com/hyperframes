@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import { compileForRenderInWorker, drainIdleCompileWorkers } from "./compileInWorker.js";
 import { scratchOutputOf } from "./compileScratch.js";
 import { compileForRender } from "./htmlCompiler.js";
@@ -166,6 +167,35 @@ describe("compileForRenderInWorker", () => {
       errorOwner: "user",
       retryable: false,
       errorMetadata: { exceeded: "elements" },
+    });
+  }, 60_000);
+
+  it("brings a wrong-kind file back by name from a real compile, and keeps it out of the logged fields", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-worker-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    writeFileSync(join(dir, "still.png"), Buffer.from(png, "base64"));
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><video id="v" src="still.png" data-start="0"></video></main></body></html>`,
+    );
+    const error = await compileForRenderInWorker(
+      dir,
+      join(dir, "index.html"),
+      dir,
+      {},
+      { entry: REAL },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AssetMediaTypeMismatchError);
+    expect((error as AssetMediaTypeMismatchError).files).toEqual([
+      { path: "still.png", expected: "video", detected: "image" },
+    ]);
+    expect(JSON.stringify(Object.entries(error as Error))).not.toContain("still.png");
+    expect(extractSafeRenderErrorMetadata(error)).toMatchObject({
+      errorCode: "ASSET_MEDIA_TYPE_MISMATCH",
+      retryable: false,
+      errorMetadata: { mismatchedMediaTypes: [{ expected: "video", detected: "image" }] },
     });
   }, 60_000);
 
