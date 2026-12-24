@@ -3344,14 +3344,11 @@ export function initSandboxRuntimeModular(): void {
   let clipBefore: { t: number; index: MediaClipIndex; el: HTMLMediaElement | null } | null = null;
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
     if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
-    // Kept only once loaded, never asked for: in Safari its request would go ahead of the next take's.
-    if (mediaNearPlayhead.get(el) !== true || el.error) return false;
-    const downloading = el.networkState === HTMLMediaElement.NETWORK_LOADING && el.readyState < 4;
-    if (el.readyState < 2 || downloading) return false;
-    // Chrome and Firefox leave a paused clip's request open, which takes from the clip a jump lands on.
-    const requestIsOpen =
-      el.networkState === HTMLMediaElement.NETWORK_LOADING || !wholeFileBuffered(el);
-    if (isWebKit() ? isLongSource(el) : requestIsOpen) return false;
+    if (mediaNearPlayhead.get(el) !== true || el.error || el.readyState < 2) return false;
+    // Kept only once loaded, never asked for: an open request holds up the clip a jump lands on and the next take.
+    if (el.networkState === HTMLMediaElement.NETWORK_LOADING) return false;
+    // Chrome and Firefox report no loading for a paused clip whose request is still open with unread bytes.
+    if (isWebKit() ? isLongSource(el) : !wholeFileBuffered(el)) return false;
     const index = resolveMediaClipIndex(compositionTimingRevision);
     if (clipBefore?.t !== t || clipBefore.index !== index) {
       const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);

@@ -917,7 +917,7 @@ describe("runtime entry", () => {
     it.each([
       ["nothing", 0, 2, false],
       ["its first picture", 2, 2, false],
-      ["enough to play through", 4, 2, true],
+      ["enough to play through", 4, 2, false],
       ["its first picture, and no request open", 2, 1, true],
     ] as const)(
       "after a paused jump in Safari a clip before that has loaded %s is kept only if it holds up nobody",
@@ -1014,6 +1014,14 @@ describe("runtime entry", () => {
         expect(armed(cuts[1]!)).toEqual([false]);
       },
     );
+
+    it("frees a clip that failed part way and still has its picture", async () => {
+      const cuts = await cutsOfOneFile(4);
+      Object.defineProperty(cuts[1]!, "error", { value: { code: 2 }, configurable: true });
+      window.__player?.seek(11.5);
+      shows(cuts[2]!);
+      expect(armed(cuts[1]!)).toEqual([false]);
+    });
 
     it("leaves a clip alone that fails again while a jump lands on it", async () => {
       const [before, after] = await cutsOfOneFile(4, "safari", ["0", "6"]);
