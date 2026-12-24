@@ -2,7 +2,12 @@ import type { ReferenceBackgroundResult } from "@hyperframes/producer";
 import { captureArtifactRevision } from "../utils/artifactCapture.js";
 import { recordRenderSuccess, registerRenderOutput } from "@hyperframes/studio-server/history";
 import { resolveGsapVendorDir } from "../server/gsapVendor.js";
-import { failCommand, requestCliExit, scheduleCliExit } from "../utils/commandResult.js";
+import {
+  commandResultForError,
+  failCommand,
+  requestCliExit,
+  scheduleCliExit,
+} from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
@@ -281,7 +286,7 @@ export default defineCommand({
     background: {
       type: "boolean",
       description:
-        "Return once the render is under way and keep it running after this command and the shell that started it exit. " +
+        "Return within a few seconds and keep the render running, or waiting its turn, after this command and the shell that started it exit. " +
         "Prints its process id, its log file and the command that stops it. Not with --docker.",
       default: false,
     },
@@ -572,7 +577,7 @@ async function renderInBackground(plan: RenderPlan): Promise<void> {
       plan.project.dir,
     );
     if (plan.batchJson) {
-      console.log(JSON.stringify({ ok: true, background: true, pid, logPath }));
+      console.log(JSON.stringify({ ok: true, background: true, pid, logPath, finished }));
       return;
     }
     console.log(
@@ -584,7 +589,7 @@ async function renderInBackground(plan: RenderPlan): Promise<void> {
     if (!finished) console.log(`Stop it with: ${stopRenderCommand(pid)}`);
   } catch (error) {
     errorBox("The background render did not start", normalizeErrorMessage(error));
-    failCommand(1, error, "background_render_failed");
+    failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
   }
 }
 

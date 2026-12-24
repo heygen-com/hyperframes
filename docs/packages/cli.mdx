@@ -2481,7 +2481,7 @@ The flags that come up most:
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
 | `--batch`           | —                             | Render one output per variables row, from a JSON array or a `{ "rows": [...] }` object                                                             |
-| `--background`      | off                           | Return once the render is under way and keep it running. See [Background renders](#background-renders).                                           |
+| `--background`      | off                           | Return within a few seconds and keep the render running, or waiting its turn behind another. See [Background renders](#background-renders).        |
 | `--json`            | off                           | With `--batch`, print one final JSON result document instead of progress                                                                            |
 
 Quality and file size:
@@ -2640,9 +2640,11 @@ A render stops when the process that started it exits, such as an agent's shell
 or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
 is the way to keep it running: the command watches the render for up to 3
 seconds, prints its process id, its log file and the command that stops it, then
-returns. A render that fails in those seconds fails the command, with the last
-lines of its log. After that, read the log: it ends with the result or the reason
-for the failure.
+returns. By then the render may still be waiting for another one to finish. A
+render that fails in those seconds fails the command with the same exit code and
+the last lines of its log. After that, read the log: it ends with the result or
+the reason for the failure, unless the render was killed outright or run with
+`--quiet`.
 
 ```bash
 npx hyperframes render --background --output output.mp4
@@ -2653,7 +2655,8 @@ npx hyperframes render --background --output output.mp4
 
 Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
 `taskkill /PID <pid> /T /F`. With `--json` the command prints
-`{ "ok": true, "background": true, "pid": 4321, "logPath": "..." }`. It cannot be
+`{ "ok": true, "background": true, "pid": 4321, "logPath": "...", "finished": false }`;
+`finished` is `true` when the render was already done. `--background` cannot be
 combined with `--docker`, or with variables read from stdin.
 
 #### When a render times out

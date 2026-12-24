@@ -2707,21 +2707,23 @@ describe("render command explicit composition", () => {
 });
 
 describe("render --background", () => {
-  it("fails with the last log lines when the render dies at once", async () => {
+  it("fails with the exit code and the reason of a render that died at once", async () => {
+    const { CliRuntimeError } = await import("../utils/commandResult.js");
+    const died = new CliRuntimeError("no such composition", { exitCode: 3 });
+    vi.doMock("../utils/backgroundRender.js", () => ({
+      startBackgroundRender: () => Promise.reject(died),
+      stopRenderCommand: vi.fn(),
+    }));
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-background-"));
-    const cli = join(projectDir, "cli.mjs");
-    writeFileSync(cli, 'console.error("no such composition"); process.exit(3);');
     writeFileSync(join(projectDir, "index.html"), '<div data-composition-id="main"></div>');
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
-    const argv = process.argv;
-    process.argv = [process.execPath, cli, "render", "--background"];
     try {
       await expect(
         renderModule.default.run?.({ args: { dir: projectDir, background: true } } as never),
-      ).rejects.toMatchObject({ result: { exitCode: 1 } });
-      expect(stderr.mock.calls.join("\n")).toMatch(/exit code 3[^]*no such composition/);
+      ).rejects.toMatchObject({ result: { exitCode: 3 } });
+      expect(stderr.mock.calls.join("\n")).toContain("no such composition");
     } finally {
-      process.argv = argv;
+      vi.doUnmock("../utils/backgroundRender.js");
       stderr.mockRestore();
       rmSync(projectDir, { recursive: true, force: true });
     }

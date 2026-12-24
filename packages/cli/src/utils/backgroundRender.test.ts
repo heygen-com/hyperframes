@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { backgroundRenderArgs } from "./backgroundRender.js";
+import { backgroundRenderArgs, startBackgroundRender } from "./backgroundRender.js";
 import { testProcessIsAlive, waitForTestCondition } from "./processTestUtils.js";
 
 const here = (name: string) => fileURLToPath(new URL(name, import.meta.url));
@@ -42,7 +42,7 @@ describe("background render", () => {
         fixture,
         outputPath,
         readyPath,
-        "9000",
+        "14000",
       ),
       { encoding: "utf8" },
     );
@@ -51,9 +51,19 @@ describe("background render", () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 5_000));
       expect(testProcessIsAlive(pid), readFileSync(logPath, "utf8")).toBe(true);
-      await waitForTestCondition(() => existsSync(outputPath) && !testProcessIsAlive(pid), 10_000);
+      await waitForTestCondition(() => existsSync(outputPath) && !testProcessIsAlive(pid), 15_000);
     } finally {
       if (testProcessIsAlive(pid)) process.kill(pid, "SIGKILL");
     }
-  }, 40_000);
+  }, 60_000);
+
+  it("rejects with the exit code and the log of a render that dies at once", async () => {
+    const dies = ["--eval", 'console.log("@hf-x"); console.error("no such film"); process.exit(3)'];
+    const started = startBackgroundRender(dies, projectDir, 15_000);
+    await expect(started).rejects.toMatchObject({
+      result: { exitCode: 3 },
+      message: expect.stringMatching(/exit code 3; see .*\.log\n(Process .*\n)?no such film$/m),
+    });
+    await expect(started).rejects.not.toThrow("@hf-x");
+  });
 });
