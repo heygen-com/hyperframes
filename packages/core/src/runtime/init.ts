@@ -28,6 +28,7 @@ import {
   giveBackWhenDue,
   preloadMedia,
   prefetchMedia,
+  hidingNotPainted,
   prepareUpcomingMedia,
   releaseMedia,
   lengthIsAuthored,
@@ -3377,7 +3378,6 @@ export function initSandboxRuntimeModular(): void {
   const armedBy = new WeakMap<HTMLMediaElement, HTMLMediaElement>();
   const armedFrom = new WeakSet<HTMLMediaElement>();
   const approachingMedia = new WeakSet<HTMLMediaElement>();
-  const hidingNotPainted = new WeakSet<HTMLMediaElement>();
   const prepareInWindow = (el: HTMLMediaElement) => {
     if (hidingNotPainted.has(el)) return;
     prepareUpcomingMedia(
@@ -3385,13 +3385,14 @@ export function initSandboxRuntimeModular(): void {
       () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),
     );
   };
-  // A video moved in the step that hides it can show the picture it moves to: the screen gets that before the hiding.
   const prepareOnceHidingIsPainted = (el: HTMLVideoElement) => {
-    if (!loadsAhead) return;
-    hidingNotPainted.add(el);
+    if (!loadsAhead || window.__HF_EXPORT_RENDER_SEEK_CONFIG) return;
+    const hiding = {};
+    hidingNotPainted.set(el, hiding);
     const prepare = () => {
+      if (state.tornDown || hidingNotPainted.get(el) !== hiding) return;
       // A jump under way may be landing on it.
-      if (previewSeek?.time !== undefined) return void requestAnimationFrame(prepare);
+      if (previewSeek?.targetTime !== undefined) return void requestAnimationFrame(prepare);
       hidingNotPainted.delete(el);
       if (approachingMedia.has(el)) prepareInWindow(el);
     };

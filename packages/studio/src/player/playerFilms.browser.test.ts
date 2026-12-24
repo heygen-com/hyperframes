@@ -281,10 +281,29 @@ it.each(MODES)("a %s player keeps a video's pixels readable for effects", async 
   });
 });
 
+type Jumping = HTMLElement & {
+  seek(time: number, options?: { keepPlaying: boolean }): void;
+  play(): void;
+};
+const LEAVING = {
+  "a jump back": () => (document.getElementById("player") as Jumping).seek(2),
+  "a jump back and Play at once": () => {
+    const player = document.getElementById("player") as Jumping;
+    player.seek(3);
+    player.play();
+  },
+  "jumps back, there and back again": async () => {
+    for (const at of [2, 6, 2]) {
+      (document.getElementById("player") as Jumping).seek(at);
+      await new Promise(requestAnimationFrame);
+    }
+  },
+};
+
 // fails without the fix: it moved in the step that hid it, and the screen could show the picture it moved to.
-it.each(MODES)(
-  "a %s player moves a clip a jump back leaves only once it is hidden on screen",
-  async (mode) => {
+it.each(MODES.flatMap((mode) => Object.keys(LEAVING).map((how) => [mode, how] as const)))(
+  "a %s player moves a clip only once its hiding is on screen, after %s",
+  async (mode, how) => {
     const clip = (id: string, start: number) =>
       `<video id="${id}" class="clip" src="/films/red.mp4" data-start="${start}" data-duration="4" data-track-index="1" muted playsinline style="position:absolute;inset:0"></video>`;
     const { page, frame } = await openPlayer(
@@ -292,27 +311,6 @@ it.each(MODES)(
       mode,
       film(clip("first", 0) + clip("left", 4)).replace('data-duration="4"', 'data-duration="8"'),
     );
-    await frame.evaluate(() => {
-      const left = document.getElementById("left") as HTMLVideoElement;
-      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
-      let framesHidden = 0;
-      const count = () => {
-        framesHidden = getComputedStyle(left).visibility === "hidden" ? framesHidden + 1 : 0;
-        requestAnimationFrame(count);
-      };
-      requestAnimationFrame(count);
-      Object.defineProperty(left, "currentTime", {
-        get: () => time.get!.call(left),
-        set: (to: number) => {
-          if (to < 0.5) document.body.dataset.moved = framesHidden > 0 ? "hidden" : "on screen";
-          time.set!.call(left, to);
-        },
-      });
-    });
-    const seek = (at: number) =>
-      page.evaluate((to) => {
-        (document.getElementById("player") as Player).currentTime = to;
-      }, at);
     const shows = (id: string) =>
       frame.waitForFunction(
         (shown) => {
@@ -333,12 +331,38 @@ it.each(MODES)(
       [2, "first"],
       [6, "left"],
     ] as const) {
-      await seek(at);
+      await page.evaluate((to) => (document.getElementById("player") as Jumping).seek(to), at);
       await shows(id);
     }
-    await frame.evaluate(() => delete document.body.dataset.moved);
-    await seek(2);
-    await frame.waitForFunction(() => document.body.dataset.moved, { timeout: 10_000 });
-    expect(await frame.evaluate(() => document.body.dataset.moved)).toBe("hidden");
+    await frame.evaluate(() => {
+      const left = document.getElementById("left") as HTMLVideoElement;
+      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+      const setProperty = left.style.setProperty.bind(left.style);
+      let framesHidden = 0;
+      const count = () => {
+        framesHidden++;
+        requestAnimationFrame(count);
+      };
+      requestAnimationFrame(count);
+      left.style.setProperty = (name, value, priority) => {
+        if (name === "visibility" && value === "hidden" && left.style.visibility !== "hidden")
+          framesHidden = 0;
+        setProperty(name, value, priority);
+      };
+      const moves: string[] = [];
+      Object.defineProperty(left, "currentTime", {
+        get: () => time.get!.call(left),
+        set: (to: number) => {
+          if (to < 0.5) {
+            moves.push(framesHidden > 0 ? "hidden on screen" : "in the step that hides it");
+            document.body.dataset.moves = moves.join();
+          }
+          time.set!.call(left, to);
+        },
+      });
+    });
+    await page.evaluate(LEAVING[how as keyof typeof LEAVING]);
+    await frame.waitForFunction(() => document.body.dataset.moves, { timeout: 10_000 });
+    expect(await frame.evaluate(() => document.body.dataset.moves)).toBe("hidden on screen");
   },
 );

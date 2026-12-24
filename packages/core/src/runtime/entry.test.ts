@@ -1306,7 +1306,9 @@ describe("runtime entry", () => {
       window.__player?.seek(3.5);
       expect(next.currentTime).toBe(mediaElementTime(7.5));
       window.__player?.seek(0);
-      expect(next.currentTime).toBe(mediaElementTime(6));
+      // Moved in the step that hides it, it could flash the picture it moves to.
+      expect(next.currentTime).toBe(mediaElementTime(7.5));
+      await vi.waitFor(() => expect(next.currentTime).toBe(mediaElementTime(6)));
       expect(loadsOf(next)).toEqual([0]);
     });
 
