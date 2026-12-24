@@ -3625,7 +3625,9 @@ export function initSandboxRuntimeModular(): void {
         if (
           visibleForLoad(el, time, visibleAt) ||
           (loadsAhead &&
-            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) || hasVisibleVideoPicture(el)))
+            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
+              hasVisibleVideoPicture(el) ||
+              (playerFrame && nextTakeClips(time).has(el))))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);

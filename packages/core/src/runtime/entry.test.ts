@@ -855,6 +855,32 @@ describe("runtime entry", () => {
       },
     );
 
+    // fails without the fix on safari: the jump freed the next clip, and the next step loaded it anew.
+    it.each(["safari", "chrome"] as const)(
+      "in the player on %s a jump back leaves the clip that comes next alone",
+      async (userAgent) => {
+        spyLoad();
+        inPlayerFrame(userAgent);
+        const [, second, third] = takesOfOneFile();
+        await evaluateRuntime();
+        const jump = (time: number, video: HTMLMediaElement) => {
+          window.__player?.seek(time);
+          Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+          video.dispatchEvent(new Event("seeked"));
+        };
+        jump(9.5, third![0]!);
+        const loadsBefore = loadsOf(...third!);
+        const writes = new MutationObserver(() => {});
+        for (const clip of third!) writes.observe(clip, { attributeFilter: ["src", "preload"] });
+
+        jump(3.5, second![0]!);
+
+        expect(armed(...third!)).toEqual([true, true]);
+        expect(writes.takeRecords()).toEqual([]);
+        expect(loadsOf(...third!)).toEqual(loadsBefore);
+      },
+    );
+
     it("fills the player's first three prefetch slots in start order even when the clips are in reverse order", async () => {
       spyLoad();
       inPlayerFrame("safari");
