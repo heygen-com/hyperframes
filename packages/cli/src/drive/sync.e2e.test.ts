@@ -39,7 +39,7 @@ describe("drive pull and push against fakes", () => {
   let mintLog: string[];
 
   beforeEach(() => {
-    tmp = realpathSync(mkdtempSync(join(tmpdir(), "hf-drive-e2e-")));
+    tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-drive-e2e-")));
     fake = createFakeDropbox(ROOT);
     leaseCalls = [];
     mintLog = [];
@@ -92,7 +92,7 @@ describe("drive pull and push against fakes", () => {
     expect(summary.downloaded.sort()).toEqual(["assets/logo.txt", "notes/a.md", "scene.html"]);
     expect(readFileSync(join(dir(), "scene.html"), "utf8")).toBe("<h1>hi</h1>");
     const mark = JSON.parse(readFileSync(join(dir(), ".hyperframes/drive.json"), "utf8"));
-    const binding = await ctx.store.get(realpathSync(dir()));
+    const binding = await ctx.store.get(realpathSync.native(dir()));
     expect(mark.project_id).toBe("p1");
     expect(binding).toMatchObject({
       space_id: "sp1",
@@ -211,7 +211,7 @@ describe("drive pull and push against fakes", () => {
     const summary = await push();
     expect(summary.failed).toMatchObject({ path: "zz.txt", conflict: true });
     expect(summary.uploaded).toEqual(["scene.html"]);
-    const index = await ctx.store.readIndex(realpathSync(dir()));
+    const index = await ctx.store.readIndex(realpathSync.native(dir()));
     expect(index.files["scene.html"]).toBeDefined();
     expect(index.files["zz.txt"]).toBeUndefined();
   });
@@ -324,7 +324,7 @@ describe("drive pull and push against fakes", () => {
     await pull();
     expect(readFileSync(markFile, "utf8")).toBe(original);
     expect(existsSync(join(dir(), ".hyperframes/drive.json"))).toBe(false);
-    expect((await ctx.store.get(realpathSync(dir())))?.nonce).toBe("n-from-desktop");
+    expect((await ctx.store.get(realpathSync.native(dir())))?.nonce).toBe("n-from-desktop");
     writeFileSync(markFile, JSON.stringify({ project_id: "other", nonce: "n" }));
     await expect(pull()).rejects.toThrow("linked to a different project");
   });
@@ -360,7 +360,7 @@ describe("drive pull and push against fakes", () => {
     const old = new Date(Date.now() - 60_000);
     utimesSync(join(dir(), "scene.html"), old, old);
     await push({ dryRun: true });
-    const first = await ctx.store.readIndex(realpathSync(dir()));
+    const first = await ctx.store.readIndex(realpathSync.native(dir()));
     expect(first.files["scene.html"]?.hash).toBeTruthy();
   });
 });
