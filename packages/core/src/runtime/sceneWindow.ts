@@ -59,12 +59,10 @@ export const windowedScenes = (): WindowedScene[] =>
 // Playing, a scene mounts this long before its cut, so the cut's frames do no mount work.
 const MOUNT_AHEAD_SECONDS = 10;
 
-// Under a frame, over what a float sum or a rounded length leaves between the last scene's end and the film's.
-const END_HAIR_SECONDS = 1e-3;
+const ROUNDED_END_SECONDS = 1e-3;
 
-/** A scene the playhead is in, its end included, so a finished film keeps its last scene. */
 export const isInScene = (scene: WindowedScene, time: number): boolean =>
-  scene.start <= time && time <= scene.end + END_HAIR_SECONDS;
+  scene.start <= time && time <= scene.end + ROUNDED_END_SECONDS;
 
 /** The scenes wanted mounted at `time`: the playing ones, then those starting within the lead, or paused, the next. */
 export function scenesWanted(scenes: WindowedScene[], time: number, playing: boolean): Set<string> {

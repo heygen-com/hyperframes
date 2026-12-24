@@ -38,9 +38,9 @@ export const isClipOnScreenAt = (
   compositionDuration: number,
 ): boolean => {
   const snapped = exportClipWindow(start, end, fps);
-  // The snap can move the clip's end, the film's, or both, each by up to its epsilon.
-  const hair = (2 * FRAME_BOUNDARY_EPSILON) / safeFps(fps);
-  const endsWithFilm = compositionDuration > 0 && end >= compositionDuration - hair;
+  const farthestSnapMovesBothEnds = (2 * FRAME_BOUNDARY_EPSILON) / safeFps(fps);
+  const endsWithFilm =
+    compositionDuration > 0 && end >= compositionDuration - farthestSnapMovesBothEnds;
   const filmEnd = endsWithFilm ? snapped.end : compositionDuration;
   return isClipVisibleAt(time, snapped.start, snapped.end, filmEnd);
 };
