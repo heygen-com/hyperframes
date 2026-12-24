@@ -26,9 +26,12 @@ export function frameToSeconds(frame: number, fps: number): number {
   return frame / fps;
 }
 
+const SEVEN_DIGIT_SLACK = 1e-4;
+
 export function stepFrameTime(time: number, deltaFrames: number, fps: number): number {
-  const currentFrame = secondsToFrame(time, fps);
-  const nextFrame = Math.max(0, currentFrame + deltaFrames);
+  if (!(fps > 0) || !Number.isFinite(time)) return 0;
+  const shownFrame = Math.floor(Math.max(0, time) * fps + SEVEN_DIGIT_SLACK);
+  const nextFrame = Math.max(0, shownFrame + deltaFrames);
   return frameToSeconds(nextFrame, fps);
 }
 

@@ -80,6 +80,22 @@ describe("frame helpers", () => {
     expect(stepFrameTime(0.0666666, -1, 30)).toBe(1 / 30);
   });
 
+  // 1.756 s is in the second half of frame 52, which is the one on screen there.
+  it.each([
+    ["one frame on", 1, 53],
+    ["one frame back", -1, 51],
+    ["ten frames on", 10, 62],
+    ["ten frames back", -10, 42],
+  ])("steps %s from the frame on screen, wherever in it the film was paused", (_way, by, frame) => {
+    expect(stepFrameTime(1.756, by, 30)).toBe(frame / 30);
+  });
+
+  it("reaches every frame once, stepping from any of them", () => {
+    for (const fps of [24, 25, 30, 60])
+      for (let frame = 0; frame < 5 * fps; frame += 1)
+        expect(stepFrameTime(frameToSeconds(frame, fps), 1, fps)).toBe((frame + 1) / fps);
+  });
+
   it("clamps frame stepping at zero", () => {
     expect(stepFrameTime(0, -1, 30)).toBe(0);
   });
