@@ -540,6 +540,15 @@ function suspendedWithItsFile(
   return seeks;
 }
 
+const arrivesInto =
+  (voiceReady: { bufferedTo?: number }, playFor: (seconds: number) => void) =>
+  (seconds: number) => {
+    for (let i = 0; i < Math.round(seconds * 10); i++) {
+      voiceReady.bufferedTo! += 0.1;
+      playFor(0.1);
+    }
+  };
+
 it("a held clip whose player sleeps with its file buffered is sought to its own time and the film resumes", () => {
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, true);
@@ -556,19 +565,34 @@ it("a held clip that says it has nothing is woken while its file still arrives, 
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);
   voiceReady.value = 2;
-  const arrives = (seconds: number) => {
-    for (let i = 0; i < seconds * 10; i++) {
-      voiceReady.bufferedTo! += 0.1;
-      playFor(0.1);
-    }
-  };
+  voiceReady.bufferedTo = 0.5;
+  const arrives = arrivesInto(voiceReady, playFor);
 
-  arrives(0.4);
+  arrives(0.8); // the next second is there after 0.5 s
   expect(seeks).toEqual([]);
-  arrives(3);
+  arrives(2);
   expect(seeks).toHaveLength(1);
   voiceReady.value = 4;
   arrives(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip whose wake did not help while data came is woken again once the data stops", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 0.5;
+  arrivesInto(voiceReady, playFor)(2);
+  expect(seeks).toHaveLength(1);
+  playFor(1);
+  expect(seeks).toHaveLength(2);
+  playFor(3);
+  expect(seeks).toHaveLength(2);
+
+  arrivesInto(voiceReady, playFor)(0.5);
+  const wakes = suspendedWithItsFile(voice, voiceReady, true);
+  playFor(1);
+  expect(wakes).toHaveLength(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 

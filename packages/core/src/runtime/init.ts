@@ -6987,7 +6987,7 @@ export function initSandboxRuntimeModular(): void {
 
   const staysInPlaceIfSought = ({ seekable, currentTime }: HTMLMediaElement): boolean =>
     seekable.length > 0 && seekable.end(seekable.length - 1) >= currentTime;
-  type DataAhead = { src: string; sinceMs: number; checkedTick: number; wokenBySeek?: boolean };
+  type DataAhead = { src: string; sinceMs: number; checkedTick: number; wokenAtMs?: number };
   const dataAhead = new WeakMap<HTMLMediaElement, DataAhead>();
   const wakeIfSuspended = (el: HTMLMediaElement): void => {
     if (freezesIfSoughtBeforeFirstPicture(el) || !buffersAhead(el) || !staysInPlaceIfSought(el))
@@ -7002,8 +7002,16 @@ export function initSandboxRuntimeModular(): void {
     const patience = el.seeking
       ? A_SEEK_HANGS_AFTER_MS
       : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS;
-    if (ahead.wokenBySeek || now - ahead.sinceMs <= patience) return;
-    ahead.wokenBySeek = true;
+    // A seek made while data came may not help: once more each time the data stops after it.
+    const stoppedAtMs = holdsWithoutData.get(el)?.sinceMs ?? now;
+    const waitsSinceMs =
+      ahead.wokenAtMs === undefined
+        ? ahead.sinceMs
+        : stoppedAtMs > ahead.wokenAtMs
+          ? stoppedAtMs
+          : now;
+    if (now - waitsSinceMs <= patience) return;
+    ahead.wokenAtMs = now;
     seekMediaElement(el, el.currentTime);
   };
 
