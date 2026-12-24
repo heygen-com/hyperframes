@@ -908,9 +908,9 @@ describe("runtime entry", () => {
         el.dispatchEvent(new Event("progress"));
       };
     };
-    const clipOnScreenAndLaterOnes = async () => {
+    const clipOnScreenAndLaterOnes = async (userAgent: "safari" | "chrome" = "chrome") => {
       spyLoad();
-      inPlayerFrame("chrome");
+      inPlayerFrame(userAgent);
       const clips = videos(mountRoot(), "0", "1.5", "20");
       for (const [i, clip] of clips.entries()) clip.setAttribute("src", `/clip-${i}.mp4`);
       const [now, soon, later] = clips;
@@ -940,11 +940,43 @@ describe("runtime entry", () => {
       },
     );
 
-    it("a clip that is taken out of the film holds no later one back", async () => {
-      const { now, soon, later } = await clipOnScreenAndLaterOnes();
-      now.remove();
-      setLoading(soon, 4, HTMLMediaElement.NETWORK_IDLE);
-      soon.dispatchEvent(new Event("canplay"));
+    it("a clip on screen whose <source> fails holds no later one back", async () => {
+      const { now, later } = await clipOnScreenAndLaterOnes();
+      const source = now.appendChild(document.createElement("source"));
+      source.dispatchEvent(new Event("error"));
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it.each([
+      ["taken out of the film", (now: HTMLMediaElement) => now.remove()],
+      ["hidden", (now: HTMLMediaElement) => now.setAttribute("data-hidden", "")],
+    ])("a clip that is %s while it loads holds no later one back", async (_what, leave) => {
+      const { now, later, arrives } = await clipOnScreenAndLaterOnes();
+      leave(now);
+      arrives(1);
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it("a clip the playhead has left holds no later one back, though its <source> still loads", async () => {
+      spyLoad();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "0", "20", "30");
+      const [left, now, later] = clips;
+      left.append(document.createElement("source"));
+      now.setAttribute("src", "/clip-1.mp4");
+      later.setAttribute("src", "/clip-2.mp4");
+      for (const clip of clips) clip.setAttribute("data-duration", "10");
+      setLoading(left, 1, HTMLMediaElement.NETWORK_LOADING);
+      window.__timelines = { main: pausedTimeline(40) };
+      await evaluateRuntime();
+      window.__player?.seek(22);
+      setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+      shows(now);
+      expect(armed(left, now, later)).toEqual([false, true, true]);
+    });
+
+    it("Safari loads the later clips at once, as before", async () => {
+      const { later } = await clipOnScreenAndLaterOnes("safari");
       expect(armed(later)).toEqual([true]);
     });
 

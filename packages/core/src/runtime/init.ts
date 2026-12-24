@@ -78,6 +78,7 @@ import {
   freezesIfSoughtBeforeFirstPicture,
   isIOS,
   isMutedForVolume,
+  isChromium,
   isWebKit,
   seekMediaElement,
 } from "./mediaClock";
@@ -3508,8 +3509,10 @@ export function initSandboxRuntimeModular(): void {
     "emptied",
   ];
   const getsNothing = new WeakSet<HTMLMediaElement>();
-  // Loading, and without all it plays: the others would take the line from it.
+  // Loading, and without all it plays: the others would take the line from it. Real Safari gained nothing by waiting.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
+    if (!isChromium() || !el.isConnected || mediaNearPlayhead.get(el) === false) return false;
+    if (el.closest("[data-hidden]")) return false;
     if (el.error || getsNothing.has(el)) return false;
     if (el.networkState !== HTMLMediaElement.NETWORK_LOADING) return false;
     const inPoint = readMediaStart(el);
@@ -3524,18 +3527,19 @@ export function initSandboxRuntimeModular(): void {
   const takingTheLine = new Set<HTMLMediaElement>();
   const lineMayBeFree = ({ currentTarget, type }: Event) => {
     const el = currentTarget as HTMLMediaElement;
-    if (type === "stalled") getsNothing.add(el);
+    if (type === "stalled" || type === "error") getsNothing.add(el);
     else getsNothing.delete(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
   };
   const giveUpTheLine = (el: HTMLMediaElement) => {
-    for (const type of LINE_IS_FREE_EVENTS) el.removeEventListener(type, lineMayBeFree);
+    for (const type of LINE_IS_FREE_EVENTS) el.removeEventListener(type, lineMayBeFree, true);
     takingTheLine.delete(el);
   };
   const takeTheLine = (el: HTMLMediaElement) => {
     if (takingTheLine.has(el)) return;
     takingTheLine.add(el);
-    for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree);
+    // Captured: a failed <source> reports on itself, and that does not bubble.
+    for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
