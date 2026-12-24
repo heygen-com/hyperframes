@@ -803,15 +803,14 @@ async function extractAudioSegment(
     }
   }
   const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
-  // Constraint: in a WebM, an input seek into the first Opus packet drops it. A sidecar is an MP4.
-  const seekLosesFirstPacket =
+  const seekDropsFirstWebmOpusPacket =
     !audioSidecarUrl &&
     metadata?.audioCodec === "opus" &&
     ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
   const inputSeek =
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&
     !metadata?.misstatedByteRate &&
-    !seekLosesFirstPacket;
+    !seekDropsFirstWebmOpusPacket;
   if (
     !readsUrl &&
     !audioSidecarUrl &&
