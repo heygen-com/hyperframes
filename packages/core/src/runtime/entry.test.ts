@@ -1052,51 +1052,42 @@ describe("runtime entry", () => {
       expect(reads).toBeLessThanOrEqual(n);
     });
 
-    it("a jump back to a clip written last in the page gives it the line before the later ones ask", async () => {
-      spyLoad();
-      inPlayerFrame("chrome");
-      const clips = videos(mountRoot(), "20", "40", "50", "0");
-      const [later, , far, now] = clips;
-      for (const [i, clip] of clips.entries()) {
-        clip!.setAttribute("src", `/clip-${i}.mp4`);
-        clip!.dataset.duration = clip === now ? "14" : "5";
-      }
-      window.__timelines = { main: pausedTimeline(55) };
-      Object.defineProperty(now!, "videoWidth", { value: 1280 });
-      downloading(now!);
-      await evaluateRuntime();
-      expect(armed(later!)).toEqual([false]);
-      window.__player?.seek(51);
-      setLoading(far!, 4, HTMLMediaElement.NETWORK_IDLE);
-      shows(far!);
-      setLoading(now!, 1, HTMLMediaElement.NETWORK_LOADING);
-      window.__player?.seek(1);
-      shows(now!);
-      expect(armed(now!, later!)).toEqual([true, false]);
-    });
-
-    it("a jump gives the line to a clip of known length, not to one nothing would take it back from", async () => {
-      spyLoad();
-      inPlayerFrame("chrome");
-      const clips = videos(mountRoot(), "0", "15");
-      const [unknown, known] = clips;
-      for (const [i, clip] of clips.entries()) {
-        clip.setAttribute("src", `/clip-${i}.mp4`);
-        Object.defineProperty(clip, "videoWidth", { value: 1280 });
-      }
-      unknown!.removeAttribute("data-duration");
-      known!.dataset.duration = "5";
-      window.__timelines = { main: pausedTimeline(45) };
-      downloading(unknown!);
-      const heard = clips.map((clip) => vi.spyOn(clip, "addEventListener"));
-      await evaluateRuntime();
-      window.__player?.seek(16);
-      window.__player?.seek(1);
-      setLoading(known!, 4, HTMLMediaElement.NETWORK_IDLE);
-      window.__player?.seek(16);
-      const inLine = heard.map((spy) => spy.mock.calls.some(([type]) => type === "stalled"));
-      expect(inLine).toEqual([false, true]);
-    });
+    it.each([
+      ["a paused jump back", {}, HTMLMediaElement.NETWORK_LOADING],
+      ["a jump back while playing", { keepPlaying: true }, HTMLMediaElement.NETWORK_LOADING],
+      [
+        "a jump to a clip whose file is only being asked for",
+        {},
+        HTMLMediaElement.NETWORK_NO_SOURCE,
+      ],
+    ])(
+      "%s gives the line to the clip on screen, though later ones stand before it in the page",
+      async (_what, how, networkState) => {
+        spyLoad();
+        inPlayerFrame("chrome");
+        vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+        const clips = videos(mountRoot(), "20", "40", "50", "0");
+        const [later, , far, now] = clips;
+        for (const [i, clip] of clips.entries()) {
+          clip.setAttribute("src", `/clip-${i}.mp4`);
+          clip.dataset.duration = clip === now ? "14" : "5";
+        }
+        // Not the next clip on the track of the one on screen: that one always loads.
+        later!.dataset.trackIndex = "2";
+        window.__timelines = { main: pausedTimeline(55) };
+        downloading(now!);
+        await evaluateRuntime();
+        expect(armed(later!)).toEqual([false]);
+        if ("keepPlaying" in how) window.__player?.play();
+        window.__player?.seek(51, how);
+        setLoading(far!, 4, HTMLMediaElement.NETWORK_IDLE);
+        shows(far!);
+        const loading = networkState === HTMLMediaElement.NETWORK_LOADING;
+        setLoading(now!, loading ? 1 : 0, networkState);
+        window.__player?.seek(1, how);
+        expect(armed(now!, later!)).toEqual([true, false]);
+      },
+    );
 
     it("the next clip on a track, far ahead, holds back no clip that comes before it", async () => {
       spyLoad();

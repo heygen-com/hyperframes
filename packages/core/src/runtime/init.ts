@@ -3511,7 +3511,9 @@ export function initSandboxRuntimeModular(): void {
   const getsNothing = new WeakSet<HTMLMediaElement>();
   // Loading, and without all it plays: the others would take the line from it.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
-    if (el.networkState !== HTMLMediaElement.NETWORK_LOADING || el.error) return false;
+    const { networkState } = el;
+    const starts = networkState === HTMLMediaElement.NETWORK_NO_SOURCE && el.readyState === 0;
+    if ((networkState !== HTMLMediaElement.NETWORK_LOADING && !starts) || el.error) return false;
     if (!el.isConnected || mediaNearPlayhead.get(el) === false || getsNothing.has(el)) return false;
     if (el.closest("[data-hidden]")) return false;
     const inPoint = readMediaStart(el);
@@ -3767,8 +3769,6 @@ export function initSandboxRuntimeModular(): void {
     !getPausedVideoFrame(el);
   const moveMediaWindow = (time: number, clips: RuntimeMediaClip[]) =>
     withTimingResolver(() => {
-      // Before any later clip asks, wherever it stands in the page.
-      for (const { el } of clips) if (inPreloadWindow(el)) takeTheLine(el);
       const visibleAt = timedVisibilityAt();
       for (const el of metadataBoundMedia) armedFrom.delete(el);
       for (const el of metadataBoundMedia) {
@@ -3910,6 +3910,8 @@ export function initSandboxRuntimeModular(): void {
     const seekOwnsMedia = previewSeek?.targetTime !== undefined && !previewSeek.committing;
     const rootComp = resolveRootCompositionElement();
     let decidedTimedClip = false;
+    // The clips on screen take the line first, wherever they stand in the page.
+    const decideAfterThoseOnScreen: (() => void)[] = [];
     const visibleAt = timedVisibilityAt(timingRevision);
     const unchanged =
       playedFromSeconds === undefined || timingRevision === undefined
@@ -3994,17 +3996,18 @@ export function initSandboxRuntimeModular(): void {
       if (managed && swappedAfterLearning(rawNode)) {
         mediaNearPlayhead.delete(rawNode);
         armLength(rawNode);
-      } else if (managed && inPreloadWindow(rawNode))
-        preloadNearPlayhead(
-          rawNode,
-          isVisibleNow,
+      } else if (managed && inPreloadWindow(rawNode)) {
+        const stays =
           loadsAhead &&
-            (playerFrame
-              ? nextTakeClips(currentTime).has(rawNode) || isClipBefore(rawNode, currentTime)
-              : upcoming || mediaStaysDue(rawNode, visibleAt, currentTime)),
-          currentTime,
-          loadsAhead && dueAtLoopStart(rawNode, visibleAt),
-        );
+          (playerFrame
+            ? nextTakeClips(currentTime).has(rawNode) || isClipBefore(rawNode, currentTime)
+            : upcoming || mediaStaysDue(rawNode, visibleAt, currentTime));
+        const forLoop = loadsAhead && dueAtLoopStart(rawNode, visibleAt);
+        const decide = () =>
+          preloadNearPlayhead(rawNode, isVisibleNow, stays, currentTime, forLoop);
+        if (stays && !isVisibleNow && isChromium()) decideAfterThoseOnScreen.push(decide);
+        else decide();
+      }
       if (isMediaElement(rawNode)) {
         standInCaptureStill(rawNode, isVisibleNow);
         showStillWhenDue(rawNode, isVisibleNow);
@@ -4019,6 +4022,7 @@ export function initSandboxRuntimeModular(): void {
         hideByDisplay(rawNode, true);
       }
     }
+    for (const decide of decideAfterThoseOnScreen) decide();
     if (decidedTimedClip && revealTimedClipsAfterFirstPass()) colorGradingRuntime?.refresh();
     skipFarScenes(currentTime);
     // Only when a `data-hidden` mutation actually moved something: the skips
