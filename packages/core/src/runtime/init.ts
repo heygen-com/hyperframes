@@ -4006,11 +4006,9 @@ export function initSandboxRuntimeModular(): void {
         const forLoop = loadsAhead && dueAtLoopStart(rawNode, visibleAt);
         const decide = () =>
           preloadNearPlayhead(rawNode, isVisibleNow, stays, currentTime, forLoop);
-        if (stays && !isVisibleNow && isChromium()) {
-          // The clip on screen may be waiting for the turn this one has.
-          decideFileTurn(rawNode, false);
-          decideAfterThoseOnScreen.push(decide);
-        } else decide();
+        const asksForTheLine = stays && !isVisibleNow && mediaNearPlayhead.get(rawNode) !== true;
+        if (asksForTheLine && isChromium()) decideAfterThoseOnScreen.push(decide);
+        else decide();
       }
       if (isMediaElement(rawNode)) {
         standInCaptureStill(rawNode, isVisibleNow);

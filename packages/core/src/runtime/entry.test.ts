@@ -1121,7 +1121,7 @@ describe("runtime entry", () => {
       turns.mockClear();
       window.__player?.seek(5.1);
       const asked = turns.mock.calls.filter(([el]) => el === leaves || el === comes);
-      expect(asked.slice(0, 2)).toEqual([
+      expect(asked).toEqual([
         [leaves, false],
         [comes, true],
       ]);
