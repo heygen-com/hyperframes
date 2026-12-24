@@ -893,13 +893,18 @@ describe("runtime entry", () => {
     });
 
     it.each([
-      ["all", 3, true],
-      ["a part", 2, false],
+      ["all", 3, 1, true],
+      ["a part", 2, 1, false],
+      ["all but the last bytes", 2.95, 2, false],
     ] as const)(
       "outside Safari keeps the clip before with %s of its file loaded only once no request is open",
-      async (_how, loaded, kept) => {
+      async (_how, loaded, networkState, kept) => {
         const cuts = await cutsOfOneFile(4, "chrome");
         Object.defineProperty(cuts[1]!, "duration", { value: 3, configurable: true });
+        Object.defineProperty(cuts[1]!, "networkState", {
+          value: networkState,
+          configurable: true,
+        });
         Object.defineProperty(cuts[1]!, "buffered", {
           value: { length: 1, start: () => 0, end: () => loaded },
           configurable: true,

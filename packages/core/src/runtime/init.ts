@@ -3350,7 +3350,9 @@ export function initSandboxRuntimeModular(): void {
     else if (el.readyState >= 2) failedWhileOff.delete(el);
     if (failedToLoad(el) || failedWhileOff.has(el)) return false;
     // Chrome and Firefox leave a paused clip's request open, which takes from the clip a jump lands on.
-    if (isWebKit() ? isLongSource(el) : !wholeFileBuffered(el)) return false;
+    const requestIsOpen =
+      el.networkState === HTMLMediaElement.NETWORK_LOADING || !wholeFileBuffered(el);
+    if (isWebKit() ? isLongSource(el) : requestIsOpen) return false;
     const index = resolveMediaClipIndex(compositionTimingRevision);
     if (clipBefore?.t !== t || clipBefore.index !== index) {
       const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
@@ -3998,6 +4000,7 @@ export function initSandboxRuntimeModular(): void {
   // boundaries crossed in between.
   let lastSyncedMediaTimeSeconds: number | null = null;
   let mediaClipsInWindow: RuntimeMediaClip[] = [];
+  let syncedClipIndex: MediaClipIndex | null = null;
   // Clips due now that could not play: every track holds until they can, so none runs on alone.
 
   // The one definition of "media the transport drives": timed itself, or hosted
@@ -4057,10 +4060,6 @@ export function initSandboxRuntimeModular(): void {
       byStart: [...clips].sort((a, b) => a.start - b.start),
       byEnd: [...clips].sort((a, b) => a.end - b.end),
     };
-    // The windows moved, so what the sweep remembers being in-window is about
-    // clips that no longer describe this composition. Reseed on the next pass.
-    lastSyncedMediaTimeSeconds = null;
-    mediaClipsInWindow = [];
     return mediaClipIndex;
   };
 
@@ -4289,6 +4288,13 @@ export function initSandboxRuntimeModular(): void {
       if (onlyReloaded) return buildRuntimeMediaCache([onlyReloaded]).mediaClips;
       if (!indexed) return buildRuntimeMediaCache().mediaClips;
       const index = resolveMediaClipIndex(timingRevision);
+      if (index !== syncedClipIndex) {
+        // The windows moved, so what the sweep remembers being in-window is about
+        // clips that no longer describe this composition. Reseed on this pass.
+        syncedClipIndex = index;
+        lastSyncedMediaTimeSeconds = null;
+        mediaClipsInWindow = [];
+      }
       // Windows come from the index, but every field handed to `syncRuntimeMedia`
       // is re-read here: `el.duration` is reset by any `el.load()` the retry path
       // made last pass, and a cached copy of it would be exactly the stale
