@@ -109,7 +109,7 @@ export interface PlanDeferredFrameRange extends DeferredFrameRange {
 }
 
 /**
- * `meta/videos.json` as written. A tone-mapped range names its format `sdr-jpg` or `sdr-png`: a chunk worker from
+ * The plan's video metadata as written. A tone-mapped range names its format `sdr-jpg` or `sdr-png`: a chunk worker from
  * before those ranges refuses the name, where it would otherwise render the clip in the wrong colours.
  */
 export function serializePlanVideosJson(json: PlanVideosJson): string {
