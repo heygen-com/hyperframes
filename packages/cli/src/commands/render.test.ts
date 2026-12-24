@@ -2732,14 +2732,16 @@ describe("render --background", () => {
   }
 
   it("fails with the code and the reason of a render that died at once or was stopped", async () => {
-    const { CliRuntimeError } = await import("../utils/commandResult.js");
+    const { CliRuntimeError, consumeCommandResult } = await import("../utils/commandResult.js");
     launch.mockRejectedValue(new CliRuntimeError("no such composition", { exitCode: 3 }));
     const { error, err } = await run();
     expect(error).toMatchObject({ result: { exitCode: 3 } });
     expect(err).toContain("no such composition");
     const code = "background_render_stopped";
     launch.mockRejectedValue(new CliRuntimeError("It was stopped", { exitCode: 130, code }));
-    expect(await run()).toMatchObject({ err: "It was stopped", error: { code } });
+    expect(await run()).toMatchObject({ err: "It was stopped", error: undefined });
+    expect(consumeCommandResult().exitCode).toBe(130);
+    expect(JSON.parse((await run({ json: true })).out).error.code).toBe(code);
   });
 
   it("reports where the render writes, from the start time that both share", async () => {

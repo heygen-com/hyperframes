@@ -8,6 +8,7 @@ import {
   failCommand,
   requestCliExit,
   scheduleCliExit,
+  setCommandExitCode,
 } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
@@ -170,7 +171,7 @@ import {
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
 import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
-import { recordFailure } from "../utils/jsonError.js";
+import { jsonFailure, recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   sandboxDeniedRemediation,
@@ -622,8 +623,11 @@ async function renderInBackground(plan: RenderPlan, now: Date): Promise<void> {
     if (!finished) console.log(`Stop it with: ${terminalText(stopRenderCommand(pid))}`);
   } catch (error) {
     if (error instanceof CliRuntimeError && error.code === "background_render_stopped") {
-      console.error(terminalText(error.message));
-      failCommand(error.result.exitCode, error, error.code);
+      if (plan.batchJson) console.log(JSON.stringify(jsonFailure(error.code, error.message)));
+      else console.error(terminalText(error.message));
+      recordFailure(error.message);
+      setCommandExitCode(error.result.exitCode);
+      return;
     }
     errorBox("The background render did not start", normalizeErrorMessage(error));
     failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
