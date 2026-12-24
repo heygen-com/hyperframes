@@ -225,7 +225,13 @@ describe("preview errors", () => {
     );
     if (!retry) throw new Error("retry action did not render");
 
+    usePlayerStore.setState({ timelineReady: true, isPlaying: true, playWhenReady: true });
     act(() => retry.click());
+    expect(usePlayerStore.getState(), "what the failed page played").toMatchObject({
+      isPlaying: false,
+      playWhenReady: false,
+      timelineReady: true, // the clips stay on screen
+    });
 
     const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
     expect(retried).not.toBe(player);

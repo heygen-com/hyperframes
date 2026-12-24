@@ -63,7 +63,6 @@ async function timelineOf(mode: ParityMode): Promise<TimelineElement[]> {
       setDuration: () => {},
       setCurrentTime: () => {},
       requestTimelineReady: () => {},
-      setIsPlaying: () => {},
       attachIframeShortcutListeners: () => {},
       applyPreviewAudioState: () => {},
       onAdapterReady: (_iframe, _context, commit) => commit(),
