@@ -1,0 +1,71 @@
+{
+ "take": "take.wav",
+ "len": 18.62,
+ "segs": [
+  [
+   "All of this...",
+   0.08,
+   0.691
+  ],
+  [
+   "is just",
+   0.839,
+   1.265
+  ],
+  [
+   "ONE block.",
+   1.423,
+   1.96
+  ],
+  [
+   "Watch.",
+   2.9,
+   3.37
+  ],
+  [
+   "Parallel paths add:",
+   3.72,
+   5.08
+  ],
+  [
+   "G2 plus G4.",
+   5.33,
+   7.05
+  ],
+  [
+   "The loop closes around that pair:",
+   7.5,
+   9.2
+  ],
+  [
+   "G over 1 plus GH.",
+   9.59,
+   11.55
+  ],
+  [
+   "Series with G3.",
+   12.0,
+   13.18
+  ],
+  [
+   "Series with G1.",
+   13.58,
+   14.73
+  ],
+  [
+   "Five blocks.",
+   15.28,
+   16.04
+  ],
+  [
+   "Four moves.",
+   16.49,
+   17.16
+  ],
+  [
+   "One transfer function.",
+   17.59,
+   18.57
+  ]
+ ]
+}
