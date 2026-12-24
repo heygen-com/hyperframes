@@ -324,10 +324,13 @@ const SKIP_REASON: Record<Stall, string> = {
   "never started": "the browser never started loading it",
 };
 
+export const failedToLoad = (el: HTMLMediaElement): boolean =>
+  el.error != null || el.networkState === MEDIA_NETWORK_NO_SOURCE;
+
 // Errored, sourceless, or stalled since first asked to play: it can't play, and re-issuing play()
 // every tick just floods rejections. Skip it until its state changes (src reload).
 export function isUnplayable(el: HTMLMediaElement): boolean {
-  if (el.error != null || el.networkState === MEDIA_NETWORK_NO_SOURCE) return true;
+  if (failedToLoad(el)) return true;
   const stall = stallSinceFirstAsk(el);
   if (!stall) return false;
   if (!warnedSkipped.has(el)) {
