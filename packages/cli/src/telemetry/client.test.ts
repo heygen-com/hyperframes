@@ -1,14 +1,5 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -23,16 +14,13 @@ vi.stubEnv("DO_NOT_TRACK", "");
 const configRead = vi.hoisted(() => ({ failOnce: false }));
 const home = mkdtempSync(join(tmpdir(), "hf-kept-events-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
-const settings = join(home, "config.json");
+vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
 const proxy = vi.hoisted(() => ({ set: false }));
 vi.mock("@hyperframes/core/env-proxy", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/core/env-proxy")>()),
   fetchGoesThroughEnvProxy: () => proxy.set,
 }));
 vi.mock("./config.js", () => ({
-  get CONFIG_PATH() {
-    return settings;
-  },
   readConfig: () => {
     if (configRead.failOnce) {
       configRead.failOnce = false;
@@ -46,14 +34,16 @@ vi.mock("./config.js", () => ({
 }));
 
 type Answer = (response: PassThrough) => void;
-const posts = vi.hoisted(() => ({ bodies: [] as string[], answers: true }));
+const posts = vi.hoisted(() => ({ bodies: [] as string[], answers: true, fail: () => {} }));
 vi.mock("node:https", () => ({
   request: (_url: string, options: { signal: AbortSignal }, answer: Answer) => {
     const sending = new PassThrough();
     options.signal.addEventListener("abort", () => sending.destroy(new Error("aborted")));
+    posts.fail = () => void sending.destroy(new Error("reset"));
     const end = sending.end.bind(sending);
     return Object.assign(sending, {
       end: (body: string) => {
+        if (options.signal.aborted) return end();
         posts.bodies.push(body);
         if (posts.answers) answer(new PassThrough().end() as unknown as PassThrough);
         return end();
@@ -95,7 +85,7 @@ vi.mock("node:child_process", () => ({
   spawn: (...args: unknown[]) => spawnMock(...(args as [])),
 }));
 
-const { trackEvent, flush, flushSync, sendKeptEvents, sendKeptFromBackground, dropKeptEvents } =
+const { trackEvent, flush, flushSync, sendThenExit, sendWhileRunning } =
   await import("./client.js");
 
 const onPlatform = (value: NodeJS.Platform) =>
@@ -328,116 +318,91 @@ describe("telemetry queue delivery", () => {
   });
 
   describe("on Windows", () => {
-    const kept = join(home, "unsent-events");
+    let stop = async () => {};
     beforeEach(() => {
-      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
       onPlatform("win32");
       spawnMock.mockClear();
       Object.assign(posts, { bodies: [], answers: true });
       proxy.set = false;
-      writeFileSync(settings, '{"telemetryEnabled":true}');
     });
-    afterEach(() => {
-      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", undefined);
-      rmSync(kept, { recursive: true, force: true });
-    });
-
-    const endCommand = (command: string) => {
-      trackEvent("cli_command", { command });
+    afterEach(async () => {
+      await stop();
       flushSync();
-    };
+    });
+    const sentCommands = () =>
+      posts.bodies.flatMap((body) =>
+        JSON.parse(body).batch.map(
+          (e: { properties: { command: string } }) => e.properties.command,
+        ),
+      );
 
-    it("starts no process at the end of a command, and the next command sends all in one request", async () => {
-      endCommand("check");
-      endCommand("render");
-      expect(spawnMock).not.toHaveBeenCalled();
-      expect(readdirSync(kept)).toHaveLength(2);
-      writeFileSync(join(kept, "3-damaged.json"), "{");
-
-      sendKeptEvents();
-      await vi.waitFor(() => expect(readdirSync(kept)).toHaveLength(0));
-      expect(posts.bodies).toHaveLength(1);
-      const { batch } = JSON.parse(posts.bodies[0]!);
-      const sent = batch.map((e: { properties: { command: string } }) => e.properties.command);
-      expect(sent.sort()).toEqual(["check", "render"]);
+    it("sends each event while the command runs, once", async () => {
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
+      trackEvent("cli_command", { command: "found" });
+      trackEvent("cli_command", { command: "saved" });
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "found", "saved"]));
     });
 
-    it("keeps them when the command ends before they are out", async () => {
-      endCommand("check");
+    it("still sends the result a command queues just before it ends", async () => {
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
+      trackEvent("cli_command_result", { command: "result" });
+      await stop();
+      expect(sentCommands()).toEqual(["check", "result"]);
+    });
+
+    it("starts no process at the end and drops what was not out in time", async () => {
       posts.answers = false;
-      const stop = sendKeptEvents();
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
       await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
-      stop();
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(readdirSync(kept)).toHaveLength(1);
-    });
+      const asked = Date.now();
+      await stop();
+      expect(Date.now() - asked).toBeLessThan(1_500);
+      flushSync();
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readdirSync(home)).toEqual([]);
 
-    it("sends nothing behind a proxy, which only a request that can hold the command would take", async () => {
-      endCommand("check");
-      proxy.set = true;
-      sendKeptEvents();
-      proxy.set = false;
-      sendKeptEvents();
-      await vi.waitFor(() => expect(readdirSync(kept)).toHaveLength(0));
+      posts.answers = true;
+      stop = sendWhileRunning();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(posts.bodies).toHaveLength(1);
     });
 
-    it.each([
-      ["the quick lookup gets no answer", { answers: false, proxied: false }],
-      ["only a proxy reaches out", { answers: true, proxied: true }],
-    ])("sends them from the background check where %s", async (_where, { answers, proxied }) => {
-      endCommand("check");
-      Object.assign(dns, { answers, probes: 0 });
-      proxy.set = proxied;
-      onTestFinished(() => void (dns.answers = true));
-      sendKeptEvents();
-      const offline = vi.fn(() => Promise.reject(new Error("offline")));
-      vi.stubGlobal("fetch", offline);
-      await expect(sendKeptFromBackground()).rejects.toThrow("offline");
-      expect(readdirSync(kept)).toHaveLength(1);
-
-      const online = vi.fn(() => Promise.resolve(new Response("")));
-      vi.stubGlobal("fetch", online);
-      await sendKeptFromBackground();
-      expect(sentBatch(online)[0]?.properties.command).toBe("check");
-      expect([readdirSync(kept), posts.bodies]).toEqual([[], []]);
-    });
-
-    it("leaves a file it cannot read, and sends the others", async () => {
-      endCommand("check");
-      mkdirSync(join(kept, "0-unreadable.json"));
-      sendKeptEvents();
-      await vi.waitFor(() => expect(readdirSync(kept)).toEqual(["0-unreadable.json"]));
-      expect(posts.bodies).toHaveLength(1);
-    });
-
-    it("keeps nothing when the person opted out while the command ran", () => {
-      writeFileSync(settings, '{"telemetryEnabled":false}');
-      endCommand("check");
-      expect(existsSync(kept)).toBe(false);
-    });
-
-    it("has nothing left to send once the person opted out", () => {
+    it("tries again with the next event after a failed request", async () => {
+      posts.answers = false;
       trackEvent("cli_command", { command: "check" });
-      flushSync();
-      dropKeptEvents();
-      expect(existsSync(kept)).toBe(false);
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
+      posts.fail();
+      posts.answers = true;
+      await new Promise((resolve) => setImmediate(resolve));
+      trackEvent("cli_command", { command: "found" });
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "check", "found"]));
     });
 
-    it("keeps no more than the newest twenty, and no oversized one", () => {
-      for (let i = 0; i < 25; i++) {
-        vi.setSystemTime(1_800_000_000_000 + i);
-        trackEvent("cli_command", { command: "check" });
-        flushSync();
-      }
-      vi.useRealTimers();
-      const times = readdirSync(kept).map((name) => Number(name.split("-")[0]) - 1_800_000_000_000);
-      expect(times.sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 5));
+    it("sends nothing behind a proxy, which only a request that can hold the command would take", async () => {
+      proxy.set = true;
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(posts.bodies).toEqual([]);
+    });
 
-      trackEvent("cli_command", { command: "x".repeat(300 * 1024) });
-      flushSync();
-      expect(readdirSync(kept)).toHaveLength(20);
+    it("waits for the event of a command that only sends, and not for a silent network", async () => {
+      trackEvent("skill_invoked", { command: "beacon" });
+      await sendThenExit();
+      expect(sentCommands()).toEqual(["beacon"]);
+
+      posts.answers = false;
+      trackEvent("skill_invoked", { command: "beacon" });
+      const asked = Date.now();
+      await sendThenExit();
+      expect(Date.now() - asked).toBeLessThan(3_000);
+      expect(spawnMock).not.toHaveBeenCalled();
     });
   });
 
