@@ -31,14 +31,14 @@ export function buildTextFieldChildOperations(
 ): PatchOperation[] | null {
   if (originalFields.length !== nextFields.length) return null;
   if (!hasSameKeysInSamePositions(originalFields, nextFields)) return null;
-  if (nextFields.some((field) => field.source === "text-node")) return null;
-  if (nextFields.some((field) => field.source !== "child")) return null;
-  if (originalFields.some((field) => field.source !== "child")) return null;
+  const words = nextFields.filter((field, index) => field !== originalFields[index]);
+  if (words.length === 0 || words.some((field) => field.source !== "child")) return null;
+  if (!words.every((field) => field.untouched)) return null;
 
   const originalByKey = new Map(originalFields.map((field) => [field.key, field]));
   const operations: PatchOperation[] = [];
 
-  for (const nextField of nextFields) {
+  for (const nextField of words) {
     const originalField = originalByKey.get(nextField.key);
     const locator = buildTextFieldChildLocator(originalFields, nextField.key);
     if (!originalField || !locator) return null;

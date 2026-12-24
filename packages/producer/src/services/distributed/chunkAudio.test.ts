@@ -334,6 +334,7 @@ describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
     );
     // The parts carry the same audio packets the whole chunks do, so the audio is unchanged.
     expect(pcm(fromParts) === pcm(fromWholes)).toBe(true);
+    expect(pcm(fromParts) === pcm(audioPath)).toBe(true);
     const audioPacketsOf = (path: string) =>
       streams(path).find((stream) => stream.codec_type === "audio")!.nb_read_packets;
     expect(audioPacketsOf(fromParts)).toBe(audioPacketsOf(fromWholes));

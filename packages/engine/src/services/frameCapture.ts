@@ -3898,7 +3898,12 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
 
     await armStaticDedup(session, session.page, logInitPhase);
     recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(session.page));
-    await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
+    await prebakeStaticSoftwareBlurs(
+      session,
+      session.page,
+      () => createStaticVerificationPage(session),
+      logInitPhase,
+    );
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -4068,7 +4073,12 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
 
   await armStaticDedup(session, session.page, logInitPhase);
   recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
-  await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
+  await prebakeStaticSoftwareBlurs(
+    session,
+    session.page,
+    () => createStaticVerificationPage(session),
+    logInitPhase,
+  );
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
