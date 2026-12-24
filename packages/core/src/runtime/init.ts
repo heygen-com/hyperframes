@@ -3342,13 +3342,10 @@ export function initSandboxRuntimeModular(): void {
   // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is
   // black until the next seek. One at most, never while playing: each holds a connection and a decoder.
   let clipBefore: { t: number; index: MediaClipIndex; el: HTMLMediaElement | null } | null = null;
-  // Freed until due, so a jump to one asks for it again and a file that is gone is not asked for at every step.
-  const failedWhileOff = new WeakSet<HTMLMediaElement>();
   const isClipBefore = (el: HTMLMediaElement, t: number): boolean => {
     if (!playerFrame || !isVideoElement(el) || playingOrHeldForData()) return false;
-    if (el.error) failedWhileOff.add(el);
-    else if (el.readyState >= 2) failedWhileOff.delete(el);
-    if (failedToLoad(el) || failedWhileOff.has(el)) return false;
+    // Only kept, never asked for: in Safari its request would go ahead of the next take's.
+    if (mediaNearPlayhead.get(el) !== true || el.error) return false;
     // Chrome and Firefox leave a paused clip's request open, which takes from the clip a jump lands on.
     const requestIsOpen =
       el.networkState === HTMLMediaElement.NETWORK_LOADING || !wholeFileBuffered(el);
@@ -3649,7 +3646,6 @@ export function initSandboxRuntimeModular(): void {
     if (!clipBefore?.el || target !== clipBefore.el || playingOrHeldForData()) return;
     // A jump may be landing on it.
     if (previewSeek?.time !== undefined || clipBefore.t !== clock.now()) return;
-    failedWhileOff.add(clipBefore.el);
     preloadNearPlayhead(clipBefore.el, false, false, clipBefore.t, false);
   };
   document.addEventListener("error", freeFailedClipBefore, true);

@@ -892,6 +892,23 @@ describe("runtime entry", () => {
       expect(armed(...cuts)).toEqual([false, false, true, true]);
     });
 
+    // Safari serves one file's requests in turn, so a load for the clip before would hold up the next take.
+    it("asks for the next take after a paused jump, never for a clip before that is not loaded", async () => {
+      const cuts = await cutsOfOneFile(0, "safari", ["0", "3", "6", "9", "12"]);
+      expect(armed(cuts[2]!)).toEqual([false]);
+      const preloads = new MutationObserver(() => {});
+      for (const cut of cuts) preloads.observe(cut, { attributeFilter: ["preload"] });
+      window.__player?.seek(9.5);
+      shows(cuts[3]!);
+      const asked = preloads
+        .takeRecords()
+        .map(({ target }) => target as HTMLMediaElement)
+        .filter((cut) => cut.preload !== "none")
+        .map((cut) => cuts.indexOf(cut));
+      expect([...new Set(asked)]).toEqual([3, 4]);
+      expect(armed(...cuts)).toEqual([false, false, false, true, true]);
+    });
+
     it.each([
       ["all", 3, 1, true],
       ["a part", 2, 1, false],
@@ -998,7 +1015,7 @@ describe("runtime entry", () => {
     });
 
     it("keeps the clip before the last one at the end of the film", async () => {
-      const cuts = await cutsOfOneFile(13);
+      const cuts = await cutsOfOneFile(11);
       window.__player?.seek(15);
       shows(cuts[3]!);
       expect(armed(...cuts)).toEqual([false, false, true, true]);
