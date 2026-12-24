@@ -185,7 +185,7 @@ it.each([
   act(() => {
     getApi().iframeRef.current = first.iframe;
   });
-  act(() => store().setPreviewFailed(failed));
+  act(() => usePlayerStore.setState({ timelineReady: failed, previewFailed: failed }));
   press(" ", "Space");
   act(() => getApi().refreshPlayer());
   const reload = getApi().previewSlots.find((slot) => slot.role === "shadow");
@@ -199,6 +199,8 @@ it.each([
   expect(getApi().iframeRef.current).toBe(second.iframe);
   expect(second.adapter.play).toHaveBeenCalled();
   expect(store().previewFailed, "repaired by the edit").toBe(false);
+  await twoFrames();
+  expect(second.adapter.isPlaying(), "and goes on").toBe(true);
 });
 
 it("a Play that started just before the load step goes on after it, and playing backward does not turn round", async () => {

@@ -343,8 +343,8 @@ export function useShadowPreviewReload({
       const retired = iframeRef.current;
       iframeRef.current = shadow;
       hyperframesPlayerOf(shadow)?.toggleAttribute("inert", false);
-      usePlayerStore.getState().setPreviewFailed(false);
       pending.commit();
+      usePlayerStore.getState().setPreviewFailed(false);
       shadowIframeRef.current = null;
       attachIframeShortcutListeners();
       applyPreviewAudioState();
