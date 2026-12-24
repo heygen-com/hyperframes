@@ -6940,7 +6940,6 @@ export function initSandboxRuntimeModular(): void {
     sinceMs: number;
     checkedTick: number;
     gaveUp?: boolean;
-    wokenBySeek?: boolean;
     askedToLoad?: boolean;
     idleSinceMs?: number;
   };
@@ -6986,18 +6985,35 @@ export function initSandboxRuntimeModular(): void {
     setRuntimePreload(el, "auto");
   };
 
+  const staysInPlaceIfSought = ({ seekable, currentTime }: HTMLMediaElement): boolean =>
+    seekable.length > 0 && seekable.end(seekable.length - 1) >= currentTime;
+  type DataAhead = { src: string; sinceMs: number; checkedTick: number; wokenAtMs?: number };
+  const dataAhead = new WeakMap<HTMLMediaElement, DataAhead>();
   const wakeIfSuspended = (el: HTMLMediaElement): void => {
-    const hold = holdsWithoutData.get(el);
+    if (freezesIfSoughtBeforeFirstPicture(el) || !buffersAhead(el) || !staysInPlaceIfSought(el))
+      return;
+    const now = performance.now();
+    let ahead = dataAhead.get(el);
+    if (ahead?.src !== el.currentSrc || ahead.checkedTick < transportTickCount - 1) {
+      ahead = { src: el.currentSrc, sinceMs: now, checkedTick: transportTickCount };
+      dataAhead.set(el, ahead);
+    }
+    ahead.checkedTick = transportTickCount;
+    const patience = el.seeking
+      ? A_SEEK_HANGS_AFTER_MS
+      : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS;
+    // A wake counts for a lull only if the data had been quiet: one made while it came may not have helped.
+    const quietSinceMs = holdsWithoutData.get(el)?.sinceMs ?? now;
+    const { wokenAtMs } = ahead;
     if (
-      !hold ||
-      hold.wokenBySeek ||
-      freezesIfSoughtBeforeFirstPicture(el) ||
-      performance.now() - hold.sinceMs <=
-        (el.seeking ? A_SEEK_HANGS_AFTER_MS : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS) ||
-      !buffersAhead(el)
+      wokenAtMs !== undefined &&
+      wokenAtMs - quietSinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS
     )
       return;
-    hold.wokenBySeek = true;
+    const waitsSinceMs =
+      wokenAtMs === undefined ? ahead.sinceMs : Math.max(quietSinceMs, wokenAtMs);
+    if (now - waitsSinceMs <= patience) return;
+    ahead.wokenAtMs = now;
     seekMediaElement(el, el.currentTime);
   };
 

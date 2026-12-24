@@ -513,12 +513,19 @@ it("waits for real data ahead: a starved clip reporting a little future data doe
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+function canBeSoughtTo(voice: HTMLMediaElement, seconds: number) {
+  const seekable = { length: 1, start: () => 0, end: () => seconds };
+  Object.defineProperty(voice, "seekable", { value: seekable, configurable: true });
+}
+
 function suspendedWithItsFile(
   voice: HTMLMediaElement,
   voiceReady: { value: number; bufferedTo?: number },
   wakes: boolean,
+  seekableTo = 30,
 ) {
   voiceReady.bufferedTo = 4;
+  canBeSoughtTo(voice, seekableTo);
   const { get, set } = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
   const seeks: number[] = [];
   Object.defineProperty(voice, "currentTime", {
@@ -533,6 +540,15 @@ function suspendedWithItsFile(
   return seeks;
 }
 
+const arrivesInto =
+  (voiceReady: { bufferedTo?: number }, playFor: (seconds: number) => void) =>
+  (seconds: number) => {
+    for (let i = 0; i < Math.round(seconds * 10); i++) {
+      voiceReady.bufferedTo! += 0.1;
+      playFor(0.1);
+    }
+  };
+
 it("a held clip whose player sleeps with its file buffered is sought to its own time and the film resumes", () => {
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, true);
@@ -545,7 +561,76 @@ it("a held clip whose player sleeps with its file buffered is sought to its own 
   expect(window.__player!.getTime()).toBeGreaterThan(0.3);
 });
 
-it("a held clip is sought to its own time once per hold, then given up on as before", () => {
+it("a held clip that says it has nothing is woken while its file still arrives, once", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 0.5;
+  const arrives = arrivesInto(voiceReady, playFor);
+
+  arrives(0.8); // the next second is there after 0.5 s
+  expect(seeks).toEqual([]);
+  arrives(2);
+  expect(seeks).toHaveLength(1);
+  voiceReady.value = 4;
+  arrives(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip whose wake did not help while data came is woken again once the data stops", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 0.5;
+  arrivesInto(voiceReady, playFor)(2);
+  expect(seeks).toHaveLength(1);
+  playFor(1);
+  expect(seeks).toHaveLength(2);
+  playFor(3);
+  expect(seeks).toHaveLength(2);
+
+  arrivesInto(voiceReady, playFor)(0.5);
+  const wakes = suspendedWithItsFile(voice, voiceReady, true);
+  playFor(1);
+  expect(wakes).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip woken right as its data stopped is woken again after half a second of quiet", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 1.1;
+  const arrives = arrivesInto(voiceReady, playFor);
+  for (let i = 0; i < 20 && seeks.length === 0; i++) arrives(0.1);
+  expect(seeks).toHaveLength(1);
+
+  playFor(0.4);
+  expect(seeks).toHaveLength(1);
+  playFor(0.4);
+  expect(seeks).toHaveLength(2);
+  playFor(3);
+  expect(seeks).toHaveLength(2);
+});
+
+it("a wake whose seek has just landed gets half a second to help before the next one", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+  voiceReady.bufferedTo = 1.1;
+  arrivesInto(voiceReady, playFor)(0.3);
+  while (seeks.length === 0) playFor(0.02);
+  Object.defineProperty(voice, "seeking", { value: true, configurable: true });
+  playFor(0.2);
+  Object.defineProperty(voice, "seeking", { value: false, configurable: true });
+
+  playFor(0.2);
+  expect(seeks).toHaveLength(1);
+  playFor(0.2);
+  expect(seeks).toHaveLength(2);
+});
+
+it("a held clip is sought to its own time once per lull, then given up on as before", () => {
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);
 
@@ -554,6 +639,17 @@ it("a held clip is sought to its own time once per hold, then given up on as bef
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
   playFor(2);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip from a server without byte ranges is not sought: the browser would send it to 0", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  voiceReady.value = 4;
+  playFor(1);
+  const seeks = suspendedWithItsFile(voice, voiceReady, false, 0);
+  voiceReady.value = 2;
+
+  playFor(3);
+  expect(seeks).toEqual([]);
 });
 
 it("a held clip is woken at the time it stopped on, not at the clip's start", () => {
@@ -1053,6 +1149,7 @@ it("a given up clip whose seek hangs comes back once its data is there", () => {
   const seeks = seeksTake(film, 60_000, 10);
   film.voiceReady.value = 4;
   film.voiceReady.bufferedTo = 1.2;
+  canBeSoughtTo(film.voice, 30);
   film.playFor(3);
   expect(seeks()).toBe(1);
   film.playFor(3);
