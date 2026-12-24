@@ -30,7 +30,7 @@ import { clampAudioGain, clipGain, gainTimesLane } from "../audioGain.js";
 import { isSilencedByHidden } from "../audioGroups.js";
 import { findInjectedRenderFrame } from "./renderFrameSibling.js";
 import { ownsPausedVideoTime } from "./pausedVideoFrames";
-import { isRenderFrameVideo } from "./preloadMedia.js";
+import { isRenderFrameVideo, waitsForHidingToPaint } from "./preloadMedia.js";
 import { registerSeekCompletion } from "./adapters/seek-dispatch.js";
 import { cutToHostSlots, type HostSlot, wrapLoopedSourceTime } from "../mediaTiming.js";
 import {
@@ -501,6 +501,7 @@ function prepareUpcomingMedia(
     dueIn > MEDIA_PRESEEK_SECONDS * rate ||
     !el.paused ||
     el.seeking ||
+    waitsForHidingToPaint(el) ||
     el.readyState < el.HAVE_METADATA ||
     findInjectedRenderFrame(el) ||
     ("__HF_EXPORT_RENDER_SEEK_CONFIG" in window && window.__HF_EXPORT_RENDER_SEEK_CONFIG)

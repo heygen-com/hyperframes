@@ -28,11 +28,13 @@ import {
   giveBackWhenDue,
   preloadMedia,
   prefetchMedia,
+  hidingNotPainted,
   prepareUpcomingMedia,
   releaseMedia,
   lengthIsAuthored,
   silentVideoSection,
   stopMediaDownload,
+  waitsForHidingToPaint,
 } from "./preloadMedia";
 import {
   heldByMedia,
@@ -3380,11 +3382,30 @@ export function initSandboxRuntimeModular(): void {
   const armedBy = new WeakMap<HTMLMediaElement, HTMLMediaElement>();
   const armedFrom = new WeakSet<HTMLMediaElement>();
   const approachingMedia = new WeakSet<HTMLMediaElement>();
-  const prepareInWindow = (el: HTMLMediaElement) =>
+  const prepareInWindow = (el: HTMLMediaElement) => {
+    if (waitsForHidingToPaint(el)) return;
     prepareUpcomingMedia(
       el,
       () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),
     );
+  };
+  // Moved in the step that hides it, a video can show its new picture before the screen gets the hiding.
+  const prepareOnceHidingIsPainted = (el: HTMLVideoElement) => {
+    if (!loadsAhead || window.__HF_EXPORT_RENDER_SEEK_CONFIG) return;
+    if (document.visibilityState === "hidden") return;
+    const hiding = {};
+    hidingNotPainted.set(el, hiding);
+    const prepare = () => {
+      document.removeEventListener("visibilitychange", prepare);
+      if (hidingNotPainted.get(el) !== hiding) return;
+      const mayBeLandedOn = !state.tornDown && previewSeek?.targetTime !== undefined;
+      if (mayBeLandedOn) return void requestAnimationFrame(prepare);
+      hidingNotPainted.delete(el);
+      if (approachingMedia.has(el)) prepareInWindow(el);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(prepare));
+    document.addEventListener("visibilitychange", prepare);
+  };
   // An untracked clip (NaN) shares a track with nothing, as in the timeline payload.
   const hostOf = (el: Element) => el.parentElement?.closest("[data-composition-id]");
   // Clips due soon fetch a few at a time, earliest first: a fast cut sequence has dozens inside the
@@ -3807,14 +3828,10 @@ export function initSandboxRuntimeModular(): void {
           revealedByPlayback.push(rawNode);
         shownVideos.add(rawNode);
       }
-      if (
-        !isVisibleNow &&
-        isVideoElement(rawNode) &&
-        visibilityDecided.get(rawNode) === true &&
-        coversCuts() &&
-        clock.isPlaying()
-      )
-        leftByPlayback.push(copyLeavingPicture(rawNode));
+      if (!isVisibleNow && isVideoElement(rawNode) && visibilityDecided.get(rawNode)) {
+        prepareOnceHidingIsPainted(rawNode);
+        if (coversCuts() && clock.isPlaying()) leftByPlayback.push(copyLeavingPicture(rawNode));
+      }
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
