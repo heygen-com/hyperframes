@@ -15,6 +15,8 @@ export interface PlaybackReadinessSlice {
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
   setPreviewFailed: (failed: boolean) => void;
+  playWhenReady: boolean;
+  setPlayWhenReady: (asked: boolean) => void;
   playLocked: boolean;
   setPlayLocked: (locked: boolean) => void;
   /** Sets timelineReady once doc's readiness inputs settle, or immediately
@@ -34,10 +36,10 @@ let awaitingLoadStep: { doc: Document; generation: number } | null = null;
  * wait in flight can never resolve into what replaced it. */
 export function resetPlaybackReadinessState(): Pick<
   PlaybackReadinessSlice,
-  "timelineReady" | "previewBooted" | "previewFailed"
+  "timelineReady" | "previewBooted" | "previewFailed" | "playWhenReady"
 > {
   timelineReadyGeneration++;
-  return { timelineReady: false, previewBooted: false, previewFailed: false };
+  return { timelineReady: false, previewBooted: false, previewFailed: false, playWhenReady: false };
 }
 
 export function createPlaybackReadinessSlice(
@@ -53,6 +55,8 @@ export function createPlaybackReadinessSlice(
     previewFailed: false,
     markPreviewBooted: () => set({ previewBooted: true }),
     setPreviewFailed: (failed) => set({ previewFailed: failed }),
+    playWhenReady: false,
+    setPlayWhenReady: (asked) => set({ playWhenReady: asked }),
     playLocked: false,
     setPlayLocked: (locked) => set({ playLocked: locked }),
     setTimelineReady: (ready) => {

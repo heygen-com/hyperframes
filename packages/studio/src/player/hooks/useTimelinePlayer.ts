@@ -201,7 +201,8 @@ export function useTimelinePlayer({
     applyPreviewAudioFlags(iframeRef.current, audioMuted, audioVolume);
   }, []);
   const play = useCallback(() => {
-    const { timelineReady, playLocked } = usePlayerStore.getState();
+    const { timelineReady, playLocked, setPlayWhenReady } = usePlayerStore.getState();
+    setPlayWhenReady(!timelineReady && !playLocked);
     if (!timelineReady || playLocked) return;
     stopRAFLoop();
     stopReverseLoop();
@@ -286,6 +287,7 @@ export function useTimelinePlayer({
     ],
   );
   const pause = useCallback(() => {
+    usePlayerStore.getState().setPlayWhenReady(false);
     stopReverseLoop();
     const adapter = getAdapter();
     adapter?.pause();
@@ -352,13 +354,12 @@ export function useTimelinePlayer({
     ],
   );
 
-  useEffect(
-    () =>
-      usePlayerStore.subscribe((state, prev) => {
-        if (state.playLocked && !prev.playLocked && state.isPlaying) pause();
-      }),
-    [pause],
-  );
+  useEffect(() => {
+    return usePlayerStore.subscribe((state, prev) => {
+      if (state.playLocked && !prev.playLocked && state.isPlaying) pause();
+      if (state.timelineReady && !prev.timelineReady && state.playWhenReady) play();
+    });
+  }, [pause, play]);
   useEffect(() => {
     return usePlayerStore.subscribe((state, prev) => {
       if (state.requestedSeekTime !== null && state.requestedSeekTime !== prev.requestedSeekTime) {

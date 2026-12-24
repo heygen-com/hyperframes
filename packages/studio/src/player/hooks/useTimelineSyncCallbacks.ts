@@ -359,14 +359,14 @@ export function useTimelineSyncCallbacks({
           readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
         );
         setCurrentTime(startTime);
+        setIsPlaying(false);
         if (!isRefreshingRef.current) {
-          // Enables Play from actual play-readiness, not just a known duration —
-          // a click before this resolves used to start the timeline with media,
+          // Enables Play from actual play-readiness, not just a known duration, and starts a
+          // Play already asked for: a click before this used to start the timeline with media,
           // images or fonts still loading and never recover.
           requestTimelineReady(safeContentDocument(iframeRef.current));
         }
         isRefreshingRef.current = false;
-        setIsPlaying(false);
 
         hydrateTimelineFromPreview({
           iframe: iframeRef.current,
