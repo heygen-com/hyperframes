@@ -11,7 +11,7 @@
 
 import { withSelectorIndexPass } from "../../utils/sourceScopedSelectorIndex";
 import { createTimelineDomNodeResolver, findClipElementById } from "../lib/timelineElementHelpers";
-import { usePlayerStore } from "../store/playerStore";
+import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement, DomClipChild, SubCompositionHostState } from "../store/playerStore";
 import { resolveCssStackingContextId } from "@hyperframes/core/runtime/stacking-context";
 import { LOOP_INFLATED_TIMELINE_SECONDS } from "@hyperframes/core/runtime/composition-length";
@@ -320,15 +320,11 @@ export function reseekPreviewAtTime(
   preview.seek(target);
 }
 
-/** A Play that began in this page before its load step goes on from where it got to; a new page is not playing. */
-export function resumesRunningPlay(
-  adapter: PlaybackAdapter,
-  pendingSeekRef: { current: number | null },
-): boolean {
+/** A Play that began before the load step goes on from where the playhead got to, whichever page showed it. */
+export function resumesRunningPlay(pendingSeekRef: { current: number | null }): boolean {
   const { isPlaying, requestedSeekTime } = usePlayerStore.getState();
-  if (!isPlaying || !adapter.isPlaying()) return false;
-  pendingSeekRef.current ??= requestedSeekTime ?? adapter.getTime();
-  return true;
+  if (isPlaying) pendingSeekRef.current ??= requestedSeekTime ?? liveTime.latest();
+  return isPlaying;
 }
 
 export function seekAdapterToRestorePoint(

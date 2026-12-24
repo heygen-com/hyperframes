@@ -62,6 +62,7 @@ export interface UseTimelineSyncCallbacksParams {
   setDuration: (v: number) => void;
   setCurrentTime: (v: number) => void;
   requestTimelineReady: (doc: Document | null) => void;
+  shuttleDirectionRef?: React.RefObject<"forward" | "backward" | null>;
   attachIframeShortcutListeners: () => void;
   applyPreviewAudioState: () => void;
   /**
@@ -200,6 +201,7 @@ export function useTimelineSyncCallbacks({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
+  shuttleDirectionRef,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onAdapterReady = revealAndCommit,
@@ -346,7 +348,8 @@ export function useTimelineSyncCallbacks({
       const adapter = getAdapter();
       if (!adapter || adapter.getDuration() <= 0) return false;
 
-      const started = !isRefreshingRef.current && resumesRunningPlay(adapter, pendingSeekRef);
+      const forward = shuttleDirectionRef?.current === "forward" && !isRefreshingRef.current;
+      const started = forward && resumesRunningPlay(pendingSeekRef);
       adapter.pause();
       const startTime = seekAdapterToRestorePoint(adapter, pendingSeekRef, iframeRef.current);
       const commit = () => {
@@ -387,6 +390,7 @@ export function useTimelineSyncCallbacks({
       setDuration,
       setCurrentTime,
       requestTimelineReady,
+      shuttleDirectionRef,
       processTimelineMessage,
       readSealedTimeline,
       enrichMissingCompositions,

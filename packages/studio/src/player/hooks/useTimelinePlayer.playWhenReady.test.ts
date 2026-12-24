@@ -201,6 +201,7 @@ it("a Play that started just before the load step goes on after it, and playing 
   act(() => usePlayerStore.setState({ timelineReady: true }));
   act(() => film.api.play());
   film.adapter.seek(3); // as far as it got
+  await twoFrames();
   await film.load();
   expect(film.adapter.play).toHaveBeenCalledTimes(2);
   expect(film.adapter.getTime()).toBe(3);
@@ -212,4 +213,44 @@ it("a Play that started just before the load step goes on after it, and playing 
   press("j", "KeyJ");
   await back.load();
   expect(back.adapter.play).not.toHaveBeenCalled();
+});
+
+it("a page that takes over from the one playing plays on from there", async () => {
+  const film = loadingFilm();
+  press(" ", "Space");
+  await film.load();
+  film.adapter.seek(3);
+  await twoFrames();
+  const next = makeAdapterWindow();
+  film.api.iframeRef.current = makeFakeIframe(next.win);
+  await film.load();
+  expect(next.adapter.play).toHaveBeenCalledTimes(1);
+  expect(next.adapter.getTime()).toBe(3);
+});
+
+it("a stop that only Studio's state knows of pauses the film too", async () => {
+  const film = loadingFilm();
+  press(" ", "Space");
+  await film.load();
+  expect(film.adapter.isPlaying()).toBe(true);
+  act(() => store().setIsPlaying(false));
+  await twoFrames();
+  expect(film.adapter.isPlaying()).toBe(false);
+});
+
+it("a Play right before the load step does not take over the last composition's time", async () => {
+  const film = loadingFilm();
+  await film.load();
+  act(() => film.api.play());
+  film.adapter.seek(8);
+  await twoFrames();
+  act(() => film.api.resetPreviewSlots());
+  const next = makeAdapterWindow();
+  film.api.iframeRef.current = makeFakeIframe(next.win);
+  act(() => {
+    usePlayerStore.setState({ timelineReady: true, currentTime: 0 });
+    film.api.play();
+    film.api.onIframeLoad();
+  });
+  expect(next.adapter.getTime()).toBe(0);
 });

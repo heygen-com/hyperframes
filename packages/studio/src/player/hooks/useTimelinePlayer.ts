@@ -214,6 +214,7 @@ export function useTimelinePlayer({
     }
     applyPlaybackRate(usePlayerStore.getState().playbackRate);
     applyPreviewAudioState();
+    liveTime.notify(adapter.getTime());
     adapter.play();
     shuttleDirectionRef.current = "forward";
     setIsPlaying(true);
@@ -399,6 +400,7 @@ export function useTimelinePlayer({
     onIframeLoad,
     cancelPendingLoad,
   } = useTimelineSyncCallbacks({
+    shuttleDirectionRef,
     iframeRef,
     probeIntervalRef,
     pendingSeekRef,

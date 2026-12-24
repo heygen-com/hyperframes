@@ -52,8 +52,9 @@ export function useTimelinePlayerLoop({
   const startRAFLoop = useCallback(() => {
     // fallow-ignore-next-line complexity
     const tick = () => {
-      if (!usePlayerStore.getState().isPlaying) return;
       const adapter = getAdapter();
+      if (!usePlayerStore.getState().isPlaying)
+        return void (adapter?.isPlaying() && adapter.pause());
       if (adapter) {
         const rawTime = adapter.getTime();
         const dur = adapter.getDuration();

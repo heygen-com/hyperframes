@@ -30,40 +30,42 @@ function sealedFilm() {
     api.iframeRef.current = iframe;
   });
   const clip = { id: "clip", label: "Clip", start: 0, duration: 10, track: 0, kind: "element" };
+  const fromPage = (message: Record<string, unknown>) =>
+    void window.dispatchEvent(
+      new MessageEvent("message", {
+        source: iframe.contentWindow,
+        origin: "null",
+        data: { source: "hf-preview", ...message, ...runtimeProtocolMetadata(30) },
+      }),
+    );
   const reportTimeline = async () => {
     act(report);
     await act(() => vi.waitFor(() => expect(store().elements).not.toHaveLength(0)));
   };
-  const report = () => {
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        source: iframe.contentWindow,
-        origin: "null",
-        data: {
-          source: "hf-preview",
-          type: "timeline",
-          clips: [clip],
-          durationSeconds: 10,
-          durationInFrames: 300,
-          ...runtimeProtocolMetadata(30),
-        },
-      }),
-    );
-  };
+  const report = () =>
+    fromPage({
+      type: "timeline",
+      clips: [clip],
+      durationSeconds: 10,
+      durationInFrames: 300,
+    });
+  const stateBeforePlay = () =>
+    fromPage({ type: "state", currentTime: 0, frame: 0, isPlaying: false, playSeq: 0 });
   const lastAction = () =>
     actions.filter((action) => action === "play" || action === "pause").at(-1);
   const plays = () => actions.filter((action) => action === "play").length;
-  return { api, root, report, reportTimeline, lastAction, plays };
+  return { api, root, report, reportTimeline, stateBeforePlay, lastAction, plays };
 }
 
 it.each([1, 2])(
   "a Play pressed on a sealed preview runs on after its load step (reports before the load: %i)",
   async (reports) => {
-    const { api, root, report, reportTimeline, lastAction, plays } = sealedFilm();
+    const { api, root, report, reportTimeline, stateBeforePlay, lastAction, plays } = sealedFilm();
     act(() => api.togglePlay());
     await reportTimeline();
     // The first report has the player listen, the second gives it the film's length.
     if (reports === 2) act(report);
+    act(stateBeforePlay); // sent before the page heard of the Play
     expect(store().isPlaying || store().playWhenReady).toBe(true);
 
     const before = plays();
