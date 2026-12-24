@@ -395,7 +395,8 @@ const animates = (rule: postcss.Rule) =>
   );
 
 const onlyInReducedMotion = ({ parent }: postcss.Rule) =>
-  parent?.type === "atrule" && (parent as postcss.AtRule).params.includes("prefers-reduced-motion");
+  parent?.type === "atrule" &&
+  /prefers-reduced-motion(?!\s*:\s*no-preference)/.test((parent as postcss.AtRule).params);
 
 /** Whether the rule both animates and says when, so that its copy can play on. */
 function timesItsAnimation(rule: postcss.Rule): boolean {
