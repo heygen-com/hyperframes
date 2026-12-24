@@ -96,6 +96,15 @@ describe("frame helpers", () => {
         expect(stepFrameTime(frameToSeconds(frame, fps), 1, fps)).toBe((frame + 1) / fps);
   });
 
+  it("counts along with every step from the middle of a frame", () => {
+    const counts = [1.756, stepFrameTime(1.756, 1, 30), stepFrameTime(1.756, -1, 30)];
+    expect(counts.map((time) => formatFrameTime(time, 10, 30))).toEqual([
+      "52f / 300f",
+      "53f / 300f",
+      "51f / 300f",
+    ]);
+  });
+
   it("clamps frame stepping at zero", () => {
     expect(stepFrameTime(0, -1, 30)).toBe(0);
   });
