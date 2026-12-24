@@ -412,6 +412,7 @@ interface StillImageMetadata {
 export interface MediaProbeProfile {
   hasVideoStream: boolean;
   hasAudioStream: boolean;
+  hasUndecodableAudio?: boolean;
   visualKind: "none" | "still" | "moving";
 }
 
@@ -838,9 +839,13 @@ export async function probeMediaProfile(
     ) {
       throw new StructurallyIncompletePngError("[FFmpeg] PNG input is structurally incomplete");
     }
+    const hasAudioStream = decodableAudioStream(output.streams) !== null;
     return {
       hasVideoStream: videoStreams.length > 0,
-      hasAudioStream: decodableAudioStream(output.streams) !== null,
+      hasAudioStream,
+      ...(!hasAudioStream && output.streams.some((s) => s.codec_type === "audio")
+        ? { hasUndecodableAudio: true }
+        : {}),
       visualKind: isStillImage ? "still" : hasMovingVideoStream ? "moving" : "none",
     };
   } catch (error) {
