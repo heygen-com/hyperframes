@@ -73,6 +73,7 @@ import { instantTolerance } from "../clipFacts";
 import { isClipOnScreenAt, isInClipWindow } from "./clipWindow";
 import {
   freezesIfSoughtBeforeFirstPicture,
+  hasKeptSeek,
   isIOS,
   isMutedForVolume,
   isWebKit,
@@ -2961,6 +2962,7 @@ export function initSandboxRuntimeModular(): void {
     mediaEl.removeEventListener("loadedmetadata", onMediaLoadedMetadataForRoute);
     mediaEl.removeEventListener("error", onMediaErrorForProxy);
     metadataBoundMedia.delete(mediaEl);
+    if (isVideoElement(mediaEl)) pictures.get(mediaEl)?.stop();
   };
   const unbindMediaMetadataListeners = () => {
     for (const mediaEl of metadataBoundMedia) unbindMedia(mediaEl);
@@ -3463,6 +3465,95 @@ export function initSandboxRuntimeModular(): void {
   const removeWaitingForSlot = (element: HTMLMediaElement) => {
     if (waitingForSlot.delete(element)) compactWaitingForSlot();
   };
+  // Safari loads a later clip in full, so beside a visible one it takes the line its picture needs. Only a frame
+  // painted for the clip's second counts: data, time and no seek are all reported while the old one still shows.
+  const LONGEST_HEAD_START_FOR_A_PICTURE_MS = 8000;
+  const PICTURE_OF_ITS_TIME_SECONDS = 0.25;
+  const A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS = 500;
+  type Picture = {
+    visible: boolean;
+    mediaTime: number;
+    paintedAtMs: number;
+    missingSinceMs: number | null;
+    stop: () => void;
+  };
+  const pictures = new Map<HTMLVideoElement, Picture>();
+  const picturesGoFirst = () =>
+    isWebKit() &&
+    loadsAhead &&
+    typeof HTMLVideoElement.prototype.requestVideoFrameCallback === "function";
+  const followPicture = (el: HTMLVideoElement, visible: boolean) => {
+    const known = pictures.get(el);
+    if (known) known.visible = visible;
+    if (known || !visible || !picturesGoFirst()) return;
+    const none = { mediaTime: Number.NaN, paintedAtMs: Number.POSITIVE_INFINITY };
+    const picture: Picture = { visible, ...none, missingSinceMs: null, stop: () => {} };
+    const onPainted: VideoFrameRequestCallback = (_now, { mediaTime }) => {
+      Object.assign(picture, { mediaTime, paintedAtMs: performance.now() });
+      frame = el.requestVideoFrameCallback(onPainted);
+      if (picture.missingSinceMs !== null) fillPrefetchSlots();
+    };
+    let frame = el.requestVideoFrameCallback(onPainted);
+    const onEmptied = () => Object.assign(picture, none, { missingSinceMs: null });
+    const onSeeking = () => void (picture.paintedAtMs = none.paintedAtMs);
+    el.addEventListener("emptied", onEmptied);
+    el.addEventListener("seeking", onSeeking);
+    picture.stop = () => {
+      el.cancelVideoFrameCallback(frame);
+      el.removeEventListener("emptied", onEmptied);
+      el.removeEventListener("seeking", onSeeking);
+      pictures.delete(el);
+    };
+    pictures.set(el, picture);
+  };
+  const isPictureMissing = (el: HTMLVideoElement, picture: Picture): boolean => {
+    const hasNoPicture = el.readyState >= 2 && el.videoWidth === 0;
+    if (!picture.visible || isUnplayable(el) || hasNoPicture) return false;
+    const { mediaTime, paintedAtMs } = picture;
+    // Its first picture came before the player listened, and is the right one at the file's start.
+    if (Number.isNaN(mediaTime) && el.currentTime <= PICTURE_OF_ITS_TIME_SECONDS)
+      return el.seeking || hasKeptSeek(el) || el.readyState < 2;
+    if (Math.abs(mediaTime - el.currentTime) <= PICTURE_OF_ITS_TIME_SECONDS) return hasKeptSeek(el);
+    // A screen recording holds one frame for seconds. The file's first is no such sign in a paused clip: iOS paints
+    // it before the one a seek asked for.
+    const longFrame = !el.seeking && (mediaTime > PICTURE_OF_ITS_TIME_SECONDS || !el.paused);
+    return !(longFrame && performance.now() - paintedAtMs > A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS);
+  };
+  // The jump and its pass tell anew what is on screen: no pass visits a scene's video without a data-start of its own.
+  const startPicturesOver = () => {
+    for (const picture of pictures.values())
+      Object.assign(picture, { visible: false, missingSinceMs: null });
+  };
+  let pictureTimer: ReturnType<typeof wallSetTimeout> | undefined;
+  // In a playing film the next clip is due by the clock: one that has its data and is only slow to draw gains
+  // nothing from the line, and the next would come on screen before its seek landed.
+  const needsNoLine = (el: HTMLVideoElement) =>
+    playingOrHeldForData() &&
+    !hasKeptSeek(el) &&
+    canResumeFrom(el) &&
+    // Right after a jump the element can still tell the readiness of the place it left.
+    (!el.seeking || buffersAhead(el));
+  const awaitsPicture = (): boolean => {
+    if (!picturesGoFirst()) return false;
+    let awaited = previewSeek?.time !== undefined;
+    for (const [el, picture] of pictures) {
+      if (!el.isConnected) picture.stop();
+      else if (!isPictureMissing(el, picture)) picture.missingSinceMs = null;
+      else {
+        picture.missingSinceMs ??= performance.now();
+        const waited = performance.now() - picture.missingSinceMs;
+        awaited ||= waited < LONGEST_HEAD_START_FOR_A_PICTURE_MS && !needsNoLine(el);
+      }
+    }
+    wallClearTimeout(pictureTimer);
+    if (awaited)
+      pictureTimer = wallSetTimeout(fillPrefetchSlots, A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS);
+    return awaited;
+  };
+  runtimeCleanupCallbacks.push(() => {
+    wallClearTimeout(pictureTimer);
+    for (const { stop } of pictures.values()) stop();
+  });
   const PREFETCH_SETTLED_EVENTS = ["canplay", "suspend", "error"];
   const endPrefetch = (el: HTMLMediaElement) => {
     for (const type of PREFETCH_SETTLED_EVENTS) el.removeEventListener(type, onPrefetchSettled);
@@ -3475,15 +3566,39 @@ export function initSandboxRuntimeModular(): void {
     endPrefetch(el);
     fillPrefetchSlots();
   };
+  let fillingSlots = false;
   const fillPrefetchSlots = () => {
-    withTimingResolver(() => refreshWaitingForSlotOrder(readCompositionTimingRevision()));
-    while (prefetching.size < PREFETCH_SLOTS && waitingForSlotHead < waitingForSlotOrder.length) {
-      const entry = waitingForSlotOrder[waitingForSlotHead++]!;
-      if (waitingForSlot.get(entry.element) !== entry) continue;
-      waitingForSlot.delete(entry.element);
-      if (entry.element.isConnected) syncTimedElementVisibility(state.currentTime, [entry.element]);
+    if (state.tornDown || (waitingForSlot.size > 0 && awaitsPicture())) return;
+    const start = (el: HTMLMediaElement) => {
+      waitingForSlot.delete(el);
+      if (el.isConnected) syncTimedElementVisibility(state.currentTime, [el]);
+    };
+    fillingSlots = true;
+    try {
+      if (picturesGoFirst())
+        for (const el of [...waitingForSlot.keys()]) if (isArmed(el)) start(el);
+      withTimingResolver(() => refreshWaitingForSlotOrder(readCompositionTimingRevision()));
+      while (prefetching.size < PREFETCH_SLOTS && waitingForSlotHead < waitingForSlotOrder.length) {
+        const entry = waitingForSlotOrder[waitingForSlotHead++]!;
+        if (waitingForSlot.get(entry.element) === entry) start(entry.element);
+      }
+    } finally {
+      fillingSlots = false;
     }
     compactWaitingForSlot();
+  };
+  let fillQueued = false;
+  const fillSlotsAfterThisPass = () => {
+    if (fillQueued) return;
+    fillQueued = true;
+    queueMicrotask(() => {
+      fillQueued = false;
+      fillPrefetchSlots();
+    });
+  };
+  const isArmed = (el: HTMLMediaElement) => {
+    const armer = armedBy.get(el);
+    return armer !== undefined && armedFrom.has(armer);
   };
   const startPrefetch = (el: HTMLMediaElement) => {
     prefetchMedia(el);
@@ -3512,6 +3627,10 @@ export function initSandboxRuntimeModular(): void {
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
     if (mediaNearPlayhead.get(next.el) !== true) {
+      if (picturesGoFirst()) {
+        addWaitingForSlot(next.el);
+        return fillSlotsAfterThisPass();
+      }
       mediaNearPlayhead.set(next.el, true);
       removeWaitingForSlot(next.el);
       startPrefetch(next.el);
@@ -3590,12 +3709,9 @@ export function initSandboxRuntimeModular(): void {
       armNextOnTrack(el);
     }
     // An arm lasts while the clip that set it plays on screen, so a jump away drops it.
-    const armer = armedBy.get(el);
-    const armed = armer !== undefined && armedFrom.has(armer);
+    const armed = isArmed(el);
     const decided = mediaNearPlayhead.get(el);
-    const unslotted = !visible && !armed && decided !== true && prefetching.size >= PREFETCH_SLOTS;
-    if (unslotted && upcoming) addWaitingForSlot(el);
-    else removeWaitingForSlot(el);
+    if (isVideoElement(el)) followPicture(el, visible);
     // While playing, a clip that has passed is not fetched again, and one still downloading is released:
     // either only takes bandwidth from the next ones. A loaded clip stays for a scrub back.
     const passed =
@@ -3606,7 +3722,19 @@ export function initSandboxRuntimeModular(): void {
         resolveAbsoluteMediaStartSeconds(el) + (resolveDurationForElement(el) ?? Number.NaN)) <=
         time;
     const spent = passed && (decided !== true || (el.networkState === 2 && el.readyState < 4));
-    const near = visible || armed || (upcoming && !unslotted && !spent);
+    // Safari's later clips start from the queue, once the pass has told which clips are visible.
+    const yields =
+      picturesGoFirst() &&
+      !fillingSlots &&
+      !visible &&
+      decided !== true &&
+      (armed || (upcoming && !spent));
+    const slotFree = decided === true || prefetching.size < PREFETCH_SLOTS;
+    const unslotted = yields || (!visible && !armed && !slotFree);
+    if (unslotted && (upcoming || armed)) addWaitingForSlot(el);
+    else removeWaitingForSlot(el);
+    if (yields && (armed || slotFree)) fillSlotsAfterThisPass();
+    const near = visible || (armed && !yields) || (upcoming && !unslotted && !spent);
     decideFileTurn(el, visible);
     if (near) giveBackWhenDue(el);
     if ((visible || !near) && endPrefetch(el)) queueMicrotask(fillPrefetchSlots);
@@ -3657,8 +3785,11 @@ export function initSandboxRuntimeModular(): void {
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
-      for (const { el } of clips)
+      for (const { el } of clips) {
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
+        // Its picture can be painted before the jump lands and a pass sees it.
+        if (isVideoElement(el)) followPicture(el, true);
+      }
     });
   // Held past the look-ahead so a scrub across its edge does not refetch, and while playing when
   // due at the loop start.
@@ -3798,6 +3929,7 @@ export function initSandboxRuntimeModular(): void {
       if (!isStylableElement(rawNode)) continue;
 
       if (rawNode.hasAttribute("data-hidden")) {
+        if (isVideoElement(rawNode)) followPicture(rawNode, false);
         if (!dataHiddenDisplayNodes.has(rawNode)) {
           dataHiddenDisplayNodes.add(rawNode);
           if (nodeAffectsAudio(rawNode)) hiddenAudioDirty = true;
@@ -5751,6 +5883,7 @@ export function initSandboxRuntimeModular(): void {
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
   ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
+    startPicturesOver();
     nativePlayGeneration++;
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);

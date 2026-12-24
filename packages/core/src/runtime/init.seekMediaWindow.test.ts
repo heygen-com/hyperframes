@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
@@ -77,7 +77,7 @@ function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
   };
 }
 
-function film(starts: number[]) {
+function film(starts: number[], extraHtml = "", firstLoaded = true) {
   resetRuntimeFixtureDom();
   const meta = document.createElement("meta");
   meta.name = STUDIO_PREVIEW_MARK_META;
@@ -97,14 +97,16 @@ function film(starts: number[]) {
         ),
       )
       .join("") +
+    extraHtml +
     "</div>";
   const clips = [...document.querySelectorAll("video")].map((video) =>
-    media(video, video.dataset.start === "0"),
+    media(video, firstLoaded && video.dataset.start === "0"),
   );
   const main = createMockTimeline(70);
   window.__timelines = { main };
   initSandboxRuntimeModular();
-  const at = (start: number) => clips.filter(({ video }) => video.dataset.start === String(start));
+  const at = (start: number | "inherited") =>
+    clips.filter(({ video }) => (video.dataset.start ?? "inherited") === String(start));
   for (const clip of at(0)) clip.land();
   return { main, at };
 }
@@ -331,4 +333,263 @@ it("keeps WebKit on its existing load path because it cannot release buffered vi
   );
   const at = sections([60]);
   expect(at(60).video.networkState).toBe(2);
+});
+
+function safariFilm(starts: number[], extraHtml = "", firstLoaded = true) {
+  const agent =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15";
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+  const waiting = new Map<HTMLVideoElement, VideoFrameRequestCallback[]>();
+  const proto = HTMLVideoElement.prototype;
+  proto.requestVideoFrameCallback = function (callback) {
+    waiting.set(this, [...(waiting.get(this) ?? []), callback]);
+    return 1;
+  };
+  proto.cancelVideoFrameCallback = () => {};
+  onTestFinished(() => {
+    Reflect.deleteProperty(proto, "requestVideoFrameCallback");
+    Reflect.deleteProperty(proto, "cancelVideoFrameCallback");
+  });
+  const { at } = film(starts, extraHtml, firstLoaded);
+  return {
+    loading: (start: number) => at(start).map(({ video }) => video.networkState === 2),
+    paint: (start: number, mediaTime?: number) => {
+      for (const { video } of at(start)) {
+        const drawn = waiting.get(video) ?? [];
+        waiting.delete(video);
+        const frame = { mediaTime: mediaTime ?? video.currentTime } as VideoFrameCallbackMetadata;
+        for (const tell of drawn) tell(0, frame);
+      }
+    },
+    at,
+  };
+}
+
+it("on Safari loads the next clips only once every visible one has painted its picture", async () => {
+  const { at, loading, paint } = safariFilm([0, 1], "", false);
+  expect(loading(1)).toEqual([false, false]);
+  for (const clip of at(0)) clip.land();
+  await Promise.resolve();
+  expect(loading(1)).toEqual([false, false]);
+  paint(0);
+  await Promise.resolve();
+  expect(loading(1)).toEqual([true, true]);
+});
+
+it("on Safari a jump loads the clip it lands on first, then the next one", async () => {
+  const { at, loading, paint } = safariFilm([0, 57, 60]);
+  paint(0);
+  void window.__player!.seek(58.5);
+  expect(loading(57)).toEqual([true, true]);
+  for (const clip of at(57)) clip.finishLoad();
+  for (const clip of at(57)) clip.land();
+  paint(57, 0);
+  await Promise.resolve();
+  expect(loading(60)).toEqual([false, false]);
+  await vi.waitFor(() => {
+    paint(57);
+    expect(loading(60)).toEqual([true, true]);
+  });
+});
+
+it("on Safari a second jump inside a clip lets its picture go first again", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  expect(loading(4)).toEqual([false, false]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
+});
+
+const setOn = (video: HTMLVideoElement, state: Partial<HTMLVideoElement>) => {
+  for (const [name, value] of Object.entries(state))
+    Object.defineProperty(video, name, { value, configurable: true });
+};
+
+const holds = (until: number): TimeRanges => ({ length: 1, start: () => 0, end: () => until });
+
+it.each([
+  ["loaded in full", true, { networkState: 1, readyState: 4 }],
+  ["loading its later seconds", true, { networkState: 2, readyState: 4 }],
+  ["without data for its second", false, { networkState: 2, readyState: 1 }],
+  ["stopped short of its second", false, { networkState: 1, readyState: 2 }],
+  ["with its next seconds", true, { networkState: 2, readyState: 2, buffered: holds(5) }],
+  [
+    "seeking in its data",
+    true,
+    { networkState: 1, readyState: 4, seeking: true, buffered: holds(5) },
+  ],
+  [
+    "seeking past its data",
+    false,
+    { networkState: 2, readyState: 4, seeking: true, buffered: holds(1) },
+  ],
+])("on Safari in play a clip %s and not drawn yet, next ones load: %s", async (_, load, state) => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  // The test browser lacks these.
+  const levels = { HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 };
+  Object.assign(HTMLMediaElement, levels);
+  onTestFinished(() => {
+    for (const name of Object.keys(levels)) Reflect.deleteProperty(HTMLMediaElement, name);
+  });
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(window.__player!.getTime()).toBe(3.5);
+  expect(loading(4)).toEqual([false, false]);
+  for (const { video } of at(0)) setOn(video, state);
+  window.__player!.play();
+  // The wait for a picture looks again every 500 ms.
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(loading(4)).toEqual([load, load]);
+});
+
+it("on Safari a jump that may show the same picture again holds no clip back", async () => {
+  const { at, loading, paint } = safariFilm([0, 2.1]);
+  paint(0);
+  void window.__player!.seek(0.2);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(loading(2.1)).toEqual([true, true]));
+});
+
+it("on Safari a picture that never comes holds the next clips back for 8 s at most", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { loading } = safariFilm([0, 1], "", false);
+  await vi.advanceTimersByTimeAsync(7900);
+  expect(loading(1)).toEqual([false, false]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(loading(1)).toEqual([true, true]);
+});
+
+it("on Safari a video whose parent is not on screen holds no clip back", async () => {
+  const { loading, paint } = safariFilm(
+    [0, 23],
+    '<div data-start="20" data-duration="1" style="width:64px;height:36px">' +
+      '<video id="inner" data-start="20" data-duration="10" src="/inner.mp4" muted></video></div>',
+  );
+  paint(0);
+  void window.__player!.seek(22);
+  await vi.waitFor(() => expect(loading(23)).toEqual([true, true]));
+});
+
+it("on Safari a clip left before it painted holds no clip back", async () => {
+  const { loading } = safariFilm([0, 8]);
+  void window.__player!.seek(6.5);
+  await vi.waitFor(() => expect(loading(8)).toEqual([true, true]));
+});
+
+it("on Safari a clip shown again where it stood needs no new picture", async () => {
+  const { at, loading, paint } = safariFilm([0, 2.1]);
+  paint(0);
+  void window.__player!.seek(7.5);
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(7.5));
+  void window.__player!.seek(0.2);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(loading(2.1)).toEqual([true, true]));
+});
+
+it("on Safari a frame that lasts longer than the wait for its second counts as the picture", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  paint(0, 3);
+  expect(loading(4)).toEqual([false, false]);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]), { timeout: 2500 });
+});
+
+it("on Safari a picture painted before the jump landed counts", async () => {
+  const { at, loading, paint } = safariFilm([0, 20, 23]);
+  paint(0);
+  void window.__player!.seek(22);
+  for (const clip of at(20)) clip.finishLoad();
+  paint(20);
+  for (const clip of at(20)) clip.land();
+  await vi.waitFor(() => expect(loading(23)).toEqual([true, true]));
+});
+
+it("on Safari a clip that had its first picture before the player started holds nothing back", async () => {
+  const { loading } = safariFilm([0, 1]);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+});
+
+it("on Safari a clip hidden by hand holds nothing back", async () => {
+  const { loading } = safariFilm(
+    [0, 23],
+    '<video id="off" data-hidden data-start="20" data-duration="10" src="/off.mp4" muted></video>',
+  );
+  void window.__player!.seek(22);
+  await vi.waitFor(() => expect(loading(23)).toEqual([true, true]));
+});
+
+it("on Safari a playing clip whose first frame lasts for seconds holds nothing back", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0, 0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  paint(0, 0);
+  for (const { video } of at(0))
+    Object.defineProperty(video, "paused", { value: false, configurable: true });
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]), { timeout: 2500 });
+});
+
+it("on Safari a scene's video left before it painted holds no clip back", async () => {
+  const { at, loading, paint } = safariFilm(
+    [0, 6],
+    '<div data-composition-id="scene" data-start="20" data-duration="8" style="width:64px;height:36px">' +
+      '<video id="inner" src="/inner.mp4" muted></video></div>',
+  );
+  paint(0);
+  void window.__player!.seek(22);
+  for (const clip of at("inherited")) clip.finishLoad();
+  for (const clip of at("inherited")) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(22));
+  void window.__player!.seek(5.2);
+  await vi.waitFor(() => expect(loading(6)).toContain(true));
+});
+
+it("on Safari a video file without a picture holds no clip back", async () => {
+  const { at, loading } = safariFilm([0, 4]);
+  for (const { video } of at(0))
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
+});
+
+it("on Safari a visible video whose size is not known yet still goes first", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  for (const { video } of at(0))
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  void window.__player!.seek(3.5);
+  expect(at(0).map(({ video }) => video.readyState)).toEqual([1, 1]);
+  await Promise.resolve();
+  expect(loading(4)).toEqual([false, false]);
+});
+
+it("on Safari the next clip on a playing track loads once the one on screen has painted", async () => {
+  const onTrack = (start: number) =>
+    `<video data-start="${start}" data-duration="2" data-playback-start="1" data-track-index="7" ` +
+    `src="/cut-${start}.mp4" muted></video>`;
+  // The four later clips take every place in the line, so only the track's next one can start.
+  const { at, loading, paint } = safariFilm([0, 2.2, 2.3], onTrack(2) + onTrack(4));
+  paint(0);
+  window.__player!.play();
+  void window.__player!.seek(2.1, { keepPlaying: true });
+  for (const clip of at(2)) clip.finishLoad();
+  for (const clip of at(2)) clip.land();
+  await Promise.resolve();
+  expect(loading(4)).toEqual([false]);
+  paint(0);
+  paint(2);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true]));
 });
