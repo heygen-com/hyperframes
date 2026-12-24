@@ -271,7 +271,8 @@ export interface EngineConfig {
   // ── Runtime ──────────────────────────────────────────────────────────
   /**
    * Whether errors and log lines about the open page name the files behind them. When false they count them or cut their
-   * addresses; `ownerFilesOf(error)` has their paths either way. Errors and lines from before the page opens are not covered.
+   * addresses; `ownerFilesOf(error)` has their paths either way. Not covered: names or relative paths the page prints without
+   * an address, errors and lines from before the page opens, audio mix errors, and the engine's own exported file server.
    *
    * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
    */
