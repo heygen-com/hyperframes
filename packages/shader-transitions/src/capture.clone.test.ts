@@ -42,6 +42,30 @@ describe("forceSceneVisibleInClone", () => {
     expect(getComputedStyle(scene).display).toBe(display);
   });
 
+  it.each([
+    ["display:", "block"],
+    ["display:flex", "flex"],
+  ])("lays out a timed clip inside the scene hidden the same way (mark %s)", (mark, display) => {
+    document.body.innerHTML = `<div id="scene" data-start="0"><h1 data-start="0" data-hf-clip-hidden="${mark}" style="visibility: hidden; display: none">Title</h1></div>`;
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    const title = scene.querySelector("h1") as HTMLElement;
+    expect(getComputedStyle(title).display).toBe(display);
+    expect(getComputedStyle(title).visibility).toBe("visible");
+  });
+
+  it("keeps a timed clip the author hid out of the picture", () => {
+    document.body.innerHTML =
+      '<div id="scene" data-start="0"><h1 data-start="0" data-hidden data-hf-clip-hidden="display:" style="display: none">Title</h1></div>';
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene.querySelector("h1") as HTMLElement).display).toBe("none");
+  });
+
   it("keeps a scene the author hid out of the picture", () => {
     document.body.innerHTML =
       '<div id="scene" data-start="5" data-hidden data-hf-clip-hidden="display:" style="display: none"></div>';

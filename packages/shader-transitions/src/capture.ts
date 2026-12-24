@@ -4,7 +4,7 @@ import {
   markCaptured,
   type HtmlInCanvasForm,
 } from "@hyperframes/core/html-in-canvas";
-import { revealClip, revealClipCopy } from "@hyperframes/core/runtime/clip-reveal";
+import { revealClipCopy } from "@hyperframes/core/runtime/clip-reveal";
 import html2canvas from "html2canvas";
 import { DEFAULT_WIDTH, DEFAULT_HEIGHT } from "./webgl.js";
 
@@ -59,7 +59,9 @@ export interface CaptureSceneOptions {
 function showSceneAndClips(scene: HTMLElement): void {
   scene.style.opacity = "1";
   revealClipCopy(scene, "important");
-  scene.querySelectorAll<HTMLElement>("[data-start]").forEach((el) => revealClip(el, "important"));
+  scene
+    .querySelectorAll<HTMLElement>("[data-start]")
+    .forEach((el) => revealClipCopy(el, "important"));
 }
 
 export function forceSceneVisibleInClone(source: HTMLElement, cloneDoc: Document): void {

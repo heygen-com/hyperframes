@@ -21,7 +21,6 @@ export function revealClip(el: Element & ElementCSSInlineStyle, priority = ""): 
 
 const DISPLAY_MARK = "display:";
 
-/** Notes on a clip's mark the inline display that the visibility pass replaced with none, for copies of the clip. */
 export function markHiddenByDisplay(el: Element, display: string, priority: string): void {
   const mark = `${DISPLAY_MARK}${display}${priority && ` !${priority}`}`;
   if (el.getAttribute(CLIP_HIDDEN_ATTR) !== mark) el.setAttribute(CLIP_HIDDEN_ATTR, mark);
