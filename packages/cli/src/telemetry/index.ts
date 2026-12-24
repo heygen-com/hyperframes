@@ -3,8 +3,7 @@ export {
   trackEvent,
   flush,
   flushSync,
-  sendKeptEvents,
-  dropKeptEvents,
+  sendWhileRunning,
   shouldTrack,
   showTelemetryNotice,
 } from "./client.js";

@@ -1,5 +1,5 @@
 import { defineCommand } from "../utils/defineCommand.js";
-import { trackEvent, flushSync, hasShownTelemetryNotice } from "../telemetry/client.js";
+import { trackEvent, sendThenExit, hasShownTelemetryNotice } from "../telemetry/client.js";
 import { SKILL_SLUG } from "../telemetry/skill.js";
 
 // Skill-usage telemetry endpoint. A skill reports its own invocation/outcome —
@@ -55,7 +55,7 @@ export default defineCommand({
         props["outcome"] = args.outcome;
       }
       trackEvent(event, props);
-      flushSync();
+      await sendThenExit();
     } catch {
       // swallow — telemetry must never surface a non-zero exit to the caller
     }
