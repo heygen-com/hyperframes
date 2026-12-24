@@ -1068,6 +1068,8 @@ function audioSpanOf(
 
 const formatSeconds = (t: number) => (Number.isFinite(t) ? String(Number(t.toFixed(2))) : "end");
 
+const AUDIO_ROUNDING_TOLERANCE_SECONDS = 0.0021;
+
 function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): HyperframeLintFinding[] {
   const findings: HyperframeLintFinding[] = [];
   const tracks = collectMainTimelineAudio(projectDir, rootHtml);
@@ -1076,7 +1078,11 @@ function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): Hyperfr
       const a = tracks[i]!;
       const b = tracks[j]!;
       if (a.trackIndex !== b.trackIndex) continue;
-      if (spansOverlap(a.start, a.end, b.start, b.end)) {
+      const shared = Math.min(a.end, b.end) - Math.max(a.start, b.start);
+      if (
+        spansOverlap(a.start, a.end, b.start, b.end) &&
+        shared > AUDIO_ROUNDING_TOLERANCE_SECONDS
+      ) {
         findings.push({
           code: "duplicate_audio_track",
           severity: "warning",
