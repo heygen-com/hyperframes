@@ -3377,11 +3377,26 @@ export function initSandboxRuntimeModular(): void {
   const armedBy = new WeakMap<HTMLMediaElement, HTMLMediaElement>();
   const armedFrom = new WeakSet<HTMLMediaElement>();
   const approachingMedia = new WeakSet<HTMLMediaElement>();
-  const prepareInWindow = (el: HTMLMediaElement) =>
+  const hidingNotPainted = new WeakSet<HTMLMediaElement>();
+  const prepareInWindow = (el: HTMLMediaElement) => {
+    if (hidingNotPainted.has(el)) return;
     prepareUpcomingMedia(
       el,
       () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),
     );
+  };
+  // A video moved in the step that hides it can show the picture it moves to: the screen gets that before the hiding.
+  const prepareOnceHidingIsPainted = (el: HTMLVideoElement) => {
+    if (!loadsAhead) return;
+    hidingNotPainted.add(el);
+    const prepare = () => {
+      // A jump under way may be landing on it.
+      if (previewSeek?.time !== undefined) return void requestAnimationFrame(prepare);
+      hidingNotPainted.delete(el);
+      if (approachingMedia.has(el)) prepareInWindow(el);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(prepare));
+  };
   // An untracked clip (NaN) shares a track with nothing, as in the timeline payload.
   const hostOf = (el: Element) => el.parentElement?.closest("[data-composition-id]");
   // Clips due soon fetch a few at a time, earliest first: a fast cut sequence has dozens inside the
@@ -3804,6 +3819,8 @@ export function initSandboxRuntimeModular(): void {
           revealedByPlayback.push(rawNode);
         shownVideos.add(rawNode);
       }
+      if (!isVisibleNow && isVideoElement(rawNode) && visibilityDecided.get(rawNode))
+        prepareOnceHidingIsPainted(rawNode);
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
