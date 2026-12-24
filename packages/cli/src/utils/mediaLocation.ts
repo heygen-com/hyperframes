@@ -28,6 +28,19 @@ const PICTURE_BRANDS = new Set([
   "avis",
 ]);
 const FILM_STARTS = new Set(["ftyp", "moov", "mdat"]);
+const FILM_BOXES = new Set([
+  "moov",
+  "moof",
+  "mdat",
+  "udta",
+  "meta",
+  "uuid",
+  "free",
+  "skip",
+  "wide",
+]);
+const INDEX_BOXES = new Set(["moov", "udta", "meta"]);
+const SEQUENCE_BOXES = new Set(["moov", "udta"]);
 const WORD_STARTS = new Set(["wide", "free", "skip"]);
 const TYPE_BYTES: Record<number, number> = {
   1: 1,
@@ -48,6 +61,8 @@ const EXIF_TABLE = 0x8769;
 const FREE = Uint8Array.from("free", (letter) => letter.charCodeAt(0));
 const PNG_START = "\x89PNG\r\n\x1a\n";
 const EXIF_MARK = "Exif\0\0";
+const XMP_MARK = "http://ns.adobe.com/xap/1.0/\0";
+const SAMSUNG_FILM = "MotionPhoto_Data";
 const HEADERS = ["II*\0", "MM\0*"];
 
 class Unreadable extends Error {}
@@ -133,21 +148,57 @@ function startsFilm(start: string): boolean {
   return FILM_STARTS.has(kind) || (WORD_STARTS.has(kind) && start.startsWith("\0"));
 }
 
-/** Every note stands in a segment before the picture itself. */
+/** Every note stands in a segment before the picture itself; a motion photo's film stands behind it. */
 // fallow-ignore-next-line complexity
 function inJpeg(look: Look) {
+  let film: number | undefined;
   for (let at = 2; at + 4 <= look.size; ) {
-    const head = look.load(at, Math.min(at + 10, look.size));
+    const head = look.load(at, Math.min(at + 4 + XMP_MARK.length, look.size));
     // Readers skip fill bytes, and stray ones, up to the next segment.
     if (head[0] !== 0xff || head[1] === 0xff || head[1] === 0) {
       at += 1;
       continue;
     }
-    if (head[1] === 0xda || head[1] === 0xd9) return;
+    if (head[1] === 0xda || head[1] === 0xd9) break;
     const end = at + 2 + viewOf(head).getUint16(2);
     if (end > look.size) throw new Unreadable();
     if (head[1] === 0xe1 && textAt(head, 4, 6) === EXIF_MARK) inExif(look, at + 4, end);
+    if (head[1] === 0xe1 && textAt(head, 4, XMP_MARK.length) === XMP_MARK)
+      film ??= filmLength(new TextDecoder("latin1").decode(look.load(at + 4, end)));
     at = end;
+  }
+  const start = film ? look.size - film : samsungFilm(look);
+  if (start === undefined && film === undefined) return;
+  if (!start || textAt(look.load(start, start + 8), 4, 4) !== "ftyp") throw new Unreadable();
+  inFilm(look, start);
+}
+
+/** How far before the end of the file a motion photo's film starts; 0 when its note does not say. */
+function filmLength(xmp: string): number | undefined {
+  const item = xmp
+    .split("<rdf:li")
+    .find((part) => /Semantic\s*(?:=\s*["']|>)\s*MotionPhoto\b/.test(part));
+  const length =
+    /:Length\s*(?:=\s*["']|>)\s*(\d+)/.exec(item ?? "") ??
+    /MicroVideoOffset\s*(?:=\s*["']|>)\s*(\d+)/.exec(xmp);
+  if (length) return Number(length[1]);
+  return item || /(?:MotionPhoto|MicroVideo)\s*(?:=\s*["']|>)\s*1/.test(xmp) ? 0 : undefined;
+}
+
+/** Older Samsung phones list the film at the very end: how far before the list it starts, behind its name. */
+function samsungFilm(look: Look): number | undefined {
+  if (look.size < 20) return;
+  const tail = look.load(look.size - 8, look.size);
+  if (textAt(tail, 4, 4) !== "SEFT") return;
+  const list = look.size - 8 - viewOf(tail).getUint32(0, true);
+  const directory = look.load(list, look.size - 8);
+  if (textAt(directory, 0, 4) !== "SEFH") throw new Unreadable();
+  const entries = viewOf(directory);
+  for (let at = 12; at + 12 <= entries.byteLength; at += 12) {
+    const part = list - entries.getUint32(at + 4, true);
+    const name = part + 8;
+    const head = look.load(part, name + SAMSUNG_FILM.length);
+    if (textAt(head, 8, SAMSUNG_FILM.length) === SAMSUNG_FILM) return name + SAMSUNG_FILM.length;
   }
 }
 
@@ -196,13 +247,12 @@ function inWebp(look: Look) {
 }
 
 function inHeic(look: Look) {
-  for (let at = 0, count = 0; at + 8 <= look.size; count += 1) {
-    const box = topBox(look, at);
-    if (count >= MAX_TOP_BOXES) throw new Unreadable();
+  for (const box of topBoxes(look)) {
     if (box.kind === "meta") inHeicIndex(look, box);
+    if (box.kind === "mpvd") inFilm(look, box.body, box.end);
     // A sequence of pictures is a film as well.
-    if (box.kind === "moov") inList(look, look.load(box.start, box.end), box.start, box, 0);
-    at = box.end;
+    if (SEQUENCE_BOXES.has(box.kind))
+      inList(look, look.load(box.start, box.end), box.start, box, 0);
   }
 }
 
@@ -355,18 +405,29 @@ function boxAt(data: Uint8Array, at: number, base: number, end: number): Box {
 const topBox = (look: Look, at: number) =>
   boxAt(look.load(at, Math.min(at + 16, look.size)), 0, at, look.size);
 
-/** Only the index is read, never the picture or sound. */
-function inFilm(look: Look) {
+/** Only the index is read, never the picture or sound. `from`, `end`: where it stands behind a photo. */
+function inFilm(look: Look, from = 0, end?: number) {
+  for (const box of topBoxes(look, from, end)) {
+    if (INDEX_BOXES.has(box.kind)) inList(look, look.load(box.start, box.end), box.start, box, 0);
+  }
+}
+
+function* topBoxes(look: Look, from = 0, end?: number): Generator<Box> {
   let indexed = false;
-  for (let at = 0, count = 0; at + 8 <= look.size; count += 1) {
-    const box = topBox(look, at);
-    if (indexed && box.kind === "moof") return;
+  for (let at = from, count = 0; at + 8 <= (end ?? look.size); count += 1) {
+    if (indexed && filmEnds(look, at, from > 0 && end === undefined)) return;
     if (count >= MAX_TOP_BOXES) throw new Unreadable();
-    if (box.kind === "moov" || box.kind === "udta" || box.kind === "meta")
-      inList(look, look.load(box.start, box.end), box.start, box, 0);
+    const box = topBox(look, at);
+    yield box;
     indexed ||= box.kind === "moov";
     at = box.end;
   }
+}
+
+/** Pieces hold no location. Behind a film in a JPEG stands the phone's own list, not boxes. */
+function filmEnds(look: Look, at: number, inJpeg: boolean): boolean {
+  const kind = textAt(look.load(at, at + 8), 4, 4);
+  return kind === "moof" || (inJpeg && !FILM_BOXES.has(kind));
 }
 
 function inList(look: Look, data: Uint8Array, base: number, list: Box, depth: number) {
