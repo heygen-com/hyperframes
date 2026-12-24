@@ -17,12 +17,11 @@ export async function captureArtifactRevision(projectDir: string) {
     SAY_SO_AFTER_MS,
   );
   try {
-    const left = await withOwner(
-      projectDir,
-      (owner) => owner.checkpoint(),
-      OUTLASTS_THE_READER,
-    ).catch(unlessAnotherProcessKeepsTheHistory);
-    await readersRestWhileThisRuns(projectDir, historyDeps.historyRoot).catch(() => undefined);
+    const left = await withOwner(projectDir, (owner) => owner.checkpoint(), OUTLASTS_THE_READER)
+      .catch(unlessAnotherProcessKeepsTheHistory)
+      .finally(() =>
+        readersRestWhileThisRuns(projectDir, historyDeps.historyRoot).catch(() => undefined),
+      );
     return await beginArtifactCapture(projectDir, historyDeps.historyRoot, left ?? []);
   } finally {
     clearTimeout(notice);

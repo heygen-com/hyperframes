@@ -23,7 +23,7 @@ import {
   openProjectHistory,
   type StudioApiAdapter,
 } from "@hyperframes/studio-server";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import {
@@ -41,10 +41,9 @@ const roots: string[] = [];
 const originalRoot = historyDeps.historyRoot;
 const originalFindServer = historyDeps.findServer;
 const originalStartLeftReader = historyDeps.startLeftReader;
-// In CI no command leaves a reader. Set here, or this process would count as a command until the file ends.
-beforeEach(() => void vi.stubEnv("CI", "1"));
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   historyDeps.historyRoot = originalRoot;
   historyDeps.findServer = originalFindServer;
   historyDeps.startLeftReader = originalStartLeftReader;
@@ -164,35 +163,34 @@ it("rests until every command that left files is over, also when one that began 
   await reading;
   expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
 });
-it.skipIf(process.platform === "win32")(
-  "counts a command that leaves no file, until it is over",
-  async () => {
+it.skipIf(process.platform === "win32").each(["", "1"])(
+  "counts a command that leaves no file until it is over, with CI=%j",
+  async (ci) => {
+    vi.stubEnv("CI", ci);
     const f = await leftFilm({});
-    vi.stubEnv("CI", "");
-    vi.stubEnv("HYPERFRAMES_NO_WARM_CHECK", "");
-    const atExit = process.listeners("exit");
-    expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
     const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
     expect(f.asked).toEqual([]);
-    expect(commandsStillRun(home)()).toBe(true);
-    const added = process.listeners("exit").filter((listener) => !atExit.includes(listener));
-    for (const listener of added) {
-      process.off("exit", listener);
-      listener(0);
-    }
+    expect(readdirSync(join(home, "commands"))).toEqual([String(process.pid)]);
     expect(commandsStillRun(home)()).toBe(false);
+    process.listeners("exit").at(-1)!(0);
+    expect(readdirSync(join(home, "commands"))).toEqual([]);
   },
 );
 it.skipIf(process.platform === "win32")(
-  "does not take another process under a killed command's number for that command",
+  "knows a running command from another shell, and not another process under its number",
   async () => {
     const f = await leftFilm({});
     const home = (await recordedHistoryDir(f.dir, historyDeps.historyRoot))!;
     const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
     onTestFinished(() => void other.kill());
-    commandStarts(home, other.pid);
-    expect(commandsStillRun(home)()).toBe(true);
+    vi.stubEnv("TZ", "America/New_York");
     const file = join(home, "commands", String(other.pid));
+    // As on macOS, where the answer is the printed start time.
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    commandStarts(home, other.pid);
+    vi.stubEnv("TZ", "Asia/Tokyo");
+    expect(readFileSync(file, "utf8")).toContain("posix:");
+    expect(commandsStillRun(home)()).toBe(true);
     writeFileSync(file, `${readFileSync(file, "utf8")}0`);
     expect(commandsStillRun(home)()).toBe(false);
     commandStarts(home)();

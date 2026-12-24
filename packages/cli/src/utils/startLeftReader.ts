@@ -12,12 +12,18 @@ const commandsAt = (home: string) => join(home, "commands");
 const asked = new Set<string>();
 const registered = new Set<string>();
 
-// On Windows the look at a process would start one.
+// `ps` prints times by the caller's zone and language. On Windows the look at a process would start one.
 const lookUp = (pid: string) =>
-  process.platform === "win32" ? null : processIdentity(Number(pid));
+  process.platform === "win32"
+    ? null
+    : processIdentity(Number(pid), { ...process.env, LC_ALL: "C", TZ: "UTC" });
 
 /** Whether the command that wrote the file runs, not another process under its number. Unknown counts as yes. */
-function isRunning(home: string, pid: string, identityOf: typeof lookUp = lookUp): boolean {
+function isRunning(
+  home: string,
+  pid: string,
+  identityOf: (pid: string, written: string) => string | null = lookUp,
+): boolean {
   if (!(Number(pid) > 0) || !alive(Number(pid))) return false;
   let written = "";
   try {
@@ -25,7 +31,7 @@ function isRunning(home: string, pid: string, identityOf: typeof lookUp = lookUp
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
   }
-  const now = written && identityOf(pid);
+  const now = written && identityOf(pid, written);
   return !now || now === written;
 }
 
@@ -40,16 +46,19 @@ export function commandStarts(home: string, pid = process.pid): () => void {
   return () => rmSync(file, { force: true });
 }
 
-/** Looks each process up once: outside Linux a look starts `ps`, and the reader asks four times a second. */
+/** Whether any but this one runs. Each is looked up once: outside Linux a look starts `ps`. */
 export function commandsStillRun(home: string): () => boolean {
   const known = new Map<string, string | null>();
-  const identityOf = (pid: string) => {
-    if (!known.has(pid)) known.set(pid, lookUp(pid));
-    return known.get(pid)!;
+  const identityOf = (pid: string, written: string) => {
+    const key = `${pid} ${written}`;
+    if (!known.has(key)) known.set(key, lookUp(pid));
+    return known.get(key)!;
   };
   return () => {
     try {
-      return readdirSync(commandsAt(home)).some((pid) => isRunning(home, pid, identityOf));
+      return readdirSync(commandsAt(home)).some(
+        (pid) => pid !== String(process.pid) && isRunning(home, pid, identityOf),
+      );
     } catch {
       return false;
     }
@@ -66,7 +75,7 @@ export async function readersRestWhileThisRuns(
   projectDir: string,
   historyRoot: string,
 ): Promise<void> {
-  if (!mayLeaveReader()) return;
+  if (process.platform === "win32") return;
   const home = await recordedHistoryDir(projectDir, historyRoot);
   if (!home || registered.has(home)) return;
   registered.add(home);
