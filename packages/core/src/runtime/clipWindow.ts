@@ -1,5 +1,5 @@
 import { sameInstant } from "../clipFacts";
-import { exportClipWindow } from "../inline-scripts/parityContract";
+import { exportClipWindow, snapTimeToFrameBoundary } from "../inline-scripts/parityContract";
 
 export const hasClipStarted = (time: number, start: number) =>
   time >= start || sameInstant(time, start);
@@ -34,5 +34,7 @@ export const isClipOnScreenAt = (
   compositionDuration: number,
 ): boolean => {
   const snapped = exportClipWindow(start, end, fps);
-  return isClipVisibleAt(time, snapped.start, snapped.end, compositionDuration);
+  // The film's end is snapped like the clip's, or a last clip that ends with the film would end a hair before it.
+  const filmEnd = snapTimeToFrameBoundary(compositionDuration, fps);
+  return isClipVisibleAt(time, snapped.start, snapped.end, filmEnd);
 };
