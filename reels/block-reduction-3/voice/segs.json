@@ -1,0 +1,71 @@
+{
+ "take": "take.wav",
+ "len": 22.77,
+ "segs": [
+  [
+   "All of this...",
+   0.08,
+   0.691
+  ],
+  [
+   "is just",
+   0.839,
+   1.265
+  ],
+  [
+   "ONE block.",
+   1.423,
+   1.96
+  ],
+  [
+   "Watch.",
+   2.9,
+   3.27
+  ],
+  [
+   "Parallel paths add.",
+   3.57,
+   5.0
+  ],
+  [
+   "Slide the takeoff point past that block,",
+   5.3,
+   7.79
+  ],
+  [
+   "and H1 gets divided by G3 plus G4.",
+   8.05,
+   10.84
+  ],
+  [
+   "The inner loop closes around G2 and that block.",
+   11.14,
+   14.07
+  ],
+  [
+   "Series with G1.",
+   14.37,
+   15.4
+  ],
+  [
+   "The outer loop closes with H1 over G3 plus G4.",
+   15.7,
+   19.17
+  ],
+  [
+   "Six blocks.",
+   19.52,
+   20.24
+  ],
+  [
+   "Five moves.",
+   20.61,
+   21.43
+  ],
+  [
+   "One transfer function.",
+   21.74,
+   22.72
+  ]
+ ]
+}
