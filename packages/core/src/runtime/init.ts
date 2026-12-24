@@ -6964,7 +6964,6 @@ export function initSandboxRuntimeModular(): void {
     return hold.gaveUp;
   };
 
-  // A clip whose file was let go and never asked for again: no data comes until something asks.
   const loadIfLetGo = (el: HTMLMediaElement): void => {
     const hold = holdsWithoutData.get(el);
     if (!hold || hold.askedToLoad || el.readyState > 0) return;
