@@ -49,6 +49,7 @@ import {
   isMemoryExhaustionError,
   isTransientBrowserError,
   PageNotReadyError,
+  pageText,
   probeBeginFrameLiveness,
   resolveProjectRelativeSrc,
   videoAudioId,
@@ -1160,7 +1161,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
         for (const line of probeSession.browserConsoleBuffer) {
           if (/\[Browser:ERROR\]|\[Browser:PAGEERROR\]|404|net::ERR_/i.test(line)) {
-            diagnostics.push(`Browser: ${line}`);
+            diagnostics.push(`Browser: ${pageText(cfg, line)}`);
           }
         }
       }

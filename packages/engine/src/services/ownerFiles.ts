@@ -1,0 +1,48 @@
+const OWNER_FILES = Symbol.for("hyperframes.ownerFiles");
+const MAX_FILES = 3;
+const MAX_CAUSES = 8;
+/** The folders of the page's server that hold what the render wrote, not a project file. */
+export const RENDER_FOLDERS = {
+  remoteMedia: "_remote_media",
+  animatedGif: "_animated_gif",
+  heifImages: "_heif_images",
+  runtimeAudio: "__hf_runtime_audio",
+  videoFrames: "__hyperframes_video_frames",
+  injectedFrames: "__hyperframes_video_frames__",
+} as const;
+const renderFolders: ReadonlySet<string> = new Set(Object.values(RENDER_FOLDERS));
+
+/** The project path of a file the page's own server sent, or undefined: no other address, inline file or folder has one, nor a copy the render made. */
+function projectPath(source: string, pageOrigin: string): string | undefined {
+  if (!URL.canParse(source)) return undefined;
+  const url = new URL(source);
+  if (!/^https?:$/.test(url.protocol) || url.origin !== pageOrigin) return undefined;
+  try {
+    const path = decodeURIComponent(url.pathname.slice(1));
+    return path === "" || renderFolders.has(path.split("/", 1)[0] ?? "") ? undefined : path;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Keeps the project files behind `error` beside it. Not enumerable, so nothing that prints the error prints them. */
+export function withOwnerFiles<E extends Error>(
+  error: E,
+  sources: readonly string[],
+  pageOrigin: string,
+): E {
+  const paths = sources.flatMap((source) => projectPath(source, pageOrigin) ?? []);
+  const files = [...new Set(paths)].slice(0, MAX_FILES);
+  return Object.defineProperty(error, OWNER_FILES, { value: files });
+}
+
+/** Up to three project paths of the files that stopped a render, from `error` or what caused it. For its owner, not for logs. */
+export function ownerFilesOf(error: unknown): string[] {
+  let current = error;
+  for (let depth = 0; depth < MAX_CAUSES && current instanceof Error; depth++) {
+    const files: unknown = Reflect.get(current, OWNER_FILES);
+    if (Array.isArray(files) && files.length > 0) return [...files];
+    current = current.cause;
+  }
+  return [];
+}

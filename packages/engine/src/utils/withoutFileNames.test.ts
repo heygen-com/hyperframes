@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { pageText, urlsIn, withoutFileNames } from "./withoutFileNames.js";
+
+describe("withoutFileNames", () => {
+  it.each([
+    [
+      "GET http://127.0.0.1:9/art/logo.png resource=image",
+      "GET http://127.0.0.1:9/….png resource=image",
+    ],
+    ["(https://cdn.test/a/b.js:12:3).", "(https://cdn.test/….js:12:3)."],
+    ["'http://h.test/don't%20(1).mp4'", "'http://h.test/….mp4'"],
+    ["http://h.test/photo(1).png, http://h.test/plain", "http://h.test/….png, http://h.test/…"],
+    ["HTTP://h.test/art/Logo.PNG", "HTTP://h.test/….PNG"],
+    ["see file:///home/me/film/index.html", "see file:///….html"],
+    ["http://h.test/?id=7&token=hidden", "http://h.test/…"],
+    ["http://h.test/a.png?token=hidden", "http://h.test/….png"],
+    ["http://h.test?token=hidden", "http://h.test?…"],
+    [
+      "at http://127.0.0.1:9 and http://127.0.0.1:9/",
+      "at http://127.0.0.1:9 and http://127.0.0.1:9/",
+    ],
+    ["no address here: 3 images", "no address here: 3 images"],
+  ])("%j becomes %j", (text, expected) => {
+    expect(withoutFileNames(text)).toBe(expected);
+    expect(pageText({ fileNamesInErrors: false }, text)).toBe(expected);
+    expect(pageText({}, text)).toBe(text);
+  });
+
+  it("finds the address of a script without its position", () => {
+    const text =
+      "Error: x [thrown at: at init (http://h.test/js/scene.js:12:5) <- http://h.test/b.js:1]";
+    expect(urlsIn(text)).toEqual(["http://h.test/js/scene.js", "http://h.test/b.js"]);
+  });
+
+  it("reads a long run of punctuation once, not once per character", () => {
+    // Guards the render process from a page that prints one long line: 2.8 s for this one when it was read again each time.
+    const text = `http://h.test/${".:1".repeat(400_000)}x`;
+    const started = performance.now();
+    expect(withoutFileNames(text)).toBe("http://h.test/…");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});

@@ -23,6 +23,7 @@ import {
   runFfmpeg,
   renameWithRetry,
   urlInputArgs,
+  RENDER_FOLDERS,
 } from "@hyperframes/engine";
 import {
   existingInAnyUnicodeForm,
@@ -32,7 +33,7 @@ import { isHttpUrl } from "../utils/urlDownloader.js";
 import { escapesAssetRoot, outsideAssetRefusal } from "../utils/paths.js";
 import { encoderFailureError } from "./render/encoderInterruption.js";
 
-const PREPARED_GIF_SUBDIR = "_animated_gif";
+const PREPARED_GIF_SUBDIR = RENDER_FOLDERS.animatedGif;
 const CACHE_SCHEMA = "hfgif-v1";
 
 export interface PreparedAnimatedGif {
