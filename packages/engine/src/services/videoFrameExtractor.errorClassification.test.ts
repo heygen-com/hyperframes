@@ -67,6 +67,15 @@ describe("an ffprobe the machine stops or cannot start", () => {
   const refusingToStart = (code: string) => () => {
     throw Object.assign(new Error(`spawn ${code}`), { code, syscall: "spawn" });
   };
+  const failingToStart = (code: string) => () => {
+    const syscall = "spawn /x/ffprobe";
+    const pipe = () => new EventEmitter();
+    const proc = Object.assign(new EventEmitter(), { stdout: pipe(), stderr: pipe() });
+    setImmediate(() =>
+      proc.emit("error", Object.assign(new Error(`${syscall} ${code}`), { code, syscall })),
+    );
+    return proc;
+  };
 
   afterEach(() => {
     vi.doUnmock("child_process");
@@ -77,7 +86,7 @@ describe("an ffprobe the machine stops or cannot start", () => {
   it.each([
     ["SIGKILL", endingWith(null, "SIGKILL")],
     ["SIGTERM", endingWith(null, "SIGTERM")],
-    ["EAGAIN", refusingToStart("EAGAIN")],
+    ["EAGAIN", failingToStart("EAGAIN")],
     ["ENOMEM", refusingToStart("ENOMEM")],
     ["EBUSY", refusingToStart("EBUSY")],
   ])("is an interruption to try again: %s", async (_, spawn) => {
@@ -94,6 +103,13 @@ describe("an ffprobe the machine stops or cannot start", () => {
   ])("stays the file's fault: %s", async (_, spawn) => {
     const { classified } = await probeWith(spawn);
     expect(classified).toMatchObject({ kind: "invalid_media", retryable: false });
+  });
+
+  // Guards an ffprobe that may not be run: that is a broken setup, and every try meets it.
+  it("ends for good when ffprobe may not be run", async () => {
+    const { error, classified } = await probeWith(failingToStart("EACCES"));
+    expect(error).toMatchObject({ code: "EACCES" });
+    expect(classified.retryable).toBe(false);
   });
 });
 
