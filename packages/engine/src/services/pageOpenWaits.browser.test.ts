@@ -4,8 +4,10 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "./__fixtures__/loopback.js";
+import type { EngineConfig } from "../config.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
 import {
   type CaptureSession,
@@ -13,6 +15,7 @@ import {
   createCaptureSession,
   initializeSession,
 } from "./frameCapture.js";
+import { ownerFilesOf } from "./ownerFiles.js";
 
 const chromePath = resolveHeadlessShellPath();
 const hasBrowser = chromePath !== undefined && spawnSync(chromePath, ["--version"]).status === 0;
@@ -45,13 +48,13 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
   // Held open for the whole file: the pool closes a browser when its last session ends, so every case
   // would otherwise start Chrome again.
   let keepsBrowser: CaptureSession | undefined;
-  const newSession = () =>
+  const newSession = (config: Partial<EngineConfig> = {}) =>
     createCaptureSession(
       origin,
       outputDir,
       { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
       null,
-      { forceScreenshot: true, enableBrowserPool: true, playerReadyTimeout: READY_MS },
+      { forceScreenshot: true, enableBrowserPool: true, playerReadyTimeout: READY_MS, ...config },
     );
 
   beforeAll(async () => {
@@ -84,9 +87,9 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
   });
 
-  async function open(page: string, read = "undefined") {
+  async function open(page: string, read = "undefined", config?: Partial<EngineConfig>) {
     html = page;
-    const session = await newSession();
+    const session = await newSession(config);
     try {
       await initializeSession(session);
       return { warnings: session.warnings, read: await session.page.evaluate(read) };
@@ -126,6 +129,45 @@ describe.skipIf(!hasBrowser)("a page that never answers one of the waits before 
         name: "PageNotReadyError",
         message: `${what} didn't load, so the export stopped.`,
       });
+    },
+    60_000,
+  );
+
+  // fails without the fix: the names were only in the text, which a host may have to log.
+  it.each([
+    [
+      "a font",
+      film(slowFont("Never Font", "/never.woff2"), image),
+      "The font the page waits for didn't load, so the export stopped.",
+      ["never.woff2"],
+    ],
+    [
+      "a picture",
+      film(neverDecodes, `<img src="/art/picture.gif">`),
+      "A picture didn't load, so the export stopped.",
+      ["art/picture.gif"],
+    ],
+    [
+      "late files",
+      film("", `<img src="/never.png?key=hidden"><video src="/half.mp4"></video>`),
+      "A file didn't load, so the export stopped. Still missing: 1 image.",
+      ["never.png"],
+    ],
+  ])(
+    "does not name %s when file names are off, and has the project paths beside the text",
+    async (_name, page, message, files) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const stopped = await open(page, undefined, { fileNamesInErrors: false }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(stopped).toMatchObject({ name: "PageNotReadyError", message });
+        expect(ownerFilesOf(stopped)).toEqual(files);
+        expect(inspect(stopped)).not.toMatch(/Never Font|picture\.gif|never\.png/);
+      } finally {
+        warn.mockRestore();
+      }
     },
     60_000,
   );
