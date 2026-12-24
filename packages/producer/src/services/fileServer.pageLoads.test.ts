@@ -39,11 +39,16 @@ describe("createFileServer page loads", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
-  async function serve(): Promise<number> {
+  async function serve(options: { fileNamesInErrors?: boolean } = {}): Promise<number> {
     projectDir = mkdtempSync(join(tmpdir(), "hf-producer-page-loads-"));
     writeFileSync(join(projectDir, "index.html"), "<!doctype html><html><body>page</body></html>");
     writeFileSync(join(projectDir, "style.css"), "body{}");
-    server = await createFileServer({ projectDir, preHeadScripts: [], headScripts: [] });
+    server = await createFileServer({
+      projectDir,
+      preHeadScripts: [],
+      headScripts: [],
+      ...options,
+    });
     return server.port;
   }
 
@@ -100,6 +105,20 @@ describe("createFileServer page loads", () => {
       expect(warn.mock.calls.map(([line]) => line)).toEqual([
         "[FileServer] Refused /index.html: page load started by another origin",
         "[FileServer] Refused /index.html: the query carries sign-in return parameters",
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // fails without the fix: a refusal named the page whatever the host asked.
+  it("logs a refusal without the path when file names are off", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const port = await serve({ fileNamesInErrors: false });
+      await get(port, "/index.html", from("cross-site", "document"));
+      expect(warn.mock.calls).toEqual([
+        ["[FileServer] Refused a project file: page load started by another origin"],
       ]);
     } finally {
       warn.mockRestore();

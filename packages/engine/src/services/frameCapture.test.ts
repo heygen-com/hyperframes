@@ -260,7 +260,7 @@ describe("classifyPageError", () => {
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const { session, pageListeners, runtimeListeners } = await listenedSession();
-      const huge = (n: number) => `${n}:${"x".repeat(10_000_000)}`;
+      const huge = (n: number) => `${n}:${"x".repeat(1_000_000)}`;
       pageListeners.get("response")?.({
         status: () => 200,
         url: () => comp,

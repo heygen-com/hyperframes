@@ -3,7 +3,8 @@ import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 /** To whitespace or a character a URL always escapes: brackets and single quotes can be part of a file's name. */
 const URL_IN_TEXT = /\b(?:https?|file):\/\/[^\s"<>`]+/gi;
 const SITE = /^[a-z]+:\/\/[^/?#]*\//i;
-const EXTENSION = /\.[a-z0-9]{1,5}$/i;
+/** A site icon keeps its name: every site has one, and a reader of these lines ignores a missing one by it. */
+const SHOWN_END = /(?:\/favicon)?\.[a-z0-9]{1,5}$/i;
 
 /** Where the URL ends: before the sentence's punctuation and a script's `:line:column`. */
 function endOfUrl(match: string): number {
@@ -26,7 +27,7 @@ export function withoutFileNames(text: string): string {
     const end = Math.max(endOfUrl(match), site.length);
     const path = match.slice(site.length, end).replace(/[?#].*/, "");
     const shown =
-      path === "" && end > site.length ? "…" : path && `…${EXTENSION.exec(path)?.[0] ?? ""}`;
+      path === "" && end > site.length ? "…" : path && `…${SHOWN_END.exec(`/${path}`)?.[0] ?? ""}`;
     return `${site}${shown}${match.slice(end)}`;
   });
 }
@@ -38,3 +39,14 @@ export const urlsIn = (text: string): string[] =>
 /** Page text as an error may show it: without file names when the host turned them off. */
 export const pageText = (config: Partial<EngineConfig> | undefined, text: string): string =>
   (config?.fileNamesInErrors ?? DEFAULT_CONFIG.fileNamesInErrors) ? text : withoutFileNames(text);
+
+export function withoutFileNamesDeep(value: unknown): unknown {
+  if (typeof value === "string") return withoutFileNames(value);
+  if (Array.isArray(value)) return value.map(withoutFileNamesDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, withoutFileNamesDeep(item)]),
+    );
+  }
+  return value;
+}
