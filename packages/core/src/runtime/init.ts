@@ -3392,9 +3392,11 @@ export function initSandboxRuntimeModular(): void {
   // Moved in the step that hides it, a video can show its new picture before the screen gets the hiding.
   const prepareOnceHidingIsPainted = (el: HTMLVideoElement) => {
     if (!loadsAhead || window.__HF_EXPORT_RENDER_SEEK_CONFIG) return;
+    if (document.visibilityState === "hidden") return;
     const hiding = {};
     hidingNotPainted.set(el, hiding);
     const prepare = () => {
+      document.removeEventListener("visibilitychange", prepare);
       if (hidingNotPainted.get(el) !== hiding) return;
       const mayBeLandedOn = !state.tornDown && previewSeek?.targetTime !== undefined;
       if (mayBeLandedOn) return void requestAnimationFrame(prepare);
@@ -3402,6 +3404,7 @@ export function initSandboxRuntimeModular(): void {
       if (approachingMedia.has(el)) prepareInWindow(el);
     };
     requestAnimationFrame(() => requestAnimationFrame(prepare));
+    document.addEventListener("visibilitychange", prepare);
   };
   // An untracked clip (NaN) shares a track with nothing, as in the timeline payload.
   const hostOf = (el: Element) => el.parentElement?.closest("[data-composition-id]");
