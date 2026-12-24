@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { win32 } from "node:path";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import {
   ensureBrowser,
@@ -341,6 +342,7 @@ async function chromeLaunchOutcome(
       return cannotStart(
         executablePath,
         `Windows refused to start the browser at ${executablePath} (spawn ${refusal}).`,
+        REFUSED_CHROME_ADVICE,
       );
     return { ...found, versionMajor: await windowsFileVersionMajor(executablePath) };
   }
@@ -358,21 +360,24 @@ async function chromeLaunchOutcome(
     return cannotStart(
       executablePath,
       `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
+      CHOOSE_CHROME,
     );
   }
 }
 
-function cannotStart(executablePath: string, detail: string): EnvironmentCheckOutcome {
+const CHOOSE_CHROME =
+  "Select a working Chrome/Chromium binary for this OS and architecture with " +
+  "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force";
+
+function cannotStart(path: string, detail: string, hint: string): EnvironmentCheckOutcome {
   return {
     name: "Chrome",
     ok: false,
     level: "error",
     title: "Chrome cannot start",
     detail,
-    hint:
-      "Select a working Chrome/Chromium binary for this OS and architecture with " +
-      "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force",
-    path: executablePath,
+    hint,
+    path,
   };
 }
 

@@ -9,6 +9,7 @@ import {
   resolveRenderBrowser,
   runEnvironmentChecks,
 } from "./preflight.js";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import * as manager from "./manager.js";
 import * as linuxDeps from "./linuxDeps.js";
 
@@ -292,6 +293,11 @@ describe("runEnvironmentChecks", () => {
         ok: true,
         versionMajor: 131,
       });
+      expect(runProcess).not.toHaveBeenCalledWith(
+        process.execPath,
+        ["--version"],
+        expect.anything(),
+      );
     });
 
     describe("with the pinned headless shell", () => {
@@ -320,6 +326,7 @@ describe("runEnvironmentChecks", () => {
             ok: false,
             title: "Chrome cannot start",
             detail: `Windows refused to start the browser at ${shell} (spawn ${code}).`,
+            hint: REFUSED_CHROME_ADVICE,
           });
         },
       );

@@ -150,6 +150,11 @@ export async function explainChromeExit(
     .join("\n");
 }
 
+export const REFUSED_CHROME_ADVICE =
+  "Windows Application Control or security software may be blocking it, or the computer may be out of memory. " +
+  "Close other apps and retry. If a policy blocks the file, allow that path or set HYPERFRAMES_BROWSER_PATH to a Chrome or Edge your policy allows; " +
+  "if the file is damaged, run `hyperframes browser ensure --force` to download it again.";
+
 /** The launch error, with the startup diagnosis appended; the original stays as `cause`. */
 export async function explainChromeLaunchFailure(
   error: unknown,
@@ -161,10 +166,7 @@ export async function explainChromeLaunchFailure(
   const { code, errno, syscall } = error as NodeJS.ErrnoException;
   if (code === "UNKNOWN" && syscall === "spawn")
     return new Error(
-      `Windows refused to start the browser${executablePath ? ` at ${executablePath}` : ""} (error ${errno ?? "unknown"}, spawn UNKNOWN). ` +
-        "Windows Application Control or security software may be blocking it, or the computer may be out of memory. " +
-        "Close other apps and retry. If a policy blocks the file, allow that path or set HYPERFRAMES_BROWSER_PATH to a Chrome or Edge your policy allows; " +
-        "if the file is damaged, run `hyperframes browser ensure --force` to download it again.",
+      `Windows refused to start the browser${executablePath ? ` at ${executablePath}` : ""} (error ${errno ?? "unknown"}, spawn UNKNOWN). ${REFUSED_CHROME_ADVICE}`,
       { cause: error },
     );
   if (!executablePath) return error;
