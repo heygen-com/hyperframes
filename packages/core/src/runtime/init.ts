@@ -28,6 +28,7 @@ import {
   giveBackWhenDue,
   preloadMedia,
   prefetchMedia,
+  hidingNotPainted,
   prepareUpcomingMedia,
   releaseMedia,
   isLongSource,
@@ -35,6 +36,7 @@ import {
   silentVideoSection,
   stopMediaDownload,
   wholeFileBuffered,
+  waitsForHidingToPaint,
 } from "./preloadMedia";
 import {
   heldByMedia,
@@ -50,11 +52,14 @@ import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek, HELD_VIDEO_ATTR } from "./previewSeek";
 import {
+  copyLeavingPicture,
   createPausedVideoFrames,
   createPausedPictures,
   createRevealBacking,
   getPausedVideoFrame,
   releasePausedVideoFrame,
+  type ReleasePicture,
+  reportsSeekedBeforePainting,
 } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
 import {
@@ -3409,11 +3414,30 @@ export function initSandboxRuntimeModular(): void {
   const armedBy = new WeakMap<HTMLMediaElement, HTMLMediaElement>();
   const armedFrom = new WeakSet<HTMLMediaElement>();
   const approachingMedia = new WeakSet<HTMLMediaElement>();
-  const prepareInWindow = (el: HTMLMediaElement) =>
+  const prepareInWindow = (el: HTMLMediaElement) => {
+    if (waitsForHidingToPaint(el)) return;
     prepareUpcomingMedia(
       el,
       () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),
     );
+  };
+  // Moved in the step that hides it, a video can show its new picture before the screen gets the hiding.
+  const prepareOnceHidingIsPainted = (el: HTMLVideoElement) => {
+    if (!loadsAhead || window.__HF_EXPORT_RENDER_SEEK_CONFIG) return;
+    if (document.visibilityState === "hidden") return;
+    const hiding = {};
+    hidingNotPainted.set(el, hiding);
+    const prepare = () => {
+      document.removeEventListener("visibilitychange", prepare);
+      if (hidingNotPainted.get(el) !== hiding) return;
+      const mayBeLandedOn = !state.tornDown && previewSeek?.targetTime !== undefined;
+      if (mayBeLandedOn) return void requestAnimationFrame(prepare);
+      hidingNotPainted.delete(el);
+      if (approachingMedia.has(el)) prepareInWindow(el);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(prepare));
+    document.addEventListener("visibilitychange", prepare);
+  };
   // An untracked clip (NaN) shares a track with nothing, as in the timeline payload.
   const hostOf = (el: Element) => el.parentElement?.closest("[data-composition-id]");
   // Clips due soon fetch a few at a time, earliest first: a fast cut sequence has dozens inside the
@@ -3847,6 +3871,10 @@ export function initSandboxRuntimeModular(): void {
           revealedByPlayback.push(rawNode);
         shownVideos.add(rawNode);
       }
+      if (!isVisibleNow && isVideoElement(rawNode) && visibilityDecided.get(rawNode)) {
+        prepareOnceHidingIsPainted(rawNode);
+        if (coversCuts() && clock.isPlaying()) leftByPlayback.push(copyLeavingPicture(rawNode));
+      }
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
@@ -3936,9 +3964,20 @@ export function initSandboxRuntimeModular(): void {
     if (stale.length > 0) syncTimedElementVisibility(currentTime, stale);
   };
 
-  const revealBacking = createRevealBacking();
+  const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
+  const revealBacking = createRevealBacking(
+    STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS,
+    () => bufferingFor.length > 0,
+  );
   runtimeCleanupCallbacks.push(revealBacking.clear);
   let revealedByPlayback: HTMLVideoElement[] = [];
+  let leftByPlayback: (ReleasePicture | null)[] = [];
+  const coversCuts = () =>
+    playerFrame &&
+    !studioPreview &&
+    reportsSeekedBeforePainting() &&
+    !state.nativeMediaSyncDisabled &&
+    !isExportRenderDrivingFrames();
 
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
   // visibility pass: every node costs 2 x (1 + ancestor depth) resolves, and
@@ -3952,9 +3991,12 @@ export function initSandboxRuntimeModular(): void {
   ) =>
     withTimingResolver(() => {
       revealedByPlayback = [];
+      leftByPlayback = [];
       applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds);
       revealBacking.sync();
-      if (revealedByPlayback.length > 0) backRevealedVideos(revealedByPlayback);
+      const left = leftByPlayback.filter((release) => release !== null);
+      if (revealedByPlayback.length > 0) backRevealedVideos(revealedByPlayback, left);
+      else for (const release of left) release();
     });
 
   // Images a seek to `time` would reveal undecoded: skipped with their hidden clip, or still loading.
@@ -5528,16 +5570,18 @@ export function initSandboxRuntimeModular(): void {
         .filter(isVideoElement),
     );
   };
-  const backRevealedVideos = (videos: HTMLVideoElement[]) => {
+  const backRevealedVideos = (videos: HTMLVideoElement[], left: ReleasePicture[]) => {
     if (
       !playerFrame ||
       studioPreview ||
       state.nativeMediaSyncDisabled ||
       isExportRenderDrivingFrames() ||
       window.__HF_EXPORT_RENDER_SEEK_CONFIG
-    )
+    ) {
+      for (const release of left) release();
       return;
-    revealBacking.back(videos);
+    }
+    revealBacking.back(videos, left);
   };
   runtimeCleanupCallbacks.push(pausedPictures.clear);
 
@@ -5732,6 +5776,13 @@ export function initSandboxRuntimeModular(): void {
     },
     clearReveal: revealBacking.clear,
     onReveal: backRevealedVideos,
+    coversCuts,
+    copyLeaving: (leaving) =>
+      previewVideoClipsAt(state.currentTime)
+        .map(({ el }) => el)
+        .filter((el): el is HTMLVideoElement => isVideoElement(el) && leaving(el))
+        .map(copyLeavingPicture)
+        .filter((release) => release !== null),
   });
 
   const returnsToShownVideo = (time: number) =>
@@ -6875,7 +6926,6 @@ export function initSandboxRuntimeModular(): void {
     return false;
   };
 
-  const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   const A_SEEK_HANGS_AFTER_MS = 4000;
   type HoldWithoutData = {
@@ -7205,6 +7255,7 @@ export function initSandboxRuntimeModular(): void {
       } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();
       }
+      if (clock.isPlaying()) revealBacking.filmRunsOn();
       postState(false);
     } finally {
       inTransportTick = false;

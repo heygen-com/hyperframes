@@ -1514,8 +1514,36 @@ describe("runtime entry", () => {
       window.__player?.seek(3.5);
       expect(next.currentTime).toBe(mediaElementTime(7.5));
       window.__player?.seek(0);
-      expect(next.currentTime).toBe(mediaElementTime(6));
+      // Moved in the step that hides it, it could flash the picture it moves to.
+      expect(next.currentTime).toBe(mediaElementTime(7.5));
+      await vi.waitFor(() => expect(next.currentTime).toBe(mediaElementTime(6)));
       expect(loadsOf(next)).toEqual([0]);
+    });
+
+    it("prepares a split at once in a background tab, where no frame is drawn", async () => {
+      servePreview();
+      const [, next] = videos(mountRoot(), "0", "2");
+      next.setAttribute("data-media-start", "6");
+      Object.defineProperty(next, "readyState", { value: 4 });
+      await evaluateRuntime();
+      window.__player?.seek(3.5);
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      window.__player?.seek(0);
+      expect(next.currentTime).toBe(mediaElementTime(6));
+    });
+
+    it("prepares a split at once when the tab goes to the background before its hiding is painted", async () => {
+      servePreview();
+      const [, next] = videos(mountRoot(), "0", "2");
+      next.setAttribute("data-media-start", "6");
+      Object.defineProperty(next, "readyState", { value: 4 });
+      await evaluateRuntime();
+      window.__player?.seek(3.5);
+      window.__player?.seek(0);
+      expect(next.currentTime).toBe(mediaElementTime(7.5));
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(next.currentTime).toBe(mediaElementTime(6));
     });
 
     it("arms the next clip on a clip's track when it starts playing, and nothing else", async () => {

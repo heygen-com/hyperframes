@@ -13,6 +13,7 @@ import {
   resolveRuntimeMediaClipDuration,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
 } from "./media";
+import { hidingNotPainted } from "./preloadMedia";
 import type { RuntimeMediaClip } from "./media";
 import { resolveNaturalMediaTimelineDuration } from "./playbackRate";
 import { resetSeekDispatchState, waitForSeekCompletion } from "./adapters/seek-dispatch";
@@ -2436,6 +2437,25 @@ describe("syncRuntimeMedia", () => {
     syncRuntimeMedia({ clips: [clip], timeSeconds: 6.02, playing: true, playbackRate: 1 });
     expect(seeks).toEqual([]);
   });
+
+  it.each([
+    ["visible", 0],
+    ["hidden", 6],
+  ] as const)(
+    "in a %s tab leaves a clip whose hiding is not painted yet at %s s",
+    (visibility, expected) => {
+      const clip = createMockClip({ start: 2, end: 6, mediaStart: 6 }, "video");
+      Object.defineProperty(clip.el, "readyState", { value: 4 });
+      Object.defineProperty(clip.el, "buffered", {
+        value: { length: 1, start: () => 0, end: () => 20 },
+      });
+      hidingNotPainted.set(clip.el, {});
+      const tab = vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1 });
+      tab.mockRestore();
+      expect(clip.el.currentTime).toBeCloseTo(expected, 2);
+    },
+  );
 
   it("seeks a trimmed looped sound back to its trim-in when the element wraps to the file's start", () => {
     const clip = createMockClip(
