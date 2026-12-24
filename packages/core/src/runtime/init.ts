@@ -6023,7 +6023,7 @@ export function initSandboxRuntimeModular(): void {
       applyPlaybackRate(rate);
       clock.setRate(state.playbackRate);
       applyWebAudioRate();
-      postState(true);
+      wakeTransport();
     },
     getPlaybackRate: () => state.playbackRate,
   };
@@ -7527,7 +7527,7 @@ export function initSandboxRuntimeModular(): void {
         if (!isMediaElement(el)) continue;
         el.muted = effective || el.defaultMuted || isMutedForVolume(el);
       }
-      postState(true);
+      wakeTransport();
     },
     onSetVolume: (volume) => {
       state.bridgeVolume = volume;

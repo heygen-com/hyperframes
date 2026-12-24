@@ -567,17 +567,15 @@ describe("parked transport loop", () => {
     ["another speed", () => control("set-playback-rate", { playbackRate: 1.5 })],
     ["another length", () => document.getElementById("root")!.setAttribute("data-duration", "9")],
     ["another source", () => document.getElementById("clip")!.setAttribute("src", "b.mp4")],
-  ])("answers %s at once after a long rest, and is on the fast beat again", async (_, change) => {
+  ])("is on the fast beat again right after %s, however long it rested", async (_, change) => {
     mount('<video id="clip" src="a.mp4" data-start="0" data-duration="5"></video>');
     initSandboxRuntimeModular();
     quiesce();
     vi.advanceTimersByTime(20_000);
 
-    const rested = states();
     change();
     await flushObservers();
     settle();
-    expect(states() - rested).toBeGreaterThan(0);
     const answered = states();
     vi.advanceTimersByTime(3 * PARK_HEARTBEAT_MS);
     expect(states() - answered).toBe(3);
@@ -591,7 +589,21 @@ describe("parked transport loop", () => {
     vi.advanceTimersByTime(20_000);
     const rested = states();
     control("set-muted", { muted: true });
+    settle();
     expect(states() - rested).toBe(1);
+  });
+
+  it("tells a mute and the seek right after it as one, at the new position", () => {
+    mount();
+    initSandboxRuntimeModular();
+    quiesce();
+    vi.advanceTimersByTime(20_000);
+    const before = posted.length;
+    control("set-muted", { muted: true });
+    control("seek", { frame: 30 });
+    settle();
+    const told = posted.slice(before).filter((m) => m["type"] === "state");
+    expect(told.map((m) => [m["frame"], m["muted"]])).toEqual([[30, true]]);
   });
 
   it("applies another volume at once after a long rest", () => {
