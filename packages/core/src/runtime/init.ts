@@ -6935,6 +6935,7 @@ export function initSandboxRuntimeModular(): void {
     checkedTick: number;
     gaveUp?: boolean;
     wokenBySeek?: boolean;
+    askedToLoad?: boolean;
   };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
@@ -6960,6 +6961,17 @@ export function initSandboxRuntimeModular(): void {
     hold.checkedTick = transportTickCount;
     hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
     return hold.gaveUp;
+  };
+
+  // A clip whose file was let go and never asked for again: no data comes until something asks.
+  const loadIfLetGo = (el: HTMLMediaElement): void => {
+    const hold = holdsWithoutData.get(el);
+    if (!hold || hold.askedToLoad || el.readyState > 0) return;
+    if (el.networkState !== HTMLMediaElement.NETWORK_IDLE) return;
+    if (performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS) return;
+    hold.askedToLoad = true;
+    setRuntimePreload(el, "auto");
+    runtimeLoad(el);
   };
 
   const wakeIfSuspended = (el: HTMLMediaElement): void => {
@@ -7246,7 +7258,10 @@ export function initSandboxRuntimeModular(): void {
       // After media sync, so a clip that just fell due was asked to play, and fetch, before it holds.
       waitAgainForClipsThatCanPlay();
       const notReady = mediaNotReadyAt(state.currentTime);
-      for (const el of notReady) wakeIfSuspended(el);
+      for (const el of notReady) {
+        loadIfLetGo(el);
+        wakeIfSuspended(el);
+      }
       if (clock.isPlaying() && notReady.length > 0) {
         bufferingFor = notReady;
         haltPlayback(true);

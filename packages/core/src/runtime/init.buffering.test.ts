@@ -3,6 +3,7 @@ import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
 import { resetPreviewTiming } from "./previewTiming";
+import { loadedByRuntime } from "./runtimeLoad";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
@@ -568,6 +569,79 @@ it("a held clip is woken at the time it stopped on, not at the clip's start", ()
   expect(seeks).toHaveLength(1);
   expect(seeks[0]).toBeCloseTo(stoppedAt, 3);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+/** The voice as Chromium leaves a clip whose file was let go: nothing loaded, and `networkState` says what goes on. */
+function letGo(networkState: number, playedFor = 0) {
+  const network = { value: networkState };
+  const podcast = playPodcast(0, "video", "", 4, (el) => {
+    Object.defineProperty(el, "networkState", { get: () => network.value, configurable: true });
+  });
+  if (playedFor > 0) {
+    podcast.voiceReady.value = 4;
+    podcast.playFor(playedFor);
+  }
+  podcast.voiceReady.value = 0;
+  const load = vi.mocked(podcast.voice.load);
+  load.mockClear();
+  return { ...podcast, network, load };
+}
+
+it("a held clip with nothing loaded and no load under way is asked to load, and the film resumes", () => {
+  const { load, voice, voiceReady, states, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
+  let ownLoad = false;
+  load.mockImplementation(() => {
+    ownLoad = loadedByRuntime(voice);
+    voiceReady.value = 4;
+  });
+
+  playFor(0.4);
+  expect(load, "it may still be on its way").not.toHaveBeenCalled();
+  playFor(0.6);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(ownLoad, "not taken for a load() of the film's own script").toBe(true);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.2);
+});
+
+it("a clip asked to load again goes on where the film waits, not at its start", () => {
+  const { load, voice, voiceReady, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE, 2);
+  load.mockImplementation(() => {
+    voice.currentTime = 0;
+    voiceReady.value = 4;
+    voice.dispatchEvent(new Event("loadedmetadata"));
+  });
+
+  playFor(1);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(voice.currentTime).toBeGreaterThan(1.9);
+});
+
+it.each([
+  ["a load is under way", HTMLMediaElement.NETWORK_LOADING],
+  ["its file was refused", HTMLMediaElement.NETWORK_NO_SOURCE],
+])("a held clip with nothing loaded is not asked to load while %s", (_why, networkState) => {
+  const { load, playFor } = letGo(networkState);
+  playFor(7);
+  expect(load).not.toHaveBeenCalled();
+});
+
+it("a clip that stays empty is asked to load once in a hold, then given up on as before", () => {
+  const { load, states, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
+  playFor(7);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  playFor(2);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  playFor(10);
+  expect(load, "nor again while the film plays on without it").toHaveBeenCalledTimes(1);
+});
+
+it("a clip whose file is broken is not asked to load", () => {
+  const { load, voice, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
+  Object.defineProperty(voice, "error", { value: { code: 4 }, configurable: true });
+  playFor(7);
+  expect(load).not.toHaveBeenCalled();
 });
 
 it("a held clip without the next second buffered is left to load, not sought", () => {
