@@ -194,7 +194,7 @@ it.skipIf(process.platform === "win32")(
     writeFileSync(file, `${readFileSync(file, "utf8")}0`);
     expect(commandsStillRun(home)()).toBe(false);
     commandStarts(home)();
-    expect(existsSync(file)).toBe(false);
+    expect(readdirSync(join(home, "commands"))).not.toContain(String(other.pid));
     writeFileSync(file, "");
     expect(commandsStillRun(home)()).toBe(true);
   },
