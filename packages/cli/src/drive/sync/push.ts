@@ -71,11 +71,12 @@ export async function runPush(options: PushOptions): Promise<PushResult> {
       }
     }
   } catch (error) {
-    result.failed = {
-      path: current,
-      message: error instanceof Error ? error.message : String(error),
-      conflict: error instanceof RemoteError && error.isConflict,
-    };
+    if (!signal.aborted)
+      result.failed = {
+        path: current,
+        message: error instanceof Error ? error.message : String(error),
+        conflict: error instanceof RemoteError && error.isConflict,
+      };
   } finally {
     await options.save?.(index);
   }

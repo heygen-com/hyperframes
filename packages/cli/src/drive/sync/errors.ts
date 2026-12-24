@@ -76,4 +76,10 @@ export class RemoteChangedError extends DriveSyncError {
   }
 }
 
+export class InterruptedError extends DriveSyncError {
+  constructor() {
+    super("Interrupted.", "interrupted");
+  }
+}
+
 export class FolderError extends DriveSyncError {}

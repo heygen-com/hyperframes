@@ -4,6 +4,7 @@ import {
   DriveSyncError,
   LeaseHeldError,
   LeaseLostError,
+  InterruptedError,
   LeaseUnavailableError,
   RemoteChangedError,
   RemoteError,
@@ -48,6 +49,8 @@ export function describeDriveError(error: unknown): Described {
       hint: "Nothing was uploaded.",
     };
   }
+  if (error instanceof InterruptedError)
+    return { title: "Interrupted. Nothing more was uploaded." };
   if (error instanceof LeaseLostError) return { title: "Lost the edit lock. Run push again." };
   if (error instanceof RemoteChangedError) {
     return {

@@ -14,6 +14,7 @@ export interface PullRequest {
   dir: string;
   spaceId?: string;
   force: boolean;
+  signal?: AbortSignal;
 }
 
 export interface PullSummary extends PullResult {
@@ -31,6 +32,7 @@ export async function pullProject(ctx: DriveContext, request: PullRequest): Prom
   const first = await api.mint("read");
   const remote = createRemote({
     fetchImpl: ctx.fetchImpl,
+    signal: request.signal,
     tokens: tokenProvider(() => api.mint("read"), first),
     root: first.project_root,
     wait: ctx.wait,
@@ -60,7 +62,7 @@ export async function pullProject(ctx: DriveContext, request: PullRequest): Prom
     });
   }
   const index = await ctx.store.readIndex(realDir);
-  const local = await scanLocal(realDir, { index: index.files });
+  const local = await scanLocal(realDir, { index: index.files, signal: request.signal });
   const plan = planSync(local, index.files, remoteFiles);
   const result = await runPull({
     root: realDir,

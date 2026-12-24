@@ -57,8 +57,10 @@ export async function runPull(options: PullOptions): Promise<PullResult> {
     for (const job of jobs) {
       current = job.path;
       await fetchInto(options, job);
-      if (job.copy) result.conflicts.push({ path: job.path, copy: job.dest });
-      else {
+      if (job.copy) {
+        keepLocalOnRemote(options, job.path);
+        result.conflicts.push({ path: job.path, copy: job.dest });
+      } else {
         await record(options, job.path);
         result.downloaded.push(job.path);
       }
@@ -96,6 +98,19 @@ async function record(options: PullOptions, path: string): Promise<void> {
     size: stat.size,
     mtimeMs: stat.mtimeMs,
     hashedAt: Date.now(),
+  };
+}
+
+function keepLocalOnRemote(options: PullOptions, path: string): void {
+  const there = options.remoteFiles.get(path) as RemoteFile;
+  const previous = options.index.files[path];
+  options.index.files[path] = {
+    size: 0,
+    mtimeMs: 0,
+    hashedAt: 0,
+    ...previous,
+    rev: there.rev,
+    hash: previous?.hash ?? "",
   };
 }
 

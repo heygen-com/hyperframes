@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { RemoteError } from "./errors.js";
+import { InterruptedError, RemoteError } from "./errors.js";
 import { createFakeDropbox } from "./fakeDropbox.fixture.js";
 import { createRemote, tokenProvider } from "./remote.js";
 
@@ -88,6 +88,32 @@ describe("remote client", () => {
     expect((stale as RemoteError).isConflict).toBe(true);
     const again = await remote.upload("f.txt", file, 3, null).catch((error) => error);
     expect((again as RemoteError).isConflict).toBe(true);
+  });
+
+  it("stops a multi-chunk upload after abort without finishing it", async () => {
+    const fake = createFakeDropbox(ROOT);
+    const controller = new AbortController();
+    const remote = createRemote({
+      fetchImpl: fake.fetch,
+      signal: controller.signal,
+      tokens: tokenProvider(async () => ({ access_token: "t", project_root: ROOT })),
+      root: ROOT,
+      wait: async () => undefined,
+    });
+    const size = 80 * 1024 * 1024;
+    const file = join(dir, "big.bin");
+    writeFileSync(file, "");
+    truncateSync(file, size);
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/upload_session/append_v2") controller.abort(new InterruptedError());
+      return undefined;
+    };
+    await expect(remote.upload("big.bin", file, size, null)).rejects.toBeInstanceOf(
+      InterruptedError,
+    );
+    expect(fake.calls.filter((call) => call === "files/upload_session/append_v2")).toHaveLength(1);
+    expect(fake.calls).not.toContain("files/upload_session/finish");
+    expect(fake.text(`${ROOT}/big.bin`)).toBeUndefined();
   });
 
   it("streams a download into the destination", async () => {

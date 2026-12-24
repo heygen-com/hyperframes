@@ -4,21 +4,7 @@ import { pushProject, type PushSummary } from "../../drive/pushProject.js";
 import { setCommandExitCode } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { withMeta } from "../../utils/updateCheck.js";
-import { withDriveContext, sharedArgs } from "./shared.js";
-
-function interruptible(): { signal: AbortSignal; done: () => void } {
-  const controller = new AbortController();
-  const stop = (): void => controller.abort(new Error("interrupted"));
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
-  return {
-    signal: controller.signal,
-    done: () => {
-      process.off("SIGINT", stop);
-      process.off("SIGTERM", stop);
-    },
-  };
-}
+import { interruptible, withDriveContext, sharedArgs } from "./shared.js";
 
 // fallow-ignore-next-line complexity
 function report(summary: PushSummary, args: { force: boolean; json: boolean }, stopped: boolean) {

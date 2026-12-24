@@ -163,6 +163,21 @@ describe("holdLease", () => {
     await lease.release();
   });
 
+  it("waits for an in-flight renewal and releases the latest lease id", async () => {
+    const time = fakeClock();
+    let land: (answer: LeaseAnswer) => void = () => undefined;
+    const pending = (): Promise<LeaseAnswer> => new Promise((resolve) => void (land = resolve));
+    const { port, log } = fakePort([ok(), pending]);
+    const lease = await holdLease(port, time.clock);
+    time.advance(20_000);
+    const released = lease.release();
+    await flush();
+    expect(log).toEqual(["acquire", "acquire"]);
+    land({ kind: "acquired", leaseId: "L2", ttlS: 60 });
+    await released;
+    expect(log).toEqual(["acquire", "acquire", "release:L2"]);
+  });
+
   it("follows an outer signal", async () => {
     const time = fakeClock();
     const { port } = fakePort([ok()]);

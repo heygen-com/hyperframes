@@ -39,7 +39,7 @@ export async function pushProject(ctx: DriveContext, request: PushRequest): Prom
   const spaceId = request.spaceId ?? binding.space_id;
   const api = ctx.apiFor(projectId, spaceId || undefined);
   const index = await ctx.store.readIndex(realDir);
-  const local = await scanLocal(realDir, { index: index.files });
+  const local = await scanLocal(realDir, { index: index.files, signal: request.signal });
   if (Object.keys(index.files).length > 0 && local.size === 0) {
     throw new FolderError(
       "This folder looks empty or replaced, so nothing was pushed. Pull to restore it.",
@@ -47,17 +47,22 @@ export async function pushProject(ctx: DriveContext, request: PushRequest): Prom
     );
   }
   const base = { projectId, dir: realDir, dryRun: request.dryRun };
-  const load = async (access: "read" | "edit", cliRunId?: string): Promise<Loaded> => {
+  const load = async (
+    access: "read" | "edit",
+    signal?: AbortSignal,
+    cliRunId?: string,
+  ): Promise<Loaded> => {
     const first = await api.mint(access, cliRunId);
     const remote = createRemote({
       fetchImpl: ctx.fetchImpl,
+      signal,
       tokens: tokenProvider(() => api.mint(access, cliRunId), first),
       root: first.project_root,
       wait: ctx.wait,
     });
     return { remote, remoteFiles: await remote.list() };
   };
-  const preview = await load("read");
+  const preview = await load("read", request.signal);
   const previewPlan = planSync(local, index.files, preview.remoteFiles);
   if (request.dryRun) return { ...base, plan: previewPlan };
   if (previewPlan.remoteChanged.length > 0 && !request.force) {
@@ -66,7 +71,7 @@ export async function pushProject(ctx: DriveContext, request: PushRequest): Prom
   if (!hasPushWork(previewPlan, request.force)) return { ...base, plan: previewPlan };
   const cliRunId = newRunId();
   return withLease(api.lease(cliRunId), ctx.clock, request.signal, async (signal) => {
-    const loaded = await load("edit", cliRunId);
+    const loaded = await load("edit", signal, cliRunId);
     const plan = planSync(local, index.files, loaded.remoteFiles);
     if (plan.remoteChanged.length > 0 && !request.force) {
       throw new RemoteChangedError(plan.remoteChanged);

@@ -44,7 +44,8 @@ export async function holdLease(
   let leaseId = first.leaseId;
   let renewedAt = clock.now();
   let renewing = false;
-  let released = false;
+  let closing = false;
+  let inflight: Promise<void> = Promise.resolve();
 
   const lose = (): void => controller.abort(new LeaseLostError());
   const renew = async (): Promise<void> => {
@@ -55,21 +56,20 @@ export async function holdLease(
     });
     try {
       const answer = await Promise.race([port.acquire(), timedOut]);
-      if (released) return;
-      if (answer.kind === "held") return lose();
+      if (answer.kind === "held") return closing ? undefined : lose();
       leaseId = answer.leaseId;
       renewedAt = clock.now();
     } catch {
-      if (!released) lose();
+      if (!closing) lose();
     } finally {
       cancel();
       renewing = false;
     }
   };
   const stopTimer = clock.every(() => {
-    if (released || controller.signal.aborted) return;
+    if (closing || controller.signal.aborted) return;
     if (clock.now() - renewedAt >= giveUpMs) return lose();
-    if (!renewing) void renew();
+    if (!renewing) inflight = renew();
   }, renewMs);
 
   const onOuter = (): void => controller.abort(outer?.reason);
@@ -82,10 +82,11 @@ export async function holdLease(
     },
     signal: controller.signal,
     async release() {
-      if (released) return;
-      released = true;
+      if (closing) return;
+      closing = true;
       stopTimer();
       outer?.removeEventListener("abort", onOuter);
+      await inflight;
       await port.release(leaseId).catch(() => undefined);
     },
   };

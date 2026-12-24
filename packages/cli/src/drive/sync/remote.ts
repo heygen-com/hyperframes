@@ -22,6 +22,7 @@ export interface TokenProvider {
 
 export interface RemoteDeps {
   fetchImpl: typeof fetch;
+  signal?: AbortSignal;
   tokens: TokenProvider;
   root: string;
   wait: (ms: number) => Promise<void>;
@@ -91,11 +92,13 @@ export function createRemote(deps: RemoteDeps) {
     let throttled = 0;
     let bearer = await deps.tokens.get();
     for (;;) {
+      deps.signal?.throwIfAborted();
       const reply = await deps.fetchImpl(url, {
         method: "POST",
         headers: { ...headers, authorization: `Bearer ${bearer}` },
         body: body(),
         redirect: "error",
+        ...(deps.signal ? { signal: deps.signal } : {}),
       });
       if (reply.ok) return reply;
       const { error, retryAfter } = await refusalOf(reply);
@@ -136,6 +139,7 @@ export function createRemote(deps: RemoteDeps) {
     const files = new Map<string, RemoteFile>();
     let page = await rpc("files/list_folder", { path: root, recursive: true });
     for (;;) {
+      deps.signal?.throwIfAborted();
       for (const entry of page.entries ?? []) {
         if (entry[".tag"] !== "file") continue;
         const rel = relativeOf(entry);
@@ -204,6 +208,7 @@ export function createRemote(deps: RemoteDeps) {
     const started = await content("files/upload_session/start", { close: false }, new Uint8Array());
     let offset = 0;
     while (size - offset > CHUNK) {
+      deps.signal?.throwIfAborted();
       const block = Buffer.alloc(CHUNK);
       await handle.read(block, 0, CHUNK, offset);
       await content(
@@ -213,6 +218,7 @@ export function createRemote(deps: RemoteDeps) {
       );
       offset += CHUNK;
     }
+    deps.signal?.throwIfAborted();
     const tail = Buffer.alloc(size - offset);
     await handle.read(tail, 0, tail.length, offset);
     return content(

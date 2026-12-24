@@ -4,7 +4,7 @@ import { pullProject } from "../../drive/pullProject.js";
 import { setCommandExitCode } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { withMeta } from "../../utils/updateCheck.js";
-import { withDriveContext, sharedArgs } from "./shared.js";
+import { interruptible, withDriveContext, sharedArgs } from "./shared.js";
 
 export default defineCommand({
   meta: { name: "pull", description: "Download a project's files into a folder" },
@@ -21,14 +21,16 @@ export default defineCommand({
   // fallow-ignore-next-line complexity
   async run({ args }) {
     const projectId = String(args.projectId);
+    const guard = interruptible();
     const summary = await withDriveContext((ctx) =>
       pullProject(ctx, {
         projectId,
         dir: resolve(args.dir ? String(args.dir) : `./${projectId}`),
         spaceId: args.space ? String(args.space) : undefined,
         force: args.force,
+        signal: guard.signal,
       }),
-    );
+    ).finally(guard.done);
     const failed = summary.failed !== null;
     if (args.json) {
       console.log(

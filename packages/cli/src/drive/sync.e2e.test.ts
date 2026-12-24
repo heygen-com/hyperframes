@@ -18,7 +18,13 @@ import type { DriveContext } from "./context.js";
 import { pullProject } from "./pullProject.js";
 import { pushProject } from "./pushProject.js";
 import { createBindingStore } from "./sync/binding.js";
-import { ApiError, FolderError, LeaseHeldError, RemoteChangedError } from "./sync/errors.js";
+import {
+  ApiError,
+  FolderError,
+  InterruptedError,
+  LeaseHeldError,
+  RemoteChangedError,
+} from "./sync/errors.js";
 import { createFakeDropbox, type FakeDropbox } from "./sync/fakeDropbox.fixture.js";
 import type { Clock, LeaseAnswer } from "./sync/types.js";
 
@@ -222,6 +228,48 @@ describe("drive pull and push against fakes", () => {
     expect(readFileSync(join(dir(), "scene (conflict 2026-12-24 100000).html"), "utf8")).toBe(
       "remote edit",
     );
+  });
+
+  it("lets a resolved conflict be pushed without --force", async () => {
+    await pull();
+    write("scene.html", "local edit");
+    fake.put(`${ROOT}/scene.html`, "remote edit");
+    write("other.txt", "unrelated");
+    fake.put(`${ROOT}/notes/a.md`, "remote a");
+    const first = await pull();
+    expect(first.conflicts).toHaveLength(1);
+    write("scene.html", "merged");
+    const summary = await push();
+    expect(summary.uploaded?.sort()).toEqual(["other.txt", "scene.html"]);
+    expect(fake.text(`${ROOT}/scene.html`)).toBe("merged");
+    expect((await pull()).conflicts).toEqual([]);
+    fake.put(`${ROOT}/scene.html`, "edited again remotely");
+    write("scene.html", "merged and changed");
+    await expect(push()).rejects.toBeInstanceOf(RemoteChangedError);
+  });
+
+  it("stops before the lock when interrupted while listing the remote", async () => {
+    await pull();
+    write("scene.html", "edit");
+    const controller = new AbortController();
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/list_folder") controller.abort(new InterruptedError());
+      return undefined;
+    };
+    await expect(
+      pushProject(ctx, { dir: dir(), force: false, dryRun: true, signal: controller.signal }),
+    ).rejects.toBeInstanceOf(InterruptedError);
+    expect(leaseCalls).toEqual([]);
+  });
+
+  it("stops hashing when already interrupted", async () => {
+    await pull();
+    const controller = new AbortController();
+    controller.abort(new InterruptedError());
+    await expect(
+      pushProject(ctx, { dir: dir(), force: false, dryRun: true, signal: controller.signal }),
+    ).rejects.toBeInstanceOf(InterruptedError);
+    expect(fake.calls.filter((call) => call.startsWith("files/list"))).toHaveLength(2);
   });
 
   it("pull --force takes the remote copy", async () => {
