@@ -331,9 +331,10 @@ export function copyLeavingPicture(video: HTMLVideoElement): ReleasePicture | nu
 const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
-export function createRevealBacking(longestWaitForDataMs: number) {
+export function createRevealBacking(longestPausedWaitMs: number, filmWaits: () => boolean) {
   const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
   let uncover = () => {};
+  let filmRunsOn = () => {};
   const clear = (only?: (video: HTMLVideoElement) => boolean) => {
     if (!only) uncover();
     for (const [video, entry] of [...active]) if (!only || only(video)) entry.release();
@@ -346,7 +347,7 @@ export function createRevealBacking(longestWaitForDataMs: number) {
     let paintCap: ReturnType<typeof wallSetTimeout> | undefined;
     let rafId: number | undefined;
     const release = () => {
-      uncover = () => {};
+      uncover = filmRunsOn = () => {};
       controller.abort();
       wallClearTimeout(paintCap);
       wallClearTimeout(dataCap);
@@ -355,12 +356,19 @@ export function createRevealBacking(longestWaitForDataMs: number) {
         if (id !== undefined) video.cancelVideoFrameCallback?.(id);
       for (const releasePicture of left) releasePicture();
     };
-    const dataCap = wallSetTimeout(release, longestWaitForDataMs);
+    const giveUpUnlessFilmWaits = () => {
+      if (filmWaits()) dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+      else release();
+    };
+    let dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+    const startPaintCap = () => {
+      paintCap ??= wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    };
     const capOnceNoneWaitsForData = () => {
-      if (paintCap === undefined && videos.every((video) => hasFrame(video) || video.error))
-        paintCap = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+      if (videos.every((video) => hasFrame(video) || video.error)) startPaintCap();
     };
     uncover = release;
+    filmRunsOn = startPaintCap;
     for (const video of videos) {
       const painted = () => {
         unpainted.delete(video);
@@ -438,7 +446,7 @@ export function createRevealBacking(longestWaitForDataMs: number) {
     if (!isChromium()) return;
     for (const video of videos) backVideo(video);
   };
-  return { back, clear, sync };
+  return { back, clear, sync, filmRunsOn: () => filmRunsOn() };
 }
 
 export function createPausedPictures() {

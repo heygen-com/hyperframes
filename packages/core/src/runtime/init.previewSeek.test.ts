@@ -1943,17 +1943,36 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(pictureOf(old)).toBe(false);
   });
 
-  it.each([
-    ["fails to load", 250],
-    ["never loads", 8000],
-  ] as const)("lets go of the old picture when the new clip %s", async (how, afterMs) => {
+  it("lets go of the old picture 250 ms after the new clip fails to load", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { old, next } = await playOverCut("without data");
-    if (how === "fails to load") {
-      Object.defineProperty(next.video, "error", { value: { code: 4 }, configurable: true });
-      next.video.dispatchEvent(new Event("error"));
-    }
-    await vi.advanceTimersByTimeAsync(afterMs - 1);
+    Object.defineProperty(next.video, "error", { value: { code: 4 }, configurable: true });
+    next.video.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("keeps the old picture as long as the film waits, and 250 ms once it runs on without the clip", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, step } = await playOverCut("without data");
+    const cutAt = window.__player!.getTime();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(pictureOf(old)).toBe(true);
+    for (let i = 0; i < 700 && window.__player!.getTime() <= cutAt; i++) step();
+    expect(window.__player!.getTime()).toBeGreaterThan(cutAt);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(pictureOf(old)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pictureOf(old)).toBe(false);
+  });
+
+  it("lets go of the old picture 8 s into a pause when the new clip never loads", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old } = await playOverCut("without data");
+    window.__player!.pause();
+    await vi.advanceTimersByTimeAsync(7999);
     expect(pictureOf(old)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(pictureOf(old)).toBe(false);
