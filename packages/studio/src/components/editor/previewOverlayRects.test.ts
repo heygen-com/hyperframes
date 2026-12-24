@@ -15,7 +15,8 @@ import {
   type GestureState,
   type UseDomEditOverlayGesturesOptions,
 } from "./domEditOverlayGestures";
-import { createPreviewGestureStarts } from "./previewGestureStarts";
+import { createPreviewGestureStarts, PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
+import { giveUpOnPreviewChange } from "../../player/previewReloading";
 import { standInHandle } from "./previewSelection";
 import { useDomEditOverlayRects } from "./useDomEditOverlayRects";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
@@ -442,6 +443,7 @@ describe("a press held across a preview change on an opaque frame", () => {
       onBlockedMoveRef: { current: vi.fn() },
     } as unknown as UseDomEditOverlayGesturesOptions;
     const starts = createPreviewGestureStarts(opts, vi.fn(), vi.fn());
+    closers.push(() => starts.endWaitingPress());
     const down = {
       pointerId: 1,
       clientX: 5,
@@ -703,6 +705,31 @@ describe("a press held across a preview change on an opaque frame", () => {
       timeout: 3000,
     });
     expect(opts.overlayRectRef.current).toEqual(drawn);
+  });
+
+  it("holds a second press on what the first one changed, though both waited too long", async () => {
+    const turned = makeSelection("turned", document.getElementById("turned")!);
+    press.changing = true;
+    press.start.mockClear();
+    const { starts, down } = pressOn(turned, {
+      iframe: opaqueFrame(),
+      overlayRect: null,
+      box: null,
+    });
+    const pointer = down as unknown as React.PointerEvent<HTMLElement>;
+    starts.startGesture("drag", pointer);
+    starts.startGesture("drag", pointer);
+    const later = performance.now() + PRESS_WAIT_MAX_MS + 1;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(later);
+    onTestFinished(() => clock.mockRestore());
+    // The stuck change is given up; the first press then sends a change of its own, too new to give up on.
+    vi.mocked(giveUpOnPreviewChange).mockImplementationOnce(() => void (press.changing = false));
+    press.start.mockImplementationOnce(() => (press.changing = true));
+    await vi.waitFor(() => expect(press.start).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(press.start).toHaveBeenCalledOnce();
+    press.changing = false;
+    await vi.waitFor(() => expect(press.start).toHaveBeenCalledTimes(2));
   });
 
   // fails without the fix: the second press measured its box from the first drag; refused, it went back 30 px off.
