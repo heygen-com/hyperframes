@@ -3525,6 +3525,11 @@ export function initSandboxRuntimeModular(): void {
   const playedOnWithout = new Map<HTMLMediaElement, { src: string; soughtAtMs?: number }>();
   const isPlayedWithout = (el: HTMLMediaElement): boolean =>
     playedOnWithout.get(el)?.src === el.currentSrc;
+  // Loaded clips that stood though they played. Each is started alone, and the film goes on once it moves.
+  const startingAlone = new Map<
+    HTMLMediaElement,
+    { from: number; askedMs: number; tries: number }
+  >();
   // A sealed player copies only the clips this list names. ponytail: once blocked, every watched
   // change re-reads all media; scope the observer to media records if that shows in a profile.
   const listParentCopies = parentCopyLayers();
@@ -4302,7 +4307,9 @@ export function initSandboxRuntimeModular(): void {
 
     // Filtered here rather than out of `mediaClips` so the in-window bookkeeping
     // below still records a leased clip and the pass after its release visits it.
-    const syncedClips = transportMovableClips(mediaClips)?.filter(({ el }) => !isPlayedWithout(el));
+    const syncedClips = transportMovableClips(mediaClips)?.filter(
+      ({ el }) => !isPlayedWithout(el) && !startingAlone.has(el),
+    );
 
     const forceSync = onlyReloaded !== undefined || state.mediaForceSyncNextTick;
     if (!onlyReloaded) state.mediaForceSyncNextTick = false;
@@ -6861,11 +6868,17 @@ export function initSandboxRuntimeModular(): void {
 
   const READY_AHEAD_SECONDS = 1;
   // WebKit reports a paused element as HAVE_CURRENT_DATA however much it has buffered, so its ranges count too.
-  const hasDataAhead = (el: HTMLMediaElement): boolean =>
-    el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA ||
-    (isWebKit() && !standsThoughStarted(el) && canResumeFrom(el));
+  const hasDataAhead = (el: HTMLMediaElement): boolean => {
+    if (startingAlone.has(el)) return false;
+    const stands = isWebKit() && standsThoughStarted(el);
+    if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+      return isWebKit() && !stands && canResumeFrom(el);
+    if (stands) startingAlone.set(el, { from: Number.NaN, askedMs: 0, tries: 0 });
+    return !stands;
+  };
   // HAVE_FUTURE_DATA can mean one frame, so a held film resumes only on the stricter reading.
   const canResumeFrom = (el: HTMLMediaElement): boolean => {
+    if (startingAlone.has(el)) return false;
     if (el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) return true;
     const least = isWebKit()
       ? HTMLMediaElement.HAVE_CURRENT_DATA
@@ -6998,6 +7011,30 @@ export function initSandboxRuntimeModular(): void {
       else if (gaveUp.soughtAtMs !== undefined || !canResumeFrom(el)) continue;
       gaveUp.soughtAtMs = now;
       if (Math.abs(el.currentTime - filmIsAt) > IN_STEP_SECONDS) seekMediaElement(el, filmIsAt);
+    }
+  };
+  const MOVED_SECONDS = 0.02;
+  const startStandingClips = () => {
+    for (const [el, start] of startingAlone) {
+      const clip = mediaClipsInWindow.find((inWindow) => inWindow.el === el);
+      if (!clip || !bufferingFor.includes(el)) {
+        startingAlone.delete(el);
+        continue;
+      }
+      if (el.seeking) continue;
+      if (el.currentTime > start.from + MOVED_SECONDS) {
+        startingAlone.delete(el);
+        continue;
+      }
+      const now = performance.now();
+      if (start.tries > 0 && now - start.askedMs < STANDS_AFTER_MS * 2 ** (start.tries - 1))
+        continue;
+      start.from = mediaSourceTimeAt(clip, state.currentTime);
+      start.askedMs = now;
+      start.tries++;
+      el.pause();
+      seekMediaElement(el, start.from);
+      void el.play().catch(() => {});
     }
   };
   const waitIsOver = (): boolean => {
@@ -7247,6 +7284,7 @@ export function initSandboxRuntimeModular(): void {
       } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();
       }
+      startStandingClips();
       if (clock.isPlaying()) revealBacking.filmRunsOn();
       postState(false);
     } finally {

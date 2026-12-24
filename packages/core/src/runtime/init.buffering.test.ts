@@ -529,6 +529,48 @@ it("on iPhone the film waits for a video that was started but stands, until it h
   expect(window.__player!.getTime()).toBeGreaterThan(at + 0.9);
 });
 
+/** An iPhone film whose loaded video runs, then stands though it plays, until it is asked to play again. */
+function runsThenStands() {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+  const film = playPodcast(0, "video", "", 8);
+  film.voiceReady.value = 4;
+  film.voiceReady.bufferedTo = 8;
+  film.playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.9);
+  const { voice } = film;
+  const running = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  const stoodAt = voice.currentTime;
+  Object.defineProperty(voice, "currentTime", { ...running, get: () => stoodAt });
+  const play = voice.play;
+  const stood = { asked: 0, runsAgain: true };
+  voice.play = vi.fn(() => {
+    stood.asked++;
+    if (stood.runsAgain) Object.defineProperty(voice, "currentTime", running);
+    return play();
+  });
+  return { ...film, stood, stoodAt };
+}
+
+// fails without the fix: the clock ran on for 3 s over a standing face, then the picture jumped.
+it("on iPhone a loaded video that stands while it plays is started again, and the film does not run on", () => {
+  const { voice, stood, stoodAt, states, playFor } = runsThenStands();
+  playFor(0.7);
+  expect(stood.asked).toBeGreaterThan(0);
+  expect(states.some(({ buffering }) => buffering)).toBe(true);
+  playFor(1);
+  expect(voice.currentTime).toBeGreaterThan(stoodAt + 0.5);
+  expect(Math.abs(voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("on iPhone the film stays where a loaded video stands that does not start again", () => {
+  const { stood, playFor } = runsThenStands();
+  stood.runsAgain = false;
+  const at = window.__player!.getTime();
+  playFor(6);
+  expect(window.__player!.getTime() - at).toBeLessThan(0.7);
+});
+
 it("on iPhone a video that never moves holds the film for 20 s at most", () => {
   const film = startsButStands();
   dripInto(film, 60);
