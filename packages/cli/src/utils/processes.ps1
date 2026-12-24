@@ -1,7 +1,7 @@
-# The CLI's reads of Windows' process table and a file's version (utils/windowsProcesses.ts), run with -File; nothing
+# The CLI's reads of Windows' process table (utils/windowsProcesses.ts), run with -File; nothing
 # a call passes is run as code. identity <id>: its start as a FILETIME. parent <id>: its parent's id.
-# table: `id parent start name` lines. version <path>: the file's product version.
-param([ValidateSet('identity', 'parent', 'table', 'version')][string]$Read, [string]$Target = '')
+# table: `id parent start name` lines.
+param([ValidateSet('identity', 'parent', 'table')][string]$Read, [string]$Target = '')
 $ErrorActionPreference = 'SilentlyContinue'
 
 function Find-Process([string]$Id) {
@@ -16,5 +16,4 @@ switch ($Read) {
       '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc(), $_.Name
     }
   }
-  'version' { if ($Target) { (Get-Item -LiteralPath $Target).VersionInfo.ProductVersion } }
 }

@@ -779,6 +779,18 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/cli/src/browser/windowsChromeWatchdog.ts",
+    "Windows ends Chrome with the CLI by the job Node keeps, so the helper process that did it is gone; chromeOrphans.process.test.ts proves it",
+  ],
+  [
+    "packages/cli/src/browser/windowsChromeWatchdog.test.ts",
+    "tested windowsChromeWatchdog.ts, which is gone",
+  ],
+  [
+    "packages/cli/src/utils/childReaper.image.fixture.ts",
+    "only the Windows part of childReaper used it, and that part is gone",
+  ],
+  [
     "packages/core/src/noBareMkdtemp.test.ts",
     "the same rule runs as scripts/check-no-bare-mkdtemp.mjs in the core test job; walking every package timed out in core's unit suite",
   ],

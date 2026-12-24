@@ -1,7 +1,8 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { readFileSync, unlinkSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 
 // CI exports HYPERFRAMES_NO_TELEMETRY=1 (and users may set DO_NOT_TRACK), which
 // makes shouldTrack() short-circuit — and it caches that decision for the module's
@@ -11,6 +12,14 @@ vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
 const configRead = vi.hoisted(() => ({ failOnce: false }));
+const home = mkdtempSync(join(tmpdir(), "hf-telemetry-client-"));
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
+const proxy = vi.hoisted(() => ({ set: false }));
+vi.mock("@hyperframes/core/env-proxy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hyperframes/core/env-proxy")>()),
+  fetchGoesThroughEnvProxy: () => proxy.set,
+}));
 vi.mock("./config.js", () => ({
   readConfig: () => {
     if (configRead.failOnce) {
@@ -22,6 +31,34 @@ vi.mock("./config.js", () => ({
   writeConfig: () => {},
   getIdentityPersistence: () => "durable",
   getIdentityWriteOutcome: () => undefined,
+}));
+
+type Answer = (response: PassThrough) => void;
+const posts = vi.hoisted(() => ({
+  bodies: [] as string[],
+  answers: true,
+  fail: () => {},
+  agents: [] as unknown[],
+}));
+vi.mock("node:https", () => ({
+  Agent: class {
+    destroy() {}
+  },
+  request: (_url: string, options: { signal: AbortSignal; agent: unknown }, answer: Answer) => {
+    posts.agents.push(options.agent);
+    const sending = new PassThrough();
+    options.signal.addEventListener("abort", () => sending.destroy(new Error("aborted")));
+    posts.fail = () => void sending.destroy(new Error("reset"));
+    const end = sending.end.bind(sending);
+    return Object.assign(sending, {
+      end: (body: string) => {
+        if (options.signal.aborted) return end();
+        posts.bodies.push(body);
+        if (posts.answers) answer(new PassThrough().end() as unknown as PassThrough);
+        return end();
+      },
+    });
+  },
 }));
 
 // shouldTrack() short-circuits in dev mode — force production behavior.
@@ -57,7 +94,13 @@ vi.mock("node:child_process", () => ({
   spawn: (...args: unknown[]) => spawnMock(...(args as [])),
 }));
 
-const { trackEvent, flush, flushSync } = await import("./client.js");
+const { trackEvent, flush, flushSync, sendThenExit, sendWhileRunning } =
+  await import("./client.js");
+
+const onPlatform = (value: NodeJS.Platform) =>
+  Object.defineProperty(process, "platform", { value });
+const realPlatform = process.platform;
+afterEach(() => onPlatform(realPlatform));
 const system = await import("./system.js");
 
 type Batch = { uuid: string; event: string; properties: Record<string, unknown> }[];
@@ -283,7 +326,109 @@ describe("telemetry queue delivery", () => {
     expect(batch[0]?.event).toBe("cli_command_result");
   });
 
+  describe("on Windows", () => {
+    let stop = async () => {};
+    beforeEach(() => {
+      onPlatform("win32");
+      spawnMock.mockClear();
+      Object.assign(posts, { bodies: [], answers: true, agents: [] });
+      proxy.set = false;
+    });
+    afterEach(async () => {
+      await stop();
+      flushSync();
+    });
+    const sentCommands = () =>
+      posts.bodies.flatMap((body) =>
+        JSON.parse(body).batch.map(
+          (e: { properties: { command: string } }) => e.properties.command,
+        ),
+      );
+
+    it("sends each event while the command runs, once, over one connection", async () => {
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
+      trackEvent("cli_command", { command: "found" });
+      trackEvent("cli_command", { command: "saved" });
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "found", "saved"]));
+      expect(new Set(posts.agents).size).toBe(1);
+      expect(posts.agents[0]).toBeTruthy();
+    });
+
+    it("does not send an event a second time with a request that can hold the command", async () => {
+      const fetched = vi.fn(() => Promise.resolve(new Response("")));
+      vi.stubGlobal("fetch", fetched);
+      stop = sendWhileRunning();
+      trackEvent("render_error", { command: "render" });
+      await flush();
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["render"]));
+      expect(fetched).not.toHaveBeenCalled();
+    });
+
+    it("still sends the result a command queues just before it ends", async () => {
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
+      trackEvent("cli_command_result", { command: "result" });
+      await stop();
+      expect(sentCommands()).toEqual(["check", "result"]);
+    });
+
+    it("starts no process at the end and drops what was not out in time", async () => {
+      posts.answers = false;
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
+      const asked = Date.now();
+      await stop();
+      expect(Date.now() - asked).toBeLessThan(1_500);
+      flushSync();
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(readdirSync(home)).toEqual([]);
+
+      posts.answers = true;
+      stop = sendWhileRunning();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(posts.bodies).toHaveLength(1);
+    });
+
+    it("tries again with the next event after a failed request", async () => {
+      posts.answers = false;
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
+      posts.fail();
+      posts.answers = true;
+      await new Promise((resolve) => setImmediate(resolve));
+      trackEvent("cli_command", { command: "found" });
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "check", "found"]));
+    });
+
+    it("sends nothing behind a proxy, which only a request that can hold the command would take", async () => {
+      proxy.set = true;
+      trackEvent("cli_command", { command: "check" });
+      stop = sendWhileRunning();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(posts.bodies).toEqual([]);
+    });
+
+    it("waits for the event of a command that only sends, and not for a silent network", async () => {
+      trackEvent("skill_invoked", { command: "beacon" });
+      await sendThenExit();
+      expect(sentCommands()).toEqual(["beacon"]);
+
+      posts.answers = false;
+      trackEvent("skill_invoked", { command: "beacon" });
+      const asked = Date.now();
+      await sendThenExit();
+      expect(Date.now() - asked).toBeLessThan(3_000);
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("flushSync hands the queue to a detached child that reads the payload from a file", async () => {
+    onPlatform("linux");
     spawnMock.mockClear();
     trackEvent("render_complete", { quality: "draft" });
     flushSync();
@@ -310,6 +455,7 @@ describe("telemetry queue delivery", () => {
   });
 
   it("flushSync keeps a batch over the Windows 32,767-char command-line limit off the command line", () => {
+    onPlatform("linux");
     spawnMock.mockClear();
     for (let i = 0; i < 40; i += 1) trackEvent("render_observation", { note: "x".repeat(1_000) });
     flushSync();
@@ -322,6 +468,7 @@ describe("telemetry queue delivery", () => {
   });
 
   it("flushSync stays silent when the child cannot be started", () => {
+    onPlatform("linux");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     spawnMock.mockImplementationOnce(() => {
       throw new Error("spawn failed");
@@ -333,6 +480,7 @@ describe("telemetry queue delivery", () => {
   });
 
   it("flushSync stays silent when the scratch folder cannot be written", () => {
+    onPlatform("linux");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const missing = join(tmpdir(), `hf-no-such-scratch-${process.pid}`);
