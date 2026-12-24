@@ -1,5 +1,9 @@
 import { sameInstant } from "../clipFacts";
-import { exportClipWindow } from "../inline-scripts/parityContract";
+import {
+  exportClipWindow,
+  FRAME_BOUNDARY_EPSILON,
+  safeFps,
+} from "../inline-scripts/parityContract";
 
 export const hasClipStarted = (time: number, start: number) =>
   time >= start || sameInstant(time, start);
@@ -34,5 +38,9 @@ export const isClipOnScreenAt = (
   compositionDuration: number,
 ): boolean => {
   const snapped = exportClipWindow(start, end, fps);
-  return isClipVisibleAt(time, snapped.start, snapped.end, compositionDuration);
+  const farthestSnapMovesBothEnds = (2 * FRAME_BOUNDARY_EPSILON) / safeFps(fps);
+  const endsWithFilm =
+    compositionDuration > 0 && end >= compositionDuration - farthestSnapMovesBothEnds;
+  const filmEnd = endsWithFilm ? snapped.end : compositionDuration;
+  return isClipVisibleAt(time, snapped.start, snapped.end, filmEnd);
 };

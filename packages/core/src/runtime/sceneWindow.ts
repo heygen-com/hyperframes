@@ -59,11 +59,16 @@ export const windowedScenes = (): WindowedScene[] =>
 // Playing, a scene mounts this long before its cut, so the cut's frames do no mount work.
 const MOUNT_AHEAD_SECONDS = 10;
 
+const ROUNDED_END_SECONDS = 1e-3;
+
+export const isInScene = (scene: WindowedScene, time: number): boolean =>
+  scene.start <= time && time <= scene.end + ROUNDED_END_SECONDS;
+
 /** The scenes wanted mounted at `time`: the playing ones, then those starting within the lead, or paused, the next. */
 export function scenesWanted(scenes: WindowedScene[], time: number, playing: boolean): Set<string> {
   const next = scenes.find((s) => s.start > time);
   const wanted = (s: WindowedScene) => {
-    if (s.start <= time) return time <= s.end;
+    if (s.start <= time) return isInScene(s, time);
     return playing ? s.start <= time + MOUNT_AHEAD_SECONDS : s === next;
   };
   return new Set(scenes.filter(wanted).map((s) => s.name));

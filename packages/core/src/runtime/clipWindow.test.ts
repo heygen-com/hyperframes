@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
+import { isClipOnScreenAt, isClipVisibleAt, isInClipWindow } from "./clipWindow";
 
 describe("isInClipWindow", () => {
   it("includes the start and excludes the end", () => {
@@ -38,5 +38,30 @@ describe("isClipVisibleAt", () => {
 
   it("gives no terminal grace when the composition duration is unknown", () => {
     expect(isClipVisibleAt(5, 4, 5, 0)).toBe(false);
+  });
+});
+
+describe("isClipOnScreenAt", () => {
+  // fails without the fix: the clip's end was snapped to frame 500, the film's was not, and the film ended on black.
+  it("rests on the last clip when it and the film end a hair past a frame", () => {
+    const end = 16.6667;
+    expect(isClipOnScreenAt(end, 10, end, 30, end)).toBe(true);
+    expect(isClipOnScreenAt(end, 0, 10, 30, end)).toBe(false);
+  });
+
+  it("rests on the last clip when float noise puts only one of the two ends on the frame", () => {
+    expect(isClipOnScreenAt(0.8333, 0.2333, 0.2333 + 0.6, 30, 0.8333)).toBe(true);
+  });
+
+  it("rests on the last clip when its end and the film's are written with different precision", () => {
+    expect(isClipOnScreenAt(16.6667, 0, 500 / 30, 30, 16.6667)).toBe(true);
+  });
+
+  it("still hides a clip that ends a real frame before the film", () => {
+    expect(isClipOnScreenAt(5, 0, 5 - 1 / 30, 30, 5)).toBe(false);
+  });
+
+  it("gives no terminal grace when the film's length is not finite", () => {
+    expect(isClipOnScreenAt(5, 0, 5, 30, Number.POSITIVE_INFINITY)).toBe(false);
   });
 });
