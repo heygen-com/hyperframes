@@ -435,6 +435,12 @@ To fade or hide something yourself, animate it on the timeline, or toggle a clas
 
 **Fix:** Close the previous tag's `>` before opening the next element.
 
+### `extra_closing_tag`
+
+**Error** when an extra closing tag leaves a timed element outside the composition root, otherwise **Warning**. A `div`, `section`, `main`, `article`, `template`, `svg` or `g` closing tag has no opening tag. An extra closing tag usually means an element closes early, so what follows it loses the root's font, color and other inherited styles.
+
+**Fix:** Remove the extra closing tag, or restore the opening tag that was deleted.
+
 ### `visible_markup_comment`
 
 **Error.** CSS or JS block-comment syntax (`/* ... */`) appears in visible HTML markup, where only `<!-- ... -->` is a comment — so it renders as on-screen text.
