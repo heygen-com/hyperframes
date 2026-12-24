@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { EngineConfig } from "@hyperframes/engine";
+import { synthesizeMediaFixture } from "../../mediaTypeTestFixtures.js";
 import { runCompileStage } from "./compileStage.js";
 
 const noopLog = {
@@ -49,6 +50,25 @@ function createCfg(): EngineConfig {
   };
 }
 
+const compileProject = (projectDir: string, workDir: string) =>
+  runCompileStage({
+    projectDir,
+    workDir,
+    entryFile: "index.html",
+    job: {
+      id: "media-type-test",
+      config: { fps: { num: 30, den: 1 }, quality: "standard" },
+      status: "queued",
+      progress: 0,
+      currentStage: "Queued",
+      createdAt: new Date(0),
+    },
+    cfg: createCfg(),
+    needsAlpha: false,
+    log: noopLog,
+    assertNotAborted: () => {},
+  });
+
 describe("runCompileStage — asset media-type preflight", () => {
   let workDir: string | null = null;
 
@@ -87,28 +107,30 @@ describe("runCompileStage — asset media-type preflight", () => {
     ]);
     expect(synth.status).toBe(0);
 
-    await expect(
-      runCompileStage({
-        projectDir,
-        workDir,
-        entryFile: "index.html",
-        job: {
-          id: "media-type-test",
-          config: { fps: { num: 30, den: 1 }, quality: "standard" },
-          status: "queued",
-          progress: 0,
-          currentStage: "Queued",
-          createdAt: new Date(0),
-        },
-        cfg: createCfg(),
-        needsAlpha: false,
-        log: noopLog,
-        assertNotAborted: () => {},
-      }),
-    ).rejects.toMatchObject({
+    await expect(compileProject(projectDir, workDir)).rejects.toMatchObject({
       code: "ASSET_MEDIA_TYPE_MISMATCH",
       owner: "user",
       retryable: false,
     });
+  });
+
+  it("keeps a silent clip under an audio element, whose source a script may still replace", async () => {
+    workDir = mkdtempSync(join(tmpdir(), "compile-stage-silent-audio-"));
+    const projectDir = join(workDir, "project");
+    mkdirSync(projectDir);
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html><body>
+        <div data-composition-id="root" data-width="320" data-height="180" data-duration="1">
+          <audio id="voice" src="mute.mp4" data-start="0" data-duration="1" data-fade-in="0.5"></audio>
+        </div>
+      </body></html>`,
+    );
+    synthesizeMediaFixture([
+      ...["-f", "lavfi", "-i", "testsrc2=s=32x32:d=1:r=30", "-c:v", "mpeg4"],
+      join(projectDir, "mute.mp4"),
+    ]);
+    const { composition } = await compileProject(projectDir, workDir);
+    expect(composition.audios).toMatchObject([{ id: "voice", fadeIn: 0.5 }]);
   });
 });

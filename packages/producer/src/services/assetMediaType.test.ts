@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   copyFileSync,
   existsSync,
@@ -18,8 +18,10 @@ import {
   ASSET_MEDIA_TYPE_MISMATCH,
   AssetMediaTypeMismatchError,
   dropMediaOutsideProject,
+  mediaProfileMatchesElementType,
   preflightCompositionAssetMediaTypes,
 } from "./assetMediaType.js";
+import { defaultLogger } from "../logger.js";
 import { synthesizeMediaFixture } from "./mediaTypeTestFixtures.js";
 
 describe("preflightCompositionAssetMediaTypes", () => {
@@ -158,11 +160,6 @@ describe("preflightCompositionAssetMediaTypes", () => {
     { name: "video under image", input: { imageSrc: "extensionless-video" }, detected: "video" },
     { name: "audio under image", input: { imageSrc: "extensionless-audio" }, detected: "audio" },
     { name: "image under audio", input: { audioSrc: "extensionless-still" }, detected: "image" },
-    {
-      name: "silent video under audio",
-      input: { audioSrc: "extensionless-video" },
-      detected: "video",
-    },
   ])("fails deterministically for $name", async ({ input, detected }) => {
     let caught: unknown;
     try {
@@ -197,6 +194,54 @@ describe("preflightCompositionAssetMediaTypes", () => {
     ).resolves.toBeUndefined();
     expect(assets.videos).toEqual([]);
     expect(assets.audios.map((audio) => audio.id)).toEqual(["audio-element"]);
+  });
+
+  // fails without the fix: "video under audio" stopped the whole export, though the clip only has nothing to play.
+  it("takes a video with no sound out of the audio list and keeps its picture", async () => {
+    const assets = composition({
+      videoSrc: "extensionless-video",
+      audioSrc: "extensionless-video",
+    });
+    const warn = vi.fn();
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn } },
+    });
+    expect(warn.mock.calls).toEqual([[expect.stringContaining('"audio-element" plays nothing')]]);
+    expect(assets.audios).toEqual([]);
+    expect(assets.videos.map((video) => video.id)).toEqual(["video-element"]);
+  });
+
+  // Guards ordinary silent b-roll against a warning that names an element the page does not have.
+  it("drops an unmuted video's own silent track without a warning", async () => {
+    const assets = composition({ audioSrc: "extensionless-video" });
+    assets.audios = assets.audios.map((audio) => ({ ...audio, type: "video" as const }));
+    const warn = vi.fn();
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn } },
+    });
+    expect([assets.audios, warn.mock.calls]).toEqual([[], []]);
+  });
+
+  // Guards a film against losing, unnoticed, a sound that ffmpeg cannot decode.
+  it("refuses a video whose sound track cannot be decoded, and takes one with no track", () => {
+    const silent = { hasVideoStream: true, hasAudioStream: false, visualKind: "moving" } as const;
+    expect(mediaProfileMatchesElementType("audio", silent)).toBe(true);
+    expect(mediaProfileMatchesElementType("audio", { ...silent, hasUndecodableAudio: true })).toBe(
+      false,
+    );
+  });
+
+  // Guards a scene's sound against another scene's silent clip under the same id.
+  it("keeps a sound whose id a silent clip also has", async () => {
+    const assets = composition({ audioSrc: "extensionless-audio" });
+    assets.audios = [...assets.audios, ...composition({ audioSrc: "extensionless-video" }).audios];
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn: vi.fn() } },
+    });
+    expect(assets.audios.map((audio) => audio.src)).toEqual(["extensionless-audio"]);
   });
 
   // fails without the fix: the error said how many files were wrong and never which.
