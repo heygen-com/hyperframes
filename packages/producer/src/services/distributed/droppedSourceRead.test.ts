@@ -1,12 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 import { extractDeferredVideoFramesForChunk } from "./chunkFrames.js";
 import {
   isPlanV2DeferredSourceArtifact,
@@ -14,6 +14,7 @@ import {
   type PlanV2Manifest,
   planV2WithPublisher,
 } from "./planV2.js";
+import { plan } from "./plan.js";
 import { planV2BlobPath } from "./planV2Layout.js";
 import type { PlanV2ArtifactPublisher, PlanV2PublishBlob } from "./planV2Publisher.js";
 
@@ -135,7 +136,7 @@ function planOf(fault: typeof answer, clips = 1) {
   return { dir, planned, url: remoteFiles["c0.mp4"]!.url };
 }
 
-async function chunkOf(fault: typeof answer) {
+async function chunkOf(fault: typeof answer, beforeTheChunk = () => {}) {
   const { dir, planned, url } = planOf(() => undefined);
   const manifest: PlanV2Manifest = await planned;
   const source = manifest.artifacts.find(isPlanV2DeferredSourceArtifact)!;
@@ -146,6 +147,7 @@ async function chunkOf(fault: typeof answer) {
   });
   answer = fault;
   requests = 0;
+  beforeTheChunk();
   return extractDeferredVideoFramesForChunk({
     planDir: work,
     planVideos: JSON.parse(readFileSync(join(work, "meta/videos.json"), "utf-8")),
@@ -263,6 +265,56 @@ describe.skipIf(NO_FFMPEG)("a linked file whose server keeps failing", () => {
     },
     60_000,
   );
+});
+
+describe.skipIf(NO_FFMPEG || process.platform === "win32")("an ffprobe the machine kills", () => {
+  const ENV = "HYPERFRAMES_FFPROBE_PATH";
+  const configured = process.env[ENV];
+  const INTERRUPTED = { code: "ENCODER_INTERRUPTED", retryable: true };
+  afterEach(() => {
+    if (configured === undefined) delete process.env[ENV];
+    else process.env[ENV] = configured;
+  });
+
+  const killProbes = (signal = "KILL") => {
+    const path = join(root, "killed-ffprobe");
+    const probe = `case "$*" in *-version*) exec "${FFPROBE}" "$@";; *) kill -${signal} $$;; esac`;
+    writeFileSync(path, `#!/bin/sh\n${probe}\n`, { mode: 0o755 });
+    process.env[ENV] = path;
+  };
+
+  // fails without the fix: an error with no code whose words are those of a broken file.
+  it.each([
+    ["KILL", 'data-duration="2"'],
+    ["TERM", 'data-duration="2"'],
+    ["KILL", ""],
+  ])("ends the plan of a packed clip as an interruption: SIG%s %s", async (signal, duration) => {
+    const dir = join(root, `run-${++runs}`);
+    mkdirSync(dir);
+    copyFileSync(join(root, "clip.mp4"), join(dir, "clip.mp4"));
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><body><div data-composition-id="root" data-no-timeline data-width="160"
+        data-height="90" data-duration="2"><video id="v" src="clip.mp4" data-start="0" ${duration}
+        data-track-index="0" muted></video></div></body></html>`,
+    );
+    killProbes(signal);
+    const { error } = await outcome(plan(dir, CONFIG, `${dir}-plan`));
+    expect(error).toMatchObject(INTERRUPTED);
+  });
+
+  // fails without the fix: VIDEO_SOURCE_UNRENDERABLE with invalid_media, which no caller tries again.
+  it("ends the plan of a linked clip as an interruption", async () => {
+    killProbes();
+    const { error } = await outcome(planOf(always(undefined)).planned);
+    expect(error).toMatchObject(INTERRUPTED);
+  });
+
+  // fails without the fix: invalid_media, retryable false.
+  it("ends a chunk as an interruption", async () => {
+    const { error } = await outcome(chunkOf(always(undefined), killProbes));
+    expect(error).toMatchObject({ kind: "external_interruption", retryable: true });
+  });
 });
 
 describe.skipIf(NO_FFMPEG)("a failure that no retry can cure", () => {
