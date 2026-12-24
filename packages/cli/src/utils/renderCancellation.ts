@@ -27,7 +27,6 @@ export interface RenderCancellationScopeOptions {
   parentPollIntervalMs?: number;
   platform?: NodeJS.Platform;
   detached?: boolean;
-  /** The process the render belongs to; default HYPERFRAMES_RENDER_OWNER_PID. */
   ownerPid?: number;
 }
 
@@ -87,16 +86,21 @@ function captureAncestors(
   return ancestors;
 }
 
-/** The process a caller names as the render's own: what started that process may exit without ending the render. */
-function namedOwner(): number | undefined {
+function namedOwner(detached: boolean, named: number | undefined): number | undefined {
+  if (detached || named !== undefined) return detached ? undefined : named;
   const pid = Number(process.env.HYPERFRAMES_RENDER_OWNER_PID);
   return Number.isInteger(pid) && pid > 1 ? pid : undefined;
 }
 
-/** The ancestors up to and including `owner`; all of them when it is not one. */
-function upToOwner(ancestors: RenderAncestor[], owner: number | undefined): RenderAncestor[] {
+function upToOwner(
+  ancestors: RenderAncestor[],
+  owner: number | undefined,
+  identityOf: (pid: number) => string | null,
+): RenderAncestor[] {
+  if (owner === undefined) return ancestors;
   const at = ancestors.findIndex((ancestor) => ancestor.pid === owner);
-  return at < 0 ? ancestors : ancestors.slice(0, at + 1);
+  if (at >= 0) return ancestors.slice(0, at + 1);
+  return [...ancestors, { pid: owner, identity: identityOf(owner) ?? "" }];
 }
 
 const isAliveOnWindows = (pid: number): boolean =>
@@ -143,19 +147,18 @@ export function createRenderCancellationScope(
   };
 
   const detached = options.detached ?? process.env.HYPERFRAMES_RENDER_DETACHED === "1";
+  const owner = namedOwner(detached, options.ownerPid);
   const signalHandlers = installSignalHandlers(detached, signalTarget, abort);
   setHostHandlesSigint(true);
   const lookupIdentity = options.identity ?? processIdentity;
   const platform = options.platform ?? process.platform;
   const isAlive = options.isAlive ?? (platform === "win32" ? isAliveOnWindows : processIsAlive);
   const pid = options.pid ?? process.pid;
-  const owner = detached ? undefined : (options.ownerPid ?? namedOwner());
   const ancestors = upToOwner(
     captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive),
     owner,
+    platform === "linux" ? lookupIdentity : () => null,
   );
-  // An owner that ended before this look is no longer above the render, so the watch would never see it go.
-  if (owner !== undefined && !isAlive(owner)) abort("render_cancelled_parent_exited");
   const checkAncestorLiveness = (): boolean => {
     for (const ancestor of ancestors) {
       if (!isAlive(ancestor.pid)) {
@@ -170,7 +173,7 @@ export function createRenderCancellationScope(
     if (platform !== "linux") return;
     for (const ancestor of ancestors) {
       const currentIdentity = lookupIdentity(ancestor.pid);
-      if (currentIdentity !== null && currentIdentity !== ancestor.identity) {
+      if (ancestor.identity && currentIdentity && currentIdentity !== ancestor.identity) {
         abort("render_cancelled_parent_exited");
         return;
       }

@@ -88,8 +88,11 @@ its launcher exits, add `--background`: the command returns within a few seconds
 and prints the process id, the output path, the log file and the command that
 stops the render.
 An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
-process id: the render then stops when the app exits, not when whatever started
-the app does.
+process id, on the render command alone: the render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. A closing terminal also
+signals its whole process group, so an app that outlives its terminal starts the
+render in its own group.
 To detach it yourself, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 

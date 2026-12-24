@@ -124,6 +124,7 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
       { ends: "a process between the render and it", owner: 40, pid: 50, stops: true },
       { ends: "a launcher, with nothing named", owner: undefined, pid: 40, stops: true },
       { ends: "a launcher, with one named that is not above it", owner: 77, pid: 40, stops: true },
+      { ends: "the named process, not seen above it", owner: 77, pid: 77, stops: true },
     ])("$ends exits: stops $stops", ({ owner, pid, stops }) => {
       const gone = new Set<number>();
       const cancellation = open(owner, gone);
@@ -135,8 +136,28 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
       cancellation.dispose();
     });
 
+    it("watches the named process on Windows past a wrapper between them", () => {
+      const gone = new Set<number>();
+      const cancellation = createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        platform: "win32",
+        detached: false,
+        pid: 100,
+        ancestorSnapshot: () => [{ pid: 60, identity: "" }],
+        isAlive: (pid) => !gone.has(pid),
+        ownerPid: 50,
+      });
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      gone.add(50);
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(true);
+      cancellation.dispose();
+    });
+
     it("stops a render whose named process was gone before it started", () => {
       const cancellation = open(77, new Set([77]));
+      cancellation.checkAncestors();
       expect(cancellation.signal.reason).toMatchObject({
         message: "render_cancelled_parent_exited",
       });

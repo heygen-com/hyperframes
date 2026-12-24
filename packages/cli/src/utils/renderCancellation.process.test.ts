@@ -115,13 +115,13 @@ describe.skipIf(!IS_POSIX)("render cancellation process lifecycle", () => {
 });
 
 describe.skipIf(!IS_POSIX)("a render that names the process it belongs to", () => {
-  // launcher -> app -> render, where the app names itself
+  const renderMs = 3_000;
   const appSource = [
     'import { spawn } from "node:child_process";',
     "const args = process.argv.slice(1);",
     "const env = { ...process.env, HYPERFRAMES_RENDER_OWNER_PID: String(process.pid) };",
     'spawn(process.execPath, ["--import", "tsx", ...args], { stdio: "ignore", env });',
-    "setInterval(() => undefined, 1000);",
+    "setTimeout(() => process.exit(), 30_000);",
   ].join("\n");
   const launcherSource = [
     'import { spawn } from "node:child_process";',
@@ -149,7 +149,7 @@ describe.skipIf(!IS_POSIX)("a render that names the process it belongs to", () =
           fixturePath,
           outputPath,
           readyPath,
-          String(WRITE_DELAY_MS),
+          String(renderMs),
         ],
         { cwd: process.cwd(), stdio: "ignore" },
       );
@@ -169,7 +169,7 @@ describe.skipIf(!IS_POSIX)("a render that names the process it belongs to", () =
         process.kill(exits === "app" ? appPid : launcher.pid!, "SIGKILL");
         await waitForTestCondition(
           () => !testProcessIsAlive(pid) && !testProcessIsAlive(setupPid),
-          5_000,
+          renderMs + 5_000,
         );
 
         expect(readFileSync(outputPath, "utf8")).toBe(output);
@@ -180,7 +180,7 @@ describe.skipIf(!IS_POSIX)("a render that names the process it belongs to", () =
         rmSync(testDir, { recursive: true, force: true });
       }
     },
-    20_000,
+    25_000,
   );
 });
 
