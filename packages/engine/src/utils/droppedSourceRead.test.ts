@@ -13,7 +13,7 @@ const sawDrop = (stderr: string, succeeded = false) => stallOf(stderr, succeeded
 const URL = "https://store.example/a.mp4?…";
 const TLS = "[tls @ 0x1] Error in the pull function.\n";
 const TLS_EOF = "[tls @ 0x1] IO error: End of file\n";
-const CUT = "[https @ 0x1] Stream ends prematurely at 0, should be 628143\n";
+const CUT = "[https @ 0x1] Stream ends prematurely at 9, should be 628143\n";
 const AGAIN = "[https @ 0x1] Will reconnect at 9 in 0 second(s), error=Input/output error.\n";
 const BUSY = "[https @ 0x1] HTTP error 503 Service Unavailable\n";
 const TRUNCATED = "[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n";
@@ -75,10 +75,22 @@ describe("DroppedReadWatcher", () => {
 
   const NO_ANSWER = "[https @ 0x1] Error reading HTTP response: End of file\n";
   const STILL_CUT = "[https @ 0x1] Stream ends prematurely at 9, should be 18446744073709551615\n";
+  const DEAD_SESSION = "[tls @ 0x1] The specified session has been invalidated for some reason.\n";
+  const RESET =
+    "[https @ 0x1] Will reconnect at 9 in 0 second(s), error=Connection reset by peer.\n";
+  const CUT_LATER = CUT.replace("at 9", "at 35385");
+  const AGAIN_LATER = AGAIN.replace("at 9", "at 35385");
   it.each([
     ["reconnected", true, `${TLS_EOF}${CUT}${AGAIN}`],
     ["reconnected, another thread's line between", true, `${CUT}[h264 @ 0x2] left block\n${AGAIN}`],
     ["reconnected after a 503, 6.1", true, `${CUT}${AGAIN}${BUSY}${STILL_CUT}${AGAIN}`],
+    ["the same over https", true, `${CUT}${AGAIN}${BUSY}${DEAD_SESSION}${AGAIN}`],
+    ["the same, 4.0", true, `${AGAIN}${BUSY}${AGAIN}`],
+    [
+      "two cuts, each past a 503",
+      true,
+      `${AGAIN}${BUSY}${AGAIN}${CUT_LATER}${AGAIN_LATER}${BUSY}${AGAIN_LATER}`,
+    ],
     ["an idle connection was closed, ffprobe 8.1", true, `${TLS_EOF}${NO_ANSWER}`],
     [
       "the last 503 ended it, 6.1",
@@ -90,6 +102,21 @@ describe("DroppedReadWatcher", () => {
     ["never answered again, 8.1", false, `${CUT}${AGAIN}${NO_ANSWER}`],
     ["a jump inside the file was refused", false, BUSY],
     ["a jump was refused, then a cut was repaired", false, `${BUSY}${CUT}${AGAIN}`],
+    [
+      "a jump was refused between two repaired cuts",
+      false,
+      `${CUT}${AGAIN}${BUSY}${CUT_LATER}${AGAIN_LATER}`,
+    ],
+    ["the same, 4.4 over https", false, `${TLS}${AGAIN}${BUSY}${TLS}${AGAIN_LATER}`],
+    ["the same, 4.0", false, `${AGAIN}${BUSY}${AGAIN_LATER}`],
+    ["the same, both cut at one byte", false, `${CUT}${AGAIN}${BUSY}${CUT}${AGAIN}`],
+    ["the same, 4.4 over https, one byte", false, `${TLS}${AGAIN}${BUSY}${TLS}${AGAIN}`],
+    ["the same, reset at one byte", false, `${RESET}${BUSY}${RESET}`],
+    [
+      "a jump was refused after it gave up reconnecting",
+      false,
+      `${CUT}${AGAIN}${BUSY}${STILL_CUT}${BUSY}${STILL_CUT}${AGAIN}`,
+    ],
     ["did not reconnect", false, `${TLS_EOF}${CUT}`],
   ])("tells a whole read from a cut one when ffmpeg exits 0: %s", (_, whole, stderr) => {
     expect(sawDrop(stderr, true)).toBe(!whole);

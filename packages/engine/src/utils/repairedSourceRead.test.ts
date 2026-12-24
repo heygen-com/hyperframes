@@ -11,9 +11,13 @@ import { withSourceEtags } from "./sourceEtags.js";
 
 const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
 const FRAMES = 60;
+const FRAGMENTS = ["-movflags", "empty_moov+default_base_moof", "-frag_duration", "250000"];
 
-/** Reads every frame of a clip whose server answers each request as told, and gives where each request started. */
-async function readClip(muxing: string[], answer: (request: number) => "cut" | 503 | undefined) {
+/** Reads every frame of a clip whose server cuts or refuses the requests it is told to, and gives where each started. */
+async function readClip(
+  muxing: string[],
+  answer: (request: number) => { cutAfter: number } | 503 | undefined,
+) {
   const root = mkdtempSync(join(tmpdir(), "hf-repaired-read-"));
   const path = join(root, "clip.mp4");
   const source = "testsrc2=size=640x360:rate=30:duration=2,noise=alls=40";
@@ -34,7 +38,7 @@ async function readClip(muxing: string[], answer: (request: number) => "cut" | 5
       "Content-Range": `bytes ${start}-${clip.length - 1}/${clip.length}`,
     });
     if (fault === undefined) return void res.end(clip.subarray(start));
-    res.write(clip.subarray(start, clip.length / 2), () => res.socket!.end());
+    res.write(clip.subarray(start, start + fault.cutAfter), () => res.socket!.end());
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/clip.mp4`;
@@ -59,7 +63,7 @@ describe.skipIf(!HAS_FFMPEG)("a run that exits 0 after its read was interrupted"
   it("is kept when ffmpeg got the rest past a busy answer", async () => {
     const read = await readClip(
       ["-movflags", "+faststart"],
-      (request) => (["cut", 503] as const)[request - 1],
+      (request) => ([{ cutAfter: 200_000 }, 503] as const)[request - 1],
     );
     expect(read).toMatchObject({ success: true, sourceReadDropped: undefined, frames: FRAMES });
     // ffmpeg 8 gives up at that 503 with part of the frames, so there it has to run again.
@@ -68,9 +72,16 @@ describe.skipIf(!HAS_FFMPEG)("a run that exits 0 after its read was interrupted"
 
   // Guards frames lost without a word: refused a jump inside the file, ffmpeg can exit 0 with half of them.
   it("runs again when a jump inside the file was refused", async () => {
-    const fragments = ["-movflags", "empty_moov+default_base_moof", "-frag_duration", "1000000"];
-    const read = await readClip(fragments, (request) => (request === 2 ? 503 : undefined));
+    const read = await readClip(FRAGMENTS, (request) => (request === 2 ? 503 : undefined));
     expect(read.startsAt[1]).toBeGreaterThan(0);
+    expect(read).toMatchObject({ success: true, sourceReadDropped: undefined, frames: FRAMES });
+    expect(read.runs).toBe(2);
+  }, 30_000);
+
+  // Guards the same loss when the run also reconnected twice: before the refused jump, and after it.
+  it("runs again when the refused jump came between two repaired cuts", async () => {
+    const faults = { 1: { cutAfter: 700 }, 4: 503, 5: { cutAfter: 35_000 } } as const;
+    const read = await readClip(FRAGMENTS, (request) => faults[request as keyof typeof faults]);
     expect(read).toMatchObject({ success: true, sourceReadDropped: undefined, frames: FRAMES });
     expect(read.runs).toBe(2);
   }, 30_000);

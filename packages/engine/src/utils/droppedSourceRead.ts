@@ -34,8 +34,11 @@ export class SourceReadDroppedError extends Error {
 
 const BUSY_OR_FAILING = /HTTP error (?:408|429|5\d\d)|Server returned (?:429|5XX)/;
 const TIMED_OUT = /(?:Connection|Operation) timed out/;
-const RECONNECTS = /Will reconnect/;
+const RECONNECTS = /Will reconnect at (\d+)/;
 const CUT_SHORT = /Stream ends prematurely/;
+// A connection that was alive. The dead one, read again, says "should be 18446744073709551615" at the same byte.
+const CUT_AGAIN =
+  /should be (?!18446744073709551615)\d|Error in the pull function|error=Connection reset/;
 // A closed idle connection prints these too, so they count only once the tool has begun to reconnect.
 const CUT_OR_NO_ANSWER =
   /^\[(?:https?|httpproxy|tls|tcp) @ [^\]]*\] (?:Stream ends prematurely|Error reading HTTP response|Error in the pull function|Connection (?:to|attempt to) .* failed)/;
@@ -51,6 +54,8 @@ export class DroppedReadWatcher {
   private unfinishedLine = "";
   private refusedForNow = false;
   private reconnected = false;
+  private reconnectingAt?: string;
+  private refusedAt?: string;
   private jumpRefused = false;
   private restMissing = false;
   private timedOut = false;
@@ -64,16 +69,30 @@ export class DroppedReadWatcher {
 
   private note(line: string): void {
     if (TIMED_OUT.test(line)) this.timedOut = true;
-    if (RECONNECTS.test(line)) {
+    const at = RECONNECTS.exec(line)?.[1];
+    this.checkRefusal(line, at);
+    if (at) {
       this.reconnected = true;
+      this.reconnectingAt = at;
       this.restMissing = false;
     } else if (BUSY_OR_FAILING.test(line)) {
       this.refusedForNow = true;
-      this.jumpRefused ||= !this.reconnected;
+      this.jumpRefused ||= !this.reconnectingAt;
+      this.refusedAt = this.reconnectingAt;
+      this.reconnectingAt = undefined;
       this.restMissing = true;
     } else if ((this.reconnected ? CUT_OR_NO_ANSWER : CUT_SHORT).test(line)) {
       this.restMissing = true;
     }
+  }
+
+  /** A refused reconnect is tried again at the same byte. After anything else, the refusal was of a jump. */
+  private checkRefusal(line: string, reconnectsAt?: string): void {
+    if (!this.refusedAt) return;
+    if (CUT_AGAIN.test(line) || (reconnectsAt && reconnectsAt !== this.refusedAt)) {
+      this.jumpRefused = true;
+    }
+    if (reconnectsAt) this.refusedAt = undefined;
   }
 
   /** For a run that lost its read: how long it waited for a silent server. Undefined when it read everything or failed for good. */
