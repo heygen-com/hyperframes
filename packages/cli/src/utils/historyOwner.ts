@@ -17,8 +17,10 @@ import {
   type UndoMode,
   isHistoryId,
   recordedHistoryDir,
+  READ_BEFORE_ANSWER_BYTES,
 } from "@hyperframes/studio-server/history";
 
+import { startLeftReader } from "./startLeftReader.js";
 import { historyWriteFailure } from "./historyWriteFailure.js";
 import { resolveProject } from "./project.js";
 import {
@@ -63,7 +65,8 @@ export interface Owner {
   ): Promise<{ id: string; startedAt: number }>;
   end(id: string): Promise<HistoryEntry | null>;
   window(label: string): Promise<() => Promise<void>>;
-  checkpoint(): Promise<void>;
+  checkpoint(): Promise<string[]>;
+  takeRead(path: string, stat: string, hash: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -82,6 +85,7 @@ export const historyDeps = {
   turnIdleMs: MAX_WINDOW_IDLE_MS,
   ownerWaitMs: undefined as number | undefined,
   previewAnswerMs: 5_000,
+  startLeftReader,
   now: () => Date.now(),
 };
 
@@ -183,7 +187,7 @@ function readTurnAt(home: string | null, dir: string): Turn | null {
   return keptFor(dir, kept) ? parseTurn(kept) : null;
 }
 
-async function readTurn(dir: string): Promise<Turn | null> {
+export async function readTurn(dir: string): Promise<Turn | null> {
   return readTurnAt(await turnHome(dir), dir);
 }
 
@@ -321,7 +325,11 @@ function previewOwner(route: (path: string) => string): Owner {
       const { windowId } = await json("/window", { who: CLI_WRITER, label });
       return async () => void (await json(`/window/${encodeURIComponent(windowId)}/close`, {}));
     },
-    checkpoint: async () => void (await json("/checkpoint", {}, AbortSignal.timeout(5_000))),
+    checkpoint: async () => {
+      await json("/checkpoint", {}, AbortSignal.timeout(5_000));
+      return [];
+    },
+    takeRead: async () => {},
     close: async () => {},
   };
 }
@@ -334,12 +342,40 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
+/** Skips a history somebody else keeps, but not one leftReader holds for the moment it files a hash. */
+export const OUTLASTS_THE_READER = { ownerWaitMs: 1_000 };
+
+const SAY_PROGRESS_EVERY_MS = 3_000;
+
+function readingProgress() {
+  let bytes = 0;
+  return {
+    onBytes: (soFar: number) => void (bytes = soFar),
+    async during<T>(work: () => Promise<T>): Promise<T> {
+      const before = bytes;
+      const timer = setInterval(() => {
+        const read = ((bytes - before) / 1e9).toFixed(1);
+        console.error(`[hyperframes] reading the project's large files first, ${read} GB so far`);
+      }, SAY_PROGRESS_EVERY_MS);
+      try {
+        return await work();
+      } finally {
+        clearInterval(timer);
+      }
+    },
+  };
+}
+
 async function directOwner(
   projectDir: string,
   ownerWaitMs = historyDeps.ownerWaitMs,
+  readsAtMostBytes = READ_BEFORE_ANSWER_BYTES,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   let turn: Turn | null = null;
+  const progress = readingProgress();
   const history = await openProjectHistory({
+    readsAtMostBytes,
+    onHashProgress: progress.onBytes,
     projectDir,
     historyRoot: historyDeps.historyRoot,
     now: () => historyDeps.now(),
@@ -371,12 +407,14 @@ async function directOwner(
       peek: async (point) => history.peek(point),
       blob: (hash) => history.readBlob(hash),
       undo: async (id, who, mode) => {
-        const undone = await history.undo(id, { who, ...(mode && { mode }) });
+        const undone = await progress.during(() =>
+          history.undo(id, { who, ...(mode && { mode }) }),
+        );
         if (undone.ok) await relistWrites(projectDir, undone.entry);
         return undone;
       },
       restore: async (point, who) => {
-        const restored = await history.restore(point, who);
+        const restored = await progress.during(() => history.restore(point, who));
         await relistWrites(projectDir, restored);
         return restored;
       },
@@ -388,8 +426,19 @@ async function directOwner(
         const open = await history.beginWindow(CLI_WRITER, label);
         return async () => void (await open.close());
       },
-      checkpoint: () => history.checkpoint(),
-      close: () => history.close(),
+      checkpoint: async () => {
+        await history.checkpoint();
+        return history.leftUnread().map((file) => file.path);
+      },
+      takeRead: (path, stat, hash) => history.takeRead(path, stat, hash),
+      close: async () => {
+        if (history.leftUnread().length)
+          // The files wait for the next command then; this one has done its work.
+          await historyDeps
+            .startLeftReader(projectDir, historyDeps.historyRoot)
+            .catch(() => undefined);
+        return history.close();
+      },
     },
   };
 }
@@ -398,6 +447,7 @@ async function directOwner(
 async function connect(
   projectDir: string,
   ownerWaitMs?: number,
+  readsAtMostBytes?: number,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   const route = await previewHistoryRoute(projectDir, historyDeps);
   if (route) {
@@ -413,17 +463,17 @@ async function connect(
     if (status !== 404 && status !== 401)
       return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
-  return directOwner(projectDir, ownerWaitMs);
+  return directOwner(projectDir, ownerWaitMs, readsAtMostBytes);
 }
 
 /** Runs `task` with the project's history. ponytail: with no preview, a command mid-turn splits the turn in two. */
 export async function withOwner<T>(
   dir: string | undefined,
   task: (owner: Owner, turn: Turn | null, projectDir: string) => Promise<T>,
-  { ownerWaitMs }: { ownerWaitMs?: number } = {},
+  { ownerWaitMs, readsAtMostBytes }: { ownerWaitMs?: number; readsAtMostBytes?: number } = {},
 ): Promise<T> {
   const { dir: projectDir } = resolveProject(dir, { allowEmptyIndex: true });
-  const { owner, turn } = await connect(projectDir, ownerWaitMs);
+  const { owner, turn } = await connect(projectDir, ownerWaitMs, readsAtMostBytes);
   try {
     return await task(owner, turn, projectDir);
   } finally {
