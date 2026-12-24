@@ -172,11 +172,11 @@ describe.skipIf(!HAS_FFMPEG)("probing a file held at a URL", { timeout: 60_000 }
       return JSON.parse(await readProbeJson(url)).format.format_name === "matroska,webm";
     };
     const running: string = JSON.parse(factsJson).ffprobeRelease;
-    const startsAtZero = Number.parseFloat(running) >= 8.1;
+    const version = Number.parseFloat(running);
 
     expect(await reusesFactsFrom(running)).toBe(true);
-    expect(await reusesFactsFrom("8.0")).toBe(!startsAtZero);
-    expect(await reusesFactsFrom("8.1")).toBe(startsAtZero);
+    expect(await reusesFactsFrom("8.0")).toBe(version < 8.1);
+    expect(await reusesFactsFrom("8.1")).toBe(version >= 8.1);
     expect(await reusesFactsFrom("")).toBe(false);
   });
 
