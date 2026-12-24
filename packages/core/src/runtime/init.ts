@@ -6377,6 +6377,7 @@ export function initSandboxRuntimeModular(): void {
   let transportWakeRequested = false;
   let parkedPollWitness = "";
   let lastSeenTimingRevision = -1;
+  let jumpFollowedRevision = -1;
   /** A composition change has been seen and not yet carried to consumers. */
   let compositionChangePending = false;
   let lastChangeDrivenServiceAtMs = Number.NEGATIVE_INFINITY;
@@ -7179,6 +7180,13 @@ export function initSandboxRuntimeModular(): void {
     if (state.tornDown || inTransportTick) return;
     inTransportTick = true;
     try {
+      if (previewSeek?.targetTime !== undefined) {
+        const revision = readCompositionTimingRevision();
+        if (revision !== jumpFollowedRevision) {
+          jumpFollowedRevision = revision;
+          previewSeek.followClips();
+        }
+      }
       if (previewSeek?.time !== undefined) {
         postState(false);
         return;

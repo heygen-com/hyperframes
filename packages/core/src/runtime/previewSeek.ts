@@ -173,6 +173,7 @@ export function createPreviewSeek(host: SeekHost) {
     deadline?: ReturnType<typeof wallSetTimeout>;
     decoderRelease?: Promise<void> | null;
     force: () => void;
+    follow: () => void;
     done: Promise<void>;
     resolve: () => void;
   };
@@ -306,7 +307,9 @@ export function createPreviewSeek(host: SeekHost) {
     const time = request.time;
     const clips = host.clipsAt(time);
     runningClips = clips;
-    const selection = clips.map((clip) => ({ el: clip.el, time: mediaSourceTimeAt(clip, time) }));
+    const selectionOf = (of: RuntimeMediaClip[]) =>
+      of.map((clip) => ({ el: clip.el, time: mediaSourceTimeAt(clip, time) }));
+    let selection = selectionOf(clips);
     const controller = new AbortController();
     let frame: PreparedPausedVideoFrames | null = null;
     let preparing = true;
@@ -465,6 +468,20 @@ export function createPreviewSeek(host: SeekHost) {
       preparing = false;
       check();
     };
+    request.follow = () => {
+      if (!live() || !nativePhase || !selectionChanged()) return;
+      const current = host.clipsAt(time);
+      const sameVideos =
+        current.length === selection.length &&
+        current.every(({ el }, index) => el === selection[index]?.el);
+      if (!sameVideos) {
+        stopWaiting();
+        run();
+        return;
+      }
+      selection = selectionOf(current);
+      metadata();
+    };
     const listeners = clips.map(({ el }) => {
       for (const type of EVENTS)
         el.addEventListener(type, type === "loadedmetadata" ? metadata : check, type === "error");
@@ -547,7 +564,16 @@ export function createPreviewSeek(host: SeekHost) {
     const done = new Promise<void>((settle) => {
       resolve = settle;
     });
-    const request = { time, native, settled, seekMode, done, resolve, force: () => {} };
+    const request = {
+      time,
+      native,
+      settled,
+      seekMode,
+      done,
+      resolve,
+      force: () => {},
+      follow: () => {},
+    };
     pending = request;
     // Refreshing a run must not restart the wall-clock budget for Play.
     if (native) pending.deadline = wallSetTimeout(() => request.force(), SEEK_CAP_MS * 2);
@@ -580,6 +606,9 @@ export function createPreviewSeek(host: SeekHost) {
         stopWaiting();
         run();
       }
+    },
+    followClips() {
+      (pending ?? recovery)?.follow();
     },
     handoff(time: number) {
       cancel(true);
