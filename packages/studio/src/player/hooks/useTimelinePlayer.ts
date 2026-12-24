@@ -44,7 +44,7 @@ import { isStudioManualEditGestureLiveIn } from "../../components/editor/manualE
 import { createPreviewMessageHandler } from "./previewMessageRouter";
 import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
 import { keepUnchangedElements, timelineElementsChanged } from "./timelinePlayerSync";
-import { previewLoadOf } from "./timelineSyncHydration";
+import { safeContentDocument } from "./timelineSyncHydration";
 import { gestureDocumentOf } from "../../components/editor/previewSelection";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
 
@@ -129,7 +129,7 @@ export function useTimelinePlayer({
         // message-based fallback for compositions that report their duration
         // via clip manifest rather than the direct adapter, and it must not
         // enable Play any earlier than that path does.
-        requestTimelineReady(previewLoadOf(iframeRef.current));
+        requestTimelineReady(safeContentDocument(iframeRef.current));
       }
 
       // Asynchronously enrich media elements still missing sourceDuration
@@ -168,14 +168,15 @@ export function useTimelinePlayer({
     [],
   );
 
-  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopPlayhead } = useTimelinePlayerLoop({
-    rafRef,
-    reverseRafRef,
-    getAdapter,
-    setCurrentTime,
-    setIsPlaying,
-    iframeRef,
-  });
+  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopLoops, stopPlayhead } =
+    useTimelinePlayerLoop({
+      rafRef,
+      reverseRafRef,
+      getAdapter,
+      setCurrentTime,
+      setIsPlaying,
+      iframeRef,
+    });
 
   const applyPlaybackRate = useCallback((rate: number) => {
     const iframe = iframeRef.current;
@@ -201,12 +202,10 @@ export function useTimelinePlayer({
     applyPreviewAudioFlags(iframeRef.current, audioMuted, audioVolume);
   }, []);
   const play = useCallback(() => {
-    const { timelineReady, playLocked, previewFailed, setPlayWhenReady } =
-      usePlayerStore.getState();
-    setPlayWhenReady(!timelineReady && !playLocked && !previewFailed);
+    const { timelineReady, playLocked, setPlayWhenReady } = usePlayerStore.getState();
+    setPlayWhenReady(!timelineReady && !playLocked);
     if (!timelineReady || playLocked) return;
-    stopRAFLoop();
-    stopReverseLoop();
+    stopLoops();
     stopScrubPreviewAudio();
     const adapter = getAdapter();
     if (!adapter) return;
@@ -225,8 +224,7 @@ export function useTimelinePlayer({
     startRAFLoop,
     applyPlaybackRate,
     applyPreviewAudioState,
-    stopRAFLoop,
-    stopReverseLoop,
+    stopLoops,
   ]);
   const playBackward = useCallback(
     (rate: number) => {
@@ -437,6 +435,7 @@ export function useTimelinePlayer({
     attachIframeShortcutListeners,
     applyPreviewAudioState,
     onPromoted: onShadowPromoted,
+    stopLoops,
     onReloadFailed: onPreviewReloadFailed,
     holdStill: holdPreviewStill,
     beforePromote: beforePreviewShown,

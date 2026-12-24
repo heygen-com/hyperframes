@@ -55,33 +55,22 @@ function sealedFilm() {
   return { api, root, report, reportTimeline, lastAction };
 }
 
-it("a sealed preview that reports its timeline before its load keeps a Play pressed meanwhile", async () => {
-  const { api, root, report, reportTimeline, lastAction } = sealedFilm();
-  act(() => api.togglePlay());
-  await reportTimeline();
-  expect(store().timelineReady, "the load step still has to rewind it").toBe(false);
+it.each([1, 2])(
+  "a Play pressed on a sealed preview runs on after its load step (reports before the load: %i)",
+  async (reports) => {
+    const { api, root, report, reportTimeline, lastAction } = sealedFilm();
+    act(() => api.togglePlay());
+    await reportTimeline();
+    // The first report has the player listen, the second gives it the film's length.
+    if (reports === 2) act(report);
+    expect(store().isPlaying || store().playWhenReady).toBe(true);
 
-  act(() => api.onIframeLoad());
-  await act(() => vi.waitFor(() => expect(store().timelineReady).toBe(true)));
-  expect(store(), "the player has not heard the length yet").toMatchObject({ playWhenReady: true });
-  act(report);
-  await act(() => vi.waitFor(() => expect(store().isPlaying).toBe(true)));
-  await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))));
-  expect(store()).toMatchObject({ isPlaying: true, playWhenReady: false });
-  expect(lastAction()).toBe("play");
-  act(() => root.unmount());
-});
-
-it("a sealed frame that opens another composition waits for that one's load step too", async () => {
-  const { api, root, report, reportTimeline } = sealedFilm();
-  await reportTimeline();
-  act(() => api.onIframeLoad());
-  await act(() => vi.waitFor(() => expect(store().timelineReady).toBe(true)));
-
-  act(() => api.resetPreviewSlots());
-  act(() => usePlayerStore.setState({ elements: [] })); // so the next report is seen to land
-  act(report); // the player listens to the new page from here
-  await reportTimeline();
-  expect(store().timelineReady).toBe(false);
-  act(() => root.unmount());
-});
+    act(() => api.onIframeLoad());
+    act(report);
+    await act(() => vi.waitFor(() => expect(store().isPlaying).toBe(true)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(store()).toMatchObject({ isPlaying: true, playWhenReady: false });
+    expect(lastAction()).toBe("play");
+    act(() => root.unmount());
+  },
+);

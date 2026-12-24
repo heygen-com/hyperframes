@@ -34,6 +34,7 @@ interface UseTimelinePlayerLoopResult {
   startRAFLoop: () => void;
   stopRAFLoop: () => void;
   stopReverseLoop: () => void;
+  stopLoops: () => void;
   stopPlayhead: (adapter: PlaybackAdapter) => void;
 }
 
@@ -91,6 +92,11 @@ export function useTimelinePlayerLoop({
     cancelAnimationFrame(rafRef.current);
   }, [rafRef]);
 
+  const stopLoops = useCallback(() => {
+    stopRAFLoop();
+    stopReverseLoop();
+  }, [stopRAFLoop, stopReverseLoop]);
+
   const stopPlayhead = useCallback(
     (adapter: PlaybackAdapter) => {
       const time = clampToDuration(adapter.getTime(), adapter.getDuration());
@@ -107,5 +113,5 @@ export function useTimelinePlayerLoop({
     }),
   );
 
-  return { startRAFLoop, stopRAFLoop, stopReverseLoop, stopPlayhead };
+  return { startRAFLoop, stopRAFLoop, stopReverseLoop, stopLoops, stopPlayhead };
 }

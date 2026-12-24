@@ -11,7 +11,6 @@
 import { useCallback, useRef, type RefObject } from "react";
 import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
-import type { PreviewLoad } from "../store/readinessSlice";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
 import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../lib/timelineDOM";
@@ -35,7 +34,6 @@ import {
   collectSubCompositionHostState,
   hydrateTimelineFromPreview,
   isPreviewReadinessMessage,
-  previewLoadOf,
   safeContentDocument,
   declaredDurationSeconds,
   sanitizeDurationSeconds,
@@ -62,7 +60,7 @@ export interface UseTimelineSyncCallbacksParams {
   syncTimelineElements: (elements: TimelineElement[], nextDuration?: number) => void;
   setDuration: (v: number) => void;
   setCurrentTime: (v: number) => void;
-  requestTimelineReady: (load: PreviewLoad | null) => void;
+  requestTimelineReady: (doc: Document | null) => void;
   /** Which way the film plays; without it, a Play started before the load step is not carried over it. */
   shuttleDirectionRef?: RefObject<"forward" | "backward" | null>;
   attachIframeShortcutListeners: () => void;
@@ -371,7 +369,7 @@ export function useTimelineSyncCallbacks({
         });
         if (!isRefreshingRef.current || !usePlayerStore.getState().timelineReady) {
           // Enables Play from actual play-readiness, not just a known duration, and starts a Play already asked for.
-          requestTimelineReady(previewLoadOf(iframeRef.current));
+          requestTimelineReady(safeContentDocument(iframeRef.current));
         }
         isRefreshingRef.current = false;
 
@@ -415,8 +413,8 @@ export function useTimelineSyncCallbacks({
   const onIframeLoad = useCallback(
     (context?: number) => {
       if (onScreen() === iframeRef.current) supersedeTimelineReads();
-      const loaded = previewLoadOf(iframeRef.current);
-      if (loaded) usePlayerStore.getState().markPreviewLoadStep(loaded);
+      const loadedDoc = safeContentDocument(iframeRef.current);
+      if (loadedDoc) usePlayerStore.getState().markPreviewLoadStep(loadedDoc);
       applyPreviewAudioState();
       if (probeIntervalRef.current) clearInterval(probeIntervalRef.current);
       stopWaitingRef.current?.();

@@ -1,4 +1,3 @@
-import type { IframeWindow } from "../lib/playbackTypes";
 import type { ForwardedRef } from "react";
 import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
@@ -63,16 +62,4 @@ export function hideWhileLoading(player: HTMLElement, hidden: boolean) {
   player.style.visibility = hidden ? "hidden" : "";
   player.style.position = hidden ? "absolute" : "";
   player.style.inset = hidden ? "0" : "";
-}
-
-export const runtimeBootedIn = (iframe: HTMLIFrameElement) =>
-  iframe.contentDocument !== null &&
-  (iframe.contentWindow as IframeWindow | null)?.__playerReady === true;
-
-export function replayReveal(container: HTMLElement): void {
-  container.classList.remove("preview-revealing");
-  void container.offsetWidth;
-  container.classList.add("preview-revealing");
-  const onEnd = () => container.classList.remove("preview-revealing");
-  container.addEventListener("animationend", onEnd, { once: true });
 }

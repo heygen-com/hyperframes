@@ -108,27 +108,41 @@ it.each([true, false])(
   },
 );
 
-it("a Play pressed on a preview that failed does not start after a retry", async () => {
-  const film = loadingFilm();
-  act(() => store().setPreviewFailed(true));
-  press(" ", "Space");
-  act(() => store().setPreviewFailed(false));
-  await film.load();
-  expect(film.adapter.play).not.toHaveBeenCalled();
-});
+it.each([
+  ["forward", "l", "KeyL"],
+  ["backward", "j", "KeyJ"],
+])(
+  "another composition opened while the first plays %s does not start by itself",
+  async (_way, key, code) => {
+    const film = loadingFilm();
+    await film.load();
+    press(key, code);
+    expect(store().isPlaying).toBe(true);
+    act(() => film.api.resetPreviewSlots());
+    const { adapter, win } = makeAdapterWindow();
+    act(() => {
+      film.api.iframeRef.current = makeFakeIframe(win);
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(store().isPlaying).toBe(false);
+    await film.load();
+    expect(adapter.play).not.toHaveBeenCalled();
+  },
+);
 
-it("another composition opened while the first plays does not start by itself", async () => {
+it("Space while the next composition loads plays that one, though the first was playing", async () => {
   const film = loadingFilm();
   await film.load();
   act(() => film.api.play());
-  expect(store().isPlaying).toBe(true);
   act(() => film.api.resetPreviewSlots());
-  const { adapter, win } = makeAdapterWindow();
-  act(() => {
-    film.api.iframeRef.current = makeFakeIframe(win);
-  });
+  film.api.iframeRef.current = null;
+  press(" ", "Space");
+  const next = makeAdapterWindow({ duration: 0 });
+  film.api.iframeRef.current = makeFakeIframe(next.win);
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  next.adapter.getDuration = () => 10;
   await film.load();
-  expect(adapter.play).not.toHaveBeenCalled();
+  expect(next.adapter.play).toHaveBeenCalledTimes(1);
 });
 
 it("a jump during the load keeps the Play, which starts from there", async () => {

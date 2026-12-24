@@ -103,6 +103,7 @@ type UseShadowPreviewReloadParams = Omit<
   getAdapter: (overrideIframe?: HTMLIFrameElement | null) => PlaybackAdapter | null;
   /** Runs right after a shadow becomes the live iframe (iframeRef already points at it). */
   onPromoted?: () => void;
+  stopLoops: () => void;
   /** A shadow that never became ready was dropped. `errorFrom` says whose script threw first, if one did. */
   onReloadFailed?: (message: string, errorFrom: PreviewErrorOrigin | null) => void;
   /** Puts the promoted document at the live frame's time, playing if the live frame was. */
@@ -124,6 +125,7 @@ export function useShadowPreviewReload({
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onPromoted,
+  stopLoops,
   onReloadFailed,
   handOverPlayback,
   holdStill,
@@ -556,6 +558,7 @@ export function useShadowPreviewReload({
     isRefreshingRef.current = false;
     pendingSeekRef.current = null;
     usePlayerStore.getState().setTimelineReady(false);
+    stopLoops();
     usePlayerStore.getState().setIsPlaying(false);
     const held = heldRef.current;
     heldRef.current = null;
@@ -565,7 +568,7 @@ export function useShadowPreviewReload({
     setPreviewSlots(held ? [held.liveSlot] : planShadowDiscard);
     held?.release();
     setPreviewReloading(false);
-  }, [retry, stopPendingShadow, isRefreshingRef, pendingSeekRef, dropRestoring]);
+  }, [retry, stopPendingShadow, isRefreshingRef, pendingSeekRef, dropRestoring, stopLoops]);
 
   useMountEffect(() => {
     mountedRef.current = true;

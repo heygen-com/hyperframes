@@ -17,11 +17,10 @@ import {
   failureFrom,
   previewPath,
   READY_TIMED_OUT,
-  replayReveal,
-  runtimeBootedIn,
   timeoutAtLoadLimit,
   withRetryParam,
 } from "./playerSwap";
+import type { IframeWindow } from "../lib/playbackTypes";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import {
   type DocumentTicket,
@@ -31,11 +30,7 @@ import {
   underCurrentFrameToken,
   underDocumentTicket,
 } from "../lib/frameToken";
-import {
-  previewFrameOpaque,
-  retirePreviewEditingClient,
-  watchStudioNavigations,
-} from "../lib/previewChannel";
+import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 import { getShaderTransitionLoading, isRecord, previewReadiness } from "./previewReadiness";
 import { afterRegistration } from "./playerModule";
@@ -96,6 +91,9 @@ function useCommitted<T>(value: T) {
 
 const studioDraws = (wait: boolean, loadingUi: PlayerProps["loadingUi"]) =>
   wait && loadingUi !== "host";
+
+const runtimeBootedIn = (iframe: HTMLIFrameElement) =>
+  (iframe.contentWindow as IframeWindow | null)?.__playerReady === true;
 
 /**
  * Renders a composition preview using the <hyperframes-player> web component.
@@ -235,8 +233,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       };
 
       const retryPreview = () => {
-        retryCountRef.current += 1;
-        const attempt = retryCountRef.current;
+        const attempt = ++retryCountRef.current;
+        usePlayerStore.getState().setPlayWhenReady(false);
         setPreviewError(null);
         setCompositionLoading(true);
         const from = knownSrc ?? plainSrc;
@@ -263,7 +261,6 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         };
         let loadedDocument: Document | null = null;
         let frameLoaded = false;
-        let skipSealedLoadEvent = false;
         let assetPoll: ReturnType<typeof setInterval> | null = null;
         const startedAt = performance.now();
         const loadId = ++loadIdRef.current;
@@ -279,8 +276,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           handFrameToRef(committed.current.ref, iframe);
           retired?.unmount();
           if (retired) announcePreviewPromoted({ retired: retired.iframe, live: iframe });
-          if (frameLoaded) handleLoad();
           handleReady();
+          if (frameLoaded) handleLoad();
         };
         const armPaintDeadline = (event: Event) => {
           paintDeadline = timeoutAtLoadLimit(event, () => drop(READY_TIMED_OUT));
@@ -290,9 +287,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           if (!isShown()) return;
           setPreviewError(null);
           setCompositionLoading(false);
-          const sealedFirst = !frameLoaded && previewFrameOpaque(iframe);
-          skipSealedLoadEvent ||= sealedFirst;
-          if (sealedFirst || runtimeBootedIn(iframe)) handleLoad();
+          if (iframe.contentDocument && runtimeBootedIn(iframe)) handleLoad();
         };
         const handlePainted = () => {
           if (!isShown() && isCurrent(attempt)) promote();
@@ -314,9 +309,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         let connecting = false;
         const isPreNavigationBlankLoad = () =>
           connecting && !iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc");
-        const handleLoad = (event?: Event) => {
+        const handleLoad = () => {
           if (isPreNavigationBlankLoad()) return;
-          if (event && skipSealedLoadEvent) return void (skipSealedLoadEvent = false);
           frameLoaded = true;
           if (!isShown()) return;
           const doc = iframe.contentDocument;
@@ -328,7 +322,13 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           setCompositionLoading(!player.ready);
           setPainted(Boolean(player.painted));
           // Reveal animation on reload (hot-reload, composition switch)
-          if (loadCountRef.current > 1) replayReveal(container);
+          if (loadCountRef.current > 1) {
+            container.classList.remove("preview-revealing");
+            void container.offsetWidth;
+            container.classList.add("preview-revealing");
+            const onEnd = () => container.classList.remove("preview-revealing");
+            container.addEventListener("animationend", onEnd, { once: true });
+          }
           committed.current.onLoad();
           announcePreviewDocumentLoaded(iframe);
 
