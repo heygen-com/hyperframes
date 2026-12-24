@@ -36,8 +36,8 @@ export interface RunFfmpegResult {
   durationMs: number;
   terminationReason: ManagedProcessTerminationReason;
   failureReason?: "external_interruption";
-  /** A linked file could not be read for now, after retries; true also for a run that exited 0 without the rest of it. */
-  sourceReadDropped?: true;
+  /** A linked file could not be read for now, after retries; set also for a run that exited 0 without the rest of it. */
+  sourceReadDropped?: { stalledMs: number };
   error?: Error;
 }
 
@@ -227,7 +227,7 @@ export function runFfmpeg(args: string[], opts?: RunFfmpegOptions): Promise<RunF
   return retryDroppedReads(
     retries,
     run,
-    (result) => (result.sourceReadDropped ? result.durationMs : undefined),
+    (result) => result.sourceReadDropped?.stalledMs,
     opts?.signal,
   );
 }
@@ -253,8 +253,9 @@ function markDroppedRead(
   inputs: readonly string[],
   drops: DroppedReadWatcher,
 ): RunFfmpegResult {
-  const dropped = sourceRetryBudget(inputs) && drops.sawDrop(result.stderr, result.success);
-  return dropped ? { ...result, sourceReadDropped: true } : result;
+  if (!sourceRetryBudget(inputs)) return result;
+  const stalledMs = drops.droppedAfterStall(result.stderr, result.success, result.durationMs);
+  return stalledMs === undefined ? result : { ...result, sourceReadDropped: { stalledMs } };
 }
 
 async function runFfmpegOnce(

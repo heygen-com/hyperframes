@@ -25,7 +25,7 @@ export class ReadRetryBudget {
 export class SourceReadDroppedError extends Error {
   constructor(
     message: string,
-    readonly durationMs: number,
+    readonly stalledMs: number,
   ) {
     super(message);
     this.name = "SourceReadDroppedError";
@@ -33,10 +33,12 @@ export class SourceReadDroppedError extends Error {
 }
 
 const BUSY_OR_FAILING = /HTTP error (?:408|429|5\d\d)|Server returned (?:429|5XX)/;
-const STATUS_LINE_CHARS = "Server returned 5XX".length;
-// The server promised more bytes, and the tool did not ask for them again; another thread's line may come between.
-const REST_NEVER_CAME =
-  /Stream ends prematurely at \d+, should be \d+\.?\r?\n(?!(?:.*\n){0,2}.*Will reconnect)/;
+const TIMED_OUT = /(?:Connection|Operation) timed out/;
+const RECONNECTS = /Will reconnect/;
+const CUT_SHORT = /Stream ends prematurely/;
+// A closed idle connection prints these too, so they count only once the tool has begun to reconnect.
+const CUT_OR_NO_ANSWER =
+  /^\[(?:https?|httpproxy|tls|tcp) @ [^\]]*\] (?:Stream ends prematurely|Error reading HTTP response|Error in the pull function|Connection (?:to|attempt to) .* failed)/;
 // Only the network layers' own lines: a file cut short also ends in "End of file" or "Input/output error".
 const NETWORK_FAILED =
   /^\[(?:https?|httpproxy|tls|tcp) @ [^\]]*\] (?:Error in the pull function|IO error: |Error reading HTTP response|Connection (?:to|attempt to) .* failed|Failed to resolve hostname|Will reconnect at .* error=(?!End of file))/m;
@@ -46,20 +48,44 @@ const ENDED_BY_IT =
 
 /** Reads the stderr of one ffmpeg or ffprobe run for a read of a URL that failed in a way that may pass. */
 export class DroppedReadWatcher {
-  private tail = "";
+  private unfinishedLine = "";
   private refusedForNow = false;
+  private reconnected = false;
+  private jumpRefused = false;
+  private restMissing = false;
+  private timedOut = false;
 
   /** Every chunk, since the kept stderr is only its end. */
   read(chunk: string): void {
-    const text = this.tail + chunk;
-    this.refusedForNow ||= BUSY_OR_FAILING.test(text);
-    this.tail = text.slice(-STATUS_LINE_CHARS);
+    const lines = (this.unfinishedLine + chunk).split(/[\r\n]+/);
+    this.unfinishedLine = lines.pop()!;
+    for (const line of lines) this.note(line);
   }
 
-  /** Lost bytes count even in a run that exited 0: it went on without the rest of the file. */
-  sawDrop(stderr: string, succeeded: boolean): boolean {
-    if (this.refusedForNow || REST_NEVER_CAME.test(stderr)) return true;
-    return !succeeded && NETWORK_FAILED.test(stderr) && ENDED_BY_IT.test(stderr);
+  private note(line: string): void {
+    if (TIMED_OUT.test(line)) this.timedOut = true;
+    if (RECONNECTS.test(line)) {
+      this.reconnected = true;
+      this.restMissing = false;
+    } else if (BUSY_OR_FAILING.test(line)) {
+      this.refusedForNow = true;
+      this.jumpRefused ||= !this.reconnected;
+      this.restMissing = true;
+    } else if ((this.reconnected ? CUT_OR_NO_ANSWER : CUT_SHORT).test(line)) {
+      this.restMissing = true;
+    }
+  }
+
+  /** For a run that lost its read: how long it waited for a silent server. Undefined when it read everything or failed for good. */
+  droppedAfterStall(stderr: string, succeeded: boolean, ranMs: number): number | undefined {
+    this.read("\n");
+    // It exits 0 without the rest of the file, but also after reconnecting to it past a busy answer.
+    const incomplete = this.jumpRefused || this.restMissing;
+    const failed =
+      !succeeded &&
+      (this.refusedForNow || (NETWORK_FAILED.test(stderr) && ENDED_BY_IT.test(stderr)));
+    if (!incomplete && !failed) return undefined;
+    return this.timedOut ? ranMs : 0;
   }
 }
 
@@ -74,19 +100,19 @@ const waitUnlessAborted = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener("abort", done, { once: true });
   });
 
-/** Runs `read` again, after growing waits, while it reports a dropped read (by how long it ran) and the budget lasts. */
+/** Runs `read` again, after growing waits, while it reports a dropped read (by how long it stalled) and the budget lasts. */
 export async function retryDroppedReads<T>(
   budget: ReadRetryBudget,
   read: () => Promise<T>,
-  droppedAfterMs: (outcome: T) => number | undefined,
+  droppedAfterStall: (outcome: T) => number | undefined,
   signal?: AbortSignal,
 ): Promise<T> {
   let failingSince: number | undefined;
   for (let waitMs = FIRST_WAIT_MS; ; waitMs = Math.min(waitMs * 2, LONGEST_WAIT_MS)) {
     const outcome = await read();
-    const ranMs = droppedAfterMs(outcome);
-    if (ranMs === undefined || signal?.aborted) return outcome;
-    failingSince ??= Date.now() - ranMs;
+    const stalledMs = droppedAfterStall(outcome);
+    if (stalledMs === undefined || signal?.aborted) return outcome;
+    failingSince ??= Date.now() - stalledMs;
     const pauseMs = Math.round(waitMs * (0.5 + Math.random()));
     if (!budget.take(failingSince, Date.now() + pauseMs)) return outcome;
     await waitUnlessAborted(pauseMs, signal);

@@ -1,18 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DroppedReadWatcher, ReadRetryBudget, retryDroppedReads } from "./droppedSourceRead.js";
 
-const sawDrop = (stderr: string, succeeded = false, chunkChars = 7): boolean => {
+const RAN_MS = 60_000;
+const stallOf = (stderr: string, succeeded = false): number | undefined => {
   const watcher = new DroppedReadWatcher();
-  for (let at = 0; at < stderr.length; at += chunkChars)
-    watcher.read(stderr.slice(at, at + chunkChars));
-  return watcher.sawDrop(stderr, succeeded);
+  for (let at = 0; at < stderr.length; at += 7) watcher.read(stderr.slice(at, at + 7));
+  return watcher.droppedAfterStall(stderr, succeeded, RAN_MS);
 };
+const sawDrop = (stderr: string, succeeded = false) => stallOf(stderr, succeeded) !== undefined;
 
 // What each release printed for a request over https, the URL shortened as the kept stderr has it.
 const URL = "https://store.example/a.mp4?…";
 const TLS = "[tls @ 0x1] Error in the pull function.\n";
 const TLS_EOF = "[tls @ 0x1] IO error: End of file\n";
 const CUT = "[https @ 0x1] Stream ends prematurely at 0, should be 628143\n";
+const AGAIN = "[https @ 0x1] Will reconnect at 9 in 0 second(s), error=Input/output error.\n";
+const BUSY = "[https @ 0x1] HTTP error 503 Service Unavailable\n";
 const TRUNCATED = "[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] moov atom not found\n";
 const INVALID = `${URL} Invalid data found when processing input\n`;
 
@@ -70,18 +73,39 @@ describe("DroppedReadWatcher", () => {
     expect(sawDrop(stderr)).toBe(false);
   });
 
-  it("counts a run that exited 0 only when bytes were lost for good", () => {
-    const again = "[https @ 0x1] Will reconnect at 0 in 0 second(s), error=Input/output error.\n";
-    expect(sawDrop(`${TLS_EOF}${CUT}${again}`, true)).toBe(false);
-    expect(sawDrop(`${CUT}[h264 @ 0x2] left block unavailable\n${again}`, true)).toBe(false);
-    expect(sawDrop(`${TLS_EOF}${CUT}`, true)).toBe(true);
-    expect(sawDrop("[https @ 0x1] HTTP error 503 Service Unavailable\n", true)).toBe(true);
+  const NO_ANSWER = "[https @ 0x1] Error reading HTTP response: End of file\n";
+  const STILL_CUT = "[https @ 0x1] Stream ends prematurely at 9, should be 18446744073709551615\n";
+  it.each([
+    ["reconnected", true, `${TLS_EOF}${CUT}${AGAIN}`],
+    ["reconnected, another thread's line between", true, `${CUT}[h264 @ 0x2] left block\n${AGAIN}`],
+    ["reconnected after a 503, 6.1", true, `${CUT}${AGAIN}${BUSY}${STILL_CUT}${AGAIN}`],
+    ["an idle connection was closed, ffprobe 8.1", true, `${TLS_EOF}${NO_ANSWER}`],
+    [
+      "the last 503 ended it, 6.1",
+      false,
+      `${CUT}${AGAIN}${BUSY}${STILL_CUT}${AGAIN}${BUSY}${STILL_CUT}`,
+    ],
+    ["the first 503 ended it, 8.1", false, `${CUT}${AGAIN}${BUSY}`],
+    ["never answered again, 6.1", false, `${TLS}${CUT}${AGAIN}${TLS}`],
+    ["never answered again, 8.1", false, `${CUT}${AGAIN}${NO_ANSWER}`],
+    ["a jump inside the file was refused", false, BUSY],
+    ["a jump was refused, then a cut was repaired", false, `${BUSY}${CUT}${AGAIN}`],
+    ["did not reconnect", false, `${TLS_EOF}${CUT}`],
+  ])("tells a whole read from a cut one when ffmpeg exits 0: %s", (_, whole, stderr) => {
+    expect(sawDrop(stderr, true)).toBe(!whole);
   });
 
   it("remembers a status the kept stderr no longer has", () => {
     const watcher = new DroppedReadWatcher();
     watcher.read("[https @ 0x1] HTTP error 503 Service Unavailable\n");
-    expect(watcher.sawDrop("[h264 @ 0x2] error while decoding\n", false)).toBe(true);
+    expect(watcher.droppedAfterStall("[h264 @ 0x2] error while decoding\n", false, 1)).toBe(0);
+  });
+
+  it("counts the time of a run only when the server went silent", () => {
+    expect(stallOf(`${BUSY}${URL} Server returned 5XX\n`)).toBe(0);
+    expect(stallOf(`${CUT}${AGAIN}${BUSY}`, true)).toBe(0);
+    const silent = `[tls @ 0x1] IO error: Connection timed out\n${URL} Connection timed out\n`;
+    expect(stallOf(silent)).toBe(RAN_MS);
   });
 });
 
@@ -130,6 +154,19 @@ describe("retryDroppedReads", () => {
     const budget = new ReadRetryBudget();
     await giveUpAfter(1, 50, budget);
     expect(await giveUpAfter(3, 50, budget)).toEqual({ seconds: 0.05, tries: 3 });
+  });
+
+  it("retries a read that ran for longer than the limit before it dropped", async () => {
+    const budget = new ReadRetryBudget();
+    const read = vi.fn(async () => {
+      if (read.mock.calls.length > 1) return "";
+      await new Promise((resolve) => setTimeout(resolve, RAN_MS));
+      return `${BUSY}${URL} Server returned 5XX\n`;
+    });
+    const work = retryDroppedReads(budget, read, (stderr) => stallOf(stderr, stderr === ""));
+    await vi.runAllTimersAsync();
+    expect(await work).toBe("");
+    expect(budget.spent).toBe(false);
   });
 
   it("stops waiting when the render is cancelled", async () => {

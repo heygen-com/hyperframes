@@ -140,7 +140,7 @@ async function runFfprobeWhileDropped(...args: Parameters<typeof runFfprobeOnce>
         if (error instanceof SourceReadDroppedError) return error;
         throw error;
       }),
-    (probe) => (typeof probe === "string" ? undefined : probe.durationMs),
+    (probe) => (typeof probe === "string" ? undefined : probe.stalledMs),
     signal,
   );
   if (typeof outcome === "string") return outcome;
@@ -282,12 +282,15 @@ async function spawnFfprobe(
     throw outcome.error ?? new Error(outcome.stderr);
   }
   const succeeded = outcome.reason === "exit" && outcome.exitCode === 0;
-  const unanswered = outcome.reason === "deadline";
-  if (retries && (unanswered || drops.sawDrop(outcome.stderr, succeeded))) {
+  const stalledMs =
+    outcome.reason === "deadline"
+      ? outcome.durationMs
+      : drops.droppedAfterStall(outcome.stderr, succeeded, outcome.durationMs);
+  if (retries && stalledMs !== undefined) {
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
     throw new SourceReadDroppedError(
       `[FFmpeg] ffprobe could not read the linked file: ${diagnostic}`,
-      outcome.durationMs,
+      stalledMs,
     );
   }
   if (!succeeded) {
