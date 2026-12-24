@@ -14,7 +14,7 @@ import { SKILL_SLUG } from "../telemetry/skill.js";
 //
 // Telemetry must NEVER break the calling skill: every arg is optional (a missing
 // or malformed value is a silent no-op, not a non-zero exit), the body is
-// guarded, and the send runs in a detached child. This command always exits 0.
+// guarded, and the send runs in a detached child (on Windows here, for a second at most). This command always exits 0.
 
 const ALLOWED_EVENTS = ["skill_invoked", "skill_completed"];
 const ALLOWED_OUTCOMES = ["success", "error", "abort"];

@@ -12,7 +12,7 @@ vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
 const configRead = vi.hoisted(() => ({ failOnce: false }));
-const home = mkdtempSync(join(tmpdir(), "hf-kept-events-"));
+const home = mkdtempSync(join(tmpdir(), "hf-telemetry-client-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
 const proxy = vi.hoisted(() => ({ set: false }));
@@ -34,9 +34,18 @@ vi.mock("./config.js", () => ({
 }));
 
 type Answer = (response: PassThrough) => void;
-const posts = vi.hoisted(() => ({ bodies: [] as string[], answers: true, fail: () => {} }));
+const posts = vi.hoisted(() => ({
+  bodies: [] as string[],
+  answers: true,
+  fail: () => {},
+  agents: [] as unknown[],
+}));
 vi.mock("node:https", () => ({
-  request: (_url: string, options: { signal: AbortSignal }, answer: Answer) => {
+  Agent: class {
+    destroy() {}
+  },
+  request: (_url: string, options: { signal: AbortSignal; agent: unknown }, answer: Answer) => {
+    posts.agents.push(options.agent);
     const sending = new PassThrough();
     options.signal.addEventListener("abort", () => sending.destroy(new Error("aborted")));
     posts.fail = () => void sending.destroy(new Error("reset"));
@@ -322,7 +331,7 @@ describe("telemetry queue delivery", () => {
     beforeEach(() => {
       onPlatform("win32");
       spawnMock.mockClear();
-      Object.assign(posts, { bodies: [], answers: true });
+      Object.assign(posts, { bodies: [], answers: true, agents: [] });
       proxy.set = false;
     });
     afterEach(async () => {
@@ -336,13 +345,25 @@ describe("telemetry queue delivery", () => {
         ),
       );
 
-    it("sends each event while the command runs, once", async () => {
+    it("sends each event while the command runs, once, over one connection", async () => {
       trackEvent("cli_command", { command: "check" });
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(sentCommands()).toEqual(["check"]));
       trackEvent("cli_command", { command: "found" });
       trackEvent("cli_command", { command: "saved" });
       await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "found", "saved"]));
+      expect(new Set(posts.agents).size).toBe(1);
+      expect(posts.agents[0]).toBeTruthy();
+    });
+
+    it("does not send an event a second time with a request that can hold the command", async () => {
+      const fetched = vi.fn(() => Promise.resolve(new Response("")));
+      vi.stubGlobal("fetch", fetched);
+      stop = sendWhileRunning();
+      trackEvent("render_error", { command: "render" });
+      await flush();
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["render"]));
+      expect(fetched).not.toHaveBeenCalled();
     });
 
     it("still sends the result a command queues just before it ends", async () => {

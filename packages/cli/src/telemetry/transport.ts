@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { unlinkSync, writeFileSync } from "node:fs";
-import { request } from "node:https";
+import { Agent, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
@@ -119,6 +119,8 @@ let inFlight: Promise<boolean> | undefined;
  * re-send anything unconfirmed; event uuids make that re-send idempotent.
  */
 export async function flush(): Promise<void> {
+  // On Windows enqueue() has sent it already, and an unanswered `fetch` would hold the end of the command.
+  if (sendSoon && !fetchGoesThroughEnvProxy()) return;
   // One request at a time; one queued behind a failed send leaves the batch to flushSync().
   const run = inFlight
     ? inFlight.then((sent) => (sent ? sendQueued() : false), sendQueued)
@@ -219,9 +221,10 @@ let sendSoon: (() => void) | undefined;
 export function sendWhileRunning(): () => Promise<void> {
   if (process.platform !== "win32") return async () => {};
   const stop = new AbortController();
+  const connection = new Agent({ keepAlive: true, maxSockets: 1 });
   let sending: Promise<void> | undefined;
   sendSoon = () => {
-    sending ??= sendAll(stop.signal).finally(() => (sending = undefined));
+    sending ??= sendAll(stop.signal, connection).finally(() => (sending = undefined));
   };
   sendSoon();
   return async () => {
@@ -229,6 +232,7 @@ export function sendWhileRunning(): () => Promise<void> {
     const late = setTimeout(() => stop.abort(), END_WAIT_MS);
     await sending;
     clearTimeout(late);
+    connection.destroy();
   };
 }
 
@@ -238,13 +242,13 @@ export async function sendThenExit(): Promise<void> {
   flushSync();
 }
 
-async function sendAll(signal: AbortSignal): Promise<void> {
+async function sendAll(signal: AbortSignal, agent: Agent | false = false): Promise<void> {
   // Only `fetch` takes the proxy, and an aborted one would hold the end of the command.
   if (fetchGoesThroughEnvProxy()) return;
   if (!(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
   try {
     for (let batch = eventQueue.slice(); batch.length > 0; batch = eventQueue.slice()) {
-      await post(buildPayload(batch)!, signal);
+      await post(buildPayload(batch)!, signal, agent);
       forget(batch);
     }
   } catch {
@@ -253,13 +257,13 @@ async function sendAll(signal: AbortSignal): Promise<void> {
 }
 
 /** Not `fetch`: an aborted one holds the process until its connection attempt times out, 10 s later. */
-function post(body: string, signal: AbortSignal): Promise<void> {
+function post(body: string, signal: AbortSignal, agent: Agent | false): Promise<void> {
   return new Promise((resolve, reject) => {
     const headers = {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(body),
     };
-    const options = { method: "POST", headers, agent: false, signal, timeout: FLUSH_TIMEOUT_MS };
+    const options = { method: "POST", headers, agent, signal, timeout: FLUSH_TIMEOUT_MS };
     const sending = request(`${POSTHOG_HOST}/batch/`, options, (response) => {
       response.resume().once("end", resolve).once("error", reject);
     });
