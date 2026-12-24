@@ -9,6 +9,7 @@ import {
   prefetchMedia,
   preloadMedia,
   prepareUpcomingMedia,
+  stopMediaDownload,
   releaseMedia,
 } from "./preloadMedia";
 
@@ -362,6 +363,65 @@ describe("preparing upcoming video playback", () => {
     prepareUpcomingMedia(element, () => true);
     expect(element.currentTime).toBe(7);
     element.remove();
+  });
+
+  describe("a loaded clip that a jump back has just hidden", () => {
+    let frames: Map<number, FrameRequestCallback>;
+    const drawFrame = () => {
+      const due = [...frames.values()];
+      frames.clear();
+      for (const callback of due) callback(0);
+    };
+    beforeEach(() => {
+      let id = 0;
+      frames = new Map();
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        frames.set(++id, callback);
+        return id;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (frame: number) => frames.delete(frame));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+    const loaded = () => {
+      const element = video();
+      Object.defineProperty(element, "readyState", { value: 4 });
+      element.currentTime = 9;
+      return element;
+    };
+
+    // fails without the fix: it was rewound in the same moment, and iOS showed its first frame for a flash.
+    it("is rewound once the hiding is drawn, two frames later", () => {
+      const element = loaded();
+      prepareUpcomingMedia(element, () => true);
+      expect(element.currentTime).toBe(9);
+      drawFrame();
+      expect(element.currentTime).toBe(9);
+      drawFrame();
+      expect(element.currentTime).toBe(mediaElementTime(6));
+      element.remove();
+    });
+
+    it("is left alone when the playhead is back on it by then", () => {
+      const element = loaded();
+      let upcoming = true;
+      prepareUpcomingMedia(element, () => upcoming);
+      upcoming = false;
+      drawFrame();
+      drawFrame();
+      expect(element.currentTime).toBe(9);
+      element.remove();
+    });
+
+    it("is not rewound after it was released", () => {
+      const element = loaded();
+      prepareUpcomingMedia(element, () => true);
+      drawFrame();
+      stopMediaDownload(element);
+      element.currentTime = 9;
+      drawFrame();
+      expect(element.currentTime).toBe(9);
+      element.remove();
+    });
   });
 
   it("prepares a clip again after its resource was released and reloaded", () => {

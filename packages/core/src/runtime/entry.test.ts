@@ -1217,7 +1217,7 @@ describe("runtime entry", () => {
       await evaluateRuntime();
       readyState = 4;
       window.__player?.seek(3.5);
-      expect(next.currentTime).toBe(mediaElementTime(6));
+      await vi.waitFor(() => expect(next.currentTime).toBe(mediaElementTime(6)));
       expect(next.paused).toBe(true);
       expect(loadsOf(next)).toEqual([0]);
     });
@@ -1261,7 +1261,7 @@ describe("runtime entry", () => {
       window.__player?.seek(3.5);
       expect(next.currentTime).toBe(mediaElementTime(7.5));
       window.__player?.seek(0);
-      expect(next.currentTime).toBe(mediaElementTime(6));
+      await vi.waitFor(() => expect(next.currentTime).toBe(mediaElementTime(6)));
       expect(loadsOf(next)).toEqual([0]);
     });
 

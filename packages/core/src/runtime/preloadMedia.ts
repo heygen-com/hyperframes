@@ -78,6 +78,20 @@ function cancelPlaybackStart(media: HTMLMediaElement): void {
   pendingPlaybackStart.get(media)?.();
 }
 
+/** A jump back hides a clip and makes it upcoming at once; iOS draws a seek made then before it draws the hiding. */
+function afterItsHidingIsDrawn(media: HTMLMediaElement, prepare: () => void): void {
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(() => {
+      pendingPlaybackStart.delete(media);
+      prepare();
+    });
+  });
+  pendingPlaybackStart.set(media, () => {
+    cancelAnimationFrame(frame);
+    pendingPlaybackStart.delete(media);
+  });
+}
+
 export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => boolean): void {
   cancelPlaybackStart(media);
   if (isRenderFrameVideo(media)) return;
@@ -92,7 +106,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
     }
   };
   if (media.readyState > 0) {
-    prepare();
+    afterItsHidingIsDrawn(media, prepare);
     return;
   }
   const cancel = () => {
