@@ -90,7 +90,7 @@ async function silentPart(
 }
 
 function oncePerFile(dependencies: AudioCheckDependencies): AudioCheckDependencies {
-  const accepted = new Map<string, Promise<boolean | null>>();
+  const accepted = new Map<string, ReturnType<AudioCheckDependencies["renderAccepts"]>>();
   const probed = new Map<string, Promise<AudioMetadata>>();
   const once = <T>(cache: Map<string, Promise<T>>, path: string, ask: () => Promise<T>) => {
     const known = cache.get(path) ?? ask();

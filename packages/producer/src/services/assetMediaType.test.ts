@@ -205,7 +205,7 @@ describe("preflightCompositionAssetMediaTypes", () => {
     const warn = vi.fn();
     await preflightCompositionAssetMediaTypes({
       ...{ projectDir, compiledDir, composition: assets },
-      log: { ...defaultLogger, warn },
+      scriptsHaveRun: { log: { ...defaultLogger, warn } },
     });
     expect(warn.mock.calls).toEqual([[expect.stringContaining('"audio-element" plays nothing')]]);
     expect(assets.audios).toEqual([]);
@@ -225,7 +225,10 @@ describe("preflightCompositionAssetMediaTypes", () => {
   it("keeps a sound whose id a silent clip also has", async () => {
     const assets = composition({ audioSrc: "extensionless-audio" });
     assets.audios = [...assets.audios, ...composition({ audioSrc: "extensionless-video" }).audios];
-    await preflightCompositionAssetMediaTypes({ projectDir, compiledDir, composition: assets });
+    await preflightCompositionAssetMediaTypes({
+      ...{ projectDir, compiledDir, composition: assets },
+      scriptsHaveRun: { log: { ...defaultLogger, warn: vi.fn() } },
+    });
     expect(assets.audios.map((audio) => audio.src)).toEqual(["extensionless-audio"]);
   });
 

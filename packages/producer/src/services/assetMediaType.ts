@@ -88,7 +88,6 @@ function detectedAssetMediaType(profile: MediaProbeProfile): DetectedAssetMediaT
 export const playsSoundOnly = (profile: MediaProbeProfile): boolean =>
   profile.visualKind === "none" && profile.hasAudioStream;
 
-/** Has no sound to lose. A clip whose sound track cannot be decoded does, so it stays refused. */
 export const playsPictureOnly = (profile: MediaProbeProfile): boolean =>
   profile.visualKind === "moving" && !profile.hasAudioStream && !profile.hasUndecodableAudio;
 
@@ -212,7 +211,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
   compiledDir: string;
   composition: CompositionMediaAssets;
   urlByAbsentLocalPath?: ReadonlyMap<string, string>;
-  log?: ProducerLogger;
+  scriptsHaveRun?: { log: ProducerLogger };
   signal?: AbortSignal;
 }): Promise<void> {
   const references: MediaReference[] = [
@@ -295,9 +294,10 @@ export async function preflightCompositionAssetMediaTypes(input: {
       return profile === undefined || !hasNothingToPlay(profile);
     };
   composition.videos = composition.videos.filter(keepUnless(playsSoundOnly));
+  if (!input.scriptsHaveRun) return;
   const heard = composition.audios.filter(keepUnless(playsPictureOnly));
   for (const { id } of composition.audios.filter((audio) => !heard.includes(audio)))
-    input.log?.warn(
+    input.scriptsHaveRun.log.warn(
       `[Render] Audio "${id}" plays nothing: its source is a video with no sound track`,
     );
   composition.audios = heard;
