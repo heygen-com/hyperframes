@@ -24,6 +24,7 @@ describe("background render", () => {
         "cli.js render film --background -q high --json -o a.mp4 --background=true".split(" "),
       ),
     ).toEqual(["cli.js", "render", "film", "-q", "high", "-o", "a.mp4"]);
+    expect(backgroundRenderArgs(["render", "--background", "-o"])).toEqual(["render", "-o"]);
   });
 
   // The fixture watches its ancestors as a render does, so it lives on only when started as detached.
@@ -59,11 +60,21 @@ describe("background render", () => {
 
   it("rejects with the exit code and the log of a render that dies at once", async () => {
     const dies = ["--eval", 'console.log("@hf-x"); console.error("no such film"); process.exit(3)'];
-    const started = startBackgroundRender(dies, projectDir, 15_000);
+    const started = startBackgroundRender(dies, projectDir, undefined, 15_000);
     await expect(started).rejects.toMatchObject({
       result: { exitCode: 3 },
       message: expect.stringMatching(/exit code 3; see .*\.log\n(Process .*\n)?no such film$/m),
     });
     await expect(started).rejects.not.toThrow("@hf-x");
+  });
+
+  it("reports SIGINT during the wait as a stop", async () => {
+    const started = startBackgroundRender(["--eval", "setTimeout(() => {}, 30_000)"], projectDir);
+    process.emit("SIGINT", "SIGINT");
+    await expect(started).rejects.toMatchObject({
+      code: "background_render_stopped",
+      result: { exitCode: 130 },
+      message: expect.stringMatching(new RegExp(`stopped; see .*-${process.pid}\\.log$`)),
+    });
   });
 });

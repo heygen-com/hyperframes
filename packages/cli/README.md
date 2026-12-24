@@ -85,7 +85,8 @@ npx hyperframes render -c ./my-composition.html -o output.mp4
 A render stops when the process that started it exits, and says so under
 `Render cancelled: render_cancelled_parent_exited`. To keep one running after
 its launcher exits, add `--background`: the command returns within a few seconds
-and prints the process id, the log file and the command that stops the render.
+and prints the process id, the output path, the log file and the command that
+stops the render.
 To detach it yourself, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 
