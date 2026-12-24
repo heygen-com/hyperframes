@@ -134,6 +134,7 @@ import { createWaapiAdapter } from "./adapters/waapi";
 import {
   MEDIA_SYNC_TOLERANCE_SECONDS,
   MEDIA_HARD_SYNC_SECONDS,
+  failedToLoad,
   isUnplayable,
   mediaSourceTimeAt,
   primeMediaForLaterStarts,
@@ -3627,7 +3628,7 @@ export function initSandboxRuntimeModular(): void {
           (loadsAhead &&
             (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
               hasVisibleVideoPicture(el) ||
-              (playerFrame && nextTakeClips(time).has(el))))
+              (playerFrame && !failedToLoad(el) && nextTakeClips(time).has(el))))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
