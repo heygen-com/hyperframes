@@ -1,12 +1,24 @@
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeSync,
+  closeSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { InterruptedError, RemoteError } from "./errors.js";
+import { contentHashOfBytes } from "./contentHash.js";
+import { InterruptedError, LocalChangedError, RemoteError } from "./errors.js";
 import { createFakeDropbox } from "./fakeDropbox.fixture.js";
 import { createRemote, tokenProvider } from "./remote.js";
 
 const ROOT = "/Team/Project";
+const BIG = 80 * 1024 * 1024;
+const hashOf = (text: string): string => contentHashOfBytes(Buffer.from(text));
 
 describe("remote client", () => {
   let dir: string;
@@ -78,15 +90,16 @@ describe("remote client", () => {
     const { remote, fake } = setup();
     const file = join(dir, "f.txt");
     writeFileSync(file, "one");
-    const added = await remote.upload("f.txt", file, 3, null);
+    const added = await remote.upload("f.txt", file, 3, hashOf("one"), null);
     expect(fake.text(`${ROOT}/f.txt`)).toBe("one");
     writeFileSync(file, "two");
-    const updated = await remote.upload("f.txt", file, 3, added.rev);
+    const two = hashOf("two");
+    const updated = await remote.upload("f.txt", file, 3, two, added.rev);
     expect(updated.rev).not.toBe(added.rev);
-    const stale = await remote.upload("f.txt", file, 3, added.rev).catch((error) => error);
+    const stale = await remote.upload("f.txt", file, 3, two, added.rev).catch((error) => error);
     expect(stale).toBeInstanceOf(RemoteError);
     expect((stale as RemoteError).isConflict).toBe(true);
-    const again = await remote.upload("f.txt", file, 3, null).catch((error) => error);
+    const again = await remote.upload("f.txt", file, 3, two, null).catch((error) => error);
     expect((again as RemoteError).isConflict).toBe(true);
   });
 
@@ -100,7 +113,7 @@ describe("remote client", () => {
       root: ROOT,
       wait: async () => undefined,
     });
-    const size = 80 * 1024 * 1024;
+    const size = BIG;
     const file = join(dir, "big.bin");
     writeFileSync(file, "");
     truncateSync(file, size);
@@ -108,12 +121,71 @@ describe("remote client", () => {
       if (route === "files/upload_session/append_v2") controller.abort(new InterruptedError());
       return undefined;
     };
-    await expect(remote.upload("big.bin", file, size, null)).rejects.toBeInstanceOf(
+    await expect(remote.upload("big.bin", file, size, "unused", null)).rejects.toBeInstanceOf(
       InterruptedError,
     );
     expect(fake.calls.filter((call) => call === "files/upload_session/append_v2")).toHaveLength(1);
     expect(fake.calls).not.toContain("files/upload_session/finish");
     expect(fake.text(`${ROOT}/big.bin`)).toBeUndefined();
+  });
+
+  function bigFile(): { file: string; hash: string } {
+    const bytes = Buffer.alloc(BIG, 3);
+    const file = join(dir, "big.bin");
+    writeFileSync(file, bytes);
+    return { file, hash: contentHashOfBytes(bytes) };
+  }
+
+  it("uploads a multi-chunk file whose bytes match its hash", async () => {
+    const { remote, fake } = setup();
+    const { file, hash } = bigFile();
+    const sent = await remote.upload("big.bin", file, BIG, hash, null);
+    expect(sent.hash).toBe(hash);
+    expect(fake.calls).toContain("files/upload_session/finish");
+  });
+
+  const changes: [string, (file: string) => void][] = [
+    ["is truncated", (file) => truncateSync(file, 20 * 1024 * 1024)],
+    ["grows", (file) => truncateSync(file, BIG + 1)],
+    [
+      "is rewritten at the same size",
+      (file) => {
+        const fd = openSync(file, "r+");
+        writeSync(fd, Buffer.from("changed"), 0, 7, BIG - 100);
+        closeSync(fd);
+      },
+    ],
+  ];
+  it.each(changes)("abandons a multi-chunk upload when the file %s", async (_name, change) => {
+    const { remote, fake } = setup();
+    const { file, hash } = bigFile();
+    let changed = false;
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/upload_session/append_v2" && !changed) {
+        changed = true;
+        change(file);
+      }
+      return undefined;
+    };
+    await expect(remote.upload("big.bin", file, BIG, hash, null)).rejects.toBeInstanceOf(
+      LocalChangedError,
+    );
+    expect(fake.calls).not.toContain("files/upload_session/finish");
+    expect(fake.text(`${ROOT}/big.bin`)).toBeUndefined();
+  });
+
+  it("sends nothing when a small file no longer matches its hash", async () => {
+    const { remote, fake } = setup();
+    const file = join(dir, "f.txt");
+    writeFileSync(file, "two");
+    const failure = await remote
+      .upload("f.txt", file, 3, hashOf("one"), null)
+      .catch((error) => error);
+    expect(failure).toBeInstanceOf(LocalChangedError);
+    expect((failure as LocalChangedError).message).toBe(
+      "f.txt changed while it was uploading, so it wasn't saved. Run push again.",
+    );
+    expect(fake.calls).toEqual([]);
   });
 
   it("streams a download into the destination", async () => {

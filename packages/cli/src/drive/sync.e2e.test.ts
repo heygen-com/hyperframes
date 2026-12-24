@@ -43,7 +43,7 @@ describe("drive pull and push against fakes", () => {
     fake = createFakeDropbox(ROOT);
     leaseCalls = [];
     mintLog = [];
-    leaseAnswer = { kind: "acquired", leaseId: "L1", ttlS: 60 };
+    leaseAnswer = { kind: "acquired", leaseId: "L1", ttlS: 60, renewed: false };
     const api: DriveApi = {
       async mint(access, cliRunId) {
         mintLog.push(`${access}:${cliRunId ?? ""}`);
@@ -228,6 +228,53 @@ describe("drive pull and push against fakes", () => {
     expect(readFileSync(join(dir(), "scene (conflict 2026-12-24 100000).html"), "utf8")).toBe(
       "remote edit",
     );
+  });
+
+  it("keeps a local edit made while its download runs and saves the remote as a copy", async () => {
+    await pull();
+    fake.put(`${ROOT}/scene.html`, "remote edit");
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/download") write("scene.html", "edited during the pull");
+      return undefined;
+    };
+    const summary = await pull();
+    fake.hooks.beforeCall = undefined;
+    const copy = "scene (conflict 2026-12-24 100000).html";
+    expect(summary.conflicts).toEqual([{ path: "scene.html", copy }]);
+    expect(summary.downloaded).toEqual([]);
+    expect(readFileSync(join(dir(), "scene.html"), "utf8")).toBe("edited during the pull");
+    expect(readFileSync(join(dir(), copy), "utf8")).toBe("remote edit");
+    const pushed = await push();
+    expect(pushed.uploaded).toEqual(["scene.html"]);
+    expect(fake.text(`${ROOT}/scene.html`)).toBe("edited during the pull");
+  });
+
+  it("keeps a file created locally while its download runs", async () => {
+    await pull();
+    fake.put(`${ROOT}/fresh.txt`, "remote fresh");
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/download") write("fresh.txt", "made locally");
+      return undefined;
+    };
+    const summary = await pull();
+    const copy = "fresh (conflict 2026-12-24 100000).txt";
+    expect(summary.conflicts).toEqual([{ path: "fresh.txt", copy }]);
+    expect(summary.downloaded).toEqual([]);
+    expect(readFileSync(join(dir(), "fresh.txt"), "utf8")).toBe("made locally");
+    expect(readFileSync(join(dir(), copy), "utf8")).toBe("remote fresh");
+  });
+
+  it("still downloads a file that stays untouched during the pull", async () => {
+    await pull();
+    fake.put(`${ROOT}/scene.html`, "newer");
+    fake.hooks.beforeCall = (route) => {
+      if (route === "files/download") write("unrelated.txt", "x");
+      return undefined;
+    };
+    const summary = await pull();
+    expect(summary.downloaded).toEqual(["scene.html"]);
+    expect(summary.conflicts).toEqual([]);
+    expect(readFileSync(join(dir(), "scene.html"), "utf8")).toBe("newer");
   });
 
   it("lets a resolved conflict be pushed without --force", async () => {

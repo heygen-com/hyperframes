@@ -76,6 +76,15 @@ export class RemoteChangedError extends DriveSyncError {
   }
 }
 
+export class LocalChangedError extends DriveSyncError {
+  constructor(readonly path: string) {
+    super(
+      `${path} changed while it was uploading, so it wasn't saved. Run push again.`,
+      "local_changed",
+    );
+  }
+}
+
 export class InterruptedError extends DriveSyncError {
   constructor() {
     super("Interrupted.", "interrupted");

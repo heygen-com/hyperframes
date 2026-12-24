@@ -47,7 +47,9 @@ function fakePort(answers: (() => Promise<LeaseAnswer>)[]) {
     acquire: () => {
       log.push("acquire");
       const next = answers.shift();
-      return next ? next() : Promise.resolve({ kind: "acquired", leaseId: "L", ttlS: 60 });
+      return next
+        ? next()
+        : Promise.resolve({ kind: "acquired", leaseId: "L1", ttlS: 60, renewed: true });
     },
     release: async (id) => void log.push(`release:${id}`),
   };
@@ -60,7 +62,14 @@ const ok =
     kind: "acquired",
     leaseId: "L1",
     ttlS,
+    renewed: false,
   });
+const again: () => Promise<LeaseAnswer> = async () => ({
+  kind: "acquired",
+  leaseId: "L1",
+  ttlS: 60,
+  renewed: true,
+});
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("leaseTimings", () => {
@@ -77,7 +86,7 @@ describe("leaseTimings", () => {
 describe("holdLease", () => {
   it("renews on the ttl cadence and releases at the end", async () => {
     const time = fakeClock();
-    const { port, log } = fakePort([ok(), ok(), ok()]);
+    const { port, log } = fakePort([ok(), again, again]);
     await withLease(port, time.clock, undefined, async (signal) => {
       expect(time.every).toBe(20_000);
       time.advance(20_000);
@@ -180,7 +189,7 @@ describe("holdLease", () => {
     const released = lease.release();
     await flush();
     expect(log).toEqual(["acquire", "acquire"]);
-    land({ kind: "acquired", leaseId: "L2", ttlS: 60 });
+    land({ kind: "acquired", leaseId: "L2", ttlS: 60, renewed: false });
     await released;
     expect(log).toEqual(["acquire", "acquire", "release:L2"]);
   });
@@ -199,8 +208,55 @@ describe("holdLease", () => {
     const released = lease.release();
     await flush();
     expect(log).toEqual(["acquire", "acquire"]);
-    land({ kind: "acquired", leaseId: "L2", ttlS: 60 });
+    land({ kind: "acquired", leaseId: "L2", ttlS: 60, renewed: false });
     await released;
+    expect(log).toEqual(["acquire", "acquire", "release:L2"]);
+  });
+
+  it("keeps the lease on a same-id renewal", async () => {
+    const time = fakeClock();
+    const { port, log } = fakePort([ok(), again]);
+    const lease = await holdLease(port, time.clock);
+    time.advance(20_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(false);
+    await lease.release();
+    expect(log).toEqual(["acquire", "acquire", "release:L1"]);
+  });
+
+  it("aborts when a renewal comes back as a fresh lease and releases the new id", async () => {
+    const time = fakeClock();
+    const fresh = async (): Promise<LeaseAnswer> => ({
+      kind: "acquired",
+      leaseId: "L2",
+      ttlS: 60,
+      renewed: false,
+    });
+    const { port, log } = fakePort([ok(), fresh]);
+    const lease = await holdLease(port, time.clock);
+    time.advance(20_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(true);
+    expect(lease.signal.reason).toBeInstanceOf(LeaseLostError);
+    await lease.release();
+    expect(log).toEqual(["acquire", "acquire", "release:L2"]);
+  });
+
+  it("aborts when a renewal names a different lease id", async () => {
+    const time = fakeClock();
+    const other = async (): Promise<LeaseAnswer> => ({
+      kind: "acquired",
+      leaseId: "L2",
+      ttlS: 60,
+      renewed: true,
+    });
+    const { port, log } = fakePort([ok(), other]);
+    const lease = await holdLease(port, time.clock);
+    time.advance(20_000);
+    await flush();
+    expect(lease.signal.aborted).toBe(true);
+    expect(lease.signal.reason).toBeInstanceOf(LeaseLostError);
+    await lease.release();
     expect(log).toEqual(["acquire", "acquire", "release:L2"]);
   });
 

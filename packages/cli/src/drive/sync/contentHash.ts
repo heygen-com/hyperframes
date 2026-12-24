@@ -4,38 +4,56 @@ import { open } from "node:fs/promises";
 const BLOCK = 4 * 1024 * 1024;
 const RACY_MS = 2000;
 
-function contentHashOfBlocks(blocks: Iterable<Uint8Array>): string {
+export interface ContentHasher {
+  update(bytes: Uint8Array): void;
+  digest(): string;
+}
+
+export function createContentHasher(): ContentHasher {
   const whole = createHash("sha256");
-  for (const block of blocks) whole.update(createHash("sha256").update(block).digest());
-  return whole.digest("hex");
+  let block = createHash("sha256");
+  let filled = 0;
+  return {
+    update(bytes) {
+      let at = 0;
+      while (at < bytes.length) {
+        const take = Math.min(BLOCK - filled, bytes.length - at);
+        block.update(bytes.subarray(at, at + take));
+        filled += take;
+        at += take;
+        if (filled < BLOCK) continue;
+        whole.update(block.digest());
+        block = createHash("sha256");
+        filled = 0;
+      }
+    },
+    digest() {
+      if (filled > 0) whole.update(block.digest());
+      return whole.digest("hex");
+    },
+  };
 }
 
 export function contentHashOfBytes(bytes: Uint8Array): string {
-  const blocks: Uint8Array[] = [];
-  for (let at = 0; at < bytes.length; at += BLOCK) blocks.push(bytes.subarray(at, at + BLOCK));
-  return contentHashOfBlocks(blocks);
+  const hasher = createContentHasher();
+  hasher.update(bytes);
+  return hasher.digest();
 }
 
 export async function contentHashOfFile(file: string): Promise<string> {
-  const whole = createHash("sha256");
+  const hasher = createContentHasher();
   const handle = await open(file, "r");
   try {
-    const block = Buffer.alloc(BLOCK);
+    const chunk = Buffer.alloc(BLOCK);
     for (;;) {
-      let filled = 0;
-      while (filled < BLOCK) {
-        const { bytesRead } = await handle.read(block, filled, BLOCK - filled, null);
-        if (bytesRead === 0) break;
-        filled += bytesRead;
-      }
-      if (filled === 0) break;
-      whole.update(createHash("sha256").update(block.subarray(0, filled)).digest());
-      if (filled < BLOCK) break;
+      const { bytesRead } = await handle.read(chunk, 0, BLOCK, null);
+      if (bytesRead === 0) break;
+      hasher.update(chunk.subarray(0, bytesRead));
     }
   } finally {
     await handle.close();
   }
-  return whole.digest("hex");
+  return hasher.digest();
 }
 
 export interface Stamp {

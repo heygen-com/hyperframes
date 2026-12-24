@@ -55,6 +55,7 @@ export async function runPush(options: PushOptions): Promise<PushResult> {
         path,
         join(options.root, path),
         here.size,
+        here.hash,
         remoteFiles.get(path)?.rev ?? null,
       );
       index.files[path] = { ...here, rev: sent.rev, hash: sent.hash || here.hash };

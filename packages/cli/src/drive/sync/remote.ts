@@ -1,7 +1,8 @@
-import { open } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { RemoteError, TooLargeError } from "./errors.js";
+import { contentHashOfBytes, createContentHasher } from "./contentHash.js";
+import { LocalChangedError, RemoteError, TooLargeError } from "./errors.js";
 import { isIgnoredPath, isSafeRelativePath } from "./denylist.js";
 import type { ProjectToken, RemoteFile } from "./types.js";
 
@@ -184,6 +185,7 @@ export function createRemote(deps: RemoteDeps) {
     rel: string,
     local: string,
     size: number,
+    hash: string,
     rev: string | null,
   ): Promise<UploadResult> {
     const mode = rev ? { ".tag": "update", update: rev } : { ".tag": "add" };
@@ -192,25 +194,58 @@ export function createRemote(deps: RemoteDeps) {
     try {
       const meta =
         size <= SESSION_OVER
-          ? await content("files/upload", commit, await handle.readFile())
-          : await uploadInSessions(handle, size, commit);
+          ? await uploadWhole(handle, rel, size, hash, commit)
+          : await uploadInSessions(handle, rel, size, hash, commit);
       return { rev: meta.rev, hash: meta.content_hash ?? "", size: meta.size ?? size };
     } finally {
       await handle.close();
     }
   }
 
-  async function uploadInSessions(
-    handle: Awaited<ReturnType<typeof open>>,
+  async function uploadWhole(
+    handle: FileHandle,
+    rel: string,
     size: number,
+    hash: string,
     commit: object,
   ): Promise<any> {
+    const bytes = await handle.readFile();
+    if (bytes.length !== size || contentHashOfBytes(bytes) !== hash) {
+      throw new LocalChangedError(rel);
+    }
+    return content("files/upload", commit, bytes);
+  }
+
+  async function readExactly(
+    handle: FileHandle,
+    rel: string,
+    length: number,
+    offset: number,
+  ): Promise<Buffer> {
+    const buffer = Buffer.alloc(length);
+    let filled = 0;
+    while (filled < length) {
+      const { bytesRead } = await handle.read(buffer, filled, length - filled, offset + filled);
+      if (bytesRead === 0) throw new LocalChangedError(rel);
+      filled += bytesRead;
+    }
+    return buffer;
+  }
+
+  async function uploadInSessions(
+    handle: FileHandle,
+    rel: string,
+    size: number,
+    hash: string,
+    commit: object,
+  ): Promise<any> {
+    const hasher = createContentHasher();
     const started = await content("files/upload_session/start", { close: false }, new Uint8Array());
     let offset = 0;
     while (size - offset > CHUNK) {
       deps.signal?.throwIfAborted();
-      const block = Buffer.alloc(CHUNK);
-      await handle.read(block, 0, CHUNK, offset);
+      const block = await readExactly(handle, rel, CHUNK, offset);
+      hasher.update(block);
       await content(
         "files/upload_session/append_v2",
         { cursor: { session_id: started.session_id, offset }, close: false },
@@ -219,8 +254,10 @@ export function createRemote(deps: RemoteDeps) {
       offset += CHUNK;
     }
     deps.signal?.throwIfAborted();
-    const tail = Buffer.alloc(size - offset);
-    await handle.read(tail, 0, tail.length, offset);
+    const tail = await readExactly(handle, rel, size - offset, offset);
+    hasher.update(tail);
+    const { bytesRead } = await handle.read(Buffer.alloc(1), 0, 1, size);
+    if (bytesRead > 0 || hasher.digest() !== hash) throw new LocalChangedError(rel);
     return content(
       "files/upload_session/finish",
       { cursor: { session_id: started.session_id, offset }, commit },

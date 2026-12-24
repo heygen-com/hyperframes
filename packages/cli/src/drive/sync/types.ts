@@ -53,7 +53,7 @@ export interface LeaseHolder {
 }
 
 export type LeaseAnswer =
-  | { kind: "acquired"; leaseId: string; ttlS?: number }
+  | { kind: "acquired"; leaseId: string; ttlS?: number; renewed: boolean }
   | { kind: "held"; holder: LeaseHolder | null };
 
 export interface LeasePort {

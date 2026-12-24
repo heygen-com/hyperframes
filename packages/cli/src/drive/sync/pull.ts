@@ -56,10 +56,10 @@ export async function runPull(options: PullOptions): Promise<PullResult> {
   try {
     for (const job of jobs) {
       current = job.path;
-      await fetchInto(options, job);
-      if (job.copy) {
+      const written = await fetchInto(options, job, now);
+      if (written !== job.path) {
         keepLocalOnRemote(options, job.path);
-        result.conflicts.push({ path: job.path, copy: job.dest });
+        result.conflicts.push({ path: job.path, copy: written });
       } else {
         await record(options, job.path);
         result.downloaded.push(job.path);
@@ -77,14 +77,30 @@ export async function runPull(options: PullOptions): Promise<PullResult> {
   return result;
 }
 
-async function fetchInto(options: PullOptions, job: Job): Promise<void> {
+async function fetchInto(options: PullOptions, job: Job, now: () => Date): Promise<string> {
   const target = await prepareTarget(options.root, job.dest);
   const temp = join(dirname(target), `.${basename(target)}.${randomBytes(4).toString("hex")}.part`);
   try {
     await options.remote.download(job.path, temp);
-    await rename(temp, target);
+    if (job.copy || (await unchanged(target, options.local.get(job.path)))) {
+      await rename(temp, target);
+      return job.dest;
+    }
+    const copy = conflictName(job.path, now());
+    await rename(temp, await prepareTarget(options.root, copy));
+    return copy;
   } catch (error) {
     await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+async function unchanged(target: string, scanned: LocalFile | undefined): Promise<boolean> {
+  try {
+    const stat = await lstat(target);
+    return scanned !== undefined && stat.size === scanned.size && stat.mtimeMs === scanned.mtimeMs;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return scanned === undefined;
     throw error;
   }
 }

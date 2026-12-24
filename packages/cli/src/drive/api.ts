@@ -72,7 +72,6 @@ export function createDriveApi(options: {
       }
     },
     lease(cliRunId) {
-      let leaseId = "";
       const sessionId = newRunId();
       return {
         // fallow-ignore-next-line complexity
@@ -84,11 +83,25 @@ export function createDriveApi(options: {
               { client_type: "cli", client_session_id: sessionId, cli_run_id: cliRunId },
               ACQUIRE_TIMEOUT_MS,
             );
-            leaseId = String(answer["lease_id"] ?? leaseId);
+            const status = answer["status"];
+            const leaseId = answer["lease_id"];
+            if (
+              (status !== "acquired" && status !== "renewed") ||
+              typeof leaseId !== "string" ||
+              leaseId === ""
+            ) {
+              throw new ApiError(
+                200,
+                "bad_lease_answer",
+                "The drive API sent a lease answer the CLI couldn't read.",
+                answer,
+              );
+            }
             const ttl = Number(answer["ttl_s"]);
             return {
               kind: "acquired",
               leaseId,
+              renewed: status === "renewed",
               ...(Number.isFinite(ttl) && ttl > 0 ? { ttlS: ttl } : {}),
             };
           } catch (error) {

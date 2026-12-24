@@ -68,8 +68,12 @@ export async function holdLease(
       lastCall = call.catch(() => undefined);
       const answer = await Promise.race([call, timedOut]);
       if (answer.kind === "held") return closing ? undefined : lose();
+      if (answer.renewed && answer.leaseId === leaseId) {
+        renewedAt = clock.now();
+        return;
+      }
       leaseId = answer.leaseId;
-      renewedAt = clock.now();
+      if (!closing) lose();
     } catch {
       if (!closing) lose();
     } finally {

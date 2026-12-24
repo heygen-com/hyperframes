@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { contentHashOfBytes, contentHashOfFile, reusableHash } from "./contentHash.js";
+import {
+  contentHashOfBytes,
+  contentHashOfFile,
+  createContentHasher,
+  reusableHash,
+} from "./contentHash.js";
 
 const BLOCK = 4 * 1024 * 1024;
 
@@ -36,6 +41,17 @@ describe("content hash", () => {
     const file = join(dir, "f.bin");
     writeFileSync(file, bytes);
     expect(await contentHashOfFile(file)).toBe(reference(bytes));
+    expect(contentHashOfBytes(bytes)).toBe(reference(bytes));
+  });
+
+  it("hashes incrementally to the same result for any chunking", () => {
+    const bytes = Buffer.alloc(3 * BLOCK + 11);
+    for (let at = 0; at < bytes.length; at += 1) bytes[at] = at % 251;
+    for (const step of [1_000_003, BLOCK - 1, BLOCK, BLOCK + 7, 7 * 1024 * 1024]) {
+      const hasher = createContentHasher();
+      for (let at = 0; at < bytes.length; at += step) hasher.update(bytes.subarray(at, at + step));
+      expect(hasher.digest()).toBe(reference(bytes));
+    }
     expect(contentHashOfBytes(bytes)).toBe(reference(bytes));
   });
 
