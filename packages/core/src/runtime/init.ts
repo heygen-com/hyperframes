@@ -5691,14 +5691,13 @@ export function initSandboxRuntimeModular(): void {
     },
     clearReveal: revealBacking.clear,
     onReveal: backRevealedVideos,
+    coversCuts,
     copyLeaving: (leaving) =>
-      coversCuts()
-        ? previewVideoClipsAt(state.currentTime)
-            .map(({ el }) => el)
-            .filter((el): el is HTMLVideoElement => isVideoElement(el) && leaving(el))
-            .map(copyLeavingPicture)
-            .filter((release) => release !== null)
-        : [],
+      previewVideoClipsAt(state.currentTime)
+        .map(({ el }) => el)
+        .filter((el): el is HTMLVideoElement => isVideoElement(el) && leaving(el))
+        .map(copyLeavingPicture)
+        .filter((release) => release !== null),
   });
 
   const returnsToShownVideo = (time: number) =>

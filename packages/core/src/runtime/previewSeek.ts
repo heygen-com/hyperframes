@@ -12,7 +12,6 @@ import {
   hasDecodedVideoFrame,
   isHiddenFromPaint,
   nativeSnapshotStyle,
-  reportsSeekedBeforePainting,
   captureNativeVideoFrame,
   type PreparedPausedVideoFrames,
   type ReleasePicture,
@@ -63,7 +62,9 @@ function stopItsTransition(video: HTMLVideoElement): () => void {
 }
 
 /** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
-function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): (() => void) | undefined {
+type HeldFrame = { showVideo: () => void; dropPicture: ReleasePicture };
+
+function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): HeldFrame | undefined {
   const css = nativeSnapshotStyle(video);
   if (!css) return;
   const picture = borrow?.(video);
@@ -80,14 +81,17 @@ function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): (() =>
   if (!picture) video.before(canvas);
   const giveTransitionBack = stopItsTransition(video);
   video.setAttribute(HELD_VIDEO_ATTR, "");
-  return () => {
-    picture?.release();
-    video.removeAttribute(HELD_VIDEO_ATTR);
-    void getComputedStyle(video).visibility;
-    giveTransitionBack();
-    if (picture) return;
-    canvas.remove();
-    canvas.width = canvas.height = 0;
+  return {
+    showVideo: () => {
+      video.removeAttribute(HELD_VIDEO_ATTR);
+      void getComputedStyle(video).visibility;
+      giveTransitionBack();
+    },
+    dropPicture: () => {
+      if (picture) return picture.release();
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+    },
   };
 }
 
@@ -104,14 +108,18 @@ function keepHoldSheetFirstInHead(): void {
 type ReleaseHold = (leaving?: (video: HTMLVideoElement) => boolean) => ReleasePicture[];
 
 function holdVideoFrames(videos: HTMLVideoElement[], borrow?: BorrowPicture): ReleaseHold {
-  const held = videos.map((video) => ({ video, putBack: holdVideoFrame(video, borrow) }));
-  if (held.some(({ putBack }) => putBack)) keepHoldSheetFirstInHead();
+  const held = videos.flatMap((video) => {
+    const frame = holdVideoFrame(video, borrow);
+    return frame ? [{ video, ...frame }] : [];
+  });
+  if (held.length > 0) keepHoldSheetFirstInHead();
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return (leaving) => {
     const left: ReleasePicture[] = [];
-    for (const { video, putBack } of held) {
-      if (putBack && leaving?.(video)) left.push(putBack);
-      else putBack?.();
+    for (const { video, showVideo, dropPicture } of held) {
+      if (leaving?.(video)) left.push(dropPicture);
+      else dropPicture();
+      showVideo();
     }
     document.documentElement.removeAttribute(PREVIEW_SEEK_HOLD_ATTR);
     return left;
@@ -127,6 +135,7 @@ type SeekHost = {
   commit: (time: number) => void;
   clearReveal?: (only?: (video: HTMLVideoElement) => boolean) => void;
   onReveal?: (videos: HTMLVideoElement[], left: ReleasePicture[]) => void;
+  coversCuts?: () => boolean;
   copyLeaving?: (leaving: (video: HTMLVideoElement) => boolean) => ReleasePicture[];
   frames?: {
     available(): boolean;
@@ -195,7 +204,8 @@ export function createPreviewSeek(host: SeekHost) {
       .clipsAt(time)
       .map(({ el }) => el)
       .filter((el): el is HTMLVideoElement => isVideoElement(el) && isHiddenFromPaint(el));
-  const releaseAllButLeavingPictures = (time: number): ReleasePicture[] => {
+  const releaseAllButLeavingPictures = (time: number, cuts: boolean): ReleasePicture[] => {
+    if (!cuts || !host.coversCuts?.()) return releaseHeldPicture();
     const shownNext = new Set<Element>(host.clipsAt(time).map(({ el }) => el));
     const leaving = (video: HTMLVideoElement) => !shownNext.has(video);
     const left = releaseHeldPicture(leaving);
@@ -210,8 +220,7 @@ export function createPreviewSeek(host: SeekHost) {
     const revealed = frame ? [] : hiddenVideosAt(time);
     host.clearReveal?.();
     frameHolds.length = 0;
-    const coversCut = revealed.length > 0 && reportsSeekedBeforePainting();
-    let left = coversCut ? releaseAllButLeavingPictures(time) : releaseHeldPicture();
+    let left = releaseAllButLeavingPictures(time, revealed.length > 0);
     if (!frame) clearFrames(host.clipsAt(time), native, time);
     committing = true;
     committingSettled = settled;

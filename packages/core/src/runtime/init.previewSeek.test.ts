@@ -1882,6 +1882,10 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     for (const { video } of next) expect(video.style.visibility).toBe("visible");
     for (let i = 0; i < 4; i++) tick();
     expect(old.map(pictureOf)).toEqual([true, true]);
+    expect(old.map(({ video }) => video.hasAttribute("data-hf-seek-video"))).toEqual([
+      false,
+      false,
+    ]);
     reportPainted();
     tick();
     expect(old.map(pictureOf)).toEqual([false, false]);
