@@ -228,8 +228,8 @@ function CV(opt) {
     V.glow([[80, 962], [130, 962]], BLUE, 10, 1, 8, null); txt("LED supply", 145, 962, 46, INK, 1, { ...U, align: "left" });
     V.glow([[470, 962], [520, 962]], RED, 10, 1, 8, null); txt("average seen", 535, 962, 46, INK, 1, { ...U, align: "left" });
   }
-  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.25) : seg(t, T.rule1 + 0.05, T.rule1 + 0.4));
-  const AA = (t) => seg(t, T.ans, T.ans + 0.25) * (1 - seg(t, T.rule1, T.rule1 + 0.3));
+  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
+  const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, D, a) {
     if (a <= 0.003) return;
     const p = (D - 0.1) / 0.8, c = col(D), kx = 140 + 800 * p, ky = 855;

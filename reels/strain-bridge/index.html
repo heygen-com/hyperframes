@@ -219,8 +219,8 @@ function CV(opt) {
     const mid = (MX0 + MX1) / 2, x2 = mid + (MX1 - MX0) / 2 * vo / 5; ctx.save(); ctx.fillStyle = "rgba(255,0,68,.28)"; rrect(Math.min(mid, x2), 1260, Math.abs(x2 - mid) + 1, 56, 14); ctx.fill(); ctx.restore(); V.glow([[x2, 1248], [x2, 1328]], c, 8, 1, 10, null); V.glow([[mid, 1250], [mid, 1326]], "rgba(20,33,61,.5)", 4, 1, 0, null);
     txt("−5 mV", MX0 + 50, 1366, 46, INK, 1, U); txt("0", mid, 1366, 46, INK, 1, U); txt("+5 mV", MX1 - 50, 1366, 46, INK, 1, U);
   }
-  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.25) : seg(t, T.rule1 + 0.05, T.rule1 + 0.4));
-  const AA = (t) => seg(t, T.ans, T.ans + 0.25) * (1 - seg(t, T.rule1, T.rule1 + 0.3));
+  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
+  const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, p, a) {
     if (a <= 0.003) return;
     const c = col(p), kx = 140 + 800 * p, ky = 872;
