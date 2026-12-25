@@ -5805,7 +5805,7 @@ export function initSandboxRuntimeModular(): void {
             {
               video: clip.el,
               source: clip.el.src || clip.el.currentSrc,
-              time: pictureTimeAt(clip, time),
+              time: pictureTimeAt(clip, time, state.canonicalFps),
               settled,
               ...(seekMode ? { seekMode } : {}),
               ...(maxWidth !== undefined ? { maxWidth } : {}),
@@ -5824,7 +5824,7 @@ export function initSandboxRuntimeModular(): void {
           const time = clock.now();
           const clip = previewVideoClipsAt(time).find(({ el }) => el === video);
           if (!clip) return true;
-          const expected = pictureTimeAt(clip, time);
+          const expected = pictureTimeAt(clip, time, state.canonicalFps);
           if (playing && corrected.has(video)) return true;
           if (Math.abs(video.currentTime - expected) < (playing ? 0.5 : 0.02)) return true;
           if (playing) corrected.add(video);
@@ -5848,13 +5848,15 @@ export function initSandboxRuntimeModular(): void {
         ({ el }) => !isVideoElement(el) || el.videoWidth > 0 || isUnplayable(el),
       ),
     clipsAt: previewVideoClipsAt,
+    pictureTimeAt: (clip, time) => pictureTimeAt(clip, time, state.canonicalFps),
     prepare: (clips, time) => {
       moveSceneWindow(time);
       moveMediaWindow(time, clips);
       for (const clip of clips) {
         const { el } = clip;
         if (el.preload !== "auto") setRuntimePreload(el, "auto");
-        if (el.readyState === 1 && !el.seeking) seekMediaElement(el, pictureTimeAt(clip, time));
+        if (el.readyState === 1 && !el.seeking)
+          seekMediaElement(el, pictureTimeAt(clip, time, state.canonicalFps));
       }
       syncRuntimeMedia({
         clips,

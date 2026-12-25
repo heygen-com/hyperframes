@@ -489,13 +489,15 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
 
 const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
 
-/** The source time whose picture a clip shows: a video at its end keeps the last one before the cut. */
-export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number): number {
-  const sourceTime = mediaSourceTimeAt(clip, timeSeconds);
+/** The source time whose picture a clip shows: a video at its end keeps the last frame the film showed of it. */
+export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?: number): number {
   const atItsEnd = timeSeconds >= clip.end || sameInstant(timeSeconds, clip.end);
-  return atItsEnd && !clip.loop && clip.el.tagName === "VIDEO"
-    ? Math.max(Math.min(clip.mediaStart, sourceTime), sourceTime - JUST_BEFORE_OUT_POINT_SECONDS)
-    : sourceTime;
+  if (!atItsEnd || clip.loop || clip.el.tagName !== "VIDEO")
+    return mediaSourceTimeAt(clip, timeSeconds);
+  const lastFrameAt = fps
+    ? (Math.ceil(clip.end * fps - 1e-6) - 1) / fps
+    : clip.end - JUST_BEFORE_OUT_POINT_SECONDS;
+  return mediaSourceTimeAt(clip, Math.max(clip.start, lastFrameAt));
 }
 
 function prepareUpcomingMedia(
@@ -726,7 +728,11 @@ export function syncRuntimeMedia(params: {
         params.canonicalFps ?? Number.NaN,
         params.getCompositionDuration(),
       );
-    const relTime = pictureTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
+    const relTime = pictureTimeAt(
+      clip,
+      params.timeSeconds - (params.clockAhead?.(el) ?? 0),
+      params.canonicalFps,
+    );
     const isHeldVideoTail =
       isTerminalVideo ||
       (isNonLoopVideo && clip.sourceDuration != null && relTime >= clip.sourceDuration && inWindow);

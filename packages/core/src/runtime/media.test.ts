@@ -1458,7 +1458,7 @@ describe("syncRuntimeMedia", () => {
       getCompositionDuration: () => 5,
     };
     syncRuntimeMedia({ ...seek, timeSeconds: 5 });
-    expect(clip.el.currentTime).toBe(justBefore(2.5));
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(2.5), 9);
     expect(clip.el.play).not.toHaveBeenCalled();
   });
 
@@ -1491,7 +1491,7 @@ describe("syncRuntimeMedia", () => {
       canonicalFps: 30,
       getCompositionDuration: () => 16.6667,
     });
-    expect(clip.el.currentTime).toBeCloseTo(justBefore(end - 10), 3);
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(499 / 30 - 10), 9);
   });
 
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
@@ -1510,7 +1510,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBeCloseTo(justBefore(sourceTimeAt(lane, 5)), 5);
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 4.999)), 9);
     expect(clip.el.currentTime).toBeLessThan(sourceTimeAt(lane, 6));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
@@ -1524,7 +1524,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBe(justBefore(0.25));
+    expect(clip.el.currentTime).toBe(mediaElementTime(0.25));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
 
@@ -1546,6 +1546,28 @@ describe("syncRuntimeMedia", () => {
         });
       const frameAt25 = Math.floor(clip.el.currentTime * 25 + 1e-6);
       expect(frameAt25 / 25).toBeCloseTo(5.16, 9);
+    },
+  );
+
+  it.each([
+    [25, 25, 1, 129],
+    [30, 60, 1, 310],
+    [25, 120, 1, 619],
+    [25, 25, 2, 258],
+    [30, 30, 1.5, 232],
+  ])(
+    "rests a %s fps film with a %s fps file at %sx on the frame a render ends with",
+    (canonicalFps, fileFps, playbackRate, frame) => {
+      const clip = createMockClip({ start: 0, end: 5.2, duration: 5.2, playbackRate });
+      syncRuntimeMedia({
+        clips: [clip],
+        timeSeconds: 5.2,
+        playing: false,
+        playbackRate: 1,
+        canonicalFps,
+        getCompositionDuration: () => 5.2,
+      });
+      expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
     },
   );
 
