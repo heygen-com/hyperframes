@@ -301,7 +301,7 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
     );
     const usual = join(fixtureDir, "usual-hlg.mp4");
     await synthesizeHlgClip(usual);
-    const clips = [odd, odd, usual].map(
+    const clips = [odd, "constant-luminance.mp4", usual].map(
       (src, i): VideoElement => ({
         id: `clip-${i}`,
         src,
@@ -326,7 +326,8 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
         expect(result.errors).toEqual([]);
         const said = stderr.mock.calls.map(String).filter((line) => line.includes("color label"));
         expect(said, run).toHaveLength(1);
-        expect(said[0]).toContain("constant-luminance.mp4");
+        expect(said[0]).toContain('src="constant-luminance.mp4"');
+        expect(result.phaseBreakdown.cacheHits).toBe(run === "cached" ? 2 : 0);
       }
     } finally {
       stderr.mockRestore();

@@ -2613,14 +2613,14 @@ export async function extractAllVideoFrames(
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
-  const warnedColourSrcs = new Set<string>();
+  const warnedColourPaths = new Set<string>();
   const warnOfConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
     const first = await readFirstFrameColour(videoPath, meta.videoCodec);
     if (!readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first)) return;
-    if (warnedColourSrcs.has(src)) return;
-    warnedColourSrcs.add(src);
+    if (warnedColourPaths.has(videoPath)) return;
+    warnedColourPaths.add(videoPath);
     process.stderr.write(
-      `[hyperframes:render] WARNING: video src="${terminalText(src)}" has an unusual color label ` +
+      `[hyperframes:render] WARNING: video src="${terminalText(videoExtractionSourceLabel(src, baseDir))}" has an unusual color label ` +
         `(bt2020c, constant luminance), so its colors may come out wrong. ` +
         `Converting the file to standard HDR or SDR first is safe.\n`,
     );
