@@ -2,7 +2,7 @@ import {
   closeSync,
   constants,
   fstatSync,
-  ftruncateSync,
+  truncateSync,
   mkdirSync,
   openSync,
   writeSync,
@@ -123,7 +123,7 @@ export function saveRecord(file: string, log: HistoryLog, record: LogRecord): vo
     const line = Buffer.from(`${JSON.stringify(record)}\n`);
     const { size } = fstatSync(fd);
     if (writeSync(fd, line) < line.length) {
-      ftruncateSync(fd, size);
+      truncateSync(file, size);
       throw Object.assign(new Error("The disk is full."), { code: "ENOSPC" });
     }
     if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
