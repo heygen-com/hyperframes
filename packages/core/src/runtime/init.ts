@@ -5115,7 +5115,7 @@ export function initSandboxRuntimeModular(): void {
     const id = hosts.length === 1 ? compositionIdsIn(hosts[0]!)[0] : undefined;
     if (!recorded || !id || !globalTimeline?.getChildren) return;
     // The gate lets a scene's script wait on fonts only, so their settling ends it.
-    await waitForFonts();
+    await waitForFonts(scripts.map((script) => script.textContent ?? ""));
     await new Promise((resolve) => wallSetTimeout(resolve, 0));
     // The runtime rebuilds its root while the scene settles; that root, and other scenes' records, are not its.
     const known = new Set<unknown>([...Object.values(recorded).flat(), ...ownedElsewhere([id])]);
