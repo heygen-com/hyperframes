@@ -38,7 +38,7 @@ describe("audio_attribute_unreadable", () => {
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ severity: "error", elementId: "bed" });
     expect(found[0]!.message).toContain(
-      'Lane 1 has the unknown target "voiceover" (use "volume", "rate" or "fx.<node id>.<parameter>")',
+      'Lane 1 has the unknown target "voiceover" (use "volume", "rate", "fx.<node id>.<parameter>" or "fx.preset.<preset id>")',
     );
     expect(found[0]!.fixHint).toContain("Correct what the message names");
   });

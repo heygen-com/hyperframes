@@ -31,6 +31,8 @@ describe("lint's audio attribute envelope matches the renderer's parsers", () =>
     "",
     "Volume",
     "voiceover",
+    "#amusic",
+    "hf-a-music",
     "#bed.volume",
     "fx",
     "fx.n1",

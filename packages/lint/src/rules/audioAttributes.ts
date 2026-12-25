@@ -81,7 +81,7 @@ function entryShapeError(
   }
   if (typeof fields.target !== "string") return `Lane ${i} has no \`target\``;
   if (!LANE_TARGET.test(fields.target)) {
-    return `Lane ${i} has the unknown target ${quoted(fields.target)} (use "volume", "rate" or "fx.<node id>.<parameter>")`;
+    return `Lane ${i} has the unknown target ${quoted(fields.target)} (use "volume", "rate", "fx.<node id>.<parameter>" or "fx.preset.<preset id>")`;
   }
   if (!Array.isArray(fields.points)) return `Lane ${i} is missing a \`points\` array`;
   return null;
