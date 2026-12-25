@@ -96,6 +96,28 @@ describe("setClassStyle — update existing rule", () => {
     expect(newCss).toContain("translateX(-50px)");
   });
 
+  it("writes camelCase names as the CSS property, as setStyle does", () => {
+    const parsed = fresh();
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { fontSize: "14px", WebkitTextStroke: "1px red", "--accentColor": "red" },
+    });
+    expect(getStyleText(parsed)).toContain(
+      ".title { color: #fff; font-size: 14px; -webkit-text-stroke: 1px red; --accentColor: red; }",
+    );
+  });
+
+  it("reads a capitalized CSS name as that property", () => {
+    const parsed = fresh();
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { COLOR: "red", "Font-Size": "14px" },
+    });
+    expect(getStyleText(parsed)).toContain(".title { color: red; font-size: 14px; }");
+  });
+
   it("leaves other rules untouched", () => {
     const newCss = applyBoxOpacity1();
     expect(newCss).toContain(".title");
