@@ -41,7 +41,7 @@ import {
   type FolderIdentity,
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
-import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { isMissingFolder, planStep, putBack, standingAt, writeStep } from "./stepWriter.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
@@ -2370,6 +2370,25 @@ class Engine {
     await this.fileOwed();
   }
 
+  trackStep(changes: readonly HistoryFileChange[], group: Group, heard: typeof this.overwritten) {
+    const trackedBefore = new Map(changes.map(({ path }) => [path, this.tracked.get(path)]));
+    for (const { path, before, after } of changes) {
+      if (after !== null) this.tracked.set(path, { hash: after, stat: "" });
+      else {
+        this.tracked.delete(path);
+        this.forgetWritesBefore(path, null, heard.get(path));
+      }
+      addChange(group, path, before, after);
+    }
+    return trackedBefore;
+  }
+
+  refuseIfOwed(entry: HistoryEntry | null): void {
+    if (!entry || !this.owed.includes(entry)) return;
+    this.owed = this.owed.filter((each) => each !== entry);
+    this.throwRefused();
+  }
+
   /** Writes `target` (path to hash, null deletes) as one entry of `who`'s. */
   async writeAs(
     who: HistoryWho,
@@ -2389,16 +2408,7 @@ class Engine {
       await this.commitOutside();
       throw error;
     }
-    const spelled = await this.asSpelledOnDisk(changes);
-    const trackedBefore = new Map(spelled.map(({ path }) => [path, this.tracked.get(path)]));
-    for (const { path, before, after } of spelled) {
-      if (after !== null) this.tracked.set(path, { hash: after, stat: "" });
-      else {
-        this.tracked.delete(path);
-        this.forgetWritesBefore(path, null, heard.get(path));
-      }
-      addChange(group, path, before, after);
-    }
+    const trackedBefore = this.trackStep(await this.asSpelledOnDisk(changes), group, heard);
     const leftInPlace = [...named].map((path) => [path, this.tracked.get(path)!.hash]);
     const kept = { ...extra.keptInPlace, ...Object.fromEntries(leftInPlace) };
     let entry: HistoryEntry | null;
@@ -2407,11 +2417,14 @@ class Engine {
         ...extra,
         ...(Object.keys(kept).length && { keptInPlace: kept }),
       });
+      this.refuseIfOwed(entry);
     } catch (error) {
       for (const [path, file] of trackedBefore) {
         if (file) this.tracked.set(path, file);
         else this.tracked.delete(path);
       }
+      const written = changes.map((change) => ({ change }));
+      await putBack(this, written);
       throw error;
     }
     await this.sweep(new Set(), Infinity, "all", "leave").catch((error) => {
@@ -2898,7 +2911,7 @@ export async function readProjectHistory(
     id && (await isRecordedFolder(join(options.historyRoot, id), await stat(dir)))
       ? join(options.historyRoot, id)
       : null;
-  const read = home && (await readLog(logFileIn(home), () => {}));
+  const read = home && (await readLog(logFileIn(home), () => {}).catch(() => null));
   const log = withoutHiddenPaths(
     read || { baseline: new Map(), entries: [], pins: new Set() },
     options.ignores,

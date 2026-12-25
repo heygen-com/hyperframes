@@ -21,6 +21,11 @@ concurrency:
   group: pr-captures-${{ github.event.pull_request.number || (github.event_name == 'issue_comment' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
+env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
+
 jobs:
   captures:
     name: Studio and player captures
