@@ -432,9 +432,9 @@ describe("shadow reload readiness and failure", () => {
   });
 
   it.each([
-    ["play started", { time: 7, isPlaying: true }, true],
-    ["the playhead moved again", { time: 12, isPlaying: false }, false],
-  ])("waits anew when %s during the wait for a moved playhead", async (_name, next, all) => {
+    ["play started", { time: 7, isPlaying: true }],
+    ["the playhead moved again", { time: 12, isPlaying: false }],
+  ])("waits once more, for every copy, when %s during that wait", async (_name, next) => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let painted = () => {};
@@ -453,11 +453,13 @@ describe("shadow reload readiness and failure", () => {
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(live);
     expect(wait).toHaveBeenCalledTimes(3);
-    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: all });
+    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: true });
 
+    liveAdapter.seek(next.time + 1);
     await act(async () => painted());
+    expect(wait).toHaveBeenCalledTimes(3);
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
-    expect(shadow.adapter.getTime()).toBe(next.time);
+    expect(shadow.adapter.getTime()).toBe(next.time + 1);
     unmount(root);
   });
 

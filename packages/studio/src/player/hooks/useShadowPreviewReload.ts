@@ -324,12 +324,13 @@ export function useShadowPreviewReload({
       if (copies && !copies.settled) return;
       const waited = copies && (copies.all || (!playing && !isAwayFrom(copies.time)));
       if (liveTime != null && moved && !playing && !waited) getAdapter(shadow)?.seek(liveTime);
+      const all = playing || copies !== null;
       const painted =
         (playing || moved) && !waited
-          ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, playing)
+          ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, all)
           : undefined;
       if (painted) {
-        const waiting = { gen, settled: false, all: playing, time: liveTime ?? 0 };
+        const waiting = { gen, settled: false, all, time: liveTime ?? 0 };
         copyWaitRef.current = waiting;
         void painted.then(() => {
           waiting.settled = true;
