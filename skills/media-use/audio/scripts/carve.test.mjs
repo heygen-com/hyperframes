@@ -706,3 +706,25 @@ test("a malformed JSON attribute on the bed stops the carve through its own mess
       assert.equal(readFileSync(join(dir, "index.html"), "utf8"), html);
     }
   }));
+
+test("a bed whose attributes are in single quotes keeps its own lane beside the carve's", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    const lanes = [{ target: "volume", points: [{ t: 0, v: 1 }] }];
+    writeFileSync(
+      join(dir, "index.html"),
+      `<audio id='music-bed' src='bed.wav' data-automation='${JSON.stringify({ version: 1, lanes })}'></audio>\n` +
+        `<audio id='narration' src='narration.wav'></audio>\n`,
+    );
+    for (let i = 0; i < 2; i++) {
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const html = readFileSync(join(dir, "index.html"), "utf8");
+      const written = [...html.matchAll(/data-automation=["']([^"']*)["']/g)];
+      assert.equal(written.length, 1, html);
+      const automation = JSON.parse(written[0][1].replaceAll("&quot;", '"'));
+      assert.deepEqual(automation.lanes[0], lanes[0]);
+      assert.ok(automation.lanes.length > 1, "the carve wrote no lanes");
+    }
+  }));

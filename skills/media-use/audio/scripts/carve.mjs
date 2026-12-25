@@ -258,7 +258,12 @@ function decode(path) {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 }
 
-const attrOf = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i"))?.[1] ?? null;
+const attrPattern = (name) => new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`, "i");
+
+const attrOf = (tag, name) => {
+  const [, double, single] = tag.match(attrPattern(name)) ?? [];
+  return double ?? single ?? null;
+};
 
 const unescapeAttr = (value) =>
   value
@@ -273,8 +278,7 @@ function mediaElements(html) {
   const found = [];
   for (const match of html.matchAll(/<(audio|video)\b[^>]*>/gi)) {
     const tag = match[0];
-    // `\sid=` and not `id=`: `data-hf-id` would match first.
-    const id = tag.match(/\sid="([^"]+)"/)?.[1];
+    const id = attrOf(tag, "id");
     if (id && attrOf(tag, "src")) found.push({ id, tag, kind: match[1].toLowerCase() });
   }
   return found;
@@ -621,7 +625,7 @@ async function main() {
 
   let stripped = bedTag;
   for (const attr of ["data-fx-carve", "data-fx-chain", "data-automation"]) {
-    stripped = stripped.replace(new RegExp(`\\s${attr}="[^"]*"`, "i"), "");
+    stripped = stripped.replace(attrPattern(attr), "");
   }
   // Inserted before the tag's own closing ">", which is the only place they can
   // go: `stripped` is the opening tag alone, so appending would land outside it.
