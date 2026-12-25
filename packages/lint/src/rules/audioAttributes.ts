@@ -1,3 +1,4 @@
+import { parseNumeric } from "@hyperframes/parsers/composition-contract";
 import type { LintContext, HyperframeLintFinding } from "../context";
 import {
   hasAttrName,
@@ -101,14 +102,20 @@ const isHidden = (ctx: LintContext, tag: OpenTag) =>
   ctx.tags.some((at) => hasAttrName(at.raw, "data-hidden") && (at === tag || holds(at, tag)));
 
 function hasNoLength(tag: OpenTag): boolean {
-  const read = (name: string) => Number(readDecodedAttr(tag.raw, name)?.trim() || Number.NaN);
+  const read = (name: string) => parseNumeric(readDecodedAttr(tag.raw, name)) ?? Number.NaN;
   return read("data-duration") <= 0 || read("data-end") <= (read("data-start") || 0);
 }
 
 function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
   const id = readDecodedAttr(tag.raw, "data-audio-group");
+  const isParked = (inner: OpenTag) =>
+    ctx.tags.some((at) => at.name === "template" && holds(at, inner));
   const groups = ctx.tags.filter(
-    (at) => id && at.name === "hf-audio-group" && readDecodedAttr(at.raw, "id") === id,
+    (at) =>
+      id &&
+      at.name === "hf-audio-group" &&
+      readDecodedAttr(at.raw, "id") === id &&
+      (isParked(tag) || !isParked(at)),
   );
   return groups.length > 0 && groups.every((group) => hasAttrName(group.raw, "data-hidden"));
 }
