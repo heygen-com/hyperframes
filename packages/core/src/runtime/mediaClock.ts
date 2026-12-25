@@ -32,8 +32,14 @@ export function isWebKit(): boolean {
 
 const seeksKeptForFirstPicture = new WeakMap<HTMLMediaElement, number>();
 
+const readyStateNoPageCanRedefine = (el: HTMLMediaElement): number =>
+  Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "readyState")!.get!.call(el);
+
+const hasNoPictureYet = (el: HTMLMediaElement): boolean =>
+  el.readyState < 2 && readyStateNoPageCanRedefine(el) < 2;
+
 export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
-  return el.tagName === "VIDEO" && el.readyState < 2 && startsSoundOnlyInsideATap();
+  return el.tagName === "VIDEO" && hasNoPictureYet(el) && startsSoundOnlyInsideATap();
 }
 
 export const hasKeptSeek = (el: HTMLMediaElement): boolean => seeksKeptForFirstPicture.has(el);
