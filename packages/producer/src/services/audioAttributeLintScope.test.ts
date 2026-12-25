@@ -88,6 +88,15 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
       ),
     ],
     [
+      "a sound whose group has a hidden namesake in another scene",
+      page(
+        root(
+          `<div data-composition-id="x" ${TIMED}><hf-audio-group id="g" data-hidden></hf-audio-group></div>` +
+            `<div data-composition-id="y" ${TIMED}><hf-audio-group id="g"></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></div>`,
+        ),
+      ),
+    ],
+    [
       "a sound with a blank length",
       page(root(`<audio id="a" src="a.wav" data-start="0" data-duration=" " ${BAD}></audio>`)),
     ],

@@ -115,15 +115,20 @@ function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
 
 const isComposition = (tag: OpenTag) => hasAttrName(tag.raw, "data-composition-id");
 
+const isOutermostComposition = (ctx: LintContext, tag: OpenTag) =>
+  isComposition(tag) && !ctx.tags.some((at) => isComposition(at) && holds(at, tag));
+
+const hasSound = ({ name, raw }: OpenTag) =>
+  name === "audio" || (name === "video" && isAudibleVideoTag(raw));
+
 /** Whether this file alone proves that the export's sound mix never reads the attribute. */
 function isNeverMixed(ctx: LintContext, tag: OpenTag, attr: AudioAttribute): boolean {
   if (tag.name === "hf-audio-group") return hasAttrName(tag.raw, "data-hidden");
-  if (tag.name === "audio" || (tag.name === "video" && isAudibleVideoTag(tag.raw))) {
+  if (hasSound(tag)) {
     return isHidden(ctx, tag) || hasNoLength(tag) || isInHiddenGroup(ctx, tag);
   }
-  if (attr !== "data-fx-chain" || !isComposition(tag)) return true;
   const isMounted = ctx.options.isSubComposition === true;
-  return isMounted || ctx.tags.some((at) => isComposition(at) && holds(at, tag));
+  return attr !== "data-fx-chain" || isMounted || !isOutermostComposition(ctx, tag);
 }
 
 function consequence(tag: OpenTag, attr: AudioAttribute, neverMixed: boolean): string {
