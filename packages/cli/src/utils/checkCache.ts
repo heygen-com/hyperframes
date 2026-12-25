@@ -12,6 +12,7 @@ const TOOL_OWNED = new Set([
   "artifacts",
   "cache",
   "history-id",
+  "media-codec-cache.json",
   "video-state.json",
   "video-state.json.bak",
   "video-state-lock",
