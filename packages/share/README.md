@@ -45,6 +45,10 @@ Before first registration the host must obtain explicit audience consent. For a 
 
 `extendExportBody(body, { projectPath, projectId })` on `addVersion` optionally lets a host add fields to a new export request. It is called once, when a new request body is built, with a copy of that body, and may return an object of extra fields (or nothing). The extras are stored with the pending request, so every retry resends the same body and never calls the hook again. Fields the request already has are not overridden, and request field names (and prototype keys) are ignored even when the request lacks them. The returned object is capped at 16 KiB of JSON; a larger one fails the export. If the hook throws, the export fails before anything is stored or sent, and the next attempt calls it again.
 
+`onAttempt()` and `onOutcome(outcome)` on `addVersion` let a host count uploads. `onAttempt` runs right before the server is asked for a version. `onOutcome` gets `{ status: "ready", bytes, first }` or `{ status: "failed", reason, bytes? }`; it also runs for a failure before any attempt, such as a file over the limit. Neither runs when the newest export is already up, and a video still being checked has no outcome yet.
+
+`compositionDependencies` from `@hyperframes/share/compositionDependencies.mjs` lists the project files a composition needs, for a host that syncs or shares part of a project.
+
 `reviewClient` exposes workspace capabilities, project listing/removal, grants, revision-checked access changes and export operations. `setReviewAccess`, `turnOffReviewLink`, and `removeReviewProject` retain the Desktop behavior. Enabling a revoked link produces a new URL. Disabling keeps the project and comments; removal is a separate operation.
 
 Hosts can sync a renamed project with `client.updateTitle(id, { title, expected_title })`. An optional `fromReview` hook on `addVersion` supplies feedback attribution after sign-in on each send. Pass the same hook to `recheckHeld` or `refreshReviewExport` to clear the recorded activity when a pending version becomes ready.
