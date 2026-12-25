@@ -8,9 +8,12 @@ import { readLog, saveRecord, writeLog, type HistoryLog } from "./historyLog";
 const disk = vi.hoisted(() => ({ room: Infinity }));
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const writeSync = (fd: number, data: string | Uint8Array) =>
-    real.writeSync(fd, Buffer.from(data as string).subarray(0, disk.room));
-  return { ...real, writeSync, default: { ...real, writeSync } };
+  const appendFileSync: typeof real.appendFileSync = (file, data, options) => {
+    if (disk.room === Infinity) return real.appendFileSync(file, data, options);
+    real.appendFileSync(file, String(data).slice(0, disk.room), options);
+    throw new Error("The disk is full.");
+  };
+  return { ...real, appendFileSync, default: { ...real, appendFileSync } };
 });
 
 const dir = mkdtempSync(join(tmpdir(), "hf-history-log-"));

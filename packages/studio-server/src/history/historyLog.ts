@@ -1,12 +1,4 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  truncateSync,
-  mkdirSync,
-  openSync,
-  writeSync,
-} from "node:fs";
+import { appendFileSync, mkdirSync, statSync, truncateSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -111,25 +103,17 @@ function applyRecord(log: HistoryLog, record: LogRecord): void {
 
 /** Appends `record`, already applied to `log`; a log file that is gone is written whole, so a restart replays it. */
 export function saveRecord(file: string, log: HistoryLog, record: LogRecord): void {
-  let fd: number;
+  let size: number | undefined;
   try {
-    // No O_CREAT: an append never creates a log that would lack its baseline.
-    fd = openSync(file, constants.O_WRONLY | constants.O_APPEND);
+    // Throws for a missing log: an append never creates one that would lack its baseline.
+    ({ size } = statSync(file));
+    appendFileSync(file, `${JSON.stringify(record)}\n`);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return writeLog(file, log);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
+    if (size !== undefined) truncateSync(file, size);
+    throw error;
   }
-  try {
-    const line = Buffer.from(`${JSON.stringify(record)}\n`);
-    const { size } = fstatSync(fd);
-    if (writeSync(fd, line) < line.length) {
-      truncateSync(file, size);
-      throw Object.assign(new Error("The disk is full."), { code: "ENOSPC" });
-    }
-    if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
-  } finally {
-    closeSync(fd);
-  }
+  if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
 }
 
 export function baselineRecord(log: HistoryLog): LogRecord {
