@@ -493,6 +493,52 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  it.each([
+    ["again for the picture when a video of the new film began meanwhile", "video", 100, [false]],
+    ["no more for a caption that began meanwhile", "div", 100, []],
+    [
+      "once more for the picture, then no more, when its waits took over 5 seconds",
+      "div",
+      2600,
+      [false],
+    ],
+  ])("while the film plays, waits %s", async (_name, tagName, eachMs, more) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    const clips = [{ tagName, start: 7.65, duration: 1 }];
+    const inFrame = { __hfWaitForSeekCompletion: wait, __clipManifest: { clips } };
+    Object.assign(shadow.iframe.contentWindow!, inFrame);
+    let ms = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => ms);
+    const land = async (time: number) => {
+      ms += eachMs;
+      liveAdapter.seek(time);
+      await act(async () => painted());
+    };
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    await land(7);
+    await land(eachMs > 1000 ? 9.6 : 7.6);
+    const before = wait.mock.calls.length;
+    await land(eachMs > 1000 ? 12.2 : 7.7);
+    expect(wait.mock.calls.slice(before)).toEqual(
+      more.map((offScreenCopies) => [{ offScreenCopies }]),
+    );
+    if (more.length > 0) {
+      expect(getApi().iframeRef.current).toBe(live);
+      await land(eachMs > 1000 ? 14.8 : 7.8);
+    }
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    clock.mockRestore();
+    unmount(root);
+  });
+
   it("waits once more, for every copy, when a paused playhead moved again", async () => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();

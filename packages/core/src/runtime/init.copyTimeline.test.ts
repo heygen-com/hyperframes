@@ -292,3 +292,14 @@ it("posts at the first frame task after the visible copy deadline during six sec
   }
   expect(firstPost).toBe(5009);
 });
+
+it("a film that plays does not wait for the copy of a clip that left the page", async () => {
+  const { video } = await preview();
+  window.__player!.seek(1.5);
+  await vi.advanceTimersByTimeAsync(100);
+  video.remove();
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(shown).toHaveBeenCalledOnce();
+});

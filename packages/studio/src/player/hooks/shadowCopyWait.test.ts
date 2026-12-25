@@ -7,14 +7,15 @@ const wait = (copies: CopyWait["copies"], more: Partial<CopyWait> = {}): CopyWai
   copies,
   playing: false,
   time: 5,
-  at: 0,
-  firstAt: 0,
+  startedAt: 0,
+  tookMs: 100,
+  waitedMs: 0,
   dueFrom: more.playing ? 5 : null,
   starts: [],
   ...more,
 });
-const paused = (time: number, moved = true, at = 100) => ({ playing: false, moved, time, at });
-const playing = (time: number, at = 100) => ({ playing: true, moved: true, time, at });
+const paused = (time: number, moved = true) => ({ playing: false, moved, time });
+const playing = (time: number) => ({ playing: true, moved: true, time });
 const onAir = { playing: true };
 
 describe("the copies a reloaded preview waits for before it is shown", () => {
@@ -58,11 +59,17 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
     ["those due soon where the landed film jumped", wait(false, onAir), playing(30), "due"],
     [
       "the picture once more after 5 seconds in all",
-      wait("due", { ...onAir, at: 4000 }),
-      playing(9, 5100),
+      wait("due", { ...onAir, waitedMs: 4000, tookMs: 1100 }),
+      playing(9),
       false,
     ],
-    ["none after that one", wait(false, { ...onAir, at: 5100 }), playing(12, 9000), null],
+    ["none after that one", wait(false, { ...onAir, waitedMs: 5100 }), playing(12), null],
+    [
+      "every one for a paused film that moved again, however long it waited",
+      wait(false, { waitedMs: 5100 }),
+      paused(20),
+      true,
+    ],
   ])("%s", (_name, last, now, expected) => {
     expect(nextCopyWait(last, now)).toBe(expected);
   });
@@ -70,13 +77,13 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
   /** A film that plays from 0 while each wait takes as long as `takes` says. */
   function land(takes: () => number, starts: number[]) {
     let last: CopyWait | null = null;
-    let ms = 0;
+    let time = 0;
     for (;;) {
-      const now = playing(ms / 1000, ms);
-      const copies = nextCopyWait(last, now);
-      if (copies === null) return { last: last!, now };
-      last = { ...startCopyWait(1, last, copies, now), settled: true, starts };
-      ms += takes();
+      const copies = nextCopyWait(last, playing(time));
+      if (copies === null) return { last: last!, time };
+      const tookMs = takes();
+      last = { ...startCopyWait(1, last, copies, playing(time)), settled: true, starts, tookMs };
+      time += tookMs / 1000;
     }
   }
   let seed = 7;
@@ -88,18 +95,18 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
   });
 
   it("shows a playing film only at a picture that was waited for, within what was waited for ahead", () => {
-    const inTime = films.filter(({ last }) => last.at - last.firstAt < 5000);
+    const inTime = films.filter(({ last }) => last.waitedMs < 5000);
     expect(inTime.length).toBeGreaterThan(500);
-    for (const { last, now } of inTime) {
+    for (const { last, time } of inTime) {
       expect(last.copies).toBe(false);
-      expect(last.starts.filter((start) => start > last.time && start <= now.time)).toEqual([]);
-      expect(now.time - last.dueFrom!).toBeLessThan(2);
+      expect(last.starts.filter((start) => start > last.time && start <= time)).toEqual([]);
+      expect(time - last.dueFrom!).toBeLessThan(2);
     }
   });
 
   it("starts its last wait within 5 seconds and one more wait, however slow each one is", () => {
-    for (const { last } of films) expect(last.at).toBeLessThan(10_100);
-    expect(land(() => 5000, []).now.at).toBe(10_000);
-    expect(land(() => 2100, []).now.at).toBe(8400);
+    for (const { last } of films) expect(last.waitedMs).toBeLessThan(10_100);
+    expect(land(() => 5000, []).time).toBe(10);
+    expect(land(() => 2100, []).time).toBeCloseTo(8.4);
   });
 });

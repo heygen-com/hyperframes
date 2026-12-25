@@ -27,7 +27,7 @@ import {
 } from "./useTimelineSyncCallbacks";
 import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
-import { previewClipStarts, previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
+import { previewFrameOpaque, restoreSeekPainted, previewVideoStarts } from "../lib/previewChannel";
 import {
   onFrameRefused,
   previewErrorOrigin,
@@ -44,6 +44,7 @@ import { hostStepWithin } from "./hostStepWithin";
 import {
   MORE_THAN_ONE_FRAME_SECONDS,
   nextCopyWait,
+  settleCopyWait,
   startCopyWait,
   type CopyWait,
 } from "./shadowCopyWait";
@@ -325,7 +326,7 @@ export function useShadowPreviewReload({
       const moved = Math.abs(time - shadowTime) > MORE_THAN_ONE_FRAME_SECONDS;
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
-      const now = { playing, moved, time, at: performance.now() };
+      const now = { playing, moved, time };
       const waitFor = nextCopyWait(copies, now);
       if (liveTime != null && moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
       const painted =
@@ -334,9 +335,8 @@ export function useShadowPreviewReload({
         const waiting = startCopyWait(gen, copies, waitFor, now);
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
-        void Promise.all([previewClipStarts(shadow), painted]).then(([starts]) => {
-          waiting.starts = starts;
-          waiting.settled = true;
+        void Promise.all([previewVideoStarts(shadow), painted]).then(([starts]) => {
+          settleCopyWait(waiting, starts);
           promoteWhenReadyRef.current(gen);
         });
         return;
