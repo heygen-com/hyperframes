@@ -64,7 +64,6 @@ export interface ClipManifest {
   compositionHeight?: number;
 }
 
-/** Which copies of clips off screen a wait includes: every one, none, or those the film reaches in the next 2 s. */
 export type OffScreenCopies = boolean | "due";
 
 export type IframeWindow = Window & {

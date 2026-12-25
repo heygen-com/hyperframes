@@ -135,7 +135,6 @@ export function isSeekCompletionBarrierActive(): boolean {
 }
 
 type NeedsCopy = (video: HTMLVideoElement) => boolean;
-/** Which copies of clips off screen a wait includes: all, none, or those the film reaches within the look-ahead. */
 export type OffScreenCopies = boolean | "due";
 
 function pendingForTimeline(needsCopy?: NeedsCopy, offScreenServed = false) {
