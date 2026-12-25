@@ -172,8 +172,8 @@ describe("useTimelineFocusCoordinator", () => {
 
   // fails without the fix: the row a removed clip left behind drew the keyboard ring around its whole width.
   it("a row standing in for a removed clip takes the focus without a ring, and has its ring back after", async () => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
     await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
     const row = document.activeElement as HTMLElement;
@@ -193,8 +193,8 @@ describe("useTimelineFocusCoordinator", () => {
 
   // fails without the fix: a clip removed while the person typed elsewhere pulled the keyboard to the timeline.
   it("leaves the focus where the person has put it when the clip they last reached goes", async () => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const box = document.body.appendChild(document.createElement("textarea"));
     box.focus();
     const scroll = host.firstElementChild as HTMLDivElement;
@@ -220,8 +220,8 @@ describe("useTimelineFocusCoordinator", () => {
       { ...rows[0]!, items: [{ ...items[0]!, id: other, elementId: "other" }, ...items] },
     ];
     const onlyOther = [{ ...rows[0]!, items: [both[0]!.items[0]!] }];
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness logicalRows={both} mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     await act(async () => root.render(<Harness logicalRows={onlyOther} mountedId={other} />));
     expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(other);
     const box = document.body.appendChild(document.createElement("textarea"));
@@ -232,8 +232,8 @@ describe("useTimelineFocusCoordinator", () => {
   });
 
   it("takes it when the menu that deleted the clip goes with it", async () => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const menu = document.body.appendChild(document.createElement("button"));
     menu.focus();
     menu.remove();
@@ -247,8 +247,8 @@ describe("useTimelineFocusCoordinator", () => {
     ["still focused", false],
     ["disabled with nothing left to delete", true],
   ])("takes it from the timeline's own button, %s", async (_, blurred) => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const controls = document.body.appendChild(document.createElement("div"));
     controls.setAttribute("data-timeline-controls", "");
     const button = controls.appendChild(document.createElement("button"));
@@ -260,8 +260,8 @@ describe("useTimelineFocusCoordinator", () => {
   });
 
   it("leaves it in a field among the timeline's own controls", async () => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const controls = document.body.appendChild(document.createElement("div"));
     controls.setAttribute("data-timeline-controls", "");
     const field = controls.appendChild(document.createElement("input"));
@@ -276,8 +276,8 @@ describe("useTimelineFocusCoordinator", () => {
     ["with the clip gone", [{ ...rows[0]!, items: [] }], rowId],
     ["with the clip still there", rows, clipId],
   ])("a new mount leaves the focus in a field, %s", async (_, logicalRows, mountedId) => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const box = document.body.appendChild(document.createElement("textarea"));
     box.focus();
     await act(async () => root.render(<Harness logicalRows={logicalRows} mountedId={mountedId} />));
@@ -291,8 +291,8 @@ describe("useTimelineFocusCoordinator", () => {
   });
 
   it("takes no focus after the person left a field for nothing", async () => {
-    usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
     const box = document.body.appendChild(document.createElement("textarea"));
     box.focus();
     act(() => box.blur());
