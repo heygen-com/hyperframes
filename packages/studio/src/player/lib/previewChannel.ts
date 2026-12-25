@@ -430,7 +430,6 @@ export async function previewClipManifest(iframe: HTMLIFrameElement): Promise<Cl
   return { ...(manifest as ClipManifest), clips: wellFormed, scenes: listedScenes };
 }
 
-/** Where the film's videos begin, the only clips with copies to wait for; none when it does not say. */
 export async function previewVideoStarts(iframe: HTMLIFrameElement): Promise<number[]> {
   const manifest = previewFrameOpaque(iframe)
     ? await previewClipManifest(iframe)

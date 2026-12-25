@@ -11,7 +11,7 @@ const wait = (copies: CopyWait["copies"], more: Partial<CopyWait> = {}): CopyWai
   tookMs: 100,
   waitedMs: 0,
   dueFrom: more.playing ? 5 : null,
-  starts: [],
+  videoStarts: [],
   ...more,
 });
 const paused = (time: number, moved = true) => ({ playing: false, moved, time });
@@ -37,20 +37,20 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
     ["and none after that", wait(false, onAir), playing(5.9), null],
     [
       "the picture again when a clip began meanwhile",
-      wait(false, { ...onAir, starts: [5.5] }),
+      wait(false, { ...onAir, videoStarts: [5.5] }),
       playing(5.9),
       false,
     ],
     [
       "none when a clip began before or begins later",
-      wait(false, { ...onAir, starts: [5, 6] }),
+      wait(false, { ...onAir, videoStarts: [5, 6] }),
       playing(5.9),
       null,
     ],
     ["those due soon again when the first wait took long", wait("due", onAir), playing(6.1), "due"],
     [
       "those due soon when a clip began late in what was waited for",
-      wait(false, { ...onAir, starts: [6] }),
+      wait(false, { ...onAir, videoStarts: [6] }),
       playing(6.1),
       "due",
     ],
@@ -82,7 +82,12 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
       const copies = nextCopyWait(last, playing(time));
       if (copies === null) return { last: last!, time };
       const tookMs = takes();
-      last = { ...startCopyWait(1, last, copies, playing(time)), settled: true, starts, tookMs };
+      last = {
+        ...startCopyWait(1, last, copies, playing(time)),
+        settled: true,
+        videoStarts: starts,
+        tookMs,
+      };
       time += tookMs / 1000;
     }
   }
@@ -99,7 +104,7 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
     expect(inTime.length).toBeGreaterThan(500);
     for (const { last, time } of inTime) {
       expect(last.copies).toBe(false);
-      expect(last.starts.filter((start) => start > last.time && start <= time)).toEqual([]);
+      expect(last.videoStarts.filter((start) => start > last.time && start <= time)).toEqual([]);
       expect(time - last.dueFrom!).toBeLessThan(2);
     }
   });

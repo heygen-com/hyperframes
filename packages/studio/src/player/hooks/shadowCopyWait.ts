@@ -17,8 +17,7 @@ export type CopyWait = {
   waitedMs: number;
   /** Where the film was when those due soon were last waited for. */
   dueFrom: number | null;
-  /** Where the reloaded film's videos begin; empty when it does not say. */
-  starts: readonly number[];
+  videoStarts: readonly number[];
 };
 
 export type CopyWaitNow = { playing: boolean; moved: boolean; time: number };
@@ -39,9 +38,8 @@ function secondsAhead({ time: from, dueFrom }: CopyWait, time: number): number {
   return dueFrom === null || wentBack ? 0 : dueFrom + LOOK_AHEAD_SECONDS - time;
 }
 
-/** Whether the last wait was for the picture, and no video began since. */
-const pictureStands = ({ copies, starts, time: from }: CopyWait, time: number) =>
-  copies === false && !starts.some((start) => start > from && start <= time);
+const pictureStands = ({ copies, videoStarts, time: from }: CopyWait, time: number) =>
+  copies === false && !videoStarts.some((start) => start > from && start <= time);
 
 /** Those due soon, then the picture where the film has got to, until no video began while it was waited for. */
 function nextWhilePlaying(last: CopyWait | null, time: number): OffScreenCopies | null {
@@ -75,12 +73,12 @@ export function startCopyWait(
     tookMs: 0,
     waitedMs: last ? last.waitedMs + last.tookMs : 0,
     dueFrom: copies === "due" ? time : (last?.dueFrom ?? null),
-    starts: last?.starts ?? [],
+    videoStarts: last?.videoStarts ?? [],
   };
 }
 
-export function settleCopyWait(wait: CopyWait, starts: readonly number[]): void {
-  wait.starts = starts;
+export function settleCopyWait(wait: CopyWait, videoStarts: readonly number[]): void {
+  wait.videoStarts = videoStarts;
   wait.tookMs = performance.now() - wait.startedAt;
   wait.settled = true;
 }
