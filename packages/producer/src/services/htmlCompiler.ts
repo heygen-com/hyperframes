@@ -275,7 +275,9 @@ class EmptyCompositionError extends Error {
     );
     this.name = "EmptyCompositionError";
     this.problems = problems.map((p) => ({ ...p, srcPath: shownFile(p.srcPath) }));
-    const files = problems.map((p) => resolveCompositionSrc(projectDir, p.srcPath) ?? []);
+    const files = problems
+      .filter((p) => !isNonRelativeUrl(p.srcPath))
+      .map((p) => resolveCompositionSrc(projectDir, p.srcPath) ?? []);
     withProjectFile(this, projectDir, ...files.flat());
   }
 }

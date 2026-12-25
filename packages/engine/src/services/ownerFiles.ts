@@ -1,7 +1,7 @@
 const OWNER_FILES = Symbol.for("hyperframes.ownerFiles");
 const MAX_FILES = 3;
 const MAX_CAUSES = 8;
-/** The folders of the page's server that hold what the render wrote, not a project file. */
+/** The folders of the page's server that hold what the render wrote or copied in, not a project file. */
 export const RENDER_FOLDERS = {
   remoteMedia: "_remote_media",
   animatedGif: "_animated_gif",
@@ -9,7 +9,10 @@ export const RENDER_FOLDERS = {
   runtimeAudio: "__hf_runtime_audio",
   videoFrames: "__hyperframes_video_frames",
   injectedFrames: "__hyperframes_video_frames__",
+  outsideFiles: "hf-ext",
 } as const;
+/** What a render reads a linked clip's sound from is named by the clip, with this after it. */
+const SOUND_OF_CLIP = / \(audio file\)$/;
 const renderFolders: ReadonlySet<string> = new Set(Object.values(RENDER_FOLDERS));
 
 /** The project path of a file the page's own server sent, or undefined: no other address, inline file or folder has one. */
@@ -40,7 +43,10 @@ export function withOwnerFiles<E extends Error>(
 export function withOwnerPaths<E extends Error>(error: E, paths: readonly string[]): E {
   // At any depth: a render that writes inside the project keeps these folders below its own work folder.
   const owned = paths.filter((path) => !path.split("/").some((part) => renderFolders.has(part)));
-  const files = [...new Set(owned)].slice(0, MAX_FILES);
+  const files = [...new Set(owned.map((path) => path.replace(SOUND_OF_CLIP, "")))].slice(
+    0,
+    MAX_FILES,
+  );
   return Object.defineProperty(error, OWNER_FILES, { value: files });
 }
 

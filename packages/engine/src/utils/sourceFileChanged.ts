@@ -2,9 +2,6 @@
 import { withOwnerPaths } from "../services/ownerFiles.js";
 import { shownFile } from "./withoutFileNames.js";
 
-/** What a render reads a linked clip's sound from is named by the clip, with this after it. */
-const SOUND_OF_CLIP = / \(audio file\)$/;
-
 /** An error about linked source files. It names them as a message may; `ownerFilesOf` has their paths. */
 export class SourceFilesError extends Error {
   readonly projectPaths: readonly string[];
@@ -13,10 +10,7 @@ export class SourceFilesError extends Error {
     const shown = projectPaths.map(shownFile);
     super(`${said}: ${shown.join(", ")}`);
     this.projectPaths = shown;
-    withOwnerPaths(
-      this,
-      projectPaths.map((path) => path.replace(SOUND_OF_CLIP, "")),
-    );
+    withOwnerPaths(this, projectPaths);
   }
 }
 

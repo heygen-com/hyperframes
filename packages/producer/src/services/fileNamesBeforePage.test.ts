@@ -77,6 +77,7 @@ describe("messages from before the page opens, with file names turned off", () =
   it.each([
     ["written as an address", "./scenes/hero%20shot.html?v=2", [FILE]],
     ["outside the project", "../private/hero.html", []],
+    ["at a web address", "https://cdn.test/kit/hero.html", []],
   ])("has the project path of a broken scene %s", async (_, src, files) => {
     write(
       "scenes/a.html",
@@ -97,7 +98,13 @@ describe("messages from before the page opens, with file names turned off", () =
     ];
     for (const error of about("compiled/clips/hero.mp4"))
       expect(ownerFilesOf(error)).toEqual(["clips/hero.mp4"]);
-    for (const path of ["plan.json", "video-frames/v/1.png", "compiled/_remote_media/a.mp4"])
+    for (const path of [
+      "plan.json",
+      "video-frames/v/1.png",
+      "compiled/index.html",
+      "compiled/_remote_media/a.mp4",
+      "compiled/hf-ext/home/x/a.mp4",
+    ])
       for (const error of about(path)) expect(ownerFilesOf(error)).toEqual([]);
   });
 

@@ -102,8 +102,8 @@ describe("withSourceEtags", () => {
     const error = new SourceUrlRefusedError(["media/a.mp4", "media/a.mp4 (audio file)"]);
     expect(inspect(error)).not.toContain("media");
     expect(ownerFilesOf(error)).toEqual(["media/a.mp4"]);
-    const weak = new InvalidSourceEtagError("media/a.mp4", "it is weak");
-    expect(weak.message).toBe("invalid etag for ….mp4: it is weak");
+    const weak = new InvalidSourceEtagError("media/a.mp4 (audio file)", "it is weak");
+    expect(weak.message).toBe("invalid etag for …: it is weak");
     expect(ownerFilesOf(weak)).toEqual(["media/a.mp4"]);
     vi.unstubAllEnvs();
   });

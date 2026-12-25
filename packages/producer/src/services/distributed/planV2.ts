@@ -234,7 +234,8 @@ function assertSafeRelativePath(path: string): void {
   }
 }
 
-function listFiles(root: string): Array<{ path: string; absolutePath: string }> {
+/** `within` is where `root` is in the plan, for an error to say. */
+function listFiles(root: string, within = ""): Array<{ path: string; absolutePath: string }> {
   const files: Array<{ path: string; absolutePath: string }> = [];
   const rootResolved = resolve(root);
   function walk(dir: string): void {
@@ -250,7 +251,7 @@ function listFiles(root: string): Array<{ path: string; absolutePath: string }> 
       } else {
         throw new PlanV2IntegrityError(
           `unsupported filesystem entry (symlinks and special files are not allowed): ${shownFile(absolutePath)}`,
-          relative(rootResolved, absolutePath).split(sep).join("/"),
+          within + relative(rootResolved, absolutePath).split(sep).join("/"),
         );
       }
     }
@@ -801,7 +802,7 @@ export async function planV2WithPublisher(
       whileAudioMixes: () =>
         putBlobs(
           publisher,
-          listFiles(join(stagingRoot, "compiled")).map((file) =>
+          listFiles(join(stagingRoot, "compiled"), "compiled/").map((file) =>
             publishBlobFor(file.absolutePath, digests),
           ),
         ),

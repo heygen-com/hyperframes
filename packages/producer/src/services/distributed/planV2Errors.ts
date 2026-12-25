@@ -7,9 +7,12 @@ const COMPILED = /^compiled\//;
 /** The project path of a plan's file: the plan keeps the project's own files in one folder. */
 export const planProjectPath = (path: string): string => path.replace(COMPILED, "");
 
-/** `error` with the project file a plan keeps at `path` as the owner's file. No other file of a plan is the owner's. */
+/** `error` with the project file a plan keeps at `path` as the owner's file. No other file of a plan is the
+ * owner's, nor is its index.html: that is what the render made of the entry file, whatever its name is. */
 export function withPlanFile<E extends Error>(error: E, path: string | undefined): E {
-  return path && COMPILED.test(path) ? withOwnerPaths(error, [planProjectPath(path)]) : error;
+  return path && COMPILED.test(path) && path !== "compiled/index.html"
+    ? withOwnerPaths(error, [planProjectPath(path)])
+    : error;
 }
 
 /**
