@@ -414,19 +414,30 @@ describe("a project's first history copy", () => {
       if (String(args[0]) === stuck) await new Promise<void>((answer) => releases.push(answer));
       return realOpen(...args);
     });
-    const deadlines: string[] = [];
+    // Once one deadline has passed, no wait that long ends: a second one, however it is armed, hangs the step.
+    const { setTimeout: realSetTimeout } = globalThis;
+    let passed = false;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: (...args: unknown[]) => void,
+      ms = 0,
+      ...args: unknown[]
+    ) => {
+      const fire = () => {
+        passed ||= ms === 1000;
+        run(...args);
+      };
+      return realSetTimeout(fire, passed && ms >= 1000 ? 2 ** 31 - 1 : ms);
+    }) as typeof setTimeout);
+    onTestFinished(() => timers.mockRestore());
     try {
       const history = await openProjectHistory({
         projectDir,
         historyRoot: tempDir("hf-first-copy-root-"),
-        firstCopyFileMs: (path) => {
-          deadlines.push(path);
-          return 1000;
-        },
+        firstCopyFileMs: 1000,
       });
       closes.push(() => history.close());
       await history.beginWindow(agent, "Step");
-      expect(deadlines.filter((path) => path === "parts/p1.js")).toHaveLength(1);
+      expect(passed).toBe(true);
     } finally {
       for (const answer of releases) answer();
     }

@@ -211,7 +211,7 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     const lock = join(home, "owner.pid");
     writeFileSync(lock, "");
     staysYoung(lock);
-    await expect(takeHistoryOwnership(home, 150)).rejects.toThrow(HistoryBusyError);
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
     expect(existsSync(lock)).toBe(true);
   });
 
@@ -220,7 +220,7 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     writeFileSync(join(home, "owner.pid"), "2147483646");
     writeFileSync(join(home, "owner.pid.evict"), "");
     staysYoung(join(home, "owner.pid.evict"));
-    await expect(takeHistoryOwnership(home, 150)).rejects.toThrow(HistoryBusyError);
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
     expect(existsSync(join(home, "owner.pid.evict"))).toBe(true);
   });
 
@@ -236,10 +236,11 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
   });
 });
 
-/** An empty lock counts as just taken for 2 s, which a busy machine can spend before the first look at it. */
+/** The clock stands 1 s after the empty lock was made, inside the 2 s it counts as just taken for. */
 function staysYoung(lock: string): void {
-  const later = new Date(Date.now() + 60_000);
-  utimesSync(lock, later, later);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.setSystemTime(lstatSync(lock).mtimeMs + 1_000);
 }
 
 describe("takeHistoryOwnership after the evictor of a dead owner died too", () => {
