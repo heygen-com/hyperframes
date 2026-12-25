@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { pageText, urlsIn, withoutFileNames, withoutFileNamesDeep } from "./withoutFileNames.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  pageText,
+  shownFile,
+  shownText,
+  urlsIn,
+  withoutFileNames,
+  withoutFileNamesDeep,
+} from "./withoutFileNames.js";
 
 describe("withoutFileNames", () => {
   it.each([
@@ -48,5 +55,42 @@ describe("withoutFileNames", () => {
       timeoutMs: 5,
       in: { at: "http://h.test/…" },
     });
+  });
+});
+
+describe("shownFile, for messages from before the page opens", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["scenes/first cut.html", "….html"],
+    ["../art/logo.PNG?v=2", "….PNG"],
+    ["fonts/README", "…"],
+    ["index.html", "index.html"],
+    ["https://cdn.test/kit/scene.js", "https://cdn.test/….js"],
+    ["https://cdn.test/kit/first cut.mp3?key=a b", "https://cdn.test/….mp3"],
+    [`https://cdn.test/kit/first "cut" <1>.mp3`, "https://cdn.test/….mp3"],
+    ["https://cdn.test", "https://cdn.test"],
+    ["https://cdn.test/", "https://cdn.test/"],
+    ["https://cdn.test?key=hidden", "https://cdn.test"],
+  ])("shows %j as %j only when this machine turned file names off", (file, expected) => {
+    expect(shownFile(file)).toBe(file);
+    expect(shownText(`read ${file}`)).toBe(`read ${file}`);
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    expect(shownFile(file)).toBe(expected);
+  });
+
+  it("cuts the addresses in a text", () => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    expect(shownText("HTTP 404 for https://cdn.test/kit/scene.js")).toBe(
+      "HTTP 404 for https://cdn.test/….js",
+    );
+  });
+
+  it("cuts the file a text is about, wherever it stands", () => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const said = "/p/first cut.gif: bad header; cannot read /p/first cut.gif";
+    expect(shownText(said, "/p/first cut.gif")).toBe("….gif: bad header; cannot read ….gif");
+    const src = "https://cdn.test/first cut.js";
+    expect(shownText(`HTTP 404 for ${src}`, src)).toBe("HTTP 404 for https://cdn.test/….js");
   });
 });

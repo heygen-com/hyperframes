@@ -5,7 +5,7 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { audioFailureDiagnostics, type CaptureSession } from "@hyperframes/engine";
+import { audioFailureDiagnostics, shownFile, type CaptureSession } from "@hyperframes/engine";
 /**
  * Activity A of the distributed render pipeline.
  *
@@ -70,7 +70,7 @@ import {
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
-import { refusesOutsideLink } from "../../utils/paths.js";
+import { refusesOutsideLink, withProjectFile } from "../../utils/paths.js";
 import { LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import {
   applyRenderWarningPolicy,
@@ -1334,7 +1334,8 @@ async function compilePlanComposition(
   const entryFile = config.entryFile ?? "index.html";
   const htmlPath = join(projectDir, entryFile);
   if (!existsSync(htmlPath)) {
-    throw new Error(`[plan] entry file not found: ${htmlPath}`);
+    const missing = new Error(`[plan] entry file not found: ${shownFile(htmlPath)}`);
+    throw withProjectFile(missing, projectDir, htmlPath);
   }
 
   const workDir = join(planDir, ".plan-work");
