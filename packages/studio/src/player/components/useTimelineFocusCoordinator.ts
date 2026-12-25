@@ -223,7 +223,9 @@ export function useTimelineFocusCoordinator({
     }
     const container = scrollRef.current;
     if (!container) return;
+    const shouldReveal = request.reveal !== false || request.id !== resolution.target.id;
     if (
+      shouldReveal &&
       scrollToTarget(
         container,
         resolution,
