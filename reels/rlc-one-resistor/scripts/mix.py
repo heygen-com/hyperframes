@@ -20,13 +20,13 @@ mix = bed.copy()
 Fi, Fo = int(0.01 * SR), int(0.4 * SR); mix[:Fi] *= (0.5 - 0.5 * np.cos(np.pi * np.arange(Fi) / Fi))[:, None]; mix[-Fo:] *= (0.5 + 0.5 * np.cos(np.pi * np.arange(Fo) / Fo))[:, None]   # no click where the platform loops it
 I0, _ = meter(mix); mix *= 10 ** ((-14.0 - I0) / 20)
 tmp = out / "pre_limit.wav"; wavfile.write(tmp, SR, mix.astype(np.float32))
-for lim in [0.70, 0.66, 0.62, 0.58]:
+for lim in [0.66, 0.62, 0.58, 0.54]:
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(tmp), "-af", f"alimiter=limit={lim}:attack=5:release=80:level=disabled:asc=1", "-c:a", "pcm_f32le", str(out / "lim.wav")], check=True)
     _, z = wavfile.read(out / "lim.wav"); I1, TP = meter(z)
     gr = 20 * np.log10(np.maximum(np.abs(mix).max(1), 1e-9) / np.maximum(np.abs(z).max(1), 1e-9)); grs = gr[np.abs(mix).max(1) > 0.05]
     print(f"limit {lim}: {I1:.2f} LUFS, true peak {TP:.2f} dBFS, limiter gain reduction 99th pct {np.percentile(grs, 99):.2f} dB, max {grs.max():.2f} dB")
-    if TP <= -2.3: break
-z = z * 10 ** ((-14.0 - I1) / 20) if abs(I1 + 14) > 0.15 and TP + (-14.0 - I1) <= -2.3 else z
+    if TP <= -2.8: break
+z = z * 10 ** ((-14.0 - I1) / 20) if abs(I1 + 14) > 0.15 and TP + (-14.0 - I1) <= -2.8 else z
 wavfile.write(out / "audio_master.wav", SR, (np.clip(z, -1, 1) * 32767).astype("<i2"))
 subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(out / "audio_master.wav"), "-c:a", "aac", "-b:a", "256k", "-ar", "48000", str(out / "audio_master.mp4")], check=True)
 print("final", meter(z), "wrote", out / "audio_master.mp4")

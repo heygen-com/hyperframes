@@ -20,8 +20,9 @@ for (const R of [200, 201, 300, 600, 1000]) if (peak(R) > 1 + 1e-9) throw new Er
 for (const R of [200, 1000]) { let p = 0; for (let t = 1e-6; t <= 0.005; t += 1e-6) { const v = vc(R, t); if (v < p - 1e-12) throw new Error("not monotone " + R); p = v; } }
 console.log("maths ok: closed form == RK4 of LC v'' + RC v' + v = 1 at 9 values of R, 5 times; zeta 0.1 / 1 / 5; overshoot at 20 ohm " + (100 * os).toFixed(2) + " % (formula " + (100 * osF).toFixed(2) + " %); rings iff R < 200 ohm (checked 4 values below, 5 at or above)");
 const DUR = 12;
-const T = { sweep: 8.0, ans: 8.0, back: 11.2 };
-const GEO = { A: { x: 32, y: 345, w: 1016, h: 435 }, B: { x: 32, y: 800, w: 1016, h: 652 } };
+const p200 = Math.log(10) / Math.log(50);
+const T = { sweep: 8.0, ans: 8.0, ret0: 10.0, ret1: 11.7, rule1: 10.35, t200: +(8 * (1 - Math.pow(1 - p200, 1 / 1.8))).toFixed(3) };
+const GEO = { A: { x: 32, y: 520, w: 1016, h: 370 }, B: { x: 32, y: 910, w: 1016, h: 530 } };
 const NOBLUR = "<style>.glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.82) 0%,rgba(255,255,255,.58) 48%,rgba(255,255,255,.68) 100%)}</style>";
 const panels = NOBLUR + Object.values(GEO).map((z) => glass("", z.x, z.y, z.w, z.h, 44)).join("");
 build({ dir: import.meta.url, title: "One resistor: ring or not? (series RLC)", DUR, cfg: { T, GEO }, panels, sched: { T, LEAD: 0 } });

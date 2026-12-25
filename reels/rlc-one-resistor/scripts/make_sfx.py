@@ -18,9 +18,13 @@ place(0.15, svf(T["sweep"] - 0.4, 500.0, 3800.0, 11), 0.075, wet=0.3)           
 for k in range(1, 16):                                                           # a soft tick every 0.5 s of the sweep, pitch rises with R
     t0 = 0.5 * k
     if t0 < T["sweep"] - 0.1: place(t0, tick(900.0 * (1.0 + 0.05 * k)), 0.075, pan=-0.3 + 0.04 * k, wet=0.2)
-snap(T["ans"], 1318.5, 1.3); place(T["ans"] + 0.02, glass_ping(659.25, 1.2), 0.05, wet=0.3)
+place(7.15, svf(0.85, 400.0, 3200.0, 5), 0.03, wet=0.25)                                          # riser into the answer (the jump at 8 s is softer)
+snap(T["ans"], 1318.5, 0.85); place(T["ans"] + 0.02, glass_ping(659.25, 1.2), 0.035, wet=0.3)
+place(T["t200"], pluck(587.33, 0.4, 0.7), 0.05, wet=0.25); place(T["t200"], glass_ping(1174.66, 0.6), 0.03, wet=0.25)   # R = 200 ohm passes
 for t0, f, pan in [(8.05, 783.99, -0.25), (8.35, 987.77, 0.0), (8.65, 1174.66, 0.25)]:
-    place(t0, svf(0.6, 800.0, 3000.0, int(f)), 0.045, pan=pan, wet=0.25); place(t0 + 0.6, pluck(f, 0.5, 0.6), 0.04, pan=pan, wet=0.2)
-place(T["back"] - 0.05, svf(0.6, 4200.0, 700.0, 17), 0.03, wet=0.25)             # back to the first frame
-place(DUR - 0.9, svf(0.8, 3800.0, 800.0, 21), 0.006, wet=0.25)
+    place(t0, svf(0.6, 800.0, 3000.0, int(f)), 0.04, pan=pan, wet=0.25); place(t0 + 0.6, pluck(f, 0.5, 0.6), 0.035, pan=pan, wet=0.2)
+for k, t0 in enumerate([9.1, 9.5, 9.85]): place(t0, tick(1500.0 - 100.0 * k), 0.035, pan=0.2 - 0.2 * k, wet=0.25)     # soft pulses under the hold
+place(T["ret0"], svf(T["ret1"] - T["ret0"], 3800.0, 600.0, 17), 0.07, wet=0.3)                     # the knob comes back
+for k in range(1, 4): place(T["ret0"] + 0.5 * k, tick(1500.0 - 120.0 * k), 0.06, pan=0.3 - 0.15 * k, wet=0.2)
+place(T["ret1"] - 0.25, pluck(440.0, 0.4, 0.5), 0.02, wet=0.15)
 S.finish()
