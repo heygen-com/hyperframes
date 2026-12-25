@@ -332,6 +332,7 @@ export function useShadowPreviewReload({
       if (painted) {
         const waiting = { gen, settled: false, all, time: liveTime ?? 0 };
         copyWaitRef.current = waiting;
+        if (step) armReadyTimerRef.current(gen);
         void painted.then(() => {
           waiting.settled = true;
           promoteWhenReadyRef.current(gen);
@@ -369,7 +370,6 @@ export function useShadowPreviewReload({
     ],
   );
   promoteWhenReadyRef.current = promoteWhenReady;
-
   const getShadowAdapter = useCallback(() => getAdapter(shadowIframeRef.current), [getAdapter]);
   const isCurrentShadow = useCallback((gen?: number) => gen === shadowGenRef.current, []);
   const liveFrame = useCallback(() => iframeRef.current, [iframeRef]);

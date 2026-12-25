@@ -4,6 +4,7 @@
 
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { usePlayerStore } from "../store/playerStore";
 import { BEFORE_PROMOTE_MAX_MS } from "./hostStepWithin";
 import {
   makeAdapterWindow,
@@ -137,6 +138,43 @@ describe("a host step before a reloaded preview is shown", () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(200)));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     expect(harness.getApi().iframeRef.current).toBe(shadow);
+    act(() => harness.root.unmount());
+  });
+
+  it("gives up on a page that starts loading again while its picture is waited for", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const harness = renderTimelinePlayerHarness({
+      beforePreviewShown: async () => {},
+      onPreviewReloadFailed,
+    });
+    act(() => {
+      harness.getApi().iframeRef.current = makeFakeIframe(makeAdapterWindow().win);
+      harness.getApi().onIframeLoad();
+    });
+    act(() => harness.getApi().refreshPlayer());
+    const { gen } = harness.getApi().previewSlots.find((s) => s.role === "shadow")!;
+    const shadow = makeFakeIframe(makeAdapterWindow().win);
+    const painted: Array<() => void> = [];
+    Object.assign(shadow.contentWindow!, {
+      __hfWaitForSeekCompletion: () => new Promise<void>((resolve) => painted.push(resolve)),
+    });
+    await act(async () => {
+      harness.getApi().setShadowIframeNode(shadow);
+      harness.getApi().onShadowIframeLoad(gen);
+      harness.getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    await act(async () => painted[0]());
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(painted).toHaveLength(2);
+
+    act(() => harness.getApi().onShadowReadyChange(gen, false));
+    await act(async () => painted[1]());
+    const limit = SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
+    expect(onPreviewReloadFailed).toHaveBeenCalled();
     act(() => harness.root.unmount());
   });
 
