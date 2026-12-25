@@ -4403,12 +4403,16 @@ export function initSandboxRuntimeModular(): void {
   // (same reasoning as the media events watchCompositionTimingInputs binds).
   const onMediaPlayWakeTransport = () => wakeTransport();
   document.addEventListener("play", onMediaPlayWakeTransport, true);
-  document.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture, true);
+  const onClipHasPicture = (event: Pick<Event, "target">) => {
+    if ((event.target as Element).hasAttribute("data-start"))
+      seekOnceSoSafariKeepsThePicture(event);
+  };
+  document.addEventListener("loadeddata", onClipHasPicture, true);
   for (const target of document.querySelectorAll("video"))
-    if (target.readyState >= 2) seekOnceSoSafariKeepsThePicture({ target });
+    if (target.readyState >= 2) onClipHasPicture({ target });
   runtimeCleanupCallbacks.push(() => {
     document.removeEventListener("play", onMediaPlayWakeTransport, true);
-    document.removeEventListener("loadeddata", seekOnceSoSafariKeepsThePicture, true);
+    document.removeEventListener("loadeddata", onClipHasPicture, true);
   });
   runtimeCleanupCallbacks.push(watchAudioLoadErrors(document));
   runtimeCleanupCallbacks.push(watchMediaFetches(document));

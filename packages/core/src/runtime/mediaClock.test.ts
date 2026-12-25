@@ -90,6 +90,16 @@ describe("seekMediaElement", () => {
     expect(seeks).toEqual(sought);
   });
 
+  it.each([
+    ["is on its way to another place", 2, true],
+    ["has no picture yet, whatever the event says", 1, false],
+  ])("on iPhone a clip that %s is not sought", (_, readyState, seeking) => {
+    const { el, seeks } = clip(IPHONE, readyState);
+    Object.defineProperty(el, "seeking", { value: seeking });
+    seekOnceSoSafariKeepsThePicture({ target: el });
+    expect(seeks).toEqual([]);
+  });
+
   it("on iPhone a kept seek is made as it is, not after one to the clip's old place", () => {
     const { el, seeks, getsData } = clip(IPHONE, 1);
     el.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture);

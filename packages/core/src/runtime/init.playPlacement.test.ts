@@ -199,6 +199,11 @@ it("in Safari every loaded clip is sought to its own place once, in Chrome none"
   video.dispatchEvent(new Event("loadeddata"));
   expect(seeks).toEqual([mediaElementTime(0)]);
 
+  video.removeAttribute("data-start");
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "the film does not drive this one").toHaveLength(1);
+  video.setAttribute("data-start", "0");
+
   window.__hfRuntimeTeardown?.();
   video.dispatchEvent(new Event("loadeddata"));
   expect(seeks).toHaveLength(1);

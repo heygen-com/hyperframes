@@ -57,7 +57,8 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
 
 export function seekOnceSoSafariKeepsThePicture({ target }: Pick<Event, "target">): void {
   const el = target as HTMLMediaElement;
-  if (el.tagName === "VIDEO" && isWebKit() && !hasKeptSeek(el))
+  if (el.tagName !== "VIDEO" || !isWebKit() || el.seeking) return;
+  if (!hasKeptSeek(el) && !freezesIfSoughtBeforeFirstPicture(el))
     el.currentTime = mediaElementTime(el.currentTime);
 }
 
