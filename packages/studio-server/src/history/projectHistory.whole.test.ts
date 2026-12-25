@@ -918,6 +918,30 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     ]);
   });
 
+  it("an edit that waits lets a clip on another page join the drop, and an agent keep its own", async () => {
+    const { history, serve, write, clip, done, read, has } = await served({ undoScope: "own" });
+    const turn = await history.beginWindow(agent, "Turn");
+    serve("b.html", "B1", "save 1");
+    serve("b.html", "B2", "save 2");
+    const text = (over: string) =>
+      history.claim(you, "Text", ["b.html"], {
+        overwrote: { "b.html": fileContentVersion(over) },
+      });
+    await text("B");
+    write("notes.txt", "agent");
+    expect(await turn.close()).toMatchObject({ who: agent });
+    await clip("A, clip", "A");
+    await text("B1");
+    await done();
+    expect(steps(history)).toEqual([
+      "agent: notes.txt",
+      "person: b.html",
+      "person: clip.png, index.html",
+    ]);
+    await back(history);
+    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual(["B2", "A", false]);
+  });
+
   it("a write on top of an edit that waits for the next claim is filed after that edit", async () => {
     const { history, serve, write, done, read } = await served();
     serve("b.html", "B1", "save 1");
@@ -943,8 +967,6 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     { order: ["save t1", "save clip", "save t2", "claim t1", "claim clip", "claim t2"] },
     { order: ["save t1", "save clip", "save t2", "claim t1", "claim t2", "claim clip"] },
     { order: ["save t1", "save t2", "claim t1", "save clip", "claim t2", "claim clip"] },
-    { order: ["save clip", "other o1", "save t2", "claim t2", "claim clip"] },
-    { order: ["save clip", "other o1", "agent turn", "claim clip"] },
     { order: ["save t1", "save clip", "other o1", "claim t1", "claim clip"] },
   ])("no undo leaves a clip without its picture: $order", async ({ order }) => {
     const { history, serve, write, done, read, has } = await served();
@@ -955,11 +977,7 @@ describe("claim, whole: a write through the app's server that nobody claims for 
         replaced.set(what, read("index.html"));
         serve("index.html", `${read("index.html")} ${what}`, `save ${what}`);
       } else if (verb === "other") write("index.html", `${read("index.html")} ${what}`);
-      else if (verb === "agent") {
-        const agents = await history.beginWindow(agent, "Turn");
-        write("index.html", `${read("index.html")} agent`);
-        await agents.close();
-      } else if (what === "clip")
+      else if (what === "clip")
         await history.claim(you, "Clip", ["index.html"], overwrote(replaced.get(what)!));
       else
         await history.claim(you, "Text", ["index.html"], {

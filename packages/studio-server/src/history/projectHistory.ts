@@ -1803,7 +1803,8 @@ class Engine {
   ): Promise<Group | null> {
     const held = this.heldFor(coalesceKey, taken);
     if (ofStep && this.step?.group !== held) await this.endStep();
-    if (ofStep || !held) await this.commitClaim();
+    if (ofStep) await this.commitClaimUnlessBeside(taken);
+    else if (!held) await this.commitClaim();
     await this.commitPendingUnasked(taken);
     await this.endStepForClaim(taken, held, ofStep);
     // What was just filed may have ended the step: one already in the log never goes on.
@@ -1988,6 +1989,13 @@ class Engine {
     await this.commit(held.group);
   }
 
+  /** An edit that waits for the next claim goes on waiting while other files are filed. */
+  async commitClaimUnlessBeside(changes: readonly HistoryFileChange[]): Promise<void> {
+    const held = [...(this.claimed?.group.changes.values() ?? [])];
+    const touched = held.some(({ path }) => changes.some((change) => change.path === path));
+    if (touched || !this.nextClaimMayTellWhose(held)) await this.commitClaim();
+  }
+
   isStep(key: string | undefined): boolean {
     return key !== undefined && this.step?.key === key;
   }
@@ -2028,13 +2036,18 @@ class Engine {
 
   nextClaimMayTellWhose(changes: readonly HistoryFileChange[]): boolean {
     return (
-      changes.some((change) => this.mayBeSteps(change)) &&
+      changes.some((change) => this.mayHoldSteps(change)) &&
       !changes.some((change) => this.step!.group.changes.has(change.path))
     );
   }
 
-  /** Whether `change` holds a save sent with a write token and not claimed yet: it may be the open step's. */
-  mayBeSteps({ path, before, after }: HistoryFileChange): boolean {
+  /** A save sent with a write token and not claimed yet: it may be the open step's. */
+  mayBeSteps({ path, after }: HistoryFileChange): boolean {
+    return this.step?.saves.get(`${path}\n${after}`)?.unclaimed === true;
+  }
+
+  /** The same for every save an edit took in: a clip's may sit under another edit's. */
+  mayHoldSteps({ path, before, after }: HistoryFileChange): boolean {
     const walked = new Set<string>();
     for (let at = after; at !== null && at !== before; ) {
       const save = this.step?.saves.get(`${path}\n${at}`);
@@ -2056,9 +2069,14 @@ class Engine {
   }
 
   /** An entry that touches the open step's files, or may hold its unclaimed save, comes after it. */
-  async endStepBefore(changes: readonly HistoryFileChange[], own?: Group | null): Promise<void> {
+  async endStepBefore(
+    changes: readonly HistoryFileChange[],
+    own?: Group | null,
+    writer: HistoryWho["kind"] = "person",
+  ): Promise<void> {
     const follows = (change: HistoryFileChange) =>
-      this.step?.group.changes.has(change.path) || this.mayBeSteps(change);
+      this.step?.group.changes.has(change.path) ||
+      (writer === "person" ? this.mayHoldSteps(change) : this.mayBeSteps(change));
     if (this.step?.group !== own && changes.some(follows)) await this.endStep(changes);
   }
 
@@ -2159,7 +2177,7 @@ class Engine {
     await this.forgetUntouched(group);
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
-    await this.endStepBefore([...group.changes.values()], group);
+    await this.endStepBefore([...group.changes.values()], group, group.who.kind);
     const pending = this.pendingEntry(group);
     const endedAt = Math.max(
       pending.endedAt,
@@ -2414,7 +2432,7 @@ class Engine {
   async endWindow(window: Group): Promise<HistoryEntry | null> {
     if (!this.windows.includes(window)) return window.entry ?? null;
     clearTimeout(window.idleTimer);
-    await this.commitClaim();
+    await this.commitClaimUnlessBeside([...window.changes.values()]);
     this.windows = this.windows.filter((open) => open !== window);
     this.leaveToStep(window);
     window.entry = (await this.commit(window)) ?? window.entry ?? null;
