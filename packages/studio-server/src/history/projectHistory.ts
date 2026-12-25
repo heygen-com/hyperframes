@@ -719,7 +719,7 @@ class Engine {
         await this.fileOwed();
         this.refused = null;
         const done = await task();
-        await this.keepWithinBudget();
+        await this.keepWithinBudget().catch((error) => this.options.onError?.(error));
         this.throwRefused();
         return done;
       } finally {
@@ -776,10 +776,10 @@ class Engine {
   persistLog(record?: LogRecord): void {
     if (record?.type !== "baseline") this.saveAdoption();
     this.owesVideoState = true;
-    if (record) saveRecord(this.logFile, this.log, record);
-    else writeLog(this.logFile, this.log);
     if (!existsSync(join(this.home, "project.json")))
       recordProject(this.home, this.dir, this.folder);
+    if (record) saveRecord(this.logFile, this.log, record);
+    else writeLog(this.logFile, this.log);
   }
 
   replaced(): HistoryClosedError {
@@ -2367,6 +2367,7 @@ class Engine {
     await this.endStep();
     for (const window of [...this.windows]) await this.endWindow(window);
     await this.commitOutside();
+    await this.fileOwed();
   }
 
   /** Writes `target` (path to hash, null deletes) as one entry of `who`'s. */
@@ -2636,6 +2637,7 @@ class Engine {
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
     return this.queue(async () => {
       await this.settle("leave");
+      await this.fileOwed();
       this.throwRefused(); // or it would take back an older edit than the one refused
       this.writeToken = writeToken;
       try {

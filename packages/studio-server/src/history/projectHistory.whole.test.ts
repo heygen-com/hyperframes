@@ -9,14 +9,20 @@ import {
   recordFileWriteReceipt,
 } from "../helpers/fileVersion";
 import * as fileVersion from "../helpers/fileVersion";
+import * as historyId from "./historyId";
+import { START } from "./historyLog";
 import { openProjectHistory } from "./projectHistory";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
-const logWrites = vi.hoisted(() => ({ fails: 0, full: new Set<string>() }));
+const logWrites = vi.hoisted(() => ({ fails: 0, full: new Set<string>(), noRewrite: false }));
 vi.mock("./historyLog", async (importOriginal) => {
   const real = await importOriginal<typeof import("./historyLog")>();
   return {
     ...real,
+    writeLog: ((...args) => {
+      if (logWrites.noRewrite) throw new Error("The disk is full.");
+      return real.writeLog(...args);
+    }) satisfies typeof real.writeLog,
     saveRecord: ((...args) => {
       const once = logWrites.fails > 0 && args[2].type === "entry";
       if (once) logWrites.fails -= 1;
@@ -32,6 +38,7 @@ const { project, reset } = createHistoryHarness();
 
 afterEach(async () => {
   vi.useRealTimers();
+  logWrites.noRewrite = false;
   await reset();
 });
 
@@ -513,6 +520,60 @@ describe("claim, whole: what stays true around it", () => {
       await back(history);
       expect([read("a.html"), read("b.html")]).toEqual(texts);
     }
+  });
+
+  it.each(["undo", "restore", "undo by id"])(
+    "%s after an edit the full disk refused changes no file and says why",
+    async (what) => {
+      const { history, historyRoot, write, read } = await project({ "a.html": "A", "b.html": "B" });
+      write("b.html", "B1");
+      const { id } = (await history.claim(you, "Text", ["b.html"]))!;
+      logWrites.full.add(historyRoot);
+      write("a.html", "A1");
+      await expect(history.claim(you, "Text", ["a.html"])).rejects.toThrow("The disk is full.");
+      const goBack = {
+        undo: () => history.step("back", you),
+        restore: () => history.restore(START, you),
+        "undo by id": () => history.undo(id, { who: you }),
+      }[what]!;
+      await expect(goBack()).rejects.toThrow("The disk is full.");
+      await expect(history.flush()).rejects.toThrow("The disk is full.");
+      expect([read("a.html"), read("b.html")]).toEqual(["A1", "B1"]);
+      logWrites.full.delete(historyRoot);
+      await back(history);
+      expect([read("a.html"), read("b.html")]).toEqual(["A", "B1"]);
+    },
+  );
+
+  it("a clean-up the disk has no room for stops no turn that began, and no edit that was filed", async () => {
+    const onError = vi.fn();
+    const { history, write } = await project({ "a.html": "A" }, { budgetBytes: 1, onError });
+    logWrites.noRewrite = true;
+    for (const text of ["A1", "A2"]) {
+      write("a.html", text);
+      await history.claim(you, text, ["a.html"]);
+    }
+    write("a.html", "A3");
+    await (await history.beginWindow(agent, "Turn")).close();
+    expect(onError).toHaveBeenCalledWith(new Error("The disk is full."));
+    expect(history.releaseBlocker()).toBeNull();
+  });
+
+  it("an edit is in the log once, though the note of its project beside it could not be written", async () => {
+    const { history, historyRoot, projectDir, write } = await project({ "a.html": "A" });
+    const { projectId } = history;
+    rmSync(join(historyRoot, projectId, "project.json"));
+    const record = vi.spyOn(historyId, "recordProject").mockImplementation(() => {
+      throw new Error("The disk is full.");
+    });
+    write("a.html", "A1");
+    await expect(history.claim(you, "Text", ["a.html"])).rejects.toThrow("The disk is full.");
+    await history.claim(you, "Nothing", ["none.html"]).catch(() => undefined);
+    record.mockRestore();
+    await history.close();
+    const again = await openProjectHistory({ projectDir, historyRoot });
+    expect(again.list().map(({ label }) => label)).toEqual(["Text"]);
+    await again.close();
   });
 
   it("an undo the full disk cannot note is the person's own once there is room", async () => {
