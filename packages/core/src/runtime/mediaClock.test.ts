@@ -65,13 +65,27 @@ describe("seekMediaElement", () => {
 
   it("on iPhone makes a kept seek also when the page has redefined the video's readyState", () => {
     const { el, seeks } = clip(IPHONE, 1);
-    const browsers = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
-    onTestFinished(() => browsers.mockRestore());
+    Object.assign(el, { browserReadyState: 1 });
     expect(seekMediaElement(el, 2)).toBe(false);
-    browsers.mockReturnValue(2);
+    Object.assign(el, { browserReadyState: 2 });
     el.dispatchEvent(new Event("loadeddata"));
     expect(seeks).toEqual([mediaElementTime(2)]);
     expect(seekMediaElement(el, 5)).toBe(true);
+  });
+
+  it("on iPhone keeps a seek of a video without a picture also when the page says it has one", () => {
+    const { el, seeks } = clip(IPHONE, 4);
+    Object.assign(el, { browserReadyState: 1 });
+    expect(seekMediaElement(el, 2)).toBe(false);
+    expect(seeks).toEqual([]);
+  });
+
+  it("on iPhone asks the browser also when the page has redefined readyState for every video", () => {
+    const { el, seeks } = clip(IPHONE, 2);
+    const pages = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
+    onTestFinished(() => pages.mockRestore());
+    expect(seekMediaElement(el, 2)).toBe(true);
+    expect(seeks).toEqual([mediaElementTime(2)]);
   });
 
   it("on iPhone keeps only the latest seek until the video has a picture, then makes it once", () => {
