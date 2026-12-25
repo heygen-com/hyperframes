@@ -139,6 +139,7 @@ function probe(filePath) {
     width: video.width,
     height: video.height,
     fps,
+    duration: Number(parsed.format?.duration) || 0,
     colorTransfer: video.color_transfer || "",
   };
 }
@@ -273,6 +274,10 @@ async function processVideo(inputPath, outPath, metadata, options) {
     "aac",
     "-b:a",
     "192k",
+    // Sound that ends before the picture gets silence past its end, or -shortest would cut the picture there.
+    // Unbounded, FFmpeg may write minutes of silence before -shortest applies.
+    "-af",
+    `apad=whole_dur=${metadata.duration + 1}`,
     "-shortest",
     "-movflags",
     "+faststart",
