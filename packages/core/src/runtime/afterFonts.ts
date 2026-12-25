@@ -74,7 +74,7 @@ async function sheetsArrive(): Promise<void> {
 
 /** WebKit says ready only after the load event, which a video holds back. Rejects where only its word will do. */
 async function facesSettled(fonts: FontFaceSet, scripts: readonly string[]): Promise<void> {
-  if (scripts.some((text) => text.includes("fonts.ready")))
+  if (scripts.some((text) => /\bfonts\b[^]*\bready\b/.test(text)))
     throw new Error("a script waits for fonts.ready");
   const seen = new Set<FontFace>();
   let faces = Array.from(fonts);

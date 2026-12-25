@@ -81,12 +81,13 @@ describe("runtime entry: composition scripts after web fonts", () => {
   });
 
   it("runs deferred scripts once fonts are ready, in order and in place, then boots and fires their DOMContentLoaded", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/156.0.0.0 AppleWebKit/537.36");
     let fontsLoaded = () => {};
     serveFonts(new Promise<void>((resolve) => (fontsLoaded = resolve)), []);
     mountDeferredScripts();
 
     await parseThenLoad();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve));
     expect(log()).toBe("");
     expect(window.__player).toBeUndefined();
 
@@ -419,18 +420,20 @@ describe("runtime entry: composition scripts after web fonts", () => {
             throw new Error("SecurityError");
           }),
       ],
-      ...[AFTER_FONTS_SCRIPT_TYPE, `${AFTER_FONTS_SCRIPT_TYPE}+module`].map(
-        (type): [string, () => HTMLElement] => [
-          `a ${type} script that asks for fonts.ready itself`,
-          () => {
-            const script = document.createElement("script");
-            script.type = type;
-            script.textContent = "document.fonts.ready.then(() => {})";
-            document.head.append(script);
-            return script;
-          },
-        ],
-      ),
+      ...[
+        [AFTER_FONTS_SCRIPT_TYPE, "document.fonts.ready.then(() => {})"],
+        [`${AFTER_FONTS_SCRIPT_TYPE}+module`, "await document.fonts?.ready"],
+        [AFTER_FONTS_SCRIPT_TYPE, "const f = document.fonts; f.ready.then(() => {})"],
+      ].map(([type, text]): [string, () => HTMLElement] => [
+        `a ${type} script with ${text}`,
+        () => {
+          const script = document.createElement("script");
+          script.type = type!;
+          script.textContent = text!;
+          document.head.append(script);
+          return script;
+        },
+      ]),
     ])("leaves it to the browser's word with %s", async (_, add) => {
       const added = add();
       try {
