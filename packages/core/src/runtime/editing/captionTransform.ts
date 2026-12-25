@@ -70,8 +70,10 @@ function readTransform(el: HTMLElement): CaptionTransform {
   const gsap = frameGsap();
   const read = { ...REST };
   for (const [part, pattern] of CSS_PARTS) {
-    if (gsap?.getProperty) read[part] = gsap.getProperty(el, part) || REST[part];
-    else {
+    if (gsap?.getProperty) {
+      const value = gsap.getProperty(el, part);
+      if (Number.isFinite(value)) read[part] = value;
+    } else {
       const match = (el.style.transform || "").match(pattern);
       if (match) read[part] = parseFloat(match[1]!);
     }
