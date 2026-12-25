@@ -89,6 +89,7 @@ export async function readLog(
     if (record) applyRecord(log, record);
     else if (line && index < lines.length - 1) onUnreadable(index + 1);
   });
+  log.endsInHalfLine = lines.at(-1) !== "";
   return log;
 }
 

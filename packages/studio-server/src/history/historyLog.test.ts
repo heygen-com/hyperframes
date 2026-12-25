@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -68,4 +68,19 @@ it("a log deleted just before the append is written whole, with its start", asyn
   disk.logGone = false;
   const read = await readLog(file, () => undefined);
   expect([read?.baseline.get("a.html"), read?.entries.length]).toEqual(["hash", 1]);
+});
+
+// fails without the fix: the first entry after a crash was glued to the half line it left, and lost at the next open.
+it.each([
+  '{"type":"entry","entry":{"id":"half',
+  JSON.stringify({ type: "entry", entry: entry("whole") }),
+])("an entry filed after a crash left %s is still there at the next open", async (left) => {
+  const file = join(dir, "log.jsonl");
+  writeLog(file, { baseline: new Map(), entries: [], pins: new Set() });
+  appendFileSync(file, left);
+  const reopened = (await readLog(file, () => undefined))!;
+  const crashed = reopened.entries.map(({ id }) => id);
+  saveRecord(file, reopened, { type: "entry", entry: entry("next") });
+  const read = await readLog(file, () => undefined);
+  expect(read?.entries.map(({ id }) => id)).toEqual([...crashed, "next"]);
 });
