@@ -201,12 +201,18 @@ it("in Safari every loaded clip is sought to its own place once, in Chrome none"
 
   video.removeAttribute("data-start");
   video.dispatchEvent(new Event("loadeddata"));
-  expect(seeks, "the film does not drive this one").toHaveLength(1);
+  expect(seeks, "timed by its composition alone").toHaveLength(2);
+
+  const home = video.parentElement!;
+  document.body.append(video);
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "outside every composition the film does not drive it").toHaveLength(2);
+  home.append(video);
   video.setAttribute("data-start", "0");
 
   window.__hfRuntimeTeardown?.();
   video.dispatchEvent(new Event("loadeddata"));
-  expect(seeks).toHaveLength(1);
+  expect(seeks).toHaveLength(2);
 
   agent.mockReturnValue("Chrome/156.0.0.0 AppleWebKit/537.36");
   expect(mountPlayer("", 20).seeks).toEqual([]);

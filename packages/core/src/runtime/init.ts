@@ -4404,8 +4404,8 @@ export function initSandboxRuntimeModular(): void {
   const onMediaPlayWakeTransport = () => wakeTransport();
   document.addEventListener("play", onMediaPlayWakeTransport, true);
   const onClipHasPicture = (event: Pick<Event, "target">) => {
-    if ((event.target as Element).hasAttribute("data-start"))
-      seekOnceSoSafariKeepsThePicture(event);
+    const el = event.target as HTMLMediaElement;
+    if (isMediaElement(el) && isTransportManagedMedia(el)) seekOnceSoSafariKeepsThePicture(event);
   };
   document.addEventListener("loadeddata", onClipHasPicture, true);
   for (const target of document.querySelectorAll("video"))
