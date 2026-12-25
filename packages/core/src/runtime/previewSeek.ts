@@ -171,6 +171,8 @@ export function createPreviewSeek(host: SeekHost) {
     seekMode: "drag" | "commit";
     reloaded?: WeakMap<HTMLMediaElement, Set<string>>;
     deadline?: ReturnType<typeof wallSetTimeout>;
+    cap?: ReturnType<typeof wallSetTimeout>;
+    expire: () => void;
     decoderRelease?: Promise<void> | null;
     force: () => void;
     follow: () => void;
@@ -475,11 +477,15 @@ export function createPreviewSeek(host: SeekHost) {
         current.length === selection.length &&
         current.every(({ el }, index) => el === selection[index]?.el);
       if (!sameVideos) {
+        const { cap } = request;
+        request.cap = undefined;
         stopWaiting();
+        request.cap = cap;
         run();
         return;
       }
       selection = selectionOf(current);
+      current.forEach(retryPendingSeek);
       metadata();
     };
     const listeners = clips.map(({ el }) => {
@@ -494,21 +500,26 @@ export function createPreviewSeek(host: SeekHost) {
           );
       };
     });
-    const expire = () => {
+    const startCap = () => {
+      request.cap ??= wallSetTimeout(() => request.expire(), SEEK_CAP_MS);
+    };
+    request.expire = () => {
+      request.cap = undefined;
       if (!live()) return;
       if (request.native) check();
       else if (!nativePhase && !frame) {
         native();
-        if (live()) cap = wallSetTimeout(expire, SEEK_CAP_MS);
+        if (live()) startCap();
       } else if (host.frames?.active?.()) {
         pending = null;
         recovery = request;
         request.resolve();
       } else finish();
     };
-    let cap = wallSetTimeout(expire, SEEK_CAP_MS);
+    startCap();
     stopWaiting = () => {
-      wallClearTimeout(cap);
+      wallClearTimeout(request.cap);
+      request.cap = undefined;
       stopDecodeWait();
       for (const remove of listeners) remove();
     };
@@ -572,6 +583,7 @@ export function createPreviewSeek(host: SeekHost) {
       done,
       resolve,
       force: () => {},
+      expire: () => {},
       follow: () => {},
     };
     pending = request;
