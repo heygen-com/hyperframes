@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +24,12 @@ vi.mock("@hyperframes/core/rename-retry", async (original) => ({
   ...(await original<typeof import("@hyperframes/core/rename-retry")>()),
   isWindowsHold: (error: NodeJS.ErrnoException) => error.code === "EPERM",
 }));
+
+// Real, unless a test has one removal refused.
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, unlinkSync: vi.fn(fs.unlinkSync) };
+});
 
 const failing = (code: string) => Object.assign(new Error(`${code}: made by the test`), { code });
 // over one 4 MB chunk, and no two parts alike
@@ -132,6 +139,25 @@ describe("a finished film whose last rename Windows refuses", () => {
     await expect(transaction.commit(cancel.signal)).rejects.toBe(failure ?? cancelled);
     transaction.rollback();
     expect(readFileSync(final, "utf8")).toBe("another render's film");
+  });
+
+  // fails without the fix: rollback deleted the drawn film first, and with it the proof that the other was its half.
+  it("a half film that could be neither emptied nor removed at once goes with the rollback", async () => {
+    const transaction = refused({
+      ...noLinks,
+      append: async (target, chunk) => {
+        await target.writeFile(chunk);
+        target.truncate = () => Promise.reject(failing("EPERM"));
+        vi.mocked(unlinkSync).mockImplementationOnce(() => {
+          throw failing("EPERM");
+        });
+        throw failing("ENOSPC");
+      },
+    });
+    await expect(transaction.commit()).rejects.toThrow("ENOSPC");
+    expect(statSync(final).size).toBeGreaterThan(0);
+    transaction.rollback();
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   whereModesRefuse(

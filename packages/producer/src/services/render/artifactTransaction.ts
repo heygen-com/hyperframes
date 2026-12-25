@@ -540,13 +540,13 @@ export class ArtifactTransaction {
 
   rollback(): void {
     if (this.state !== "active") return;
-    this.fileSystem.rmSync(this.stagingPath, { recursive: true, force: true });
     if (
       this.fileSystem.existsSync(this.backupPath) &&
       !this.fileSystem.existsSync(this.destinationPath)
     ) {
       this.fileSystem.renameSync(this.backupPath, this.destinationPath);
     }
+    // The drawn film goes with the directory, not before: it is the proof that a film left outside is its half.
     this.cleanupTransactionDirectory();
     this.state = "rolled-back";
   }
