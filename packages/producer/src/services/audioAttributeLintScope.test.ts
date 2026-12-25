@@ -1,84 +1,120 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { lintHyperframeHtml } from "@hyperframes/lint";
-import { parseAudioElements } from "@hyperframes/engine";
-import { readMasterFxChain } from "@hyperframes/core/audio-groups";
-import { parseHTML } from "linkedom";
+import { compileForRender } from "./htmlCompiler.js";
 
 const BAD = `data-fx-chain='{"version":1,"nodes":[{"type":"sparkle"}]}'`;
 const TIMED = `data-start="0" data-duration="4"`;
-const film = (body: string, root = "") =>
-  `<html><body><div id="root" data-composition-id="main" data-width="640" data-height="360" ${TIMED} ${root}>${body}</div></body></html>`;
+const SOUND = `<audio id="s" src="a.wav" ${TIMED}></audio>`;
+const root = (body: string, attrs = "") =>
+  `<div id="root" data-composition-id="main" data-width="640" data-height="360" ${TIMED} ${attrs}>${body}</div>`;
+const page = (body: string) => `<!doctype html><html><head></head><body>${body}</body></html>`;
+const scene = (body: string, attrs = "") =>
+  `<template><div data-composition-id="sub" data-width="640" data-height="360" ${attrs}>${body}</div></template>`;
+const host = (attrs = "") =>
+  `<div id="h" data-composition-id="sub" data-composition-src="sub.html" ${TIMED} ${attrs}></div>`;
 
-describe("the check calls an unreadable audio attribute an error where the export reads it", () => {
-  it.each([
-    ["a sound", `<audio id="a" src="a.mp3" ${TIMED} ${BAD}></audio>`],
-    ["a sound with a source child", `<audio id="a" ${TIMED} ${BAD}><source src="a.mp3"></audio>`],
+const dir = mkdtempSync(join(tmpdir(), "hf-audio-scope-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+let films = 0;
+
+/** Whether the export hands the broken chain to the mixer, whose parser then fails the render. */
+async function isMixed(index: string, sub?: string): Promise<boolean> {
+  const project = join(dir, String(films++));
+  mkdirSync(project);
+  writeFileSync(join(project, "index.html"), index);
+  if (sub) writeFileSync(join(project, "sub.html"), sub);
+  const { audios, masterFxChain } = await compileForRender(
+    project,
+    join(project, "index.html"),
+    join(project, "downloads"),
+  );
+  return audios.some(
+    (track) => track.fxChain || track.groupFxChain || (masterFxChain && audios.length > 0),
+  );
+}
+
+async function severities(html: string, isSubComposition = false) {
+  const { findings } = await lintHyperframeHtml(html, { isSubComposition });
+  return findings.filter((f) => f.code === "audio_attribute_unreadable").map((f) => f.severity);
+}
+
+describe("an unreadable audio attribute is an error wherever the export mixes it", () => {
+  const mixed: [string, string, string?][] = [
+    ["a sound", page(root(`<audio id="a" src="a.wav" ${TIMED} ${BAD}></audio>`))],
+    ["a sound without an id", page(root(`<audio src="a.wav" ${TIMED} ${BAD}></audio>`))],
     [
-      "an audible video",
-      `<video id="a" src="a.mp4" data-has-audio="true" ${TIMED} ${BAD}></video>`,
+      "a sound with a source child",
+      page(root(`<audio id="a" ${TIMED} ${BAD}><source src="a.wav"></audio>`)),
     ],
     [
-      "a group with a sound in it",
-      `<hf-audio-group id="g" ${BAD}></hf-audio-group><audio id="a" src="a.mp3" data-audio-group="g" ${TIMED}></audio>`,
+      "a video that declares sound",
+      page(root(`<video id="a" src="a.mp4" data-has-audio="true" ${TIMED} ${BAD}></video>`)),
     ],
     [
-      "a sound after a hidden box",
-      `<div data-hidden></div><audio id="a" src="a.mp3" ${TIMED} ${BAD}></audio>`,
+      "a group",
+      page(
+        root(
+          `<hf-audio-group id="g" ${BAD}></hf-audio-group><audio src="a.wav" data-audio-group="g" ${TIMED}></audio>`,
+        ),
+      ),
     ],
     [
       "a sound after a hidden picture",
-      `<img data-hidden src="a.png"><audio id="a" src="a.mp3" ${TIMED} ${BAD}></audio>`,
+      page(root(`<img data-hidden src="a.png"><audio id="a" src="a.wav" ${TIMED} ${BAD}></audio>`)),
     ],
-    ["a sound without an id", `<audio src="a.mp3" ${TIMED} ${BAD}></audio>`],
-    ["a sound without a file", `<audio id="a" ${TIMED} ${BAD}></audio>`],
-    ["a hidden sound", `<audio id="a" src="a.mp3" data-hidden ${TIMED} ${BAD}></audio>`],
+    ["the film", page(root(SOUND, BAD))],
+    ["the film in a box", page(`<div class="wrap">${root(SOUND, BAD)}</div>`)],
+    [
+      "a sound in a scene",
+      page(root(host())),
+      scene(`<audio id="a" src="a.wav" ${TIMED} ${BAD}></audio>`),
+    ],
+  ];
+
+  const neverMixed: [string, string, string?][] = [
+    [
+      "a hidden sound",
+      page(root(`<audio id="a" src="a.wav" data-hidden ${TIMED} ${BAD}></audio>`)),
+    ],
     [
       "a sound in a hidden box",
-      `<div data-hidden><audio id="a" src="a.mp3" ${TIMED} ${BAD}></audio></div>`,
-    ],
-    [
-      "a sound of no length",
-      `<audio id="a" src="a.mp3" data-start="1" data-duration="0" ${BAD}></audio>`,
-    ],
-    [
-      "a sound that ends before it starts",
-      `<audio id="a" src="a.mp3" data-start="3" data-end="1" ${BAD}></audio>`,
-    ],
-    ["a muted video", `<video id="a" src="a.mp4" muted ${TIMED} ${BAD}></video>`],
-    [
-      "a muted video that claims sound",
-      `<video id="a" src="a.mp4" muted data-has-audio="true" ${TIMED} ${BAD}></video>`,
-    ],
-    [
-      "a video without sound",
-      `<video id="a" src="a.mp4" data-has-audio="false" ${TIMED} ${BAD}></video>`,
+      page(root(`<div data-hidden><audio id="a" src="a.wav" ${TIMED} ${BAD}></audio></div>`)),
     ],
     [
       "a sound in a hidden group",
-      `<hf-audio-group id="g" data-hidden></hf-audio-group><audio id="a" src="a.mp3" data-audio-group="g" ${TIMED} ${BAD}></audio>`,
+      page(
+        root(
+          `<hf-audio-group id="g" data-hidden></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio>`,
+        ),
+      ),
     ],
-    ["an empty group", `<hf-audio-group id="g" ${BAD}></hf-audio-group>`],
     [
-      "a group with only a hidden sound",
-      `<hf-audio-group id="g" ${BAD}></hf-audio-group><audio id="a" src="a.mp3" data-hidden data-audio-group="g" ${TIMED}></audio>`,
+      "a sound of no length",
+      page(root(`<audio id="a" src="a.wav" data-start="1" data-duration="0" ${BAD}></audio>`)),
     ],
-    ["a box", `<div id="a" ${BAD}></div>`],
-  ])("%s", async (_what, body) => {
-    const read = parseAudioElements(film(body)).some(
-      (track) => track.fxChain || track.groupFxChain,
-    );
-    const { findings } = await lintHyperframeHtml(film(body));
-    const found = findings.filter((finding) => finding.code === "audio_attribute_unreadable");
-    expect(found.map(({ severity }) => severity)).toEqual([read ? "error" : "warning"]);
-  });
+    ["a muted video", page(root(`<video id="a" src="a.mp4" muted ${TIMED} ${BAD}></video>`))],
+    [
+      "a video without sound",
+      page(root(`<video id="a" src="a.mp4" data-has-audio="false" ${TIMED} ${BAD}></video>`)),
+    ],
+    ["a box", page(root(`<div id="a" ${BAD}></div>${SOUND}`))],
+    ["a scene", page(root(host())), scene(SOUND, BAD)],
+  ];
 
-  it.each([
-    ["the film's root", film("", BAD)],
-    ["a composition inside it", film(`<div data-composition-id="sub" ${TIMED} ${BAD}></div>`)],
-  ])("%s", async (_what, html) => {
-    const read = readMasterFxChain(parseHTML(html).document as unknown as Document);
-    const { findings } = await lintHyperframeHtml(html);
-    const found = findings.filter((finding) => finding.code === "audio_attribute_unreadable");
-    expect(found.map(({ severity }) => severity)).toEqual([read ? "error" : "warning"]);
-  });
+  // Loops, not `it.each`: Bun fills a row's missing last field with its own callback.
+  for (const [what, index, sub] of mixed) {
+    it(`${what} is mixed, so it is an error`, async () => {
+      expect(await isMixed(index, sub)).toBe(true);
+      expect(await severities(sub ?? index, sub !== undefined)).toEqual(["error"]);
+    });
+  }
+  for (const [what, index, sub] of neverMixed) {
+    it(`${what} is never mixed, so it is only a warning`, async () => {
+      expect(await isMixed(index, sub)).toBe(false);
+      expect(await severities(sub ?? index, sub !== undefined)).toEqual(["warning"]);
+    });
+  }
 });

@@ -58,7 +58,7 @@ describe("audio_attribute_unreadable", () => {
   it.each([
     ["a muted video", `<video id="v" src="v.mp4" muted data-start="0" data-duration="4" `],
     ["a hidden sound", `<audio ${CUE} data-hidden `],
-  ])("only warns on %s, which the export's sound mix never reads", async (_what, tag) => {
+  ])("only warns on %s, which the export never mixes", async (_what, tag) => {
     const lane = LANE.replace("volume", "opacity");
     const found = await findings(
       `${tag} data-automation='{"version": 1, "lanes": [${lane}]}'></${tag.slice(1, 6)}>`,
@@ -66,7 +66,7 @@ describe("audio_attribute_unreadable", () => {
     expect(found).toHaveLength(1);
     expect(found[0]!.severity).toBe("warning");
     expect(found[0]!.message).toContain('unknown target "opacity"');
-    expect(found[0]!.message).toMatch(/The render ignores it\.$/);
+    expect(found[0]!.message).toMatch(/The render leaves out the whole attribute/);
   });
 
   it("ignores an empty or valueless attribute, as the mixer does, but not a blank one it would parse", async () => {
@@ -90,7 +90,7 @@ describe("audio_attribute_unreadable", () => {
     );
     expect(found).toHaveLength(1);
     expect(found[0]!.message).toBe(
-      "#root has a `data-fx-chain` the render cannot read: unsupported chain version: 2. The render fails on it, locally and in the cloud.",
+      "#root has a `data-fx-chain` the render cannot read: unsupported chain version: 2. The render fails when it mixes this, locally and in the cloud.",
     );
   });
 

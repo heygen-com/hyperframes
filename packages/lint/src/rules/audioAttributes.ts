@@ -100,12 +100,6 @@ const holds = (outer: OpenTag, tag: OpenTag) =>
 const isHidden = (ctx: LintContext, tag: OpenTag) =>
   ctx.tags.some((at) => hasAttrName(at.raw, "data-hidden") && (at === tag || holds(at, tag)));
 
-const hasSource = (ctx: LintContext, tag: OpenTag) =>
-  ctx.tags.some(
-    (at) =>
-      (at === tag || (at.name === "source" && holds(tag, at))) && readDecodedAttr(at.raw, "src"),
-  );
-
 function hasNoLength(tag: OpenTag): boolean {
   const read = (name: string) => Number(readDecodedAttr(tag.raw, name) || Number.NaN);
   return read("data-duration") <= 0 || read("data-end") <= (read("data-start") || 0);
@@ -119,25 +113,21 @@ function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
   return group !== undefined && hasAttrName(group.raw, "data-hidden");
 }
 
-const hasSound = ({ name, raw }: OpenTag) =>
-  name === "audio" || (name === "video" && isAudibleVideoTag(raw));
+/** Whether this file alone proves that the export's sound mix never reads the attribute. */
+function isNeverMixed(ctx: LintContext, tag: OpenTag, attr: AudioAttribute): boolean {
+  if (isHidden(ctx, tag)) return true;
+  if (tag.name === "hf-audio-group") return false;
+  if (tag.name === "audio" || (tag.name === "video" && isAudibleVideoTag(tag.raw))) {
+    return hasNoLength(tag) || isInHiddenGroup(ctx, tag);
+  }
+  const film = ctx.tags.find((at) => hasAttrName(at.raw, "data-composition-id"));
+  return attr !== "data-fx-chain" || ctx.options.isSubComposition === true || tag !== film;
+}
 
-const isMixed = (ctx: LintContext, tag: OpenTag) =>
-  hasSound(tag) &&
-  Boolean(readDecodedAttr(tag.raw, "id")) &&
-  hasSource(ctx, tag) &&
-  !hasNoLength(tag) &&
-  !isHidden(ctx, tag) &&
-  !isInHiddenGroup(ctx, tag);
-
-/** Whether the export's sound mix reads the attribute there. Only then does an unreadable one fail the render. */
-function isReadByMix(ctx: LintContext, tag: OpenTag, attr: AudioAttribute): boolean {
-  if (tag === ctx.rootTag) return attr === "data-fx-chain" && !ctx.options.isSubComposition;
-  if (tag.name !== "hf-audio-group") return isMixed(ctx, tag);
-  const group = readDecodedAttr(tag.raw, "id");
-  return ctx.tags.some(
-    (at) => group && readDecodedAttr(at.raw, "data-audio-group") === group && isMixed(ctx, at),
-  );
+function consequence(tag: OpenTag, attr: AudioAttribute, neverMixed: boolean): string {
+  if (!neverMixed) return "The render fails when it mixes this, locally and in the cloud.";
+  const speed = tag.name === "video" && attr === "data-automation";
+  return `The render leaves out the whole attribute${speed ? ", a speed curve in it included" : ""}.`;
 }
 
 function unreadableFinding(
@@ -149,11 +139,11 @@ function unreadableFinding(
   const reason = value ? audioAttributeShapeError(attr, value) : null;
   if (!reason) return null;
   const id = readAttr(tag.raw, "id");
-  const fails = isReadByMix(ctx, tag, attr);
+  const neverMixed = isNeverMixed(ctx, tag, attr);
   return {
     code: "audio_attribute_unreadable",
-    severity: fails ? "error" : "warning",
-    message: `${id ? `#${id}` : `<${tag.name}>`} has a \`${attr}\` the render cannot read: ${reason}. ${fails ? "The render fails on it, locally and in the cloud." : "The render ignores it."}`,
+    severity: neverMixed ? "warning" : "error",
+    message: `${id ? `#${id}` : `<${tag.name}>`} has a \`${attr}\` the render cannot read: ${reason}. ${consequence(tag, attr, neverMixed)}`,
     elementId: id || undefined,
     fixHint: `Correct what the message names and keep the form {"version": ${AUDIO_ATTRIBUTE_VERSION}, "${AUDIO_ATTRIBUTES[attr].list}": [...]}, or remove the attribute.`,
     snippet: truncateSnippet(tag.raw),
