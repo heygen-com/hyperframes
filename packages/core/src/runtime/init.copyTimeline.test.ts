@@ -12,7 +12,10 @@ afterEach(() => {
   resetRuntimeFixtureDom();
 });
 
-async function preview(served = true) {
+const SHOT =
+  '<video id="shot" src="/shot.mp4" preload="none" data-start="3" data-duration="1.5" data-playback-rate="2" muted></video>';
+
+async function preview(served = true, clip = SHOT) {
   resetRuntimeFixtureDom();
   const seek = await import("./adapters/seek-dispatch");
   const { initSandboxRuntimeModular } = await import("./init");
@@ -22,8 +25,7 @@ async function preview(served = true) {
     "fetch",
     vi.fn(async () => new Response("copy", { status: served ? 206 : 202 })),
   );
-  document.body.innerHTML =
-    '<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10"><video id="shot" src="/shot.mp4" preload="none" data-start="3" data-duration="1.5" data-playback-rate="2" muted></video></div>';
+  document.body.innerHTML = `<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10">${clip}</div>`;
   const video = document.querySelector("video")!;
   video.load = vi.fn();
   video.pause = vi.fn();
@@ -39,7 +41,7 @@ async function preview(served = true) {
   Object.defineProperty(video, "readyState", { value: 1, configurable: true });
   video.dispatchEvent(new Event("loadedmetadata"));
   send.mockClear();
-  video.dataset.duration = "3";
+  if (clip === SHOT) video.dataset.duration = "3";
   video.removeAttribute("data-playback-rate");
   window.__player!.seek(0);
   const timeline = () =>
@@ -303,3 +305,33 @@ it("a film that plays does not wait for the copy of a clip that left the page", 
   await vi.advanceTimersByTimeAsync(100);
   expect(shown).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ["a timed box", '<div data-start="3" data-duration="3">VIDEO</div>'],
+  ["a scene", '<div data-composition-id="scene" data-start="3" data-duration="3">VIDEO</div>'],
+  [
+    "a box in a timed box",
+    '<div data-start="3" data-duration="3"><div data-start="0" data-duration="9">VIDEO</div></div>',
+  ],
+])(
+  "a film that plays waits for the copy of a video that starts with %s due soon",
+  async (_name, box) => {
+    const untimed = '<video id="shot" src="/shot.mp4" preload="none" muted></video>';
+    for (const [at, waits] of [
+      [0.5, false],
+      [1.5, true],
+    ] as const) {
+      const { video } = await preview(true, box.replace("VIDEO", untimed));
+      window.__player!.seek(at);
+      await vi.advanceTimersByTimeAsync(100);
+      const shown = vi.fn();
+      void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(shown.mock.calls.length === 0, `at ${at}`).toBe(waits);
+      video.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown).toHaveBeenCalledOnce();
+      window.__hfRuntimeTeardown?.();
+    }
+  },
+);

@@ -4583,28 +4583,33 @@ export function initSandboxRuntimeModular(): void {
   // A jump paints its frame first; the posts its scene mounts cause become one after.
   let jumpLanding = false;
   // Undo can land while a later clip has preload=none, so its copy may have no first frame until playback.
-  const needsCopy = (video: HTMLVideoElement) => {
+  const needsCopy = (video: HTMLVideoElement, time = state.currentTime) => {
     if (!video.isConnected) return false;
     return withTimingResolver(() => {
       if (!isTransportManagedMedia(video)) return true;
       const visibleAt = timedVisibilityAt();
       return (
-        visibleAt(video, state.currentTime) &&
-        clipChainVisibleAt(
-          video.parentElement,
-          state.currentTime,
-          visibleAt,
-          resolveRootCompositionElement(),
-        )
+        visibleAt(video, time) &&
+        clipChainVisibleAt(video.parentElement, time, visibleAt, resolveRootCompositionElement())
       );
     });
   };
+  const startsSoon = (start: number) =>
+    start > state.currentTime && start <= state.currentTime + LOOKAHEAD_SECONDS;
+  const boxShowsSoon = (video: HTMLVideoElement) => {
+    let box = video.parentElement?.closest("[data-start]");
+    for (; box; box = box.parentElement?.closest("[data-start]")) {
+      const start = resolveStartForElement(box, 0);
+      if (startsSoon(start) && needsCopy(video, start)) return true;
+    }
+    return false;
+  };
   const needsCopySoon = (video: HTMLVideoElement) => {
-    if (!video.isConnected) return false;
     if (needsCopy(video)) return true;
-    if (!approachingMedia.has(video) && !waitingForSlot.has(video)) return false;
-    const ahead = preloadStart(video) - state.currentTime;
-    return ahead > 0 && ahead <= LOOKAHEAD_SECONDS;
+    if (!video.isConnected) return false;
+    if (!video.hasAttribute("data-start")) return boxShowsSoon(video);
+    const loads = approachingMedia.has(video) || waitingForSlot.has(video);
+    return loads && startsSoon(preloadStart(video));
   };
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
