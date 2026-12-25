@@ -64,7 +64,7 @@ function parseEnvelope(json: string): ({ version?: unknown } & Record<string, un
   return raw as { version?: unknown } & Record<string, unknown>;
 }
 
-const quoted = (word: string) => JSON.stringify(word.slice(0, 40));
+const quoted = (word: string) => JSON.stringify(word.slice(0, 200));
 
 function entryShapeError(
   attr: AudioAttribute,
