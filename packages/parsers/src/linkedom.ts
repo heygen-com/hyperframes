@@ -335,7 +335,6 @@ function pageElement(document: Document): Element {
 const isSettled = ({ children: [head, body] }: Element) =>
   head?.localName === "head" && body?.localName === "body";
 
-/** What stands before the written <body>, or the whole page without one: what goes to the head, and to the body. */
 function splitBeforeBody(
   html: Element,
   head?: Element,
