@@ -212,15 +212,15 @@ it("in other browsers a refused video holds the film", async () => {
   expect(held()).toBe(true);
 });
 
-it("a clip that gets no data for 8 s stops holding the film, which plays on without it", () => {
+it("a clip that gets no data stops holding the film after the play budget, which plays on without it", () => {
   const { music, states, playFor } = playPodcast(0, "video");
 
-  playFor(7);
+  playFor(1.5);
   expect(window.__player!.getTime()).toBeLessThan(0.1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 
-  playFor(2);
-  expect(window.__player!.getTime()).toBeGreaterThan(0.5);
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.3);
   expect(music.paused).toBe(false);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 
@@ -242,47 +242,66 @@ it("a stuck clip stops holding the film when ticks come a second apart, as in a 
 
 it("a clip that starves again after playing is waited for again", () => {
   const { voiceReady, states, playFor } = playPodcast(0, "video", "", 30);
-  playFor(9);
+  playFor(1);
   voiceReady.value = 4;
   voiceReady.bufferedTo = 11;
-  playFor(2);
+  playFor(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 
   voiceReady.value = 1;
-  playFor(1);
+  playFor(0.5);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
-it("a clip still downloading keeps holding the film past 8 s", () => {
+it("a clip still downloading at the playhead keeps holding the film during the play budget", () => {
   const { voiceReady, states, playFor } = playPodcast(0, "video");
 
-  for (let s = 0; s < 10; s++) {
-    voiceReady.bufferedTo = (s + 1) * 0.05;
-    playFor(1);
-  }
+  voiceReady.bufferedTo = 0.05;
+  playFor(1.5);
   expect(window.__player!.getTime()).toBeLessThan(0.1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
+it("a download that never reaches the playhead does not keep holding the film", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video", "", 120, (el) => {
+    el.setAttribute("data-media-start", "76");
+    Object.defineProperty(el, "currentTime", {
+      get: () => 76,
+      set: () => {},
+      configurable: true,
+    });
+  });
+  voiceReady.bufferedTo = 0;
+
+  for (let s = 0; s < 3; s++) {
+    voiceReady.bufferedTo = (s + 1) * 4;
+    playFor(1);
+  }
+  expect(voice.currentTime).toBe(76);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.3);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
 function dripInto(film: ReturnType<typeof playPodcast>, seconds: number) {
-  for (let s = 0; s < seconds; s++) {
+  const steps = Math.max(1, Math.round(seconds * 10));
+  for (let s = 0; s < steps; s++) {
     film.voiceReady.bufferedTo = (film.voiceReady.bufferedTo ?? 0) + 0.01;
-    film.playFor(1);
+    film.playFor(0.1);
   }
   return film.states.at(-1)!.buffering;
 }
 
-it("a clip whose data only drips in holds the film for 20 s at most, once", () => {
+it("a clip whose data only drips in holds the film for the play budget at most, once", () => {
   const film = playPodcast(0, "video", "", 10);
-  expect(dripInto(film, 19)).toBe(true);
+  expect(dripInto(film, 1)).toBe(true);
   expect(window.__player!.getTime()).toBeLessThan(0.1);
 
   expect(dripInto(film, 2)).toBe(false);
   const resumedStates = film.states.length;
-  expect(dripInto(film, 7)).toBe(false);
+  expect(dripInto(film, 3)).toBe(false);
   expect(film.states.slice(resumedStates).some((s) => s.buffering)).toBe(false);
   expect(film.music.paused).toBe(false);
-  expect(window.__player!.getTime()).toBeGreaterThan(7);
+  expect(window.__player!.getTime()).toBeGreaterThan(2);
 });
 
 it("a clip that gets a few bytes every 9 s holds the film once, not again and again", () => {
@@ -298,41 +317,44 @@ it("a clip that gets a few bytes every 9 s holds the film once, not again and ag
 
 it("the time a tab was frozen does not count as waiting", () => {
   const film = playPodcast(0, "video", "", 30);
-  dripInto(film, 2);
+  dripInto(film, 0.5);
   film.voiceReady.bufferedTo = 1;
   film.step(30_000);
-  expect(dripInto(film, 3)).toBe(true);
+  expect(dripInto(film, 0.5)).toBe(true);
 });
 
 it("pressing play while the film plays on without a clip does not stop it again", () => {
   const film = playPodcast(0, "video", "", 30);
-  dripInto(film, 22);
+  dripInto(film, 3);
   window.__player!.play();
   expect(dripInto(film, 2)).toBe(false);
 });
 
 it("a clip the film played on without is waited for again once it had played", () => {
   const film = playPodcast(0, "video", "", 30);
-  dripInto(film, 21);
+  dripInto(film, 3);
   film.voiceReady.value = 4;
   film.playFor(1);
   film.voiceReady.value = 1;
+  expect(dripInto(film, 1)).toBe(false);
+  window.__player!.seek(0);
+  window.__player!.play();
   expect(dripInto(film, 1)).toBe(true);
 });
 
-it("a jump during the wait starts the 20 s again, and they still end", () => {
+it("a jump during the wait starts the play budget again, and it still ends", () => {
   const film = playPodcast(0, "video", "", 30);
-  expect(dripInto(film, 15)).toBe(true);
+  expect(dripInto(film, 1)).toBe(true);
   window.__player!.seek(3);
   window.__player!.play();
-  expect(dripInto(film, 15)).toBe(true);
-  expect(dripInto(film, 7)).toBe(false);
+  expect(dripInto(film, 1)).toBe(true);
+  expect(dripInto(film, 2)).toBe(false);
 });
 
 for (const tag of ["audio", "video"])
   it(`a given up ${tag} clip comes back in step with the film`, () => {
     const film = playPodcast(0, tag, "", 10);
-    dripInto(film, 22);
+    dripInto(film, 3);
     film.voiceReady.value = 4;
     film.voiceReady.bufferedTo = 10;
     film.playFor(1);
@@ -380,7 +402,7 @@ it.each(
   ),
 )("a given up $tag plays in step again after $ms ms seeks with $ahead s of data", (seek) => {
   const film = playPodcast(0, seek.tag, "", 10);
-  dripInto(film, 22);
+  dripInto(film, 3);
   const before = window.__player!.getTime();
   const seeks = seeksTake(film, seek.ms, seek.ahead);
   film.voiceReady.value = 4;
@@ -392,7 +414,7 @@ it.each(
 
 it("a given up clip on a slow connection is not sought again and again", () => {
   const film = playPodcast(0, "video", "", 10);
-  dripInto(film, 22);
+  dripInto(film, 3);
   const seeks = seeksTake(film, 300, 1.2);
   film.voiceReady.value = 4;
   film.voiceReady.bufferedTo = 2;
@@ -405,7 +427,7 @@ it("a given up clip on a slow connection is not sought again and again", () => {
 
 it("a given up clip with data only behind the film does not stop the film again", () => {
   const film = playPodcast(0, "video", "", 10);
-  dripInto(film, 22);
+  dripInto(film, 3);
   film.voiceReady.value = 4;
   film.voiceReady.bufferedTo = film.voice.currentTime + 1.2;
   const before = window.__player!.getTime();
@@ -416,15 +438,16 @@ it("a given up clip with data only behind the film does not stop the film again"
 it("a clip is still waited for after a jump back out of its wait", () => {
   const film = playPodcast(5, "video", "", 20);
   film.playFor(5.5);
-  expect(dripInto(film, 3)).toBe(true);
+  expect(dripInto(film, 1)).toBe(true);
   window.__player!.seek(2);
-  expect(dripInto(film, 5)).toBe(true);
+  film.playFor(3);
+  expect(dripInto(film, 1)).toBe(true);
   expect(window.__player!.getTime()).toBeCloseTo(5, 0);
 });
 
 it("a clip the film played on without is waited for again after a jump", () => {
   const film = playPodcast(0, "video", "", 30);
-  expect(dripInto(film, 21)).toBe(false);
+  expect(dripInto(film, 3)).toBe(false);
   window.__player!.seek(3);
   window.__player!.play();
   expect(dripInto(film, 1)).toBe(true);
@@ -570,7 +593,7 @@ it("a held clip that says it has nothing is woken while its file still arrives, 
 
   arrives(0.8); // the next second is there after 0.5 s
   expect(seeks).toEqual([]);
-  arrives(2);
+  arrives(0.8);
   expect(seeks).toHaveLength(1);
   voiceReady.value = 4;
   arrives(0.5);
@@ -581,17 +604,17 @@ it("a held clip whose wake did not help while data came is woken again once the 
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);
   voiceReady.value = 2;
-  voiceReady.bufferedTo = 0.5;
-  arrivesInto(voiceReady, playFor)(2);
+  voiceReady.bufferedTo = 1.1;
+  arrivesInto(voiceReady, playFor)(0.6);
   expect(seeks).toHaveLength(1);
-  playFor(1);
+  playFor(0.6);
   expect(seeks).toHaveLength(2);
-  playFor(3);
+  playFor(0.2);
   expect(seeks).toHaveLength(2);
 
-  arrivesInto(voiceReady, playFor)(0.5);
+  arrivesInto(voiceReady, playFor)(0.2);
   const wakes = suspendedWithItsFile(voice, voiceReady, true);
-  playFor(1);
+  playFor(0.6);
   expect(wakes).toHaveLength(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
@@ -609,7 +632,7 @@ it("a held clip woken right as its data stopped is woken again after half a seco
   expect(seeks).toHaveLength(1);
   playFor(0.4);
   expect(seeks).toHaveLength(2);
-  playFor(3);
+  playFor(0.4);
   expect(seeks).toHaveLength(2);
 });
 
@@ -634,10 +657,10 @@ it("a held clip is sought to its own time once per lull, then given up on as bef
   const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
   const seeks = suspendedWithItsFile(voice, voiceReady, false);
 
-  playFor(7);
+  playFor(1.5);
   expect(seeks).toHaveLength(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
-  playFor(2);
+  playFor(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
@@ -648,7 +671,7 @@ it("a held clip from a server without byte ranges is not sought: the browser wou
   const seeks = suspendedWithItsFile(voice, voiceReady, false, 0);
   voiceReady.value = 2;
 
-  playFor(3);
+  playFor(1.5);
   expect(seeks).toEqual([]);
 });
 
@@ -755,7 +778,7 @@ it("the film stands still from the wait until the clip it asked for can play", (
           : HTMLMediaElement.NETWORK_LOADING,
     });
   });
-  playFor(3);
+  playFor(1.2);
   expect(load).toHaveBeenCalledTimes(1);
   expect(window.__player!.getTime()).toBe(stoodAt);
   expect(wentOn()).toBe(before);
@@ -783,12 +806,12 @@ it("a clip that has its length and no picture yet is not asked to load", () => {
 
 it("a clip that stays empty is asked to load once in a hold, then given up on as before", () => {
   const { load, states, playFor } = letGo(HTMLMediaElement.NETWORK_IDLE);
-  playFor(7);
+  playFor(1.5);
   expect(load).toHaveBeenCalledTimes(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
-  playFor(2);
+  playFor(1);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
-  playFor(10);
+  playFor(3);
   expect(load, "nor again while the film plays on without it").toHaveBeenCalledTimes(1);
 });
 
@@ -962,7 +985,7 @@ it("a clip that gets no new data stays given up, even when it can play a moment 
   voiceReady.bufferedTo = 2;
   playFor(1);
   voiceReady.value = 1;
-  playFor(9);
+  playFor(3);
   const holds = () => states.filter((s, i) => s.buffering && !states[i - 1]?.buffering).length;
   const holdsAfterGivingUp = holds();
   const gaveUpAt = window.__player!.getTime();
@@ -1026,11 +1049,11 @@ it("a film held for data reads as choppy, so the app can lower it", () => {
   const reports: Array<{ choppy: boolean; waitingShare: number; heldBy: unknown }> = [];
   const { voiceReady, playFor } = playPodcast(0, "video");
   voiceReady.value = 4;
-  playFor(0.5);
+  playFor(3.5);
   const post = vi.mocked(window.parent.postMessage);
   post.mockClear();
   voiceReady.value = 1;
-  playFor(6);
+  playFor(1.8);
   for (const [message] of post.mock.calls) {
     const m = message as {
       type?: string;
@@ -1039,7 +1062,7 @@ it("a film held for data reads as choppy, so the app can lower it", () => {
     if (m?.type === "preview-health" && m.health) reports.push(m.health);
   }
   expect(reports.at(-1)?.choppy).toBe(true);
-  expect(reports.at(-1)?.waitingShare).toBeGreaterThan(0.9);
+  expect(reports.at(-1)?.waitingShare).toBeGreaterThan(0.4);
   expect(reports.at(-1)?.heldBy).toMatchObject({ kind: "video", readyState: 1 });
 });
 
@@ -1145,7 +1168,7 @@ it("a held clip whose seek hangs with its file buffered is sought once more", ()
 
 it("a given up clip whose seek hangs comes back once its data is there", () => {
   const film = playPodcast(0, "video", "", 10);
-  dripInto(film, 22);
+  dripInto(film, 3);
   const seeks = seeksTake(film, 60_000, 10);
   film.voiceReady.value = 4;
   film.voiceReady.bufferedTo = 1.2;
@@ -1159,10 +1182,10 @@ it("a given up clip whose seek hangs comes back once its data is there", () => {
 it("a given up audio keeps its download while another clip holds the film", () => {
   const film = playPodcast(0, "audio", "", 10);
   Object.defineProperty(film.voice, "played", { value: { length: 1 }, configurable: true });
-  dripInto(film, 22);
+  dripInto(film, 1);
   const load = vi.spyOn(film.voice, "load").mockClear();
   film.musicReady.value = 1;
-  film.playFor(1);
+  film.playFor(0.5);
   expect(film.states.at(-1)!.buffering).toBe(true);
   expect(load).not.toHaveBeenCalled();
   expect(film.voice.preload).toBe("auto");
@@ -1170,7 +1193,66 @@ it("a given up audio keeps its download while another clip holds the film", () =
 
 it("a frame asked for while a clip is given up lands that clip too", () => {
   const film = playPodcast(0, "video", "", 10);
-  dripInto(film, 22);
+  dripInto(film, 3);
   window.__player!.renderSeek(6);
   expect(film.voice.currentTime).toBeCloseTo(6, 2);
+});
+
+it("a due voice with no data at the playhead still holds, even while it is seeking", () => {
+  const { states, playFor } = playPodcast(0, "audio", "", 10, (voice) => {
+    Object.defineProperty(voice, "seeking", { get: () => true, configurable: true });
+  });
+  playFor(1);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+});
+
+it("a seeking clip whose buffered data is far from the playhead does not hold the film", () => {
+  const { states, playFor } = playPodcast(0, "video", "", 120, (el) => {
+    el.setAttribute("data-media-start", "76");
+    Object.defineProperties(el, {
+      seeking: { get: () => true, configurable: true },
+      currentTime: { get: () => 76, set: () => {}, configurable: true },
+      buffered: {
+        get: () => ({ length: 1, start: () => 0, end: () => 19 }),
+        configurable: true,
+      },
+    });
+  });
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.9);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("chained clips share one hold budget for a play, so the next cut cannot freeze the film again", () => {
+  const film = playPodcast(
+    0,
+    "video",
+    '<video id="later" data-track-index="0" data-start="1" data-duration="8" src="/later.mp4"></video>',
+    1,
+    () => {
+      const later = document.getElementById("later") as HTMLVideoElement;
+      Object.defineProperties(later, {
+        duration: { value: 8, configurable: true },
+        readyState: { get: () => 1, configurable: true },
+        buffered: {
+          get: () => ({ length: 1, start: () => 0, end: () => 0 }),
+          configurable: true,
+        },
+        paused: { get: () => true, configurable: true },
+      });
+      later.play = vi.fn(() => Promise.resolve());
+      later.pause = vi.fn();
+      later.load = vi.fn();
+    },
+  );
+
+  film.playFor(1.5);
+  expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  film.playFor(1);
+  expect(film.states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  const afterBudget = film.states.length;
+  film.playFor(4);
+  expect(window.__player!.getTime()).toBeGreaterThan(3);
+  expect(film.states.slice(afterBudget).some((s) => s.buffering)).toBe(false);
 });

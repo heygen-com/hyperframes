@@ -132,6 +132,10 @@ Undo, zoom in, place the playhead more precisely, and retry. Check whether snapp
 
 Confirm that the file exists inside the project and that its path is correct. Large media may need time to prepare a preview. Remote files can fail because of access or cross-origin restrictions.
 
+### Preview stays in Buffering
+
+The preview can pause for a moment while a clip on screen fills data at the playhead. If that clip stays slow, playback continues after a short wait so later cuts cannot keep the playhead frozen. Press Play, or seek, to start that wait again. A clip that never starts loading is named in the preview console, and the rest of the film keeps playing. Renders do not use this wait.
+
 ### An edit failed to save
 
 Keep the error visible, avoid stacking more edits on top of it, and undo if available. Copy the issue to your agent with the action that caused it.

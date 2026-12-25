@@ -5984,6 +5984,7 @@ export function initSandboxRuntimeModular(): void {
       pausedPictures.clear();
       const resumingStarved = bufferingFor.length > 0;
       bufferingFor = [];
+      holdBudgetCheckedAtMs = null;
       const tl = state.capturedTimeline;
       if (clock.isPlaying()) return;
       if (!resumingStarved) waitForEveryClipAgain();
@@ -6029,6 +6030,7 @@ export function initSandboxRuntimeModular(): void {
       previewSeek?.cancel(true);
       const wasBuffering = bufferingFor.length > 0;
       bufferingFor = [];
+      resetHoldBudget();
       if (clock.isPlaying()) {
         if (
           mediaDeferred &&
@@ -7039,6 +7041,25 @@ export function initSandboxRuntimeModular(): void {
     }
     return false;
   };
+  // Playhead coverage, not bytes from 0: a range growing toward a deep cut is not progress.
+  const playheadIsBuffered = (el: HTMLMediaElement): boolean => {
+    const t = el.currentTime;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (el.buffered.start(i) <= t && el.buffered.end(i) >= t) return true;
+    }
+    return false;
+  };
+  const bufferedAtPlayhead = (el: HTMLMediaElement): number => {
+    const t = el.currentTime;
+    let end = -1;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (el.buffered.start(i) <= t && el.buffered.end(i) >= t)
+        end = Math.max(end, el.buffered.end(i));
+    }
+    return end;
+  };
+  const seekingOutsideBuffered = (el: HTMLMediaElement): boolean =>
+    el.seeking && el.buffered.length > 0 && !playheadIsBuffered(el);
 
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   const A_SEEK_HANGS_AFTER_MS = 4000;
@@ -7054,9 +7075,7 @@ export function initSandboxRuntimeModular(): void {
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
     const now = performance.now();
-    let buffered = 0;
-    for (let i = 0; i < el.buffered.length; i++)
-      buffered += el.buffered.end(i) - el.buffered.start(i);
+    const buffered = bufferedAtPlayhead(el);
     const hold = holdsWithoutData.get(el);
     const heldLastTick =
       hold !== undefined &&
@@ -7126,16 +7145,30 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS = 20_000;
+  const LONGEST_HOLD_PER_PLAY_MS = 2000;
   const LONGEST_TICK_THAT_COUNTS_AS_WAITING_MS = 2000;
   let waitedMs = 0;
   let waitCheckedAtMs: number | null = null;
+  let heldThisPlayMs = 0;
+  let holdBudgetCheckedAtMs: number | null = null;
   const startWaiting = () => {
     waitedMs = 0;
     waitCheckedAtMs = null;
   };
+  const resetHoldBudget = () => {
+    heldThisPlayMs = 0;
+    holdBudgetCheckedAtMs = null;
+  };
   const waitForEveryClipAgain = () => {
     startWaiting();
+    resetHoldBudget();
     playedOnWithout.clear();
+  };
+  const countHoldAgainstPlayBudget = () => {
+    const now = performance.now();
+    const delta = now - (holdBudgetCheckedAtMs ?? now);
+    if (delta <= LONGEST_TICK_THAT_COUNTS_AS_WAITING_MS) heldThisPlayMs += delta;
+    holdBudgetCheckedAtMs = now;
   };
   const IN_STEP_SECONDS = 0.1;
   // Sought to the film's place once so its data comes from there, and again only to play: never without end.
@@ -7163,7 +7196,14 @@ export function initSandboxRuntimeModular(): void {
     const now = performance.now();
     waitedMs += Math.min(now - (waitCheckedAtMs ?? now), LONGEST_TICK_THAT_COUNTS_AS_WAITING_MS);
     waitCheckedAtMs = now;
-    if (late.length > 0 && waitedMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS) return false;
+    countHoldAgainstPlayBudget();
+    const catchingUp = late.every((el) => el.seeking && (canResumeFrom(el) || buffersAhead(el)));
+    if (
+      late.length > 0 &&
+      waitedMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS &&
+      (heldThisPlayMs < LONGEST_HOLD_PER_PLAY_MS || catchingUp)
+    )
+      return false;
     const gaveUp = (el: HTMLMediaElement) =>
       late.includes(el) || (holdsWithoutData.get(el)?.gaveUp === true && !canResumeFrom(el));
     for (const el of bufferingFor) {
@@ -7184,8 +7224,9 @@ export function initSandboxRuntimeModular(): void {
               !ready(el) &&
               !stoppedByRefusal(el) &&
               !stoppedReceivingData(el) &&
-              !isPlayedWithout(el) &&
+              !seekingOutsideBuffered(el) &&
               isPlayableTrack(el) &&
+              !isPlayedWithout(el) &&
               !stillStandsIn(el) &&
               !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
@@ -7403,10 +7444,22 @@ export function initSandboxRuntimeModular(): void {
       const notReady = mediaNotReadyAt(state.currentTime);
       for (const el of notReady) wakeIfSuspended(el);
       if (clock.isPlaying() && notReady.length > 0) {
-        bufferingFor = notReady;
-        haltPlayback(true);
-        startWaiting();
-        bufferingFor = [...notReady, ...reloadPlayedClipsForHold(state.currentTime, notReady)];
+        // After the play budget, keep waiting only for a clip that already has data and is seeking back in.
+        const holdFor =
+          heldThisPlayMs >= LONGEST_HOLD_PER_PLAY_MS
+            ? notReady.filter((el) => el.seeking && (canResumeFrom(el) || buffersAhead(el)))
+            : notReady;
+        for (const el of notReady) {
+          if (holdFor.includes(el)) continue;
+          playedOnWithout.set(el, { src: el.currentSrc });
+          el.pause();
+        }
+        if (holdFor.length > 0) {
+          bufferingFor = holdFor;
+          haltPlayback(true);
+          startWaiting();
+          bufferingFor = [...holdFor, ...reloadPlayedClipsForHold(state.currentTime, holdFor)];
+        }
       } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();
       }
