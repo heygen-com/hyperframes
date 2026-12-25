@@ -20,8 +20,11 @@ export const toneMapReferenceNits = (keyframeTransfers: readonly string[] | unde
 export const readsKeyframeTransfers = ({ colorTransfer }: ToneMapSourceColour): boolean =>
   colorTransfer === "arib-std-b67" || !known(colorTransfer);
 
+const CONSTANT_LUMINANCE = "bt2020c";
+const LABELS_ZSCALE_CANNOT_CONVERT = new Set(["unknown", "reserved", CONSTANT_LUMINANCE]);
+
 function known(value: string | undefined): string | undefined {
-  return value && value !== "unknown" && value !== "reserved" ? value : undefined;
+  return value && !LABELS_ZSCALE_CANNOT_CONVERT.has(value) ? value : undefined;
 }
 
 /**
