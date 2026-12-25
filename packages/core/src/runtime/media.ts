@@ -246,12 +246,17 @@ function markPlayRequested(el: HTMLMediaElement): void {
   el.addEventListener("error", clear, { once: true });
 }
 
+// iOS puts a clip never sought onto its nearest key picture when its rate goes back to exactly 1.
+const neverExactlyOne = (el: HTMLMediaElement, rate: number): number =>
+  Math.fround(rate) === 1 && el.tagName === "VIDEO" && startsSoundOnlyInsideATap() ? 1.0001 : rate;
+
 // iOS refuses an unmuted start ~5 s after the tap unless that element played inside a tap: play-then-pause
 // each idle unmuted one from the tap's own call stack. Authored-muted clips start freely and stay deferred.
 export function primeMediaForLaterStarts(els: Iterable<HTMLMediaElement>): void {
   if (!startsSoundOnlyInsideATap()) return;
   for (const el of els) {
     if (el.defaultMuted || !el.paused || playRequested.has(el) || isUnplayable(el)) continue;
+    el.playbackRate = neverExactlyOne(el, el.playbackRate);
     playInPage(el).catch(() => {});
     el.pause();
   }
@@ -982,7 +987,10 @@ export function syncRuntimeMedia(params: {
       try {
         // A hard sync lands the element on the playhead, so its pre-seek offset says nothing.
         if (!steered) forgetSteering(el);
-        const rate = Math.max(MIN_NATIVE_PLAYBACK_RATE, steered?.rate ?? baseRate);
+        const rate = neverExactlyOne(
+          el,
+          Math.max(MIN_NATIVE_PLAYBACK_RATE, steered?.rate ?? baseRate),
+        );
         // Some engines read a rate back at lower precision; an equal-enough rate is not rewritten.
         if (Math.abs(el.playbackRate - rate) > 1e-6) el.playbackRate = rate;
       } catch (err) {

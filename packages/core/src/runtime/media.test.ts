@@ -2578,6 +2578,85 @@ describe("syncRuntimeMedia", () => {
       expect(sounding.pause).not.toHaveBeenCalled();
     });
 
+    it("never lets a take run at exactly 1, from the tap through steering and back", () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
+      const clip = createMockClip({ start: 0, end: 10 });
+      Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });
+      const rates: number[] = [];
+      let rate = 1;
+      Object.defineProperty(clip.el, "playbackRate", {
+        get: () => rate,
+        set: (next: number) => void rates.push((rate = next)),
+      });
+      primeMediaForLaterStarts([clip.el]);
+      expect(rates).toEqual([1.0001]);
+      Object.defineProperty(clip.el, "paused", { value: false, writable: true });
+      for (const [timeSeconds, at] of [
+        [2, 2],
+        [2.1, 1.95],
+        [2.2, 2.2],
+      ] as const) {
+        clip.el.currentTime = at;
+        syncRuntimeMedia({ clips: [clip], timeSeconds, playing: true, playbackRate: 1 });
+      }
+      expect(rates.some((r) => r > 1.01)).toBe(true);
+      expect(rates.at(-1)).toBe(1.0001);
+      expect(rates).not.toContain(1);
+    });
+
+    it.each([
+      ["the page nudged", 1.02],
+      ["a reload set back", 1],
+      ["rounds to 1", 1 + 1e-9],
+    ])("moves a rate that %s to a hair off 1", (_, rate) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
+      const clip = createMockClip({ start: 0, end: 10 });
+      clip.playbackRate = rate === 1.02 ? 1 : rate;
+      clip.el.playbackRate = rate;
+      clip.el.currentTime = 2;
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 2, playing: true, playbackRate: 1 });
+      expect(clip.el.playbackRate).toBe(1.0001);
+    });
+
+    it("lets a sound file run at exactly 1", () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
+      const clip = createMockClip({ start: 0, end: 10 }, "audio");
+      primeMediaForLaterStarts([clip.el]);
+      expect(clip.el.playbackRate).toBe(1);
+      clip.el.playbackRate = 1.03;
+      clip.el.currentTime = 2;
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 2, playing: true, playbackRate: 1 });
+      expect(clip.el.playbackRate).toBe(1);
+    });
+
+    it("keeps a ten-minute take on the film though it runs a hair fast", () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
+      let now = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const clip = createMockClip({ start: 0, end: 600 });
+      Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });
+      Object.defineProperty(clip.el, "duration", { value: 600, writable: true });
+      primeMediaForLaterStarts([clip.el]);
+      Object.defineProperty(clip.el, "paused", { value: false, writable: true });
+      let furthest = 0;
+      let seeks = 0;
+      let at = 0;
+      Object.defineProperty(clip.el, "currentTime", {
+        get: () => at,
+        set: (t: number) => void (seeks++, (at = t)),
+      });
+      const step = 0.05;
+      for (let timeSeconds = 0; timeSeconds < 599; timeSeconds += step) {
+        now = timeSeconds * 1000;
+        syncRuntimeMedia({ clips: [clip], timeSeconds, playing: true, playbackRate: 1 });
+        if (timeSeconds > 1) furthest = Math.max(furthest, Math.abs(at - timeSeconds));
+        at += clip.el.playbackRate * step;
+      }
+      // Uncorrected it would be 0.06 s ahead by the end.
+      expect(furthest).toBeLessThan(0.045);
+      expect(seeks).toBe(0);
+    });
+
     it("leaves every take parked where no tap is needed", () => {
       const idle = createMockClip({ start: 20, end: 30 }).el;
       primeMediaForLaterStarts([idle]);
