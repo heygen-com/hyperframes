@@ -199,8 +199,11 @@ async function recheckAndMoveAway(historyRoot: string, id: string, run: PruneRun
 }
 
 async function holdsNoOnlyCopy(home: string): Promise<boolean> {
-  const log = await readLog(join(home, "log.jsonl"), () => {});
-  return !log || !tookOnlyCopy(log, () => true);
+  const file = join(home, "log.jsonl");
+  const log = await readLog(file, () => {});
+  if (log) return !tookOnlyCopy(log, () => true);
+  const isMissing = (error: NodeJS.ErrnoException) => error.code === "ENOENT";
+  return lstat(file).then(() => false, isMissing);
 }
 
 /** The folder a history was recorded for, when that project is gone; null while it may still need its history. Its
