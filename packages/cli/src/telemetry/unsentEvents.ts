@@ -35,8 +35,12 @@ export function keepUnsent(batch: string): void {
   unlessRefused(() => {
     mkdirSync(folder(), { recursive: true, mode: 0o700 });
     const file = join(folder(), `${Date.now()}-${randomUUID()}.json`);
-    writeFileSync(`${file}.part`, batch, { mode: 0o600 });
-    renameSync(`${file}.part`, file);
+    try {
+      writeFileSync(`${file}.part`, batch, { mode: 0o600 });
+      renameSync(`${file}.part`, file);
+    } finally {
+      forgetBatch(`${file}.part`);
+    }
   });
   unsentBatches().slice(0, -MOST_FILES).forEach(forgetBatch);
 }

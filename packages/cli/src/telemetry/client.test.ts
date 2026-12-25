@@ -22,7 +22,7 @@ vi.stubEnv("DO_NOT_TRACK", "");
 // Pin config so the queue never touches disk and telemetry is enabled.
 const configRead = vi.hoisted(() => ({
   failOnce: false,
-  now: { telemetryEnabled: true } as Record<string, unknown>,
+  now: { telemetryEnabled: true } as Record<string, unknown> | undefined,
 }));
 const home = mkdtempSync(join(tmpdir(), "hf-telemetry-client-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -40,7 +40,7 @@ vi.mock("./config.js", () => ({
     }
     return { anonymousId: "anon-test-123", telemetryEnabled: true };
   },
-  readConfigFresh: () => configRead.now,
+  telemetryChoiceOnDisk: () => configRead.now,
   writeConfig: () => {},
   getIdentityPersistence: () => "durable",
   getIdentityWriteOutcome: () => undefined,
@@ -429,9 +429,20 @@ describe("telemetry queue delivery", () => {
     it.each([
       ["turned off", { telemetryEnabled: false }],
       ["refused", { telemetryEnabled: true, telemetryConsent: "no" }],
-    ])("keeps nothing when telemetry was %s while the command ran", (_, choice) => {
+      ["no longer readable", undefined],
+    ])(
+      "keeps nothing when telemetry was %s while the command ran",
+      (_, choice: Record<string, unknown> | undefined) => {
+        trackEvent("cli_command", { command: "preview" });
+        configRead.now = choice;
+        flushSync();
+        expect(existsSync(unsent)).toBe(false);
+      },
+    );
+
+    it("keeps nothing behind a proxy, where no later command could send it", () => {
+      proxy.set = true;
       trackEvent("cli_command", { command: "preview" });
-      configRead.now = choice;
       flushSync();
       expect(existsSync(unsent)).toBe(false);
     });

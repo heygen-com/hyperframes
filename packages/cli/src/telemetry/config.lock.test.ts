@@ -1,6 +1,14 @@
 // @vitest-environment node
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -196,6 +204,18 @@ describe("config writes across processes", () => {
     expect(unsentBatches()).toHaveLength(1);
     expect(setTelemetryChoice(false).ok).toBe(true);
     expect(unsentBatches()).toEqual([]);
+  });
+
+  it.each([
+    ["is missing", undefined],
+    ["can't be read", "{torn"],
+  ])("a choice asked for when the file %s changes nothing on disk", async (_, content) => {
+    const { telemetryChoiceOnDisk } = await import("./config.js");
+    const file = join(configDir, "config.json");
+    if (content) writeFileSync(file, content);
+    expect(telemetryChoiceOnDisk()).toBeUndefined();
+    expect(readdirSync(configDir)).toEqual(content ? ["config.json"] : []);
+    if (content) expect(readFileSync(file, "utf-8")).toBe(content);
   });
 
   it("never lets a copy read before `telemetry enable` take the yes back", async () => {

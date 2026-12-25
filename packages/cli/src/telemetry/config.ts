@@ -1059,13 +1059,23 @@ function telemetryConsentFrom(value: unknown): TelemetryConsent | undefined {
   return value === "yes" || value === "no" ? value : undefined;
 }
 
-function telemetryConsentOnDisk(): TelemetryConsent | undefined {
+/** The saved choice as it stands, or undefined when it can't be read. Unlike `readConfigFresh`, never writes. */
+export function telemetryChoiceOnDisk():
+  | Pick<HyperframesConfig, "telemetryEnabled" | "telemetryConsent">
+  | undefined {
   try {
-    return telemetryConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).telemetryConsent);
+    const saved = JSON.parse(readFileSync(configFile(), "utf-8")) as Partial<HyperframesConfig>;
+    return {
+      telemetryEnabled: saved.telemetryEnabled ?? DEFAULT_CONFIG.telemetryEnabled,
+      telemetryConsent: telemetryConsentFrom(saved.telemetryConsent),
+    };
   } catch {
     return undefined;
   }
 }
+
+const telemetryConsentOnDisk = (): TelemetryConsent | undefined =>
+  telemetryChoiceOnDisk()?.telemetryConsent;
 
 function consentOnDisk(
   key: "localEmbeddingEnabled" | "harnessUsageAllowed",
