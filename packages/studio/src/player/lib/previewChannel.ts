@@ -430,14 +430,6 @@ export async function previewClipManifest(iframe: HTMLIFrameElement): Promise<Cl
   return { ...(manifest as ClipManifest), clips: wellFormed, scenes: listedScenes };
 }
 
-export async function previewVideoStarts(iframe: HTMLIFrameElement): Promise<number[]> {
-  const manifest = previewFrameOpaque(iframe)
-    ? await previewClipManifest(iframe)
-    : (iframe.contentWindow as IframeWindow | null)?.__clipManifest;
-  const videos = manifest?.clips.filter((clip) => clip.tagName === "video") ?? [];
-  return videos.map((clip) => clip.start);
-}
-
 export async function previewClipParents(iframe: HTMLIFrameElement): Promise<Map<string, string>> {
   const snapshot = await previewRequest(iframe, "runtime-snapshot", {});
   const pairs: unknown = snapshot?.clipParents;

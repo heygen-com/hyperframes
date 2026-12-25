@@ -495,6 +495,7 @@ describe("shadow reload readiness and failure", () => {
 
   it.each([
     ["again for the picture when a video of the new film began meanwhile", "video", 100, [false]],
+    ["again for the picture when a video's box began meanwhile", "video in a box", 100, [false]],
     ["no more for a caption that began meanwhile", "div", 100, []],
     [
       "once more for the picture, then no more, when its waits took over 5 seconds",
@@ -507,8 +508,17 @@ describe("shadow reload readiness and failure", () => {
     const shadow = makeShadowWithSpies();
     let painted = () => {};
     const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
-    const clips = [{ tagName, start: 7.65, duration: 1 }];
-    const inFrame = { __hfWaitForSeekCompletion: wait, __clipManifest: { clips } };
+    const boxed = tagName === "video in a box";
+    const clips = [
+      { id: "box", tagName: boxed ? "div" : tagName, start: 7.65, duration: 1 },
+      ...(boxed ? [{ id: "shot", tagName: "video", start: 0, duration: 20 }] : []),
+    ];
+    const shot = { id: "shot", parentId: "box", children: [] };
+    const inFrame = {
+      __hfWaitForSeekCompletion: wait,
+      __clipManifest: { clips },
+      __clipTree: { roots: [{ id: "box", parentId: null, children: boxed ? [shot] : [] }] },
+    };
     Object.assign(shadow.iframe.contentWindow!, inFrame);
     let ms = 0;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => ms);

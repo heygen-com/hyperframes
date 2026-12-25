@@ -27,7 +27,8 @@ import {
 } from "./useTimelineSyncCallbacks";
 import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
-import { previewFrameOpaque, restoreSeekPainted, previewVideoStarts } from "../lib/previewChannel";
+import { previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
+import { previewVideoStarts } from "./timelineSyncHydration";
 import {
   onFrameRefused,
   previewErrorOrigin,

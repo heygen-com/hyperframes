@@ -4607,9 +4607,8 @@ export function initSandboxRuntimeModular(): void {
   const needsCopySoon = (video: HTMLVideoElement) => {
     if (needsCopy(video)) return true;
     if (!video.isConnected) return false;
-    if (!video.hasAttribute("data-start")) return boxShowsSoon(video);
     const loads = approachingMedia.has(video) || waitingForSlot.has(video);
-    return loads && startsSoon(preloadStart(video));
+    return (loads && startsSoon(preloadStart(video))) || boxShowsSoon(video);
   };
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
