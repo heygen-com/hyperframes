@@ -138,7 +138,22 @@ describe("@hyperframes/parsers/linkedom", () => {
       [
         "a head after the body",
         `<!DOCTYPE html><html><body>${ROOT}</body><head><title>t</title></head></html>`,
-        page("<title>t</title>", `<body>${ROOT}</body>`),
+        page("", `<body>${ROOT}<title>t</title></body>`),
+      ],
+      [
+        "a head that is never closed",
+        `<!DOCTYPE html><html><head>${META}${ROOT}`,
+        page(META, `<body>${ROOT}</body>`),
+      ],
+      [
+        "words around a lone body",
+        "<!DOCTYPE html><i>1</i> <body><b>2</b></body> <u>3</u>",
+        page("", "<body><i>1</i> <b>2</b> <u>3</u></body>"),
+      ],
+      [
+        "a template before the root",
+        `<!DOCTYPE html><template><p>x</p></template>${ROOT}`,
+        page("<template><p>x</p></template>", `<body>${ROOT}</body>`),
       ],
       ["nothing but text", "<!DOCTYPE html>text", page("", "<body>text</body>")],
       ["nothing at all", "<!DOCTYPE html>", page("", "<body></body>")],
