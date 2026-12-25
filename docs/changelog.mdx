@@ -11,9 +11,9 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 <Update
   label="HyperFrames v0.10.72"
   description="Released - 2026-12-25"
-  tags={["Release", "Player", "Producer", "CLI"]}
+  tags={["Release", "Core", "Studio", "Studio Server", "CLI"]}
 >
-An HDR clip labelled `bt2020c` no longer fails the whole export. In Safari a clip's picture no longer falls back to its start while the film plays. A film ends on its last picture, not on the one after it. In Studio an edit shows at once also when the playhead moved, and a reload always ends. On Windows a command's last usage events are no longer lost.
+An HDR clip labelled `bt2020c` no longer fails the whole export. In Safari a clip's picture no longer falls back to its start while the film plays. A film ends on its last picture, not on the one after it. In a paused film Studio shows an edit at once also when it moved the playhead, and a preview reload always ends. On Windows a command's last usage events are usually sent by the next command.
 
 ## Fixes
 
@@ -23,13 +23,13 @@ An HDR clip labelled `bt2020c` no longer fails the whole export. In Safari a cli
 - **Player:** On iPhone a clip cut at its front starts at its cut also when the page redefines `readyState` ([1f987d053b](https://github.com/heygen-com/hyperframes/commit/1f987d053b4b4367a594b40a049d613e8ffe0d64), [#10893](https://github.com/heygen-com/hyperframes/pull/10893)).
 - **Player:** A film that ends with a clip cut out of a longer video rests on the clip's last picture. It showed the one after it ([8ea00b41e9](https://github.com/heygen-com/hyperframes/commit/8ea00b41e9684ffd116bf431a5ac1b9de3bc2fd6), [#10888](https://github.com/heygen-com/hyperframes/pull/10888)).
 - **Player:** A looping video rests at the end of the film on the same picture as the export ([211cf260fa](https://github.com/heygen-com/hyperframes/commit/211cf260fab4b218dc6fc935f6bed371c40ae228), [#10904](https://github.com/heygen-com/hyperframes/pull/10904)).
-- **Studio:** After an edit that moves the playhead, such as undoing a cut, the edited film shows at once. The old one stayed for 5 seconds ([6b875e3a67](https://github.com/heygen-com/hyperframes/commit/6b875e3a67c595fb70e059a9f2a2ea557db5f347), [#10879](https://github.com/heygen-com/hyperframes/pull/10879)).
+- **Studio:** After an edit that moves the playhead in a paused film, such as undoing a cut, the edited film shows at once. The old one stayed for 5 seconds ([6b875e3a67](https://github.com/heygen-com/hyperframes/commit/6b875e3a67c595fb70e059a9f2a2ea557db5f347), [#10879](https://github.com/heygen-com/hyperframes/pull/10879)).
 - **Studio:** A preview reload always ends: the edited film is shown, or the reload is reported as failed ([c8f5d5fd0f](https://github.com/heygen-com/hyperframes/commit/c8f5d5fd0ff649393c85dc96c7ca01f1a1b0c4ea), [#10889](https://github.com/heygen-com/hyperframes/pull/10889)).
 - **Studio server:** Opening a project no longer damages a page that is not saved as UTF-8. Editing such a page still can ([bbb7120233](https://github.com/heygen-com/hyperframes/commit/bbb7120233eea3c8221e6585eaaf7dd0bf503eff), [#10907](https://github.com/heygen-com/hyperframes/pull/10907)).
 - **CLI:** The second `check` of an unchanged project with video answers at once. Only the third one did ([bed6d6b9f5](https://github.com/heygen-com/hyperframes/commit/bed6d6b9f51df21a55553bd2189f5c86f734ff7c), [#10872](https://github.com/heygen-com/hyperframes/pull/10872)).
-- **CLI:** On Windows the last usage events of a command are sent by the next command instead of being lost. They wait in a file in the HyperFrames settings folder ([9b27b79e5d](https://github.com/heygen-com/hyperframes/commit/9b27b79e5d524de3dfdb70fe03622945300f01f5), [#10892](https://github.com/heygen-com/hyperframes/pull/10892)).
+- **CLI:** On Windows the last usage events of a command, which used to be lost, are usually sent by the next command. They wait in a file in the HyperFrames settings folder ([9b27b79e5d](https://github.com/heygen-com/hyperframes/commit/9b27b79e5d524de3dfdb70fe03622945300f01f5), [#10892](https://github.com/heygen-com/hyperframes/pull/10892)).
 - **CLI:** Usage events that wait are deleted once usage data is turned off in any way, and after seven days ([b1f85f4d1d](https://github.com/heygen-com/hyperframes/commit/b1f85f4d1d5960c69661fc2e3569f32d86dfc369), [#10903](https://github.com/heygen-com/hyperframes/pull/10903)).
-- **Render:** With `PRODUCER_FILE_NAMES_IN_ERRORS=false`, errors and log lines from before the page opens leave out file names too ([3d33a05910](https://github.com/heygen-com/hyperframes/commit/3d33a059106d253e8288513ef685f1e2b3387975), [#10884](https://github.com/heygen-com/hyperframes/pull/10884)).
+- **Render:** With `PRODUCER_FILE_NAMES_IN_ERRORS=false`, most errors and log lines from before the page opens leave out file names too ([3d33a05910](https://github.com/heygen-com/hyperframes/commit/3d33a059106d253e8288513ef685f1e2b3387975), [#10884](https://github.com/heygen-com/hyperframes/pull/10884)).
 
 ## Docs & Examples
 
