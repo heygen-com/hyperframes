@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -102,7 +103,8 @@ function killedInUndo() {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "hf-left-project-"));
+  // As the history names it: a temp folder has a second name on macOS (/var) and Windows (RUNNER~1).
+  dir = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-left-project-")));
   root = mkdtempSync(join(tmpdir(), "hf-left-root-"));
   errors = [];
   writeFileSync(at("index.html"), "A");
