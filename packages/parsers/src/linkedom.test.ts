@@ -165,6 +165,16 @@ describe("@hyperframes/parsers/linkedom", () => {
         `<!DOCTYPE html><html><head><title>t</title></head><head><style>a{}</style></head><body>${ROOT}</body></html>`,
         page("<title>t</title><style>a{}</style>", `<body>${ROOT}</body>`),
       ],
+      [
+        "a body without a head, line breaks where they were",
+        `<!DOCTYPE html>\n<html>\n  <body>\n${ROOT}\n  </body>\n</html>\n`,
+        `\n<html><head></head>\n  <body>\n${ROOT}\n  </body>\n</html>\n`,
+      ],
+      [
+        "a head without a body, line breaks where they were",
+        "<!DOCTYPE html>\n<html>\n<head>\n<title>t</title></head>\n</html>\n",
+        "\n<html>\n<head>\n<title>t</title></head><body></body>\n</html>\n",
+      ],
       ["nothing but text", "<!DOCTYPE html>text", page("", "<body>text</body>")],
       ["nothing at all", "<!DOCTYPE html>", page("", "<body></body>")],
     ])("%s", (_name, source, expected) => {
