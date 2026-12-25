@@ -25,12 +25,15 @@ function* mediaElements(document) {
   }
 }
 
-/** A media element's own src takes precedence over child sources. A picture falls back to no other file.
+/** An export reads a media element's own src, else its first local source, and tries no other.
  * @param {Element} parent @param {WeakMap<Element,Alternatives>} members */
 function groupChildren(parent, members) {
   if (!["video", "audio"].includes(parent.localName)) return;
-  const group = { satisfied: !!parent.getAttribute("src")?.trim() };
-  for (const child of parent.children) if (child.localName === "source") members.set(child, group);
+  const sources = [...parent.children].filter((child) => child.localName === "source");
+  const exported = parent.getAttribute("src")?.trim()
+    ? undefined
+    : sources.find((source) => !/^(?:https?:|$)/i.test(source.getAttribute("src") ?? ""));
+  for (const source of sources) members.set(source, { satisfied: source !== exported });
 }
 
 /** @param {Element} element @param {Tag} tag */

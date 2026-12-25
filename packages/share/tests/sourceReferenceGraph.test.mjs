@@ -123,8 +123,6 @@ const page = (body) => '<main data-composition-id="film">' + body + "</main>";
 const sorted = (paths) => [...paths].sort();
 
 for (const [name, markup, first, second] of [
-  ["video", '<video><source src="a.webm"><source src="b.mp4"></video>', "a.webm", "b.mp4"],
-  ["audio", '<audio><source src="a.ogg"><source src="b.wav"></audio>', "a.ogg", "b.wav"],
   [
     "font",
     "<style>@font-face{font-family:D;src:url(a.woff2),url(b.woff)}</style>",
@@ -149,6 +147,21 @@ for (const [name, markup, first, second] of [
     assert.deepEqual(sorted(none.missing), sorted([first, second]));
   });
 }
+
+test("of a media element's sources only the one an export reads is required", async () => {
+  const list = '<source src="https://cdn.example/a.mp4"><source src="b.webm"><source src="c.mp4">';
+  for (const tag of ["video", "audio"]) {
+    const missing = async (markup, there) =>
+      sorted((await sourceGraph({ "index.html": page(markup), ...there }).deps()).missing);
+    const markup = `<${tag}>${list}</${tag}>`;
+    assert.deepEqual(await missing(markup, { "c.mp4": "1" }), ["b.webm"]);
+    assert.deepEqual(await missing(markup, { "b.webm": "1" }), []);
+    assert.deepEqual(await missing(`<${tag} src="own.mp4">${list}</${tag}>`, {}), ["own.mp4"]);
+    const all = { "b.webm": "1", "c.mp4": "1" };
+    const { needed } = await sourceGraph({ "index.html": page(markup), ...all }).deps();
+    assert.deepEqual(sorted(needed), ["b.webm", "c.mp4", "index.html"]);
+  }
+});
 
 // A browser picks one of these and shows a broken image when that file is not there.
 for (const markup of [
@@ -181,7 +194,13 @@ test("one satisfied group never covers another element, a poster or a second fon
     "used.mp4": "video",
     "used.woff": "font",
   }).deps();
-  assert.deepEqual(sorted(deps.missing), ["b.woff", "b.woff2", "lone.png", "still.jpg"]);
+  assert.deepEqual(sorted(deps.missing), [
+    "b.woff",
+    "b.woff2",
+    "gone.webm",
+    "lone.png",
+    "still.jpg",
+  ]);
   assert.equal(deps.opaque, false);
 });
 
@@ -189,7 +208,7 @@ test("a local() font or an external source satisfies its list", async () => {
   const deps = await sourceGraph({
     "index.html": page(
       "<style>@font-face{font-family:A;src:local(Arial),url(a.woff)}</style>" +
-        '<video><source src="gone.webm"><source src="https://cdn.example/clip.mp4"></video>',
+        '<video><source src="https://cdn.example/clip.mp4"></video>',
     ),
   }).deps();
   assert.deepEqual(sorted(deps.missing), []);
@@ -210,7 +229,7 @@ test("nested template media, a mounted picture and stylesheet fonts keep transit
   };
   const deps = await sourceGraph({ ...used, "unused.wav": "unused" }).deps();
   assert.deepEqual(sorted(deps.needed), Object.keys(used).sort());
-  assert.deepEqual(sorted(deps.missing), ["scenes/missing.avif"]);
+  assert.deepEqual(sorted(deps.missing), ["scenes/missing.avif", "scenes/missing.ogg"]);
 });
 
 test("a static import is required and a dynamic import is optional", async () => {
