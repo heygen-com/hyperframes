@@ -1058,6 +1058,35 @@ describe("runtime entry", () => {
       expect(armed(next)).toEqual([true]);
     });
 
+    // fails without the fix: it was let in before the second clip on screen had been looked at.
+    it("two clips that come on screen together both count before the next one loads", async () => {
+      spyLoad();
+      stubPlayback();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "0", "10", "10", "60", "35");
+      const [, full, empty, next] = clips;
+      for (const [i, clip] of clips.entries()) {
+        clip.setAttribute("src", `/clip-${i}.mp4`);
+        clip.dataset.duration = ["10", "50", "20", "10", "5"][i];
+        clip.dataset.trackIndex = clip === full || clip === next ? "0" : "1";
+      }
+      window.__timelines = { main: pausedTimeline(80) };
+      const arrives = clips.map((clip) => downloading(clip));
+      await evaluateRuntime();
+      window.__player?.play();
+      window.__player?.seek(9.9, { keepPlaying: true });
+      arrives[0](10);
+      arrives[1](50);
+      arrives[2](2);
+      window.__player?.seek(10.05, { keepPlaying: true });
+      window.__player?.seek(10.1, { keepPlaying: true });
+      expect(armed(next)).toEqual([false]);
+      setLoading(empty, 4, HTMLMediaElement.NETWORK_LOADING);
+      arrives[2](20);
+      window.__player?.seek(10.2, { keepPlaying: true });
+      expect(armed(next)).toEqual([true]);
+    });
+
     it("a clip on screen that starts its download late counts again", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {

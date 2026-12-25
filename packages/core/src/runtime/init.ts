@@ -3775,6 +3775,8 @@ export function initSandboxRuntimeModular(): void {
     if (claimed) parentMuted.add(el);
     return claimed;
   };
+  // The clips on screen take the line first, wherever they stand in the page: these run after them.
+  const decideAfterThoseOnScreen: (() => void)[] = [];
   const preloadNearPlayhead = (
     el: HTMLMediaElement,
     visible: boolean,
@@ -3788,7 +3790,8 @@ export function initSandboxRuntimeModular(): void {
     if (!(visible && playing)) armedFrom.delete(el);
     else if (!armedFrom.has(el)) {
       armedFrom.add(el);
-      armNextOnTrack(el);
+      if (isChromium()) decideAfterThoseOnScreen.push(() => armNextOnTrack(el));
+      else armNextOnTrack(el);
     }
     // An arm lasts while the clip that set it plays on screen, so a jump away drops it.
     const armer = armedBy.get(el);
@@ -3998,8 +4001,6 @@ export function initSandboxRuntimeModular(): void {
     const seekOwnsMedia = previewSeek?.targetTime !== undefined && !previewSeek.committing;
     const rootComp = resolveRootCompositionElement();
     let decidedTimedClip = false;
-    // The clips on screen take the line first, wherever they stand in the page.
-    const decideAfterThoseOnScreen: (() => void)[] = [];
     const visibleAt = timedVisibilityAt(timingRevision);
     const unchanged =
       playedFromSeconds === undefined || timingRevision === undefined
@@ -4114,7 +4115,7 @@ export function initSandboxRuntimeModular(): void {
         hideByDisplay(rawNode, true);
       }
     }
-    for (const decide of decideAfterThoseOnScreen) decide();
+    for (const decide of decideAfterThoseOnScreen.splice(0)) decide();
     if (decidedTimedClip && revealTimedClipsAfterFirstPass()) colorGradingRuntime?.refresh();
     skipFarScenes(currentTime);
     // Only when a `data-hidden` mutation actually moved something: the skips
