@@ -14,8 +14,7 @@ export const EXCLUDED_TAGS = new Set([
 export const isNonContentElement = (el: { tagName: string }): boolean =>
   EXCLUDED_TAGS.has(el.tagName.toLowerCase());
 
-// Left inside a page by an earlier save: a browser would move an id on one to the page's own body.
-const isEmptyPageTag = (el: Element): boolean =>
+const isEmptyTagOfAnEarlierSave = (el: Element): boolean =>
   /^(?:head|body)$/i.test(el.tagName) && !el.attributes.length && !el.firstChild;
 
 // 32-bit FNV-1a. Pure, deterministic, no crypto, no Math.random.
@@ -176,7 +175,7 @@ export function assignHfIds(body: Element): void {
   walkCompositionDescendants(body, (el) => {
     const existing = getContractAttribute(el, "data-hf-id");
     if (existing) assigned.add(existing);
-    else if (!isNonContentElement(el) && !isEmptyPageTag(el)) missing.push(el);
+    else if (!isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el)) missing.push(el);
   });
   for (let i = 0; i < missing.length; i++) {
     const el = missing[i]!;
