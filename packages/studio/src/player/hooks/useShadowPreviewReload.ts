@@ -41,6 +41,7 @@ import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioP
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { MORE_THAN_ONE_FRAME_SECONDS, nextCopyWait, type CopyWait } from "./shadowCopyWait";
 import { stageUnseen } from "./stageUnseen";
 import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
@@ -72,9 +73,6 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
     requestAnimationFrame(() => requestAnimationFrame(go)),
   );
 }
-
-const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
-type CopyWait = { gen: number; settled: boolean; all: boolean; time: number };
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
   if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
@@ -317,19 +315,17 @@ export function useShadowPreviewReload({
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
-      const isAwayFrom = (t = 0) => Math.abs((liveTime ?? 0) - t) > MORE_THAN_ONE_FRAME_SECONDS;
-      const moved = isAwayFrom(getAdapter(shadow)?.getTime());
+      const time = liveTime ?? 0;
+      const shadowTime = getAdapter(shadow)?.getTime() ?? 0;
+      const moved = Math.abs(time - shadowTime) > MORE_THAN_ONE_FRAME_SECONDS;
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
-      const waited = copies && (copies.all || (!playing && !isAwayFrom(copies.time)));
-      if (liveTime != null && moved && !playing && !waited) getAdapter(shadow)?.seek(liveTime);
-      const all = playing || copies !== null;
+      const waitFor = nextCopyWait(copies, { playing, moved, time });
+      if (liveTime != null && moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
       const painted =
-        (playing || moved) && !waited
-          ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, all)
-          : undefined;
+        waitFor !== null && restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, waitFor);
       if (painted) {
-        const waiting = { gen, settled: false, all, time: liveTime ?? 0 };
+        const waiting = { gen, settled: false, copies: waitFor, again: copies !== null, time };
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
         void painted.then(() => {

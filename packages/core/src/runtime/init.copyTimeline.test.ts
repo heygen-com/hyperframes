@@ -75,6 +75,22 @@ it("a refreshed preview does not wait for the copy of a clip off screen", async 
   expect(offScreen).toHaveBeenCalledOnce();
 });
 
+it.each([
+  ["waits", 1.5],
+  ["does not wait", 0.5],
+])("a film that plays %s for the copy of a clip that starts at 3 s, at %s s", async (name, at) => {
+  const { video } = await preview();
+  window.__player!.seek(at);
+  await vi.advanceTimersByTimeAsync(100);
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(shown).toHaveBeenCalledTimes(name === "waits" ? 0 : 1);
+  video.dispatchEvent(new Event("loadeddata"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown).toHaveBeenCalledOnce();
+});
+
 it("a refreshed preview waits until the copy of a clip off screen is served", async () => {
   const { video } = await preview(false);
   const refreshed = vi.fn();

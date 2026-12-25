@@ -587,15 +587,19 @@ describe("previewEditingClient", () => {
   });
 
   it("leaves off-screen copies out only for a runtime that says it can", async () => {
-    const asked = async (hello: object) => {
+    const asked = async (hello: object, copies: false | "due" = false) => {
       const { iframe, handed } = servedFrame((kind) => (kind === "hello" ? hello : {}));
-      await previewSeekPainted(iframe, undefined, false);
+      await previewSeekPainted(iframe, undefined, copies);
       return handed.mock.calls.filter(([kind]) => kind === "wait-for-seek");
     };
     expect(await asked({ accepts: ["off-screen-copies"] })).toEqual([
       ["wait-for-seek", { offScreenCopies: false }],
     ]);
     expect(await asked({ accepts: ["draft-chrome"] })).toEqual([["wait-for-seek", {}]]);
+    expect(await asked({ accepts: ["off-screen-copies"] }, "due")).toEqual([["wait-for-seek", {}]]);
+    expect(await asked({ accepts: ["due-copies"] }, "due")).toEqual([
+      ["wait-for-seek", { offScreenCopies: "due" }],
+    ]);
   });
 
   it("answers at once for a frame whose load brought no runtime port", async () => {

@@ -4599,6 +4599,9 @@ export function initSandboxRuntimeModular(): void {
       );
     });
   };
+  const needsCopySoon = (video: HTMLVideoElement) =>
+    needsCopy(video) ||
+    (approachingMedia.has(video) && preloadStart(video) <= state.currentTime + LOOKAHEAD_SECONDS);
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
     const root = resolveRootCompositionElement();
@@ -6241,9 +6244,10 @@ export function initSandboxRuntimeModular(): void {
       forceDispatchSeekEvent(t);
     }
     releaseCaptureMotionBlurFrame();
+    const offScreen = options?.offScreenCopies;
     return waitForSeekCompletion(
       options,
-      options?.offScreenCopies === false ? needsCopy : undefined,
+      offScreen === "due" ? needsCopySoon : offScreen === false ? needsCopy : undefined,
     );
   };
   window.__hfWaitForSeekCompletion = waitForFinalFrame;

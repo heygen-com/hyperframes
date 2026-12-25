@@ -404,7 +404,7 @@ describe("shadow reload readiness and failure", () => {
   });
 
   it.each([
-    ["every clip's copy when the film plays", { time: 0, isPlaying: true }, true],
+    ["the copies due soon when the film plays", { time: 7, isPlaying: true }, "due"],
     ["the copies shown where the playhead went", { time: 7, isPlaying: false }, false],
   ])("waits for %s while the shadow loaded", async (_name, now, offScreenCopies) => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
@@ -432,9 +432,9 @@ describe("shadow reload readiness and failure", () => {
   });
 
   it.each([
-    ["play started", { time: 7, isPlaying: true }],
-    ["the playhead moved again", { time: 12, isPlaying: false }],
-  ])("waits once more, for every copy, when %s during that wait", async (_name, next) => {
+    ["those due soon, when play started", { time: 7, isPlaying: true }, "due"],
+    ["every one, when the playhead moved again", { time: 12, isPlaying: false }, true],
+  ])("waits once more, for %s during that wait", async (_name, next, offScreenCopies) => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let painted = () => {};
@@ -453,13 +453,13 @@ describe("shadow reload readiness and failure", () => {
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(live);
     expect(wait).toHaveBeenCalledTimes(3);
-    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: true });
+    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies });
 
-    liveAdapter.seek(next.time + 1);
+    liveAdapter.seek(next.time + 0.5);
     await act(async () => painted());
     expect(wait).toHaveBeenCalledTimes(3);
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
-    expect(shadow.adapter.getTime()).toBe(next.time + 1);
+    expect(shadow.adapter.getTime()).toBe(next.time + 0.5);
     unmount(root);
   });
 
