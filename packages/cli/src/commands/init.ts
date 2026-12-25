@@ -81,6 +81,8 @@ import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { cliSourced } from "../utils/sourceTag.js";
 import { pathArg, wordArg } from "../utils/shellArg.js";
 
+const PLAIN_EXAMPLE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 function resolveScaffoldTemplateId(exampleFlag: string | undefined, hasMediaFile: boolean): string {
   const example = exampleFlag === "agent" ? "blank" : exampleFlag;
   if (example && example !== "blank") return example;
@@ -998,6 +1000,14 @@ export default defineCommand({
       failUsage();
     }
     const exampleFlag = args.example;
+    if (exampleFlag !== undefined && !PLAIN_EXAMPLE_NAME.test(exampleFlag)) {
+      printFailureLine((show) =>
+        c.error(
+          `Invalid --example: "${show(exampleFlag)}". Use an example's name, such as warm-grain or blank, not a path.`,
+        ),
+      );
+      failUsage();
+    }
     const videoFlag = args.video;
     const audioFlag = args.audio;
     const skipTranscribe = args["skip-transcribe"] === true;
