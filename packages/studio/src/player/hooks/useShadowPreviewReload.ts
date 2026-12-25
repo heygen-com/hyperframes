@@ -42,13 +42,8 @@ import { saveHold } from "../../utils/studioPendingEdits";
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
-import {
-  MORE_THAN_ONE_FRAME_SECONDS,
-  nextCopyWait,
-  settleCopyWait,
-  startCopyWait,
-  type CopyWait,
-} from "./shadowCopyWait";
+import { copyWaitNow, nextCopyWait, settleCopyWait, startCopyWait } from "./shadowCopyWait";
+import type { CopyWait } from "./shadowCopyWait";
 import { stageUnseen } from "./stageUnseen";
 import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
@@ -325,14 +320,11 @@ export function useShadowPreviewReload({
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
-      const time = liveTime ?? 0;
-      const shadowTime = getAdapter(shadow)?.getTime() ?? 0;
-      const moved = Math.abs(time - shadowTime) > MORE_THAN_ONE_FRAME_SECONDS;
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
-      const now = { playing, moved, time };
+      const now = copyWaitNow(playing, liveTime ?? 0, getAdapter(shadow)?.getTime() ?? 0);
       const waitFor = nextCopyWait(copies, now);
-      if (liveTime != null && moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
+      if (liveTime != null && now.moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
       const painted =
         waitFor !== null && restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, waitFor);
       if (painted) {

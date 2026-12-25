@@ -1,6 +1,6 @@
 import type { OffScreenCopies } from "../lib/playbackTypes";
 
-export const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
+const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
 const LOOK_AHEAD_SECONDS = 2;
 const TIME_LEFT_FOR_THE_NEXT_CLIP_SECONDS = 1;
 const ALL_WAITS_MS = 5000;
@@ -21,6 +21,11 @@ export type CopyWait = {
 };
 
 export type CopyWaitNow = { playing: boolean; moved: boolean; time: number };
+
+/** Where the film is, and whether the reloaded preview still stands somewhere else. */
+export function copyWaitNow(playing: boolean, time: number, shadowTime: number): CopyWaitNow {
+  return { playing, moved: Math.abs(time - shadowTime) > MORE_THAN_ONE_FRAME_SECONDS, time };
+}
 
 function nextWhilePaused(last: CopyWait | null, time: number): OffScreenCopies | null {
   if (last?.copies !== false) return false;
