@@ -44,17 +44,6 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  *     snapshot?: ExportRequest["snapshot"], checksum?: string }
  *   | null, failure?: (Failure & { projectId: string }) | null }} VersionRecord */
 
-/** @typedef {{ status: "ready", bytes: number, first: boolean }
- *   | { status: "failed", reason: string, bytes?: number }} VersionOutcome */
-
-/** `onAdded`: a version went ready, with whether it carries files and whether it is the page's first from here.
- * `onAttempt`: the server is about to be asked for a version, or about one it already has. `onOutcome`: how the run
- * ended; also for a failure before any attempt, never when the export is already up or still being checked.
- * @typedef {{ onProgress?: (progress: ReviewExportProgress | null) => void, onUploaded?: () => Promise<void>,
- *   onAttempt?: () => void,
- *   onOutcome?: (outcome: VersionOutcome) => void,
- *   open?: () => boolean, onAdded?: (added: Added) => void }} VersionHooks */
-
 /** `projectId` overrides the recorded review project; `open`: a held video is watched only while the project is open.
  * `filesForExport`: the synced snapshot a new version carries, null for
  * none. `allowPending` lets a host treat accepted processing or screening as a successful return.
@@ -859,6 +848,18 @@ async function finishRun(r, state, pending, id, done, first) {
   }
   return failed;
 }
+
+/** @typedef {{ status: "ready", bytes: number, first: boolean }
+ *   | { status: "failed", reason: string, bytes?: number }} VersionOutcome */
+
+/** `onAdded`: a version went ready, with whether it carries files and whether it is the page's first from here.
+ * `onAttempt`: the server is about to be asked for a version, or about one it already has. `onOutcome`: how the run
+ * ended; also for a failure before any attempt, never when the export is already up or still being checked. */
+
+/** @typedef {{ onProgress?: (progress: ReviewExportProgress | null) => void, onUploaded?: () => Promise<void>,
+ *   onAttempt?: () => void,
+ *   onOutcome?: (outcome: VersionOutcome) => void,
+ *   open?: () => boolean, onAdded?: (added: Added) => void }} VersionHooks */
 
 /** The host's `onAttempt` and `onOutcome`: each heard at most once a run; a throw in one never reaches the upload.
  * @param {VersionHooks} hooks */
