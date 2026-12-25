@@ -4088,6 +4088,8 @@ export function initSandboxRuntimeModular(): void {
       ({ el }) =>
         isVideoElement(el) &&
         !el.error &&
+        !isPlayedWithout(el) &&
+        !stoppedByRefusal(el) &&
         (el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !hasDecodedVideoFrame(el)),
     );
 
