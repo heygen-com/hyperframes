@@ -80,6 +80,7 @@ import {
   isMutedForVolume,
   isChromium,
   isWebKit,
+  neverExactlyOne,
   seekMediaElement,
 } from "./mediaClock";
 import {
@@ -4971,7 +4972,7 @@ export function initSandboxRuntimeModular(): void {
       setRuntimeVolume(media, authoredMediaVolume(media) ?? 1);
       media.muted = state.bridgeMuted || state.mediaOutputMuted || media.defaultMuted;
       media.defaultPlaybackRate = 1;
-      media.playbackRate = state.playbackRate;
+      media.playbackRate = neverExactlyOne(media, state.playbackRate);
       media.preservesPitch = true;
     }
   };

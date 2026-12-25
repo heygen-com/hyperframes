@@ -11,6 +11,7 @@ import {
   isWebKit,
   markMutedForVolume,
   mediaElementTime,
+  neverExactlyOne,
   seekMediaElement,
   startsSoundOnlyInsideATap,
 } from "./mediaClock";
@@ -245,10 +246,6 @@ function markPlayRequested(el: HTMLMediaElement): void {
   el.addEventListener("pause", clear, { once: true });
   el.addEventListener("error", clear, { once: true });
 }
-
-// iOS puts a clip never sought onto its nearest key picture when its rate goes back to exactly 1.
-const neverExactlyOne = (el: HTMLMediaElement, rate: number): number =>
-  Math.fround(rate) === 1 && el.tagName === "VIDEO" && startsSoundOnlyInsideATap() ? 1.0001 : rate;
 
 // iOS refuses an unmuted start ~5 s after the tap unless that element played inside a tap: play-then-pause
 // each idle unmuted one from the tap's own call stack. Authored-muted clips start freely and stay deferred.

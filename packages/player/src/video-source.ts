@@ -2,7 +2,7 @@
 // `__timelines` composition uses, so play, seek, loop and `ended` share one code path.
 
 import type { DirectTimelineAdapter } from "./timeline-adapters.js";
-import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import { mediaElementTime, neverExactlyOne } from "@hyperframes/core/runtime/media-clock";
 
 export function isVideoType(type: string | null): boolean {
   return type?.trim().toLowerCase().startsWith("video/") ?? false;
@@ -61,7 +61,7 @@ export function createVideoSource(callbacks: VideoSourceCallbacks): VideoSource 
     // The default rate survives a new src; the current rate alone would reset to it.
     timeScale: (rate) => {
       video.defaultPlaybackRate = rate;
-      video.playbackRate = rate;
+      video.playbackRate = neverExactlyOne(video, rate);
     },
   };
 

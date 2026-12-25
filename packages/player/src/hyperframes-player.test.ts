@@ -3531,6 +3531,16 @@ describe("HyperframesPlayer video mode", () => {
     vi.restoreAllMocks();
   });
 
+  it("on iPhone a video file put back to normal speed never runs at exactly 1", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
+    const video = videoOf(player);
+    loadMetadata(video);
+    player.playbackRate = 2;
+    expect(video.playbackRate).toBe(2);
+    player.playbackRate = 1;
+    expect(video.playbackRate).toBe(1.0001);
+  });
+
   it("plays a video file in a <video playsinline>, not in the composition iframe", () => {
     const video = videoOf(player);
 

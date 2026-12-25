@@ -13,6 +13,12 @@ export function isIOS(): boolean {
 
 export const startsSoundOnlyInsideATap = isIOS;
 
+const RATE_THAT_KEEPS_IOS_FROM_JUMPING_TO_A_KEY_PICTURE = 1.0001;
+export const neverExactlyOne = (el: HTMLMediaElement, rate: number): number =>
+  Math.fround(rate) === 1 && el.tagName === "VIDEO" && isIOS()
+    ? RATE_THAT_KEEPS_IOS_FROM_JUMPING_TO_A_KEY_PICTURE
+    : rate;
+
 export function playInPage(el: HTMLMediaElement): Promise<void> {
   if (isIOS() && el.tagName === "VIDEO" && !el.hasAttribute("playsinline")) {
     recordRuntimeAttribute(el, "playsinline");

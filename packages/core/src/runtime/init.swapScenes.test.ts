@@ -589,6 +589,29 @@ describe("__hfSwapScenes", () => {
     expect(video?.getAttribute("preload")).toBe("auto");
   });
 
+  it("on iPhone a video kept through an edit is never put at exactly normal speed", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
+    const { root } = trackingRoot();
+    quietMedia();
+    const scene = (text: string, hash: string): Scene => ({
+      ...A1,
+      hash,
+      body: `<p>${text}</p><video src="clip.mp4" data-start="1">one</video>`,
+    });
+    boot([scene("A one", "ha1"), B], root);
+    await tick();
+    const video = sceneHost("a").querySelector("video")!;
+    const rates: number[] = [];
+    Object.defineProperty(video, "playbackRate", {
+      get: () => rates.at(-1) ?? 1,
+      set: (rate: number) => void rates.push(rate),
+    });
+    await window.__hfSwapScenes!(preview([scene("A two", "ha2"), B]).html);
+    expect(sceneHost("a").querySelector("video")).toBe(video);
+    expect(rates.length).toBeGreaterThan(0);
+    expect(rates).not.toContain(1);
+  });
+
   it("does not watch a page without a scene manifest as it parses", () => {
     const observe = vi.spyOn(MutationObserver.prototype, "observe");
     installAuthoredMediaCapture();

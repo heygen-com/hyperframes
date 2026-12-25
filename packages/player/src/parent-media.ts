@@ -24,7 +24,11 @@ import {
   parentCopyOf,
   type ParentCopy,
 } from "@hyperframes/core/audible-video";
-import { mediaElementTime, startsSoundOnlyInsideATap } from "@hyperframes/core/runtime/media-clock";
+import {
+  mediaElementTime,
+  neverExactlyOne,
+  startsSoundOnlyInsideATap,
+} from "@hyperframes/core/runtime/media-clock";
 import {
   MEDIA_SYNC_TOLERANCE_SECONDS,
   forgetSteering,
@@ -172,7 +176,7 @@ export class ParentMediaManager {
   }
 
   updatePlaybackRate(rate: number): void {
-    for (const m of this._entries) m.el.playbackRate = rate;
+    for (const m of this._entries) m.el.playbackRate = neverExactlyOne(m.el, rate);
   }
 
   private _playEntry(m: ProxyEntry): void {
@@ -240,7 +244,7 @@ export class ParentMediaManager {
   private _releaseSteering(m: ProxyEntry): void {
     forgetSteering(m.el);
     m.lastOffset = undefined;
-    const rate = this._getPlaybackRate();
+    const rate = neverExactlyOne(m.el, this._getPlaybackRate());
     if (m.el.playbackRate !== rate) m.el.playbackRate = rate;
   }
 
@@ -339,8 +343,9 @@ export class ParentMediaManager {
     const settled =
       m.lastOffset !== undefined && Math.abs(offset - m.lastOffset) < SETTLED_OFFSET_DELTA_SECONDS;
     m.lastOffset = offset;
-    const { rate, seek } = steerMedia(m.el, offset, this._getPlaybackRate(), settled, true);
-    if (seek) this._jumpTo(m, target, true);
+    const steered = steerMedia(m.el, offset, this._getPlaybackRate(), settled, true);
+    const rate = neverExactlyOne(m.el, steered.rate);
+    if (steered.seek) this._jumpTo(m, target, true);
     else if (Math.abs(m.el.playbackRate - rate) > 1e-6) m.el.playbackRate = rate;
   }
 

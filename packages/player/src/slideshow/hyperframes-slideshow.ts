@@ -12,7 +12,11 @@ import {
   type PresenterMediaMessage,
 } from "./slideshowPresenter";
 import { OwnedMediaRegistry } from "./owned-media-registry";
-import { mediaElementTime, playInPage } from "@hyperframes/core/runtime/media-clock";
+import {
+  mediaElementTime,
+  neverExactlyOne,
+  playInPage,
+} from "@hyperframes/core/runtime/media-clock";
 
 interface Hotspot {
   id: string;
@@ -802,7 +806,7 @@ export class HyperframesSlideshow extends HTMLElement {
     msg: PresenterMediaMessage,
     allowTimeSync: boolean,
   ): void {
-    el.playbackRate = finiteMediaNumber(msg.playbackRate, 1);
+    el.playbackRate = neverExactlyOne(el, finiteMediaNumber(msg.playbackRate, 1));
     el.volume = Math.max(0, Math.min(1, finiteMediaNumber(msg.volume, 1)));
     el.muted = this.audienceMutedPlaybackKeys.has(msg.key) ? true : msg.muted;
     if (
