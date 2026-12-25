@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readLog, saveRecord, writeLog, type HistoryLog } from "./historyLog";
 
-const disk = vi.hoisted(() => ({ room: Infinity, logGone: false, locked: false }));
+const disk = vi.hoisted(() => ({ room: Infinity, logGone: false }));
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const appendFileSync: typeof real.appendFileSync = (file, data, options) => {
@@ -14,11 +14,7 @@ vi.mock("node:fs", async (importOriginal) => {
     real.appendFileSync(file, String(data).slice(0, disk.room), options);
     throw new Error("The disk is full.");
   };
-  const truncateSync: typeof real.truncateSync = (...args) => {
-    if (disk.locked) throw new Error("The file is locked.");
-    return real.truncateSync(...args);
-  };
-  const fs = { ...real, appendFileSync, truncateSync };
+  const fs = { ...real, appendFileSync };
   return { ...fs, default: fs };
 });
 
@@ -37,24 +33,29 @@ const entry = (id: string) => ({
 
 // fails without the fix: half a line stayed and passed for written, and the next entry was glued to it; both were lost.
 it.each([
-  { cut: "cut back", locked: false, unread: [] },
-  { cut: "left, the file being locked", locked: true, unread: [3] },
+  { took: "nothing", room: 0, unread: [] },
+  { took: "half the line", room: 20, unread: [3] },
+  { took: "the whole line, and still failed", room: 1e6, unread: [] },
 ])(
-  "half a line a full disk took is $cut, and the next entry is whole",
-  async ({ locked, unread }) => {
+  "a full disk took $took: the refused entry and the next are each read once",
+  async ({ room, unread }) => {
     const file = join(dir, "log.jsonl");
     const log = { baseline: new Map(), entries: [], pins: new Set() } as unknown as HistoryLog;
     writeLog(file, log);
     saveRecord(file, log, { type: "entry", entry: entry("first") });
-    Object.assign(disk, { room: 20, locked });
+    disk.room = room;
     expect(() => saveRecord(file, log, { type: "entry", entry: entry("half") })).toThrow(
       "The disk is full.",
     );
-    Object.assign(disk, { room: Infinity, locked: false });
+    disk.room = Infinity;
+    saveRecord(file, log, { type: "entry", entry: entry("half") });
     saveRecord(file, log, { type: "entry", entry: entry("next") });
     const skipped: number[] = [];
     const read = await readLog(file, (line) => skipped.push(line));
-    expect([read?.entries.map(({ id }) => id), skipped]).toEqual([["first", "next"], unread]);
+    expect([read?.entries.map(({ id }) => id), skipped]).toEqual([
+      ["first", "half", "next"],
+      unread,
+    ]);
   },
 );
 
