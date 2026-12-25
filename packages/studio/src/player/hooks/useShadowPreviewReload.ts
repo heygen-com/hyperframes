@@ -324,7 +324,7 @@ export function useShadowPreviewReload({
       const copies = allCopiesRef.current?.gen === gen ? allCopiesRef.current : null;
       if (copies && !copies.settled) return;
       // A paused film needs only the clips shown where the playhead went; a far one may never load its copy.
-      if (moved && !playing && !copies) getAdapter(shadow)?.seek(liveTime ?? 0);
+      if (liveTime != null && moved && !playing && !copies) getAdapter(shadow)?.seek(liveTime);
       const painted =
         mayShowAClipThatWasOffScreen && !copies
           ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, playing)

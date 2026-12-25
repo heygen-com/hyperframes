@@ -431,6 +431,25 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  it("leaves the shadow where it was restored when the live page is gone", async () => {
+    usePlayerStore.setState({ currentTime: 7 });
+    const { getApi, live, liveAdapter, root } = beginReload();
+    liveAdapter.seek(7);
+    act(() => getApi().refreshPlayer());
+    const gen = getApi().previewSlots.find((s) => s.role === "shadow")!.gen;
+    const shadow = makeShadowWithSpies();
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: async () => {} });
+    Object.assign(live.contentWindow!, { __player: undefined });
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(7);
+    unmount(root);
+  });
+
   it("promotes at once when a paused playhead stands between two frames", async () => {
     const { getApi, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
