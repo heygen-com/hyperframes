@@ -1580,6 +1580,35 @@ describe("syncRuntimeMedia", () => {
     },
   );
 
+  // fails without the fix: the element stayed on frame 25 and the frame decoder was asked for 0 and 30.
+  describe.each([
+    [4, 49],
+    [5.2, 29],
+  ])("a 2 s loop at 25 fps in a film that ends at %s s", (end, frame) => {
+    const looping = () =>
+      createMockClip({ start: 0, end, duration: end, loop: true, sourceDuration: 2 });
+
+    it.each([
+      ["a jump", false],
+      ["playing", true],
+    ])(`rests on frame ${frame} after %s, where a render ends it`, (_, playing) => {
+      const clip = looping();
+      const rest = (timeSeconds: number) =>
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          canonicalFps: 25,
+          getCompositionDuration: () => end,
+        });
+      rest(1);
+      for (const at of [end, end, end + 0.1]) rest(at);
+      expect(Math.floor(clip.el.currentTime * 25 + 1e-6)).toBe(frame);
+      expect(Math.floor(pictureTimeAt(clip, end, 25) * 25 + 1e-6)).toBe(frame);
+    });
+  });
+
   it("plays a video whose length is not known yet from its own place, not as if it had ended", () => {
     const clip = createMockClip({ start: 1, end: Infinity, duration: Infinity });
     expect(pictureTimeAt(clip, 3, 30)).toBe(mediaSourceTimeAt(clip, 3));
