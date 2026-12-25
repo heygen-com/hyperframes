@@ -14,6 +14,10 @@ on:
       - packages/studio-server/src/history/stepWriter.ts
       - packages/studio-server/src/history/blobStore.ts
       - packages/studio-server/src/history/containedPath.ts
+      - packages/studio-server/src/history/trackedFiles.ts
+      - packages/core/src/renameWithRetry.ts
+      - packages/core/src/atomicFile.ts
+      - packages/core/src/safePath.ts
       - packages/studio-server/src/routes/history.ts
       - packages/cli/src/server/undoBesideAnotherWriter.*
       - .github/workflows/undo-beside-another-writer.yml
