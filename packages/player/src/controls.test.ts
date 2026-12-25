@@ -246,6 +246,42 @@ describe("createControls scrubbing", () => {
     teardown();
   });
 
+  it("ends a touch scrub the system interrupts, and later touches do not seek", () => {
+    const { api, calls, scrubber, teardown } = setup();
+    api.updatePlaying(true);
+
+    const touches = [new Touch({ identifier: 0, target: scrubber, clientX: 40 })];
+    scrubber.dispatchEvent(new TouchEvent("touchstart", { touches }));
+    document.dispatchEvent(new TouchEvent("touchcancel"));
+    document.dispatchEvent(new TouchEvent("touchmove", { touches }));
+
+    expect(calls).toEqual(["pause", "scrub start", "seek 0.4", "scrub end", "play"]);
+    teardown();
+  });
+
+  it("leaves the volume alone once the system interrupts its drag", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const volumes: number[] = [];
+    const api = createControls(host, {
+      ...noopCallbacks(),
+      onVolumeChange: (volume) => volumes.push(volume),
+    });
+    const slider = host.querySelector<HTMLElement>(".hfp-volume-slider")!;
+    slider.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+
+    const touchAt = (clientX: number) => ({
+      touches: [new Touch({ identifier: 0, target: slider, clientX })],
+    });
+    slider.dispatchEvent(new TouchEvent("touchstart", touchAt(40)));
+    document.dispatchEvent(new TouchEvent("touchcancel"));
+    document.dispatchEvent(new TouchEvent("touchmove", touchAt(90)));
+
+    expect(volumes).toEqual([0.4]);
+    api.destroy();
+    host.remove();
+  });
+
   it("leaves taps elsewhere on the page alone", () => {
     const { teardown } = setup();
 
