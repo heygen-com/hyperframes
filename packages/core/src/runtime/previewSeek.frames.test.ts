@@ -446,15 +446,20 @@ it("asks for a frame again where a drag goes on after one that took too long", a
 });
 
 // fails without the fix: each swap had another frame decoded, for a jump the provider had nothing for.
-it("asks once for a frame the provider does not have, however often the videos change", async () => {
-  const made = fixture();
-  void made.job.seek(1);
-  made.pending[0]!.resolve(null);
-  await Promise.resolve();
-  await Promise.resolve();
-  for (let swap = 0; swap < 5; swap++) {
-    underTheNeedle(made, loadingVideo());
-    made.job.followClips();
-  }
-  expect(made.pending).toHaveLength(1);
-});
+it.each([
+  ["does not have", () => null],
+  ["fails to make", () => Promise.reject(new Error("no decoder")) as unknown as null],
+])(
+  "asks once for a frame the provider %s, however often the videos change",
+  async (_name, answer) => {
+    const made = fixture();
+    void made.job.seek(1);
+    made.pending[0]!.resolve(answer());
+    await vi.waitFor(() => expect(made.native).toHaveBeenCalled());
+    for (let swap = 0; swap < 5; swap++) {
+      underTheNeedle(made, loadingVideo());
+      made.job.followClips();
+    }
+    expect(made.pending).toHaveLength(1);
+  },
+);

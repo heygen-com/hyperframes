@@ -475,6 +475,10 @@ export function createPreviewSeek(host: SeekHost) {
       check();
       if (live()) startCap();
     };
+    const withoutFrames = () => {
+      if (live() && sameVideos(host.clipsAt(time))) request.noFramesFor = time;
+      native();
+    };
     const metadata = () => {
       if (!live()) return;
       if (!nativePhase) {
@@ -540,15 +544,12 @@ export function createPreviewSeek(host: SeekHost) {
             decoded?.release();
             return;
           }
-          if (!decoded) {
-            request.noFramesFor = time;
-            return native();
-          }
+          if (!decoded) return withoutFrames();
           frame = decoded;
           preparing = false;
           check();
         })
-        .catch(native);
+        .catch(withoutFrames);
     } else native();
   };
 
