@@ -91,7 +91,7 @@ it.each([
   expect(shown).toHaveBeenCalledOnce();
 });
 
-it("a film that plays waits for the copies of all clips due soon, those in line to load too", async () => {
+async function fiveCuts() {
   resetRuntimeFixtureDom();
   const { initSandboxRuntimeModular } = await import("./init");
   const { setProxyDisplayScale, swapToProxy } = await import("./mediaProxy");
@@ -115,6 +115,11 @@ it("a film that plays waits for the copies of all clips due soon, those in line 
   for (const video of videos)
     swapToProxy(video, null, "light", { width: 1920, height: 1080, bitDepth: 8, bitrate: 1000000 });
   await vi.advanceTimersByTimeAsync(500);
+  return videos;
+}
+
+it("a film that plays waits for the copies of all clips due soon, those in line to load too", async () => {
+  const videos = await fiveCuts();
   window.__player!.seek(1.5);
   await vi.advanceTimersByTimeAsync(100);
   expect(videos.filter((video) => video.preload === "none")).toHaveLength(2);
@@ -128,6 +133,16 @@ it("a film that plays waits for the copies of all clips due soon, those in line 
     video.dispatchEvent(new Event("loadeddata"));
   }
   await vi.advanceTimersByTimeAsync(50);
+  expect(shown).toHaveBeenCalledOnce();
+});
+
+it("a film that plays does not wait for the copies of clips that just ended", async () => {
+  await fiveCuts();
+  window.__player!.seek(3.5);
+  await vi.advanceTimersByTimeAsync(100);
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  await vi.advanceTimersByTimeAsync(100);
   expect(shown).toHaveBeenCalledOnce();
 });
 

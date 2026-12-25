@@ -4599,10 +4599,12 @@ export function initSandboxRuntimeModular(): void {
       );
     });
   };
-  const needsCopySoon = (video: HTMLVideoElement) =>
-    needsCopy(video) ||
-    ((approachingMedia.has(video) || waitingForSlot.has(video)) &&
-      preloadStart(video) <= state.currentTime + LOOKAHEAD_SECONDS);
+  const needsCopySoon = (video: HTMLVideoElement) => {
+    if (needsCopy(video)) return true;
+    if (!approachingMedia.has(video) && !waitingForSlot.has(video)) return false;
+    const ahead = preloadStart(video) - state.currentTime;
+    return ahead > 0 && ahead <= LOOKAHEAD_SECONDS;
+  };
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
     const root = resolveRootCompositionElement();

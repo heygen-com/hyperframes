@@ -325,8 +325,8 @@ export function useShadowPreviewReload({
       const painted =
         waitFor !== null && restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, waitFor);
       if (painted) {
-        const again = copies !== null;
-        const waiting = { gen, settled: false, copies: waitFor, again, playing, time };
+        const count = (copies?.count ?? 0) + 1;
+        const waiting = { gen, settled: false, copies: waitFor, playing, time, count };
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
         void painted.then(() => {
