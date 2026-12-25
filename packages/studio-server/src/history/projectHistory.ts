@@ -112,6 +112,8 @@ interface ClaimOptions {
   targets?: readonly HistoryTarget[];
   coalesceKey?: string;
   idleMs?: number;
+  /** Holds one step open whatever other files change; its host must end it, with an empty claim under its key. */
+  whole?: boolean;
   /** Per path, the version (fileContentVersion) the claimer overwrote: earlier changes stay their writer's. */
   overwrote?: Readonly<Record<string, string>>;
 }
@@ -566,9 +568,12 @@ class Engine {
     (path, hash) => this.seen.note(path, hash),
   );
   windows: Group[] = [];
+  owed: HistoryEntry[] = [];
+  refused: { error: unknown } | null = null;
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
+  step: { group: Group; key: string; saves: Map<string, string> } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
   wentAhead = new Set<string>();
@@ -698,6 +703,12 @@ class Engine {
     return true;
   }
 
+  throwRefused(): void {
+    const { refused } = this;
+    this.refused = null;
+    if (refused) throw refused.error;
+  }
+
   /** One operation at a time, in order: sweeps, windows and undos never interleave. */
   queue<T>(task: () => Promise<T>): Promise<T> {
     if (this.closed)
@@ -705,8 +716,14 @@ class Engine {
     const run = this.tail.then(async () => {
       try {
         await this.lookAtFolder();
-        return await task();
+        await this.fileOwed();
+        this.refused = null;
+        const done = await task();
+        await this.keepWithinBudget().catch((error) => this.options.onError?.(error));
+        this.throwRefused();
+        return done;
       } finally {
+        this.refused = null;
         if (this.owesVideoState) await this.lookAtFolder().catch(() => undefined);
         if (this.owesVideoState && this.folderNow === "here") {
           this.owesVideoState = false;
@@ -759,10 +776,10 @@ class Engine {
   persistLog(record?: LogRecord): void {
     if (record?.type !== "baseline") this.saveAdoption();
     this.owesVideoState = true;
-    if (record) saveRecord(this.logFile, this.log, record);
-    else writeLog(this.logFile, this.log);
     if (!existsSync(join(this.home, "project.json")))
       recordProject(this.home, this.dir, this.folder);
+    if (record) saveRecord(this.logFile, this.log, record);
+    else writeLog(this.logFile, this.log);
   }
 
   replaced(): HistoryClosedError {
@@ -842,13 +859,14 @@ class Engine {
   hearWrites(): void {
     const realDir = realFilePath(this.dir);
     this.realDir = realDir;
-    this.stopHearing = onFileOverwritten((absPath, version, bytes) => {
+    this.stopHearing = onFileOverwritten((absPath, version, bytes, sentToken) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
       const replaced = hashOfVersion(fileContentVersion(bytes));
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
+      if (sentToken) this.step?.saves.set(`${path}\n${after}`, replaced);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -1678,7 +1696,25 @@ class Engine {
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
     const window = this.windows.at(-1);
     if (window) this.touch(window, when);
+    if (window) await this.filePendingUnder(path, window);
     addChange(window ?? this.outsideGroup(), path, before, after);
+  }
+
+  async filePendingUnder(path: string, own: Group): Promise<void> {
+    if (this.outside?.changes.has(path)) await this.commitOutsideAt(path);
+    for (const open of [...this.windows])
+      if (open !== own && open.changes.has(path)) await this.commitCut(open, [path]);
+  }
+
+  async commitOutsideAt(path: string): Promise<void> {
+    await this.commitClaim();
+    const { outside } = this;
+    const change = outside?.changes.get(path);
+    if (!outside || !change) return;
+    const part = { ...this.newGroup(OUTSIDE, OUTSIDE_LABEL), startedAt: outside.startedAt };
+    part.changes.set(path, change);
+    outside.changes.delete(path);
+    await this.commit(part);
   }
 
   /** ponytail: another's write between Studio's write and its sweep folds into Studio's entry (per-write tokens). */
@@ -1686,21 +1722,29 @@ class Engine {
     who: HistoryWho,
     label: string,
     paths: readonly string[],
-    { coalesceKey, idleMs, overwrote = {}, targets = [] }: ClaimOptions,
+    { coalesceKey, idleMs, whole, overwrote = {}, targets = [] }: ClaimOptions,
     pending: string[] = [],
   ): Promise<{ id: string } | null> {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
-    const taken = await this.takeClaimed(who, paths, overwrote);
     this.markWentAhead(pending);
+    const taken = await this.takeClaimed(who, paths, overwrote);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
-    if (!taken.length) return this.claimNothing(coalesceKey);
-    const held = this.heldFor(coalesceKey, taken);
-    if (!held) await this.commitClaim();
-    await this.commitPendingUnasked();
-    const group = held ?? this.newGroup(who, label);
+    if (!taken.length) return this.claimNothing(coalesceKey, paths);
+    this.noLongerSteps(taken);
+    const ofStep = whole || this.isStep(coalesceKey);
+    const group = (await this.heldOn(coalesceKey, taken, ofStep)) ?? this.newGroup(who, label);
     for (const change of taken) addChange(group, change.path, change.before, change.after);
     this.markWentAhead(pending, group);
     this.addTargets(group, targets);
+    if (coalesceKey && ofStep) return this.holdStep(group, coalesceKey);
+    return this.holdOrCommit(group, coalesceKey, idleMs);
+  }
+
+  async holdOrCommit(
+    group: Group,
+    coalesceKey: string | undefined,
+    idleMs: number | undefined,
+  ): Promise<{ id: string } | null> {
     if (coalesceKey) return this.holdClaim(group, coalesceKey, idleMs);
     const entry = await this.commit(group);
     return entry && { id: entry.id };
@@ -1725,23 +1769,53 @@ class Engine {
     return { id: entry!.id };
   }
 
-  /** A claim that took nothing still ends a held claim under another key. */
-  async claimNothing(coalesceKey: string | undefined): Promise<null> {
-    if (coalesceKey !== this.claimed?.key) await this.commitClaim();
-    return null;
+  async claimNothing(
+    coalesceKey: string | undefined,
+    paths: readonly string[],
+  ): Promise<{ id: string } | null> {
+    const { step } = this;
+    if (!step || step.key !== coalesceKey) return this.endClaim(coalesceKey, paths);
+    if (!paths.length) await this.endStep();
+    return step.group.changes.size ? { id: step.group.id } : null;
   }
 
-  async commitPendingUnasked(): Promise<void> {
-    const asked = [...(this.outside?.changes.values() ?? [])].filter((change) =>
-      this.claimsAsked.has(change.path),
-    );
-    for (const change of asked) this.outside!.changes.delete(change.path);
+  async endClaim(
+    coalesceKey: string | undefined,
+    paths: readonly string[],
+  ): Promise<{ id: string } | null> {
+    const { claimed } = this;
+    const own = claimed?.key === coalesceKey;
+    if (!claimed || (own && paths.length)) return null;
+    await this.commitClaim();
+    return own && claimed.group.changes.size ? { id: claimed.group.id } : null;
+  }
+
+  async heldOn(
+    coalesceKey: string | undefined,
+    taken: readonly HistoryFileChange[],
+    ofStep: boolean,
+  ): Promise<Group | null> {
+    const held = this.heldFor(coalesceKey, taken);
+    if (ofStep && this.step?.group !== held) await this.endStep();
+    if (ofStep || !held) await this.commitClaim();
+    await this.commitPendingUnasked(taken);
+    await this.endStepBefore(taken, held);
+    // What was just filed may have ended the step: one already in the log never goes on.
+    return ofStep && this.step?.group !== held ? null : held;
+  }
+
+  async commitPendingUnasked(taken: readonly HistoryFileChange[] = []): Promise<void> {
+    const underTaken = (path: string) => taken.some((change) => change.path === path);
+    const waits = (change: HistoryFileChange) =>
+      !underTaken(change.path) && (this.claimsAsked.has(change.path) || this.mayBeSteps(change));
+    const waiting = [...(this.outside?.changes.values() ?? [])].filter(waits);
+    for (const change of waiting) this.outside!.changes.delete(change.path);
     try {
-      await this.commitPending((path) => this.claimsAsked.has(path));
+      await this.commitPending(waits);
     } finally {
-      if (asked.length) {
+      if (waiting.length) {
         const outside = this.outsideGroup();
-        for (const change of asked) outside.changes.set(change.path, change);
+        for (const change of waiting) outside.changes.set(change.path, change);
       }
     }
   }
@@ -1755,12 +1829,20 @@ class Engine {
   }
 
   /** Commits every other writer's pending changes, oldest first; open windows stay open. */
-  async commitPending(keep: (path: string) => boolean = () => false): Promise<void> {
+  async commitPending(keep: (change: HistoryFileChange) => boolean = () => false): Promise<void> {
     await this.commitOutside();
     for (const window of [...this.windows]) {
-      const cut = [...window.changes.keys()].filter((path) => !keep(path));
+      const cut = [...window.changes.values()].flatMap((own) => (keep(own) ? [] : [own.path]));
       if (cut.length) await this.commitCut(window, cut);
     }
+  }
+
+  brokenElsewhere(step: boolean): boolean {
+    if (!step) return this.pendingElsewhere();
+    const elsewhere = [this.outside, ...this.windows].flatMap((group) => [
+      ...(group?.changes.keys() ?? []),
+    ]);
+    return elsewhere.some((path) => this.step!.group.changes.has(path));
   }
 
   pendingElsewhere(): boolean {
@@ -1771,8 +1853,9 @@ class Engine {
 
   /** The held claim `taken` continues: same key, each file from its own last change, no held file changed since. */
   heldFor(key: string | undefined, taken: readonly HistoryFileChange[]): Group | null {
-    const group =
-      key && this.claimed?.key === key && !this.pendingElsewhere() ? this.claimed.group : null;
+    const step = this.isStep(key);
+    const holding = step ? this.step : this.claimed;
+    const group = key && holding?.key === key && !this.brokenElsewhere(step) ? holding.group : null;
     const after = (path: string, before: string | null) => {
       const own = group?.changes.get(path);
       return own ? own.after : before;
@@ -1864,9 +1947,9 @@ class Engine {
     if (window.leftAt) part.leftAt = window.leftAt;
     for (const path of paths) {
       part.changes.set(path, window.changes.get(path)!);
-      window.changes.delete(path);
     }
     (window.parts ??= new Set()).add(part.id);
+    for (const path of paths) window.changes.delete(path);
     window.entry = await this.commit(part);
   }
 
@@ -1885,6 +1968,12 @@ class Engine {
     return group.changes.size ? { id: group.id } : null;
   }
 
+  holdStep(group: Group, key: string): { id: string } {
+    const saves = this.isStep(key) ? this.step!.saves : new Map<string, string>();
+    this.step = { group, key, saves };
+    return { id: group.id };
+  }
+
   async commitClaim(): Promise<void> {
     const held = this.claimed;
     this.claimed = null;
@@ -1893,10 +1982,67 @@ class Engine {
     await this.commit(held.group);
   }
 
+  isStep(key: string | undefined): boolean {
+    return key !== undefined && this.step?.key === key;
+  }
+
+  noLongerSteps(claimed: readonly HistoryFileChange[]): void {
+    for (const { path, before, after } of claimed) {
+      const save = `${path}\n${after}`;
+      if (this.step?.saves.get(save) === before) this.step!.saves.delete(save);
+    }
+  }
+
+  /** A save sent with a write token and not claimed yet: it may be the open step's. */
+  mayBeSteps({ path, after }: HistoryFileChange): boolean {
+    return after !== null && this.step?.saves.has(`${path}\n${after}`) === true;
+  }
+
+  /** The one end of the open step. What others changed meanwhile goes before it, so its undo never takes theirs. */
+  async endStep(): Promise<void> {
+    const { step } = this;
+    if (!step) return;
+    await this.commitOutsideBefore();
+    this.step = null;
+    await this.commit(step.group);
+  }
+
+  /** An entry that touches the open step's files, or may hold its unclaimed save, comes after it. */
+  async endStepBefore(changes: readonly HistoryFileChange[], own?: Group | null): Promise<void> {
+    const follows = (change: HistoryFileChange) =>
+      this.step?.group.changes.has(change.path) || this.mayBeSteps(change);
+    if (this.step?.group !== own && changes.some(follows)) await this.endStep();
+  }
+
+  outsideAfterStep(): Group | null {
+    const after = [...(this.outside?.changes.values() ?? [])].filter(
+      (change) => this.step?.group.changes.has(change.path) || this.mayBeSteps(change),
+    );
+    return after.length
+      ? { ...this.outside!, changes: new Map(after.map((change) => [change.path, change])) }
+      : null;
+  }
+
+  /** A change to a held file comes after what holds it, and a save not claimed yet waits for its claim. */
+  async commitOutsideBefore(): Promise<void> {
+    const { outside } = this;
+    const held = (path: string) =>
+      [this.step, this.claimed].some((open) => open?.group.changes.has(path));
+    const others = [...(outside?.changes.values() ?? [])].filter(
+      (change) =>
+        !held(change.path) && !this.claimsAsked.has(change.path) && !this.mayBeSteps(change),
+    );
+    if (!outside || !others.length) return;
+    const before = { ...this.newGroup(OUTSIDE, OUTSIDE_LABEL), startedAt: outside.startedAt };
+    for (const change of others) before.changes.set(change.path, change);
+    for (const { path } of others) outside.changes.delete(path);
+    await this.commit(before);
+  }
+
   outsideGroup(): Group {
     const { quietMs = 2000, maxGroupMs = 30_000 } = this.options;
     const closeIn = (ms: number) => {
-      const timer = setTimeout(() => this.background(() => this.commitOutside()), ms);
+      const timer = setTimeout(() => this.background(() => this.commitQuietly()), ms);
       timer.unref?.();
       return timer;
     };
@@ -1911,6 +2057,16 @@ class Engine {
 
   newGroup(who: HistoryWho, label: string): Group {
     return { id: randomUUID(), who, label, startedAt: this.now(), changes: new Map() };
+  }
+
+  async commitQuietly(): Promise<void> {
+    if (!this.step) return this.commitOutside();
+    await this.commitOutsideBefore();
+    const left = [...(this.outside?.changes.values() ?? [])];
+    clearTimeout(this.quietTimer);
+    clearTimeout(this.maxTimer);
+    this.outside = null;
+    for (const change of left) this.outsideGroup().changes.set(change.path, change);
   }
 
   async commitOutside(): Promise<void> {
@@ -1942,27 +2098,37 @@ class Engine {
     await this.forgetUntouched(group);
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
+    await this.endStepBefore([...group.changes.values()], group);
     const pending = this.pendingEntry(group);
     const endedAt = Math.max(
       pending.endedAt,
       Math.min(this.log.entries.at(-1)?.endedAt ?? 0, this.now()),
     );
     const entry = keepTargetsOfItsFiles({ ...pending, endedAt, ...extra });
-    this.log.entries.push(entry);
-    try {
-      this.persistLog({ type: "entry", entry });
-    } catch (error) {
-      this.log.entries.pop();
-      throw error;
-    }
-    for (const listener of this.listeners) listener(entry);
-    for (const change of group.changes.values()) {
-      const walked = new Set<string>();
-      this.overwrittenBy(change, undefined, walked);
-      this.forgetOverwritten(change.path, walked);
-    }
-    await this.keepWithinBudget();
+    this.owed.push(entry);
+    await this.fileOwed();
     return entry;
+  }
+
+  /** Oldest first. What a full disk refuses stays owed: its caller let go of it, and hears so as its task ends. */
+  async fileOwed(): Promise<void> {
+    for (let entry = this.owed[0]; entry; entry = this.owed[0]) {
+      this.log.entries.push(entry);
+      try {
+        this.persistLog({ type: "entry", entry });
+      } catch (error) {
+        this.log.entries.pop();
+        this.refused ??= { error };
+        return;
+      }
+      this.owed.shift();
+      for (const listener of this.listeners) listener(entry);
+      for (const change of entry.files) {
+        const walked = new Set<string>();
+        this.overwrittenBy(change, undefined, walked);
+        this.forgetOverwritten(change.path, walked);
+      }
+    }
   }
 
   keptReplacedHashes(): string[] {
@@ -2001,10 +2167,11 @@ class Engine {
 
   /** Hashes only pending changes point at yet, such as a claim's stored cut. */
   pendingHashes(): string[] {
-    const changes = [...this.windows, this.outside, this.claimed?.group].flatMap((group) => [
+    const held = [this.outside, this.claimed?.group, this.step?.group];
+    const changes = [...this.windows, ...held].flatMap((group) => [
       ...(group?.changes.values() ?? []),
     ]);
-    return changes
+    return [...changes, ...this.owed.flatMap(({ files }) => files)]
       .flatMap((change) => [change.before, change.after])
       .filter((hash): hash is string => hash !== null);
   }
@@ -2013,7 +2180,15 @@ class Engine {
   async settle(whileWriting: WhileWriting = "read"): Promise<void> {
     await this.sweep("every", Infinity, "all", whileWriting);
     await this.commitClaim();
+    await this.endStep();
     await this.commitPending();
+  }
+
+  async settleBeforeWindow(): Promise<void> {
+    if (!this.step) return this.settle();
+    await this.sweep("every", Infinity, "all", "read");
+    await this.commitClaim();
+    await this.commitPendingUnasked();
   }
 
   /** A watcher saw a write: one sweep per burst takes it in (a deleted folder is reported by its name alone). */
@@ -2114,7 +2289,7 @@ class Engine {
   ): Promise<HistoryWindow> {
     return this.queue(async () => {
       // Writes before the window opened are not this writer's, and are logged before it.
-      await this.settle();
+      await this.settleBeforeWindow();
       const at = this.now();
       if (exclusive) {
         const blocking = this.windows.find(
@@ -2125,6 +2300,7 @@ class Engine {
         for (const open of [...this.windows])
           if (!takesWrite(open, { at }) || sameWho(open.who, who)) await this.endWindow(open);
       }
+      this.throwRefused(); // its caller could never close it
       const window = { ...this.newGroup(who, label), idleMs };
       this.windows.push(window);
       this.touch(window, { at: this.now() });
@@ -2166,12 +2342,20 @@ class Engine {
     return this.endWindow(window);
   }
 
+  leaveToStep(window: Group): void {
+    for (const change of [...window.changes.values()].filter((own) => this.mayBeSteps(own))) {
+      window.changes.delete(change.path);
+      addChange(this.outsideGroup(), change.path, change.before, change.after);
+    }
+  }
+
   /** Commits an open window once; ending it again returns the entry it became. */
   async endWindow(window: Group): Promise<HistoryEntry | null> {
     if (!this.windows.includes(window)) return window.entry ?? null;
     clearTimeout(window.idleTimer);
     await this.commitClaim();
     this.windows = this.windows.filter((open) => open !== window);
+    this.leaveToStep(window);
     window.entry = (await this.commit(window)) ?? window.entry ?? null;
     return window.entry;
   }
@@ -2180,8 +2364,10 @@ class Engine {
   async settleAll(whileWriting: WhileWriting = "read"): Promise<void> {
     await this.sweep(new Set(), Infinity, "all", whileWriting);
     await this.commitClaim();
+    await this.endStep();
     for (const window of [...this.windows]) await this.endWindow(window);
     await this.commitOutside();
+    await this.fileOwed();
   }
 
   /** Writes `target` (path to hash, null deletes) as one entry of `who`'s. */
@@ -2377,7 +2563,13 @@ class Engine {
     // An outside change has no known author, so it is everyone's; a step commits it after the held claim.
     const mine = (author: HistoryWho) => sameWho(author, who) || sameWho(author, OUTSIDE);
     const writes = (paths: Iterable<string>) => [...paths].some(this.studioWouldWrite);
-    const pending = [...[...this.windows].reverse(), this.outside, this.claimed?.group].find(
+    const pending = [
+      ...[...this.windows].reverse(),
+      this.step ? this.outsideAfterStep() : this.outside,
+      this.step?.group,
+      this.outside,
+      this.claimed?.group,
+    ].find(
       (group) =>
         group && writes([...group.changes.keys(), ...(group.wentAheadOf ?? [])]) && mine(group.who),
     );
@@ -2445,6 +2637,8 @@ class Engine {
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
     return this.queue(async () => {
       await this.settle("leave");
+      await this.fileOwed();
+      this.throwRefused(); // or it would take back an older edit than the one refused
       this.writeToken = writeToken;
       try {
         return await task();
@@ -2664,6 +2858,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
     await engine.queue(async () => {
       await engine.start();
+      engine.throwRefused();
       engine.hearWrites();
     });
     const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {
