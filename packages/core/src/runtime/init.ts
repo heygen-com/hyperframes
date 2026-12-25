@@ -54,6 +54,7 @@ import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek, HELD_VIDEO_ATTR } from "./previewSeek";
 import {
   copyLeavingPicture,
+  hasDecodedVideoFrame,
   createPausedVideoFrames,
   createPausedPictures,
   createRevealBacking,
@@ -3971,7 +3972,7 @@ export function initSandboxRuntimeModular(): void {
       }
       if (!isVisibleNow && isVideoElement(rawNode) && visibilityDecided.get(rawNode)) {
         prepareOnceHidingIsPainted(rawNode);
-        if (clock.isPlaying() && (coversCuts() || nextPictureIsLate(currentTime)))
+        if (clock.isPlaying() && (coversCuts() || (nextIsLate ??= nextPictureIsLate(currentTime))))
           leftByPlayback.push(copyLeavingPicture(rawNode));
       }
       visibilityDecided.set(rawNode, isVisibleNow);
@@ -4074,6 +4075,7 @@ export function initSandboxRuntimeModular(): void {
   runtimeCleanupCallbacks.push(revealBacking.clear);
   let revealedByPlayback: HTMLVideoElement[] = [];
   let leftByPlayback: (ReleasePicture | null)[] = [];
+  let nextIsLate: boolean | undefined;
   const playsInThePlayer = () =>
     playerFrame &&
     !studioPreview &&
@@ -4083,7 +4085,10 @@ export function initSandboxRuntimeModular(): void {
   const nextPictureIsLate = (time: number) =>
     playsInThePlayer() &&
     previewVideoClipsAt(time).some(
-      ({ el }) => el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA && !el.error,
+      ({ el }) =>
+        isVideoElement(el) &&
+        !el.error &&
+        (el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !hasDecodedVideoFrame(el)),
     );
 
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
@@ -4099,6 +4104,7 @@ export function initSandboxRuntimeModular(): void {
     withTimingResolver(() => {
       revealedByPlayback = [];
       leftByPlayback = [];
+      nextIsLate = undefined;
       applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds);
       revealBacking.sync();
       const left = leftByPlayback.filter((release) => release !== null);

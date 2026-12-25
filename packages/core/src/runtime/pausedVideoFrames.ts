@@ -93,6 +93,7 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
 }
 
 const reportsReadyBeforeDecodingAFrame = isChromium;
+const reportsPaintedAFrameEarly = isChromium;
 
 export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
   if (!reportsReadyBeforeDecodingAFrame() || !hasFrame(video)) return true;
@@ -373,18 +374,27 @@ export function createRevealBacking(longestPausedWaitMs: number, filmWaits: () =
       else release();
     };
     let dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+    const waitsForData = () => videos.some((video) => !hasFrame(video) && !video.error);
+    const releaseUnlessDataWentAgain = () => {
+      paintCap = undefined;
+      if (!(filmWaits() && waitsForData())) release();
+    };
     const startPaintCap = () => {
-      paintCap ??= wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+      paintCap ??= wallSetTimeout(releaseUnlessDataWentAgain, REVEAL_BACKING_CAP_MS);
     };
     const capOnceNoneWaitsForData = () => {
-      if (videos.every((video) => hasFrame(video) || video.error)) startPaintCap();
+      if (!waitsForData()) startPaintCap();
     };
     uncover = release;
     filmRunsOn = startPaintCap;
     for (const video of videos) {
       const painted = () => {
         unpainted.delete(video);
-        if (unpainted.size === 0) rafId = requestAnimationFrame(release);
+        if (unpainted.size > 0) return;
+        rafId = requestAnimationFrame(() => {
+          if (reportsPaintedAFrameEarly()) rafId = requestAnimationFrame(release);
+          else release();
+        });
       };
       unpainted.set(video, video.requestVideoFrameCallback?.(painted));
       for (const type of ["loadeddata", "seeked", "canplay", "error"] as const)
