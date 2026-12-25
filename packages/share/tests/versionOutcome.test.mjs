@@ -180,3 +180,14 @@ test("a body the host cannot extend is a failed outcome without an attempt", asy
   });
   assert.deepEqual(heard, [{ status: "failed", reason: "other", bytes: undefined }]);
 });
+
+test("a version whose state cannot be saved is a failed outcome without an attempt", async (t) => {
+  const { heard } = await (
+    await project(t)
+  )({
+    extendExportBody: async (_, { projectPath }) => {
+      await mkdir(join(projectPath, ".hyperframes/review-export.json/x"), { recursive: true });
+    },
+  });
+  assert.deepEqual(heard, [{ status: "failed", reason: "other", bytes: undefined }]);
+});

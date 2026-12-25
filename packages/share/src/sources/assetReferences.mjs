@@ -51,12 +51,15 @@ function cssReferences(source, base, add, context) {
   });
 }
 
-/** All `src` lines of one `@font-face` are alternatives of each other.
+/** A browser takes the last `src` line of a font, so no file of an earlier one is missed.
  * @param {WeakMap<object, Alternatives>} fonts @param {import("css-tree").WalkContext} at */
 function fontSources(fonts, { atrule, declaration }) {
   if (atrule?.name.toLowerCase() !== "font-face" || !declaration || !isSrc(declaration)) return;
-  if (!fonts.has(atrule)) fonts.set(atrule, {});
-  return fonts.get(atrule);
+  if (!fonts.has(declaration)) {
+    const last = atrule.block?.children.toArray().filter(isSrc).at(-1);
+    fonts.set(declaration, { satisfied: declaration !== last });
+  }
+  return fonts.get(declaration);
 }
 
 /** A bare string names a file in `@import` and in `image-set()`.

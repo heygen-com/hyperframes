@@ -227,7 +227,7 @@ test("a host adds roots, more files to read, and sees each source read", async (
   });
   assert.deepEqual([...(await graph.deps()).needed], ["index.html"]);
   const { needed, missing } = await graph.deps({
-    roots: ["extra.html", "gone.html"],
+    roots: new Set(["extra.html", "gone.html"]).values(),
     inspectSource: (path) => path === "notes.txt",
     observe: (path) => seen.push(path),
   });
@@ -236,10 +236,10 @@ test("a host adds roots, more files to read, and sees each source read", async (
   assert.deepEqual(seen.sort(), ["extra.html", "index.html", "notes.txt"]);
 });
 
-test("two src lines of one font are alternatives, as older pages write them", async () => {
+test("only the last src line of a font can miss a file", async () => {
   const graph = sourceGraph({
     "index.html":
-      '<style>@font-face{font-family:a;src:url(a.eot);src:url("a.eot?#iefix"),url(a.woff)}@font-face{font-family:b;src:url(b.woff)}</style>',
+      '<style>@font-face{font-family:a;src:url(a.eot);src:url("a.eot?#iefix"),url(a.woff)}@font-face{font-family:b;src:url(a.woff);src:url(b.woff)}</style>',
     "a.woff": "a",
   });
   const { needed, missing } = await graph.deps();

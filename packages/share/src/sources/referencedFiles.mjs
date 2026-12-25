@@ -315,9 +315,9 @@ function visitKey({ path, documentUrl, mount, pageBase }) {
   return scriptPath.test(path) ? JSON.stringify([path, documentUrl.href]) : path;
 }
 
-/** The sources still to read; every file reached lands in `needed`.
- * @param {ReadonlyMap<string, Found>} files @param {Set<string>} needed @param {DiscoveryOptions} [options] */
-function sourceQueue(files, needed, options) {
+/** The sources still to read; every file reached lands in `needed`, a root that is not there in `missing`.
+ * @param {Pick<Graph, "files"|"missing">} graph @param {Set<string>} needed @param {DiscoveryOptions} [options] */
+function sourceQueue({ files, missing }, needed, options) {
   const requiredSources = new Set();
   const optionalSources = new Set();
   /** @type {Visit[]} */
@@ -335,17 +335,15 @@ function sourceQueue(files, needed, options) {
     pending.push({ ...target, file });
   };
   const roots = new Set(options?.roots);
-  roots.delete("index.html");
-  for (const path of roots) enqueue({ path, documentUrl: urlOf(path), required: true });
   // Last in, first read: every nested mount then sees the host document's preview base.
-  enqueue({ path: "index.html", documentUrl: entryUrl, required: true });
+  roots.delete("index.html");
+  roots.add("index.html");
+  for (const path of roots) {
+    if (!files.has(path)) missing?.add(path);
+    const documentUrl = path === "index.html" ? entryUrl : urlOf(path);
+    enqueue({ path, documentUrl, required: true });
+  }
   return { pending, enqueue };
-}
-
-/** @param {Pick<Walk, "files">} walk @param {DiscoveryOptions} options */
-function absentRoots({ files }, { roots }) {
-  const present = new Set(files.map(({ path }) => path));
-  return ["index.html", ...roots].filter((path) => !present.has(path));
 }
 
 /** @param {string} root @param {Pick<Walk, "files"|"directoryEntries">} walk
@@ -354,7 +352,7 @@ export async function compositionDependencies(root, walk, openListed, options) {
   /** @type {Map<string, string>} */
   const hashes = new Map();
   /** @type {Set<string>} */
-  const missing = new Set(options && absentRoots(walk, options));
+  const missing = new Set();
   /** @type {{path: string, problem: "changed"|"unreadable"}[]} */
   const problems = [];
   let opaque = false;
@@ -368,7 +366,7 @@ export async function compositionDependencies(root, walk, openListed, options) {
     previewBase: entryUrl,
     missing: options && missing,
   };
-  const { pending, enqueue } = sourceQueue(graph.files, needed, options);
+  const { pending, enqueue } = sourceQueue(graph, needed, options);
   const referencesFor = referenceReader(root, openListed, hashes, options);
 
   for (let visit = pending.pop(); visit; visit = pending.pop()) {
