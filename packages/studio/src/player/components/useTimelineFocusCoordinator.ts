@@ -1,3 +1,4 @@
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import type { TimelineElement } from "../store/playerStore";
 import { usePlayerStore } from "../store/playerStore";
@@ -62,7 +63,8 @@ function followFocus(): void {
   following = true;
   document.addEventListener("focusin", ({ target }) => {
     const own = `[data-timeline-scroll-viewport], ${TIMELINE_BUTTON}`;
-    timelineHadFocus = target instanceof Element && target.closest(own) !== null;
+    timelineHadFocus =
+      target instanceof Element && target.closest(own) !== null && !isTypingTarget(target);
   });
 }
 

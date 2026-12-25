@@ -318,7 +318,7 @@ describe("useTimelineFocusCoordinator", () => {
   const put = (markup: string) => {
     const holder = document.body.appendChild(document.createElement("div"));
     holder.innerHTML = markup;
-    holder.querySelector<HTMLElement>("button, textarea, [data-timeline-focus-id]")!.focus();
+    holder.querySelector<HTMLElement>("button, input, textarea, [data-timeline-focus-id]")!.focus();
     return holder;
   };
   const lastFocus = {
@@ -327,6 +327,10 @@ describe("useTimelineFocusCoordinator", () => {
     "in the clip's menu, gone with it": {
       focus: () => put('<div role="menu" data-timeline-controls><button></button></div>').remove(),
       own: true,
+    },
+    "in the timeline's own field, gone with it": {
+      focus: () => put("<div data-timeline-scroll-viewport><input></div>").remove(),
+      own: false,
     },
     "in a field": { focus: () => void put("<textarea></textarea>"), own: false },
     "in a card's field, gone with it": {
