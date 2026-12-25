@@ -3775,8 +3775,7 @@ export function initSandboxRuntimeModular(): void {
     if (claimed) parentMuted.add(el);
     return claimed;
   };
-  // The clips on screen take the line first, wherever they stand in the page: these run after them, the arms before
-  // the decisions, so a clip that changes its armer in one pass is kept.
+  // These run after the clips on screen; the arms first, so a clip that changes its armer in one pass is kept.
   const armAfterThoseOnScreen: HTMLMediaElement[] = [];
   const decideAfterThoseOnScreen: (() => void)[] = [];
   const preloadNearPlayhead = (
@@ -4100,7 +4099,6 @@ export function initSandboxRuntimeModular(): void {
           !isVisibleNow &&
           (armedBy.has(rawNode) || (stays && mediaNearPlayhead.get(rawNode) !== true));
         if (asksForTheLine && isChromium()) {
-          // Off screen, it holds no other clip's arm any more, whichever of the two is decided first.
           armedFrom.delete(rawNode);
           decideAfterThoseOnScreen.push(decide);
         } else decide();
