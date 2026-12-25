@@ -89,13 +89,16 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
     expect(whole.warnings.some((w) => w.includes("covers the whole frame"))).toBe(true);
   });
 
-  it("judges each drawn element inside a regenerated region by itself, not by what is behind it", async () => {
+  it("passes a drawn element inside a regenerated region by itself, not by what is behind it", async () => {
     const drawn = `${md}Drawn: 118, 108, 42, 28\n`;
     const good = (await judge(right, drawn, "drawn-right")).segments![0]!;
     expect(good.pass).toBe(true);
     expect(good.drawn?.[0]).toMatchObject({ id: "S01.D1", box: [118, 108, 42, 28], pass: true });
     expect(good.scored).toContain("1 drawn elements, each scored by itself");
-    const bad = await judge(off, drawn, "drawn-off");
+  });
+
+  it("fails a drawn element that is out of place inside a regenerated region", async () => {
+    const bad = await judge(off, `${md}Drawn: 118, 108, 42, 28\n`, "drawn-off");
     expect(bad.segments?.[0]?.pass).toBe(false);
     expect(bad.segments?.[0]?.drawn?.[0]?.pass).toBe(false);
   });
