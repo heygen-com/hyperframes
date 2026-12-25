@@ -11,6 +11,7 @@ import {
   isAbsolute as nodeIsAbsolute,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shownFile } from "@hyperframes/engine";
 import { isPrivateFileUnder, isSafePath, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import {
   type LeftOutReason,
@@ -94,7 +95,7 @@ export function outsideAssetRefusal(
 }
 
 export const leftOutOfRender = (file: string, reference: string, reason: LeftOutReason): string =>
-  leftOutWarning(file, reference, reason, "render");
+  leftOutWarning(file, shownFile(reference), reason, "render");
 
 /** True, after a warning, when a trusted local render must not serve or copy `path`, a project file that leads outside. */
 export function refusesOutsideLink(
@@ -106,7 +107,7 @@ export function refusesOutsideLink(
   const refusal = outsideAssetRefusal(projectDir, path, policy);
   if (!refusal) return false;
   const file = nodeRelative(projectDir, path).split(sep).join("/");
-  warn(leftOutOfRender(file, realFilePath(path), refusal));
+  warn(leftOutOfRender(shownFile(file), realFilePath(path), refusal));
   return true;
 }
 

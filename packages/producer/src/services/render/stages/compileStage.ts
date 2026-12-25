@@ -39,7 +39,13 @@ import { requireOutputDimensions } from "../outputDimensions.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { escapesAssetRoot } from "../../../utils/paths.js";
-import { privateCacheRoot, type ChromaSubsampling, type EngineConfig } from "@hyperframes/engine";
+import {
+  privateCacheRoot,
+  shownFile,
+  withOwnerPaths,
+  type ChromaSubsampling,
+  type EngineConfig,
+} from "@hyperframes/engine";
 import { suggestMatchingPreset, type CanvasResolution } from "@hyperframes/core";
 import { extractStandaloneEntryFromIndex, isTemplateEntry } from "@hyperframes/core/compiler";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
@@ -180,8 +186,10 @@ export function resolveEntryHtmlPath(input: {
   const { projectDir, workDir, entryFile, log } = input;
   const readEntry = (path: string) => {
     if (escapesAssetRoot(path, input.assetRoot)) {
-      throw new Error(
-        `Entry file "${relative(projectDir, path)}" leads outside the project folder`,
+      const file = relative(projectDir, path);
+      throw withOwnerPaths(
+        new Error(`Entry file "${shownFile(file)}" leads outside the project folder`),
+        [file],
       );
     }
     assertCompositionFileSize(path, relative(projectDir, path));
@@ -193,8 +201,11 @@ export function resolveEntryHtmlPath(input: {
 
   const projectIndexPath = join(projectDir, "index.html");
   if (!existsSync(projectIndexPath)) {
-    throw new Error(
-      `Template entry file "${entryFile}" requires a project index.html to extract its render shell.`,
+    throw withOwnerPaths(
+      new Error(
+        `Template entry file "${shownFile(entryFile)}" requires a project index.html to extract its render shell.`,
+      ),
+      [entryFile],
     );
   }
   const standaloneHtml = extractStandaloneEntryFromIndex(
@@ -203,13 +214,18 @@ export function resolveEntryHtmlPath(input: {
     rawEntry,
   );
   if (!standaloneHtml) {
-    throw new Error(
-      `Entry file "${entryFile}" is not mounted from index.html via data-composition-src, so it cannot be rendered independently.`,
+    throw withOwnerPaths(
+      new Error(
+        `Entry file "${shownFile(entryFile)}" is not mounted from index.html via data-composition-src, so it cannot be rendered independently.`,
+      ),
+      [entryFile],
     );
   }
   const wrapperPath = join(workDir, "standalone-entry.html");
   writeFileSync(wrapperPath, standaloneHtml, "utf-8");
-  log.info("Extracted standalone entry from index.html host context", { entryFile });
+  log.info("Extracted standalone entry from index.html host context", {
+    entryFile: shownFile(entryFile),
+  });
   return wrapperPath;
 }
 
@@ -355,7 +371,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   writeCompiledArtifacts(compiled, workDir, Boolean(job.config.debug));
 
   log.info("Compiled composition metadata", {
-    entryFile,
+    entryFile: shownFile(entryFile),
     staticDuration: compiled.staticDuration,
     width: compiled.width,
     height: compiled.height,

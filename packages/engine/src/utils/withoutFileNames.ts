@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
+import { DEFAULT_CONFIG, fileNamesInErrorsFromEnv, type EngineConfig } from "../config.js";
 
 /** To whitespace or a character a URL always escapes: brackets and single quotes can be part of a file's name. */
 const URL_IN_TEXT = /\b(?:https?|file):\/\/[^\s"<>`]+/gi;
@@ -39,6 +39,20 @@ export const urlsIn = (text: string): string[] =>
 /** Page text as an error may show it: without file names when the host turned them off. */
 export const pageText = (config: Partial<EngineConfig> | undefined, text: string): string =>
   (config?.fileNamesInErrors ?? DEFAULT_CONFIG.fileNamesInErrors) ? text : withoutFileNames(text);
+
+/** Text from before the page opens as a message may show it: without file names when this machine turned them off. */
+export const shownText = (text: string): string =>
+  fileNamesInErrorsFromEnv() ? text : withoutFileNames(text);
+
+/**
+ * A file's path or address as a message from before the page opens may show it: only its extension when this machine turned
+ * file names off. `index.html` stays, as every project has one.
+ */
+export function shownFile(file: string): string {
+  if (fileNamesInErrorsFromEnv() || file === "index.html") return file;
+  if (/^(?:https?|file):\/\//i.test(file)) return withoutFileNames(file);
+  return `…${SHOWN_END.exec(`/${file.replace(/[?#].*/, "")}`)?.[0] ?? ""}`;
+}
 
 export function withoutFileNamesDeep(value: unknown): unknown {
   if (typeof value === "string") return withoutFileNames(value);

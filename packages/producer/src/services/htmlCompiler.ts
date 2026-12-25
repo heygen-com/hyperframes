@@ -144,6 +144,9 @@ import {
   probeMediaProfile,
   resolveRestrictPageNetwork,
   RENDER_FOLDERS,
+  shownFile,
+  shownText,
+  withOwnerPaths,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -262,7 +265,7 @@ class EmptyCompositionError extends Error {
   readonly problems: ReadonlyArray<{ srcPath: string; detail: string }>;
 
   constructor(problems: ReadonlyArray<{ srcPath: string; detail: string }>) {
-    const lines = problems.map((p) => `  - ${p.srcPath}: ${p.detail}`);
+    const lines = problems.map((p) => `  - ${shownFile(p.srcPath)}: ${p.detail}`);
     super(
       `${problems.length} composition file${problems.length === 1 ? "" : "s"} referenced by ` +
         `data-composition-src cannot be rendered:\n${lines.join("\n")}\n\n` +
@@ -271,7 +274,11 @@ class EmptyCompositionError extends Error {
         "step is still running, wait for it to finish before referencing the file.",
     );
     this.name = "EmptyCompositionError";
-    this.problems = problems;
+    this.problems = problems.map((p) => ({ ...p, srcPath: shownFile(p.srcPath) }));
+    withOwnerPaths(
+      this,
+      problems.map((p) => p.srcPath),
+    );
   }
 }
 
@@ -884,7 +891,8 @@ async function resolveMediaDuration(
       return error;
     const originalMessage = error instanceof Error ? error.message : String(error);
     const safeSrc = redactTelemetryString(src);
-    const wrapped = new Error(`${originalMessage} [src=${safeSrc}]`);
+    const wrapped = new Error(`${originalMessage} [src=${shownFile(safeSrc)}]`);
+    if (projectPath) withOwnerPaths(wrapped, [src]);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
     return wrapped;
   };
@@ -929,7 +937,7 @@ async function resolveMediaDuration(
     if (tagName !== "video") {
       if (outcome.error instanceof NotMediaPayloadError) {
         log?.warn(
-          `[compile] Audio "${elementIdentity}" (${redactUrlQueryStrings(src)}) is a text document, not a media ` +
+          `[compile] Audio "${elementIdentity}" (${shownFile(redactUrlQueryStrings(src))}) is a text document, not a media ` +
             "file, so the element is dropped from the render. Point it at a rendered media file.",
         );
       }
@@ -1057,7 +1065,7 @@ async function compileHtmlFile(
       // ponytail: top-level only — sub-composition audio still gets clamped;
       // thread `log` through parseSubCompositions to warn for it too.
       log?.warn(
-        `[compile] Audio "${r.id}" (${redactUrlQueryStrings(r.src)}) is ${r.maxDuration.toFixed(2)}s but its ` +
+        `[compile] Audio "${r.id}" (${shownFile(redactUrlQueryStrings(r.src))}) is ${r.maxDuration.toFixed(2)}s but its ` +
           `data-duration is ${r.duration.toFixed(2)}s, so the slot is shortened to the media ` +
           `length. Set data-duration to ~${r.maxDuration.toFixed(2)}s, trim data-media-start, ` +
           `or use a longer/looping source if that isn't intended.`,
@@ -1520,7 +1528,7 @@ function inlineSubCompositions(
         // check and this later inline step (e.g. a concurrent scene-writer).
         console.warn(
           terminalText(
-            `[Compiler] Skipping sub-composition "${srcPath}": ${reason ?? "the file is missing or empty"}.`,
+            `[Compiler] Skipping sub-composition "${shownFile(srcPath)}": ${reason ?? "the file is missing or empty"}.`,
           ),
         );
       },
@@ -1881,8 +1889,10 @@ export async function inlineExternalScripts(
             const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
             if (!standIn) throw error;
             defaultLogger.warn(
-              redactUrlQueryStrings(
-                `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              shownText(
+                redactUrlQueryStrings(
+                  `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+                ),
               ),
             );
             return standIn;
@@ -1930,16 +1940,20 @@ export async function inlineExternalScripts(
       }
       inlineScript.textContent = `/* inlined: ${src} */\n${safeText}\n//# sourceURL=${new URL(src).href}\n`;
       el.replaceWith(inlineScript);
-      defaultLogger.debug(`[Compiler] Inlined CDN script: ${redactUrlQueryStrings(src)}`);
+      defaultLogger.debug(
+        `[Compiler] Inlined CDN script: ${shownFile(redactUrlQueryStrings(src))}`,
+      );
     } else {
       // A verified mismatch must never fall back to an executable external tag:
       // browser support for integrity metadata (including casing) can differ.
       if (download.reason instanceof ScriptIntegrityError) throw download.reason;
       defaultLogger.warn(
-        redactUrlQueryStrings(
-          `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
-            `The render may fail if this script is required (e.g. GSAP). ` +
-            `Consider bundling it locally in your project.`,
+        shownText(
+          redactUrlQueryStrings(
+            `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
+              `The render may fail if this script is required (e.g. GSAP). ` +
+              `Consider bundling it locally in your project.`,
+          ),
         ),
       );
     }
@@ -1977,7 +1991,8 @@ export function collectExternalAssets(
     if (!onShare && !existsSync(absPath)) return null;
     const refusal = onShare ? "network_share" : outsideAssetRefusal(absProjectDir, absPath, policy);
     if (refusal) {
-      if (!leftOut.has(trimmed)) log.warn(`[Compiler] ${leftOutOfRender(file, trimmed, refusal)}`);
+      if (!leftOut.has(trimmed))
+        log.warn(`[Compiler] ${leftOutOfRender(shownFile(file), trimmed, refusal)}`);
       leftOut.add(trimmed);
       return null;
     }
@@ -2546,7 +2561,7 @@ async function localFontDataUri(
     if (font.kind === "file-backed") {
       dataUriByAbsolutePath.set(absPath, undefined);
       defaultLogger.debug(
-        `[Compiler] Kept large local font file-backed: ${localPath} (> ${(MAX_LOCAL_FONT_DATA_URI_BYTES / 1024 / 1024).toFixed(1)} MB)`,
+        `[Compiler] Kept large local font file-backed: ${shownFile(localPath)} (> ${(MAX_LOCAL_FONT_DATA_URI_BYTES / 1024 / 1024).toFixed(1)} MB)`,
       );
       return undefined;
     }
@@ -2554,16 +2569,15 @@ async function localFontDataUri(
     const dataUri = await fontToDataUri(font.buffer, ext, { compressToWoff2: false });
     dataUriByAbsolutePath.set(absPath, dataUri);
     defaultLogger.debug(
-      `[Compiler] Embedded local font file: ${localPath} (${(font.buffer.length / 1024).toFixed(0)} KB → data URI)`,
+      `[Compiler] Embedded local font file: ${shownFile(localPath)} (${(font.buffer.length / 1024).toFixed(0)} KB → data URI)`,
     );
     return dataUri;
   } catch (error) {
     // Keep the original path: a font that cannot be read must not fail the render, but say why
     // it renders in a fallback typeface.
+    const reason = error instanceof Error ? error.message : String(error);
     defaultLogger.warn(
-      `[Compiler] Could not embed local font ${localPath}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `[Compiler] Could not embed local font ${shownFile(localPath)}: ${reason.replaceAll(absPath, shownFile(absPath))}`,
     );
     return undefined;
   }
@@ -2593,7 +2607,7 @@ async function embedLocalFontFaces(
     if (warned) return;
     warned = true;
     log.warn(
-      `[Compiler] Kept local font ${localPath} file-backed: the page reached its inline size limit`,
+      `[Compiler] Kept local font ${shownFile(localPath)} file-backed: the page reached its inline size limit`,
     );
   };
   // The fonts read here are kept until every copy is placed, so together they fit the budget's room.
@@ -3131,7 +3145,7 @@ async function compileWithAssets(
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(
-          `[Compiler] WARNING: Video "${video.id}" (${video.src}) has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
+          `[Compiler] WARNING: Video "${video.id}" (${shownFile(video.src)}) has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
             `Long GOPs can make preview seeking slower; rendering is unaffected. If preview seeking is slow, re-encode with: ${reencode}`,
         );
       }
@@ -3139,7 +3153,7 @@ async function compileWithAssets(
         // defaultLogger (stderr), not console.info (stdout) — matches the sibling
         // warning above; a stdout line here corrupts `check --json` / `validate --json`.
         defaultLogger.warn(
-          `[Compiler] Video "${video.id}" (${video.src}) is variable frame rate (VFR); ` +
+          `[Compiler] Video "${video.id}" (${shownFile(video.src)}) is variable frame rate (VFR); ` +
             `the engine will normalize it to CFR before frame extraction. ` +
             `If rendering feels slow on this video, pre-encode once with: ${reencode}`,
         );

@@ -21,6 +21,8 @@ import {
   runFfprobe,
   urlInputArgs,
   RENDER_FOLDERS,
+  shownFile,
+  withOwnerPaths,
 } from "@hyperframes/engine";
 import { readHeifPrimaryRotation } from "./heifRotation.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
@@ -275,6 +277,8 @@ interface ImageSource {
   path: string | null;
   bytes: Buffer;
   label: string;
+  /** The file as the page names it, for the owner. */
+  file?: string;
 }
 
 function resolveImageSource(
@@ -291,7 +295,8 @@ function resolveImageSource(
   const path = resolveLocalImageSourcePath(src, options);
   const head = path ? readHead(path) : null;
   if (!path || !head || !isHeifBytes(head)) return null;
-  return { path, bytes: readFileSync(path), label: `"${splitUrlSuffix(src).basePath}"` };
+  const file = splitUrlSuffix(src).basePath;
+  return { path, bytes: readFileSync(path), label: `"${shownFile(file)}"`, file };
 }
 
 function isUsableFile(path: string): boolean {
@@ -331,14 +336,18 @@ async function ensurePreparedJpeg(
       renameWithRetry(tmpPath, cachePath);
     } catch (error) {
       if (options.signal?.aborted) throw abortError();
-      const reason = error instanceof Error ? error.message : String(error);
-      throw TOOL_FAILURE_RE.test(reason)
-        ? new HeifToolUnavailableError(source.label, reason)
-        : new HeifImageConversionError(
-            source.label,
-            reason,
-            error instanceof HeifConversionInterrupted,
-          );
+      const said = error instanceof Error ? error.message : String(error);
+      const reason = said.replaceAll(inputPath, shownFile(inputPath));
+      throw withOwnerPaths(
+        TOOL_FAILURE_RE.test(reason)
+          ? new HeifToolUnavailableError(source.label, reason)
+          : new HeifImageConversionError(
+              source.label,
+              reason,
+              error instanceof HeifConversionInterrupted,
+            ),
+        source.file ? [source.file] : [],
+      );
     } finally {
       rmSync(tmpPath, { force: true });
       rmSync(inlinePath, { force: true });

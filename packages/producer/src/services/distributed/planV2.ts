@@ -2,6 +2,7 @@ import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
   type ReferenceBackgroundResult,
+  shownFile,
 } from "@hyperframes/engine";
 /**
  * Content-addressed distributed plan transport.
@@ -977,7 +978,7 @@ function parsePlanV2Manifest(value: unknown): Readonly<PlanV2Manifest> {
   const paths = new Set<string>();
   for (const artifact of artifacts) {
     if (paths.has(artifact.path))
-      throw new PlanV2IntegrityError(`duplicate artifact path: ${artifact.path}`);
+      throw new PlanV2IntegrityError(`duplicate artifact path: ${shownFile(artifact.path)}`);
     paths.add(artifact.path);
   }
   if (!paths.has("plan.json"))
@@ -1059,10 +1060,10 @@ function verifyBlob(planV2Dir: string, artifact: Readonly<PlanV2Artifact>): stri
   }
   const stats = statSync(sourcePath);
   if (!stats.isFile() || stats.size !== artifact.sizeBytes) {
-    throw new PlanV2IntegrityError(`artifact size mismatch for ${artifact.path}`);
+    throw new PlanV2IntegrityError(`artifact size mismatch for ${shownFile(artifact.path)}`);
   }
   if (sha256File(sourcePath) !== artifact.sha256) {
-    throw new PlanV2IntegrityError(`artifact hash mismatch for ${artifact.path}`);
+    throw new PlanV2IntegrityError(`artifact hash mismatch for ${shownFile(artifact.path)}`);
   }
   return sourcePath;
 }
@@ -1150,10 +1151,12 @@ function assertRemoteSources(
     const { url, etag } = isRecord(source) ? source : { url: source };
     const artifact = artifacts.find((candidate) => candidate.path === path);
     if (!artifact || !isPlanV2DeferredSourceArtifact(artifact)) {
-      throw new PlanV2IntegrityError(`remote source is not a selected deferred video: ${path}`);
+      throw new PlanV2IntegrityError(
+        `remote source is not a selected deferred video: ${shownFile(path)}`,
+      );
     }
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) {
-      throw new PlanV2IntegrityError(`remote source for ${path} must be an http(s) URL`);
+      throw new PlanV2IntegrityError(`remote source for ${shownFile(path)} must be an http(s) URL`);
     }
     if (etag !== undefined) assertSourceEtag({ url, etag: etag as string, path });
   }
@@ -1176,10 +1179,14 @@ function verifyMaterializedArtifact(
   if (isLinkedMediaPath(artifact.path))
     linkedMedia.record(path, artifact.path.replace(/^compiled\//, ""));
   if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
-    throw new PlanV2IntegrityError(`materialized artifact missing or truncated: ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `materialized artifact missing or truncated: ${shownFile(artifact.path)}`,
+    );
   }
   if (sha256File(path) !== artifact.sha256) {
-    throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `materialized artifact hash mismatch: ${shownFile(artifact.path)}`,
+    );
   }
 }
 

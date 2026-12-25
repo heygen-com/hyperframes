@@ -15,6 +15,7 @@ import {
   type SourceEtag,
   type StaticDedupMemo,
   withSourceEtags,
+  shownFile,
 } from "@hyperframes/engine";
 import { resolveVideoCaptureBeyondViewport } from "../render/captureBeyondViewport.js";
 import { resolveCaptureJpegQuality } from "../render/captureImageFormat.js";
@@ -247,13 +248,13 @@ export async function extractDeferredVideoFramesForChunk(input: {
     if (!deferred.some((video) => video.deferredRange!.sourcePath === path)) {
       throw new RenderChunkValidationError(
         MISSING_PLAN_ARTIFACT,
-        `[renderChunk] ${path} is read by URL but no deferred video uses it`,
+        `[renderChunk] ${shownFile(path)} is read by URL but no deferred video uses it`,
       );
     }
     // The query carries the URL's signature; keep it out of logs.
     defaultLogger.info("[renderChunk] reading video by URL", {
-      path,
-      url: url.split("?")[0],
+      path: shownFile(path),
+      url: shownFile(url.split("?")[0]!),
     });
     if (etag !== undefined) etags.push({ url, etag, path: path.replace(/^compiled\//, "") });
   }
@@ -276,7 +277,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
         if (remoteUrl === undefined && !existsSync(sourcePath)) {
           throw new RenderChunkValidationError(
             MISSING_PLAN_ARTIFACT,
-            `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${range.sourcePath}`,
+            `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${shownFile(range.sourcePath)}`,
           );
         }
         return sourcePath;
@@ -285,7 +286,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
         new RenderChunkValidationError(
           INVALID_VIDEO_METADATA,
           `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
-            `the plan expected ${video.totalFrames} frames from ${planned.get(video.videoId)!.deferredRange!.sourcePath}.`,
+            `the plan expected ${video.totalFrames} frames from ${shownFile(planned.get(video.videoId)!.deferredRange!.sourcePath)}.`,
         ),
     }),
   );

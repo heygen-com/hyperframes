@@ -31,7 +31,14 @@ export function withOwnerFiles<E extends Error>(
   sources: readonly string[],
   pageOrigin: string,
 ): E {
-  const paths = sources.flatMap((source) => projectPath(source, pageOrigin) ?? []);
+  return withOwnerPaths(
+    error,
+    sources.flatMap((source) => projectPath(source, pageOrigin) ?? []),
+  );
+}
+
+/** The same, for an error from before the page opens, which has the files' project paths. */
+export function withOwnerPaths<E extends Error>(error: E, paths: readonly string[]): E {
   const files = [...new Set(paths)].slice(0, MAX_FILES);
   return Object.defineProperty(error, OWNER_FILES, { value: files });
 }
