@@ -3,7 +3,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness.js";
-const disk = vi.hoisted(() => ({ full: false }));
+const disk = vi.hoisted(() => ({ full: false, historyOnOtherDrive: "", refusedMoves: 0 }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  const rename: typeof real.rename = async (from, to) => {
+    const root = disk.historyOnOtherDrive;
+    if (!root || String(from).startsWith(root) === String(to).startsWith(root))
+      return real.rename(from, to);
+    disk.refusedMoves += 1;
+    throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" });
+  };
+  return { ...real, rename };
+});
 vi.mock("./historyLog", async (original) => {
   const real = await original<typeof import("./historyLog")>();
   const saveRecord = (...args: Parameters<typeof real.saveRecord>) => {
@@ -14,7 +25,7 @@ vi.mock("./historyLog", async (original) => {
 });
 const { project, open, reset } = createHistoryHarness();
 afterEach(async () => {
-  disk.full = false;
+  Object.assign(disk, { full: false, historyOnOtherDrive: "", refusedMoves: 0 });
   await reset();
 });
 it.each(["back", "forward"] as const)(
@@ -77,4 +88,19 @@ it("a file an undo takes out is not lost when the project closes before the log 
     .filter((file) => file.isFile() && /^[0-9a-f]{64}$/.test(file.name))
     .some((file) => readFileSync(join(file.parentPath, file.name)).equals(take));
   expect(existsSync(join(projectDir, "take.mp4")) || kept).toBe(true);
+});
+
+it("a file an undo takes out is back when the log cannot be written and the history is on another drive", async () => {
+  const { projectDir, historyRoot, history, write } = await project(
+    { "a.html": "A" },
+    { quietMs: 60_000, undoScope: "everyone", budgetBytes: 1 },
+  );
+  const take = Buffer.alloc(5000, "take");
+  write("take.mp4", take);
+  await history.claim(you, "Import", ["take.mp4"]);
+  await history.flush();
+  Object.assign(disk, { full: true, historyOnOtherDrive: historyRoot });
+  await expect(history.step("back", you)).rejects.toThrow("The disk is full.");
+  expect(disk.refusedMoves).toBeGreaterThan(1);
+  expect(readFileSync(join(projectDir, "take.mp4")).equals(take)).toBe(true);
 });

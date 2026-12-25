@@ -386,14 +386,19 @@ export async function openBlobStore(
       const to = join(folderWithin(root, path, true)!, basename(path));
       const isTaken = async () => (await lstat(to).catch(() => null)) !== null;
       if (await isTaken()) return false;
+      // Another drive or a hold refuses the move; the caller then copies.
+      let isMoved = true;
       await renameWithRetryAsync(blobPath(asideDir, hash), to, {
         rename: async (from, at) => {
           if (await isTaken()) throw new ChangedMeanwhileError(path);
           await rename(from, at);
         },
+      }).catch((error) => {
+        if (error instanceof ChangedMeanwhileError) throw error;
+        isMoved = false;
       });
-      await forgetAside(hash);
-      return true;
+      if (isMoved) await forgetAside(hash);
+      return isMoved;
     },
     async release(held) {
       for (const [hash, path] of held) {
