@@ -3745,6 +3745,13 @@ describe("HyperframesPlayer video mode", () => {
     expect(seeks).toHaveLength(1);
     expect(seeks[0]).toBeGreaterThan(0);
     expect(seeks[0]).toBeLessThan(0.001);
+
+    video.dispatchEvent(new Event("seeking"));
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks, "already sought as it loaded").toHaveLength(1);
+    video.dispatchEvent(new Event("emptied"));
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks, "loaded anew").toHaveLength(2);
   });
 
   it("keeps the playback rate across a new src", () => {
