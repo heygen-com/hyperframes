@@ -2,6 +2,10 @@ import type { CDPSession, Page, Protocol } from "puppeteer-core";
 import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core/page-progress";
 import { createStallClock } from "../utils/stallClock.js";
 
+type CapturePageCrashTarget = Pick<Page, "close"> & {
+  once?: Page["once"];
+};
+
 function isPingTimeout(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return /\btimed out\b/i.test(message);
@@ -27,12 +31,45 @@ export class PageScriptBusyError extends Error {
   }
 }
 
-/** The session's own verdict when the watchdog closed its page, else `error` (pending calls get "Target closed"). */
+export class PageCrashedError extends Error {
+  constructor(cause?: unknown) {
+    super(
+      "[Render] Page crashed: the browser page process crashed or was killed, most likely out of memory. " +
+        "Retry with --workers 1 or --low-memory-mode.",
+    );
+    this.name = "PageCrashedError";
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
+export function isPageCrashedError(err: unknown): boolean {
+  for (let at = err, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (at instanceof PageCrashedError || at.name === "PageCrashedError") return true;
+  }
+  return false;
+}
+
+type SessionVerdict = {
+  pageCrashed?: PageCrashedError;
+  pageUnresponsive?: PageScriptBusyError;
+};
+
 export function sessionFailure(
-  session: { pageUnresponsive?: PageScriptBusyError } | null | undefined,
+  session: SessionVerdict | null | undefined,
   error: unknown,
 ): unknown {
-  return session?.pageUnresponsive ?? error;
+  return session?.pageCrashed ?? session?.pageUnresponsive ?? error;
+}
+
+export function listenForCapturePageCrash(
+  page: CapturePageCrashTarget,
+  onCrash: (crashed: PageCrashedError) => void,
+): void {
+  if (typeof page.once !== "function") return;
+  page.once("error", (error) => {
+    onCrash(new PageCrashedError(error));
+    void Promise.resolve(page.close()).catch(() => undefined);
+  });
 }
 
 export function isPageScriptBusyError(err: unknown): boolean {
@@ -46,6 +83,7 @@ export function isPageScriptBusyError(err: unknown): boolean {
 export async function stalledSessionFailure(
   session:
     | {
+        pageCrashed?: PageCrashedError;
         pageUnresponsive?: PageScriptBusyError;
         pageSilence?: () => Promise<number>;
         captureStep?: string;
@@ -56,12 +94,17 @@ export async function stalledSessionFailure(
   stop: unknown,
 ): Promise<unknown> {
   const stallMs = (stop as { stallMs?: unknown } | null | undefined)?.stallMs;
-  if (session?.pageUnresponsive || !session?.pageSilence || typeof stallMs !== "number") {
+  if (
+    session?.pageCrashed ||
+    session?.pageUnresponsive ||
+    !session?.pageSilence ||
+    typeof stallMs !== "number"
+  ) {
     return sessionFailure(session, error);
   }
   const silentMs = await session.pageSilence();
   // The watchdog may have fired, and cancelled the probe, during the await.
-  if (session.pageUnresponsive) return session.pageUnresponsive;
+  if (session.pageCrashed || session.pageUnresponsive) return sessionFailure(session, error);
   return silentMs > 0
     ? new PageScriptBusyError(Math.max(silentMs, stallMs), {
         step: session.captureStep,
@@ -74,6 +117,7 @@ export async function stalledSessionFailure(
 export async function settlePageResponsivenessFailure(
   session:
     | {
+        pageCrashed?: PageCrashedError;
         pageUnresponsive?: PageScriptBusyError;
         settlePageResponsiveness?: () => Promise<void>;
       }
@@ -81,6 +125,7 @@ export async function settlePageResponsivenessFailure(
     | undefined,
   error: unknown,
 ): Promise<unknown> {
+  if (session?.pageCrashed) return session.pageCrashed;
   if (session?.pageUnresponsive) return session.pageUnresponsive;
   if (session?.settlePageResponsiveness) await session.settlePageResponsiveness();
   return sessionFailure(session, error);
@@ -125,6 +170,7 @@ export function watchPageResponsive(
     timeoutMs: number;
     pingEveryMs?: number;
     onUnresponsive: (busyStack: Promise<string>) => void;
+    pageCrashed?: () => boolean;
   },
 ): {
   stop: () => void;
@@ -132,7 +178,7 @@ export function watchPageResponsive(
   settle: () => Promise<void>;
   ready: Promise<UnwatchedReason>;
 } {
-  const { timeoutMs, onUnresponsive } = options;
+  const { timeoutMs, onUnresponsive, pageCrashed } = options;
   if (!(timeoutMs > 0)) {
     return {
       stop: () => {},
@@ -183,6 +229,10 @@ export function watchPageResponsive(
     if (pinging) {
       if (clock.idle(pingEveryMs) + TIMER_EARLY_MS < timeoutMs) return;
       clearInterval(timer);
+      if (pageCrashed?.()) {
+        stop();
+        return;
+      }
       const busyStack = readBusyStack(session);
       onUnresponsive(busyStack);
       void busyStack.then(() => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PageCrashedError, PageScriptBusyError } from "@hyperframes/engine";
 import {
   DEFAULT_SEGMENT_BROWSER_RECYCLE,
   isTargetLossError,
@@ -34,6 +35,20 @@ describe("isTargetLossError", () => {
     expect(isTargetLossError("Target closed")).toBe(false); // must be an Error
     expect(isTargetLossError(null)).toBe(false);
     expect(isTargetLossError(undefined)).toBe(false);
+  });
+
+  it("retries a crashed page and never retries a busy script", () => {
+    expect(isTargetLossError(new Error("Page crashed!"))).toBe(true);
+    expect(isTargetLossError(new PageCrashedError(new Error("Page crashed!")))).toBe(true);
+    expect(isTargetLossError(new PageScriptBusyError(45_000))).toBe(false);
+    expect(
+      isTargetLossError(new Error("Protocol error (Page.captureScreenshot): Internal error")),
+    ).toBe(false);
+    expect(
+      isTargetLossError(new Error("Protocol error (Page.captureScreenshot): Internal error"), {
+        pageCrashed: true,
+      }),
+    ).toBe(true);
   });
 });
 

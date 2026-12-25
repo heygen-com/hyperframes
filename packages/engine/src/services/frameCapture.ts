@@ -48,6 +48,8 @@ import { prebakeStaticSoftwareBlurs } from "./staticBlurPrebake.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
 import {
   DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  listenForCapturePageCrash,
+  PageCrashedError,
   PageScriptBusyError,
   sessionFailure,
   watchPageResponsive,
@@ -436,6 +438,8 @@ export interface CaptureSession {
   captureStep?: CaptureStep;
   /** Set when the page's main thread stopped answering and the watchdog closed the page. */
   pageUnresponsive?: PageScriptBusyError;
+  /** Set when Puppeteer emitted `"error"` because this session's renderer died. */
+  pageCrashed?: PageCrashedError;
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
   settlePageResponsiveness?: () => Promise<void>;
@@ -1793,6 +1797,12 @@ async function constructCaptureSession(
 
   const page = await openFilmPage(browser);
   onPageCreated(page);
+  const crashWatch: { pageCrashed?: PageCrashedError; session?: CaptureSession } = {};
+  listenForCapturePageCrash(page, (crashed) => {
+    crashWatch.pageCrashed = crashed;
+    if (crashWatch.session) crashWatch.session.pageCrashed = crashed;
+    crashWatch.session?.stopResponsivenessWatch?.();
+  });
   // Cap the existing session's inspection buffer; new sessions have separate buffers.
   const frame = page.mainFrame();
   // Frame.client is runtime-only, so keep capture working when it is absent.
@@ -1951,10 +1961,14 @@ async function constructCaptureSession(
     beginFrameNoDamageCount: 0,
     config,
   };
+  if (crashWatch.pageCrashed) session.pageCrashed = crashWatch.pageCrashed;
+  crashWatch.session = session;
   const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
   const watch = watchPageResponsive(page, {
     timeoutMs,
+    pageCrashed: () => Boolean(session.pageCrashed),
     onUnresponsive: (busyStack) => {
+      if (session.pageCrashed) return;
       session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
         step: session.captureStep,
         setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",

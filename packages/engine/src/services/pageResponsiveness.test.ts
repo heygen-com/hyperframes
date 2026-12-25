@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { Page } from "puppeteer-core";
 import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core";
 import {
+  listenForCapturePageCrash,
+  PageCrashedError,
   PageScriptBusyError,
+  sessionFailure,
   settlePageResponsivenessFailure,
   stalledSessionFailure,
   watchPageResponsive,
@@ -810,5 +813,63 @@ describe("the busy stack reported when the watchdog trips", () => {
     const silence = watch.silence();
     await vi.advanceTimersByTimeAsync(100);
     expect(await silence).toBeGreaterThan(0);
+  });
+
+  it("does not call a crashed page busy when its pings never return", async () => {
+    const { page } = pageThat("never");
+    const onUnresponsive = vi.fn();
+    let crashed = false;
+    watchPageResponsive(page, {
+      timeoutMs: 5_000,
+      pageCrashed: () => crashed,
+      onUnresponsive,
+    });
+    crashed = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onUnresponsive).not.toHaveBeenCalled();
+  });
+});
+
+describe("sessionFailure", () => {
+  it("prefers a crash verdict over the Target closed that follows closing the page", () => {
+    const crashed = new PageCrashedError(new Error("Page crashed!"));
+    expect(sessionFailure({ pageCrashed: crashed }, new Error("Target closed"))).toBe(crashed);
+  });
+
+  it("still prefers a busy verdict over the Target closed from the watchdog close", () => {
+    const busy = new PageScriptBusyError(5_000);
+    expect(sessionFailure({ pageUnresponsive: busy }, new Error("Target closed"))).toBe(busy);
+  });
+});
+
+describe("listenForCapturePageCrash", () => {
+  it("closes the page on error so a hung evaluate rejects without waiting out the watchdog", async () => {
+    const listeners: Array<(error: Error) => void> = [];
+    let rejectHung: (error: Error) => void = () => {};
+    const hung = new Promise<never>((_, reject) => {
+      rejectHung = reject;
+    });
+    const close = vi.fn(async () => {
+      rejectHung(new Error("Target closed"));
+    });
+    const page = {
+      once: (event: string, handler: (error: Error) => void) => {
+        if (event === "error") listeners.push(handler);
+      },
+      close,
+    };
+    let crashed: PageCrashedError | undefined;
+    listenForCapturePageCrash(page, (error) => {
+      crashed = error;
+    });
+    const pending = hung.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    listeners[0]?.(new Error("Page crashed!"));
+    expect(close).toHaveBeenCalledOnce();
+    expect(await pending).toEqual(expect.objectContaining({ message: "Target closed" }));
+    expect(crashed).toBeInstanceOf(PageCrashedError);
+    expect(sessionFailure({ pageCrashed: crashed }, await pending)).toBe(crashed);
   });
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CaptureFailure,
+  PageCrashedError,
   PageScriptBusyError,
   processCompositionAudio,
   type AudioFailureDiagnostic,
@@ -165,6 +166,7 @@ describe("render diagnostic wire", () => {
       "CAPTURE_PROTOCOL_TIMEOUT",
     ],
     [new PageScriptBusyError(60_000), "CAPTURE_PAGE_BUSY"],
+    [new PageCrashedError(new Error("Page crashed!")), "CAPTURE_PAGE_CRASHED"],
     [
       new CaptureFailure({
         kind: "authoring",

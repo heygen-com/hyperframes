@@ -218,6 +218,7 @@ export type StalledSession = {
   captureMode: CaptureSession["captureMode"];
   captureStep?: string;
   page?: Pick<CaptureSession["page"], "evaluate">;
+  pageCrashed?: Error;
 };
 
 /** How long a stalled page has to answer a trivial script before its own script counts as the stall. */
@@ -308,14 +309,16 @@ export function raceAgainstStall<T>(
       reject(
         signal?.aborted
           ? abortError()
-          : answered
-            ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
-            : new PageScriptBusyError(stallTimeoutMs, {
-                frameIndex,
-                totalFrames,
-                step: session.captureStep,
-                setting: "HF_DE_STALL_MS",
-              }),
+          : session.pageCrashed
+            ? session.pageCrashed
+            : answered
+              ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
+              : new PageScriptBusyError(stallTimeoutMs, {
+                  frameIndex,
+                  totalFrames,
+                  step: session.captureStep,
+                  setting: "HF_DE_STALL_MS",
+                }),
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
