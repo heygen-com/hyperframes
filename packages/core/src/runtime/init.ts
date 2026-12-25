@@ -3618,7 +3618,7 @@ export function initSandboxRuntimeModular(): void {
     if (type === "stalled" || type === "error") getsNothing.add(el);
     else getsNothing.delete(el);
     if (type === "emptied") restedOnScreen.delete(el);
-    if (type === "suspend" && visibilityDecided.get(el) === true && playingOrHeldForData())
+    if (type === "suspend" && visibilityDecided.get(el) === true && clock.isPlaying())
       restedOnScreen.add(el);
     if (type === "loadstart" || type === "progress" || type === "emptied") expectData(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
@@ -3640,15 +3640,19 @@ export function initSandboxRuntimeModular(): void {
   };
   // Chrome stops fetching a playing clip about ten seconds ahead; only a line faster than the film gets it there.
   const RESTS_FROM_SECONDS = 8;
-  const rests = (el: HTMLMediaElement): boolean =>
-    restedOnScreen.has(el) && el.networkState === HTMLMediaElement.NETWORK_IDLE;
+  const RESTED_BEFORE_PLAY_FROM_SECONDS = 30;
+  const secondsItNeeds = (el: HTMLMediaElement): number => {
+    if (el.networkState !== HTMLMediaElement.NETWORK_IDLE) return Infinity;
+    const rests = restedOnScreen.has(el) ? RESTS_FROM_SECONDS : RESTED_BEFORE_PLAY_FROM_SECONDS;
+    return rests * state.playbackRate;
+  };
   const isShownWithoutItsData = (el: HTMLMediaElement): boolean =>
     visibilityDecided.get(el) === true &&
     el.isConnected &&
     !el.error &&
     !getsNothing.has(el) &&
     !el.closest("[data-hidden]") &&
-    !isLoadedFor(el, rests(el) ? RESTS_FROM_SECONDS * state.playbackRate : Infinity);
+    !isLoadedFor(el, secondsItNeeds(el));
   // On a line slower than the film a clip not due yet would share it, and the one on screen runs dry.
   const waitsForTheCut = (el: HTMLMediaElement, start?: number): boolean =>
     playerFrame &&

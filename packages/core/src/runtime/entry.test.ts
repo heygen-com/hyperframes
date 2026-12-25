@@ -1005,6 +1005,32 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([true]);
     });
 
+    it("a music bed that came to rest far ahead before Play holds no later cut back", async () => {
+      spyLoad();
+      inPlayerFrame("chrome");
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      const root = mountRoot();
+      window.__timelines = { main: pausedTimeline(300) };
+      const music = timed(root, "audio", "0");
+      music.setAttribute("src", "/music.mp3");
+      music.setAttribute("data-duration", "300");
+      const later = ["40", "80"].map((start) => {
+        const clip = timed(root, "video", start);
+        clip.setAttribute("src", `/clip-${start}.mp4`);
+        return clip;
+      })[1]!;
+      const arrives = downloading(music);
+      await evaluateRuntime();
+      setLoading(music, 4, HTMLMediaElement.NETWORK_IDLE);
+      arrives(125);
+      music.dispatchEvent(new Event("suspend"));
+      window.__player?.play();
+      window.__player?.seek(43, { keepPlaying: true });
+      music.dispatchEvent(new Event("progress"));
+      expect(armed(later)).toEqual([true]);
+    });
+
     it("four seconds before its cut a later clip loads, whatever the one on screen still lacks", async () => {
       const { later, arrives } = await playingWithALaterCut();
       arrives(17);
