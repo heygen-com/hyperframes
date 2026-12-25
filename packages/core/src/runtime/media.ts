@@ -14,6 +14,7 @@ import {
   mediaElementTime,
   seekMediaElement,
   startsSoundOnlyInsideATap,
+  browserReadyState,
 } from "./mediaClock";
 import { sameInstant } from "../clipFacts";
 import { exportClipWindow } from "../inline-scripts/parityContract.js";
@@ -64,7 +65,7 @@ const WEBKIT_FROZEN_AUDIO_SECONDS = 0.4;
 const lastMoved = new WeakMap<HTMLMediaElement, { ct: number; at: number }>();
 function frozenAudioFor(el: HTMLMediaElement, ct: number, now: number): number {
   const m = lastMoved.get(el);
-  if (!m || m.ct !== ct || el.paused || el.seeking || el.readyState < 3) {
+  if (!m || m.ct !== ct || el.paused || el.seeking || browserReadyState(el) < 3) {
     lastMoved.set(el, { ct, at: now });
     return 0;
   }
@@ -81,7 +82,7 @@ const releaseHeldVideo = new WeakMap<HTMLMediaElement, () => void>();
 // the only end for a stalled source (`suspend` also fires between range requests); capture phase catches <source>.
 function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement): void {
   const loading =
-    el.readyState < el.HAVE_CURRENT_DATA &&
+    browserReadyState(el) < el.HAVE_CURRENT_DATA &&
     el.networkState === el.NETWORK_LOADING &&
     !(window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG;
   if (el.tagName !== "VIDEO" || !(el.seeking || loading) || findInjectedRenderFrame(el)) return;
@@ -281,7 +282,10 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
     el.addEventListener("progress", () => receivedBytes.add(el));
   }
   if (!firstPlayAskedAt.has(el)) {
-    firstPlayAskedAt.set(el, el.readyState > MEDIA_HAVE_METADATA ? null : performance.now());
+    firstPlayAskedAt.set(
+      el,
+      browserReadyState(el) > MEDIA_HAVE_METADATA ? null : performance.now(),
+    );
   }
 }
 
@@ -310,10 +314,10 @@ type Stall = "after its header" | "never started";
 function stallSinceFirstAsk(el: HTMLMediaElement): Stall | null {
   const askedAt = firstPlayAskedAt.get(el);
   if (askedAt == null || performance.now() - askedAt < STOPPED_AT_METADATA_MS) return null;
-  if (el.readyState === MEDIA_HAVE_METADATA && el.networkState === MEDIA_NETWORK_IDLE)
+  if (browserReadyState(el) === MEDIA_HAVE_METADATA && el.networkState === MEDIA_NETWORK_IDLE)
     return "after its header";
   if (
-    el.readyState === MEDIA_HAVE_NOTHING &&
+    browserReadyState(el) === MEDIA_HAVE_NOTHING &&
     el.networkState === MEDIA_NETWORK_LOADING &&
     !receivedBytes.has(el)
   )
@@ -518,7 +522,7 @@ function prepareUpcomingMedia(
     !el.paused ||
     el.seeking ||
     waitsForHidingToPaint(el) ||
-    el.readyState < el.HAVE_METADATA ||
+    browserReadyState(el) < el.HAVE_METADATA ||
     findInjectedRenderFrame(el) ||
     ("__HF_EXPORT_RENDER_SEEK_CONFIG" in window && window.__HF_EXPORT_RENDER_SEEK_CONFIG)
   )

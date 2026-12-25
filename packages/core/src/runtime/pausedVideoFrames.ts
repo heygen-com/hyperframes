@@ -1,5 +1,5 @@
 import { sourceFactsOf } from "./mediaSourceLookup";
-import { isChromium, isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { browserReadyState, isChromium, isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { applyNativeVideoLook } from "./nativeVideoLook";
@@ -171,7 +171,7 @@ export function nativeSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaratio
 }
 
 function hasFrame(video: HTMLVideoElement) {
-  return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+  return browserReadyState(video) >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
 }
 
 export function isHiddenFromPaint(el: HTMLElement): boolean {
@@ -614,7 +614,7 @@ export function createPausedPictures() {
       if (retry && needsRetry()) frame = requestAnimationFrame(() => settle(false));
     };
     const schedule = () => {
-      if (waiting() || frame !== undefined || video.readyState < 2) return;
+      if (waiting() || frame !== undefined || browserReadyState(video) < 2) return;
       frame = requestAnimationFrame(() => {
         if (verified && canVerifyStill(video) && hasVisiblePixels(video, true)) return clear();
         frame = requestAnimationFrame(() => settle(true));
@@ -805,7 +805,7 @@ export function createPausedVideoFrames() {
       const reveal = (nativeFrame: boolean) => {
         if (presented.get(entry.video) !== entry) return true;
         if (
-          entry.video.readyState < 2 ||
+          browserReadyState(entry.video) < 2 ||
           entry.video.seeking ||
           (current && !current(entry.video, nativeFrame))
         )

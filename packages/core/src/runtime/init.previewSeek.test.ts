@@ -1196,6 +1196,55 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   expect(window.__player!.getTime()).toBe(10);
 });
 
+it("wakes an idle iOS video for a paused seek also when the page calls it ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, metadataAt } of next) {
+    metadataAt(0);
+    Object.defineProperty(video, "networkState", { value: 1 });
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+  }
+  void window.__player!.seek(10);
+  for (const { video, seeks } of next) {
+    expect(seeks).toEqual([]);
+    expect(video.load).toHaveBeenCalledTimes(1);
+  }
+});
+
+it("holds a paused jump on iOS for clips still loading, also when the page calls them ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, reload } of next) {
+    reload();
+    Object.assign(video, { browserReadyState: 0 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  }
+  let landed = false;
+  void window.__player!.seek(10).then(() => (landed = true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(landed).toBe(false);
+  for (const { video, seeks } of next) {
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "videoWidth", { value: 640, configurable: true });
+    Object.defineProperty(video, "networkState", { value: 1, configurable: true });
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.load).toHaveBeenCalledTimes(1);
+    expect(seeks).toEqual([]);
+  }
+});
+
+it("lands a paused jump when the browser has the picture, though the page calls the video not ready", async () => {
+  const { next } = film();
+  let landed = false;
+  void window.__player!.seek(10).then(() => (landed = true));
+  for (const clip of next) {
+    clip.land();
+    Object.assign(clip.video, { browserReadyState: 4 });
+    Object.defineProperty(clip.video, "readyState", { value: 1, configurable: true });
+  }
+  await vi.waitFor(() => expect(landed).toBe(true), { timeout: 500 });
+});
+
 it("stops waking idle iOS videos when a load handler switches clips", async () => {
   const { old, next, main } = safariPlayerFilm(true);
   for (const clip of next) {

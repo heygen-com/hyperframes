@@ -2,7 +2,7 @@ import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
-import { seekMediaElement } from "./mediaClock";
+import { seekMediaElement, browserReadyState } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -469,7 +469,8 @@ function holdShownFrame(el: HTMLMediaElement): void {
     else el.setAttribute("poster", authored);
   };
   const release = (event: Event) => {
-    if (event.type === "error" || (el.readyState >= HAVE_CURRENT_DATA && !el.seeking)) letGo();
+    if (event.type === "error" || (browserReadyState(el) >= HAVE_CURRENT_DATA && !el.seeking))
+      letGo();
   };
   for (const type of RELEASE_EVENTS) el.addEventListener(type, release);
   letGoOfStill.set(el, letGo);
@@ -477,7 +478,7 @@ function holdShownFrame(el: HTMLMediaElement): void {
 
 /** The frame the video shows, as a JPEG data URL; null with no frame yet or one the page may not read. */
 function stillOf(el: HTMLVideoElement): string | null {
-  if (el.readyState < HAVE_CURRENT_DATA || !el.videoWidth || !el.videoHeight) return null;
+  if (browserReadyState(el) < HAVE_CURRENT_DATA || !el.videoWidth || !el.videoHeight) return null;
   const scale = Math.min(1, HELD_STILL_WIDTH / el.videoWidth);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(el.videoWidth * scale));
