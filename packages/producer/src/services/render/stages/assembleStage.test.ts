@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, parse, resolve } from "node:path";
 import type { AssembleStageInput } from "./assembleStage.js";
 
 const { applyFaststartMock, muxVideoWithAudioMock, packageHlsMock, padOrTrimAudioMock } =
@@ -11,6 +11,11 @@ const { applyFaststartMock, muxVideoWithAudioMock, packageHlsMock, padOrTrimAudi
     packageHlsMock: vi.fn(),
     padOrTrimAudioMock: vi.fn(),
   }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
 
 vi.mock("@hyperframes/engine", () => ({
   applyFaststart: applyFaststartMock,
@@ -73,6 +78,17 @@ function resetMocks(): void {
 
 describe("runAssembleStage audio duration parity", () => {
   beforeEach(resetMocks);
+
+  // On Windows this also holds the check to the plain path: a drive root has no stat as `\\?\C:\`.
+  it("saves a video at the filesystem root without trying to create the root", async () => {
+    const outputPath = join(parse(resolve(".")).root, "movie.mp4");
+    vi.mocked(mkdirSync).mockClear();
+
+    await runAssembleStage(makeInput({ outputPath, hasAudio: false }));
+
+    expect(mkdirSync).not.toHaveBeenCalled();
+    expect(applyFaststartMock.mock.calls[0][1]).toBe(outputPath);
+  });
 
   it("normalizes mixed AAC to the encoded video frame duration before muxing", async () => {
     await runAssembleStage(makeInput());

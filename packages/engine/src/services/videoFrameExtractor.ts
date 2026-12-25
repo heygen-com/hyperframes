@@ -2088,19 +2088,32 @@ function canHoldFinalFramePastEof(video: TimelineWindowVideo): boolean {
 // one frame, while FFmpeg seeks to the separately probed real frame timestamp.
 const FINAL_FRAME_LOGICAL_DURATION_SECONDS = 1e-6;
 
-export function isVideoPastTimelineEnd(video: Pick<VideoElement, "start">, timelineEnd: number) {
-  return video.start >= timelineEnd;
+function firstOutputFrameTime(
+  { start, loop }: Pick<VideoElement, "start" | "loop">,
+  fps: number,
+): number | null {
+  if (loop || !Number.isFinite(start) || start < 0 || !(fps > 0)) return null;
+  const position = exportClipWindow(start, Infinity, fps).start * fps;
+  const whole = Math.round(position);
+  return (Math.abs(position - whole) < 1e-6 ? whole : Math.ceil(position)) / fps;
+}
+
+/** Whether a clip starts at or after the film's end or, given `fps`, after the film's last frame. */
+export function isVideoPastTimelineEnd(
+  video: Pick<VideoElement, "start" | "loop">,
+  timelineEnd: number,
+  fps = 0,
+): boolean {
+  return Math.max(video.start, firstOutputFrameTime(video, fps) ?? video.start) >= timelineEnd;
 }
 
 export function alignClipStartToFirstOutputFrame(video: VideoElement, fps: number): void {
-  if (video.loop || !Number.isFinite(video.start) || video.start < 0 || !(fps > 0)) return;
-  const position = exportClipWindow(video.start, Infinity, fps).start * fps;
-  const firstFrame =
-    Math.abs(position - Math.round(position)) < 1e-6 ? Math.round(position) : Math.ceil(position);
-  const shift = firstFrame / fps - video.start;
+  const firstFrameAt = firstOutputFrameTime(video, fps);
+  if (firstFrameAt === null) return;
+  const shift = firstFrameAt - video.start;
   // Float dust (a sum landing a hair off the grid) snaps the start; it never reaches mediaStart.
   if (Math.abs(shift) < 1e-9) {
-    video.start = firstFrame / fps;
+    video.start = firstFrameAt;
     return;
   }
   const playbackRate = normalizeRateSpec(video.playbackRate);
@@ -2626,7 +2639,10 @@ export async function extractAllVideoFrames(
   };
   for (const video of videos) {
     if (signal?.aborted) break;
-    if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
+    if (
+      options.timelineEnd !== undefined &&
+      isVideoPastTimelineEnd(video, options.timelineEnd, fps)
+    ) {
       continue;
     }
     try {
