@@ -15,7 +15,8 @@ Measured frame by frame from the official HyperFrames launch films. These are de
   - Optional softer hard cut between two shots of footage: a style choice, not from the launch films, whose zoom reverses
     across the cut on purpose. On the shots' wrappers (blur sizes at 1080p; scale them with the frame), the outgoing shot
     goes to scale 1.04 and `blur(15px)` over its last 0.18 s (`power2.in`), then the incoming one starts at scale 1.075 and
-    `blur(10px)` and settles sharp at 1 in 0.5 s (`expo.out`).
+    `blur(10px)` and settles sharp at 1 in 0.5 s (`expo.out`). An HDR render drops the blur from HDR clips, and iPhone
+    footage is often HDR: render with `--sdr` to keep it.
 - **Titles**: a landed title is dead still; the motion moves to the next element, the camera or the world behind. Vary the entrance within a film, never a fade and slide-up for each:
   - per word: `blur(6px)` → 0 and opacity 0 → 1 in 0.13 s, 0.067 s apart, no translate;
   - per word from light grey to ink, 0.07–0.1 s apart, no position change;
