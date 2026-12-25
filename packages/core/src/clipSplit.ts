@@ -847,10 +847,10 @@ function splitTweens(
   return split.skippedSelectors;
 }
 
-function bodyOrOutermostWithoutWriting(el: Element): Element {
+function idScopeOf(el: Element): Element {
   let outer = el;
-  while (outer.localName !== "body" && outer.parentElement) outer = outer.parentElement;
-  return outer;
+  while (outer.parentElement) outer = outer.parentElement;
+  return el.closest("body") ?? el.closest("template") ?? outer;
 }
 
 /** Cuts `plan.el` in two: it keeps the left half, a copy after it plays the right half. Every id in the copy is
@@ -874,7 +874,7 @@ export function applySplit(
   const timed = plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy;
   retime(plan, timed);
   el.after(copy);
-  assignHfIds(bodyOrOutermostWithoutWriting(el));
+  assignHfIds(idScopeOf(el));
   const names = { ids, hfIds: hfIdNames(pairs) };
   const startsAt = roundMs(plan.splitTime - plan.start);
   copyRules(document, names, { copy, timed, startsAt }, rewritten);

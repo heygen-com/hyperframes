@@ -22,6 +22,16 @@ function split(html: string, hfId: string, at: number): string {
 }
 
 describe("splitting a clip", () => {
+  it("gives the head of a page whose film is a template no ids", () => {
+    const film = `<template id="main-template"><div data-composition-id="main"><p id="a" data-start="0" data-duration="4">x</p></div></template>`;
+    const { document } = parseHTML(`<!DOCTYPE html><title>t</title>${film}`);
+    const plan = planSplit(document.querySelector("template")!.querySelector("#a")!, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    expect(document.toString()).toMatch(/<head><title>t<\/title>/);
+    expect(document.toString().match(/<p [^>]*data-hf-id=/g)).toHaveLength(2);
+  });
+
   const ROOT = `<div id="root" data-composition-id="main" data-duration="4"><p id="a" data-start="0" data-duration="4">x</p></div>`;
   it.each([
     ["no tags at all", ROOT],
