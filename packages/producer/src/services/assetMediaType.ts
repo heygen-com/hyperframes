@@ -16,6 +16,7 @@ import {
   type ImageElement,
   type MediaProbeProfile,
   type VideoElement,
+  shownFile,
 } from "@hyperframes/engine";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 import { isPathInside, leftOutOfRender, outsideAssetRefusal } from "../utils/paths.js";
@@ -151,7 +152,9 @@ export function dropMediaOutsideProject(input: {
     if (!src || isHttpUrl(src)) return true;
     const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
     if (isPrivateUnderAssetRoots(path, roots, input.allowOutsideProjectAssets)) {
-      log.warn(`[Render] Media "${id}" source is missing: it is a private project file`, { src });
+      log.warn(`[Render] Media "${id}" source is missing: it is a private project file`, {
+        src: shownFile(src),
+      });
       return false;
     }
     if (isInsideAssetRoots(path, roots)) return true;
@@ -160,7 +163,9 @@ export function dropMediaOutsideProject(input: {
       if (refusal) log.warn(`[Render] ${leftOutOfRender(`Media "${id}"`, src, refusal)}`);
       return refusal === null;
     }
-    log.warn(`[Render] Media "${id}" source is missing: it is outside the project folder`, { src });
+    log.warn(`[Render] Media "${id}" source is missing: it is outside the project folder`, {
+      src: shownFile(src),
+    });
     return false;
   };
   composition.videos = composition.videos.filter(staysInside);

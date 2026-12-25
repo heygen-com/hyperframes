@@ -9,6 +9,7 @@ import { telemetryRuntimeOverride } from "./policy.js";
 import { isAttendedTerminal } from "../utils/attendedTerminal.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
 import { hyperframesConfigDir, seededConfigFile } from "../utils/configDir.js";
+import { dropUnsent } from "./unsentEvents.js";
 
 // ---------------------------------------------------------------------------
 // Config directory: ~/.hyperframes/
@@ -1038,7 +1039,7 @@ export function harnessUsageAnswer(harness: UsageHarness): boolean | undefined {
 /** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
 export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
   try {
-    return withConfigLock(() =>
+    const result = withConfigLock(() =>
       persistConfig({
         ...readConfigFresh(),
         telemetryEnabled: enabled,
@@ -1046,6 +1047,8 @@ export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
         ...(enabled ? { telemetryNoticeShown: true } : {}),
       }),
     );
+    if (!enabled) dropUnsent();
+    return result;
   } catch (error) {
     warnSettingsLockedOnce(error);
     return { ok: false, error: normalizeErrorMessage(error) };
@@ -1056,13 +1059,23 @@ function telemetryConsentFrom(value: unknown): TelemetryConsent | undefined {
   return value === "yes" || value === "no" ? value : undefined;
 }
 
-function telemetryConsentOnDisk(): TelemetryConsent | undefined {
+/** The saved choice as it stands, or undefined when it can't be read. Unlike `readConfigFresh`, never writes. */
+export function telemetryChoiceOnDisk():
+  | Pick<HyperframesConfig, "telemetryEnabled" | "telemetryConsent">
+  | undefined {
   try {
-    return telemetryConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).telemetryConsent);
+    const saved = JSON.parse(readFileSync(configFile(), "utf-8")) as Partial<HyperframesConfig>;
+    return {
+      telemetryEnabled: saved.telemetryEnabled ?? DEFAULT_CONFIG.telemetryEnabled,
+      telemetryConsent: telemetryConsentFrom(saved.telemetryConsent),
+    };
   } catch {
     return undefined;
   }
 }
+
+const telemetryConsentOnDisk = (): TelemetryConsent | undefined =>
+  telemetryChoiceOnDisk()?.telemetryConsent;
 
 function consentOnDisk(
   key: "localEmbeddingEnabled" | "harnessUsageAllowed",

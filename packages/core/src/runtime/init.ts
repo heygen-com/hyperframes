@@ -80,7 +80,9 @@ import {
   isMutedForVolume,
   isChromium,
   isWebKit,
+  noteVideosSoughtAsTheyLoadUntil,
   seekMediaElement,
+  seekOnceSoSafariKeepsThePicture,
 } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
@@ -146,6 +148,7 @@ import {
   failedToLoad,
   isUnplayable,
   mediaSourceTimeAt,
+  pictureTimeAt,
   primeMediaForLaterStarts,
   readElementPlaybackRate,
   readElementPlaybackStart,
@@ -4402,8 +4405,19 @@ export function initSandboxRuntimeModular(): void {
   // (same reasoning as the media events watchCompositionTimingInputs binds).
   const onMediaPlayWakeTransport = () => wakeTransport();
   document.addEventListener("play", onMediaPlayWakeTransport, true);
+  const onClipHasPicture = (event: Pick<Event, "target">) => {
+    const el = event.target as HTMLMediaElement;
+    if (isMediaElement(el) && isTransportManagedMedia(el)) seekOnceSoSafariKeepsThePicture(event);
+  };
+  const notingSeeks = new AbortController();
+  noteVideosSoughtAsTheyLoadUntil(notingSeeks.signal, document);
+  document.addEventListener("loadeddata", onClipHasPicture, true);
+  for (const target of document.querySelectorAll("video"))
+    if (target.readyState >= 2) onClipHasPicture({ target });
   runtimeCleanupCallbacks.push(() => {
     document.removeEventListener("play", onMediaPlayWakeTransport, true);
+    document.removeEventListener("loadeddata", onClipHasPicture, true);
+    notingSeeks.abort();
   });
   runtimeCleanupCallbacks.push(watchAudioLoadErrors(document));
   runtimeCleanupCallbacks.push(watchMediaFetches(document));
@@ -5804,7 +5818,7 @@ export function initSandboxRuntimeModular(): void {
             {
               video: clip.el,
               source: clip.el.src || clip.el.currentSrc,
-              time: mediaSourceTimeAt(clip, time),
+              time: pictureTimeAt(clip, time, state.canonicalFps),
               settled,
               ...(seekMode ? { seekMode } : {}),
               ...(maxWidth !== undefined ? { maxWidth } : {}),
@@ -5823,7 +5837,7 @@ export function initSandboxRuntimeModular(): void {
           const time = clock.now();
           const clip = previewVideoClipsAt(time).find(({ el }) => el === video);
           if (!clip) return true;
-          const expected = mediaSourceTimeAt(clip, time);
+          const expected = pictureTimeAt(clip, time, state.canonicalFps);
           if (playing && corrected.has(video)) return true;
           if (Math.abs(video.currentTime - expected) < (playing ? 0.5 : 0.02)) return true;
           if (playing) corrected.add(video);
@@ -5847,13 +5861,15 @@ export function initSandboxRuntimeModular(): void {
         ({ el }) => !isVideoElement(el) || el.videoWidth > 0 || isUnplayable(el),
       ),
     clipsAt: previewVideoClipsAt,
+    pictureTimeAt: (clip, time) => pictureTimeAt(clip, time, state.canonicalFps),
     prepare: (clips, time) => {
       moveSceneWindow(time);
       moveMediaWindow(time, clips);
       for (const clip of clips) {
         const { el } = clip;
         if (el.preload !== "auto") setRuntimePreload(el, "auto");
-        if (el.readyState === 1 && !el.seeking) seekMediaElement(el, mediaSourceTimeAt(clip, time));
+        if (el.readyState === 1 && !el.seeking)
+          seekMediaElement(el, pictureTimeAt(clip, time, state.canonicalFps));
       }
       syncRuntimeMedia({
         clips,

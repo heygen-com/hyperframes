@@ -26,6 +26,7 @@ import { unchangedFile } from "@hyperframes/core/file-id";
 import { isWindowsHold, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { stopServingAndClose } from "../helpers/servedFiles.js";
 import { assertLandedIn, assertStillWithin, folderWithin } from "./containedPath.js";
+import { ChangedMeanwhileError } from "./historyRefused.js";
 
 /** File contents stored once by sha256, text and binary alike. */
 export interface BlobStore {
@@ -47,6 +48,7 @@ export interface BlobStore {
   bytes(): number;
   size(hash: string): number;
   keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
+  moveBack(setAsideHash: string, root: string, onlyPath: string): Promise<boolean>;
   release(held: Iterable<readonly [hash: string, path: string]>): Promise<void>;
   prune(keep: ReadonlySet<string>): Promise<void>;
   drop(hashes: Iterable<string>): Promise<void>;
@@ -379,6 +381,24 @@ export async function openBlobStore(
     read: (hash) => readChecked(pathOf(hash), hash),
     writeTo: async (hash, root, path, beforeReplace) =>
       cloneOrCopy(pathOf(hash), hash, root, path, beforeReplace),
+    async moveBack(hash, root, path) {
+      if (sizes.has(hash) || !asideSizes.has(hash) || holds.get(hash)!.size > 1) return false;
+      const to = join(folderWithin(root, path, true)!, basename(path));
+      const isTaken = async () => (await lstat(to).catch(() => null)) !== null;
+      if (await isTaken()) return false;
+      let isMoved = true;
+      await renameWithRetryAsync(blobPath(asideDir, hash), to, {
+        rename: async (from, at) => {
+          if (await isTaken()) throw new ChangedMeanwhileError(path);
+          await rename(from, at);
+        },
+      }).catch((error) => {
+        if (error instanceof ChangedMeanwhileError) throw error;
+        isMoved = false;
+      });
+      if (isMoved) await forgetAside(hash);
+      return isMoved;
+    },
     async release(held) {
       for (const [hash, path] of held) {
         holds.get(hash)?.delete(path);

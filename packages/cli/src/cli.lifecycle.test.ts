@@ -17,6 +17,8 @@ beforeAll(async () => {
     import("./utils/project.js"),
     import("./utils/render-success-state.js"),
   ]);
+  // Left loaded, they would keep the first test's stand-ins out.
+  vi.resetModules();
 }, 120_000);
 
 afterEach(async () => {

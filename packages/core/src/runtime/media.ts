@@ -1,3 +1,4 @@
+import { durationToFrameCount } from "../fps";
 import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
@@ -15,6 +16,7 @@ import {
   startsSoundOnlyInsideATap,
 } from "./mediaClock";
 import { sameInstant } from "../clipFacts";
+import { exportClipWindow } from "../inline-scripts/parityContract.js";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
 import { fadeGain, NO_FADES, readElementFades } from "../audioFade.js";
@@ -487,6 +489,20 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
   return target;
 }
 
+const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
+
+/** The source time whose picture a clip shows: a video at its end keeps the last frame the film showed of it. */
+export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?: number): number {
+  // An end written with six decimals is a hair off the frame grid; a seek stops on the grid, Play on the end.
+  const end = fps ? Math.min(clip.end, exportClipWindow(clip.start, clip.end, fps).end) : clip.end;
+  const atItsEnd = timeSeconds >= end || sameInstant(timeSeconds, end);
+  if (!atItsEnd || clip.el.tagName !== "VIDEO") return mediaSourceTimeAt(clip, timeSeconds);
+  const lastFrameAt = fps
+    ? (durationToFrameCount(clip.end, fps) - 1) / fps
+    : clip.end - JUST_BEFORE_OUT_POINT_SECONDS;
+  return mediaSourceTimeAt(clip, Math.max(clip.start, lastFrameAt));
+}
+
 function prepareUpcomingMedia(
   clip: RuntimeMediaClip,
   time: number,
@@ -553,11 +569,16 @@ function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
     if (gap > 0 && gap < VIDEO_LEAD_HOLD_SECONDS) {
       shortestStep = Math.min(shortestStep, gap);
       longestStep = Math.max(longestStep, gap);
-      const framesLeft = Math.floor((outPoint - 0.001 - frame.mediaTime) / shortestStep);
+      const framesLeft = Math.floor(
+        (outPoint - JUST_BEFORE_OUT_POINT_SECONDS - frame.mediaTime) / shortestStep,
+      );
       lastFrameBefore.set(el, { outPoint, at: frame.mediaTime + framesLeft * shortestStep });
     }
     previous = frame.mediaTime;
-    if (frame.mediaTime + (longestStep || MEDIA_SYNC_TOLERANCE_SECONDS) < outPoint - 0.001) {
+    if (
+      frame.mediaTime + (longestStep || MEDIA_SYNC_TOLERANCE_SECONDS) <
+      outPoint - JUST_BEFORE_OUT_POINT_SECONDS
+    ) {
       el.requestVideoFrameCallback(onFrame);
       return;
     }
@@ -700,7 +721,7 @@ export function syncRuntimeMedia(params: {
     // A video that runs to the composition end stays the visible frame at and past it, so it
     // is held on the frame it shows at its own end rather than left on a stale one.
     const isTerminalVideo =
-      isNonLoopVideo &&
+      el.tagName === "VIDEO" &&
       !inWindow &&
       (params.timeSeconds >= clip.end || sameInstant(params.timeSeconds, clip.end)) &&
       isClipOnScreenAt(
@@ -710,7 +731,11 @@ export function syncRuntimeMedia(params: {
         params.canonicalFps ?? Number.NaN,
         params.getCompositionDuration(),
       );
-    const relTime = mediaSourceTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
+    const relTime = pictureTimeAt(
+      clip,
+      params.timeSeconds - (params.clockAhead?.(el) ?? 0),
+      params.canonicalFps,
+    );
     const isHeldVideoTail =
       isTerminalVideo ||
       (isNonLoopVideo && clip.sourceDuration != null && relTime >= clip.sourceDuration && inWindow);
