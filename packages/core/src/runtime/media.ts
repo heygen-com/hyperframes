@@ -494,7 +494,7 @@ export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number): numb
   const sourceTime = mediaSourceTimeAt(clip, timeSeconds);
   const atItsEnd = timeSeconds >= clip.end || sameInstant(timeSeconds, clip.end);
   return atItsEnd && !clip.loop && clip.el.tagName === "VIDEO"
-    ? Math.max(clip.mediaStart, sourceTime - JUST_BEFORE_OUT_POINT_SECONDS)
+    ? Math.max(Math.min(clip.mediaStart, sourceTime), sourceTime - JUST_BEFORE_OUT_POINT_SECONDS)
     : sourceTime;
 }
 

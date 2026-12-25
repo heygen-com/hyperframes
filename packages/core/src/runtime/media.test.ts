@@ -1549,6 +1549,24 @@ describe("syncRuntimeMedia", () => {
     },
   );
 
+  it("rests at the end of its file when the clip begins past it", () => {
+    const clip = createMockClip({
+      start: 0,
+      end: 5,
+      duration: 5,
+      mediaStart: 4,
+      sourceDuration: 3,
+    });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 5,
+      playing: false,
+      playbackRate: 1,
+      getCompositionDuration: () => 5,
+    });
+    expect(clip.el.currentTime).toBe(mediaElementTime(3));
+  });
+
   it("does not hold a video that ended before the composition did", () => {
     const clip = createMockClip({ start: 0, end: 2.5, duration: 2.5, sourceDuration: 10 });
     syncRuntimeMedia({
