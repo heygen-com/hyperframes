@@ -64,9 +64,10 @@ describe("the check cache", () => {
     const key = () => checkCacheKey(project, BASE_OPTIONS, "0.10.32", "chrome-test");
     const before = key();
     writeFileSync(join(project, ".hyperframes", "media-codec-cache.json"), '{"v":2}');
+    writeFileSync(join(project, ".hyperframes", "media-codec-cache.json.hf1a2b3c.tmp"), "{");
     expect(before).toBeDefined();
     expect(key()).toBe(before);
-    writeFileSync(join(project, ".hyperframes", "page.js"), "1");
+    writeFileSync(join(project, ".hyperframes", "page.js.hf1a2b3c.tmp"), "1");
     expect(key()).not.toBe(before);
   });
 
