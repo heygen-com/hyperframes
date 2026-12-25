@@ -88,12 +88,11 @@ export async function removeWithin(
   leaving?: (name: string) => void,
 ): Promise<void> {
   const at = join(folder, basename(path));
-  const standing = lstatSync(at, { throwIfNoEntry: false });
+  const standing = lstatSync(at, { throwIfNoEntry: false, bigint: true });
   if (!standing) throw new ChangedMeanwhileError(path);
   if (standing.isDirectory()) throw inTheWay(path);
   const aside = atomicTempPath(at);
   assertStillWithin(folder, path);
-  const last = lstatSync(at, { throwIfNoEntry: false, bigint: true });
   leaving?.(basename(aside));
   try {
     renameSync(at, aside);
@@ -103,8 +102,8 @@ export async function removeWithin(
   }
   try {
     assertLandedIn(folder, aside, path);
-    const now = lstatSync(aside, { throwIfNoEntry: false, bigint: true });
-    await check(aside, unchangedFile(last, now) ? last : undefined);
+    const now = await lstat(aside, { bigint: true }).catch(missingAsUndefined);
+    await check(aside, unchangedFile(standing, now) ? standing : undefined);
   } catch (error) {
     try {
       if (await lstat(at).catch(missingAsUndefined)) {
