@@ -3339,16 +3339,41 @@ export function initSandboxRuntimeModular(): void {
   const NEXT_TAKE_SPAN_SECONDS = 0.5;
   const TAKES_AHEAD_SECONDS = 4;
   const RELEASE_TAKES_AHEAD_SECONDS = 6;
-  let nextTakes: { t: number; rate: number; bound: number; clips: Set<HTMLMediaElement> } | null =
-    null;
+  let nextTakes: { key: string; clips: Set<HTMLMediaElement> } | null = null;
   const fileOf = (el: HTMLMediaElement) =>
     unproxiedSrc(el) ?? el.querySelector("source")?.getAttribute("src") ?? "";
-  const nextTakeClips = (t: number): Set<HTMLMediaElement> => {
+  type Take = { el: HTMLMediaElement; start: number };
+  // The next one that will show: a hidden clip, or one its scene cuts off, holds no place.
+  const nextShownStart = (takes: Take[], video: boolean): number => {
+    const visibleAt = timedVisibilityAt();
+    const root = resolveRootCompositionElement();
+    return (
+      takes
+        .filter(({ el }) => isVideoElement(el) === video)
+        .sort((a, b) => a.start - b.start)
+        .find(
+          ({ el, start }) =>
+            !isSilencedByHidden(el) &&
+            visibleForLoad(el, start, visibleAt) &&
+            clipChainVisibleAt(el.parentElement, start, visibleAt, root),
+        )?.start ?? Infinity
+    );
+  };
+  // Armed by the clip on screen (armNextOnTrack): a pause there keeps it.
+  const followsClipAt = (el: HTMLMediaElement, t: number): boolean => {
+    const before = armedBy.get(el);
+    if (!before || mediaNearPlayhead.get(el) !== true) return false;
+    const start = preloadStart(before);
+    return start <= t && t < start + (resolveDurationForElement(before) ?? 0);
+  };
+  const nextTakeClips = (time: number): Set<HTMLMediaElement> => {
+    // Play goes back to the start from the end, so the start comes next there.
+    const atEnd = clock.getStopTime() > clock.getPlayStart() && time >= clock.getStopTime();
+    const t = atEnd ? clock.getPlayStart() - 0.001 : time;
     const { playbackRate: rate } = state;
-    const bound = metadataBoundMedia.size;
-    if (nextTakes?.t === t && nextTakes.rate === rate && nextTakes.bound === bound)
-      return nextTakes.clips;
-    const byFile = new Map<string, { el: HTMLMediaElement; start: number }[]>();
+    const key = `${t}:${rate}:${metadataBoundMedia.size}:${compositionTimingRevision}`;
+    if (nextTakes?.key === key) return nextTakes.clips;
+    const byFile = new Map<string, Take[]>();
     for (const el of metadataBoundMedia) {
       const file = fileOf(el);
       const start = preloadStart(el);
@@ -3360,18 +3385,20 @@ export function initSandboxRuntimeModular(): void {
       return later.filter((clip) => clip.start <= next + NEXT_TAKE_SPAN_SECONDS);
     });
     // Far takes wait: with a file per clip they would open the whole film. The next video and sound never do.
-    const nextStart = (video: boolean) =>
-      Math.min(...takes.filter(({ el }) => isVideoElement(el) === video).map(({ start }) => start));
-    const nextVideo = nextStart(true);
-    const nextSound = nextStart(false);
-    const isDue = ({ el, start }: { el: HTMLMediaElement; start: number }) => {
+    const nextVideo = nextShownStart(takes, true);
+    const nextSound = nextShownStart(takes, false);
+    const isDue = ({ el, start }: Take) => {
       const ahead =
         mediaNearPlayhead.get(el) === true ? RELEASE_TAKES_AHEAD_SECONDS : TAKES_AHEAD_SECONDS;
       const next = isVideoElement(el) ? nextVideo : nextSound;
-      return start <= Math.max(t + ahead * rate, next + NEXT_TAKE_SPAN_SECONDS);
+      return (
+        start <= t + ahead * rate ||
+        (start >= next && start <= next + NEXT_TAKE_SPAN_SECONDS) ||
+        followsClipAt(el, t)
+      );
     };
-    const clips = new Set(takes.filter(isDue).map(({ el }) => el));
-    nextTakes = { t, rate, bound, clips };
+    const clips = new Set(takes.filter((take) => studioPreview || isDue(take)).map(({ el }) => el));
+    nextTakes = { key, clips };
     return clips;
   };
   // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is

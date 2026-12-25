@@ -1332,7 +1332,12 @@ describe("runtime entry", () => {
       const cuts = await cutsOfOneFile(11);
       window.__player?.seek(15);
       shows(cuts[3]!);
-      expect(armed(...cuts)).toEqual([false, false, true, true]);
+      expect(armed(...cuts), "with the first, which Play goes back to").toEqual([
+        true,
+        false,
+        true,
+        true,
+      ]);
     });
 
     it("counts a clip as left at a cut whose times do not add up exactly", async () => {
@@ -1477,6 +1482,57 @@ describe("runtime entry", () => {
       await evaluateRuntime();
       for (const el of [...clips, ...sounds]) el.dispatchEvent(new Event("error"));
       expect(armed(...clips, ...sounds)).toEqual([true, true, true, false, false, false]);
+    });
+
+    // Each of these fails without its rule: the clip was let go, or never asked for.
+    it("in the player a pause keeps the next clip on the track of the one on screen", async () => {
+      stubPlayback();
+      const clips = ownFiles("0", "8", "20");
+      clips[0]!.setAttribute("data-duration", "20");
+      clips.forEach((clip, i) => clip.setAttribute("data-track-index", i === 1 ? "1" : "0"));
+      await evaluateRuntime();
+      const settle = () => clips.forEach((clip) => clip.dispatchEvent(new Event("error")));
+      settle();
+      window.__player?.play();
+      settle();
+      expect(armed(...clips)).toEqual([true, true, true]);
+      window.__player?.pause();
+      window.__player?.seek(window.__player.getTime());
+      expect(armed(...clips)).toEqual([true, true, true]);
+    });
+
+    it("in the player a clip that never shows does not take the next one's place", async () => {
+      const clips = ownFiles("0", "10", "12", "30");
+      clips[1]!.setAttribute("data-hidden", "");
+      await evaluateRuntime();
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(clips[0]!, clips[2]!, clips[3]!)).toEqual([true, true, false]);
+    });
+
+    it("in the player a clip moved near the needle loads without a jump elsewhere", async () => {
+      const clips = ownFiles("0", "10", "30");
+      await evaluateRuntime();
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(...clips)).toEqual([true, true, false]);
+      clips[2]!.setAttribute("data-start", "2");
+      window.__player?.seek(0);
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(...clips)).toEqual([true, false, true]);
+    });
+
+    it("in the player the start of the film comes next at its end, and not on the way there", async () => {
+      const clips = ownFiles("0", "10", "20");
+      document.querySelector("[data-composition-id]")!.setAttribute("data-duration", "21.5");
+      await evaluateRuntime();
+      const settle = () => clips.forEach((clip) => clip.dispatchEvent(new Event("error")));
+      window.__player?.seek(20.5);
+      settle();
+      expect(armed(...clips)).toEqual([false, false, true]);
+      window.__player?.seek(21.5);
+      settle();
+      expect(armed(clips[0]!, clips[1]!)).toEqual([true, false]);
+      window.__player?.seek(20.5);
+      expect(armed(...clips)).toEqual([false, false, true]);
     });
 
     it("in the player a new speed counts at once, also at rest", async () => {
