@@ -1125,6 +1125,33 @@ describe("runtime entry", () => {
       },
     );
 
+    it("a clip does not start loading on the arm of one that just left the screen", async () => {
+      spyLoad();
+      stubPlayback();
+      inPlayerFrame("chrome");
+      // The armed clip stands before its armer in the page; the clip on the other track is the nearer next one.
+      const clips = videos(mountRoot(), "0", "60", "5", "40");
+      const [first, last, armer, nearer] = clips;
+      for (const [at, clip] of clips.entries()) {
+        clip.setAttribute("src", `/clip-${at}.mp4`);
+        clip.dataset.duration = ["5", "10", "5", "5"][at];
+        clip.dataset.trackIndex = clip === nearer ? "1" : "0";
+      }
+      window.__timelines = { main: pausedTimeline(80) };
+      const arrives = clips.map((clip) => downloading(clip));
+      await evaluateRuntime();
+      window.__player?.play();
+      arrives[0](5);
+      setLoading(first, 4, HTMLMediaElement.NETWORK_IDLE);
+      for (const t of [0.1, 2.5, 4.9, 5.1]) window.__player?.seek(t, { keepPlaying: true });
+      arrives[2](1);
+      setLoading(armer, 3, HTMLMediaElement.NETWORK_LOADING);
+      window.__player?.seek(9.9, { keepPlaying: true });
+      expect(armed(last)).toEqual([false]);
+      window.__player?.seek(10.1, { keepPlaying: true });
+      expect(armed(last, nearer)).toEqual([false, true]);
+    });
+
     it("a clip on screen that starts its download late counts again", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {

@@ -4099,8 +4099,11 @@ export function initSandboxRuntimeModular(): void {
         const asksForTheLine =
           !isVisibleNow &&
           (armedBy.has(rawNode) || (stays && mediaNearPlayhead.get(rawNode) !== true));
-        if (asksForTheLine && isChromium()) decideAfterThoseOnScreen.push(decide);
-        else decide();
+        if (asksForTheLine && isChromium()) {
+          // Off screen, it holds no other clip's arm any more, whichever of the two is decided first.
+          armedFrom.delete(rawNode);
+          decideAfterThoseOnScreen.push(decide);
+        } else decide();
       }
       if (isMediaElement(rawNode)) {
         standInCaptureStill(rawNode, isVisibleNow);
