@@ -215,6 +215,9 @@ async function processVideo(inputPath, outPath, metadata, options) {
     inputPath,
     "-map",
     "0:v:0",
+    // The encoder reads frames at this rate, so at any other a clip with a variable rate plays too slow.
+    "-r",
+    metadata.fps,
     "-f",
     "rawvideo",
     "-pix_fmt",

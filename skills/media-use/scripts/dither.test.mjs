@@ -69,6 +69,32 @@ test("processes an image into the requested ordered palette", { skip: !HAS_FFMPE
   }
 });
 
+test("a clip with a variable frame rate keeps its length", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const input = join(dir, "phone.mp4");
+  const output = join(dir, "dithered.mp4");
+  ffmpeg([
+    ...["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=4"],
+    // 30 frames a second for two seconds, then 10.
+    ...["-vf", "select='lt(n,60)+not(mod(n,3))'", "-fps_mode", "vfr"],
+    ...["-c:v", "libx264", "-pix_fmt", "yuv420p", input],
+  ]);
+
+  const result = run(["--input", input, "--out", output]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const duration = execFileSync(
+    "ffprobe",
+    [
+      ...["-v", "error", "-select_streams", "v", "-show_entries", "stream=duration"],
+      ...["-of", "csv=p=0", "--", output],
+    ],
+    { encoding: "utf8" },
+  );
+  assert.ok(Math.abs(Number(duration) - 4) < 0.1, `picture lasts ${duration.trim()} s, not 4 s`);
+});
+
 test("processes moving MP4 frames, audio, and BT.709 metadata", { skip: !HAS_FFMPEG }, (t) => {
   const { dir, cleanup } = fixture();
   t.after(cleanup);
