@@ -311,6 +311,7 @@ export function createRenderRequest(input: CreateRenderRequestInput): RenderRequ
     outputPath: input.outputPath,
     options: {
       ...omitUndefinedProperties(input.options),
+      ...(input.options.range && { range: omitUndefinedProperties(input.options.range) }),
       engineConfig: input.engineConfig ?? resolveConfig(input.engineOverrides),
     },
   } satisfies RenderRequest;

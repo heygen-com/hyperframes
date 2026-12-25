@@ -365,7 +365,9 @@ export function useStudioUrlState({
     // initializeAdapter reconciles the store's requestedSeekTime when the adapter
     // becomes ready. currentTime then settles to nextTime, releasing the selection
     // hydration below.
-    usePlayerStore.getState().requestSeek(nextTime);
+    const { isPlaying: seekWouldStopIt, requestSeek, requestPlayback } = usePlayerStore.getState();
+    requestSeek(nextTime);
+    if (seekWouldStopIt) requestPlayback(true);
     stableTimeRef.current = nextTime;
     hydratedSeekRef.current = true;
   }, [projectId, compositionLoading, duration, initialState.currentTime]);

@@ -58,3 +58,11 @@ it("hands the caller's signal to the download, so a check that stops ends it", a
   );
   expect(signals).toEqual([stop.signal]);
 });
+
+it("tries a failed load once per process, so a check that asks twice waits once", async () => {
+  const { loadOpenCv } = await import("./opencv.js");
+  const first = await loadOpenCv().catch((error: unknown) => error);
+  expect(first).toBeInstanceOf(Error);
+  await expect(loadOpenCv()).rejects.toBe(first);
+  expect(downloads).toHaveLength(1);
+});

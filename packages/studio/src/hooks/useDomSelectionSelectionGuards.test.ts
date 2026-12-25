@@ -7,6 +7,8 @@ import { installReactActEnvironment, makeSelection } from "./domSelectionTestHar
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { SelectElementOptions, TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
+import { useDockLayoutStore } from "../components/dock/dockLayoutStore";
+import type { PanelId } from "../components/dock/panelRegistry";
 
 installReactActEnvironment();
 
@@ -46,6 +48,7 @@ const { useDomSelection } = await import("./useDomSelection");
 interface HarnessProps {
   rightPanelTab: "design" | "variables";
   setRightPanelTab: (tab: "design" | "variables") => void;
+  setRightCollapsed?: (collapsed: boolean) => void;
   iframe: HTMLIFrameElement | null;
   timelineElements: TimelineElement[];
   setSelectedTimelineElementId?: (id: string | null, options?: SelectElementOptions) => void;
@@ -71,7 +74,7 @@ function renderHarness(props: HarnessProps) {
       setSelectedTimelineElementId: props.setSelectedTimelineElementId ?? vi.fn(),
       setTimelineSelectionSet:
         props.setTimelineSelectionSet ?? usePlayerStore.getState().setSelectedElementIds,
-      setRightCollapsed: vi.fn(),
+      setRightCollapsed: props.setRightCollapsed ?? vi.fn(),
       setRightPanelTab: props.setRightPanelTab,
       previewIframe: props.iframe,
       refreshKey: 0,
@@ -93,6 +96,72 @@ function renderHarness(props: HarnessProps) {
     },
   };
 }
+
+describe("selecting an element while the person closed Design", () => {
+  const initial = useDockLayoutStore.getState();
+  afterEach(() => useDockLayoutStore.setState(initial, true));
+
+  it.each([
+    ["closed Design", { openPanels: new Set<PanelId>(["preview", "timeline", "layers"]) }],
+    ["hid the right side", { personHidRight: true, visiblePanels: new Set<PanelId>(["preview"]) }],
+  ])("opens nothing, on the first click and a repeated one: %s", (_how, dock) => {
+    useDockLayoutStore.setState(dock);
+    const setRightPanelTab = vi.fn();
+    const setRightCollapsed = vi.fn();
+    const el = document.createElement("div");
+    el.id = "headline";
+    const harness = renderHarness({
+      rightPanelTab: "design",
+      setRightPanelTab,
+      setRightCollapsed,
+      iframe: null,
+      timelineElements: [],
+    });
+    const selection = makeSelection("Headline", el);
+    act(() => harness.current().applyDomSelection(selection));
+    act(() => harness.current().applyDomSelection(selection));
+    expect(harness.current().domEditSelection).toBe(selection);
+    expect(setRightPanelTab).not.toHaveBeenCalled();
+    expect(setRightCollapsed).not.toHaveBeenCalled();
+    harness.cleanup();
+  });
+});
+
+describe("selecting an element while Design may open", () => {
+  const initial = useDockLayoutStore.getState();
+  afterEach(() => useDockLayoutStore.setState(initial, true));
+
+  it.each([
+    [
+      "Export brought back a side the person had hidden",
+      { personHidRight: true, visiblePanels: new Set<PanelId>(["preview", "renders"]) },
+    ],
+    [
+      "the dock was mounted without a Design panel",
+      {
+        panels: ["preview", "timeline"] as const,
+        openPanels: new Set<PanelId>(["preview", "timeline"]),
+      },
+    ],
+  ])("still asks for it: %s", (_how, dock) => {
+    useDockLayoutStore.setState(dock);
+    const setRightPanelTab = vi.fn();
+    const setRightCollapsed = vi.fn();
+    const harness = renderHarness({
+      rightPanelTab: "design",
+      setRightPanelTab,
+      setRightCollapsed,
+      iframe: null,
+      timelineElements: [],
+    });
+    act(() =>
+      harness.current().applyDomSelection(makeSelection("Headline", document.createElement("div"))),
+    );
+    expect(setRightPanelTab).toHaveBeenCalledWith("design");
+    expect(setRightCollapsed).toHaveBeenCalledWith(false);
+    harness.cleanup();
+  });
+});
 
 describe("useDomSelection — Variables tab preservation", () => {
   it("does not yank the user off the Variables tab when selecting on canvas", () => {

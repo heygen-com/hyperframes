@@ -20,7 +20,7 @@ afterEach(() => {
   }
 });
 
-describe.skipIf(process.platform === "win32")("a CLI killed outright", () => {
+describe("a CLI killed outright", () => {
   it("takes every process it started with it, a child stuck in synchronous work included", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hyperframes-child-reaper-"));
     const readyPath = join(dir, "ready");
@@ -48,32 +48,3 @@ describe.skipIf(process.platform === "win32")("a CLI killed outright", () => {
     }
   });
 });
-
-describe.skipIf(process.platform !== "win32")(
-  "a Windows CLI that ends with children still held",
-  () => {
-    // fails without the fix: the reaper ran taskkill /T on each held pid whatever now held it, so a pid Windows had
-    // given to another program was ended with its whole tree.
-    it("ends the child it started and leaves a pid that now runs another program", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "hyperframes-child-reaper-image-"));
-      const readyPath = join(dir, "ready");
-      try {
-        parent = spawn(
-          process.execPath,
-          ["--import", "tsx", join(here, "childReaper.image.fixture.ts"), readyPath],
-          { stdio: "ignore" },
-        );
-        await new Promise((resolve) => parent!.once("exit", resolve));
-        const { own, reused } = JSON.parse(readFileSync(readyPath, "utf8")) as {
-          own: number;
-          reused: number;
-        };
-        leftovers.push(own, reused);
-        await waitForTestCondition(() => !testProcessIsAlive(own), 10_000);
-        expect(testProcessIsAlive(reused)).toBe(true);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-  },
-);

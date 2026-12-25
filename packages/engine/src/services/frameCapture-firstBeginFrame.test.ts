@@ -59,7 +59,7 @@ async function beginFrameSession(baseTicks: number) {
   const session = await createCaptureSession(
     "http://localhost:0",
     dir,
-    { width: 1920, height: 1080, fps: { num: 30, den: 1 }, format: "jpeg" },
+    { width: 1920, height: 1080, fps: { num: 30, den: 1 }, format: "jpeg", requiresWebGpu: false },
     null,
     {},
   );

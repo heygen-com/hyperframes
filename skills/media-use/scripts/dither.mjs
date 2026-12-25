@@ -62,7 +62,7 @@ try {
   if (args.json) console.log(JSON.stringify({ ok: true, ...result }));
   else {
     console.log(terminalText(`dithered ${result.input} -> ${result.out} (${result.algorithm})`));
-    console.log(terminalText(`next: resolve --from ${result.out} --type ${result.type}`));
+    console.log(terminalText(`next: resolve --from <that output> --type ${result.type}`));
   }
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);

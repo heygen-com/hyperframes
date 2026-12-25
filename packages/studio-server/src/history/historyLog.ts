@@ -1,7 +1,9 @@
-import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
+import { appendFileSync, constants, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { missingAsUndefined } from "../helpers/safePath.js";
 
 export interface HistoryWho {
   kind: "person" | "agent" | "outside";
@@ -54,6 +56,7 @@ export interface HistoryLog {
   entries: HistoryEntry[];
   pins: Set<string>;
   keepsLedger?: boolean;
+  endsInHalfLine?: boolean;
   baselineLines?: number;
 }
 
@@ -70,17 +73,14 @@ function parseRecord(line: string): LogRecord | null {
   }
 }
 
-/** `onUnreadable` hears of a damaged line; a torn last line (a crash mid-append) is expected and dropped quietly. */
+/** Null only where no log exists: a held log rejects, since a caller would take "none" as leave to start or delete.
+ * `onUnreadable` hears of a damaged line; a torn last line (a crash mid-append) is expected and dropped quietly. */
 export async function readLog(
   file: string,
   onUnreadable: (line: number) => void,
 ): Promise<HistoryLog | null> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf-8");
-  } catch {
-    return null;
-  }
+  const text = await retryWindowsHold(() => readFile(file, "utf-8")).catch(missingAsUndefined);
+  if (text === undefined) return null;
   const log: HistoryLog = { baseline: new Map(), entries: [], pins: new Set() };
   const lines = text.split("\n");
   lines.forEach((line, index) => {
@@ -88,6 +88,7 @@ export async function readLog(
     if (record) applyRecord(log, record);
     else if (line && index < lines.length - 1) onUnreadable(index + 1);
   });
+  log.endsInHalfLine = lines.at(-1) !== "";
   return log;
 }
 
@@ -96,27 +97,26 @@ function applyRecord(log: HistoryLog, record: LogRecord): void {
     log.baselineLines = (log.baselineLines ?? 0) + 1;
     log.baseline = new Map(Object.entries(record.files));
     log.keepsLedger = record.keepsLedger === true;
-  } else if (record.type === "entry") log.entries.push(record.entry);
-  else if (record.pinned) log.pins.add(record.id);
+  } else if (record.type === "entry") {
+    const retriedAfterDiskError = log.entries.at(-1)?.id === record.entry.id;
+    if (!retriedAfterDiskError) log.entries.push(record.entry);
+  } else if (record.pinned) log.pins.add(record.id);
   else log.pins.delete(record.id);
 }
 
 /** Appends `record`, already applied to `log`; a log file that is gone is written whole, so a restart replays it. */
 export function saveRecord(file: string, log: HistoryLog, record: LogRecord): void {
-  let fd: number;
   try {
-    // No O_CREAT: an append never creates a log that would lack its baseline.
-    fd = openSync(file, constants.O_WRONLY | constants.O_APPEND);
+    // No O_CREAT: an append never creates a log that would lack its baseline. The types know only named flags.
+    const flag = (constants.O_WRONLY | constants.O_APPEND) as unknown as string;
+    appendFileSync(file, `${log.endsInHalfLine ? "\n" : ""}${JSON.stringify(record)}\n`, { flag });
+    log.endsInHalfLine = false;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return writeLog(file, log);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
+    log.endsInHalfLine = true;
+    throw error;
   }
-  try {
-    writeSync(fd, `${JSON.stringify(record)}\n`);
-    if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
-  } finally {
-    closeSync(fd);
-  }
+  if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
 }
 
 export function baselineRecord(log: HistoryLog): LogRecord {
@@ -135,6 +135,7 @@ export function writeLog(file: string, log: HistoryLog): void {
   ];
   mkdirSync(dirname(file), { recursive: true });
   replaceFileAtomically(file, records.map((r) => `${JSON.stringify(r)}\n`).join(""), 0o644);
+  log.endsInHalfLine = false;
   log.baselineLines = 1;
 }
 
@@ -179,6 +180,40 @@ export const stepPaths = (entry: HistoryEntry): string[] => [
   ...new Set([...entry.files.map((file) => file.path), ...Object.keys(entry.keptInPlace ?? {})]),
 ];
 
+const WRITTEN_AS_TEXT = /\.(html|css|js|mjs|cjs|ts|tsx|jsx|json|jsonl|md|txt|srt|vtt)$/i;
+
+export function standingFiles(log: HistoryLog): Manifest {
+  const manifest = new Map(log.baseline);
+  for (const entry of log.entries) applyEntry(manifest, entry, "after");
+  return manifest;
+}
+
+/** Whether an undo, redo or restore in effect took out a file the folder does not hold: its only copy is here. */
+export function tookOnlyCopy(log: HistoryLog, among: (entry: HistoryEntry) => boolean): boolean {
+  const undone = undoneIds(log.entries);
+  const tookOut = log.entries.filter(
+    (entry) => among(entry) && (entry.restoredTo !== undefined || entry.undoes !== undefined),
+  );
+  if (!tookOut.length) return false;
+  const inFolder = new Set(standingFiles(log).values());
+  const isWrittenBack = (id: string, path: string, before: string) =>
+    log.entries.some(
+      (entry) =>
+        entry.undoes === id &&
+        !undone.has(entry.id) &&
+        entry.files.some((f) => f.path === path && f.after === before),
+    );
+  return tookOut.some(({ id, files }) =>
+    files.some(
+      ({ path, before, after }) =>
+        before !== null &&
+        !inFolder.has(before) &&
+        (after === null || !WRITTEN_AS_TEXT.test(path)) &&
+        !(undone.has(id) && isWrittenBack(id, path, before)),
+    ),
+  );
+}
+
 /**
  * What Cmd+Z (back) or Cmd+Shift+Z (forward) reverts for `mine`. Back: the newest change `mine` owns that is still
  * in effect. Forward: the newest of `mine`'s undos still in effect, while `mine` has made no change since.
@@ -220,12 +255,13 @@ function ownerOf(
 }
 
 /**
- * Folds the oldest entry into the baseline unless it is pinned. ponytail: an old pin therefore holds everything
- * after it; per-point snapshots would lift that. Returns whether one was folded.
+ * Folds the oldest entry into the baseline unless it is pinned or holds an only copy; returns whether it did.
+ * ponytail: either therefore holds everything after it; per-point snapshots would lift that.
  */
 export function foldOldest(log: HistoryLog): boolean {
   const oldest = log.entries[0];
   if (!oldest || log.pins.has(oldest.id)) return false;
+  if (tookOnlyCopy(log, (entry) => entry === oldest || entry.undoes === oldest.id)) return false;
   applyEntry(log.baseline, oldest, "after");
   log.entries.shift();
   return true;

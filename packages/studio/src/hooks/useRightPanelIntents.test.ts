@@ -3,6 +3,7 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useCaptionStore } from "../captions/store";
 import { useDockLayoutStore, type DockController } from "../components/dock/dockLayoutStore";
 import { PANEL_IDS, type PanelId } from "../components/dock/panelRegistry";
 import {
@@ -164,6 +165,16 @@ describe("useCaptionDesignFocus", () => {
     expect(activate).toHaveBeenCalledWith("design");
   });
 
+  it("does not reopen a closed Design, also when a caption is selected", () => {
+    seed({ open: ["layers"], visible: ["layers"], lastActive: { right: "layers" } });
+    const activate = vi.spyOn(useDockLayoutStore.getState(), "activatePanel");
+    mountHook(useCaptionDesignFocus, true);
+    expect(activate).not.toHaveBeenCalled();
+    act(() => useCaptionStore.setState({ selectedSegmentIds: new Set(["word"]) }));
+    expect(activate).not.toHaveBeenCalled();
+    act(() => useCaptionStore.setState({ selectedSegmentIds: new Set() }));
+  });
+
   it("leaves a collapsed right column alone", () => {
     seed({ visible: [], lastActive: { right: "layers" } });
     const activate = vi.spyOn(useDockLayoutStore.getState(), "activatePanel");
@@ -176,6 +187,8 @@ describe("useRightPanelIntent", () => {
   it("still names the inspector panel while the right column is collapsed", () => {
     seed({ visible: [], lastActive: { right: "design" } });
     const view = mountHook(useRightPanelIntent, undefined);
-    expect(view.value()).toBe("design");
+    expect(view.value()).toEqual({ panel: "design", designOpensOnClick: true });
+    act(() => useDockLayoutStore.setState({ openPanels: new Set<PanelId>(["preview", "layers"]) }));
+    expect(view.value()).toMatchObject({ designOpensOnClick: false });
   });
 });

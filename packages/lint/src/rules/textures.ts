@@ -26,7 +26,7 @@ function hasInlineMaskImage(tag: OpenTag): boolean {
 
 function hasInlineDropShadow(tag: OpenTag): boolean {
   const style = readAttr(tag.raw, "style") ?? "";
-  return /\bfilter\s*:\s*[^;]*\bdrop-shadow\s*\(/i.test(style);
+  return /\bfilter\s*:[^;]*\bdrop-shadow\s*\(/i.test(style);
 }
 
 function classNamesInSelector(selector: string): string[] {

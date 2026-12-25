@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { onExternalFileChange } from "./fileChangeFanout";
 import { sseFileChangeChannel } from "./useExternalFileChangeCoordinator";
 
 describe("external file-change subscription ownership", () => {
@@ -35,13 +36,18 @@ describe("external file-change subscription ownership", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     try {
       const onReconnect = vi.fn();
+      const announced = vi.fn();
+      const stopListening = onExternalFileChange(announced);
       sseFileChangeChannel(vi.fn(), onReconnect);
       listeners.get("open")?.(new Event("open"));
       expect(onReconnect).not.toHaveBeenCalled();
+      expect(announced).not.toHaveBeenCalled();
       listeners.get("error")?.(new Event("error"));
       listeners.get("open")?.(new Event("open"));
       listeners.get("open")?.(new Event("open"));
       expect(onReconnect).toHaveBeenCalledTimes(2);
+      expect(announced.mock.calls).toEqual([[{ path: "." }], [{ path: "." }]]);
+      stopListening();
     } finally {
       vi.unstubAllGlobals();
     }

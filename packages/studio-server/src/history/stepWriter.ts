@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   type Dirent,
   type Stats,
   lstatSync,
@@ -8,6 +9,7 @@ import {
 } from "node:fs";
 import { readdir, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { canNameFiles, fileNames } from "../helpers/fileReferences.js";
 import { DELETED_VERSION, hashVersion, recordFileWriteReceipt } from "../helpers/fileVersion.js";
 import { missingAsUndefined } from "../helpers/safePath.js";
@@ -28,6 +30,7 @@ interface StepHost {
   assertWritable(): void;
   studioWouldWrite(path: string): boolean;
   recordsOnDisk(path: string): Promise<boolean>;
+  recordOutside(path: string, hash: string): Promise<void>;
 }
 
 type StepWrite = readonly [path: string, hash: string | null];
@@ -48,7 +51,7 @@ async function removeEmptyFolders(dir: string, path: string): Promise<void> {
     if (!entry.isDirectory()) throw new ChangedMeanwhileError(path);
     await removeEmptyFolders(join(dir, entry.name), path);
   }
-  assertStillWithin(dirname(dir));
+  assertStillWithin(dirname(dir), path);
   await rmdir(dir);
 }
 
@@ -67,11 +70,21 @@ function fileLeftIn(dir: string, at: string, deleted: ReadonlySet<string>): stri
 }
 
 /** What took a removed path's place, dating its removal: an entry at the path, or a file at a folder above it. */
-export function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined {
+export function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined;
+export function standingAt(
+  dir: string,
+  path: string,
+  exact: true,
+): { at: string; stat: BigIntStats } | undefined;
+export function standingAt(
+  dir: string,
+  path: string,
+  exact = false,
+): { at: string; stat: Stats | BigIntStats } | undefined {
   const parts = path.split("/");
   for (let depth = 1; depth <= parts.length; depth += 1) {
     const at = parts.slice(0, depth).join("/");
-    const stat = lstatSync(join(dir, at), { throwIfNoEntry: false });
+    const stat = lstatSync(join(dir, at), { throwIfNoEntry: false, bigint: exact });
     if (!stat) return undefined;
     if (at === path || !stat.isDirectory()) return { at, stat };
   }
@@ -184,17 +197,17 @@ async function pageText(history: StepHost, page: string, hash: string): Promise<
   }
 }
 
-const fileAt = (dir: string, path: string): Stats | undefined => {
-  const standing = standingAt(dir, path);
+const fileAt = (dir: string, path: string): BigIntStats | undefined => {
+  const standing = standingAt(dir, path, true);
   return standing?.at === path && !standing.stat.isDirectory() ? standing.stat : undefined;
 };
 
-const sameFile = (a: Stats | undefined, b: Stats | undefined) =>
-  a?.ino === b?.ino && a?.size === b?.size && a?.mtimeMs === b?.mtimeMs;
+const unchangedAt = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
+  (!a && !b) || unchangedFile(a, b);
 
 interface Written {
   change: HistoryFileChange;
-  left: Stats | undefined | null;
+  left: BigIntStats | undefined | null;
 }
 
 /** Writes every change, or puts back what it wrote: a file someone else changed meanwhile keeps their version. */
@@ -222,16 +235,22 @@ async function assertStillWritten(history: StepHost, written: readonly Written[]
   for (const { change, left } of last.values()) {
     const { path, after } = change;
     const found = fileAt(history.dir, path);
-    if (left !== null && sameFile(found, left)) continue;
+    if (left !== null && unchangedAt(found, left)) continue;
     const hash = found && (await hashFile(join(history.dir, path)).catch(missingAsUndefined));
     if (hash !== after) throw new ChangedMeanwhileError(path);
   }
 }
 
-async function putBack(history: StepHost, written: readonly Written[]): Promise<void> {
+export async function putBack(
+  history: StepHost,
+  written: readonly Pick<Written, "change">[],
+): Promise<void> {
   for (const { change } of [...written].reverse()) {
     const { path, before, after } = change;
     try {
+      if (after === null) leaveReceipt(history, path, before);
+      if (after === null && before && (await history.blobs.moveBack(before, history.dir, path)))
+        continue;
       await writeChange(history, { path, before: after, after: before });
       if (before) await history.blobs.release([[before, path]]);
     } catch (error) {
@@ -250,7 +269,7 @@ function leaveReceipt({ dir, writeToken }: StepHost, path: string, after: string
 async function writeChange(
   history: StepHost,
   { path, before, after }: HistoryFileChange,
-): Promise<Stats | undefined | null> {
+): Promise<BigIntStats | undefined | null> {
   history.assertWritable();
   leaveReceipt(history, path, after);
   const folder = folderWithin(history.dir, path, after !== null);
@@ -259,14 +278,18 @@ async function writeChange(
   if (!folder || !asLeft) throw new ChangedMeanwhileError(path);
   const assertHoldsBefore = async (at: string) => {
     if (before === null || !found) return;
-    const holds = isUncopied(path, found.size)
+    const holds = isUncopied(path, Number(found.size))
       ? history.blobs.keep(path, at, after === null, before).then((kept) => kept === "kept")
       : hashFile(at).then((hash) => hash === before);
     if (!(await holds.catch(missingAsUndefined))) throw new ChangedMeanwhileError(path);
   };
   if (after === null) {
     history.assertWritable();
-    await removeWithin(folder, path, assertHoldsBefore);
+    await removeWithin(folder, path, assertHoldsBefore, async (aside) => {
+      const hash = await history.blobs.put(aside);
+      if (hash === null) throw new ChangedMeanwhileError(path);
+      await history.recordOutside(path, hash);
+    });
     return undefined;
   }
   const at = join(folder, basename(path));
@@ -274,6 +297,6 @@ async function writeChange(
   await removeEmptyFolders(at, path);
   return history.blobs.writeTo(after, history.dir, path, () => {
     history.assertWritable();
-    if (!sameFile(fileAt(history.dir, path), found)) throw new ChangedMeanwhileError(path);
+    if (!unchangedAt(fileAt(history.dir, path), found)) throw new ChangedMeanwhileError(path);
   });
 }

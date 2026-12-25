@@ -183,7 +183,7 @@ export function detectDeadStretches(frames: CraftFrame[], duration: number): Cra
   return findings;
 }
 
-function deadStretch(start: number, end: number): CraftFinding {
+export function deadStretch(start: number, end: number): CraftFinding {
   const length = end - start;
   return filmFinding(
     "dead_stretch",
@@ -416,14 +416,25 @@ function lineCandidates(frames: CraftFrame[], duration: number, canvas: Canvas):
   return candidates;
 }
 
+function lineProbe(probe: CraftProbe | undefined, canvas: Canvas) {
+  if (!probe) return undefined;
+  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
+  const seen = new Map<number, Set<number>>();
+  return async (time: number) => {
+    const existing = seen.get(time);
+    if (existing) return existing;
+    const blocks = new Set(readableBlocks(await probe(time), readHeight).keys());
+    seen.set(time, blocks);
+    return blocks;
+  };
+}
+
 async function refineWindow(
   candidate: LineCandidate,
-  probe: CraftProbe,
-  canvas: Canvas,
+  blocksAt: NonNullable<ReturnType<typeof lineProbe>>,
 ): Promise<LineWindow> {
-  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
   const visibleAt = async (time: number) => {
-    const blocks = readableBlocks(await probe(time), readHeight);
+    const blocks = await blocksAt(time);
     return [...candidate.track.blockKeys].some((key) => blocks.has(key));
   };
   const window = { ...candidate.window };
@@ -457,11 +468,12 @@ export async function detectLineUnread(
   probe?: CraftProbe,
 ): Promise<CraftFinding[]> {
   const candidates = lineCandidates(frames, duration, canvas);
+  const blocksAt = lineProbe(probe, canvas);
   const failing: FailingLine[] = [];
   for (const [index, candidate] of candidates.entries()) {
     const window =
-      probe && index < T.maxRefinedLines
-        ? await refineWindow(candidate, probe, canvas)
+      blocksAt && index < T.maxRefinedLines
+        ? await refineWindow(candidate, blocksAt)
         : candidate.window;
     const held = windowSeconds(window);
     if (held >= candidate.floor - T.measureToleranceSec) continue;
@@ -488,6 +500,8 @@ export async function detectLineUnread(
   }
   return findings;
 }
+
+const CAPTIONS_EXEMPT = `or, if it is a caption timed to speech, put data-track-kind="captions" on its clip or host so this check skips it`;
 
 /** Final lines that start together are one closing card; a line that starts later keeps its own finding. */
 function groupClosingCards(failing: FailingLine[], step: number): FailingLine[][] {
@@ -536,7 +550,7 @@ function closingCardFinding(group: FailingLine[], frames: CraftFrame[]): CraftFi
   const finding = lineUnreadFinding(candidate, window, held, error, frames);
   return {
     ...finding,
-    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.`,
+    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`,
     elements,
   };
 }
@@ -554,8 +568,8 @@ function lineUnreadFinding(
   const measured = `${seconds(held)} (±${Math.max(0.01, error).toFixed(2)} s)`;
   const target = lineTargetSec(words);
   const message = finalLine
-    ? `The film's last line ${quoted} (${wordLabel}) is on screen ${measured}, under the ${seconds(floor)} a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.`
-    : `${quoted} (${wordLabel}) is on screen ${measured}, under its ${seconds(floor)} floor: hold it about 0.5 s + 0.3 s a word (${seconds(target)} here) before it leaves or changes; see references/motion.md.`;
+    ? `The film's last line ${quoted} (${wordLabel}) is on screen ${measured}, under the ${seconds(floor)} a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`
+    : `${quoted} (${wordLabel}) is on screen ${measured}, under its ${seconds(floor)} floor: hold it about 0.5 s + 0.3 s a word (${seconds(target)} here) before it leaves or changes, ${CAPTIONS_EXEMPT}; see references/motion.md.`;
   const firstSeen = track.seen.get(candidate.firstIndex);
   const rect = firstSeen?.rect;
   return {

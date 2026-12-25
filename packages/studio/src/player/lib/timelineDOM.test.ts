@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { gsap } from "gsap";
 import {
   createTimelineElementFromManifestClip,
@@ -319,7 +319,14 @@ describe("parseTimelineFromDOM — hfId from data-hf-id", () => {
     expect(element.syncOrigin).toBe("lk-1");
   });
 
-  it("names a sealed preview's files by their project path, not the frame's passing token", () => {
+  it("loads sealed preview clips without URL.canParse", ({ onTestFinished }) => {
+    vi.stubGlobal(
+      "URL",
+      Object.defineProperty(class extends URL {}, "canParse", { value: undefined }),
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const token = "A".repeat(43);
     const preview = `${window.location.origin}/api/projects/p1/preview`;
     const clip = (kind: "element" | "composition", tagName: string) => ({

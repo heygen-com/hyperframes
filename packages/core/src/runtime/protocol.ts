@@ -1,3 +1,5 @@
+import { durationToFrameCount } from "../fps.js";
+
 export const RUNTIME_PROTOCOL_VERSION = 1 as const;
 
 export const RUNTIME_FILLER = "hf-runtime-filler";
@@ -55,7 +57,7 @@ export function runtimeProtocolFpsFromNumber(value: number): RuntimeProtocolFps 
 }
 
 export function playRangeHoldTime(start: number, end: number, fps: number): number {
-  return Math.max(start, (Math.ceil(end * fps - 1e-6) - 1) / fps);
+  return Math.max(start, (durationToFrameCount(end, fps) - 1) / fps);
 }
 
 export function runtimeProtocolFpsToNumber(value: unknown): number | null {

@@ -20,10 +20,10 @@ describe("heygenUserId", () => {
 });
 
 describe("telemetryIdentity", () => {
-  it("keys on the username and sets email and heygen_username", () => {
+  it("keys on the username and never sends the email", () => {
     expect(telemetryIdentity({ username: "alice", email: " Alice@Example.com " })).toEqual({
       distinctId: "2bd806c9-7f0e-50af-9a1f-c3328fa763a9",
-      traits: { email: "alice@example.com", heygen_username: "alice" },
+      traits: { heygen_username: "alice" },
     });
   });
 
@@ -31,14 +31,9 @@ describe("telemetryIdentity", () => {
     expect(telemetryIdentity({ username: "Alice" })?.traits).toEqual({ heygen_username: "Alice" });
   });
 
-  it("falls back to the lowercased email without a username", () => {
-    expect(telemetryIdentity({ email: "Alice@Example.com" })).toEqual({
-      distinctId: "alice@example.com",
-      traits: { email: "alice@example.com" },
-    });
-  });
-
-  it("returns nothing without an email or username", () => {
-    expect(telemetryIdentity({ username: "  ", email: "" })).toBeUndefined();
+  it("does not identify an account without a usable username", () => {
+    expect(telemetryIdentity({ email: "Alice@Example.com" })).toBeUndefined();
+    expect(telemetryIdentity({ username: "  ", email: "a@example.com" })).toBeUndefined();
+    expect(telemetryIdentity({ username: "alice@example.com" })).toBeUndefined();
   });
 });

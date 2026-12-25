@@ -133,6 +133,26 @@ describe("hyperframes init flag rename", () => {
     }
   });
 
+  it.each(["../x", "<folder>", "C:x"])(
+    "rejects --example %s, which is not a plain name",
+    (value) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+      const target = join(dir, "proj");
+      const folder = join(dir, "other");
+      try {
+        mkdirSync(folder);
+        writeFileSync(join(folder, "index.html"), "<html></html>");
+        const example = value === "<folder>" ? folder : value;
+        const res = runInit([target, "--example", example, "--non-interactive"]);
+        expect(res.status).toBe(2);
+        expect(res.stderr).toContain(`Invalid --example: "${example}"`);
+        expect(existsSync(target)).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("deprecated --agent still scaffolds the same centered blank", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
     const target = join(dir, "proj");
@@ -696,6 +716,12 @@ describe("hyperframes init flag rename", () => {
         name: "a refused --resolution",
         args: ["proj", "--resolution", "b\u0007a\nd  "],
         shown: 'Invalid --resolution: "b\\x07a\nd  "',
+        exit: 2,
+      },
+      {
+        name: "a refused --example",
+        args: ["proj", "--example", "b\u0007a\nd  "],
+        shown: 'Invalid --example: "b\\x07a\nd  "',
         exit: 2,
       },
       {

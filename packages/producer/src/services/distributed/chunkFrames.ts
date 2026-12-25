@@ -12,7 +12,10 @@ import {
   type FrameLookupTable,
   mediaIdPathSegment,
   type ShownBox,
+  type SourceEtag,
   type StaticDedupMemo,
+  withSourceEtags,
+  shownFile,
 } from "@hyperframes/engine";
 import { resolveVideoCaptureBeyondViewport } from "../render/captureBeyondViewport.js";
 import { resolveCaptureJpegQuality } from "../render/captureImageFormat.js";
@@ -20,6 +23,7 @@ import type { LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { extractDeferredFrames, shownDeferredFrameIndexes } from "../render/deferredVideoFrames.js";
 import { defaultLogger } from "../../logger.js";
 import type { PlanV2RemoteSources } from "./planV2.js";
+import { planProjectPath, withPlanFile } from "./planV2Errors.js";
 import { type DistributedFormat, INVALID_VIDEO_METADATA, type PlanVideosJson } from "./shared.js";
 
 /** Distinct codes so adapters route retries per cause: a missing artifact may heal, a hash mismatch never. */
@@ -44,10 +48,11 @@ export type RenderChunkValidationCode =
 /** A malformed planDir or a worker that does not match the plan's fingerprint; adapters key retries off `code`. */
 export class RenderChunkValidationError extends Error {
   readonly code: RenderChunkValidationCode;
-  constructor(code: RenderChunkValidationCode, message: string) {
+  constructor(code: RenderChunkValidationCode, message: string, planFile?: string) {
     super(message);
     this.name = "RenderChunkValidationError";
     this.code = code;
+    withPlanFile(this, planFile);
   }
 }
 
@@ -232,48 +237,62 @@ export async function extractDeferredVideoFramesForChunk(input: {
   signal?: AbortSignal;
 }): Promise<ExtractedFrames[]> {
   const deferred = input.planVideos.extracted.filter((video) => video.deferredRange);
-  const remoteSources = input.remoteSources ?? {};
-  for (const path of Object.keys(remoteSources)) {
+  const remoteSources = new Map(
+    Object.entries(input.remoteSources ?? {}).map(
+      ([path, source]): [string, { url: string; etag?: string }] => [
+        path,
+        typeof source === "string" ? { url: source } : source,
+      ],
+    ),
+  );
+  const etags: SourceEtag[] = [];
+  for (const [path, { url, etag }] of remoteSources) {
     if (!deferred.some((video) => video.deferredRange!.sourcePath === path)) {
       throw new RenderChunkValidationError(
         MISSING_PLAN_ARTIFACT,
-        `[renderChunk] ${path} is read by URL but no deferred video uses it`,
+        `[renderChunk] ${shownFile(path)} is read by URL but no deferred video uses it`,
+        path,
       );
     }
     // The query carries the URL's signature; keep it out of logs.
     defaultLogger.info("[renderChunk] reading video by URL", {
-      path,
-      url: remoteSources[path]!.split("?")[0],
+      path: shownFile(path),
+      url: shownFile(url.split("?")[0]!),
     });
+    if (etag !== undefined) etags.push({ url, etag, path: planProjectPath(path) });
   }
   const planned = new Map(input.planVideos.extracted.map((video) => [video.videoId, video]));
-  return extractDeferredFrames({
-    videos: input.planVideos.videos,
-    extracted: planExtractedFrames(input.planVideos),
-    frames: input.frames,
-    fps: input.fps,
-    outputRoot: input.outputRoot,
-    cfg: input.cfg,
-    shownBoxes: input.shownBoxes,
-    ...(input.onProgress && { onProgress: input.onProgress }),
-    ...(input.signal && { signal: input.signal }),
-    sourceOf: (video) => {
-      const range = planned.get(video.videoId)!.deferredRange!;
-      const remoteUrl = remoteSources[range.sourcePath];
-      const sourcePath = remoteUrl ?? join(input.planDir, ...range.sourcePath.split("/"));
-      if (remoteUrl === undefined && !existsSync(sourcePath)) {
-        throw new RenderChunkValidationError(
-          MISSING_PLAN_ARTIFACT,
-          `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${range.sourcePath}`,
-        );
-      }
-      return sourcePath;
-    },
-    onMissingFrame: (video, index) =>
-      new RenderChunkValidationError(
-        INVALID_VIDEO_METADATA,
-        `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
-          `the plan expected ${video.totalFrames} frames from ${planned.get(video.videoId)!.deferredRange!.sourcePath}.`,
-      ),
-  });
+  return withSourceEtags(etags, () =>
+    extractDeferredFrames({
+      videos: input.planVideos.videos,
+      extracted: planExtractedFrames(input.planVideos),
+      frames: input.frames,
+      fps: input.fps,
+      outputRoot: input.outputRoot,
+      cfg: input.cfg,
+      shownBoxes: input.shownBoxes,
+      ...(input.onProgress && { onProgress: input.onProgress }),
+      ...(input.signal && { signal: input.signal }),
+      sourceOf: (video) => {
+        const range = planned.get(video.videoId)!.deferredRange!;
+        const remoteUrl = remoteSources.get(range.sourcePath)?.url;
+        const sourcePath = remoteUrl ?? join(input.planDir, ...range.sourcePath.split("/"));
+        if (remoteUrl === undefined && !existsSync(sourcePath)) {
+          throw new RenderChunkValidationError(
+            MISSING_PLAN_ARTIFACT,
+            `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${shownFile(range.sourcePath)}`,
+            range.sourcePath,
+          );
+        }
+        return sourcePath;
+      },
+      onMissingFrame: (video, index) =>
+        new RenderChunkValidationError(
+          INVALID_VIDEO_METADATA,
+          `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
+            `the plan expected ${video.totalFrames} frames from ${shownFile(planned.get(video.videoId)!.deferredRange!.sourcePath)}.`,
+          planned.get(video.videoId)!.deferredRange!.sourcePath,
+        ),
+    }),
+  );
 }

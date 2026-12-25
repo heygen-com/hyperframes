@@ -28,6 +28,7 @@
  *     `false` preserves the in-process renderer's symlink behavior.
  */
 
+import { constantLuminanceNotice } from "@hyperframes/core";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -631,6 +632,7 @@ export async function runExtractVideosStage(
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
     logShortenedVideoDurations(extractionResult, log);
+    warnOfGuessedColours(extractionResult, job);
     const unseen = new Set(extractionResult.videoIdsWithoutOutputFrames);
     composition.videos = composition.videos.filter((video) => !unseen.has(video.id));
 
@@ -672,6 +674,22 @@ export async function runExtractVideosStage(
     videoExtractMs,
     failureToEnforce,
   };
+}
+
+function warnOfGuessedColours(
+  { sourcesWithGuessedColours = [] }: ExtractionResult,
+  job: RenderJob,
+) {
+  for (const source of sourcesWithGuessedColours) {
+    const message = constantLuminanceNotice(source);
+    if (job.warnings.some((warning) => warning.message === message)) continue;
+    job.warnings.push({
+      code: "hdr_colour_label_guessed",
+      message,
+      details: { mediaType: "video", sources: [source] },
+      stage: "capture-readiness",
+    });
+  }
 }
 
 /**

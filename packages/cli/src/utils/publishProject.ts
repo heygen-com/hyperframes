@@ -44,6 +44,7 @@ import {
   outsideFileReference,
   type UnreadableCause,
 } from "./leftOutReference.js";
+import { blankLocation } from "./mediaLocation.js";
 import { isCopiedOutsideFileType, isUploadedOutsideFileType } from "./outsideFileType.js";
 import {
   collectSubCompositionSrcs,
@@ -75,6 +76,11 @@ const PUBLISH_UPLOAD_BYTES_PER_SECOND = 500_000;
 export interface PublishArchiveResult {
   buffer: Buffer;
   fileCount: number;
+}
+
+export interface PublishedArchive extends PublishArchiveResult {
+  /** Media that could not be read to its end and may still carry a location. */
+  locationUnread: string[];
 }
 
 export interface PublishedProjectResponse {
@@ -1040,8 +1046,7 @@ export function localizeExternalAssets(
  * Walk the project dir, read every non-ignored file, and localize external
  * (out-of-project) asset references. Returns the in-memory archive file map —
  * the seam `publish.ts` hooks a proxy-baking transform into (U6) between this
- * and `zipPublishFileMap` below. `cloud render` never sees this seam: it
- * keeps calling `createPublishArchive` directly.
+ * and `zipForPublishing` below. `cloud render` packs through `zipPublishFileMap`.
  */
 export function buildPublishFileMap(
   projectDir: string,
@@ -1194,7 +1199,7 @@ export function stagePublishFiles(
  */
 const ARCHIVE_ENTRY_TIME = new Date(1980, 0, 1, 0, 0, 0, 0);
 
-export function zipPublishFileMap(fileContents: Map<string, Buffer>): PublishArchiveResult {
+export function zipPublishFileMap(fileContents: ReadonlyMap<string, Buffer>): PublishArchiveResult {
   const archive = new AdmZip();
   for (const [filePath, content] of fileContents) {
     archive.addFile(filePath, content);
@@ -1209,19 +1214,22 @@ export function zipPublishFileMap(fileContents: Map<string, Buffer>): PublishArc
   };
 }
 
-/**
- * Thin composition of `buildPublishFileMap` + `zipPublishFileMap` — signature
- * and behavior UNCHANGED from before the U6 split. `cloud render` composes the
- * same two functions without an intermediate transform and must stay
- * byte-identical (never see baked proxies); only `publish.ts` inserts a baking
- * transform between them.
- */
+/** The archive of a publish. Location metadata is blanked in the buffers given here, which are the caller's own read of
+ *  the files: the files on disk keep it. */
+export function zipForPublishing(fileContents: ReadonlyMap<string, Buffer>): PublishedArchive {
+  const locationUnread = [...fileContents]
+    .filter(([, file]) => blankLocation(file))
+    .map(([path]) => path);
+  return { ...zipPublishFileMap(fileContents), locationUnread };
+}
+
+/** `buildPublishFileMap` and `zipForPublishing` in one, without the proxies `publish.ts` bakes in between. */
 export function createPublishArchive(
   projectDir: string,
   onLeftOut?: OnLeftOut,
   onOutsideFile?: OnOutsideFile,
-): PublishArchiveResult {
-  return zipPublishFileMap(buildPublishFileMap(projectDir, onLeftOut, onOutsideFile));
+): PublishedArchive {
+  return zipForPublishing(buildPublishFileMap(projectDir, onLeftOut, onOutsideFile));
 }
 
 export function getPublishApiBaseUrl(): string {
@@ -1378,7 +1386,7 @@ export interface PublishOptions {
    * Pre-built archive to upload instead of building one fresh from
    * `projectDir` via `createPublishArchive`. `publish.ts` passes this so it
    * can bake proxies into the file map between `buildPublishFileMap` and
-   * `zipPublishFileMap` (U6). Without it, the archive built here leaves out
+   * `zipForPublishing` (U6). Without it, the archive built here leaves out
    * every file from outside the project, since no one approved those.
    */
   archive?: PublishArchiveResult;
