@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -15,6 +15,9 @@ import {
   shouldUseParallelSegmentEncoders,
   type ParallelSegmentPoolDeps,
 } from "./parallelSegmentEncoders.js";
+
+// A read-only folder refuses the removal of its files; root and Windows ignore the mode.
+const CANNOT_HOLD = process.platform === "win32" || process.getuid?.() === 0;
 
 const BASE_ENCODER_OPTIONS: Parameters<ParallelSegmentPoolDeps["spawnEncoder"]>[1] = {
   fps: { num: 30, den: 1 },
@@ -204,6 +207,35 @@ describe("createParallelSegmentEncoderPool", () => {
     ]);
     expect(readFileSync(videoOnlyPath, "utf8")).toBe("F0-F1-F2-F3-F4-F5");
     expect(existsSync(segmentDir)).toBe(false);
+  });
+
+  it.skipIf(CANNOT_HOLD)("succeeds when its joined segments can't be removed", async () => {
+    const pool = createParallelSegmentEncoderPool({
+      segmentDir,
+      extension: "webm",
+      workerCount: 2,
+      totalFrames: 2,
+      encoderOptions: BASE_ENCODER_OPTIONS,
+      abortSignal: undefined,
+      cfg: TEST_CFG,
+      deps: {
+        spawnEncoder: async (path) => makeFakeEncoder(path).encoder,
+        concat: async () => {
+          writeFileSync(videoOnlyPath, "joined");
+          chmodSync(segmentDir, 0o555);
+          return { success: true, outputPath: videoOnlyPath };
+        },
+      },
+    });
+    await pool.writeFrame(makeSession(0), 0, Buffer.from("A"));
+    await pool.writeFrame(makeSession(1), 1, Buffer.from("B"));
+
+    try {
+      expect((await pool.finalize(videoOnlyPath, 2)).success).toBe(true);
+      expect(existsSync(segmentDir)).toBe(true);
+    } finally {
+      chmodSync(segmentDir, 0o755);
+    }
   });
 
   it("renames directly without concat when worker shrinkage leaves a single active segment", async () => {

@@ -5,7 +5,7 @@ import { adoptShadowStyles, createCompositionIframe, scaleIframeToFit } from "./
 import { DirectTimelineClock } from "./direct-timeline-clock.js";
 import { ParentMediaManager } from "./parent-media.js";
 import type { ParentAudio } from "./parent-audio.js";
-import { isWebKit } from "@hyperframes/core/runtime/media-clock";
+import { isMutedForVolume, isWebKit } from "@hyperframes/core/runtime/media-clock";
 import { isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
 import { handleRuntimeMessage, type MessageHandlerCallbacks } from "./runtime-message-handler.js";
@@ -502,6 +502,12 @@ class HyperframesPlayer extends HTMLElement {
     this._play(true);
   }
 
+  private _playsFrom(time: number, range: PlayRange | null): number {
+    if (range)
+      return isOutsidePlayRange(time, range, this._duration, this._runtimeFps) ? range.start : time;
+    return this._duration > 0 && time >= this._duration ? 0 : time;
+  }
+
   // fallow-ignore-next-line complexity
   private _play(announce: boolean) {
     if (this._ready && !this._assetsReady) {
@@ -512,12 +518,11 @@ class HyperframesPlayer extends HTMLElement {
     this.posterEl?.remove();
     this.posterEl = null;
     const range = this._ready ? this._playRange() : null;
-    if (range) {
-      if (isOutsidePlayRange(this._currentTime, range, this._duration, this._runtimeFps)) {
-        this.seek(range.start);
-        this._enteringRange = true;
-      }
-    } else if (this._duration > 0 && this._currentTime >= this._duration) this.seek(0);
+    const from = this._playsFrom(this._currentTime, range);
+    if (from !== this._currentTime) {
+      this.seek(from);
+      if (range) this._enteringRange = true;
+    }
     // Must be set before _startParentTickClock so the RAF loop's `_paused`
     // check doesn't immediately self-terminate on the first callback.
     this._paused = false;
@@ -1131,7 +1136,7 @@ class HyperframesPlayer extends HTMLElement {
     const iframeDoc = this._getSameOriginIframeDocument();
     if (!iframeDoc) return;
     for (const el of iframeDoc.querySelectorAll("video, audio")) {
-      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted;
+      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted || isMutedForVolume(el);
     }
   }
 
@@ -1716,7 +1721,10 @@ class HyperframesPlayer extends HTMLElement {
         if (timedOut) this._warnStuckAssets(doc);
         this._settleAssetsReady(generation);
       },
-      { timeoutMs: ASSETS_READY_TIMEOUT_MS },
+      {
+        timeoutMs: ASSETS_READY_TIMEOUT_MS,
+        playsFrom: (time) => this._playsFrom(time, this._playRange()),
+      },
     );
     if (!this._assetsReady) this._startAssetsLoadingOverlayTimer(generation);
   }

@@ -25,7 +25,7 @@ import { beginStudioManualEditGesture } from "../components/editor/manualEdits";
 import { studioManualEditSavesIn } from "../components/editor/manualEditGesture";
 import { writePlainMove, writeTranslatePx } from "../components/editor/plainTranslate";
 import { onPreviewRestoredInPlace } from "../player/sceneSwap";
-import { beginStudioShownRestore, trackStudioPendingEdit } from "./studioPendingEdits";
+import { beginStudioShownRestore, startStudioPendingEdit } from "./studioPendingEdits";
 
 // ── Bug 2: undo/redo restore soft-apply ──────────────────────────────────────
 
@@ -615,7 +615,7 @@ describe("an undo or redo shown in place is announced once", () => {
     let fail: (error: Error) => void = () => {};
     const write = new Promise((_resolve, reject) => (fail = reject));
     write.catch(() => {});
-    trackStudioPendingEdit(write);
+    startStudioPendingEdit(() => write);
     const files = { [ROOT]: { previous: wrap(moved), restored: wrap(back) } };
     expect(applyUndoRestoreToPreview(iframe, ROOT, files, 3, vi.fn())).toBe("soft");
     await settled();

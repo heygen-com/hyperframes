@@ -222,7 +222,7 @@ describe("persist seam source mutation", () => {
   });
 
   it("uses same-tag source child indexes when a non-leaf sibling sits between fields", () => {
-    const source = `<div data-hf-id="mixed"><span class="leaf-a">First</span><span class="wrapper"><b>Wrapper</b></span><span class="leaf-b">Second</span></div>`;
+    const source = `<div data-hf-id="mixed"><span data-hf-id="hf-1" class="leaf-a">First</span><span data-hf-id="hf-2" class="wrapper"><b>Wrapper</b></span><span data-hf-id="hf-1" class="leaf-b">Second</span></div>`;
     const previewHost = document.createElement("div");
     previewHost.innerHTML = source;
     const previewTarget = previewHost.querySelector('[data-hf-id="mixed"]');

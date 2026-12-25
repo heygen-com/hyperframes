@@ -368,7 +368,7 @@ describe.skipIf(!HAS_FFMPEG_AND_FFPROBE)("deploySite probe facts", () => {
       else process.env.HYPERFRAMES_FFPROBE_PATH = before;
     }
 
-    expect([...s3.existing].filter((id) => id.endsWith(".probe.v2.json"))).toEqual([]);
+    expect([...s3.existing].filter((id) => id.endsWith(".probe.v3.json"))).toEqual([]);
     expect(notices.some((message) => message.includes("ffprobe"))).toBe(true);
   });
 });

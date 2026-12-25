@@ -1,9 +1,15 @@
 // Compiles projects on a worker thread so a long compile never blocks the parent's event loop
 // and can be stopped at its deadline. Reusable across clean compiles to avoid cold module loads.
 import { parentPort, workerData } from "node:worker_threads";
-import { onTrackedChildProcess } from "@hyperframes/engine";
+import {
+  onTrackedChildProcess,
+  ownerFilesOf,
+  withSourceEtags,
+  type SourceEtag,
+} from "@hyperframes/engine";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { scratchOutputOf } from "./compileScratch.js";
+import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import { compileForRender, type CompileForRenderOptions } from "./htmlCompiler.js";
 import type { ProducerLogger } from "../logger.js";
 
@@ -14,6 +20,7 @@ interface CompileWorkerPayload {
   options: Omit<CompileForRenderOptions, "log" | "abortSignal">;
   emptyFolder: boolean;
   reusable?: boolean;
+  sourceEtags?: readonly SourceEtag[];
 }
 
 function post(level: string, message: string, meta?: Record<string, unknown>): void {
@@ -37,11 +44,19 @@ const log: ProducerLogger = {
   debug: (message, meta) => post("debug", message, meta),
 };
 
+function mismatchOf(error: Error) {
+  return error instanceof AssetMediaTypeMismatchError
+    ? { mismatches: error.mismatches, files: error.files }
+    : undefined;
+}
+
 function serializeError(error: unknown): {
   name: string;
   message: string;
   stack?: string;
   props: Record<string, unknown>;
+  mismatch?: Pick<AssetMediaTypeMismatchError, "mismatches" | "files">;
+  ownerFiles: string[];
 } {
   const props: Record<string, unknown> = {};
   if (error instanceof Error) {
@@ -52,9 +67,16 @@ function serializeError(error: unknown): {
         // Not cloneable: the wire envelope reads only plain fields.
       }
     }
-    return { name: error.name, message: error.message, stack: error.stack, props };
+    return {
+      name: error.name,
+      message: error.message,
+      stack: error.stack,
+      props,
+      mismatch: mismatchOf(error),
+      ownerFiles: ownerFilesOf(error),
+    };
   }
-  return { name: "Error", message: String(error), props };
+  return { name: "Error", message: String(error), props, ownerFiles: [] };
 }
 
 let activeController: AbortController | null = null;
@@ -75,11 +97,13 @@ function executeCompile(
   abortSignal: AbortSignal,
 ): Promise<Awaited<ReturnType<typeof compileForRender>>> {
   const compile = () =>
-    compileForRender(payload.projectDir, payload.htmlPath, payload.downloadDir, {
-      ...payload.options,
-      log,
-      abortSignal,
-    });
+    withSourceEtags(payload.sourceEtags ?? [], () =>
+      compileForRender(payload.projectDir, payload.htmlPath, payload.downloadDir, {
+        ...payload.options,
+        log,
+        abortSignal,
+      }),
+    );
   return payload.emptyFolder ? fromEmptyFolder(compile) : compile();
 }
 

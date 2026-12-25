@@ -25,14 +25,14 @@ export function heygenUserId(username: string): string {
   ].join("-");
 }
 
-/** Keyed on the username's user id; an account without one falls back to its lowercased email. */
+export function usableUsername(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim() || value.includes("@")) return undefined;
+  return value;
+}
+
+/** Keyed on the username's user id. An account without a usable username is not identified; the email is never sent. */
 export function telemetryIdentity(user: UserInfo): TelemetryIdentity | undefined {
-  const email = user.email?.trim().toLowerCase() || undefined;
-  const username = user.username?.trim() ? user.username : undefined;
-  const traits: Record<string, string> = {};
-  if (email) traits.email = email;
-  if (username) traits.heygen_username = username;
-  if (username) return { distinctId: heygenUserId(username), traits };
-  if (email) return { distinctId: email, traits };
-  return undefined;
+  const username = usableUsername(user.username);
+  if (!username) return undefined;
+  return { distinctId: heygenUserId(username), traits: { heygen_username: username } };
 }

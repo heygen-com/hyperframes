@@ -204,16 +204,18 @@ describe("a host that watches the folder: claims and watch events read the named
     const window = await history.beginWindow(you, "Edit");
     write("index.html", "A2");
     const first = await window.close();
-    held.alsoWrites = () => write("b.html", "B2");
+    held.alsoWrites = () => {
+      write("b.html", "B2");
+      listings.whole = 0;
+    };
 
     const undone = await history.undo(first!.id, { who: you });
-    listings.whole = 0;
-    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
 
     expect([undone.ok && undone.entry?.files.map((file) => file.path), listings.whole]).toEqual([
       ["index.html"],
-      0,
+      1,
     ]);
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]), WITHIN);
   });
 
   it("flush reads the whole folder", async () => {

@@ -80,6 +80,17 @@ describe("text-edit", () => {
     expect(element.style.outline).toBe("1px dotted red");
   });
 
+  it("keeps the class and id of the words around the typing, and an untouched text as it was", () => {
+    const markup =
+      'A <span class="hl" id="w">blue</span> <b class="line"><i class="w">word</i></b>';
+    const { element, handle } = page(markup);
+    start(handle);
+    expect(end(handle, true).html).toBe(markup);
+    start(handle);
+    element.querySelector("i")!.textContent = "sky";
+    expect(end(handle, true).html).toBe(markup.replace("word", "sky"));
+  });
+
   it("puts the original back when the parent ends without keeping", () => {
     const { element, handle } = page();
     start(handle);

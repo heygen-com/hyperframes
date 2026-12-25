@@ -335,7 +335,7 @@ try {
   if (status === 0) console.log(`[${NAME}] encoded → ${mp4}`);
   else
     console.warn(
-      `[${NAME}] ffmpeg unavailable (status ${status}) — encode manually:\n  ffmpeg -y -framerate ${FPS} -i ${pat} -c:v libx264 -pix_fmt yuv420p -g 1 -crf 16 -movflags +faststart ${mp4}`,
+      `[${NAME}] ffmpeg unavailable (status ${status}): encode the frames ${pat} to ${mp4} manually:\n  ffmpeg -y -framerate ${FPS} -i <frames> -c:v libx264 -pix_fmt yuv420p -g 1 -crf 16 -movflags +faststart <mp4>`,
     );
   if (coords) {
     replaceFile(join(OUT, NAME + "-coords.json"), JSON.stringify(coords));

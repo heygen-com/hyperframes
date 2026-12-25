@@ -12,6 +12,7 @@ const TOOL_OWNED = new Set([
   "artifacts",
   "cache",
   "history-id",
+  "media-codec-cache.json",
   "video-state.json",
   "video-state.json.bak",
   "video-state-lock",
@@ -19,11 +20,8 @@ const TOOL_OWNED = new Set([
 ]);
 
 function isToolOwned(name: string): boolean {
-  return (
-    TOOL_OWNED.has(name) ||
-    name.startsWith("video-state.json.invalid-") ||
-    (name.startsWith("video-state.json") && isAtomicTempPath(name))
-  );
+  const published = isAtomicTempPath(name) ? name.slice(0, name.lastIndexOf(".hf")) : name;
+  return TOOL_OWNED.has(published) || published.startsWith("video-state.json.invalid-");
 }
 // Bigger files (video, audio) are not read: size, mtime and ctime (which a tool cannot restore) stand for them.
 const HASH_CONTENT_UP_TO = 2 * 1024 * 1024;

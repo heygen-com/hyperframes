@@ -36,6 +36,8 @@
     "packages/cli/scripts/generate-font-data.ts",
     // Run by CI before the CLI tests (.github/actions/opencv-test-cache).
     "packages/cli/scripts/prepare-test-opencv.mjs",
+    // Run by each edit accuracy shard (.github/actions/prepare-chrome).
+    "packages/cli/scripts/require-cached-browser.mjs",
     // auto's offline steps as one file, run without the CLI, and the script that bundles it.
     "packages/cli/src/autoSteps.ts",
     "packages/cli/scripts/build-auto-steps.mjs",
@@ -44,6 +46,8 @@
     // Run inside the arm64 video image by the lambda-arm64-image workflow.
     "packages/aws-lambda/image/smoke-video.mjs",
     "packages/studio/tests/e2e/edit-accuracy/frames-selftest.mjs",
+    // Run by hand against a running Studio (see its header).
+    "packages/studio/tests/e2e/design-panel.mjs",
     // Built as standalone IIFE for the browser-side sandbox runtime;
     // referenced by file path (not import) in build-hyperframes-runtime-artifact.ts.
     "packages/core/src/runtime/entry.ts",
@@ -83,8 +87,11 @@
     "packages/studio-server/src/helpers/subCompositionWorker.dev.mjs",
     // Update/skills cache refresh, spawned detached by path from backgroundChecks.ts.
     "packages/cli/src/backgroundChecksWorker.ts",
+    "packages/cli/src/autoInstall.ts",
     // Parakeet decode worker, spawned by path from whisper/sherpa.ts.
     "packages/cli/src/whisper/sherpaWorker.ts",
+    // Face-detection worker, spawned by path from measure/face.ts.
+    "packages/cli/src/measure/faceWorker.ts",
     // Warm-check client, spawned by path from warmCheck.process.test.ts.
     "packages/cli/src/warmCheckClient.fixture.ts",
     "packages/cli/src/browser/chromeOrphans.fixture.ts",
@@ -103,6 +110,8 @@
     "packages/producer/src/services/__fixtures__/compileWorkerFake.mjs",
     "packages/producer/src/services/__fixtures__/compileWorkerTs.mjs",
     "scripts/**/*.{ts,mjs,js}",
+    // Run by .github/scripts/windows-processes.ps1.
+    ".github/scripts/windows-command-end.mjs",
     "scripts/*/run.mjs",
     // Keyframe UI components — wired dynamically via EaseCurveSection/MotionPanel.
     "packages/studio/src/components/editor/KeyframeDiamond.tsx",

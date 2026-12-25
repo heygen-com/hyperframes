@@ -1,5 +1,7 @@
 import {
   mkdtempSync,
+  renameSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -7,11 +9,14 @@ import {
   writeFileSync,
   symlinkSync,
   readdirSync,
+  statSync,
+  utimesSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as blobStore from "./blobStore.js";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
 import {
   recordRenderSuccess,
@@ -48,6 +53,7 @@ async function fixture(options = {}) {
   });
   return {
     projectDir,
+    historyRoot: join(root, "history"),
     get history() {
       return history;
     },
@@ -93,6 +99,52 @@ describe("video state", () => {
     const count = Object.keys(read(f.projectDir).revisions).length;
     await f.history.flush();
     expect(Object.keys(read(f.projectDir).revisions)).toHaveLength(count);
+  });
+
+  it("captures a revision without reading unchanged footage, and still sees it replaced", async () => {
+    const f = await fixture();
+    const footage = join(f.projectDir, "footage.mp4");
+    const old = new Date(Math.floor(Date.now() / 1000 - 60) * 1000);
+    const putFootage = (fill: string) => {
+      writeFileSync(footage, Buffer.alloc(3 * 1024 ** 2, fill));
+      utimesSync(footage, old, old);
+    };
+    const hash = vi.spyOn(blobStore, "hashFile");
+    const capture = async () => {
+      hash.mockClear();
+      const { fingerprint } = await beginArtifactCapture(f.projectDir, f.historyRoot);
+      return { fingerprint, read: hash.mock.calls.map(([path]) => basename(path)) };
+    };
+    putFootage("a");
+    await f.history.checkpoint();
+    // At once, as a command does: history confirms a file it read only seconds later.
+    expect((await capture()).read).toEqual(["index.html"]);
+    const before = await capture();
+
+    putFootage("b");
+    const after = await capture();
+
+    expect(statSync(footage).mtimeMs).toBe(old.getTime());
+    expect(after.read).toContain("footage.mp4");
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it("still knows its unchanged footage after the project folder moves", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.projectDir, "footage.mp4"), Buffer.alloc(3 * 1024 ** 2, "a"));
+    await f.history.checkpoint();
+    const moved = `${f.projectDir}-moved`;
+    await f.history.close();
+    renameSync(f.projectDir, moved);
+    const history = await openProjectHistory({ projectDir: moved, historyRoot: f.historyRoot });
+    cleanups.push(() => history.close());
+    await history.checkpoint();
+    const hash = vi.spyOn(blobStore, "hashFile");
+    hash.mockClear();
+
+    await beginArtifactCapture(moved, f.historyRoot);
+
+    expect(hash.mock.calls.map(([path]) => basename(path))).toEqual(["index.html"]);
   });
 
   it("merges concurrent artifacts and history updates and retains records on restart", async () => {
@@ -521,3 +573,28 @@ it("records each successful render without replacing revision or artifact state"
   expect(state.revisions).toEqual(before.revisions);
   expect(state.checks).toEqual(before.checks);
 });
+
+it("saves again when the project moved away during the previous save and came back", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-save-move-"));
+  cleanups.push(async () => rmSync(projectDir, { recursive: true, force: true }));
+  const out = join(projectDir, "out.mp4");
+  writeFileSync(out, "video");
+  const away = projectDir + "-away";
+  const replace = atomicFile.replaceFileAtomicallyAsync;
+  let writes = 0;
+  const move = vi
+    .spyOn(atomicFile, "replaceFileAtomicallyAsync")
+    .mockImplementation(async (path, ...rest) => {
+      const result = await replace(path, ...rest);
+      if (path.endsWith("video-state.json") && ++writes === 2) renameSync(projectDir, away);
+      return result;
+    });
+  try {
+    await recordRenderSuccess(projectDir, out);
+  } finally {
+    move.mockRestore();
+    if (existsSync(away)) renameSync(away, projectDir);
+  }
+  expect(writes).toBe(2);
+  await expect(recordRenderSuccess(projectDir, out)).resolves.toHaveProperty("id");
+}, 10_000);

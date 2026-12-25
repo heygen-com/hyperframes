@@ -30,14 +30,14 @@ function envWithoutHarness(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** A settings root of the test's own, holding a stored answer when one is given. */
-function settingsRoot(profile: string, harnessUsageAllowed?: boolean): string {
+/** A settings root of the test's own, holding stored answers when given. */
+function settingsRoot(profile: string, settings?: Record<string, unknown>): string {
   const root = join(profile, "settings");
   mkdirSync(root);
-  if (harnessUsageAllowed !== undefined)
+  if (settings)
     writeFileSync(
       join(root, "config.json"),
-      JSON.stringify({ telemetryEnabled: false, harnessUsageAllowed }),
+      JSON.stringify({ telemetryEnabled: false, ...settings }),
     );
   return root;
 }
@@ -128,7 +128,7 @@ it.concurrent.each(
       const requests = join(profile, "requests.jsonl");
       const env: NodeJS.ProcessEnv = {
         ...envWithoutHarness(),
-        HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, true),
+        HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, { harnessUsageConsent: { [harness]: true } }),
         HF_USAGE_FORBID_REQUESTS: "false",
         HF_USAGE_REQUESTS: requests,
         HF_USAGE_HARNESS: harness,
@@ -245,7 +245,9 @@ it.concurrent.each([
         {
           env: {
             ...envWithoutHarness(),
-            HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, true),
+            HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, {
+              harnessUsageConsent: { [harness]: true },
+            }),
             HF_USAGE_REQUESTS: requests,
             HF_USAGE_FORBID_REQUESTS: "true",
             CODEX_HOME: profile,
@@ -271,7 +273,7 @@ it.concurrent.each([
 const codexUrl = "https://chatgpt.com/backend-api/wham/usage";
 
 /** A Codex profile with a valid sign-in: a run that reaches the reader opens the file and asks the provider. */
-function codexProfile(harnessUsageAllowed?: boolean) {
+function codexProfile(settings?: Record<string, unknown>) {
   const profile = mkdtempSync(join(tmpdir(), "hf-usage-"));
   const authFile = join(profile, "auth.json");
   writeFileSync(
@@ -282,7 +284,7 @@ function codexProfile(harnessUsageAllowed?: boolean) {
   const reads = join(profile, "reads.jsonl");
   const env: NodeJS.ProcessEnv = {
     ...envWithoutHarness(),
-    HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, harnessUsageAllowed),
+    HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, settings),
     HF_USAGE_FORBID_REQUESTS: "false",
     HF_USAGE_REQUESTS: requests,
     HF_USAGE_READS: reads,
@@ -316,7 +318,8 @@ function codexProfile(harnessUsageAllowed?: boolean) {
   const signInFileOpened = () =>
     existsSync(reads) && readFileSync(reads, "utf8").includes(JSON.stringify(authFile));
   const storedChoice = () =>
-    JSON.parse(readFileSync(join(profile, "settings", "config.json"), "utf8")).harnessUsageAllowed;
+    JSON.parse(readFileSync(join(profile, "settings", "config.json"), "utf8")).harnessUsageConsent
+      ?.codex;
   return { profile, requests, run, signInFileOpened, storedChoice };
 }
 
@@ -327,6 +330,21 @@ it.concurrent("a run with no terminal and no stored yes leaves the sign-in file 
     expect(signInFileOpened()).toBe(false);
     expect(existsSync(requests)).toBe(false);
     expect(storedChoice()).toBeUndefined();
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+// fails without the fix: a yes stored for one tool, or the old single yes, let usage read Codex's sign-in
+it.concurrent("a yes for another tool, or the old single yes, does not let usage read Codex's sign-in", async () => {
+  const { profile, requests, run, signInFileOpened } = codexProfile({
+    harnessUsageAllowed: true,
+    harnessUsageConsent: { "claude-code": true },
+  });
+  try {
+    expect(await run()).toEqual({ status: "unknown", reason: "consent_required" });
+    expect(signInFileOpened()).toBe(false);
+    expect(existsSync(requests)).toBe(false);
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
@@ -349,7 +367,9 @@ it.concurrent("`--allow` stores a yes, and a later plain run reads", async () =>
 });
 
 it.concurrent("`--deny` stores a no, also over an earlier yes, and a later plain run stays refused", async () => {
-  const { profile, requests, run, signInFileOpened, storedChoice } = codexProfile(true);
+  const { profile, requests, run, signInFileOpened, storedChoice } = codexProfile({
+    harnessUsageConsent: { codex: true },
+  });
   try {
     expect(await run("--deny")).toEqual({ status: "unknown", reason: "consent_denied" });
     expect(storedChoice()).toBe(false);
@@ -362,25 +382,31 @@ it.concurrent("`--deny` stores a no, also over an earlier yes, and a later plain
 });
 
 // In this process, after the subprocess cases are declared: the reader module loads here.
-const stdoutIsTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+const terminal = vi.hoisted(() => ({ attended: false }));
+vi.mock("../utils/attendedTerminal.js", async (original) => ({
+  ...(await original<object>()),
+  isUnattended: () => !terminal.attended,
+}));
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  if (stdoutIsTTY) Object.defineProperty(process.stdout, "isTTY", stdoutIsTTY);
-  else Reflect.deleteProperty(process.stdout, "isTTY");
+  terminal.attended = false;
 });
 
-/** Runs `usage` here as if typed in a terminal, with no stored answer, and returns what it printed. */
+/** Runs `usage` here as if typed in a terminal, and returns what it printed (parsed under `--json`). */
 async function usageInTerminal(
   harnessEnv: Record<string, string>,
   otherAgent: string | null = null,
+  settings?: Record<string, unknown>,
+  flags = ["--harness", "none", "--json"],
 ): Promise<unknown> {
   const profile = mkdtempSync(join(tmpdir(), "hf-usage-"));
   try {
     for (const key of ["CLAUDECODE", "CODEX_THREAD_ID", "GROK_AGENT"])
       vi.stubEnv(key, harnessEnv[key] ?? "");
-    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", settingsRoot(profile));
-    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", settingsRoot(profile, settings));
+    vi.stubEnv("CODEX_HOME", profile);
+    terminal.attended = true;
     const printed = vi.spyOn(console, "log").mockImplementation(() => {});
     const { readConfigFresh } = await import("../telemetry/config.js");
     readConfigFresh();
@@ -393,8 +419,9 @@ async function usageInTerminal(
     });
     const usage = (await import("./usage.js")).default as CommandDef;
     // A harness name the reader does not know: reaching it answers without opening any file.
-    await runCommand(usage, { rawArgs: ["--harness", "none", "--json"] });
-    return JSON.parse(String(printed.mock.calls[0]?.[0]));
+    await runCommand(usage, { rawArgs: flags });
+    const text = String(printed.mock.calls[0]?.[0]);
+    return flags.includes("--json") ? JSON.parse(text) : text;
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
@@ -418,4 +445,25 @@ it("an agent's run needs a stored yes even when its output is a terminal", async
     reason: "consent_required",
   });
   expect(loads.harnessUsage).toBe(loadsBefore);
+});
+
+it("a stored no for a tool holds in a terminal, without asking", async () => {
+  const confirm = vi.spyOn(await import("../ui/prompts.js"), "confirm");
+  const loadsBefore = loads.harnessUsage;
+  expect(
+    await usageInTerminal({}, null, { harnessUsageConsent: { codex: false } }, [
+      "--harness",
+      "codex",
+      "--json",
+    ]),
+  ).toEqual({ status: "unknown", reason: "consent_denied" });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(loads.harnessUsage).toBe(loadsBefore);
+});
+
+it("a person with no stored answer is asked about that tool, and a yes reads it", async () => {
+  const confirm = vi.spyOn(await import("../ui/prompts.js"), "confirm").mockResolvedValue(true);
+  const printed = await usageInTerminal({}, null, undefined, ["--harness", "codex"]);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: false }));
+  expect(printed).toMatch(/^Usage unknown \((?!consent_)/);
 });

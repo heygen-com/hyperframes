@@ -1,3 +1,5 @@
+import { playsFromPointerClip } from "../lib/timelineClipFocus";
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { useCallback, useMemo, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
 import { matchesKey } from "./studioShortcuts";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
@@ -166,6 +168,7 @@ export function useTimelineKeyboardActor({
     // One handler owns navigation, context-menu, and disclosure keyboard semantics.
     // fallow-ignore-next-line complexity
     (event: KeyboardEvent<HTMLElement>) => {
+      if (playsFromPointerClip(event)) return;
       const targetElement = timelineKeyboardEventTarget(event.target, event.currentTarget);
       const id = targetElement?.dataset.timelineFocusId;
       if (!targetElement || !id) return;
@@ -220,4 +223,33 @@ export function useTimelineKeyboardActor({
   );
 
   return { rovingTargetId, onFocus, onKeyDown };
+}
+
+export function listenForClipPickup(
+  scrollRef: RefObject<HTMLDivElement | null>,
+  handleKey: (event: globalThis.KeyboardEvent) => void,
+  cancelPickup: () => void,
+) {
+  const onKey = (event: globalThis.KeyboardEvent) => {
+    if (
+      event.key === "Tab" ||
+      (isTimelineNavigationKey(event.key) &&
+        !playsFromPointerClip(event) &&
+        !isTypingTarget(event.target) &&
+        event.target instanceof Node &&
+        scrollRef.current?.contains(event.target))
+    )
+      scrollRef.current?.removeAttribute("data-timeline-pointer");
+    if (!isTypingTarget(event.target)) handleKey(event);
+  };
+  const onPress = (event: PointerEvent) => {
+    scrollRef.current?.setAttribute("data-timeline-pointer", "");
+    if (event.target instanceof Node && scrollRef.current?.contains(event.target)) cancelPickup();
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("pointerdown", onPress, true);
+  return () => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onPress, true);
+  };
 }

@@ -197,6 +197,162 @@ describe("layout-audit.browser", () => {
     });
   });
 
+  const ZOOMED = { left: -29, top: -16, width: 1018, height: 572 };
+  const TALL = { ...ZOOMED, left: 0, width: 960 };
+  const WIDE = { ...ZOOMED, top: 0, height: 540 };
+  const VIDEO = '<video id="art"></video>';
+  const GRADED = '<video></video><canvas id="art" data-hf-color-grading-canvas></canvas>';
+  const HIDDEN = { overflowX: "hidden", overflowY: "hidden" };
+  it.each([
+    ["a zoomed video", VIDEO, ZOOMED, HIDDEN, false],
+    ["a zoomed photo", '<img id="art">', ZOOMED, HIDDEN, false],
+    ["a photo as wide as its frame", '<img id="art">', TALL, HIDDEN, false],
+    [
+      "a tall video in a frame that clips only that way",
+      VIDEO,
+      TALL,
+      { overflowX: "visible", overflowY: "clip" },
+      false,
+    ],
+    ["a zoomed graded video", GRADED, ZOOMED, HIDDEN, false],
+    [
+      "a video that leaves its frame part empty",
+      VIDEO,
+      { ...TALL, left: 40, width: 880 },
+      HIDDEN,
+      true,
+    ],
+    [
+      "a photo nobody sized",
+      '<img id="art">',
+      { left: 0, top: 0, width: 1920, height: 1080 },
+      HIDDEN,
+      true,
+    ],
+    ["a drawing cut on every side", '<canvas id="art"></canvas>', ZOOMED, HIDDEN, true],
+    ["a box cut on every side", '<div id="art">Words</div>', ZOOMED, HIDDEN, true],
+    ["a zoomed video in a boundary that does not clip", VIDEO, ZOOMED, {}, true],
+    [
+      "a zoomed video in a frame that scrolls",
+      VIDEO,
+      ZOOMED,
+      { overflowX: "auto", overflowY: "auto" },
+      true,
+    ],
+    [
+      "a video spilling over the axis its frame leaves open",
+      VIDEO,
+      TALL,
+      { overflowX: "clip", overflowY: "visible" },
+      true,
+    ],
+    [
+      "a video spilling over the sides its frame leaves open",
+      VIDEO,
+      WIDE,
+      { overflowX: "visible", overflowY: "clip" },
+      true,
+    ],
+    [
+      "a photo as tall as its frame that runs past one side",
+      '<img id="art">',
+      { ...WIDE, left: 0 },
+      HIDDEN,
+      true,
+    ],
+  ])(
+    "reports overflow unless the frame crops media that covers it: %s",
+    (_, art, box, frame, flagged) => {
+      document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="frame" data-layout-boundary>${art}</div>
+      </div>
+    `;
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
+          art: rect(box),
+        },
+        { frame },
+      );
+      installAuditScript();
+
+      expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(flagged);
+    },
+  );
+
+  const FROM_CORNER = { left: 0, top: 0, width: 1056, height: 594 };
+  const TURNED = { left: -22, top: -41, width: 1004, height: 622 };
+  const zoom = (by: number, x = 0, y = 0) => `matrix(${by}, 0, 0, ${by}, ${x}, ${y})`;
+  it.each([
+    ["a zoom anchored to a corner", FROM_CORNER, { transform: zoom(1.1) }, false],
+    ["a zoom by the scale property", FROM_CORNER, { scale: "1.1" }, false],
+    ["a zoom at the end of a turn", FROM_CORNER, { scale: "1.1", rotate: "0deg" }, false],
+    [
+      "a mirrored zoom anchored to the right",
+      { ...FROM_CORNER, left: -96 },
+      { scale: "-1.1 1.1" },
+      false,
+    ],
+    [
+      "a zoom that also pans",
+      { left: -96, top: -40, width: 1152, height: 648 },
+      { transform: zoom(1.2, -96, -40) },
+      false,
+    ],
+    [
+      "a zoom moved by the translate property",
+      { left: -136, top: -54, width: 1152, height: 648 },
+      { transform: zoom(1.2), transformOrigin: "480px 270px", translate: "-40px 0px" },
+      false,
+    ],
+    [
+      "a zoom moved by its left edge",
+      { left: -40, top: 0, width: 1152, height: 648 },
+      { transform: zoom(1.2) },
+      false,
+    ],
+    ["the same box without a zoom", FROM_CORNER, { transform: "none", scale: "none" }, true],
+    [
+      "a photo nobody sized under a slow zoom from its corner",
+      { left: 0, top: 0, width: 1958.4, height: 1101.6 },
+      { transform: zoom(1.02) },
+      true,
+    ],
+    [
+      "a photo nobody sized under a slow zoom from its middle",
+      { left: -48, top: -27, width: 2016, height: 1134 },
+      { transform: zoom(1.05), transformOrigin: "960px 540px" },
+      true,
+    ],
+    [
+      "a turned photo, whose box covers corners it leaves empty",
+      TURNED,
+      { transform: "matrix(0.9962, 0.0872, -0.0872, 0.9962, 0, 0)" },
+      true,
+    ],
+    ["a photo turned by the rotate property", TURNED, { rotate: "5deg" }, true],
+    ["a photo tilted in depth", ZOOMED, { transform: "matrix3d(1, 0, 0, 0)" }, true],
+  ])("reads a photo's own transform: %s", (_, box, art, flagged) => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="frame" data-layout-boundary><img id="art"></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
+        art: rect(box),
+      },
+      { frame: HIDDEN, art: { transformOrigin: "0px 0px", ...art } },
+    );
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(flagged);
+  });
+
   it("clears nowrap container overflow when the container allows overflow", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
@@ -1583,7 +1739,7 @@ describe("layout-audit.browser coordinate-frame findings", () => {
           {
             root: FULL_FRAME,
             frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
-            art: rect({ left: -48, top: -27, width: 1056, height: 594 }),
+            art: rect({ left: 48, top: 0, width: 960, height: 540 }),
           },
           { frame: { overflow: "hidden" } },
         );

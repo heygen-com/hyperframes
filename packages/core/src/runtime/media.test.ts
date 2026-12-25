@@ -1,3 +1,4 @@
+import { quantizeTimeToFrame } from "../inline-scripts/parityContract";
 import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
@@ -12,7 +13,10 @@ import {
   resetVideoStartLatency,
   resolveRuntimeMediaClipDuration,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
+  pictureTimeAt,
+  mediaSourceTimeAt,
 } from "./media";
+import { hidingNotPainted } from "./preloadMedia";
 import type { RuntimeMediaClip } from "./media";
 import { resolveNaturalMediaTimelineDuration } from "./playbackRate";
 import { resetSeekDispatchState, waitForSeekCompletion } from "./adapters/seek-dispatch";
@@ -613,6 +617,27 @@ describe("syncRuntimeMedia", () => {
       expect(at(11.5)).toBeCloseTo(0.4, 5); // halfway through the 1 s fade-out
       expect(at(11.9)).toBeCloseTo(0.08, 5); // almost at the clip's end
     });
+
+    it.each([1, 0.4, 0])(
+      "leaves gain %s intact for the export timeline probe during a fade",
+      (volume) => {
+        vi.stubGlobal("window", { __HF_EXPORT_RENDER_SEEK_CONFIG: { fps: 30 } });
+        onTestFinished(() => vi.unstubAllGlobals());
+        const clip = createMockClip({ start: 0, end: 4, duration: 4 });
+        clip.el.volume = volume;
+        clip.fades = { fadeIn: 0.03, fadeOut: 0.03 };
+        const onElementVolume = vi.fn();
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds: 0,
+          playing: false,
+          playbackRate: 1,
+          onElementVolume,
+        });
+        expect(onElementVolume.mock.lastCall?.[1]).toBe(0);
+        expect(clip.el.volume).toBe(volume);
+      },
+    );
 
     it("also hands a transport the level without the fade, so one that books fades on its own clock does not fade twice", () => {
       const clip = createMockClip({ start: 2, end: 12, duration: 10, volume: 0.8 });
@@ -1425,6 +1450,8 @@ describe("syncRuntimeMedia", () => {
     expect(seeks).toHaveLength(3);
   });
 
+  const justBefore = (sourceSeconds: number) => mediaElementTime(sourceSeconds - 0.001);
+
   it("holds a video that runs to the composition end on its last frame at the terminal time", () => {
     const clip = createMockClip({ start: 2.5, end: 5, duration: 2.5, sourceDuration: 10 });
     const seek = {
@@ -1434,7 +1461,7 @@ describe("syncRuntimeMedia", () => {
       getCompositionDuration: () => 5,
     };
     syncRuntimeMedia({ ...seek, timeSeconds: 5 });
-    expect(clip.el.currentTime).toBe(mediaElementTime(2.5));
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(2.5), 9);
     expect(clip.el.play).not.toHaveBeenCalled();
   });
 
@@ -1452,7 +1479,22 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 26.2,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(6.4), 9);
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(6.4), 9);
+  });
+
+  // fails without the shared rule: the clip counted as on screen there, but its video was never sought.
+  it("holds a video whose end is written with other decimals than the composition's", () => {
+    const end = 500 / 30;
+    const clip = createMockClip({ start: 10, end, duration: end - 10, sourceDuration: 20 });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 16.6667,
+      playing: false,
+      playbackRate: 1,
+      canonicalFps: 30,
+      getCompositionDuration: () => 16.6667,
+    });
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(499 / 30 - 10), 9);
   });
 
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
@@ -1471,7 +1513,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 5)), 5);
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 4.999)), 9);
     expect(clip.el.currentTime).toBeLessThan(sourceTimeAt(lane, 6));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
@@ -1487,6 +1529,108 @@ describe("syncRuntimeMedia", () => {
     });
     expect(clip.el.currentTime).toBe(mediaElementTime(0.25));
     expect(clip.el.play).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["reached by playing", true],
+    ["reached by a jump", false],
+  ])(
+    "rests on the last frame before the cut, not on the one after it, at an end %s",
+    (_, playing) => {
+      const clip = createMockClip({ start: 0, end: 5.2, duration: 5.2, sourceDuration: 8 });
+      clip.el.currentTime = 5.17;
+      for (const timeSeconds of [5.2, 5.2, 5.3])
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          getCompositionDuration: () => 5.2,
+        });
+      const frameAt25 = Math.floor(clip.el.currentTime * 25 + 1e-6);
+      expect(frameAt25 / 25).toBeCloseTo(5.16, 9);
+    },
+  );
+
+  it.each([
+    [25, 25, 1, 129, 5.2],
+    [30, 60, 1, 310, 5.2],
+    [25, 120, 1, 619, 5.2],
+    [25, 25, 2, 258, 5.2],
+    [30, 30, 1.5, 232, 5.2],
+    [30, 30, 1, 79, 2.666667],
+    [24, 24, 1, 75, 3.166667],
+    [30, 30, 1, 99, 3.333333],
+    [24, 24, 1, 55, 2.333333],
+  ])(
+    "rests a %s fps film with a %s fps file at %sx on frame %s, where a render ends it at %s s",
+    (canonicalFps, fileFps, playbackRate, frame, end) => {
+      for (const timeSeconds of [end, quantizeTimeToFrame(end, canonicalFps)]) {
+        const clip = createMockClip({ start: 0, end, duration: end, playbackRate });
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing: false,
+          playbackRate: 1,
+          canonicalFps,
+          getCompositionDuration: () => end,
+        });
+        expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
+      }
+    },
+  );
+
+  // fails without the fix: the element stayed on frame 25 and the frame decoder was asked for 0 and 30.
+  describe.each([
+    [4, 49],
+    [5.2, 29],
+  ])("a 2 s loop at 25 fps in a film that ends at %s s", (end, frame) => {
+    const looping = () =>
+      createMockClip({ start: 0, end, duration: end, loop: true, sourceDuration: 2 });
+
+    it.each([
+      ["a jump", false],
+      ["playing", true],
+    ])(`rests on frame ${frame} after %s, where a render ends it`, (_, playing) => {
+      const clip = looping();
+      const rest = (timeSeconds: number) =>
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          canonicalFps: 25,
+          getCompositionDuration: () => end,
+        });
+      rest(1);
+      for (const at of [end, end, end + 0.1]) rest(at);
+      expect(Math.floor(clip.el.currentTime * 25 + 1e-6)).toBe(frame);
+      expect(Math.floor(pictureTimeAt(clip, end, 25) * 25 + 1e-6)).toBe(frame);
+    });
+  });
+
+  it("plays a video whose length is not known yet from its own place, not as if it had ended", () => {
+    const clip = createMockClip({ start: 1, end: Infinity, duration: Infinity });
+    expect(pictureTimeAt(clip, 3, 30)).toBe(mediaSourceTimeAt(clip, 3));
+    expect(pictureTimeAt(clip, 3, 30)).toBe(2);
+  });
+
+  it("rests at the end of its file when the clip begins past it", () => {
+    const clip = createMockClip({
+      start: 0,
+      end: 5,
+      duration: 5,
+      mediaStart: 4,
+      sourceDuration: 3,
+    });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 5,
+      playing: false,
+      playbackRate: 1,
+      getCompositionDuration: () => 5,
+    });
+    expect(clip.el.currentTime).toBe(mediaElementTime(3));
   });
 
   it("does not hold a video that ended before the composition did", () => {
@@ -1820,6 +1964,236 @@ describe("syncRuntimeMedia", () => {
     });
 
     expect(onElementVolume).toHaveBeenLastCalledWith(clip.el, 0.5, 1, 0.8);
+  });
+
+  describe("where the browser locks the volume, as on an iPhone", () => {
+    // Its volume stays 1 whatever is set. Only muting makes it silent.
+    const lockedClip = (more: Partial<RuntimeMediaClip> = {}) => {
+      const clip = createMockClip({ start: 0, end: 10, ...more });
+      Object.defineProperty(clip.el, "volume", { get: () => 1, set: () => {}, configurable: true });
+      clip.el.matches = (selector: string) => selector === ":volume-locked";
+      return clip;
+    };
+    const tick = (
+      clip: RuntimeMediaClip,
+      more: Partial<Parameters<typeof syncRuntimeMedia>[0]> = {},
+    ) =>
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1, ...more });
+
+    it("mutes a clip at volume 0, and sounds it again once the volume is raised", () => {
+      const clip = lockedClip({ volume: 0 });
+      tick(clip);
+      expect(clip.el.muted).toBe(true);
+      clip.volume = 0.6;
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+    });
+
+    it("mutes for the viewer's volume 0 and for a hidden clip", () => {
+      const clip = lockedClip();
+      tick(clip, { userVolume: 0 });
+      expect(clip.el.muted).toBe(true);
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+      clip.el.setAttribute("data-hidden", "");
+      tick(clip);
+      expect(clip.el.muted).toBe(true);
+    });
+
+    it("mutes again after something else unmuted the element", () => {
+      const clip = lockedClip({ volume: 0 });
+      tick(clip);
+      clip.el.muted = false;
+      tick(clip);
+      expect(clip.el.muted).toBe(true);
+    });
+
+    it("keeps a mute that is not its own when the volume rises", () => {
+      const byViewer = lockedClip({ volume: 0 });
+      tick(byViewer);
+      byViewer.volume = 1;
+      tick(byViewer, { userMuted: true });
+      expect(byViewer.el.muted).toBe(true);
+      tick(byViewer);
+      expect(byViewer.el.muted).toBe(false);
+
+      const byScript = lockedClip({ volume: 0 });
+      byScript.el.muted = true;
+      tick(byScript);
+      byScript.volume = 1;
+      tick(byScript);
+      expect(byScript.el.muted).toBe(true);
+    });
+
+    it("sounds again after Web Audio took a silent clip over and gave it back muted", () => {
+      const clip = lockedClip({ volume: 0 });
+      tick(clip, { playing: false });
+      tick(clip, { isWebAudioOwned: () => true, isWebAudioRouted: () => true });
+      expect(clip.el.muted).toBe(true);
+      clip.volume = 1;
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+    });
+
+    it("sounds again when a script had unmuted a clip its author wrote as muted", () => {
+      const clip = lockedClip({ volume: 0 });
+      clip.el.defaultMuted = true;
+      clip.el.muted = false;
+      tick(clip);
+      clip.volume = 1;
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+    });
+
+    describe("where a clip that starts to sound without a tap is stopped", () => {
+      // `inHandler`: whether the browser lets the clip sound now. `isActive` can say yes for longer than that.
+      const playingClip = () => {
+        const clip = lockedClip({ volume: 0 });
+        const { el } = clip;
+        let [muted, paused] = [false, true];
+        const stops = vi.fn();
+        const tap = { isActive: false, inHandler: false };
+        vi.stubGlobal("navigator", { userAgent: "iPhone", userActivation: tap });
+        onTestFinished(() => void vi.unstubAllGlobals());
+        Object.defineProperties(el, {
+          paused: { get: () => paused, configurable: true },
+          muted: {
+            get: () => muted,
+            set: (value: boolean) => {
+              if (muted && !value && !paused && !tap.inHandler) {
+                paused = true;
+                stops();
+              }
+              muted = value;
+            },
+            configurable: true,
+          },
+        });
+        el.play = vi.fn(async () => {
+          if (!muted && !tap.inHandler) throw new DOMException("", "NotAllowedError");
+          paused = false;
+        });
+        el.pause = vi.fn(() => void (paused = true));
+        tick(clip);
+        expect([el.muted, el.paused]).toEqual([true, false]);
+        clip.volume = 1;
+        return { clip, el, tap, stops };
+      };
+
+      it("keeps the picture running without the sound, asks once, and says that sound needs a tap", () => {
+        const { clip, el, stops } = playingClip();
+        const onAutoplayBlocked = vi.fn();
+        for (let i = 0; i < 5; i++) tick(clip, { onAutoplayBlocked });
+        expect([el.paused, el.muted, stops.mock.calls.length]).toEqual([false, true, 1]);
+        expect(onAutoplayBlocked).toHaveBeenCalledTimes(1);
+      });
+
+      it("sounds with the next tap", () => {
+        const { clip, el, tap } = playingClip();
+        tick(clip);
+        Object.assign(tap, { isActive: true, inHandler: true });
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
+      it("asks once for each tap where the tap itself is over by the next tick", () => {
+        const { clip, el, tap, stops } = playingClip();
+        tick(clip);
+        for (let taps = 0; taps < 2; taps++) {
+          tap.isActive = true;
+          for (let i = 0; i < 5; i++) tick(clip);
+          tap.isActive = false;
+          tick(clip);
+        }
+        expect([el.paused, el.muted, stops.mock.calls.length]).toEqual([false, true, 3]);
+      });
+
+      it("asks at a tap that comes while the viewer's mute ends, after one that did not help", () => {
+        const { clip, el, tap } = playingClip();
+        tap.isActive = true;
+        tick(clip);
+        tap.isActive = false;
+        tick(clip, { userMuted: true });
+        Object.assign(tap, { isActive: true, inHandler: true });
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
+      it("asks at the tap that plays on after a pause during one that did not help", () => {
+        const { clip, el, tap } = playingClip();
+        tap.isActive = true;
+        tick(clip);
+        tick(clip, { playing: false });
+        tap.inHandler = true;
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
+      it("needs no new tap to be hidden and shown once a tap made it sound", () => {
+        const { clip, el, tap } = playingClip();
+        tick(clip);
+        Object.assign(tap, { isActive: true, inHandler: true });
+        tick(clip);
+        tap.isActive = false;
+        el.setAttribute("data-hidden", "");
+        tick(clip);
+        el.removeAttribute("data-hidden");
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
+      it("plays on after a pause without a tap, still without its sound", () => {
+        const { clip, el } = playingClip();
+        tick(clip);
+        tick(clip, { playing: false });
+        expect(el.paused).toBe(true);
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, true]);
+      });
+
+      it("plays on without its sound when it was raised during a pause and its start is refused", async () => {
+        const { clip, el } = playingClip();
+        clip.volume = 0;
+        tick(clip, { playing: false });
+        clip.volume = 1;
+        tick(clip, { playing: false });
+        expect(el.muted).toBe(false);
+        tick(clip);
+        await vi.waitFor(() => expect(el.muted).toBe(true));
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, true]);
+      });
+    });
+
+    it("does not mute for a fade or an envelope that starts at 0", () => {
+      const fading = lockedClip({ fades: { fadeIn: 2, fadeOut: 0 } });
+      tick(fading, { timeSeconds: 0 });
+      expect(fading.el.muted).toBe(false);
+      const enveloped = lockedClip({
+        volume: 0,
+        volumeKeyframes: [
+          { time: 0, volume: 0 },
+          { time: 5, volume: 1 },
+        ],
+      });
+      tick(enveloped, { timeSeconds: 0 });
+      expect(enveloped.el.muted).toBe(false);
+    });
+
+    it("reports the authored level, not the 1 the element reads", () => {
+      const clip = lockedClip({ volume: 0.4 });
+      const onElementVolume = vi.fn();
+      tick(clip, { onElementVolume });
+      tick(clip, { onElementVolume });
+      expect(onElementVolume.mock.calls.map(([, level]) => level)).toEqual([0.4, 0.4]);
+    });
+  });
+
+  it("leaves a silent clip unmuted where its volume can be set", () => {
+    const clip = createMockClip({ start: 0, end: 10, volume: 0 });
+    clip.el.volume = 0;
+    syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1 });
+    expect([clip.el.muted, clip.el.volume]).toEqual([false, 0]);
   });
 
   describe("a muted video's own audio track", () => {
@@ -2171,6 +2545,25 @@ describe("syncRuntimeMedia", () => {
     expect(seeks).toEqual([]);
   });
 
+  it.each([
+    ["visible", 0],
+    ["hidden", 6],
+  ] as const)(
+    "in a %s tab leaves a clip whose hiding is not painted yet at %s s",
+    (visibility, expected) => {
+      const clip = createMockClip({ start: 2, end: 6, mediaStart: 6 }, "video");
+      Object.defineProperty(clip.el, "readyState", { value: 4 });
+      Object.defineProperty(clip.el, "buffered", {
+        value: { length: 1, start: () => 0, end: () => 20 },
+      });
+      hidingNotPainted.set(clip.el, {});
+      const tab = vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1 });
+      tab.mockRestore();
+      expect(clip.el.currentTime).toBeCloseTo(expected, 2);
+    },
+  );
+
   it("seeks a trimmed looped sound back to its trim-in when the element wraps to the file's start", () => {
     const clip = createMockClip(
       { start: 0, end: 20, mediaStart: 2, loop: true, sourceDuration: 4 },
@@ -2279,12 +2672,15 @@ describe("syncRuntimeMedia", () => {
       const muted = createMockClip({ start: 20, end: 30 }).el;
       const sounding = createMockClip({ start: 0, end: 10 }).el;
       const order: string[] = [];
-      idle.play = vi.fn(() => (order.push("play"), Promise.resolve()));
+      idle.play = vi.fn(() => {
+        order.push(idle.hasAttribute("playsinline") ? "play in page" : "play");
+        return Promise.resolve();
+      });
       idle.pause = vi.fn(() => void order.push("pause"));
       muted.setAttribute("muted", "");
       Object.defineProperty(sounding, "paused", { value: false });
       primeMediaForLaterStarts([idle, muted, sounding]);
-      expect(order).toEqual(["play", "pause"]);
+      expect(order).toEqual(["play in page", "pause"]);
       expect(muted.play).not.toHaveBeenCalled();
       expect(sounding.pause).not.toHaveBeenCalled();
     });

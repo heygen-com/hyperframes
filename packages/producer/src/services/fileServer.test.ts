@@ -604,6 +604,25 @@ describe("createFileServer", () => {
     }
   });
 
+  // fails without the fix: the line named the missing file whatever the host asked.
+  it.each([
+    [undefined, "[FileServer] 404 Not Found: /art/gone.png"],
+    [false, "[FileServer] 404 Not Found: a project file"],
+  ])("with file names in errors %j, a missing file logs %j", async (fileNamesInErrors, line) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-names-"));
+    writeEmptyIndex(projectDir);
+    const server = await createFileServer({ projectDir, fileNamesInErrors });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await fetch(`${server.url}/art/gone.png`)).status).toBe(404);
+      expect(warn.mock.calls).toEqual([[line]]);
+    } finally {
+      warn.mockRestore();
+      server.close();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("streams binary file content without buffering through readFileSync", async () => {
     // Regression test for the video-heavy event-loop block documented at
     // renderOrchestrator.ts:1277-1306. Pre-fix the file route called

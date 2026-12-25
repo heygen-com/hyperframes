@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { gsap as realGsap } from "gsap";
 import { handleFor } from "../editingHandles";
 import { gestureStart } from "../editingGestureStart";
@@ -67,6 +67,15 @@ describe("gsapSnapshot", () => {
     expect(target).toMatchObject({ handle: handleFor(box), id: "box", className: "card big" });
     expect(Object.keys(target!.values).sort()).toEqual(["scale", "scaleX", "x", "y"]);
     expect(() => structuredClone(snapshot)).not.toThrow();
+  });
+
+  it("reads after the seek has painted, without the copies of clips off screen", async () => {
+    frame([]);
+    const wait = vi.fn(async () => {});
+    vi.stubGlobal("__hfWaitForSeekCompletion", wait);
+    await gsapSnapshot();
+    vi.unstubAllGlobals();
+    expect(wait).toHaveBeenCalledWith({ offScreenCopies: false });
   });
 
   it("refuses rather than cuts a timeline past the bound", async () => {
