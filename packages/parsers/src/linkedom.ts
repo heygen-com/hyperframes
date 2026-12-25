@@ -312,7 +312,68 @@ function readsUnlikeBrowser(root: Document, html: string): boolean {
   return false;
 }
 
+const HEAD_CONTENT = new Set([
+  "base",
+  "link",
+  "meta",
+  "noscript",
+  "script",
+  "style",
+  "template",
+  "title",
+]);
+const isBlankText = (node: ChildNode) =>
+  node.nodeType === 3 && /^[\t\n\f\r ]*$/.test(node.nodeValue ?? "");
+const isBetweenTags = (node: ChildNode) => node.nodeType === 8 || isBlankText(node);
+const goesInHead = (node: ChildNode) =>
+  isBetweenTags(node) || HEAD_CONTENT.has((node as Element).localName);
+const childrenNamed = (parent: ParentNode, name: string) =>
+  Array.from(parent.children).filter((child) => child.localName === name);
+
+// One by one: a page can have more nodes than a call takes arguments.
+function moveInto(parent: Element, nodes: ChildNode[], before: ChildNode | null = null): void {
+  for (const node of nodes) parent.insertBefore(node, before);
+}
+
+function pageElement(document: Document): Element {
+  const [written] = childrenNamed(document, "html");
+  const html = written ?? document.createElement("html");
+  const nodes = Array.from(document.childNodes).filter((node) => node.nodeType !== 10);
+  const first = nodes.findIndex((node) => !isBetweenTags(node));
+  const loose = first < 0 ? [] : nodes.slice(first, written ? nodes.indexOf(written) : undefined);
+  moveInto(html, loose, html.firstChild);
+  if (!written) document.append(html);
+  return html;
+}
+
+const isPage = (document: Document) =>
+  Boolean(document.doctype) || childrenNamed(document, "html").length > 0;
+const isSettled = ({ children: [head, body] }: Element) =>
+  head?.localName === "head" && body?.localName === "body";
+
+/** linkedom takes <head> only as the page's first element and <body> only right after it. Otherwise reading
+ * document.body puts an empty pair inside whatever stands first, often the composition root, and a save keeps it. */
+function settleHeadAndBody(document: Document): void {
+  if (!isPage(document)) return;
+  const html = pageElement(document);
+  if (isSettled(html) || childrenNamed(html, "frameset").length) return;
+  const [head = document.createElement("head"), ...ignored] = childrenNamed(html, "head");
+  const [body = document.createElement("body")] = childrenNamed(html, "body");
+  const nodes = Array.from(html.childNodes).flatMap((node) =>
+    node === head || ignored.includes(node as Element) ? Array.from(node.childNodes) : [node],
+  );
+  for (const tag of ignored) tag.remove();
+  const bodyAt = nodes.includes(body) ? nodes.indexOf(body) : nodes.length;
+  const firstContent = nodes.findIndex((node) => node === body || !goesInHead(node));
+  const contentAt = firstContent < 0 ? nodes.length : firstContent;
+  moveInto(head, nodes.slice(0, contentAt));
+  moveInto(body, nodes.slice(contentAt, bodyAt), body.firstChild);
+  moveInto(body, nodes.slice(bodyAt + 1));
+  html.append(head, body);
+}
+
 function readAsBrowser(document: Document, html: string): void {
+  settleHeadAndBody(document);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();
   readForeignText(document, html);

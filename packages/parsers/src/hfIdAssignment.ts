@@ -14,6 +14,9 @@ export const EXCLUDED_TAGS = new Set([
 export const isNonContentElement = (el: { tagName: string }): boolean =>
   EXCLUDED_TAGS.has(el.tagName.toLowerCase());
 
+const isEmptyTagOfAnEarlierSave = (el: Element): boolean =>
+  /^(?:head|body)$/i.test(el.tagName) && !el.attributes.length && !el.firstChild;
+
 // 32-bit FNV-1a. Pure, deterministic, no crypto, no Math.random.
 function fnv1a(str: string): number {
   let h = 0x811c9dc5;
@@ -172,7 +175,7 @@ export function assignHfIds(body: Element): void {
   walkCompositionDescendants(body, (el) => {
     const existing = getContractAttribute(el, "data-hf-id");
     if (existing) assigned.add(existing);
-    else if (!EXCLUDED_TAGS.has(el.tagName.toLowerCase())) missing.push(el);
+    else if (!isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el)) missing.push(el);
   });
   for (let i = 0; i < missing.length; i++) {
     const el = missing[i]!;

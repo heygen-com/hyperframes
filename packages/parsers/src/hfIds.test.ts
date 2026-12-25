@@ -25,6 +25,25 @@ function idOf(html: string, selector: string): string | null {
 
 const doc = (body: string) => `<!doctype html><html><body>${body}</body></html>`;
 
+describe("an empty head and body an earlier save left inside the root", () => {
+  const PAIR = "<head></head><body></body>";
+  const damaged = `<!doctype html>\n<div data-composition-id="main">${PAIR}<p>x</p></div>`;
+
+  it.each([
+    ["ensureHfIds", ensureHfIds],
+    ["stampHfIdsInPlace", stampHfIdsInPlace],
+  ])("%s gives them no id, and the clips beside them one", (_, stamp) => {
+    const out = stamp(damaged);
+    expect(out).toContain(PAIR);
+    expect(idOf(out, "p")).toMatch(/^hf-/);
+  });
+
+  it("a body with content or attributes keeps getting one", () => {
+    const out = ensureHfIds('<!doctype html><div><body class="z"><i>1</i></body></div>');
+    expect(idOf(out, "div > body")).toMatch(/^hf-/);
+  });
+});
+
 describe("ensureHfIds fragment detection", () => {
   it.each([
     `<!-- Example: <html lang="en"> --><div id="stage"><p id="title">Hello</p></div>`,
