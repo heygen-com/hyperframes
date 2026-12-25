@@ -1,5 +1,12 @@
 import type { LintContext, HyperframeLintFinding } from "../context";
-import { readAttr, readDecodedAttr, truncateSnippet } from "../utils";
+import {
+  hasAttrName,
+  isAudibleVideoTag,
+  readAttr,
+  readDecodedAttr,
+  truncateSnippet,
+  type OpenTag,
+} from "../utils";
 
 export type AudioAttribute = "data-automation" | "data-fx-chain";
 
@@ -87,26 +94,76 @@ function entryShapeError(
   return null;
 }
 
-/** An audio attribute the renderer cannot parse fails the whole mix, locally and in the cloud. */
+const holds = (outer: OpenTag, tag: OpenTag) =>
+  outer.index < tag.index && tag.index < (outer.closeIndex ?? Number.POSITIVE_INFINITY);
+
+const isHidden = (ctx: LintContext, tag: OpenTag) =>
+  ctx.tags.some((at) => hasAttrName(at.raw, "data-hidden") && (at === tag || holds(at, tag)));
+
+const hasSource = (ctx: LintContext, tag: OpenTag) =>
+  ctx.tags.some(
+    (at) =>
+      (at === tag || (at.name === "source" && holds(tag, at))) && readDecodedAttr(at.raw, "src"),
+  );
+
+function hasNoLength(tag: OpenTag): boolean {
+  const read = (name: string) => Number(readDecodedAttr(tag.raw, name) || Number.NaN);
+  return read("data-duration") <= 0 || read("data-end") <= (read("data-start") || 0);
+}
+
+function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
+  const id = readDecodedAttr(tag.raw, "data-audio-group");
+  const group = ctx.tags.find(
+    (at) => id && at.name === "hf-audio-group" && readDecodedAttr(at.raw, "id") === id,
+  );
+  return group !== undefined && hasAttrName(group.raw, "data-hidden");
+}
+
+const hasSound = ({ name, raw }: OpenTag) =>
+  name === "audio" || (name === "video" && isAudibleVideoTag(raw));
+
+const isMixed = (ctx: LintContext, tag: OpenTag) =>
+  hasSound(tag) &&
+  Boolean(readDecodedAttr(tag.raw, "id")) &&
+  hasSource(ctx, tag) &&
+  !hasNoLength(tag) &&
+  !isHidden(ctx, tag) &&
+  !isInHiddenGroup(ctx, tag);
+
+/** Whether the export's sound mix reads the attribute there. Only then does an unreadable one fail the render. */
+function isReadByMix(ctx: LintContext, tag: OpenTag, attr: AudioAttribute): boolean {
+  if (tag === ctx.rootTag) return attr === "data-fx-chain" && !ctx.options.isSubComposition;
+  if (tag.name !== "hf-audio-group") return isMixed(ctx, tag);
+  const group = readDecodedAttr(tag.raw, "id");
+  return ctx.tags.some(
+    (at) => group && readDecodedAttr(at.raw, "data-audio-group") === group && isMixed(ctx, at),
+  );
+}
+
+function unreadableFinding(
+  ctx: LintContext,
+  tag: OpenTag,
+  attr: AudioAttribute,
+): HyperframeLintFinding | null {
+  const value = readDecodedAttr(tag.raw, attr);
+  const reason = value ? audioAttributeShapeError(attr, value) : null;
+  if (!reason) return null;
+  const id = readAttr(tag.raw, "id");
+  const fails = isReadByMix(ctx, tag, attr);
+  return {
+    code: "audio_attribute_unreadable",
+    severity: fails ? "error" : "warning",
+    message: `${id ? `#${id}` : `<${tag.name}>`} has a \`${attr}\` the render cannot read: ${reason}. ${fails ? "The render fails on it, locally and in the cloud." : "The render ignores it."}`,
+    elementId: id || undefined,
+    fixHint: `Correct what the message names and keep the form {"version": ${AUDIO_ATTRIBUTE_VERSION}, "${AUDIO_ATTRIBUTES[attr].list}": [...]}, or remove the attribute.`,
+    snippet: truncateSnippet(tag.raw),
+  };
+}
+
 export function findUnreadableAudioAttributeFindings(ctx: LintContext): HyperframeLintFinding[] {
-  const findings: HyperframeLintFinding[] = [];
-  for (const tag of ctx.tags) {
-    for (const attr of Object.keys(AUDIO_ATTRIBUTES) as AudioAttribute[]) {
-      const value = readDecodedAttr(tag.raw, attr);
-      if (value === null || value === "") continue;
-      const reason = audioAttributeShapeError(attr, value);
-      if (!reason) continue;
-      const id = readAttr(tag.raw, "id");
-      const { list } = AUDIO_ATTRIBUTES[attr];
-      findings.push({
-        code: "audio_attribute_unreadable",
-        severity: "error",
-        message: `${id ? `#${id}` : `<${tag.name}>`} has a \`${attr}\` the render cannot read: ${reason}. The render fails on it, locally and in the cloud.`,
-        elementId: id || undefined,
-        fixHint: `Correct what the message names and keep the form {"version": ${AUDIO_ATTRIBUTE_VERSION}, "${list}": [...]}, or remove the attribute.`,
-        snippet: truncateSnippet(tag.raw),
-      });
-    }
-  }
-  return findings;
+  return ctx.tags.flatMap((tag) =>
+    (Object.keys(AUDIO_ATTRIBUTES) as AudioAttribute[]).flatMap(
+      (attr) => unreadableFinding(ctx, tag, attr) ?? [],
+    ),
+  );
 }

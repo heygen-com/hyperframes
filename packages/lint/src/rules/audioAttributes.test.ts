@@ -54,6 +54,21 @@ describe("audio_attribute_unreadable", () => {
     );
   });
 
+  // fails without the fix: these films export, and the check called them errors the render fails on.
+  it.each([
+    ["a muted video", `<video id="v" src="v.mp4" muted data-start="0" data-duration="4" `],
+    ["a hidden sound", `<audio ${CUE} data-hidden `],
+  ])("only warns on %s, which the export's sound mix never reads", async (_what, tag) => {
+    const lane = LANE.replace("volume", "opacity");
+    const found = await findings(
+      `${tag} data-automation='{"version": 1, "lanes": [${lane}]}'></${tag.slice(1, 6)}>`,
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]!.severity).toBe("warning");
+    expect(found[0]!.message).toContain('unknown target "opacity"');
+    expect(found[0]!.message).toMatch(/The render ignores it\.$/);
+  });
+
   it("ignores an empty or valueless attribute, as the mixer does, but not a blank one it would parse", async () => {
     for (const attr of ["data-automation", "data-fx-chain"]) {
       expect(await findings(`<audio ${CUE} ${attr}=""></audio>`)).toEqual([]);

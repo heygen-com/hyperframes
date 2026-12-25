@@ -554,7 +554,7 @@ Almost no static gate covers a mix. Five rules exist:
 
 | Rule | Reports |
 | --- | --- |
-| `audio_attribute_unreadable` | A `data-automation` or `data-fx-chain` the render cannot parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, a node whose `type` is missing or unknown. The render fails on it, locally and in the cloud |
+| `audio_attribute_unreadable` | A `data-automation` or `data-fx-chain` the render cannot parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, a node whose `type` is missing or unknown. The render fails on it, locally and in the cloud; where the mix never reads it, as on a muted or hidden clip, it is only a warning |
 | `audio_carve_ungrouped_sources` | A carve naming two or more plain clip ids instead of a group |
 | `audio_volume_double_automation` | A `volume` lane on a track that also has a GSAP tween on `volume` — the lane wins, the tween is ignored |
 | `audio_volume_tween_overrides_gain` | An authored `data-volume` on a track whose `volume` is tweened — the tween's values are absolute and replace that gain rather than scaling it |
