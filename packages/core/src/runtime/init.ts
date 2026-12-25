@@ -4608,7 +4608,10 @@ export function initSandboxRuntimeModular(): void {
     if (needsCopy(video)) return true;
     if (!video.isConnected) return false;
     const loads = approachingMedia.has(video) || waitingForSlot.has(video);
-    return (loads && startsSoon(preloadStart(video))) || boxShowsSoon(video);
+    if (loads && startsSoon(preloadStart(video))) return true;
+    // A copy the preload window keeps out never arrives while the film stands.
+    const keptOut = mediaNearPlayhead.get(video) === false && !waitingForSlot.has(video);
+    return !keptOut && boxShowsSoon(video);
   };
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {

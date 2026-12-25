@@ -344,3 +344,23 @@ it.each(
     window.__hfRuntimeTeardown?.();
   }
 });
+
+it.each([
+  { length: 3.2, preload: "none", waits: false },
+  { length: 9, preload: "auto", waits: true },
+])(
+  "waits for a $length s video in a box due soon only when it loads",
+  async ({ length, preload, waits }) => {
+    const { video } = await preview(
+      true,
+      `<div data-start="3" data-duration="3"><video id="shot" src="/shot.mp4" data-start="0" data-duration="${length}" preload="none" muted></video></div>`,
+    );
+    window.__player!.seek(1.5);
+    await vi.advanceTimersByTimeAsync(100);
+    const shown = vi.fn();
+    void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(video.preload).toBe(preload);
+    expect(shown).toHaveBeenCalledTimes(waits ? 0 : 1);
+  },
+);

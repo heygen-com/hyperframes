@@ -97,10 +97,11 @@ export async function previewVideoStarts(iframe: HTMLIFrameElement): Promise<num
   return clips
     .filter((clip) => clip.tagName === "video")
     .flatMap((clip) => {
-      const starts = [clip.start];
+      // Two nested boxes may share an id, so the map can lead back to a box already seen.
+      const boxes = new Set<string>();
       let box = parents.get(clip.id ?? "");
-      for (; box; box = parents.get(box)) starts.push(startOf.get(box) ?? clip.start);
-      return starts;
+      for (; box && !boxes.has(box); box = parents.get(box)) boxes.add(box);
+      return [clip.start, ...[...boxes].map((id) => startOf.get(id) ?? clip.start)];
     });
 }
 
