@@ -133,7 +133,7 @@ function isBeginningOf(half: string, whole: string): boolean {
   if (size! >= wholeSize!) return false; // told without reading: a whole film can be many GB
   const files: number[] = [];
   try {
-    for (const path of [half, whole]) files.push(openSync(toWin32LongPath(path), "r"));
+    for (const path of [half, whole]) files.push(openSync(toWin32LongPath(path), "r", 0o600));
     const [a, b] = [Buffer.alloc(CHUNK_BYTES), Buffer.alloc(CHUNK_BYTES)];
     for (let at = 0; ; ) {
       const [inHalf, inWhole] = [readFull(files[0]!, a, at), readFull(files[1]!, b, at)];
