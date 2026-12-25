@@ -29,6 +29,30 @@ describe("audio_attribute_unreadable", () => {
     expect(found[0]!.fixHint).toContain('{"version": 1, "lanes": [...]}');
   });
 
+  // fails without the fix: the check passed and the export then refused the film.
+  it("names the clip, the wrong target and the ones that work", async () => {
+    const lane = LANE.replace("volume", "voiceover");
+    const found = await findings(
+      `<audio ${CUE} data-automation='{"version": 1, "lanes": [${LANE}, ${lane}]}'></audio>`,
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ severity: "error", elementId: "bed" });
+    expect(found[0]!.message).toContain(
+      'Lane 1 has the unknown target "voiceover" (use "volume", "rate" or "fx.<node id>.<parameter>")',
+    );
+  });
+
+  // fails without the fix: as above, for an effect that does not exist.
+  it("names an effect type that does not exist and the ones that do", async () => {
+    const found = await findings(
+      `<audio ${CUE} data-fx-chain='{"version": 1, "nodes": [{"type": "sparkle"}]}'></audio>`,
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]!.message).toMatch(
+      /Node 0 has the unknown effect type "sparkle" \(use .*highpass/,
+    );
+  });
+
   it("ignores an empty or valueless attribute, as the mixer does, but not a blank one it would parse", async () => {
     for (const attr of ["data-automation", "data-fx-chain"]) {
       expect(await findings(`<audio ${CUE} ${attr}=""></audio>`)).toEqual([]);

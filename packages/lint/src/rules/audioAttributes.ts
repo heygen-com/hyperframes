@@ -11,11 +11,28 @@ const AUDIO_ATTRIBUTES: Record<AudioAttribute, { list: string; noun: string; ite
 };
 const AUDIO_ATTRIBUTE_VERSION = 1;
 export const MAX_AUDIO_FX_CHAIN_NODES = 64;
+export const AUDIO_FX_TYPES: readonly string[] = [
+  "gain",
+  "peaking",
+  "lowshelf",
+  "highshelf",
+  "highpass",
+  "lowpass",
+  "compressor",
+  "limiter",
+  "truepeak",
+  "gate",
+  "saturate",
+  "bitcrush",
+  "pitchshift",
+  "delay",
+  "chorus",
+  "phaser",
+  "reverb",
+];
+const LANE_TARGET = /^(?:volume|rate|fx\.[^.]+\.[^.]+)$/;
 
-/**
- * Why the renderer would refuse an audio attribute's value before reading any lane or effect, or null when the
- * envelope reads. Lane targets and effect types are left to the render: they need core's effect registry.
- */
+/** Why the renderer would refuse an audio attribute's value, or null when it reads. */
 export function audioAttributeShapeError(attr: AudioAttribute, json: string): string | null {
   const { list, noun, item } = AUDIO_ATTRIBUTES[attr];
   const parsed = parseEnvelope(json);
@@ -56,9 +73,14 @@ function entryShapeError(
   if (typeof entry !== "object" || entry === null) return `${item} ${i} is not an object`;
   const fields = entry as Record<string, unknown>;
   if (attr === "data-fx-chain") {
-    return typeof fields.type === "string" ? null : `Node ${i} has no effect \`type\``;
+    if (typeof fields.type !== "string") return `Node ${i} has no effect \`type\``;
+    if (AUDIO_FX_TYPES.includes(fields.type)) return null;
+    return `Node ${i} has the unknown effect type "${fields.type}" (use ${AUDIO_FX_TYPES.join(", ")})`;
   }
   if (typeof fields.target !== "string") return `Lane ${i} has no \`target\``;
+  if (!LANE_TARGET.test(fields.target)) {
+    return `Lane ${i} has the unknown target "${fields.target}" (use "volume", "rate" or "fx.<node id>.<parameter>")`;
+  }
   if (!Array.isArray(fields.points)) return `Lane ${i} is missing a \`points\` array`;
   return null;
 }
