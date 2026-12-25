@@ -915,12 +915,19 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
+// Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
+const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set([
+  "hdr_effect_dropped",
+  "hdr_colour_label_guessed",
+]);
+
 export class RenderQualityError extends Error {
   /** Set only when rendering it again fails the same way: its own script threw, or every warning says so. */
   readonly code?: "COMPOSITION_SCRIPT_FAILED" | "RENDER_BLOCKED";
   readonly warnings: readonly RenderWarning[];
 
-  constructor(warnings: readonly RenderWarning[]) {
+  constructor(all: readonly RenderWarning[]) {
+    const warnings = all.filter((warning) => !ADVISORY_WARNING_CODES.has(warning.code));
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
         warnings
@@ -942,12 +949,6 @@ export class RenderQualityError extends Error {
 }
 
 const MIN_CPUS_TO_CAPTURE_DURING_MIX = 4;
-
-// Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
-const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set([
-  "hdr_effect_dropped",
-  "hdr_colour_label_guessed",
-]);
 
 export function applyRenderWarningPolicy(
   job: RenderJob,
