@@ -224,3 +224,32 @@ for (const [kind, source, outName, makeSource] of [
     },
   );
 }
+
+test("keeps a rotated phone video upright", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const stored = join(dir, "stored.mp4");
+  const input = join(dir, "phone.mp4");
+  const output = join(dir, "dithered.mp4");
+  ffmpeg([
+    ...["-f", "lavfi", "-i", "color=black:size=32x64:rate=5:duration=1"],
+    ...["-vf", "drawbox=w=iw:h=ih/2:c=white:t=fill,transpose=2"],
+    ...["-c:v", "libx264", "-pix_fmt", "yuv420p", stored],
+  ]);
+  ffmpeg(["-display_rotation:v:0", "-90", "-i", stored, "-c", "copy", input]);
+
+  const result = run(["--input", input, "--out", output, "--point-size", "1"]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const size = execFileSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0", "--", output],
+    { encoding: "utf8" },
+  );
+  assert.equal(size.trim(), "32,64");
+  const [top, bottom] = execFileSync("ffmpeg", [
+    ...["-v", "error", "-i", output, "-frames:v", "1"],
+    ...["-vf", "scale=1:2:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+  ]);
+  assert.ok(top > 200 && bottom < 55, `top ${top}, bottom ${bottom}`);
+});

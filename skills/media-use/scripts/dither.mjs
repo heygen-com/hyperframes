@@ -136,11 +136,26 @@ function probe(filePath) {
     throw new Error(`no readable video/image stream: ${filePath}`);
   const fps = usableFrameRate(video.avg_frame_rate) ?? usableFrameRate(video.r_frame_rate) ?? "30";
   return {
-    width: video.width,
-    height: video.height,
+    ...decodedSize(filePath, video),
     fps,
     colorTransfer: video.color_transfer || "",
   };
+}
+
+/** FFmpeg turns a rotated phone video or photo upright as it decodes; ffprobe reports the size before that. */
+function decodedSize(filePath, stored) {
+  const ppm = execFileSync(
+    "ffmpeg",
+    [
+      ...["-hide_banner", "-loglevel", "error", "-nostdin", ...selfContainedInput(filePath)],
+      ...["-i", filePath, "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", "rgb24"],
+      ...["-c:v", "ppm", "-f", "image2pipe", "-"],
+    ],
+    { maxBuffer: stored.width * stored.height * 3 + 1024 },
+  );
+  const [, width, height] = /^P6\s+(\d+)\s+(\d+)/.exec(ppm.toString("latin1", 0, 64)) ?? [];
+  if (!width || !height) throw new Error(`no readable video/image stream: ${filePath}`);
+  return { width: Number(width), height: Number(height) };
 }
 
 function processImage(inputPath, outPath, metadata, options) {
