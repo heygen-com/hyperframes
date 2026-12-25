@@ -13,6 +13,8 @@ import {
   resetVideoStartLatency,
   resolveRuntimeMediaClipDuration,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
+  pictureTimeAt,
+  mediaSourceTimeAt,
 } from "./media";
 import { hidingNotPainted } from "./preloadMedia";
 import type { RuntimeMediaClip } from "./media";
@@ -1577,6 +1579,12 @@ describe("syncRuntimeMedia", () => {
       }
     },
   );
+
+  it("plays a video whose length is not known yet from its own place, not as if it had ended", () => {
+    const clip = createMockClip({ start: 1, end: Infinity, duration: Infinity });
+    expect(pictureTimeAt(clip, 3, 30)).toBe(mediaSourceTimeAt(clip, 3));
+    expect(pictureTimeAt(clip, 3, 30)).toBe(2);
+  });
 
   it("rests at the end of its file when the clip begins past it", () => {
     const clip = createMockClip({
