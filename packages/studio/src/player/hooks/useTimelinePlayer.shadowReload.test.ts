@@ -431,6 +431,52 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  it.each([
+    ["play started", { time: 7, isPlaying: true }, true],
+    ["the playhead moved again", { time: 12, isPlaying: false }, false],
+  ])("waits anew when %s during the wait for a moved playhead", async (_name, next, all) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    liveAdapter.seek(7);
+    await act(async () => painted());
+    liveAdapter.seek(next.time);
+    act(() => usePlayerStore.setState({ isPlaying: next.isPlaying }));
+
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(live);
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: all });
+
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(next.time);
+    unmount(root);
+  });
+
+  it("promotes when the live playhead is past the edited film's end", async () => {
+    const { getApi, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const seek = shadow.adapter.seek;
+    shadow.adapter.seek = vi.fn((time: number) => seek(Math.min(time, 10)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: async () => {} });
+    liveAdapter.seek(12);
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
   it("leaves the shadow where it was restored when the live page is gone", async () => {
     usePlayerStore.setState({ currentTime: 7 });
     const { getApi, live, liveAdapter, root } = beginReload();

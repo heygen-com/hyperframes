@@ -74,6 +74,7 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
 }
 
 const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
+type CopyWait = { gen: number; settled: boolean; all: boolean; time: number };
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
   if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
@@ -164,7 +165,7 @@ export function useShadowPreviewReload({
   beforePromoteRef.current = beforePromote;
   const hostStepRef = useRef<{ gen: number; settled: boolean } | null>(null);
   const heldRef = useRef<HeldStill | null>(null);
-  const allCopiesRef = useRef<{ gen: number; settled: boolean } | null>(null);
+  const copyWaitRef = useRef<CopyWait | null>(null);
   // The newest reload asked for while a still is being taken; it starts once the still is up.
   const holdingUrlRef = useRef<string | null>(null);
   const holdTokenRef = useRef(0);
@@ -317,20 +318,19 @@ export function useShadowPreviewReload({
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
-      const moved =
-        Math.abs((liveTime ?? 0) - (getAdapter(shadow)?.getTime() ?? 0)) >
-        MORE_THAN_ONE_FRAME_SECONDS;
-      const mayShowAClipThatWasOffScreen = playing || moved;
-      const copies = allCopiesRef.current?.gen === gen ? allCopiesRef.current : null;
+      const isAwayFrom = (t = 0) => Math.abs((liveTime ?? 0) - t) > MORE_THAN_ONE_FRAME_SECONDS;
+      const moved = isAwayFrom(getAdapter(shadow)?.getTime());
+      const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
-      if (liveTime != null && moved && !playing && !copies) getAdapter(shadow)?.seek(liveTime);
+      const waited = copies && (copies.all || (!playing && !isAwayFrom(copies.time)));
+      if (liveTime != null && moved && !playing && !waited) getAdapter(shadow)?.seek(liveTime);
       const painted =
-        mayShowAClipThatWasOffScreen && !copies
+        (playing || moved) && !waited
           ? restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, playing)
           : undefined;
       if (painted) {
-        const waiting = { gen, settled: false };
-        allCopiesRef.current = waiting;
+        const waiting = { gen, settled: false, all: playing, time: liveTime ?? 0 };
+        copyWaitRef.current = waiting;
         void painted.then(() => {
           waiting.settled = true;
           promoteWhenReadyRef.current(gen);
