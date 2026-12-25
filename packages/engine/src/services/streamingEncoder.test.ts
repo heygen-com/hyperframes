@@ -395,7 +395,7 @@ describe("buildStreamingArgs", () => {
       );
 
       expect(args).not.toContain("-q:v");
-      expect(args[args.indexOf("-b:v") + 1]).toBe("12M");
+      expect(args[args.indexOf("-b:v") + 1]).toBe("48M");
       expect(args[args.indexOf("-allow_sw") + 1]).toBe("1");
     });
 
