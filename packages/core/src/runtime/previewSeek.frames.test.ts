@@ -368,3 +368,98 @@ it("retries a prior iOS seek that started while the frame provider was preparing
   await done;
   expect(commit).toHaveBeenCalledWith(2);
 });
+
+const loadingVideo = () => {
+  const video = document.createElement("video");
+  video.src = "/clip.mp4";
+  document.body.append(video);
+  Object.defineProperties(video, {
+    readyState: { value: 1, configurable: true },
+    networkState: { value: 2 },
+    currentTime: { value: 1, writable: true },
+  });
+  return video;
+};
+const underTheNeedle = ({ host, clip }: ReturnType<typeof fixture>, el: HTMLVideoElement) => {
+  host.clipsAt = () => [{ ...clip, el }];
+};
+
+// fails without the fix: the jump listened to the video that had left, and waited out its limit.
+it("lands on a video put under the needle while a frame was prepared that then failed", async () => {
+  const made = fixture();
+  void made.job.seek(1);
+  const other = loadingVideo();
+  underTheNeedle(made, other);
+  made.job.followClips();
+  made.pending[0]!.resolve(null);
+  await Promise.resolve();
+  for (const { resolve } of made.pending.slice(1)) resolve(null);
+  await Promise.resolve();
+  expect(made.commit).not.toHaveBeenCalled();
+  Object.defineProperty(other, "readyState", { value: 4 });
+  other.dispatchEvent(new Event("seeked"));
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  expect(made.commit).toHaveBeenCalledWith(1);
+});
+
+it("ends a jump in time when frames never come and the videos keep changing", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const made = fixture();
+  void made.job.seek(1);
+  const videos = [loadingVideo(), loadingVideo()];
+  for (let waited = 0; waited < 10_200; waited += 200) {
+    underTheNeedle(made, videos[(waited / 200) % 2]!);
+    made.job.followClips();
+    await vi.advanceTimersByTimeAsync(200);
+  }
+  expect(made.commit).toHaveBeenCalledTimes(1);
+});
+
+// fails without the fix: nothing ended the wait once the prepared frame was gone.
+it("ends a jump whose prepared frame went stale while its scenes load", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { job, host, pending, commit } = fixture();
+  host.scenesReadyAt = () => false;
+  void job.seek(1);
+  pending[0]!.resolve({ ...batch(), valid: () => false });
+  await vi.advanceTimersByTimeAsync(10_100);
+  expect(commit).toHaveBeenCalledTimes(1);
+});
+
+// fails without the fix: one slow frame, and the rest of the drag did without prepared frames.
+it("asks for a frame again where a drag goes on after one that took too long", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const made = fixture();
+  const video = loadingVideo();
+  underTheNeedle(made, video);
+  void made.job.seek(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(made.pending).toHaveLength(1);
+  void made.job.seek(2);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(made.pending).toHaveLength(2);
+  made.pending[1]!.resolve(batch());
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(made.commit).toHaveBeenLastCalledWith(2);
+});
+
+// fails without the fix: each swap had another frame decoded, for a jump the provider had nothing for.
+it.each([
+  ["does not have", () => null],
+  ["fails to make", () => Promise.reject(new Error("no decoder")) as unknown as null],
+])(
+  "asks once for a frame the provider %s, however often the videos change",
+  async (_name, answer) => {
+    const made = fixture();
+    void made.job.seek(1);
+    made.pending[0]!.resolve(answer());
+    await vi.waitFor(() => expect(made.native).toHaveBeenCalled());
+    for (let swap = 0; swap < 5; swap++) {
+      underTheNeedle(made, loadingVideo());
+      made.job.followClips();
+    }
+    expect(made.pending).toHaveLength(1);
+  },
+);
