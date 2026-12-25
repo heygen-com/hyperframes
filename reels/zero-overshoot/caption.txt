@@ -1,0 +1,13 @@
+Same poles. Why did it overshoot? 🎯
+T(s) = 16 / (s + 4)² has a double pole at −4: critically damped, no overshoot. Now add one zero, T(s) = 16(1 + s/z) / (s + 4)², and slide it from −10 to −1. The poles never move.
+
+• Zero at −10 or −5: no overshoot
+• Zero at −3: 0.6 %
+• Zero at −2: 13.5 %
+• Zero at −1: 79 %
+
+Why: the step response is y = g + g′/z, the plain response plus a scaled copy of its derivative. When the zero sits to the right of −4 (z < 4), that derivative term wins and pushes y past 1. The poles set the shape, the zero sets how much derivative you add. (Checked: the closed form equals a Runge-Kutta simulation of the transfer function, and z = 2 gives exactly e⁻² at t = 0.5 s.)
+
+Send this to the friend who reads overshoot off the poles alone. 📲
+
+#controlsystems #transferfunction #polezero #controltheory #electricalengineering #mechatronics #engineeringstudent #MAEAcademy
