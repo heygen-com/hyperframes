@@ -94,6 +94,7 @@ import {
   parseFpsWithDefault,
   MEDIA_RENDER_ID_ATTR,
   parseFirstFrameColour,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   readElementRateSpec,
   sourceTimeAt,
@@ -705,19 +706,24 @@ function warnNoHdrFiltersOnce(): void {
 type VideoMetadata = Awaited<ReturnType<typeof extractMediaMetadata>>;
 
 /** The source's colour metadata and, for HDR footage, the SDR export's tone map, so a still matches the render. */
-async function videoColour(ffmpegPath: string, videoPath: string) {
+async function videoColour(ffmpegPath: string, videoPath: string, warnings: string[]) {
   const metadata: VideoMetadata | null = findFFprobe()
     ? await extractMediaMetadata(videoPath)
     : null;
   if (!metadata) warnColourUnknownOnce();
-  const toneMap =
-    metadata && isHdrColorSpace(metadata.colorSpace)
-      ? hdrToSdrToneMapFilter(
-          metadata.colorSpace ?? {},
-          await frameColour(ffmpegPath, videoPath, metadata.videoCodec),
-        )
-      : null;
-  return { metadata, toneMap };
+  if (!metadata || !isHdrColorSpace(metadata.colorSpace)) return { metadata, toneMap: null };
+  const probed = metadata.colorSpace ?? {};
+  const first = await frameColour(ffmpegPath, videoPath, metadata.videoCodec);
+  if (readsConstantLuminanceAsMislabelled(probed, first))
+    warnOddColourLabelOnce(videoPath, warnings);
+  return { metadata, toneMap: hdrToSdrToneMapFilter(probed, first) };
+}
+
+function warnOddColourLabelOnce(videoPath: string, warnings: string[]): void {
+  const message = `${videoPath} has an unusual color label (bt2020c, constant luminance), so its colors may come out wrong. Converting the file to standard HDR or SDR first is safe.`;
+  if (warnings.includes(message)) return;
+  warnings.push(message);
+  console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
 }
 
 async function frameColour(
@@ -766,6 +772,7 @@ export async function extractVideoFrameToBuffer(
   useVp9AlphaDecoder = false,
   holdLastFrame = false,
   displayedPixels = 0,
+  warnings: string[] = [],
 ): Promise<Buffer | null> {
   const tmp = mkdtempSync(join(tmpdir(), "hf-snapshot-frame-"));
   const outPath = join(tmp, "frame.png");
@@ -777,7 +784,7 @@ export async function extractVideoFrameToBuffer(
       holdLastFrame,
     );
     if (seek === null) return null;
-    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
+    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath, warnings);
     const frameArgs = (toneMapFilter: string | null): string[] => {
       const args = ["-hide_banner", "-loglevel", "error"];
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
@@ -831,11 +838,12 @@ export async function decodeFramesInOnePass(
   videoPath: string,
   frames: PlannedFrame[],
   useVp9AlphaDecoder = false,
+  warnings: string[] = [],
 ): Promise<Buffer[]> {
   const tmp = mkdtempSync(join(tmpdir(), "hf-snapshot-frames-"));
   try {
     const ffmpegPath = requireSnapshotFfmpeg(findFFmpeg());
-    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
+    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath, warnings);
     const seeks = frames.flatMap((frame) => frame.seek ?? []);
     const start = seeks.length > 0 ? Math.min(...seeks) : undefined;
     // Times inside one source frame share an offset, and so a frame.
@@ -908,9 +916,12 @@ export async function frameOrWarn(
 
 export function extractVideoFrameOrWarn(
   warnings: string[],
-  ...args: Parameters<typeof extractVideoFrameToBuffer>
+  videoPath: string,
+  timeSeconds: number,
 ): Promise<Buffer | null> {
-  return frameOrWarn(warnings, () => extractVideoFrameToBuffer(...args));
+  return frameOrWarn(warnings, () =>
+    extractVideoFrameToBuffer(videoPath, timeSeconds, false, false, 0, warnings),
+  );
 }
 
 /** Draws each on-screen video's frame from FFmpeg over its <video>; `onlyIds` leaves every other video as it is. */
@@ -1022,6 +1033,7 @@ export async function createVideoFrameSource(opts: {
         path,
         frames,
         /^https?:\/\//i.test(path) ? false : await shouldUseVp9AlphaDecoder(path),
+        warnings,
       ),
   });
   const plannedClips = new Set<string>();
@@ -1148,6 +1160,7 @@ export async function createVideoFrameSource(opts: {
               useVp9AlphaDecoder,
               want.holdLastFrame,
               want.displayedPixels,
+              warnings,
             ),
         );
         warnings.push(...said);
