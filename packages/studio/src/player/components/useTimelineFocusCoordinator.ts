@@ -49,7 +49,12 @@ function isCurrentRequest(
   );
 }
 
-function focusElement(container: HTMLDivElement, targetId: string): boolean {
+/** Whether the person's focus is on something that is still there: a removed element leaves it on the body. */
+function focusIsHeld({ activeElement, body }: Document): boolean {
+  return activeElement !== null && activeElement !== body;
+}
+
+function focusElement(container: HTMLDivElement, targetId: string, quietly: boolean): boolean {
   // data-timeline-focus-id is the reserved DOM bridge between logical IDs and this actor.
   const target = container.querySelector<HTMLElement>(
     `[data-timeline-focus-id=${CSS.escape(targetId)}]`,
@@ -63,9 +68,16 @@ function focusElement(container: HTMLDivElement, targetId: string): boolean {
     return false;
   }
   // The reveal highlight is intentionally one-shot; ordinary refocus uses the standard focus ring.
-  target.addEventListener("blur", () => target.removeAttribute("data-reveal-highlight"), {
-    once: true,
-  });
+  // A row nobody moved to takes the keys without a ring around its whole width, until the focus moves on.
+  if (quietly) target.style.outlineStyle = "none";
+  target.addEventListener(
+    "blur",
+    () => {
+      target.removeAttribute("data-reveal-highlight");
+      target.style.outlineStyle = "";
+    },
+    { once: true },
+  );
   return true;
 }
 
@@ -223,6 +235,12 @@ export function useTimelineFocusCoordinator({
     }
     const container = scrollRef.current;
     if (!container) return;
+    // The focused target went away: its stand-in takes a focus left on nothing, never one the person has put elsewhere.
+    const standIn = resolution.target.id !== request.id;
+    if (standIn && focusIsHeld(container.ownerDocument)) {
+      appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
+      return;
+    }
     if (
       scrollToTarget(
         container,
@@ -237,7 +255,8 @@ export function useTimelineFocusCoordinator({
     ) {
       syncScrollViewport(container);
     }
-    if (!focusElement(container, resolution.target.id)) return;
+    const quietly = standIn && resolution.target.kind === "row";
+    if (!focusElement(container, resolution.target.id, quietly)) return;
     appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
   }, [
     allowHorizontal,
