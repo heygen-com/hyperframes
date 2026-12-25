@@ -938,10 +938,9 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([true]);
     });
 
-    const playingWithALaterCut = async (studio = false) => {
+    const playingWithALaterCut = async () => {
       vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-      if (studio) servePreview();
       window.__timelines = { main: pausedTimeline(30) };
       const film = await clipOnScreenAndLaterOnes();
       setLoading(film.now, 4, HTMLMediaElement.NETWORK_LOADING);
@@ -980,6 +979,47 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([false]);
       Object.defineProperty(now, "error", { value: { code: 2 } });
       now.dispatchEvent(new Event("error"));
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it.each([
+      ["hidden", (now: HTMLMediaElement) => now.setAttribute("data-hidden", "")],
+      ["taken out of the film", (now: HTMLMediaElement) => now.remove()],
+    ])("a clip that is %s while it plays holds no later cut back", async (_what, leave) => {
+      const { now, later, arrives } = await playingWithALaterCut();
+      arrives(10);
+      leave(now);
+      window.__player?.seek(1, { keepPlaying: true });
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it.each([
+      ["no file", HTMLMediaElement.NETWORK_EMPTY],
+      ["only a file that failed before", HTMLMediaElement.NETWORK_NO_SOURCE],
+      ["a download that rests with nothing loaded", HTMLMediaElement.NETWORK_IDLE],
+    ])(
+      "a clip on screen with %s holds a later cut back for four seconds only",
+      async (_w, state) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const { now, later } = await playingWithALaterCut();
+          if (state !== HTMLMediaElement.NETWORK_IDLE) now.removeAttribute("src");
+          setLoading(now, 0, state);
+          vi.advanceTimersByTime(4001);
+          window.__player?.seek(1, { keepPlaying: true });
+          expect(armed(later)).toEqual([true]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("a clip at double speed needs twice its length before the later cut loads", async () => {
+      const { now, later, arrives } = await playingWithALaterCut();
+      now.setAttribute("data-playback-rate", "2");
+      arrives(21);
+      expect(armed(later)).toEqual([false]);
+      arrives(40);
       expect(armed(later)).toEqual([true]);
     });
 

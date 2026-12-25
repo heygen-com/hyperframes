@@ -3572,7 +3572,7 @@ export function initSandboxRuntimeModular(): void {
     const inPoint = readMediaStart(el);
     const from = Math.max(el.currentTime, inPoint);
     const outPoint =
-      inPoint + (resolveDurationForElement(el) ?? Infinity) * (el.defaultPlaybackRate || 1);
+      inPoint + (resolveDurationForElement(el) ?? Infinity) * readElementPlaybackRate(el);
     const until = Math.min(from + seconds, outPoint, el.duration || Infinity) - 0.1;
     for (let i = 0; i < el.buffered.length; i++)
       if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return true;
@@ -3593,7 +3593,12 @@ export function initSandboxRuntimeModular(): void {
   const expectData = (el: HTMLMediaElement) => {
     wallClearTimeout(takingTheLine.get(el));
     const noDataCame = () => {
-      if (!needsTheLine(el)) return expectData(el);
+      if (!needsTheLine(el)) {
+        // No file, or one that failed before anyone listened: it holds no later clip back either.
+        if (el.readyState === 0 && el.networkState !== HTMLMediaElement.NETWORK_LOADING)
+          getsNothing.add(el);
+        return expectData(el);
+      }
       getsNothing.add(el);
       fillPrefetchSlots();
     };
@@ -3623,27 +3628,25 @@ export function initSandboxRuntimeModular(): void {
   };
   // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
   // film they would share it, and the one on screen runs dry.
+  const isShownWithoutItsData = (el: HTMLMediaElement): boolean =>
+    visibilityDecided.get(el) === true &&
+    el.isConnected &&
+    !el.error &&
+    !getsNothing.has(el) &&
+    !el.closest("[data-hidden]") &&
+    !isLoadedFor(el, Infinity);
   const waitsForTheCut = (el: HTMLMediaElement, start?: number): boolean =>
     playerFrame &&
     !studioPreview &&
     playingOrHeldForData() &&
-    [...takingTheLine.keys()].some(
-      (other) =>
-        other !== el &&
-        other.isConnected &&
-        !other.error &&
-        !getsNothing.has(other) &&
-        visibilityDecided.get(other) === true &&
-        !isLoadedFor(other, Infinity),
-    ) &&
+    [...takingTheLine.keys()].some((other) => other !== el && isShownWithoutItsData(other)) &&
     (start ?? preloadStart(el)) > clock.now() + TAKES_AHEAD_SECONDS * state.playbackRate;
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
     if (waitsForTheCut(el, start)) return true;
     for (const other of takingTheLine.keys()) {
       const loaded = other.networkState === HTMLMediaElement.NETWORK_IDLE && other.readyState >= 3;
-      const isOnScreen = visibilityDecided.get(other) === true && !isLoadedFor(other, Infinity);
-      if ((loaded && !isOnScreen) || !other.isConnected) giveUpTheLine(other);
+      if ((loaded && !isShownWithoutItsData(other)) || !other.isConnected) giveUpTheLine(other);
       else if (other !== el && needsTheLine(other)) {
         start ??= preloadStart(el);
         if (start <= clock.now() + DUE_SOON_SECONDS * state.playbackRate) return false;
