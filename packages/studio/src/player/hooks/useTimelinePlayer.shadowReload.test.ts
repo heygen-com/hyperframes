@@ -13,6 +13,12 @@ import {
 import { usePlayerStore } from "../store/playerStore";
 import { isPreviewChanging } from "../previewReloading";
 import { studioWriteHeaders } from "../../utils/studioFileVersion";
+import {
+  beginStudioShownRestore,
+  openStudioEdit,
+  SAVE_HOLD_MAX_MS,
+  whileUploading,
+} from "../../utils/studioPendingEdits";
 import { NLEProvider, useNLEContext, type NLEContextValue } from "../../components/nle/NLEContext";
 import {
   makeAdapterWindow,
@@ -1654,6 +1660,105 @@ function stubVisibility(initial: DocumentVisibilityState) {
 }
 
 describe("a shadow reload loading while a write lands", () => {
+  /** A reload asked for before a drop is ready to show while the drop's own save is still on its way. */
+  function readyDuringASave(start = (save: Promise<void>): unknown => openStudioEdit(() => save)) {
+    const { getApi } = renderTimelinePlayerHarness();
+    const liveIframe = makeLiveIframe();
+    act(() => {
+      getApi().iframeRef.current = liveIframe;
+      getApi().onIframeLoad();
+    });
+    act(() => getApi().refreshPlayer());
+    const asked = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    const older = makeFakeIframe(makeAdapterWindow({ duration: 42 }).win);
+    older.src = "http://localhost/api/projects/demo/preview?_t=1";
+    act(() => getApi().setShadowIframeNode(older));
+    const save = Promise.withResolvers<void>();
+    onTestFinished(() => save.resolve());
+    void Promise.resolve(start(save.promise)).catch(() => {});
+    act(() => {
+      getApi().onShadowIframeLoad(asked.gen);
+      getApi().onShadowReadyChange(asked.gen, true);
+    });
+    return { getApi, liveIframe, older, asked, save };
+  }
+
+  it("never shows the film from before a drop that is still being saved", async () => {
+    const { getApi, liveIframe, asked, save } = readyDuringASave();
+    expect(getApi().iframeRef.current).toBe(liveIframe);
+    expect(usePlayerStore.getState().duration).not.toBe(42);
+
+    studioWriteHeaders();
+    await act(async () => save.resolve());
+
+    expect(getApi().iframeRef.current).toBe(liveIframe);
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+  });
+
+  it("shows the reload it held once that save is refused", async () => {
+    const { getApi, older, save } = readyDuringASave();
+    await act(async () => save.reject(new Error("ENOSPC")));
+    expect(getApi().iframeRef.current).toBe(older);
+    expect(usePlayerStore.getState().duration).toBe(42);
+  });
+
+  it("loads the film again once a save that was sent is refused", async () => {
+    const { getApi, asked, save } = readyDuringASave();
+    studioWriteHeaders();
+    await act(async () => save.reject(new Error("ENOSPC")));
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+  });
+
+  it("shows the reload it held when that save never answers", () => {
+    vi.useFakeTimers();
+    const { getApi, liveIframe, older } = readyDuringASave();
+    act(() => vi.advanceTimersByTime(SAVE_HOLD_MAX_MS - 1));
+    expect(getApi().iframeRef.current).toBe(liveIframe);
+    act(() => vi.advanceTimersByTime(1));
+    expect(getApi().iframeRef.current).toBe(older);
+  });
+
+  it("loads the film again when a save that was sent never answers", () => {
+    vi.useFakeTimers();
+    const { getApi, asked } = readyDuringASave();
+    studioWriteHeaders();
+    act(() => vi.advanceTimersByTime(SAVE_HOLD_MAX_MS));
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+  });
+
+  it("does not wait for a dropped file that is still uploading", () => {
+    const { getApi, older } = readyDuringASave((upload) =>
+      openStudioEdit(() => whileUploading(() => upload)),
+    );
+    expect(getApi().iframeRef.current).toBe(older);
+  });
+
+  it("does not wait for a redo on screen, which can itself wait for the preview", () => {
+    const { getApi, older } = readyDuringASave(() => {
+      onTestFinished(beginStudioShownRestore());
+    });
+    expect(getApi().iframeRef.current).toBe(older);
+  });
+
+  it("shows another program's newer write, not the reload it held", async () => {
+    const { getApi, older, asked, save } = readyDuringASave();
+    act(() => getApi().refreshPlayer());
+    const newer = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    const newest = makeLiveIframe();
+    act(() => getApi().setShadowIframeNode(newest));
+    await act(async () => save.resolve());
+    expect(newer.gen).not.toBe(asked.gen);
+    expect(getApi().iframeRef.current).not.toBe(older);
+    act(() => {
+      getApi().onShadowIframeLoad(newer.gen);
+      getApi().onShadowReadyChange(newer.gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(newest);
+  });
+
   it("loads the file again instead of promoting the one it asked for", () => {
     const { getApi, root } = renderTimelinePlayerHarness();
     const liveIframe = makeLiveIframe();

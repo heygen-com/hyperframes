@@ -1083,6 +1083,19 @@ it("refines the paused frame once after input settles, then warms native playbac
   expect(window.__player!.isPlaying()).toBe(false);
 });
 
+it("asks its frame provider and the video for the same last picture at the end of the film", async () => {
+  const { old, next } = film();
+  const { provider, pending } = frameProvider([...old, ...next]);
+  const landed = window.__player!.seek(10, { settled: true });
+  const asked = vi.mocked(provider.decode).mock.calls[0]![0].map(({ time }) => time);
+  pending.shift()!();
+  await landed;
+  const lastFrame = 5 - 1 / 30;
+  expect(asked).toEqual([expect.closeTo(lastFrame, 9), expect.closeTo(lastFrame, 9)]);
+  await vi.waitFor(() => expect(next.every(({ seeks }) => seeks.length > 0)).toBe(true));
+  for (const { seeks } of next) expect(seeks.at(-1)).toBeCloseTo(lastFrame, 4);
+});
+
 it("decodes frame-step seeks at settled quality immediately without a second refinement", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { old, next } = film();
@@ -1205,11 +1218,60 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   for (const clip of next) {
     clip.presentAt(0);
     clip.video.dispatchEvent(new Event("loadeddata"));
-    expect(clip.seeks.at(-1)).toBeCloseTo(5);
+    expect(clip.seeks.at(-1)).toBeCloseTo(5 - 1 / 30, 4);
     clip.land();
   }
   await seek;
   expect(window.__player!.getTime()).toBe(10);
+});
+
+it("wakes an idle iOS video for a paused seek also when the page calls it ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, metadataAt } of next) {
+    metadataAt(0);
+    Object.defineProperty(video, "networkState", { value: 1 });
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+  }
+  void window.__player!.seek(10);
+  for (const { video, seeks } of next) {
+    expect(seeks).toEqual([]);
+    expect(video.load).toHaveBeenCalledTimes(1);
+  }
+});
+
+it("holds a paused jump on iOS for clips still loading, also when the page calls them ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, reload } of next) {
+    reload();
+    Object.assign(video, { browserReadyState: 0 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  }
+  let landed = false;
+  void window.__player!.seek(10).then(() => (landed = true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(landed).toBe(false);
+  for (const { video, seeks } of next) {
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "videoWidth", { value: 640, configurable: true });
+    Object.defineProperty(video, "networkState", { value: 1, configurable: true });
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.load).toHaveBeenCalledTimes(1);
+    expect(seeks).toEqual([]);
+  }
+});
+
+it("lands a paused jump when the browser has the picture, though the page calls the video not ready", async () => {
+  const { next } = film();
+  let landed = false;
+  void window.__player!.seek(10).then(() => (landed = true));
+  for (const clip of next) {
+    clip.land();
+    Object.assign(clip.video, { browserReadyState: 4 });
+    Object.defineProperty(clip.video, "readyState", { value: 1, configurable: true });
+  }
+  await vi.waitFor(() => expect(landed).toBe(true), { timeout: 500 });
 });
 
 it("stops waking idle iOS videos when a load handler switches clips", async () => {
@@ -2052,6 +2114,13 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(pictureOf(old)).toBe(true);
     next.presentAt(0);
     next.video.dispatchEvent(new Event("loadeddata"));
+    expect(
+      next.seeks.at(-1),
+      "one seek, so Safari never shows its first picture again",
+    ).toBeLessThan(0.001);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pictureOf(old), "the seek has not landed").toBe(true);
+    next.land();
     await vi.advanceTimersByTimeAsync(249);
     expect(pictureOf(old)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);

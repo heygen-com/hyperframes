@@ -1,3 +1,4 @@
+import { durationToFrameCount } from "../fps";
 import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
@@ -13,8 +14,10 @@ import {
   mediaElementTime,
   seekMediaElement,
   startsSoundOnlyInsideATap,
+  browserReadyState,
 } from "./mediaClock";
 import { sameInstant } from "../clipFacts";
+import { exportClipWindow } from "../inline-scripts/parityContract.js";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
 import { fadeGain, NO_FADES, readElementFades } from "../audioFade.js";
@@ -62,7 +65,7 @@ const WEBKIT_FROZEN_AUDIO_SECONDS = 0.4;
 const lastMoved = new WeakMap<HTMLMediaElement, { ct: number; at: number }>();
 function frozenAudioFor(el: HTMLMediaElement, ct: number, now: number): number {
   const m = lastMoved.get(el);
-  if (!m || m.ct !== ct || el.paused || el.seeking || el.readyState < 3) {
+  if (!m || m.ct !== ct || el.paused || el.seeking || browserReadyState(el) < 3) {
     lastMoved.set(el, { ct, at: now });
     return 0;
   }
@@ -79,7 +82,7 @@ const releaseHeldVideo = new WeakMap<HTMLMediaElement, () => void>();
 // the only end for a stalled source (`suspend` also fires between range requests); capture phase catches <source>.
 function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement): void {
   const loading =
-    el.readyState < el.HAVE_CURRENT_DATA &&
+    browserReadyState(el) < el.HAVE_CURRENT_DATA &&
     el.networkState === el.NETWORK_LOADING &&
     !(window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG;
   if (el.tagName !== "VIDEO" || !(el.seeking || loading) || findInjectedRenderFrame(el)) return;
@@ -279,7 +282,10 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
     el.addEventListener("progress", () => receivedBytes.add(el));
   }
   if (!firstPlayAskedAt.has(el)) {
-    firstPlayAskedAt.set(el, el.readyState > MEDIA_HAVE_METADATA ? null : performance.now());
+    firstPlayAskedAt.set(
+      el,
+      browserReadyState(el) > MEDIA_HAVE_METADATA ? null : performance.now(),
+    );
   }
 }
 
@@ -308,10 +314,10 @@ type Stall = "after its header" | "never started";
 function stallSinceFirstAsk(el: HTMLMediaElement): Stall | null {
   const askedAt = firstPlayAskedAt.get(el);
   if (askedAt == null || performance.now() - askedAt < STOPPED_AT_METADATA_MS) return null;
-  if (el.readyState === MEDIA_HAVE_METADATA && el.networkState === MEDIA_NETWORK_IDLE)
+  if (browserReadyState(el) === MEDIA_HAVE_METADATA && el.networkState === MEDIA_NETWORK_IDLE)
     return "after its header";
   if (
-    el.readyState === MEDIA_HAVE_NOTHING &&
+    browserReadyState(el) === MEDIA_HAVE_NOTHING &&
     el.networkState === MEDIA_NETWORK_LOADING &&
     !receivedBytes.has(el)
   )
@@ -487,6 +493,20 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
   return target;
 }
 
+const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
+
+/** The source time whose picture a clip shows: a video at its end keeps the last frame the film showed of it. */
+export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?: number): number {
+  // An end written with six decimals is a hair off the frame grid; a seek stops on the grid, Play on the end.
+  const end = fps ? Math.min(clip.end, exportClipWindow(clip.start, clip.end, fps).end) : clip.end;
+  const atItsEnd = timeSeconds >= end || sameInstant(timeSeconds, end);
+  if (!atItsEnd || clip.el.tagName !== "VIDEO") return mediaSourceTimeAt(clip, timeSeconds);
+  const lastFrameAt = fps
+    ? (durationToFrameCount(clip.end, fps) - 1) / fps
+    : clip.end - JUST_BEFORE_OUT_POINT_SECONDS;
+  return mediaSourceTimeAt(clip, Math.max(clip.start, lastFrameAt));
+}
+
 function prepareUpcomingMedia(
   clip: RuntimeMediaClip,
   time: number,
@@ -502,7 +522,7 @@ function prepareUpcomingMedia(
     !el.paused ||
     el.seeking ||
     waitsForHidingToPaint(el) ||
-    el.readyState < el.HAVE_METADATA ||
+    browserReadyState(el) < el.HAVE_METADATA ||
     findInjectedRenderFrame(el) ||
     ("__HF_EXPORT_RENDER_SEEK_CONFIG" in window && window.__HF_EXPORT_RENDER_SEEK_CONFIG)
   )
@@ -553,11 +573,16 @@ function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
     if (gap > 0 && gap < VIDEO_LEAD_HOLD_SECONDS) {
       shortestStep = Math.min(shortestStep, gap);
       longestStep = Math.max(longestStep, gap);
-      const framesLeft = Math.floor((outPoint - 0.001 - frame.mediaTime) / shortestStep);
+      const framesLeft = Math.floor(
+        (outPoint - JUST_BEFORE_OUT_POINT_SECONDS - frame.mediaTime) / shortestStep,
+      );
       lastFrameBefore.set(el, { outPoint, at: frame.mediaTime + framesLeft * shortestStep });
     }
     previous = frame.mediaTime;
-    if (frame.mediaTime + (longestStep || MEDIA_SYNC_TOLERANCE_SECONDS) < outPoint - 0.001) {
+    if (
+      frame.mediaTime + (longestStep || MEDIA_SYNC_TOLERANCE_SECONDS) <
+      outPoint - JUST_BEFORE_OUT_POINT_SECONDS
+    ) {
       el.requestVideoFrameCallback(onFrame);
       return;
     }
@@ -700,7 +725,7 @@ export function syncRuntimeMedia(params: {
     // A video that runs to the composition end stays the visible frame at and past it, so it
     // is held on the frame it shows at its own end rather than left on a stale one.
     const isTerminalVideo =
-      isNonLoopVideo &&
+      el.tagName === "VIDEO" &&
       !inWindow &&
       (params.timeSeconds >= clip.end || sameInstant(params.timeSeconds, clip.end)) &&
       isClipOnScreenAt(
@@ -710,7 +735,11 @@ export function syncRuntimeMedia(params: {
         params.canonicalFps ?? Number.NaN,
         params.getCompositionDuration(),
       );
-    const relTime = mediaSourceTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
+    const relTime = pictureTimeAt(
+      clip,
+      params.timeSeconds - (params.clockAhead?.(el) ?? 0),
+      params.canonicalFps,
+    );
     const isHeldVideoTail =
       isTerminalVideo ||
       (isNonLoopVideo && clip.sourceDuration != null && relTime >= clip.sourceDuration && inWindow);

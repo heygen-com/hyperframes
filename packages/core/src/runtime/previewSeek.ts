@@ -1,6 +1,6 @@
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
-import { isUnplayable, mediaSourceTimeAt } from "./media";
-import { freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
+import { isUnplayable } from "./media";
+import { browserReadyState, freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
 import { currentSrcValue } from "./mediaSourceLookup";
 import { runtimeLoad } from "./runtimeLoad";
 import type { RuntimeMediaClip } from "./types";
@@ -21,7 +21,7 @@ import {
 function waitingForFirstPicture(el: HTMLMediaElement): boolean {
   return (
     hasKeptSeek(el) &&
-    el.readyState === el.HAVE_METADATA &&
+    browserReadyState(el) === el.HAVE_METADATA &&
     el.networkState === el.NETWORK_IDLE &&
     el.paused &&
     !el.seeking &&
@@ -135,6 +135,7 @@ function holdVideoFrames(videos: HTMLVideoElement[], borrow?: BorrowPicture): Re
 
 type SeekHost = {
   clipsAt: (time: number) => RuntimeMediaClip[];
+  pictureTimeAt: (clip: RuntimeMediaClip, time: number) => number;
   videosToHold: () => HTMLVideoElement[];
   borrowPicture?: BorrowPicture;
   scenesReadyAt: (time: number) => boolean;
@@ -196,9 +197,9 @@ export function createPreviewSeek(host: SeekHost) {
 
   const structurallyReady = ({ el, ...clip }: RuntimeMediaClip, time: number) =>
     !el.isConnected ||
-    (el.readyState >= 2 &&
+    (browserReadyState(el) >= 2 &&
       !el.seeking &&
-      Math.abs(el.currentTime - mediaSourceTimeAt({ el, ...clip }, time)) < 0.02);
+      Math.abs(el.currentTime - host.pictureTimeAt({ el, ...clip }, time)) < 0.02);
   const nativeReady = (clip: RuntimeMediaClip, time: number, allowEmptyFrame = false) =>
     structurallyReady(clip, time) &&
     (allowEmptyFrame || !isVideoElement(clip.el) || hasDecodedVideoFrame(clip.el));
@@ -311,7 +312,7 @@ export function createPreviewSeek(host: SeekHost) {
     const clips = host.clipsAt(time);
     runningClips = clips;
     const selectionOf = (of: RuntimeMediaClip[]) =>
-      of.map((clip) => ({ el: clip.el, time: mediaSourceTimeAt(clip, time) }));
+      of.map((clip) => ({ el: clip.el, time: host.pictureTimeAt(clip, time) }));
     let selection = selectionOf(clips);
     const controller = new AbortController();
     let frame: PreparedPausedVideoFrames | null = null;
@@ -332,7 +333,7 @@ export function createPreviewSeek(host: SeekHost) {
         current.some(
           (clip, index) =>
             clip.el !== selection[index]?.el ||
-            Math.abs(mediaSourceTimeAt(clip, time) - selection[index]!.time) > 1e-8,
+            Math.abs(host.pictureTimeAt(clip, time) - selection[index]!.time) > 1e-8,
         )
       );
     };

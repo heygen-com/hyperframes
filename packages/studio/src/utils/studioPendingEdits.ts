@@ -191,6 +191,54 @@ export function afterStudioPendingEdits(run: () => void): () => void {
   };
 }
 
+export const SAVE_HOLD_MAX_MS = 5_000;
+const uploadingEdits = new Set<string>();
+
+export async function whileUploading<T>(upload: () => Promise<T>): Promise<T> {
+  const editId = editing;
+  if (!editId) return upload();
+  uploadingEdits.add(editId);
+  try {
+    return await upload();
+  } finally {
+    uploadingEdits.delete(editId);
+  }
+}
+
+function filmSavesUnderWay(withRestores: boolean): Promise<unknown>[] {
+  const saves = [...pendingEdits].filter(([, { editId }]) => !uploadingEdits.has(editId));
+  return [...saves.map(([save]) => save), ...(withRestores ? shownRestores : [])];
+}
+
+export function saveHold(
+  spent: { current: number | null },
+  gen: number,
+  fileWritten: boolean,
+): ((retry: () => void) => () => void) | null {
+  if (spent.current === gen || filmSavesUnderWay(fileWritten).length === 0) return null;
+  return (retry) => {
+    let waiting = true;
+    const stop = () => {
+      waiting = false;
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => {
+      stop();
+      spent.current = gen;
+      retry();
+    }, SAVE_HOLD_MAX_MS);
+    const check = () => {
+      if (!waiting) return;
+      const saves = filmSavesUnderWay(fileWritten);
+      if (saves.length > 0) return void Promise.allSettled(saves).then(check);
+      stop();
+      retry();
+    };
+    check();
+    return stop;
+  };
+}
+
 function trackStudioPendingEdit(result: Promise<unknown> | unknown): Promise<unknown> | undefined {
   return register(result, editing ?? generateId());
 }

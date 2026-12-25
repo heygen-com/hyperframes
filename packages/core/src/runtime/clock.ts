@@ -1,3 +1,4 @@
+import { pageReadyState } from "./mediaClock";
 import { timeAtSourceTime, type RateSpec } from "../speedRamp.js";
 import { playRangeHoldTime } from "./protocol.js";
 
@@ -126,7 +127,7 @@ export class TransportClock {
     const between = this._betweenUpdates(el, time);
     if (between !== null) return between;
     const wrapped = el.loop && this._lastNow - time > timeAtSourceTime(spec, el.duration) / 2;
-    return !wrapped && el.readyState < HAVE_FUTURE_DATA ? this._lastNow : null;
+    return !wrapped && pageReadyState(el) < HAVE_FUTURE_DATA ? this._lastNow : null;
   }
 
   // Chromium moves currentTime in 10-50 ms steps, so reading it as is holds a frame, then jumps. Run on at the play

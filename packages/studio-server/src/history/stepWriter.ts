@@ -31,6 +31,7 @@ interface StepHost {
   studioWouldWrite(path: string): boolean;
   recordsOnDisk(path: string): Promise<boolean>;
   recordOutside(path: string, hash: string): Promise<void>;
+  noteLeaving(name: string): void;
 }
 
 type StepWrite = readonly [path: string, hash: string | null];
@@ -205,6 +206,9 @@ const fileAt = (dir: string, path: string): BigIntStats | undefined => {
 const unchangedAt = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
   (!a && !b) || unchangedFile(a, b);
 
+const isSameRead = (read: BigIntStats, now: BigIntStats | undefined) =>
+  unchangedFile(read, now) && read.ctimeNs === now?.ctimeNs;
+
 interface Written {
   change: HistoryFileChange;
   left: BigIntStats | undefined | null;
@@ -265,6 +269,39 @@ function leaveReceipt({ dir, writeToken }: StepHost, path: string, after: string
   recordFileWriteReceipt(join(dir, path), { path, version, writeToken });
 }
 
+/** Reads and copies under the own name, renames last: an app that ends meanwhile leaves the file in its place. */
+async function takeOut(
+  history: StepHost,
+  folder: string,
+  { path, before, uncopied }: { path: string; before: string; uncopied: boolean },
+  assertHoldsBefore: (at: string, isRead: boolean) => Promise<void>,
+): Promise<void> {
+  const ahead = await history.blobs
+    .readAhead(path, join(folder, basename(path)), before, uncopied)
+    .catch(missingAsUndefined);
+  if (!ahead) {
+    history.assertWritable();
+    throw new ChangedMeanwhileError(path);
+  }
+  try {
+    history.assertWritable();
+    await removeWithin(
+      folder,
+      path,
+      (aside, asRead) => assertHoldsBefore(aside, isSameRead(ahead.stat, asRead)),
+      async (aside) => {
+        const hash = await history.blobs.put(aside);
+        if (hash === null) throw new ChangedMeanwhileError(path);
+        await history.recordOutside(path, hash);
+      },
+      (name) => history.noteLeaving(name),
+    );
+  } catch (error) {
+    if (ahead.isCopied && fileAt(history.dir, path)) await history.blobs.release([[before, path]]);
+    throw error;
+  }
+}
+
 /** Writes one file (null deletes it) that must still hold `before`; returns what then stands there. */
 async function writeChange(
   history: StepHost,
@@ -276,20 +313,17 @@ async function writeChange(
   const found = fileAt(history.dir, path);
   const asLeft = before === null ? !found : found?.isFile();
   if (!folder || !asLeft) throw new ChangedMeanwhileError(path);
-  const assertHoldsBefore = async (at: string) => {
-    if (before === null || !found) return;
-    const holds = isUncopied(path, Number(found.size))
-      ? history.blobs.keep(path, at, after === null, before).then((kept) => kept === "kept")
+  const uncopied = found !== undefined && isUncopied(path, Number(found.size));
+  const assertHoldsBefore = async (at: string, isRead = false) => {
+    if (before === null || !found || (isRead && !uncopied)) return;
+    const holds = uncopied
+      ? history.blobs.keep(path, at, after === null, before, isRead).then((kept) => kept === "kept")
       : hashFile(at).then((hash) => hash === before);
     if (!(await holds.catch(missingAsUndefined))) throw new ChangedMeanwhileError(path);
   };
   if (after === null) {
-    history.assertWritable();
-    await removeWithin(folder, path, assertHoldsBefore, async (aside) => {
-      const hash = await history.blobs.put(aside);
-      if (hash === null) throw new ChangedMeanwhileError(path);
-      await history.recordOutside(path, hash);
-    });
+    if (before === null || !found) throw new ChangedMeanwhileError(path);
+    await takeOut(history, folder, { path, before, uncopied }, assertHoldsBefore);
     return undefined;
   }
   const at = join(folder, basename(path));

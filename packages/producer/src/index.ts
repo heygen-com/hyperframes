@@ -46,6 +46,7 @@ export {
   createOwnedRenderDir,
   listAbandonedRenderDirs,
   reclaimAbandonedRenderDirs,
+  removeTransactionDirectory,
 } from "./services/render/renderDirOwner.js";
 export type { MissingPathFacts } from "./services/render/missingPath.js";
 export {
@@ -69,6 +70,9 @@ export {
   type RenderObservationEvent,
   type RenderObservationStatus,
 } from "./services/render/observability.js";
+
+export { compileProject, type CompileProjectOptions } from "./services/compileProject.js";
+export type { CompiledComposition } from "./services/htmlCompiler.js";
 
 // ── HTML asset localization ─────────────────────────────────────────────────
 // Rewrite remote <img>/<video>/<audio>/@font-face to same-origin local paths

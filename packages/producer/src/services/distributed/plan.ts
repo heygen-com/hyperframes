@@ -1653,6 +1653,8 @@ async function extractPlanVideos(c: PlanComposition, deferRangeExtraction: boole
     urlByAbsentLocalPath: c.urlByAbsentLocalPath,
   });
   if (extractResult.failureToEnforce) throw extractResult.failureToEnforce;
+  for (const { code, message } of c.job.warnings)
+    if (code === "hdr_colour_label_guessed") c.log.warn(`[plan] ${message}`);
   if (extractResult.extractionResult) {
     // A chunk cannot fall back to decoding a source the planner held: a missing frame set
     // renders as a silent blank video, so every declared source must extract.

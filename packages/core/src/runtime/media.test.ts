@@ -1,3 +1,4 @@
+import { quantizeTimeToFrame } from "../inline-scripts/parityContract";
 import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
@@ -12,6 +13,8 @@ import {
   resetVideoStartLatency,
   resolveRuntimeMediaClipDuration,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
+  pictureTimeAt,
+  mediaSourceTimeAt,
 } from "./media";
 import { hidingNotPainted } from "./preloadMedia";
 import type { RuntimeMediaClip } from "./media";
@@ -1447,6 +1450,8 @@ describe("syncRuntimeMedia", () => {
     expect(seeks).toHaveLength(3);
   });
 
+  const justBefore = (sourceSeconds: number) => mediaElementTime(sourceSeconds - 0.001);
+
   it("holds a video that runs to the composition end on its last frame at the terminal time", () => {
     const clip = createMockClip({ start: 2.5, end: 5, duration: 2.5, sourceDuration: 10 });
     const seek = {
@@ -1456,7 +1461,7 @@ describe("syncRuntimeMedia", () => {
       getCompositionDuration: () => 5,
     };
     syncRuntimeMedia({ ...seek, timeSeconds: 5 });
-    expect(clip.el.currentTime).toBe(mediaElementTime(2.5));
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(2.5), 9);
     expect(clip.el.play).not.toHaveBeenCalled();
   });
 
@@ -1474,7 +1479,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 26.2,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(6.4), 9);
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(6.4), 9);
   });
 
   // fails without the shared rule: the clip counted as on screen there, but its video was never sought.
@@ -1489,7 +1494,7 @@ describe("syncRuntimeMedia", () => {
       canonicalFps: 30,
       getCompositionDuration: () => 16.6667,
     });
-    expect(clip.el.currentTime).toBeCloseTo(end - 10, 3);
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(499 / 30 - 10), 9);
   });
 
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
@@ -1508,7 +1513,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 5)), 5);
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 4.999)), 9);
     expect(clip.el.currentTime).toBeLessThan(sourceTimeAt(lane, 6));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
@@ -1524,6 +1529,108 @@ describe("syncRuntimeMedia", () => {
     });
     expect(clip.el.currentTime).toBe(mediaElementTime(0.25));
     expect(clip.el.play).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["reached by playing", true],
+    ["reached by a jump", false],
+  ])(
+    "rests on the last frame before the cut, not on the one after it, at an end %s",
+    (_, playing) => {
+      const clip = createMockClip({ start: 0, end: 5.2, duration: 5.2, sourceDuration: 8 });
+      clip.el.currentTime = 5.17;
+      for (const timeSeconds of [5.2, 5.2, 5.3])
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          getCompositionDuration: () => 5.2,
+        });
+      const frameAt25 = Math.floor(clip.el.currentTime * 25 + 1e-6);
+      expect(frameAt25 / 25).toBeCloseTo(5.16, 9);
+    },
+  );
+
+  it.each([
+    [25, 25, 1, 129, 5.2],
+    [30, 60, 1, 310, 5.2],
+    [25, 120, 1, 619, 5.2],
+    [25, 25, 2, 258, 5.2],
+    [30, 30, 1.5, 232, 5.2],
+    [30, 30, 1, 79, 2.666667],
+    [24, 24, 1, 75, 3.166667],
+    [30, 30, 1, 99, 3.333333],
+    [24, 24, 1, 55, 2.333333],
+  ])(
+    "rests a %s fps film with a %s fps file at %sx on frame %s, where a render ends it at %s s",
+    (canonicalFps, fileFps, playbackRate, frame, end) => {
+      for (const timeSeconds of [end, quantizeTimeToFrame(end, canonicalFps)]) {
+        const clip = createMockClip({ start: 0, end, duration: end, playbackRate });
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing: false,
+          playbackRate: 1,
+          canonicalFps,
+          getCompositionDuration: () => end,
+        });
+        expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
+      }
+    },
+  );
+
+  // fails without the fix: the element stayed on frame 25 and the frame decoder was asked for 0 and 30.
+  describe.each([
+    [4, 49],
+    [5.2, 29],
+  ])("a 2 s loop at 25 fps in a film that ends at %s s", (end, frame) => {
+    const looping = () =>
+      createMockClip({ start: 0, end, duration: end, loop: true, sourceDuration: 2 });
+
+    it.each([
+      ["a jump", false],
+      ["playing", true],
+    ])(`rests on frame ${frame} after %s, where a render ends it`, (_, playing) => {
+      const clip = looping();
+      const rest = (timeSeconds: number) =>
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          canonicalFps: 25,
+          getCompositionDuration: () => end,
+        });
+      rest(1);
+      for (const at of [end, end, end + 0.1]) rest(at);
+      expect(Math.floor(clip.el.currentTime * 25 + 1e-6)).toBe(frame);
+      expect(Math.floor(pictureTimeAt(clip, end, 25) * 25 + 1e-6)).toBe(frame);
+    });
+  });
+
+  it("plays a video whose length is not known yet from its own place, not as if it had ended", () => {
+    const clip = createMockClip({ start: 1, end: Infinity, duration: Infinity });
+    expect(pictureTimeAt(clip, 3, 30)).toBe(mediaSourceTimeAt(clip, 3));
+    expect(pictureTimeAt(clip, 3, 30)).toBe(2);
+  });
+
+  it("rests at the end of its file when the clip begins past it", () => {
+    const clip = createMockClip({
+      start: 0,
+      end: 5,
+      duration: 5,
+      mediaStart: 4,
+      sourceDuration: 3,
+    });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 5,
+      playing: false,
+      playbackRate: 1,
+      getCompositionDuration: () => 5,
+    });
+    expect(clip.el.currentTime).toBe(mediaElementTime(3));
   });
 
   it("does not hold a video that ended before the composition did", () => {
