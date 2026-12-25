@@ -32,6 +32,8 @@ async function projectFile(
 function endsWithFfmpeg(proc: ChildProcess, stdout: Readable): PassThrough {
   const body = new PassThrough();
   stdout.pipe(body, { end: false });
+  const letFfmpegCloseWithUnreadOutput = () => stdout.destroy();
+  body.once("close", letFfmpegCloseWithUnreadOutput);
   proc.once("close", (code) =>
     code === 0 ? body.end() : body.destroy(new Error(`ffmpeg exited ${code}`)),
   );
