@@ -914,7 +914,13 @@ describe("runtime entry", () => {
     ) => {
       spyLoad();
       inPlayerFrame(userAgent);
-      const clips = videos(mountRoot(), "0", "1.5", laterAt);
+      const root = mountRoot();
+      // A sound, so that `later` is the next video.
+      const clips = [
+        timed(root, "video", "0"),
+        timed(root, "audio", "1.5"),
+        timed(root, "video", laterAt),
+      ] as const;
       for (const [i, clip] of clips.entries()) clip.setAttribute("src", `/clip-${i}.mp4`);
       const [now, soon, later] = clips;
       now.setAttribute("data-duration", "20");
@@ -1399,6 +1405,95 @@ describe("runtime entry", () => {
 
       await evaluateRuntime();
       expect(loads.map((clip) => clip.dataset.start)).toEqual(["0.8", "1.8", "2.8"]);
+    });
+
+    const ownFiles = (...starts: string[]) => {
+      spyLoad();
+      window.name = PLAYER_FRAME_NAME;
+      const clips = videos(mountRoot(), ...starts);
+      for (const clip of clips) {
+        clip.setAttribute("src", `/${clip.dataset.start}.mp4`);
+        clip.setAttribute("data-duration", "1.5");
+      }
+      return clips;
+    };
+    const everyClipItsOwn = ["0", "1.5", "3", "4.5", "6", "7.5", "9", "10.5"];
+
+    it("in the player loads only clips due soon when each has a file of its own", async () => {
+      const clips = ownFiles(...everyClipItsOwn);
+      await evaluateRuntime();
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(...clips)).toEqual([true, true, true, false, false, false, false, false]);
+      window.__player?.seek(2.9);
+      expect(armed(...clips.slice(1))).toEqual([true, true, true, true, false, false, false]);
+    });
+
+    it("in the player loads the next video however far away it is, with what starts right after it", async () => {
+      const clips = ownFiles("0", "30", "30.4", "31", "60");
+      await evaluateRuntime();
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(...clips)).toEqual([true, true, true, false, false]);
+    });
+
+    it("in the player loads only the next clip of a file two soon to come share", async () => {
+      const clips = ownFiles("0", "1", "1.8");
+      for (const clip of clips) clip.setAttribute("src", "/one.mp4");
+      await evaluateRuntime();
+      expect(armed(...clips)).toEqual([true, true, false]);
+    });
+
+    it("in the player looks twice as far ahead at double speed, and lets a loading clip go only beyond six seconds", async () => {
+      const clips = ownFiles("0", "0.5", "1", "1.5", "5.5", "9");
+      const settle = () => {
+        for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      };
+      const atSpeed = (playbackRate: number) => {
+        const data = {
+          source: "hf-parent",
+          type: "control",
+          action: "set-playback-rate",
+          playbackRate,
+        };
+        window.dispatchEvent(new MessageEvent("message", { data, source: window.parent }));
+      };
+      await evaluateRuntime();
+      settle();
+      expect(armed(...clips)).toEqual([true, true, true, true, false, false]);
+      atSpeed(2);
+      window.__player?.seek(0.1);
+      settle();
+      expect(armed(...clips)).toEqual([true, true, true, true, true, false]);
+      atSpeed(1);
+      window.__player?.seek(0.2);
+      expect(armed(...clips), "still within six").toEqual([true, true, true, true, true, false]);
+    });
+
+    // fails without the fix: every later file was asked for, three at a time, while the clip on screen still loaded.
+    it("in the player sounds with a file each never keep the next video waiting", async () => {
+      const clips = ownFiles("0", "30");
+      const root = document.querySelector<HTMLElement>("[data-composition-id]")!;
+      const sounds = ["5", "10", "15", "20"].map((start) => timed(root, "audio", start));
+      for (const sound of sounds) sound.setAttribute("src", `/${sound.dataset.start}.mp3`);
+      await evaluateRuntime();
+      for (const el of [...clips, ...sounds]) el.dispatchEvent(new Event("error"));
+      expect(armed(...clips, ...sounds)).toEqual([true, true, true, false, false, false]);
+    });
+
+    it("in the player a new speed counts at once, also at rest", async () => {
+      const clips = ownFiles("0", "0.5", "1", "1.5", "5.5");
+      await evaluateRuntime();
+      const settle = () => clips.forEach((clip) => clip.dispatchEvent(new Event("error")));
+      settle();
+      const data = {
+        source: "hf-parent",
+        type: "control",
+        action: "set-playback-rate",
+        playbackRate: 2,
+      };
+      window.dispatchEvent(new MessageEvent("message", { data, source: window.parent }));
+      window.__player?.seek(0);
+      settle();
+      expect(armed(...clips)).toEqual([true, true, true, true, true]);
     });
 
     it("holds back the takes after the next in a player frame the composition cannot read, as with an opaque sandbox", async () => {

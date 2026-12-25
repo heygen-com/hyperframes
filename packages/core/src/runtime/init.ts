@@ -3337,11 +3337,17 @@ export function initSandboxRuntimeModular(): void {
   // The player keeps a connection per file for the clips on screen and the next take only (see inPlayerFrame).
   const playerFrame = inPlayerFrame(document);
   const NEXT_TAKE_SPAN_SECONDS = 0.5;
-  let nextTakes: { t: number; bound: number; clips: Set<HTMLMediaElement> } | null = null;
+  const TAKES_AHEAD_SECONDS = 4;
+  const RELEASE_TAKES_AHEAD_SECONDS = 6;
+  let nextTakes: { t: number; rate: number; bound: number; clips: Set<HTMLMediaElement> } | null =
+    null;
   const fileOf = (el: HTMLMediaElement) =>
     unproxiedSrc(el) ?? el.querySelector("source")?.getAttribute("src") ?? "";
   const nextTakeClips = (t: number): Set<HTMLMediaElement> => {
-    if (nextTakes?.t === t && nextTakes.bound === metadataBoundMedia.size) return nextTakes.clips;
+    const { playbackRate: rate } = state;
+    const bound = metadataBoundMedia.size;
+    if (nextTakes?.t === t && nextTakes.rate === rate && nextTakes.bound === bound)
+      return nextTakes.clips;
     const byFile = new Map<string, { el: HTMLMediaElement; start: number }[]>();
     for (const el of metadataBoundMedia) {
       const file = fileOf(el);
@@ -3349,12 +3355,23 @@ export function initSandboxRuntimeModular(): void {
       if (!el.isConnected || !file || !(start > t)) continue;
       byFile.set(file, [...(byFile.get(file) ?? []), { el, start }]);
     }
-    const clips = new Set<HTMLMediaElement>();
-    for (const later of byFile.values()) {
+    const takes = [...byFile.values()].flatMap((later) => {
       const next = Math.min(...later.map((clip) => clip.start));
-      for (const clip of later) if (clip.start <= next + NEXT_TAKE_SPAN_SECONDS) clips.add(clip.el);
-    }
-    nextTakes = { t, bound: metadataBoundMedia.size, clips };
+      return later.filter((clip) => clip.start <= next + NEXT_TAKE_SPAN_SECONDS);
+    });
+    // Far takes wait: with a file per clip they would open the whole film. The next video and sound never do.
+    const nextStart = (video: boolean) =>
+      Math.min(...takes.filter(({ el }) => isVideoElement(el) === video).map(({ start }) => start));
+    const nextVideo = nextStart(true);
+    const nextSound = nextStart(false);
+    const isDue = ({ el, start }: { el: HTMLMediaElement; start: number }) => {
+      const ahead =
+        mediaNearPlayhead.get(el) === true ? RELEASE_TAKES_AHEAD_SECONDS : TAKES_AHEAD_SECONDS;
+      const next = isVideoElement(el) ? nextVideo : nextSound;
+      return start <= Math.max(t + ahead * rate, next + NEXT_TAKE_SPAN_SECONDS);
+    };
+    const clips = new Set(takes.filter(isDue).map(({ el }) => el));
+    nextTakes = { t, rate, bound, clips };
     return clips;
   };
   // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is
