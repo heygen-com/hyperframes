@@ -2006,22 +2006,12 @@ class Engine {
     taken: readonly HistoryFileChange[],
     overwrote: Readonly<Record<string, string>>,
   ): void {
-    const named = new Map(
-      ofStep
-        ? []
-        : Object.entries(overwrote).map(([path, version]) => [
-            this.logPath(path),
-            hashOfVersion(version),
-          ]),
-    );
+    const named = ofStep || this.windows.length ? new Map() : this.versionsNamed(overwrote);
     for (const { path, before, after } of taken) {
       const save = this.step?.saves.get(`${path}\n${after}`);
       if (save?.replaced === before && !named.has(path)) save.unclaimed = false;
     }
-    for (const [path, version] of named) {
-      const [save, another] = this.savesOf(path).filter(({ replaced }) => replaced === version);
-      if (save && !another) save.unclaimed = false;
-    }
+    for (const [path, version] of named) this.settleSaveOver(path, version);
   }
 
   noteSave(path: string, replaced: string, after: string, sentToken: boolean): void {
@@ -2030,11 +2020,22 @@ class Engine {
     this.step?.saves.set(key, { path, replaced, unclaimed });
   }
 
+  versionsNamed(overwrote: Readonly<Record<string, string>>): Map<string, string | undefined> {
+    const named = Object.entries(overwrote);
+    return new Map(named.map(([path, version]) => [this.logPath(path), hashOfVersion(version)]));
+  }
+
+  settleSaveOver(path: string, version: string | undefined): void {
+    const [save, another] = this.savesOf(path).filter(({ replaced }) => replaced === version);
+    if (save && !another) save.unclaimed = false;
+  }
+
   savesOf(path: string): SaveDuringStep[] {
     return [...(this.step?.saves.values() ?? [])].filter((save) => save.path === path);
   }
 
   nextClaimMayTellWhose(changes: readonly HistoryFileChange[]): boolean {
+    if (this.windows.length) return false;
     return (
       changes.some((change) => this.mayHoldSteps(change)) &&
       !changes.some((change) => this.step!.group.changes.has(change.path))
@@ -2046,8 +2047,10 @@ class Engine {
     return this.step?.saves.get(`${path}\n${after}`)?.unclaimed === true;
   }
 
-  /** The same for every save an edit took in: a clip's may sit under another edit's. */
-  mayHoldSteps({ path, before, after }: HistoryFileChange): boolean {
+  /** The same for every save an edit took in: a clip's may sit under another's. An open turn waits for no claim. */
+  mayHoldSteps(change: HistoryFileChange): boolean {
+    if (this.windows.length) return this.mayBeSteps(change);
+    const { path, before, after } = change;
     const walked = new Set<string>();
     for (let at = after; at !== null && at !== before; ) {
       const save = this.step?.saves.get(`${path}\n${at}`);
@@ -2432,7 +2435,7 @@ class Engine {
   async endWindow(window: Group): Promise<HistoryEntry | null> {
     if (!this.windows.includes(window)) return window.entry ?? null;
     clearTimeout(window.idleTimer);
-    await this.commitClaimUnlessBeside([...window.changes.values()]);
+    await this.commitClaim();
     this.windows = this.windows.filter((open) => open !== window);
     this.leaveToStep(window);
     window.entry = (await this.commit(window)) ?? window.entry ?? null;

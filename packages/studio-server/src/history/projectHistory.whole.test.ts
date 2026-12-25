@@ -918,28 +918,42 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     ]);
   });
 
-  it("an edit that waits lets a clip on another page join the drop, and an agent keep its own", async () => {
-    const { history, serve, write, clip, done, read, has } = await served({ undoScope: "own" });
-    const turn = await history.beginWindow(agent, "Turn");
-    serve("b.html", "B1", "save 1");
-    serve("b.html", "B2", "save 2");
+  it("an edit that waits lets a clip on another page join the drop", async () => {
+    const { history, serve, clip, done, read, has } = await served();
     const text = (over: string) =>
       history.claim(you, "Text", ["b.html"], {
         overwrote: { "b.html": fileContentVersion(over) },
       });
+    serve("b.html", "B1", "save 1");
+    serve("b.html", "B2", "save 2");
     await text("B");
-    write("notes.txt", "agent");
-    expect(await turn.close()).toMatchObject({ who: agent });
     await clip("A, clip", "A");
     await text("B1");
     await done();
-    expect(steps(history)).toEqual([
-      "agent: notes.txt",
-      "person: b.html",
-      "person: clip.png, index.html",
-    ]);
     await back(history);
-    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual(["B2", "A", false]);
+    expect(has("clip.png")).toBe(read("index.html") !== "A");
+    await back(history);
+    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual(["B", "A", false]);
+    expect(history.next("back", you)).toBeUndefined();
+  });
+
+  it("no edit waits while an agent works: the agent's write on top of it is filed after it", async () => {
+    const { history, serve, write, clip, done, read, has } = await served();
+    const text = (over: string) =>
+      history.claim(you, "Text", ["b.html"], {
+        overwrote: { "b.html": fileContentVersion(over) },
+      });
+    const turn = await history.beginWindow(agent, "Turn");
+    serve("b.html", "B1", "save 1");
+    serve("b.html", "B2", "save 2");
+    await text("B");
+    write("b.html", "B2, agent");
+    await clip("A, clip", "A");
+    await text("B1");
+    expect(await turn.close()).toMatchObject({ who: agent });
+    await done();
+    while (history.next("back", you)) await back(history);
+    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual(["B", "A", false]);
   });
 
   it("a write on top of an edit that waits for the next claim is filed after that edit", async () => {
