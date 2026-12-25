@@ -882,6 +882,8 @@ export interface ExtractionResult {
   totalFramesExtracted: number;
   durationMs: number;
   phaseBreakdown: ExtractionPhaseBreakdown;
+  /** Names of clips labelled constant luminance and read as their usual twin: their colours may be wrong. */
+  guessedColourSources?: string[];
 }
 
 /** Minimal structural shape for resolving parent/`<source>` media `src`. */
@@ -2617,17 +2619,11 @@ export async function extractAllVideoFrames(
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
-  const warnedColourPaths = new Set<string>();
-  const warnOfConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
+  const guessedColours = new Map<string, string>();
+  const noteConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
     const first = await readFirstFrameColour(videoPath, meta.videoCodec);
-    if (!readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first)) return;
-    if (warnedColourPaths.has(videoPath)) return;
-    warnedColourPaths.add(videoPath);
-    process.stderr.write(
-      `[hyperframes:render] WARNING: video src="${terminalText(videoExtractionSourceLabel(src, baseDir))}" has an unusual color label ` +
-        `(bt2020c, constant luminance), so its colors may come out wrong. ` +
-        `Converting the file to standard HDR or SDR first is safe.\n`,
-    );
+    if (readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first))
+      guessedColours.set(videoPath, videoExtractionSourceLabel(src, baseDir));
   };
   for (const video of videos) {
     if (signal?.aborted) break;
@@ -3299,7 +3295,7 @@ export async function extractAllVideoFrames(
             ? await hdrToSdrTransformKey()
             : undefined;
         if (hdrToSdrTransform === HDR_TO_SDR_ZSCALE_TRANSFORM_KEY)
-          await warnOfConstantLuminance(video.src, videoPath, metadata);
+          await noteConstantLuminance(video.src, videoPath, metadata);
         const finalFrameOnly = window.finalFrameOnly === true;
         const dedupeKey = `${videoPath}\0${extractionMediaStart}\0${videoDuration}\0${fpsKey}\0${format}\0${sdrToHdrTransfer ?? ""}\0${hdrToSdrTransform ?? ""}\0${finalFrameOnly ? "final" : "range"}`;
 
@@ -3440,6 +3436,7 @@ export async function extractAllVideoFrames(
     totalFramesExtracted,
     durationMs: Date.now() - startTime,
     phaseBreakdown: breakdown,
+    guessedColourSources: [...guessedColours.values()],
   };
 }
 

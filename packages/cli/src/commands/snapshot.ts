@@ -9,6 +9,7 @@ import {
   holdRenderFrameVideos,
   isHdrColorSpace,
   sdrCanvasColourFilters,
+  videoExtractionSourceLabel,
 } from "@hyperframes/engine";
 import { ffmpegCwd, fromEmptyFolder, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { projectFolder } from "../utils/projectRecords.js";
@@ -94,6 +95,7 @@ import {
   parseFpsWithDefault,
   MEDIA_RENDER_ID_ATTR,
   parseFirstFrameColour,
+  constantLuminanceNotice,
   readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   readElementRateSpec,
@@ -479,7 +481,7 @@ export function privateMediaDir(parent: string): string {
 }
 
 let remoteVideoDir: string | undefined;
-const addressWithoutKeyOfCopy = new Map<string, string>();
+const nameOfRemoteCopy = new Map<string, string>();
 
 /** A local copy of a remote clip, or null: FFmpeg never gets the URL, since it would follow redirects unchecked. */
 export async function remoteVideoInput(
@@ -494,8 +496,7 @@ export async function remoteVideoInput(
   try {
     remoteVideoDir ??= privateMediaDir(tmpdir());
     const copy = await download(url, remoteVideoDir, FFMPEG_EXTRACT_TIMEOUT_MS);
-    const { origin, pathname } = new URL(url);
-    addressWithoutKeyOfCopy.set(copy, origin + pathname);
+    nameOfRemoteCopy.set(copy, videoExtractionSourceLabel(url, ""));
     return copy;
   } catch {
     return null;
@@ -724,7 +725,7 @@ async function videoColour(ffmpegPath: string, videoPath: string, warnings: stri
 }
 
 function warnOddColourLabelOnce(videoPath: string, warnings: string[]): void {
-  const message = `${addressWithoutKeyOfCopy.get(videoPath) ?? videoPath} has an unusual color label (bt2020c, constant luminance), so its colors may come out wrong. Converting the file to standard HDR or SDR first is safe.`;
+  const message = constantLuminanceNotice(nameOfRemoteCopy.get(videoPath) ?? videoPath);
   if (warnings.includes(message)) return;
   warnings.push(message);
   console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);

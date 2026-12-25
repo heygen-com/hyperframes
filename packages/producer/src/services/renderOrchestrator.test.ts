@@ -5294,6 +5294,11 @@ describe("applyRenderWarningPolicy", () => {
     const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
     const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
     expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    const guessed = {
+      code: "hdr_colour_label_guessed" as const,
+      message: "sea.mp4 may look wrong",
+    };
+    expect(() => applyRenderWarningPolicy(strict(), [guessed])).not.toThrow();
     expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
       RenderQualityError,
     );

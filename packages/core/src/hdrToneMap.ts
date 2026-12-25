@@ -11,6 +11,10 @@ export interface ToneMapFrameColour extends ToneMapSourceColour {
 const BT2408_HLG_REFERENCE_WHITE_NITS = 203;
 const SDR_NOMINAL_PEAK_NITS = 100;
 
+export const constantLuminanceNotice = (clip: string): string =>
+  `${clip} has an unusual color label (bt2020c, constant luminance), so its colors may come out wrong. ` +
+  `Converting the file to standard HDR or SDR first is safe.`;
+
 /** One zscale serves a stream: only an all-HLG one takes HLG's white, so a mixed one's PQ stays as is. */
 export const toneMapReferenceNits = (keyframeTransfers: readonly string[] | undefined): number =>
   keyframeTransfers?.length && keyframeTransfers.every((transfer) => transfer === "arib-std-b67")

@@ -944,7 +944,10 @@ export class RenderQualityError extends Error {
 const MIN_CPUS_TO_CAPTURE_DURING_MIX = 4;
 
 // Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
-const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set(["hdr_effect_dropped"]);
+const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set([
+  "hdr_effect_dropped",
+  "hdr_colour_label_guessed",
+]);
 
 export function applyRenderWarningPolicy(
   job: RenderJob,

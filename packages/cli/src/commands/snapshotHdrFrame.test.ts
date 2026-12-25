@@ -107,15 +107,24 @@ describe.runIf(hasZscale)("a snapshot still of HDR footage", () => {
     expect(said).toHaveBeenCalledTimes(1);
   }, 60_000);
 
-  it("names a remote clip by its address, not by the downloaded copy or its key", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => void vi.restoreAllMocks());
-    const copy = hlgClip(mkdtempSync(join(tmpdir(), "hf-snapshot-hdr-")), 10);
-    await remoteVideoInput("https://example.com/films/sea.mp4?key=abc", async () => copy);
-    const warnings: string[] = [];
-    await extractVideoFrameOrWarn(warnings, copy, 0.5);
-    expect(warnings).toEqual([
-      expect.stringMatching(/^https:\/\/example\.com\/films\/sea\.mp4 has an unusual/),
-    ]);
-  }, 60_000);
+  it.each([
+    ["https://example.com/films/sea.mp4?key=abc", "sea.mp4"],
+    [
+      "https://proxy.example/fetch/https%3A%2F%2Fb.example%2Fclip.mp4%3FSignature%3Dabc",
+      "clip.mp4",
+    ],
+  ])(
+    "names a remote clip by its file, never by the downloaded copy or its key: %s",
+    async (url, name) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      onTestFinished(() => void vi.restoreAllMocks());
+      const copy = hlgClip(mkdtempSync(join(tmpdir(), "hf-snapshot-hdr-")), 10);
+      await remoteVideoInput(url, async () => copy);
+      const warnings: string[] = [];
+      await extractVideoFrameOrWarn(warnings, copy, 0.5);
+      expect(warnings).toEqual([expect.stringContaining(`${name} has an unusual`)]);
+      expect(warnings[0]!.startsWith(name)).toBe(true);
+    },
+    60_000,
+  );
 });

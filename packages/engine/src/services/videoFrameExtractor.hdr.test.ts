@@ -325,8 +325,8 @@ describe.skipIf(!HAS_ZSCALE)("forced-SDR HDR extraction", () => {
         );
         expect(result.errors).toEqual([]);
         const said = stderr.mock.calls.map(String).filter((line) => line.includes("color label"));
-        expect(said, run).toHaveLength(1);
-        expect(said[0]).toContain('src="constant-luminance.mp4"');
+        expect(said, "the render says it at its end").toEqual([]);
+        expect(result.guessedColourSources, run).toEqual(["constant-luminance.mp4"]);
         expect(result.phaseBreakdown.cacheHits).toBe(run === "cached" ? 2 : 0);
       }
     } finally {

@@ -321,6 +321,7 @@ export {
   FrameLookupTable,
   analyzeClipMediaFit,
   classifyVideoExtractionError,
+  videoExtractionSourceLabel,
   isVideoSourceExtractionError,
   runVideoExtractionWithRetry,
   safeVideoExtractionSourceIdentity,
