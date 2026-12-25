@@ -1,4 +1,4 @@
-import { appendFileSync, constants, mkdirSync } from "node:fs";
+import { appendFileSync, constants, mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -104,6 +104,16 @@ function applyRecord(log: HistoryLog, record: LogRecord): void {
   else log.pins.delete(record.id);
 }
 
+/** Whether `file` ends in `text`; false when it cannot be read. */
+function endsIn(file: string, text: string): boolean {
+  const bytes = Buffer.from(text);
+  try {
+    return readFileSync(file).subarray(-bytes.length).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
 /** Appends `record`, already applied to `log`; a log file that is gone is written whole, so a restart replays it. */
 export function saveRecord(file: string, log: HistoryLog, record: LogRecord): void {
   try {
@@ -113,8 +123,11 @@ export function saveRecord(file: string, log: HistoryLog, record: LogRecord): vo
     log.endsInHalfLine = false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
-    log.endsInHalfLine = true;
-    throw error;
+    // The error leaves open whether the line landed, as when only the close failed: refused though it did, the step
+    // would be filed twice. Without its newline alone a line is still whole.
+    const isWhole = endsIn(file, JSON.stringify(record) + "\n");
+    log.endsInHalfLine = !isWhole;
+    if (!isWhole && !endsIn(file, JSON.stringify(record))) throw error;
   }
   if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
 }
