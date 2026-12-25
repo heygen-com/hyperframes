@@ -9,7 +9,7 @@ import { readConfig, telemetryChoiceOnDisk } from "./config.js";
 import { configuredTelemetryStatus } from "./policy.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { hostAnswers } from "../utils/hostAnswers.js";
-import { forgetBatch, keepUnsent, readBatch, unsentBatches } from "./unsentEvents.js";
+import { dropUnsent, forgetBatch, keepUnsent, readBatch, unsentBatches } from "./unsentEvents.js";
 
 // This is a public project API key — safe to embed in client-side code.
 // It only allows writing events, not reading data.
@@ -189,10 +189,15 @@ export function flushSync(): void {
   if (payload == null) return;
   eventQueue = [];
   if (process.platform === "win32") {
-    const choice = telemetryChoiceOnDisk();
-    const stillAllowed = choice !== undefined && configuredTelemetryStatus(choice).enabled;
+    const stillAllowed = () => {
+      const choice = telemetryChoiceOnDisk();
+      return choice !== undefined && configuredTelemetryStatus(choice).enabled;
+    };
     const nextCommandCanSend = !fetchGoesThroughEnvProxy();
-    if (stillAllowed && nextCommandCanSend) keepUnsent(payload);
+    if (!nextCommandCanSend || !stillAllowed()) return;
+    keepUnsent(payload);
+    // Turned off in another window meanwhile: its delete may have come before this file.
+    if (!stillAllowed()) dropUnsent();
     return;
   }
 

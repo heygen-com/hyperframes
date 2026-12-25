@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -439,6 +439,22 @@ describe("telemetry queue delivery", () => {
         expect(existsSync(unsent)).toBe(false);
       },
     );
+
+    it("keeps nothing when telemetry is turned off while the file is being written", () => {
+      trackEvent("cli_command", { command: "preview" });
+      const answers = [{ telemetryEnabled: true }, { telemetryEnabled: false }];
+      Object.defineProperty(configRead, "now", { get: () => answers.shift(), configurable: true });
+      onTestFinished(() => {
+        Object.defineProperty(configRead, "now", {
+          value: undefined,
+          writable: true,
+          configurable: true,
+        });
+      });
+      flushSync();
+      expect(answers).toEqual([]);
+      expect(existsSync(unsent)).toBe(false);
+    });
 
     it("keeps nothing behind a proxy, where no later command could send it", () => {
       proxy.set = true;
