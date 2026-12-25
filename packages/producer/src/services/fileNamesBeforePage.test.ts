@@ -5,6 +5,8 @@ import { _setDownloadFetchForTests, ownerFilesOf } from "@hyperframes/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultLogger } from "../logger.js";
 import { prepareAnimatedGifInputs } from "./animatedGifPrep.js";
+import { RenderChunkValidationError } from "./distributed/chunkFrames.js";
+import { PlanV2IntegrityError } from "./distributed/planV2Errors.js";
 import { prepareHeifImageInputs } from "./heifImagePrep.js";
 import { compileForRender, inlineExternalScripts } from "./htmlCompiler.js";
 import { resolveEntryHtmlPath } from "./render/stages/compileStage.js";
@@ -70,6 +72,33 @@ describe("messages from before the page opens, with file names turned off", () =
     const on = await errorOf(run);
     expect(on.message).toContain(`- ${FILE}: the file does not exist`);
     expect(ownerFilesOf(on)).toEqual([FILE]);
+  });
+
+  it.each([
+    ["written as an address", "./scenes/hero%20shot.html?v=2", [FILE]],
+    ["outside the project", "../private/hero.html", []],
+  ])("has the project path of a broken scene %s", async (_, src, files) => {
+    write(
+      "scenes/a.html",
+      `<div data-composition-id="a"><div data-composition-src="${src}"></div></div>`,
+    );
+    const error = await errorOf(() =>
+      compile(page('<div data-composition-src="scenes/a.html"></div>')),
+    );
+    expect(error.name).toBe("EmptyCompositionError");
+    expect(error.message).not.toContain("hero");
+    expect(ownerFilesOf(error)).toEqual(files);
+  });
+
+  it("has the project file behind an error about a plan, and no file only the plan has", () => {
+    const about = (path: string) => [
+      new PlanV2IntegrityError("artifact hash mismatch", path),
+      new RenderChunkValidationError("MISSING_PLAN_ARTIFACT", "no source", path),
+    ];
+    for (const error of about("compiled/clips/hero.mp4"))
+      expect(ownerFilesOf(error)).toEqual(["clips/hero.mp4"]);
+    for (const path of ["plan.json", "video-frames/v/1.png", "compiled/_remote_media/a.mp4"])
+      for (const error of about(path)) expect(ownerFilesOf(error)).toEqual([]);
   });
 
   it.each([

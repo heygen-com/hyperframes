@@ -77,10 +77,15 @@ export function isPathInside(
   return rel !== "" && !LEADING_PARENT_SEGMENT_RE.test(rel) && !isPathAbsolute(rel);
 }
 
-/** `error` with `path` as the owner's file, when it is a file of the project. */
-export function withProjectFile<E extends Error>(error: E, projectDir: string, path: string): E {
-  const file = nodeRelative(projectDir, path).split(sep).join("/");
-  return withOwnerPaths(error, isPathInside(path, projectDir) && file ? [file] : []);
+/** `error` with `paths` as the owner's files, those of them that are files of the project. */
+export function withProjectFile<E extends Error>(
+  error: E,
+  projectDir: string,
+  ...paths: string[]
+): E {
+  const inside = paths.filter((path) => isPathInside(path, projectDir));
+  const files = inside.map((path) => nodeRelative(projectDir, path).split(sep).join("/"));
+  return withOwnerPaths(error, files.filter(Boolean));
 }
 
 /** True when `assetRoot` is set and `path`, symlinks resolved, leaves it. */

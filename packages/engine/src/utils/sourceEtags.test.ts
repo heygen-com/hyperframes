@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ownerFilesOf } from "../services/ownerFiles.js";
 import {
   assertSourceEtag,
+  InvalidSourceEtagError,
   currentSourceEtags,
   ifMatchArgs,
   sourceRefusalWatcher,
@@ -101,7 +102,9 @@ describe("withSourceEtags", () => {
     const error = new SourceUrlRefusedError(["media/a.mp4", "media/a.mp4 (audio file)"]);
     expect(inspect(error)).not.toContain("media");
     expect(ownerFilesOf(error)).toEqual(["media/a.mp4"]);
-    expect(() => assertSourceEtag(source("W/1"))).toThrow("invalid etag for ….mp4");
+    const weak = new InvalidSourceEtagError("media/a.mp4", "it is weak");
+    expect(weak.message).toBe("invalid etag for ….mp4: it is weak");
+    expect(ownerFilesOf(weak)).toEqual(["media/a.mp4"]);
     vi.unstubAllEnvs();
   });
 });

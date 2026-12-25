@@ -1,5 +1,6 @@
 // fallow-ignore-file unused-class-member
 import { AsyncLocalStorage } from "node:async_hooks";
+import { withOwnerPaths } from "../services/ownerFiles.js";
 import { ReadRetryBudget } from "./droppedSourceRead.js";
 import { SourceFileChangedError, SourceFilesError } from "./sourceFileChanged.js";
 import { shownFile } from "./withoutFileNames.js";
@@ -40,6 +41,7 @@ export class InvalidSourceEtagError extends Error {
   constructor(path: string, why: string) {
     super(`invalid etag for ${shownFile(path)}: ${why}`);
     this.name = "InvalidSourceEtagError";
+    withOwnerPaths(this, [path]);
   }
 }
 

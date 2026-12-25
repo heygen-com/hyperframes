@@ -23,6 +23,7 @@ import type { LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { extractDeferredFrames, shownDeferredFrameIndexes } from "../render/deferredVideoFrames.js";
 import { defaultLogger } from "../../logger.js";
 import type { PlanV2RemoteSources } from "./planV2.js";
+import { planProjectPath, withPlanFile } from "./planV2Errors.js";
 import { type DistributedFormat, INVALID_VIDEO_METADATA, type PlanVideosJson } from "./shared.js";
 
 /** Distinct codes so adapters route retries per cause: a missing artifact may heal, a hash mismatch never. */
@@ -47,10 +48,12 @@ export type RenderChunkValidationCode =
 /** A malformed planDir or a worker that does not match the plan's fingerprint; adapters key retries off `code`. */
 export class RenderChunkValidationError extends Error {
   readonly code: RenderChunkValidationCode;
-  constructor(code: RenderChunkValidationCode, message: string) {
+  /** `path` is the plan's file the message is about. */
+  constructor(code: RenderChunkValidationCode, message: string, path?: string) {
     super(message);
     this.name = "RenderChunkValidationError";
     this.code = code;
+    withPlanFile(this, path);
   }
 }
 
@@ -249,6 +252,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
       throw new RenderChunkValidationError(
         MISSING_PLAN_ARTIFACT,
         `[renderChunk] ${shownFile(path)} is read by URL but no deferred video uses it`,
+        path,
       );
     }
     // The query carries the URL's signature; keep it out of logs.
@@ -256,7 +260,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
       path: shownFile(path),
       url: shownFile(url.split("?")[0]!),
     });
-    if (etag !== undefined) etags.push({ url, etag, path: path.replace(/^compiled\//, "") });
+    if (etag !== undefined) etags.push({ url, etag, path: planProjectPath(path) });
   }
   const planned = new Map(input.planVideos.extracted.map((video) => [video.videoId, video]));
   return withSourceEtags(etags, () =>
@@ -278,6 +282,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
           throw new RenderChunkValidationError(
             MISSING_PLAN_ARTIFACT,
             `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${shownFile(range.sourcePath)}`,
+            range.sourcePath,
           );
         }
         return sourcePath;
@@ -287,6 +292,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
           INVALID_VIDEO_METADATA,
           `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
             `the plan expected ${video.totalFrames} frames from ${shownFile(planned.get(video.videoId)!.deferredRange!.sourcePath)}.`,
+          planned.get(video.videoId)!.deferredRange!.sourcePath,
         ),
     }),
   );

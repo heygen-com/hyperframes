@@ -35,7 +35,11 @@ describe("ownerFilesOf", () => {
   });
 
   it("has nothing for a copy the render made, when it is given project paths", () => {
-    const error = withOwnerPaths(new Error("stopped"), ["_remote_media/copy_1.heic", "art/a.heic"]);
+    const error = withOwnerPaths(new Error("stopped"), [
+      "_remote_media/copy_1.heic",
+      "renders/work-1/downloads/_remote_media/copy_1.heic",
+      "art/a.heic",
+    ]);
     expect(ownerFilesOf(error)).toEqual(["art/a.heic"]);
   });
 

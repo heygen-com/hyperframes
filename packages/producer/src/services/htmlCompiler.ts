@@ -147,7 +147,6 @@ import {
   RENDER_FOLDERS,
   shownFile,
   shownText,
-  withOwnerPaths,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -265,7 +264,7 @@ class EmptyCompositionError extends Error {
   readonly code = "EMPTY_COMPOSITION" as const;
   readonly problems: ReadonlyArray<{ srcPath: string; detail: string }>;
 
-  constructor(problems: ReadonlyArray<{ srcPath: string; detail: string }>) {
+  constructor(projectDir: string, problems: ReadonlyArray<{ srcPath: string; detail: string }>) {
     const lines = problems.map((p) => `  - ${shownFile(p.srcPath)}: ${p.detail}`);
     super(
       `${problems.length} composition file${problems.length === 1 ? "" : "s"} referenced by ` +
@@ -276,10 +275,8 @@ class EmptyCompositionError extends Error {
     );
     this.name = "EmptyCompositionError";
     this.problems = problems.map((p) => ({ ...p, srcPath: shownFile(p.srcPath) }));
-    withOwnerPaths(
-      this,
-      problems.map((p) => p.srcPath),
-    );
+    const files = problems.map((p) => resolveCompositionSrc(projectDir, p.srcPath) ?? []);
+    withProjectFile(this, projectDir, ...files.flat());
   }
 }
 
@@ -335,7 +332,9 @@ function assertOutsideMarkupAsked(
   outsideFiles: OutsideFilePolicy,
 ): void {
   if (runsOutsideMarkupUnasked(projectDir, filePath, assetRoot, outsideFiles)) {
-    throw new EmptyCompositionError([{ srcPath, detail: OUTSIDE_COMPOSITION_NEEDS_FLAG }]);
+    throw new EmptyCompositionError(projectDir, [
+      { srcPath, detail: OUTSIDE_COMPOSITION_NEEDS_FLAG },
+    ]);
   }
 }
 
@@ -472,7 +471,7 @@ function assertSubCompositionsUsable(
   walk(entry.templated, true);
 
   if (problems.size > 0) {
-    throw new EmptyCompositionError([...problems.values()]);
+    throw new EmptyCompositionError(projectDir, [...problems.values()]);
   }
 }
 

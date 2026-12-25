@@ -38,7 +38,8 @@ export function withOwnerFiles<E extends Error>(
 
 /** The same, for an error from before the page opens, which has the files' project paths. A copy the render made has no owner. */
 export function withOwnerPaths<E extends Error>(error: E, paths: readonly string[]): E {
-  const owned = paths.filter((path) => !renderFolders.has(path.split("/", 1)[0] ?? ""));
+  // At any depth: a render that writes inside the project keeps these folders below its own work folder.
+  const owned = paths.filter((path) => !path.split("/").some((part) => renderFolders.has(part)));
   const files = [...new Set(owned)].slice(0, MAX_FILES);
   return Object.defineProperty(error, OWNER_FILES, { value: files });
 }
