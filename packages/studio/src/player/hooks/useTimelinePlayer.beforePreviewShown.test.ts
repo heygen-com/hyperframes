@@ -4,6 +4,10 @@
 
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  beginStudioManualEditGesture,
+  endStudioManualEditGesture,
+} from "../../components/editor/manualEditGesture";
 import { usePlayerStore } from "../store/playerStore";
 import { BEFORE_PROMOTE_MAX_MS } from "./hostStepWithin";
 import {
@@ -173,6 +177,44 @@ describe("a host step before a reloaded preview is shown", () => {
     act(() => harness.getApi().onShadowReadyChange(gen, false));
     await act(async () => painted[1]());
     const limit = SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
+    expect(onPreviewReloadFailed).toHaveBeenCalled();
+    act(() => harness.root.unmount());
+  });
+
+  it.each([
+    ["with a host step", async () => {}],
+    ["without a host step", undefined],
+  ])("gives up on a page that starts loading again under a drag, %s", async (_name, step) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const harness = renderTimelinePlayerHarness({
+      beforePreviewShown: step,
+      onPreviewReloadFailed,
+    });
+    const live = makeFakeIframe(makeAdapterWindow().win);
+    const page = document.implementation.createHTMLDocument("live");
+    const dragged = page.body.appendChild(page.createElement("div"));
+    Object.defineProperty(live, "contentDocument", { value: page, configurable: true });
+    act(() => {
+      harness.getApi().iframeRef.current = live;
+      harness.getApi().onIframeLoad();
+    });
+    act(() => harness.getApi().refreshPlayer());
+    const { gen } = harness.getApi().previewSlots.find((s) => s.role === "shadow")!;
+    const drag = beginStudioManualEditGesture(dragged, "move");
+    await act(async () => {
+      harness.getApi().setShadowIframeNode(makeFakeIframe(makeAdapterWindow().win));
+      harness.getApi().onShadowIframeLoad(gen);
+      harness.getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => harness.getApi().onShadowReadyChange(gen, false));
+    const limit = SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    await act(async () => endStudioManualEditGesture(dragged, drag));
     await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
     expect(onPreviewReloadFailed).toHaveBeenCalled();
     act(() => harness.root.unmount());

@@ -220,8 +220,7 @@ export function useShadowPreviewReload({
       const got = pageGotTo(shadow);
       const errorFrom = firstErrorFrom(shadow);
       const retryAfterMs = pageRetryAfterMs(shadow);
-      shadowGenRef.current += 1;
-      const failedGen = shadowGenRef.current;
+      const failedGen = ++shadowGenRef.current;
       stopPendingShadow();
       shadowIframeRef.current = null;
       isRefreshingRef.current = false;
@@ -256,6 +255,7 @@ export function useShadowPreviewReload({
       logReload("shadow-held", { gen, why });
       stopHoldRef.current = wait(() => {
         logReload("shadow-hold-ended", { gen, why });
+        armReadyTimerRef.current(gen);
         promoteWhenReadyRef.current(gen);
       });
       return true;
@@ -440,6 +440,7 @@ export function useShadowPreviewReload({
   const armReadyTimer = useCallback(
     (gen: number) => {
       stopReadyTimerRef.current();
+      budgetGenRef.current = gen;
       if (shadowFrameLeftPageRef.current) return;
       const spent = () => {
         if (gen !== shadowGenRef.current) return;
@@ -492,7 +493,6 @@ export function useShadowPreviewReload({
       shadowGenRef.current += 1;
       const gen = shadowGenRef.current;
       stopPendingShadow();
-      budgetGenRef.current = gen;
       budgetsSpentRef.current = 0;
       shadowUrlRef.current = url;
       savesAtRequestRef.current = gestureSavesOnScreen();
