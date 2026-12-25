@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, statSync, truncateSync } from "node:fs";
+import { appendFileSync, constants, mkdirSync, statSync, truncateSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -105,9 +105,10 @@ function applyRecord(log: HistoryLog, record: LogRecord): void {
 export function saveRecord(file: string, log: HistoryLog, record: LogRecord): void {
   let size: number | undefined;
   try {
-    // Throws for a missing log: an append never creates one that would lack its baseline.
     ({ size } = statSync(file));
-    appendFileSync(file, `${JSON.stringify(record)}\n`);
+    // No O_CREAT: an append never creates a log that would lack its baseline. The types know only named flags.
+    const flag = (constants.O_WRONLY | constants.O_APPEND) as unknown as string;
+    appendFileSync(file, `${JSON.stringify(record)}\n`, { flag });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
     if (size !== undefined) truncateSync(file, size);

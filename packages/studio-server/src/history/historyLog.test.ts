@@ -1,14 +1,15 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readLog, saveRecord, writeLog, type HistoryLog } from "./historyLog";
 
-const disk = vi.hoisted(() => ({ room: Infinity }));
+const disk = vi.hoisted(() => ({ room: Infinity, logGone: false }));
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const appendFileSync: typeof real.appendFileSync = (file, data, options) => {
+    if (disk.logGone) rmSync(file as string);
     if (disk.room === Infinity) return real.appendFileSync(file, data, options);
     real.appendFileSync(file, String(data).slice(0, disk.room), options);
     throw new Error("The disk is full.");
@@ -17,6 +18,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 const dir = mkdtempSync(join(tmpdir(), "hf-history-log-"));
+beforeEach(() => mkdirSync(dir, { recursive: true }));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const entry = (id: string) => ({
@@ -43,4 +45,16 @@ it("a disk with room for half a line refuses it, and leaves the log whole for th
   const skipped: number[] = [];
   const read = await readLog(file, (line) => skipped.push(line));
   expect([read?.entries.map(({ id }) => id), skipped]).toEqual([["first", "next"], []]);
+});
+
+it("a log deleted just before the append is written whole, with its start", async () => {
+  const file = join(dir, "log.jsonl");
+  const first = entry("first");
+  const log = { baseline: new Map([["a.html", "hash"]]), entries: [first], pins: new Set() };
+  writeLog(file, log as unknown as HistoryLog);
+  disk.logGone = true;
+  saveRecord(file, log as unknown as HistoryLog, { type: "entry", entry: first });
+  disk.logGone = false;
+  const read = await readLog(file, () => undefined);
+  expect([read?.baseline.get("a.html"), read?.entries.length]).toEqual(["hash", 1]);
 });
