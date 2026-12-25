@@ -5829,7 +5829,7 @@ export function initSandboxRuntimeModular(): void {
       prepareNative: pausedFrames.prepareNative,
       clear: (keep) => {
         const corrected = new WeakSet<HTMLVideoElement>();
-        pausedFrames.clear(keep, (video, presented) => {
+        const stillMatches = (video: HTMLVideoElement, presented: boolean) => {
           const playing = clock.isPlaying();
           if (playing && !presented) return false;
           const time = clock.now();
@@ -5841,7 +5841,8 @@ export function initSandboxRuntimeModular(): void {
           if (playing) corrected.add(video);
           seekMediaElement(video, expected);
           return false;
-        });
+        };
+        pausedFrames.clear(keep, stillMatches, (video) => revealBacking.back([video]));
       },
     },
     borrowPicture: pausedPictures.borrow,
