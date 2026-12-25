@@ -467,9 +467,10 @@ describe("telemetry queue delivery", () => {
 
     it("deletes a batch older than a week instead of sending it", async () => {
       const day = 24 * 60 * 60 * 1000;
-      const [old, recent] = [8, 6].map((days) => `${Date.now() - days * day}-a.json`);
+      const [old, recent, ahead] = [8, 6, -400].map((days) => `${Date.now() - days * day}-a.json`);
       mkdirSync(unsent);
-      writeFileSync(join(unsent, old!), '{"batch":["old"]}');
+      for (const name of [old!, `${old}.part`, ahead!])
+        writeFileSync(join(unsent, name), '{"batch":["old"]}');
       writeFileSync(join(unsent, recent!), '{"batch":["recent"]}');
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([]));
