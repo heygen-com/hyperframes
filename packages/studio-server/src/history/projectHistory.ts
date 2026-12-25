@@ -716,7 +716,10 @@ class Engine {
     const run = this.tail.then(async () => {
       try {
         await this.lookAtFolder();
+        await this.fileOwed();
+        this.refused = null;
         const done = await task();
+        await this.keepWithinBudget();
         this.throwRefused();
         return done;
       } finally {
@@ -1723,8 +1726,8 @@ class Engine {
     pending: string[] = [],
   ): Promise<{ id: string } | null> {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
-    const taken = await this.takeClaimed(who, paths, overwrote);
     this.markWentAhead(pending);
+    const taken = await this.takeClaimed(who, paths, overwrote);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
     this.noLongerSteps(taken);
@@ -1827,7 +1830,6 @@ class Engine {
 
   /** Commits every other writer's pending changes, oldest first; open windows stay open. */
   async commitPending(keep: (change: HistoryFileChange) => boolean = () => false): Promise<void> {
-    await this.fileOwed();
     await this.commitOutside();
     for (const window of [...this.windows]) {
       const cut = [...window.changes.values()].flatMap((own) => (keep(own) ? [] : [own.path]));
@@ -2108,15 +2110,6 @@ class Engine {
     return entry;
   }
 
-  /** For an undo, which puts its files back when the log refuses its entry. */
-  async commitOrDrop(group: Group, extra: Partial<HistoryEntry>): Promise<HistoryEntry | null> {
-    const entry = await this.commit(group, extra);
-    if (!entry || this.owed.at(-1) !== entry) return entry;
-    this.owed.pop();
-    this.throwRefused();
-    return null;
-  }
-
   /** Oldest first. What a full disk refuses stays owed: its caller let go of it, and hears so as its task ends. */
   async fileOwed(): Promise<void> {
     for (let entry = this.owed[0]; entry; entry = this.owed[0]) {
@@ -2135,7 +2128,6 @@ class Engine {
         this.overwrittenBy(change, undefined, walked);
         this.forgetOverwritten(change.path, walked);
       }
-      await this.keepWithinBudget().catch((error) => void (this.refused ??= { error }));
     }
   }
 
@@ -2370,7 +2362,6 @@ class Engine {
 
   /** Every pending write, open window and outside group, committed: for flush and close. */
   async settleAll(whileWriting: WhileWriting = "read"): Promise<void> {
-    await this.fileOwed();
     await this.sweep(new Set(), Infinity, "all", whileWriting);
     await this.commitClaim();
     await this.endStep();
@@ -2411,7 +2402,7 @@ class Engine {
     const kept = { ...extra.keptInPlace, ...Object.fromEntries(leftInPlace) };
     let entry: HistoryEntry | null;
     try {
-      entry = await this.commitOrDrop(group, {
+      entry = await this.commit(group, {
         ...extra,
         ...(Object.keys(kept).length && { keptInPlace: kept }),
       });
@@ -2645,6 +2636,7 @@ class Engine {
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
     return this.queue(async () => {
       await this.settle("leave");
+      this.throwRefused(); // or it would take back an older edit than the one refused
       this.writeToken = writeToken;
       try {
         return await task();
@@ -2864,6 +2856,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     const engine = new Engine({ ...options, closedWindow }, projectId, blobs, opened);
     await engine.queue(async () => {
       await engine.start();
+      engine.throwRefused();
       engine.hearWrites();
     });
     const endPrune = pruneGoneProjectHistoriesDaily(options.historyRoot, engine.now(), {

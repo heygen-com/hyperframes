@@ -8,6 +8,8 @@ import {
   fileContentVersion,
   recordFileWriteReceipt,
 } from "../helpers/fileVersion";
+import * as fileVersion from "../helpers/fileVersion";
+import { openProjectHistory } from "./projectHistory";
 import { agent, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
 const logWrites = vi.hoisted(() => ({ fails: 0, full: new Set<string>() }));
@@ -243,7 +245,6 @@ describe("claim, whole: one step whatever else is written beside its files", () 
 
   const whileUnclaimed = {
     "a checkpoint": ({ history }: Dropping) => history.checkpoint(),
-    "a checkpoint that leaves it": ({ history }: Dropping) => history.checkpoint({ leaving: 0 }),
     "an agent's turn": async ({ history }: Dropping) => {
       await (await history.beginWindow(agent, "Turn")).close();
     },
@@ -386,9 +387,13 @@ function randomFrom(seed: number) {
 }
 
 /** A project whose every write is a new text named by who wrote it. */
-async function namedWrites() {
+async function namedWrites(options = {}) {
   const content: Record<string, string> = { "a.html": "A", "b.html": "B" };
-  const opened = await project(content, { quietMs: 60_000 });
+  const opened = await project(content, {
+    quietMs: 60_000,
+    undoScope: "everyone",
+    ...options,
+  });
   const put = opened.write;
   const texts = new Map(Object.values(content).map((text) => [hashOf(text), text]));
   const trace: string[] = [];
@@ -407,6 +412,12 @@ async function namedWrites() {
     trace,
     content,
     textOf: (hash: string | null) => hash && texts.get(hash),
+    /** After an undo: the files as they now are. */
+    onDisk: () => {
+      for (const file of Object.keys(content))
+        if (opened.has(file)) content[file] = opened.read(file);
+        else delete content[file];
+    },
   };
 }
 
@@ -414,7 +425,9 @@ async function namedWrites() {
  * picks. `clips`: the text each drop's clip left, by its picture. */
 async function randomSteps(seed: number, diskFills: boolean) {
   const pick = randomFrom(seed);
-  const { history, historyRoot, write, trace, content, textOf } = await namedWrites();
+  const { history, historyRoot, write, trace, content, onDisk, textOf } = await namedWrites(
+    diskFills && seed % 2 ? { budgetBytes: 6 } : {},
+  );
   const running: { picture: string; clipped: boolean }[] = [];
   const clips = new Map<string, string | undefined>();
   let [made, turn]: [number, HistoryWindow | null] = [0, null];
@@ -452,8 +465,18 @@ async function randomSteps(seed: number, diskFills: boolean) {
   const text = (file: string) => history.claim(you, "Text", [file], write("person", file));
   const slider = (file: string) =>
     history.claim(you, "Resize", [file], { ...key("resize"), ...write("person", file) });
-  const undoKey = () => history.claim(you, "Undo pressed", []);
-  const actions = [drop, drop, drop, drop, turnBeginsOrEnds, others, others, text, slider, undoKey];
+  const undoPressed = () => history.claim(you, "Undo pressed", []);
+  const undo = async () => {
+    trace.push("undo");
+    running.length = 0; // an undo ends an open drop
+    try {
+      await history.step("back", you);
+    } finally {
+      onDisk();
+    }
+  };
+  const edits = [drop, drop, drop, drop, turnBeginsOrEnds, others, others, text, slider];
+  const actions = [...edits, undoPressed, undo];
   const act = () => actions[pick(actions.length)]!(pick(2) ? "a.html" : "b.html");
   for (let i = 0; i < 14; i++) {
     const full = diskFills && pick(3) === 0;
@@ -469,10 +492,72 @@ async function randomSteps(seed: number, diskFills: boolean) {
   if (turn) await turnBeginsOrEnds();
   while (running.length) await dropGoesOn("a.html");
   await history.flush();
-  return { entries: history.list(), textOf, trace, clips, content };
+  return { history, entries: history.list(), textOf, trace, clips, content };
 }
 
 describe("claim, whole: what stays true around it", () => {
+  it("an undo with an edit the full disk still refuses changes no file, and goes on once there is room", async () => {
+    const { history, historyRoot, write, read } = await project({ "a.html": "A", "b.html": "B" });
+    write("b.html", "B1");
+    await history.claim(you, "Text", ["b.html"]);
+    write("a.html", "A1");
+    await history.claim(you, "Slider", ["a.html"], { coalesceKey: "slider", idleMs: Infinity });
+    logWrites.full.add(historyRoot);
+    await expect(history.step("back", you)).rejects.toThrow("The disk is full.");
+    expect([read("a.html"), read("b.html")]).toEqual(["A1", "B1"]);
+    logWrites.full.delete(historyRoot);
+    for (const texts of [
+      ["A", "B1"],
+      ["A", "B"],
+    ]) {
+      await back(history);
+      expect([read("a.html"), read("b.html")]).toEqual(texts);
+    }
+  });
+
+  it("an undo the full disk cannot note is the person's own once there is room", async () => {
+    const { history, historyRoot, write, read } = await project({ "b.html": "B" });
+    write("b.html", "B1");
+    await history.claim(you, "Text", ["b.html"]);
+    logWrites.full.add(historyRoot);
+    await expect(history.step("back", you)).rejects.toThrow("The disk is full.");
+    logWrites.full.delete(historyRoot);
+    await history.checkpoint();
+    expect([read("b.html"), history.list().map(({ who }) => who.kind)]).toEqual([
+      "B",
+      ["person", "person"],
+    ]);
+    expect(history.next("back", you)).toBeUndefined();
+  });
+
+  it("a clean-up while an edit ends the drop keeps the version the edit was made on", async () => {
+    const drop = await dropping({ budgetBytes: 1, undoScope: "everyone" });
+    const { history, write, read } = drop;
+    await drop.clip();
+    await history.beginWindow(agent, "Turn");
+    write("index.html", "agent");
+    await history.claim(you, "Nothing", ["none.html"], { coalesceKey: "drop" });
+    write("index.html", "text");
+    await history.claim(you, "Text", ["index.html"], {
+      overwrote: { "index.html": fileContentVersion("agent") },
+    });
+    await back(history);
+    expect(read("index.html")).toBe("agent");
+  });
+
+  it("an open the full disk refuses leaves nothing listening to later saves", async () => {
+    const { history, historyRoot, projectDir, write } = await project({ "a.html": "A" });
+    await history.close();
+    write("a.html", "A while closed");
+    logWrites.full.add(historyRoot);
+    const hearing = vi.spyOn(fileVersion, "onFileOverwritten");
+    await expect(openProjectHistory({ projectDir, historyRoot })).rejects.toThrow(
+      "The disk is full.",
+    );
+    logWrites.full.delete(historyRoot);
+    expect(hearing).not.toHaveBeenCalled();
+  });
+
   it("edits a full disk refused keep their versions through a clean-up, and go back", async () => {
     const opened = await project({ "b.html": "B" }, { quietMs: 60_000, budgetBytes: 1 });
     const { history, historyRoot, write, read } = opened;
@@ -561,23 +646,27 @@ describe("claim, whole: what stays true around it", () => {
 
 /** One order of drops, turns and writers: each step follows the last, names its writer and keeps its drop whole. */
 async function holdsInOrder(seed: number, diskFills: boolean) {
-  const { entries, textOf, trace, clips, content } = await randomSteps(seed, diskFills);
+  const { history, entries, textOf, trace, clips, content } = await randomSteps(seed, diskFills);
   const last = new Map<string, string | null | undefined>();
-  for (const { who, files } of entries) {
+  for (const { who, files, undoes } of entries) {
     const clip = files.map(({ path }) => clips.get(path)).find(Boolean);
     const texts = files.map(({ after }) => textOf(after));
-    if (clip) expect(texts, `seed ${seed}: ${trace.join(", ")}`).toContain(clip);
+    if (clip && !undoes) expect(texts, `seed ${seed}: ${trace.join(", ")}`).toContain(clip);
     for (const { path, before, after } of files) {
       const at = `seed ${seed}, ${path}: ${trace.join(", ")}`;
       if (last.has(path)) expect(textOf(before), at).toBe(last.get(path));
-      expect(textOf(after), at).toMatch(new RegExp(`^${who.kind} `));
+      if (!undoes) expect(textOf(after), at).toMatch(new RegExp(`^${who.kind} `));
       last.set(path, textOf(after));
     }
   }
   const ends = [...last].map(([path, text]) => [path, text]);
   expect(ends, `seed ${seed}: ${trace.join(", ")}`).toEqual(
-    ends.map(([path]) => [path, content[path!]]),
+    ends.map(([path]) => [path, content[path!] ?? null]),
   );
+  while (history.next("back", you))
+    expect(await history.step("back", you), `seed ${seed}: ${trace.join(", ")}`).toMatchObject({
+      ok: true,
+    });
 }
 
 // Eight at a time: they mostly wait for the disk, and one by one they outlast CI's limit for a file.

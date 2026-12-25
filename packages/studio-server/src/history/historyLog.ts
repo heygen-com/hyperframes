@@ -1,4 +1,12 @@
-import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  writeSync,
+} from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -112,7 +120,12 @@ export function saveRecord(file: string, log: HistoryLog, record: LogRecord): vo
     return writeLog(file, log);
   }
   try {
-    writeSync(fd, `${JSON.stringify(record)}\n`);
+    const line = Buffer.from(`${JSON.stringify(record)}\n`);
+    const { size } = fstatSync(fd);
+    if (writeSync(fd, line) < line.length) {
+      ftruncateSync(fd, size);
+      throw Object.assign(new Error("The disk is full."), { code: "ENOSPC" });
+    }
     if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
   } finally {
     closeSync(fd);
