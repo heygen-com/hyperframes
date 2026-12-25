@@ -353,6 +353,8 @@ describe("telemetry queue delivery", () => {
       proxy.set = false;
     });
     const unsent = join(home, "unsent-events");
+    const today = Date.now();
+    const batch = (n: number) => `${today + n}-a.json`;
     afterEach(async () => {
       await stop();
       flushSync();
@@ -463,21 +465,33 @@ describe("telemetry queue delivery", () => {
       expect(existsSync(unsent)).toBe(false);
     });
 
-    it("sends the later batches when one cannot be read", async () => {
-      mkdirSync(join(unsent, "0.json"), { recursive: true });
-      writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
+    it("deletes a batch older than a week instead of sending it", async () => {
+      const day = 24 * 60 * 60 * 1000;
+      const [old, recent, ahead] = [8, 6, -400].map((days) => `${Date.now() - days * day}-a.json`);
+      mkdirSync(unsent);
+      for (const name of [old!, `${old}.part`, ahead!])
+        writeFileSync(join(unsent, name), '{"batch":["old"]}');
+      writeFileSync(join(unsent, recent!), '{"batch":["recent"]}');
       stop = sendWhileRunning();
-      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual(["0.json"]));
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([]));
+      expect(posts.bodies).toEqual(['{"batch":["recent"]}']);
+    });
+
+    it("sends the later batches when one cannot be read", async () => {
+      mkdirSync(join(unsent, batch(0)), { recursive: true });
+      writeFileSync(join(unsent, batch(1)), '{"batch":[]}');
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([batch(0)]));
       expect(posts.bodies).toEqual(['{"batch":[]}']);
     });
 
     it("begins no earlier batch once the command has ended", async () => {
       mkdirSync(unsent);
-      writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
+      writeFileSync(join(unsent, batch(1)), '{"batch":[]}');
       stop = sendWhileRunning();
       await stop();
       expect(posts.bodies).toEqual([]);
-      expect(readdirSync(unsent)).toEqual(["1-a.json"]);
+      expect(readdirSync(unsent)).toEqual([batch(1)]);
     });
 
     it.each([
@@ -486,23 +500,23 @@ describe("telemetry queue delivery", () => {
       ["a server that asks to wait", { status: 429 }],
     ])("keeps a batch that met %s", async (_, server) => {
       mkdirSync(unsent);
-      writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
+      writeFileSync(join(unsent, batch(1)), '{"batch":[]}');
       Object.assign(posts, server);
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
       await stop();
-      expect(readdirSync(unsent)).toEqual(["1-a.json"]);
+      expect(readdirSync(unsent)).toEqual([batch(1)]);
     });
 
     it("leaves the 20 newest batches on a machine that never gets through", () => {
       mkdirSync(unsent);
-      for (let i = 10; i < 35; i++) writeFileSync(join(unsent, `${i}-a.json`), "{}");
+      for (let i = 10; i < 35; i++) writeFileSync(join(unsent, batch(i)), "{}");
       trackEvent("cli_command", { command: "check" });
       flushSync();
       const left = readdirSync(unsent).sort();
       expect(left).toHaveLength(20);
-      expect(left).toContain("34-a.json");
-      expect(left).not.toContain("15-a.json");
+      expect(left).toContain(batch(34));
+      expect(left).not.toContain(batch(14));
     });
 
     it("tries again with the next event after a failed request", async () => {
