@@ -252,6 +252,7 @@ describe("line_unread", () => {
     const [finding] = findings;
     expect(finding).toMatchObject({ code: "line_unread", floorSeconds: 2.85 });
     expect(finding?.message).toContain("closing card (7 lines)");
+    expect(finding?.message).toContain('put data-track-kind="captions" on its clip or host');
     expect(finding?.message).toContain("its longest line");
     expect(finding?.elements).toHaveLength(7);
     expect(finding?.elements?.map((element) => element.words)).toEqual([11, 1, 2, 7, 1, 1, 1]);

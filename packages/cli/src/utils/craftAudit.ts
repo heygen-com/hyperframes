@@ -550,7 +550,7 @@ function closingCardFinding(group: FailingLine[], frames: CraftFrame[]): CraftFi
   const finding = lineUnreadFinding(candidate, window, held, error, frames);
   return {
     ...finding,
-    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.`,
+    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`,
     elements,
   };
 }
