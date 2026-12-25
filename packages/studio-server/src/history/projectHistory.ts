@@ -868,7 +868,7 @@ class Engine {
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
-      this.step?.saves.set(`${path}\n${after}`, { path, replaced, unclaimed: sentToken });
+      this.noteSave(path, replaced, after, sentToken);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -2014,6 +2014,12 @@ class Engine {
       const [save, another] = this.savesOf(path).filter(({ replaced }) => replaced === version);
       if (save && !another) save.unclaimed = false;
     }
+  }
+
+  noteSave(path: string, replaced: string, after: string, sentToken: boolean): void {
+    const key = `${path}\n${after}`;
+    const unclaimed = sentToken || this.step?.saves.get(key)?.unclaimed === true;
+    this.step?.saves.set(key, { path, replaced, unclaimed });
   }
 
   savesOf(path: string): SaveDuringStep[] {
