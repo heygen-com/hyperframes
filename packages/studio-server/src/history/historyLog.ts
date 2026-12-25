@@ -54,6 +54,7 @@ export interface HistoryLog {
   entries: HistoryEntry[];
   pins: Set<string>;
   keepsLedger?: boolean;
+  endsInHalfLine?: boolean;
   baselineLines?: number;
 }
 
@@ -108,13 +109,22 @@ export function saveRecord(file: string, log: HistoryLog, record: LogRecord): vo
     ({ size } = statSync(file));
     // No O_CREAT: an append never creates a log that would lack its baseline. The types know only named flags.
     const flag = (constants.O_WRONLY | constants.O_APPEND) as unknown as string;
-    appendFileSync(file, `${JSON.stringify(record)}\n`, { flag });
+    appendFileSync(file, `${log.endsInHalfLine ? "\n" : ""}${JSON.stringify(record)}\n`, { flag });
+    log.endsInHalfLine = false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
-    if (size !== undefined) truncateSync(file, size);
+    if (size !== undefined) cutBack(file, log, size);
     throw error;
   }
   if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
+}
+
+function cutBack(file: string, log: HistoryLog, size: number): void {
+  try {
+    truncateSync(file, size);
+  } catch {
+    log.endsInHalfLine = true;
+  }
 }
 
 export function baselineRecord(log: HistoryLog): LogRecord {
@@ -133,6 +143,7 @@ export function writeLog(file: string, log: HistoryLog): void {
   ];
   mkdirSync(dirname(file), { recursive: true });
   replaceFileAtomically(file, records.map((r) => `${JSON.stringify(r)}\n`).join(""), 0o644);
+  log.endsInHalfLine = false;
   log.baselineLines = 1;
 }
 
