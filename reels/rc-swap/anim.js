@@ -64,7 +64,7 @@
     const lerp = (a, b, f) => a + (b - a) * f, arc = 70 * Math.sin(Math.PI * m);
     partR(lerp(S1[0], S2[0], m), lerp(S1[1], S2[1], m) - arc, (Math.PI / 2) * m);
     partC(lerp(S2[0], S1[0], m), lerp(S2[1], S1[1], m) + arc, (Math.PI / 2) * (1 - m));
-    const f1 = Math.abs(1 - 2 * m), first = m < 0.5;                          // the labels stay at the two slots and swap text when the parts pass each other
+    const f1 = m < 0.5 ? 1 - seg(m, 0, 0.03) : seg(m, 0.97, 1), first = m < 0.5;     // labels gone before the parts leave their slots, back after they land (never crossed by a moving part)                          // the labels stay at the two slots and swap text when the parts pass each other
     txt(first ? "R = 10 kΩ" : "C = 33 nF", 400, 634, 46, first ? RED : BLUE, f1, U);
     txt(first ? "C = 33 nF" : "R = 10 kΩ", 690, 745, 46, first ? BLUE : RED, f1, { ...U, align: "left" });
   }

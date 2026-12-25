@@ -23,6 +23,13 @@ for(let t=0;t<DUR;t+=0.25){await seek(t);const tb=await p.evaluate(()=>(window._
 if(gap<24&&A.s!==B.s&&!/MAE\.Academy/.test(A.s+B.s)){const key=A.s.slice(0,14)+"|"+B.s.slice(0,14);(hits[key]=hits[key]||[]).push([t,gap])}}}
 let nO=0,tr=0;for(const k in hits){const a=hits[k];let run=1,mx=1;for(let i=1;i<a.length;i++){run=Math.abs(a[i][0]-a[i-1][0]-0.25)<1e-6?run+1:1;mx=Math.max(mx,run)}if(mx>=2){nO++;const g=Math.min(...a.map(x=>x[1]));if(g<worstGap){worstGap=g;worstGapAt=`t=${a[0][0]}-${a[a.length-1][0]} "${k.replace("|","\" / \"")}"`}}else tr++}
 line(1,"Layout",nO===0&&worstMargin>=30&&maxY<=1497,`${nO} text pair(s) closer than 24 px for >= 0.5 s${nO?` (worst ${worstGap.toFixed(0)} px, ${worstGapAt})`:""}; ${tr} transient (< 0.5 s, crossfades: check the stills); smallest side margin ${worstMargin.toFixed(0)} px; lowest text y ${maxY.toFixed(0)}`);
+// 11: frame-level swap check (every 0.05 s): two DIFFERENT texts whose boxes intersect while both are > 5 % visible = stacked crossfade
+let swapBad=[];for(let t=0;t<DUR;t+=0.05){await seek(t);const tb=await p.evaluate(()=>(window.__TB||[]).map(r=>({...r})));
+ for(let i=0;i<tb.length;i++)for(let j=i+1;j<tb.length;j++){const A=tb[i],B=tb[j];if(A.s===B.s||(A.a??1)<0.05||(B.a??1)<0.05)continue;if(/MAE\.Academy/.test(A.s+B.s))continue;
+  const xo=Math.min(A.x1,B.x1)-Math.max(A.x0,B.x0),yo=Math.min(A.y1,B.y1)-Math.max(A.y0,B.y0);if(xo<=4||yo<=4)continue;
+  const inside=(P,Q)=>P.x0>=Q.x0-8&&P.x1<=Q.x1+8&&P.y0>=Q.y0-10&&P.y1<=Q.y1+10;if(inside(A,B)||inside(B,A))continue;if(A.ex||B.ex)continue;
+  swapBad.push(`t=${t.toFixed(2)} "${A.s.slice(0,16)}" x "${B.s.slice(0,16)}"`)}}
+line(11,"Swap",swapBad.length===0,swapBad.length?`${swapBad.length} frame(s) with overlapping different texts, first: ${swapBad.slice(0,3).join("; ")}`:"no two different texts overlap in any frame (0.05 s step)");
 line(2,"Text >=44",minSize>=44,`min nominal ${minSize.toFixed(0)} px (${minSizeTxt})`);
 // 3: motion
 const ts=[];for(let t=0;t<=DUR+1e-9;t+=0.125)ts.push(+t.toFixed(3));const fr=[];for(const t of ts)fr.push(await shot(Math.min(t,DUR-0.001)));
