@@ -5757,16 +5757,18 @@ export function initSandboxRuntimeModular(): void {
       const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0, revision);
       const visibleAt = timedVisibilityAt(revision);
       const root = resolveRootCompositionElement();
+      const onScreen = (clip: RuntimeMediaClip) =>
+        isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration);
       const shown = (transportMovableClips(clipWindows(revision)) ?? []).filter(
         (clip) =>
           isVideoElement(clip.el) &&
-          isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration) &&
+          onScreen(clip) &&
           !(clip.el.readyState >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
           (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );
-      return buildRuntimeMediaCache(shown.map(({ el }) => el)).mediaClips;
+      return buildRuntimeMediaCache(shown.map(({ el }) => el)).mediaClips.filter(onScreen);
     });
 
   previewSeek = createPreviewSeek({

@@ -95,7 +95,8 @@ describe("per-seek media clip index", () => {
     vi.unstubAllGlobals();
     window.requestAnimationFrame = originalRequestAnimationFrame;
     window.cancelAnimationFrame = originalCancelAnimationFrame;
-    document.querySelector(`meta[name="${STUDIO_PREVIEW_MARK_META}"]`)?.remove();
+    for (const mark of document.querySelectorAll(`meta[name="${STUDIO_PREVIEW_MARK_META}"]`))
+      mark.remove();
     document.body.innerHTML = "";
     window.__timelines = {} as Record<string, RuntimeTimelineLike>;
     delete window.__player;
@@ -145,13 +146,17 @@ describe("per-seek media clip index", () => {
     vi.stubGlobal("frameElement", frame);
     const [clips, steps] = [32, 10];
     mountClips(clips);
-    for (const video of document.querySelectorAll("video")) video.dataset.trackIndex = "0";
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    for (const video of document.querySelectorAll("video")) {
+      video.dataset.trackIndex = "0";
+      video.src = `/${video.id}.mp4`;
+    }
     initSandboxRuntimeModular();
     window.__player!.seek(3.0);
     mediaSpy.resolved = 0;
     for (let step = 1; step <= steps; step += 1) window.__player!.seek(3.0 + step / 30);
-    // A paused step works out the clip it shows; this search would add every window of the film.
-    expect(mediaSpy.resolved).toBeLessThan(2 * steps);
+    // A paused step looks at the clip it shows a few times; this search would add every window of the film.
+    expect(mediaSpy.resolved).toBeLessThan(6 * steps);
   });
 
   /** A paused film in Studio whose host delivers the stills; `stillsAt` jumps and says what it asked for. */
@@ -253,6 +258,15 @@ describe("per-seek media clip index", () => {
     expect(await stillsAt(3.5)).toEqual(["/clip3.mp4@0.5"]);
     change();
     expect(await stillsAt(5.5)).toEqual(expected);
+  });
+
+  it("leaves out a clip whose script made it end sooner, which leaves no trace in the page", async () => {
+    const { stillsAt } = pausedFilm(16);
+    clip("clip5").removeAttribute("data-duration");
+    clip("clip6").remove();
+    await stillsAt(3.5);
+    clip("clip5").defaultPlaybackRate = 4;
+    expect(await stillsAt(6.5)).toEqual([]);
   });
 
   it("still visits every clip whose window a long jump crosses", () => {
