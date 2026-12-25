@@ -12,6 +12,11 @@ Measured frame by frame from the official HyperFrames launch films. These are de
 - **Exits** are 40-50% shorter than their entrances. **Overlap**: the next element starts when the previous is 30-50% done; fully sequential looks robotic, all at once looks cheap. **Stagger**: letters a frame apart, words 60-120 ms, list items 40-80 ms.
 - **Beat grid**: frames per beat = fps × 60 / BPM; compute each beat from its index and round it, never add a rounded beat repeatedly (at 128 BPM and 30 fps that drifts 2 frames in 32 beats). Cut on the beat, change the layout on the bar.
 - **Cuts**: cut at the fastest frame of a move, with matching direction and speed on both sides. A click into a new screen is a match cut on the click's rebound; the new screen comes in slightly large and settles.
+  - Optional softer hard cut between two shots of footage: a style choice, not from the launch films, whose zoom reverses
+    across the cut on purpose. On the shots' wrappers (blur sizes at 1080p; scale them with the frame), the outgoing shot
+    goes to scale 1.04 and `blur(15px)` over its last 0.18 s (`power2.in`), then the incoming one starts at scale 1.075 and
+    `blur(10px)` and settles sharp at 1 in 0.5 s (`expo.out`). An HDR render drops the blur from HDR clips, and iPhone
+    footage is often HDR: render with `--sdr` to keep it.
 - **Titles**: a landed title is dead still; the motion moves to the next element, the camera or the world behind. Vary the entrance within a film, never a fade and slide-up for each:
   - per word: `blur(6px)` → 0 and opacity 0 → 1 in 0.13 s, 0.067 s apart, no translate;
   - per word from light grey to ink, 0.07–0.1 s apart, no position change;
