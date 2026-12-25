@@ -173,6 +173,7 @@ export function createPreviewSeek(host: SeekHost) {
     deadline?: ReturnType<typeof wallSetTimeout>;
     cap?: ReturnType<typeof wallSetTimeout>;
     expire: () => void;
+    framesTookTooLong?: boolean;
     decoderRelease?: Promise<void> | null;
     force: () => void;
     follow: () => void;
@@ -445,8 +446,22 @@ export function createPreviewSeek(host: SeekHost) {
       el.addEventListener("seeked", landed);
       listeners.push(() => el.removeEventListener("seeked", landed));
     };
+    const sameVideos = (current: RuntimeMediaClip[]) =>
+      current.length === selection.length &&
+      current.every(({ el }, index) => el === selection[index]?.el);
+    const restartWithinLimit = () => {
+      const { cap } = request;
+      request.cap = undefined;
+      stopWaiting();
+      request.cap = cap;
+      run();
+    };
+    const startCap = () => {
+      request.cap ??= wallSetTimeout(() => request.expire(), SEEK_CAP_MS);
+    };
     const native = () => {
       if (!live() || nativePhase) return;
+      if (!sameVideos(host.clipsAt(time))) return restartWithinLimit();
       nativePhase = true;
       controller.abort();
       frame?.release();
@@ -458,6 +473,7 @@ export function createPreviewSeek(host: SeekHost) {
       host.prepare(current, time);
       preparing = false;
       check();
+      if (live()) startCap();
     };
     const metadata = () => {
       if (!live()) return;
@@ -473,17 +489,7 @@ export function createPreviewSeek(host: SeekHost) {
     request.follow = () => {
       if (!live() || !nativePhase || !selectionChanged()) return;
       const current = host.clipsAt(time);
-      const sameVideos =
-        current.length === selection.length &&
-        current.every(({ el }, index) => el === selection[index]?.el);
-      if (!sameVideos) {
-        const { cap } = request;
-        request.cap = undefined;
-        stopWaiting();
-        request.cap = cap;
-        run();
-        return;
-      }
+      if (!sameVideos(current)) return restartWithinLimit();
       selection = selectionOf(current);
       current.forEach(retryPendingSeek);
       metadata();
@@ -500,16 +506,13 @@ export function createPreviewSeek(host: SeekHost) {
           );
       };
     });
-    const startCap = () => {
-      request.cap ??= wallSetTimeout(() => request.expire(), SEEK_CAP_MS);
-    };
     request.expire = () => {
       request.cap = undefined;
       if (!live()) return;
       if (request.native) check();
       else if (!nativePhase && !frame) {
+        request.framesTookTooLong = true;
         native();
-        if (live()) startCap();
       } else if (host.frames?.active?.()) {
         pending = null;
         recovery = request;
@@ -524,7 +527,12 @@ export function createPreviewSeek(host: SeekHost) {
       for (const remove of listeners) remove();
     };
     if (request.native) afterDecoderRelease(request, native);
-    else if (recovery !== request && host.frames && needsPreparation(request.native)) {
+    else if (
+      recovery !== request &&
+      !request.framesTookTooLong &&
+      host.frames &&
+      needsPreparation(request.native)
+    ) {
       void host.frames
         .prepare(clips, time, controller.signal, request.settled, request.seekMode)
         .then((decoded) => {
