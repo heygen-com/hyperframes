@@ -3575,6 +3575,7 @@ export function initSandboxRuntimeModular(): void {
     "emptied",
   ];
   const getsNothing = new WeakSet<HTMLMediaElement>();
+  const restedOnScreen = new WeakSet<HTMLMediaElement>();
   const isLoadedFor = (el: HTMLMediaElement, seconds: number): boolean => {
     const inPoint = readMediaStart(el);
     const from = Math.max(el.currentTime, inPoint);
@@ -3616,6 +3617,9 @@ export function initSandboxRuntimeModular(): void {
     const el = currentTarget as HTMLMediaElement;
     if (type === "stalled" || type === "error") getsNothing.add(el);
     else getsNothing.delete(el);
+    if (type === "emptied") restedOnScreen.delete(el);
+    if (type === "suspend" && visibilityDecided.get(el) === true && playingOrHeldForData())
+      restedOnScreen.add(el);
     if (type === "loadstart" || type === "progress" || type === "emptied") expectData(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
   };
@@ -3634,20 +3638,18 @@ export function initSandboxRuntimeModular(): void {
     // Captured: a failed <source> reports on itself, and that does not bubble. Real Safari gains nothing by this.
     for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
-  // Chrome stops fetching a playing clip about ten seconds ahead, on any line: from here on it leaves the line free.
+  // Chrome stops fetching a playing clip about ten seconds ahead; only a line faster than the film gets it there.
   const RESTS_FROM_SECONDS = 8;
+  const rests = (el: HTMLMediaElement): boolean =>
+    restedOnScreen.has(el) && el.networkState === HTMLMediaElement.NETWORK_IDLE;
   const isShownWithoutItsData = (el: HTMLMediaElement): boolean =>
     visibilityDecided.get(el) === true &&
     el.isConnected &&
     !el.error &&
     !getsNothing.has(el) &&
     !el.closest("[data-hidden]") &&
-    !isLoadedFor(
-      el,
-      el.networkState === HTMLMediaElement.NETWORK_IDLE ? RESTS_FROM_SECONDS : Infinity,
-    );
-  // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
-  // film they would share it, and the one on screen runs dry.
+    !isLoadedFor(el, rests(el) ? RESTS_FROM_SECONDS * state.playbackRate : Infinity);
+  // On a line slower than the film a clip not due yet would share it, and the one on screen runs dry.
   const waitsForTheCut = (el: HTMLMediaElement, start?: number): boolean =>
     playerFrame &&
     !studioPreview &&
@@ -3796,6 +3798,7 @@ export function initSandboxRuntimeModular(): void {
     time: number,
     forLoop: boolean,
   ) => {
+    if (!visible) restedOnScreen.delete(el);
     // A hold for data is still playing: fetching other clips now would take bandwidth from the starved one.
     const playing = clock.isPlaying() || bufferingFor.length > 0;
     if (visible) takeTheLine(el);

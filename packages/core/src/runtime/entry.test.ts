@@ -971,7 +971,20 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([false]);
       setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
       arrives(10);
+      expect(armed(later)).toEqual([false]);
+      now.dispatchEvent(new Event("suspend"));
       expect(armed(later)).toEqual([true]);
+    });
+
+    it("a clip that came to rest before its cut still holds the later cut back", async () => {
+      const { now, later, arrives } = await playingWithALaterCut();
+      window.__player?.pause();
+      setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+      now.dispatchEvent(new Event("suspend"));
+      later.preload = "none";
+      window.__player?.play();
+      arrives(10);
+      expect(armed(later)).toEqual([false]);
     });
 
     it("four seconds before its cut a later clip loads, whatever the one on screen still lacks", async () => {
