@@ -426,3 +426,35 @@ it("ends a jump whose prepared frame went stale while its scenes load", async ()
   await vi.advanceTimersByTimeAsync(10_100);
   expect(commit).toHaveBeenCalledTimes(1);
 });
+
+// fails without the fix: one slow frame, and the rest of the drag did without prepared frames.
+it("asks for a frame again where a drag goes on after one that took too long", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const made = fixture();
+  const video = loadingVideo();
+  underTheNeedle(made, video);
+  void made.job.seek(1);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(made.pending).toHaveLength(1);
+  void made.job.seek(2);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(made.pending).toHaveLength(2);
+  made.pending[1]!.resolve(batch());
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(made.commit).toHaveBeenLastCalledWith(2);
+});
+
+// fails without the fix: each swap had another frame decoded, for a jump the provider had nothing for.
+it("asks once for a frame the provider does not have, however often the videos change", async () => {
+  const made = fixture();
+  void made.job.seek(1);
+  made.pending[0]!.resolve(null);
+  await Promise.resolve();
+  await Promise.resolve();
+  for (let swap = 0; swap < 5; swap++) {
+    underTheNeedle(made, loadingVideo());
+    made.job.followClips();
+  }
+  expect(made.pending).toHaveLength(1);
+});

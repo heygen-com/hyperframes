@@ -173,7 +173,7 @@ export function createPreviewSeek(host: SeekHost) {
     deadline?: ReturnType<typeof wallSetTimeout>;
     cap?: ReturnType<typeof wallSetTimeout>;
     expire: () => void;
-    framesTookTooLong?: boolean;
+    noFramesFor?: number;
     decoderRelease?: Promise<void> | null;
     force: () => void;
     follow: () => void;
@@ -511,7 +511,7 @@ export function createPreviewSeek(host: SeekHost) {
       if (!live()) return;
       if (request.native) check();
       else if (!nativePhase && !frame) {
-        request.framesTookTooLong = true;
+        request.noFramesFor = time;
         native();
       } else if (host.frames?.active?.()) {
         pending = null;
@@ -529,7 +529,7 @@ export function createPreviewSeek(host: SeekHost) {
     if (request.native) afterDecoderRelease(request, native);
     else if (
       recovery !== request &&
-      !request.framesTookTooLong &&
+      request.noFramesFor !== time &&
       host.frames &&
       needsPreparation(request.native)
     ) {
@@ -540,7 +540,10 @@ export function createPreviewSeek(host: SeekHost) {
             decoded?.release();
             return;
           }
-          if (!decoded) return native();
+          if (!decoded) {
+            request.noFramesFor = time;
+            return native();
+          }
           frame = decoded;
           preparing = false;
           check();
@@ -622,7 +625,9 @@ export function createPreviewSeek(host: SeekHost) {
       return seek(time, false, true);
     },
     refresh() {
-      if (pending || recovery) {
+      const request = pending ?? recovery;
+      if (request) {
+        request.noFramesFor = undefined;
         stopWaiting();
         run();
       }
