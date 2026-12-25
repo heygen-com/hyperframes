@@ -1,0 +1,11 @@
+Bigger capacitor, flatter DC. 🔋
+Full-wave bridge rectifier, 12 V peak, 50 Hz mains (100 Hz ripple), 100 Ω load, ideal diodes. Only the smoothing capacitor changes: 100 µF → 4,700 µF.
+
+• 100 µF → 5.6 V peak-to-peak ripple
+• 470 µF → 1.9 V
+• 4,700 µF → 0.24 V
+Rule of thumb for big C: ripple ≈ Vp / (f · R · C), with f = 100 Hz here. (Checked: the drawn curve equals a time-stepped simulation of the circuit to 0.4 mV; the rule of thumb gives 0.26 V at 4,700 µF.)
+
+Send this to the friend who thinks the capacitor just "removes the AC". 📲
+
+#powerelectronics #rectifier #capacitor #electricalengineering #engineeringstudent #MAEAcademy

@@ -1,0 +1,12 @@
+Same cutoff. Different noise. 〰️
+Butterworth low-pass, fc = 100 Hz in every case. The input is a 25 Hz signal plus 400, 600 and 800 Hz noise. Only the filter order changes: 1 → 4.
+
+• Order 1: the 400 Hz noise passes at × 0.24, the output is still fuzzy.
+• Order 2: × 0.062
+• Order 4: × 0.004, a clean sine. The 25 Hz signal keeps 97% (order 1) to 100% (order 4) of its amplitude.
+
+Same −3 dB point, but the stopband falls at 20 dB per decade per order: |H| = 1 / √(1 + (f/fc)^2n). (Checked: the drawn output equals a Runge-Kutta simulation of the filter. Output shown is steady state, so the phase lag of the higher orders is included.)
+
+Send this to the friend who picks the cutoff and forgets the order. 📲
+
+#filters #signalprocessing #lowpass #controlsystems #electricalengineering #engineeringstudent #MAEAcademy

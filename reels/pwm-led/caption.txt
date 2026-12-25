@@ -1,0 +1,13 @@
+Never less than 5 V. So why is it dim? 💡
+A 5 V supply drives an LED through a switch at a fixed 1 kHz. The duty cycle goes from 10% to 90%.
+
+The LED only ever gets 5 V (on) or 0 V (off), never anything in between. What the eye sees is the average: D × 5 V.
+• D = 10% → average 0.5 V → dim
+• D = 50% → 2.5 V → half
+• D = 90% → 4.5 V → almost full
+
+(Checked: the mean of the pulse train equals D × 5 V exactly for D = 0.1…0.9. Through a 50 ms eye/thermal low-pass the flicker is ≤ 0.03 V, which is why 1 kHz looks steady. Assumes the LED has a series resistor, so the on-current is fixed.)
+
+Send this to the friend who dims LEDs by lowering the voltage. 📲
+
+#pwm #embedded #arduino #electronics #electricalengineering #engineeringstudent #MAEAcademy

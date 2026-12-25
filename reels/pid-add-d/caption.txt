@@ -1,0 +1,13 @@
+Add one letter. Overshoot gone. 🎛️
+Plant 1/(s(s+1)), proportional gain Kp = 16, unit step. Then we add the D term (derivative on the measurement) and turn Kd from 0 to 8.
+
+Closed loop: y/r = Kp / (s² + (1 + Kd)s + Kp), so ωn = 4 rad/s and ζ = (1 + Kd)/8.
+• Kd = 0 → ζ = 0.125, overshoot 67.3 %
+• Kd = 3.5 → ζ = 0.56, overshoot 11.8 %
+• Kd = 7 → ζ = 1, overshoot 0
+
+P sets the speed, D adds the damping. (Checked: the closed form equals a Runge-Kutta simulation of the actual loop to 1e-14.)
+
+Send this to the friend who keeps cranking P and wonders why it rings. 📲
+
+#pid #controlsystems #controltheory #electricalengineering #mechatronics #engineeringstudent #MAEAcademy
