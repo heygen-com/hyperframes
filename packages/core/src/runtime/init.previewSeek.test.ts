@@ -1958,30 +1958,41 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     await playOverCut("loaded", CHROME);
   });
 
-  it("copies no picture in Chrome for an overlay the film already plays on without", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let nowMs = 1000;
-    vi.spyOn(performance, "now").mockImplementation(() => nowMs);
-    const { clips, rafs, decoded } = playerLoopFilm(CHROME, ([, , overlay]) => {
-      overlay!.video.setAttribute("data-start", "0");
-      overlay!.video.setAttribute("data-duration", "8");
-    });
-    const [old, next] = [clips[0]!, clips[1]!];
-    void window.__player!.seek(2.9);
-    old.land();
-    await vi.advanceTimersByTimeAsync(10_000);
-    window.__player!.play();
-    next.presentAt(0);
-    decoded.add(next.video);
-    for (let i = 0; i < 2000 && next.video.style.visibility !== "visible"; i++) {
-      nowMs += 16;
-      if (old.video.readyState < 4) old.land();
-      for (const cb of rafs.splice(0)) cb(nowMs);
-    }
-    expect(nowMs).toBeGreaterThan(9000);
-    expect(next.video.style.visibility).toBe("visible");
-    expect(pictureOf(old)).toBe(false);
-  });
+  it.each(["played through", "paused and played"])(
+    "copies no picture in Chrome for an overlay without data that is already on screen, %s",
+    async (way) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let nowMs = 1000;
+      vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+      const { clips, rafs, decoded } = playerLoopFilm(CHROME, ([, , overlay]) => {
+        overlay!.video.setAttribute("data-start", "0");
+        overlay!.video.setAttribute("data-duration", "8");
+      });
+      const [old, next] = [clips[0]!, clips[1]!];
+      void window.__player!.seek(2.9);
+      old.land();
+      await vi.advanceTimersByTimeAsync(10_000);
+      window.__player!.play();
+      next.presentAt(0);
+      decoded.add(next.video);
+      const playUntil = (done: () => boolean) => {
+        for (let i = 0; i < 2000 && !done(); i++) {
+          nowMs += 16;
+          if (old.video.readyState < 4) old.land();
+          for (const cb of rafs.splice(0)) cb(nowMs);
+        }
+      };
+      playUntil(() => window.__player!.getTime() > 2.95);
+      expect(nowMs).toBeGreaterThan(9000);
+      if (way === "paused and played") {
+        window.__player!.pause();
+        window.__player!.play();
+      }
+      playUntil(() => next.video.style.visibility === "visible");
+      expect(next.video.style.visibility).toBe("visible");
+      expect(pictureOf(old)).toBe(false);
+    },
+  );
 
   it("keeps the old picture in Chrome when the new clip reports data it has not decoded", async () => {
     await playOverCut("not decoded", CHROME);
