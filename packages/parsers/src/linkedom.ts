@@ -351,6 +351,19 @@ const isPage = (document: Document) =>
 const isSettled = ({ children: [head, body] }: Element) =>
   head?.localName === "head" && body?.localName === "body";
 
+// Nothing stands in the wrong place, so the page keeps its line breaks where they are.
+const lacksOnlyTags = (html: Element, head: Element, body: Element) =>
+  !(head.parentNode && body.parentNode) &&
+  Array.from(head.childNodes).every(goesInHead) &&
+  Array.from(html.childNodes).every(
+    (node) => node === head || node === body || isBetweenTags(node),
+  );
+
+function addMissingTags(html: Element, head: Element, body: Element): void {
+  if (!head.parentNode) html.prepend(head);
+  if (!body.parentNode) head.after(body);
+}
+
 /** linkedom takes <head> only as the page's first element and <body> only right after it. Otherwise reading
  * document.body puts an empty pair inside whatever stands first, often the composition root, and a save keeps it. */
 function settleHeadAndBody(document: Document): void {
@@ -359,6 +372,7 @@ function settleHeadAndBody(document: Document): void {
   if (isSettled(html) || childrenNamed(html, "frameset").length) return;
   const [head = document.createElement("head"), ...ignored] = childrenNamed(html, "head");
   const [body = document.createElement("body")] = childrenNamed(html, "body");
+  if (lacksOnlyTags(html, head, body)) return addMissingTags(html, head, body);
   const nodes = Array.from(html.childNodes).flatMap((node) =>
     node === head || ignored.includes(node as Element) ? Array.from(node.childNodes) : [node],
   );

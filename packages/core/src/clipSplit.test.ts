@@ -22,6 +22,25 @@ function split(html: string, hfId: string, at: number): string {
 }
 
 describe("splitting a clip", () => {
+  const ROOT = `<div id="root" data-composition-id="main" data-duration="4"><p id="a" data-start="0" data-duration="4">x</p></div>`;
+  it.each([
+    ["no tags at all", ROOT],
+    ["only a head", `<head><title>t</title></head>${ROOT}`],
+    ["only a meta", `<meta charset="utf-8">${ROOT}`],
+    ["a doctype", `<!DOCTYPE html>${ROOT}`],
+    ["a body without a head", `<html><body>${ROOT}</body></html>`],
+  ])("adds no empty head or body to a page with %s", (_, page) => {
+    const { document } = parseHTML(page);
+    const written = (html: string) => html.match(/<(?:head|body)>/g)?.length ?? 0;
+    const before = written(document.toString());
+    const plan = planSplit(document.getElementById("a")!, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    const saved = document.toString();
+    expect(written(saved)).toBe(before);
+    expect(parseHTML(saved).document.querySelectorAll("#root > p[data-hf-id]")).toHaveLength(2);
+  });
+
   it("leaves no duplicate id inside the right half", () => {
     const html = split(
       stage(
