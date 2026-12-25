@@ -207,6 +207,7 @@ interface Session {
   element: Editable;
   port: MessagePort;
   original: string;
+  before: Element;
   outline: string;
   outlineOffset: string;
   caretColor: string;
@@ -256,8 +257,8 @@ function selectionIn(element: Element): TextEditSelection | null {
   };
 }
 
-function keptMarkup(element: Editable): string | null {
-  sanitizeRichTextChildren(element);
+function keptMarkup({ element, before }: Session): string | null {
+  sanitizeRichTextChildren(element, before);
   const html = element.innerHTML;
   return isTextMarkup(html) ? html : null;
 }
@@ -269,7 +270,7 @@ function close(keep: boolean): { html: string | null; previous: string } | null 
   open.stop();
   const { element } = open;
   openTextEdits.delete(element);
-  const html = keep ? keptMarkup(element) : null;
+  const html = keep ? keptMarkup(open) : null;
   if (html === null || !element.isConnected) element.innerHTML = open.original;
   element.removeAttribute("contenteditable");
   element.style.outline = open.outline;
@@ -446,6 +447,7 @@ function start(
     element: editable,
     port,
     original: editable.innerHTML,
+    before: editable.cloneNode(true) as Element,
     outline: editable.style.outline,
     outlineOffset: editable.style.outlineOffset,
     caretColor: editable.style.caretColor,

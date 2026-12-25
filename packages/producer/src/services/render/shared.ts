@@ -354,8 +354,9 @@ export function reportFrameProgress(
 
 const lastFilmWalkReportAt = new WeakMap<RenderJob, number>();
 const FILM_WALKS = {
-  volume: { stage: "Reading volume changes", from: 5, to: 8 },
-  videos: { stage: "Finding videos on screen", from: 8, to: 10 },
+  volume: { stage: "Reading volume changes", from: 5, to: 7 },
+  videos: { stage: "Finding videos on screen", from: 7, to: 9 },
+  boxes: { stage: "Measuring videos", from: 9, to: 10 },
 } as const;
 
 /** How far the page has been taken through the film to look for one thing, 5% to 10%. */
@@ -423,6 +424,26 @@ export function reportStageFramesProgress(
     copied === total,
     { code: "extract_video" },
     "preprocessing",
+  );
+}
+
+const lastMoveReportAt = new WeakMap<RenderJob, number>();
+
+/** After capture: the workers' frames brought into one folder. */
+export function reportFramesMoved(
+  job: RenderJob,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  reportThrottled(
+    lastMoveReportAt,
+    job,
+    `Collecting frame ${done}/${total}`,
+    70,
+    onProgress,
+    done === total,
+    { code: "capture", done: total, total },
   );
 }
 

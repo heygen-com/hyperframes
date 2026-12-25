@@ -1,4 +1,4 @@
-import { closeSync, constants, mkdirSync, openSync, writeSync } from "node:fs";
+import { appendFileSync, constants, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
@@ -54,6 +54,7 @@ export interface HistoryLog {
   entries: HistoryEntry[];
   pins: Set<string>;
   keepsLedger?: boolean;
+  endsInHalfLine?: boolean;
   baselineLines?: number;
 }
 
@@ -88,6 +89,7 @@ export async function readLog(
     if (record) applyRecord(log, record);
     else if (line && index < lines.length - 1) onUnreadable(index + 1);
   });
+  log.endsInHalfLine = lines.at(-1) !== "";
   return log;
 }
 
@@ -96,27 +98,26 @@ function applyRecord(log: HistoryLog, record: LogRecord): void {
     log.baselineLines = (log.baselineLines ?? 0) + 1;
     log.baseline = new Map(Object.entries(record.files));
     log.keepsLedger = record.keepsLedger === true;
-  } else if (record.type === "entry") log.entries.push(record.entry);
-  else if (record.pinned) log.pins.add(record.id);
+  } else if (record.type === "entry") {
+    const retriedAfterDiskError = log.entries.at(-1)?.id === record.entry.id;
+    if (!retriedAfterDiskError) log.entries.push(record.entry);
+  } else if (record.pinned) log.pins.add(record.id);
   else log.pins.delete(record.id);
 }
 
 /** Appends `record`, already applied to `log`; a log file that is gone is written whole, so a restart replays it. */
 export function saveRecord(file: string, log: HistoryLog, record: LogRecord): void {
-  let fd: number;
   try {
-    // No O_CREAT: an append never creates a log that would lack its baseline.
-    fd = openSync(file, constants.O_WRONLY | constants.O_APPEND);
+    // No O_CREAT: an append never creates a log that would lack its baseline. The types know only named flags.
+    const flag = (constants.O_WRONLY | constants.O_APPEND) as unknown as string;
+    appendFileSync(file, `${log.endsInHalfLine ? "\n" : ""}${JSON.stringify(record)}\n`, { flag });
+    log.endsInHalfLine = false;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return writeLog(file, log);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
+    log.endsInHalfLine = true;
+    throw error;
   }
-  try {
-    writeSync(fd, `${JSON.stringify(record)}\n`);
-    if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
-  } finally {
-    closeSync(fd);
-  }
+  if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
 }
 
 export function baselineRecord(log: HistoryLog): LogRecord {
@@ -135,6 +136,7 @@ export function writeLog(file: string, log: HistoryLog): void {
   ];
   mkdirSync(dirname(file), { recursive: true });
   replaceFileAtomically(file, records.map((r) => `${JSON.stringify(r)}\n`).join(""), 0o644);
+  log.endsInHalfLine = false;
   log.baselineLines = 1;
 }
 

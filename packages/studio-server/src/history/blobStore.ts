@@ -22,6 +22,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { atomicTempPath, refuseReadOnly } from "@hyperframes/core/atomic-file";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { isWindowsHold, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { stopServingAndClose } from "../helpers/servedFiles.js";
 import { assertLandedIn, assertStillWithin, folderWithin } from "./containedPath.js";
@@ -90,6 +91,27 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
     onBytes?.(chunk.byteLength);
   }
   return hash.digest("hex");
+}
+
+const STRETCH_BYTES = 8 * 1024 ** 2;
+
+export async function hashInStretches(
+  path: string,
+  restWithFileClosed: () => Promise<void>,
+): Promise<string | null> {
+  const first = await stat(path, { bigint: true });
+  const isSame = async () => {
+    const now = await stat(path, { bigint: true });
+    return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
+  };
+  const hash = createHash("sha256");
+  for (let start = 0; start < first.size; start += STRETCH_BYTES) {
+    await restWithFileClosed();
+    if (!(await isSame())) return null;
+    const stretch = createReadStream(path, { start, end: start + STRETCH_BYTES - 1 });
+    for await (const chunk of stretch) hash.update(chunk);
+  }
+  return (await isSame()) ? hash.digest("hex") : null;
 }
 
 async function hashUnlessMoved(

@@ -18,8 +18,8 @@ import type { CheckFinding } from "./checkTypes.js";
 import { isRemoteMediaSrc, mediaPath, type ProjectMedia } from "./projectMedia.js";
 
 export interface AudioCheckDependencies {
-  /** Render's own media-type rule for a mixed clip; `null` when the file does not probe. */
-  renderAccepts(path: string): Promise<boolean | null>;
+  /** Render's own media-type rule; "silent" for a video without a sound track, `null` when the file does not probe. */
+  renderAccepts(path: string): Promise<boolean | "silent" | null>;
   probeAudio(path: string): Promise<AudioMetadata>;
   videoHasAudio(path: string): Promise<boolean>;
   /** Whether `seconds` of the file from `from` are silent all through. */
@@ -39,8 +39,8 @@ const DEFAULT_DEPENDENCIES: AudioCheckDependencies = {
   async renderAccepts(path) {
     const profile = await probeMediaProfile(path).catch(() => null);
     if (!profile) return null;
-    const { mediaProfileMatchesElementType } = await loadProducer();
-    return mediaProfileMatchesElementType("audio", profile);
+    const { mediaProfileMatchesElementType, playsPictureOnly } = await loadProducer();
+    return playsPictureOnly(profile) ? "silent" : mediaProfileMatchesElementType("audio", profile);
   },
   probeAudio: (path) => extractAudioMetadata(path),
   videoHasAudio: async (path) => (await extractMediaMetadata(path)).hasAudio,
@@ -90,7 +90,7 @@ async function silentPart(
 }
 
 function oncePerFile(dependencies: AudioCheckDependencies): AudioCheckDependencies {
-  const accepted = new Map<string, Promise<boolean | null>>();
+  const accepted = new Map<string, ReturnType<AudioCheckDependencies["renderAccepts"]>>();
   const probed = new Map<string, Promise<AudioMetadata>>();
   const once = <T>(cache: Map<string, Promise<T>>, path: string, ask: () => Promise<T>) => {
     const known = cache.get(path) ?? ask();
@@ -186,7 +186,16 @@ async function clipProblem(
   clip: AudioElement,
   dependencies: AudioCheckDependencies,
 ): Promise<ClipProblem | null> {
-  if ((await dependencies.renderAccepts(path)) === false) return rejected(clip);
+  const accepted = await dependencies.renderAccepts(path);
+  if (accepted === false) return rejected(clip);
+  if (accepted === "silent") {
+    return {
+      code: "audio_clip_silent",
+      severity: "warning",
+      message: `${clip.src} has no audio track, so this clip plays nothing.`,
+      fixHint: fixSource(clip),
+    };
+  }
   let probed: AudioMetadata;
   try {
     probed = await dependencies.probeAudio(path);
@@ -217,7 +226,7 @@ function rejected(clip: AudioElement): ClipProblem {
   return {
     code: "audio_source_rejected",
     severity: "error",
-    message: `${clip.src} has no audio track, so render stops before it starts.`,
+    message: `${clip.src} has no sound that render can read, so render stops before it starts.`,
     fixHint: fixSource(clip),
   };
 }
@@ -233,7 +242,7 @@ function unreadable(clip: AudioElement, error: unknown): ClipProblem {
 
 function fixSource(clip: AudioElement): string {
   return clip.type === "video"
-    ? 'Remove data-has-audio="true" from the video, or point it at a file with an audio track.'
+    ? "Add muted to the video, or point it at a file with an audio track."
     : "Point src at a file with an audio track, or re-export this one.";
 }
 

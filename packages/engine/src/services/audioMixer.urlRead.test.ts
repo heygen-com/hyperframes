@@ -205,73 +205,79 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
     expect(result.success).toBe(true);
   });
 
-  it("reads a video's audio sidecar and mixes exactly the audio the video itself gives", async () => {
-    const take = makeMedia("take.mp4", [
-      ...["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=15:duration=15"],
-      ...["-f", "lavfi", "-i", "anoisesrc=d=15:c=pink:r=48000:seed=7:amplitude=0.4"],
-      ...["-c:v", "mjpeg", "-q:v", "1", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"],
-    ]);
-    const sidecar = makeMedia("take.audio.m4a", [
-      ...["-i", join(dir, "take.mp4"), "-map", "0:a:0", "-vn", "-c:a", "copy"],
-      ...["-movflags", "+faststart", "-f", "mp4"],
-    ]);
-    const clip = {
-      start: 0,
-      end: 6,
-      mediaStart: 2.37,
-      layer: 0,
-      volume: 1,
-      type: "video" as const,
-    };
-    const mix = (
-      urls: Map<string, string>,
-      sidecars: Map<string, string> | undefined,
-      name: string,
-    ) => {
-      const run = processCompositionAudio(
-        [{ id: "take-audio", src: "takes/take.mp4", ...clip }],
-        join(dir, "project"),
-        join(dir, `work-${name}`),
-        join(dir, `${name}.m4a`),
-        clip.end,
-        abort.signal,
-        {
-          urlByAbsentLocalPath: urls,
-          audioSidecarUrlByLocalPath: sidecars,
-          keepEncoderInputAt: join(dir, `${name}.wav`),
-        },
-      );
-      mixing = run;
-      return run;
-    };
+  it.each([
+    { codec: "aac", mediaStart: 2.37 },
+    { codec: "libopus", mediaStart: 0 },
+  ])(
+    "reads a video's $codec sidecar and mixes exactly the audio the video itself gives",
+    async ({ codec, mediaStart }) => {
+      const take = makeMedia("take.mp4", [
+        ...["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=15:duration=15"],
+        ...["-f", "lavfi", "-i", "anoisesrc=d=15:c=pink:r=48000:seed=7:amplitude=0.4"],
+        ...["-c:v", "mjpeg", "-q:v", "1", "-c:a", codec, "-b:a", "128k", "-movflags", "+faststart"],
+      ]);
+      const sidecar = makeMedia("take.audio.m4a", [
+        ...["-i", join(dir, "take.mp4"), "-map", "0:a:0", "-vn", "-c:a", "copy"],
+        ...["-movflags", "+faststart", "-f", "mp4"],
+      ]);
+      const clip = {
+        start: 0,
+        end: 6,
+        mediaStart,
+        layer: 0,
+        volume: 1,
+        type: "video" as const,
+      };
+      const mix = (
+        urls: Map<string, string>,
+        sidecars: Map<string, string> | undefined,
+        name: string,
+      ) => {
+        const run = processCompositionAudio(
+          [{ id: "take-audio", src: "takes/take.mp4", ...clip }],
+          join(dir, "project"),
+          join(dir, `work-${name}`),
+          join(dir, `${name}.m4a`),
+          clip.end,
+          abort.signal,
+          {
+            urlByAbsentLocalPath: urls,
+            audioSidecarUrlByLocalPath: sidecars,
+            keepEncoderInputAt: join(dir, `${name}.wav`),
+          },
+        );
+        mixing = run;
+        return run;
+      };
 
-    const local = join(dir, "project", "takes", "take.mp4");
-    mkdirSync(join(dir, "project", "takes"), { recursive: true });
-    writeFileSync(local, take);
-    expect((await mix(new Map(), undefined, "local")).success).toBe(true);
-    rmSync(local);
+      const local = join(dir, "project", "takes", "take.mp4");
+      mkdirSync(join(dir, "project", "takes"), { recursive: true });
+      writeFileSync(local, take);
+      expect((await mix(new Map(), undefined, "local")).success).toBe(true);
+      rmSync(local);
 
-    const takeServed = { bytes: 0 };
-    server = await serve(take, undefined, takeServed);
-    const sidecarServer = await serve(sidecar);
-    try {
-      const takeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/take.mp4`;
-      const sidecarUrl = `http://127.0.0.1:${(sidecarServer.address() as AddressInfo).port}/take.m4a`;
-      const remote = await mix(
-        new Map([[local, takeUrl]]),
-        new Map([[local, sidecarUrl]]),
-        "remote",
-      );
+      const takeServed = { bytes: 0 };
+      server = await serve(take, undefined, takeServed);
+      const sidecarServer = await serve(sidecar);
+      try {
+        const takeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/take.mp4`;
+        const sidecarUrl = `http://127.0.0.1:${(sidecarServer.address() as AddressInfo).port}/take.m4a`;
+        const remote = await mix(
+          new Map([[local, takeUrl]]),
+          new Map([[local, sidecarUrl]]),
+          "remote",
+        );
 
-      expect(remote.success).toBe(true);
-      expect(
-        readFileSync(join(dir, "remote.wav")).equals(readFileSync(join(dir, "local.wav"))),
-      ).toBe(true);
-      expect(takeServed.bytes).toBeLessThan(take.length / 4);
-    } finally {
-      await new Promise((resolve) => sidecarServer.close(resolve));
-    }
-  });
+        expect(remote.success).toBe(true);
+        expect(
+          readFileSync(join(dir, "remote.wav")).equals(readFileSync(join(dir, "local.wav"))),
+        ).toBe(true);
+        expect(takeServed.bytes).toBeLessThan(take.length / 4);
+      } finally {
+        await new Promise((resolve) => sidecarServer.close(resolve));
+      }
+    },
+  );
 
   // A clip with no length makes the mixer probe its source first.
   const probeFirst = (src: string, urls = new Map<string, string>()) => {

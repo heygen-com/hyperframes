@@ -51,6 +51,7 @@ import {
 } from "@hyperframes/core";
 import { resolveReferencedStart, type RefResolverEl } from "./referenceResolver.js";
 import { isKnownInactiveTimelineWindow } from "./mediaTimelineWindow.js";
+import { FfprobeInterruptedError } from "../utils/ffprobeInterruption.js";
 import {
   extractFinalVideoFrameTimestamp,
   extractMediaMetadata,
@@ -87,6 +88,8 @@ import {
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
 import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
+import { SourceReadDroppedError } from "../utils/droppedSourceRead.js";
+import { sourceRetriesSpent } from "../utils/sourceEtags.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -288,6 +291,7 @@ export interface DeferredFrameRange {
   startTime: number;
   durationSeconds: number;
   format: "jpg" | "png";
+  toneMapFrom?: ToneMapFrameColour;
 }
 
 export interface ExtractionOptions {
@@ -298,6 +302,7 @@ export interface ExtractionOptions {
   format?: VideoFrameFormat;
   sdrToHdrTransfer?: HdrTransfer;
   toneMapHdrToSdr?: boolean;
+  toneMapFrom?: ToneMapFrameColour;
   /** Extract exactly one frame at `startTime`. Used only after ffprobe has
    *  resolved the actual final decoded-frame timestamp for a held tail. */
   finalFrameOnly?: boolean;
@@ -698,6 +703,22 @@ export function classifyVideoExtractionError(error: unknown): VideoSourceExtract
       diagnostic,
     );
   }
+  if (error instanceof SourceReadDroppedError) {
+    return new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      diagnostic,
+    );
+  }
+  if (error instanceof FfprobeInterruptedError) {
+    return new VideoSourceExtractionError(
+      "external_interruption",
+      true,
+      "Video inspection was interrupted by the machine",
+      diagnostic,
+    );
+  }
   if (error instanceof NotMediaPayloadError) {
     return new VideoSourceExtractionError(
       "invalid_media",
@@ -838,7 +859,8 @@ export async function runVideoExtractionWithRetry<T>(
       if (
         classified.kind === "cancelled" ||
         !classified.retryable ||
-        retries >= maxTransientRetries
+        retries >= maxTransientRetries ||
+        sourceRetriesSpent()
       ) {
         throw classified;
       }
@@ -1156,6 +1178,7 @@ const exitedFailing = (result: RunFfmpegResult): boolean =>
   result.terminationReason === "exit" &&
   !result.success &&
   !result.failureReason &&
+  !result.sourceReadDropped &&
   !DISK_FULL.test(result.stderr);
 
 interface ExtractionRun {
@@ -1315,7 +1338,7 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       terminationReason: "abort",
     };
   }
-  return ran[ran.length - 1]!;
+  return ran.find((r) => r.sourceReadDropped) ?? ran[ran.length - 1]!;
 }
 
 export async function extractVideoFramesRange(
@@ -1382,7 +1405,7 @@ function videoFilterChain(
     );
   }
   if (toneMapFrom) {
-    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
+    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom, undefined, 1));
   }
   const halved =
     format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
@@ -1680,7 +1703,7 @@ async function extractVideoFramesRangeUnredacted(
         ];
 
   const frameColour = toneMappedToSdr
-    ? await readFirstFrameColour(videoPath, metadata.videoCodec)
+    ? (options.toneMapFrom ?? (await readFirstFrameColour(videoPath, metadata.videoCodec)))
     : undefined;
   const filtersFor = videoFilterChain({
     metadata,
@@ -1780,6 +1803,15 @@ async function extractVideoFramesRangeUnredacted(
   if (exitedFailing(processResult) && hwaccelWasOptional) {
     options.onProgress?.({ planned: framesReported });
     processResult = await extract([], readsAgain);
+  }
+  if (processResult.sourceReadDropped && processResult.terminationReason !== "abort") {
+    throw new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      `FFmpeg could not read the linked file: ${processResult.stderr.slice(-500)}`,
+      ffmpegReasonFrom(processResult.stderr, [videoPath, basename(videoPath), videoOutputDir]),
+    );
   }
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
@@ -2222,19 +2254,11 @@ export async function resolveFinalFrameExtractionWindow(
 ): Promise<TimelineExtractionWindow> {
   if (!window.ensureFinalFrame) return window;
   const playableDuration = resolvePlayableVideoDuration(metadata);
-  const videoStreamLead = metadata.videoStreamLeadSeconds ?? 0;
   const lastInstantTheBrowserPlays = playableDuration - FINAL_FRAME_LOGICAL_DURATION_SECONDS;
   const finalFrameTimestamp = Math.min(
     lastInstantTheBrowserPlays,
     videoStartOnMediaTimeline(metadata) +
-      (await extractFinalVideoFrameTimestamp(
-        videoPath,
-        {
-          videoStreamDurationSeconds: playableDuration - videoStreamLead,
-          videoStreamStartSeconds: metadata.videoStreamStartSeconds,
-        },
-        signal,
-      )),
+      (await extractFinalVideoFrameTimestamp(videoPath, metadata, signal)),
   );
   if (window.mediaStart < finalFrameTimestamp - 1e-9) return window;
 
@@ -3024,7 +3048,7 @@ export async function extractAllVideoFrames(
     if (
       work.finalFrameOnly ||
       work.sdrToHdrTransfer !== undefined ||
-      work.hdrToSdrTransformKey !== undefined
+      work.hdrToSdrTransformKey === HDR_TO_SDR_VIDEOTOOLBOX_TRANSFORM_KEY
     ) {
       return null;
     }
@@ -3044,7 +3068,11 @@ export async function extractAllVideoFrames(
     const isTooShort = (totalFrames: number) =>
       totalFrames < Math.min(expectedFrames, framesToSourceEnd) - 1 ||
       totalFrames <= expectedFrames * 0.6;
-    const deferred = (totalFrames: number): ExtractedFrames => {
+    const deferred = async (totalFrames: number): Promise<ExtractedFrames> => {
+      const toneMapFrom =
+        work.hdrToSdrTransformKey === undefined
+          ? undefined
+          : await readFirstFrameColour(work.videoPath, work.metadata.videoCodec);
       const outputDir = join(options.outputDir, mediaIdPathSegment(work.video.id));
       mkdirSync(outputDir, { recursive: true });
       return {
@@ -3060,6 +3088,7 @@ export async function extractAllVideoFrames(
           startTime: work.extractionMediaStart,
           durationSeconds: work.videoDuration,
           format: work.format,
+          ...(toneMapFrom && { toneMapFrom }),
         },
       };
     };
@@ -3103,6 +3132,7 @@ export async function extractAllVideoFrames(
         work.videoDuration,
         {
           ...scopedExtractionOptions(work),
+          toneMapHdrToSdr: false,
           frameRanges: [{ firstFrame: firstTailFrame, frames: tailFrames }],
           tailProbe: true,
         },

@@ -259,7 +259,7 @@ npx hyperframes init my-video --tailwind
 
 | Flag                | Description                                                                                                                                                                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list.                                                                                                                                                                                     |
+| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list. Takes a name, not a path.                                                                                                                                                           |
 | `--resolution`      | Canvas preset: `landscape` (1920×1080), `portrait` (1080×1920), `landscape-4k` (3840×2160), `portrait-4k` (2160×3840), `square` (1080×1080), `square-4k` (2160×2160), `landscape-1440p` (2560×1440), `portrait-1440p` (1440×2560), `square-1440p` (1440×1440). Aliases: `1080p`, `4k`, `uhd`, `1440p`, `qhd`, `1080p-square`, `square-1080p`, `4k-square`, `1440p-portrait`, `1440p-square`. Default: keep template dimensions. |
 | `--video, -v`       | Path to a video file (MP4, WebM, MOV)                                                                                                                                                                                                                                                |
 | `--audio, -a`       | Path to an audio file (MP3, WAV, M4A)                                                                                                                                                                                                                                                |
@@ -1488,6 +1488,9 @@ npx hyperframes publish --space <space-id>
 content — so it keeps working after the CLI exits. No local server stays alive,
 and no tunnel is opened.
 
+Common photo and video formats are published without the location most cameras
+store in them. Your files on disk keep it.
+
 You can publish while signed out. The printed URL then carries a claim token:
 whoever opens it on `hyperframes.studio` can sign in, claim the project, and keep
 editing in the web app.
@@ -1682,7 +1685,8 @@ no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is l
 
 Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
 headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
-`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. A warm
+`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. No command
+then leaves a process behind that reads large new videos for the project's history, either. A warm
 process already running still ends after its 5 idle minutes.
 
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
@@ -1822,9 +1826,9 @@ stops the browser pass, and remote sources are not probed.
 | Code                           | Severity | Triggers when                                                                                                | Fix                                                                                          |
 | ------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | `audio_source_unreadable`      | error    | The file cannot be read as audio, so the render's mix fails and the render stops.                            | Point `src` at a file with an audio track, or re-export it.                                  |
-| `audio_source_rejected`        | error    | The file has no audio track, so render stops before it starts.                                               | Point `src` at a file with audio, or remove `data-has-audio="true"` from a `<video>`.        |
+| `audio_source_rejected`        | error    | An image, or a sound track ffmpeg cannot decode, so render stops before it starts.                           | Point `src` at a file with audio, or add `muted` to a `<video>`.                             |
 | `audio_starts_past_source_end` | warning  | `data-media-start` is at or past the file's length, so the clip plays nothing.                               | Lower `data-media-start` below the file's length.                                            |
-| `audio_clip_silent`            | warning  | The file is silent for the whole part the clip plays.                                                        | Check the file has sound there, or move `data-media-start` to where it does.                 |
+| `audio_clip_silent`            | warning  | The file is a video with no audio track, or is silent for the whole part the clip plays.                     | Check the file has sound there, or move `data-media-start` to where it does.                 |
 | `audio_none`                   | info     | No clip plays audio and no unmuted `<video>` has an audio track.                                             | Nothing for a silent film; otherwise add the `<audio>`.                                      |
 | `audio_check_unavailable`      | info     | The audio check itself failed, and the message says why, so the clips were not checked.                      | Re-run; if it repeats, run `hyperframes doctor`.                                             |
 | `audio_src_not_found`          | error    | An `<audio src>` names a file that is not in the project, so the render is silent. Reported by `lint`.        | Add the file or fix the path.                                                                |
@@ -1834,6 +1838,10 @@ runs at most once per file; whether a `<video>` has sound is probed on each use.
 The check runs alongside the browser pass, up to four files at a time. A clip
 longer than 3 s is first sampled at three 1-second spots and decoded in full
 only if all three are silent.
+
+Two texts do not overlap where a frame-sized scene with an opaque background colour or
+gradient hides one of them, as when it slides over the last scene. A crossfade still
+counts: both texts show.
 
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
@@ -2458,6 +2466,9 @@ npx hyperframes render --format hls --output stream
 
 npx hyperframes render --output output.mp4 --fps 60 --quality high
 npx hyperframes render --gpu --output gpu.mp4
+
+# Keep a long render running after this command exits
+npx hyperframes render --background --output output.mp4
 ```
 
 The flags that come up most:
@@ -2474,6 +2485,7 @@ The flags that come up most:
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
 | `--batch`           | —                             | Render one output per variables row, from a JSON array or a `{ "rows": [...] }` object                                                             |
+| `--background`      | off                           | Return within a few seconds and keep the render running, or waiting its turn behind another. See [Background renders](#background-renders).        |
 | `--json`            | off                           | With `--batch`, print one final JSON result document instead of progress                                                                            |
 
 Quality and file size:
@@ -2625,6 +2637,49 @@ cloud credentials and API keys, stay with the CLI. If your Chrome needs a
 variable that is not passed through, list its name in
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH`, separated by commas, for example
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH=KRB5CCNAME,RADV_PERFTEST`.
+
+#### Background renders
+
+A render stops when the process that started it exits, such as an agent's shell
+or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
+is the way to keep it running: the command watches the render for up to 3
+seconds, prints its process id, the file it writes, its log file and the command
+that stops it, then returns. By then the render may still be waiting for another
+one to finish. A render that fails in those seconds fails the command with the
+same exit code and the last lines of its log. After that, read the log: it ends
+with the result or the reason for the failure, unless the render was killed
+outright or run with `--quiet`.
+
+```bash
+npx hyperframes render --background --output output.mp4
+# Rendering in the background (process 4321).
+# Output: /path/to/project/output.mp4
+# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z-4320.log
+# Stop it with: kill 4321
+```
+
+Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
+`taskkill /PID <pid> /T /F`. Ctrl+C before the command returns stops the render
+too, and the command exits 130. With `--json` the command prints
+`{ "ok": true, "background": true, "pid": 4321, "outputPath": "...", "logPath": "...", "finished": false }`;
+`finished` is `true` when the render was already done. `--background` cannot be
+combined with `--docker`, or with variables read from stdin.
+
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone. The render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
+
+With `--batch` (a regular file, not a pipe) the command prints the path of the
+batch's `manifest.json` instead of an output file (`manifestPath` with `--json`).
+The render writes it when the batch starts and updates it as rows finish; until
+then the folder may hold an earlier batch's. Once the process has ended, read the
+results there: `--batch --json --background` does not print the final result
+document.
 
 #### When a render times out
 
@@ -3132,7 +3187,7 @@ In the EU, EEA, UK and Switzerland the source is `consent_required` until you ru
 The first run only shows the telemetry notice and sends nothing, and it makes
 no update or skills checks either. `media-use` follows the same rule. Events start
 on the next run, unless you turned telemetry off in between. In the EU, EEA, UK and
-Switzerland, told apart by the system time zone, nothing is sent until you run
+Switzerland, told apart by the system time zone (a computer set to UTC counts as inside), nothing is sent until you run
 `telemetry enable`, and the notice says so once; `HYPERFRAMES_TELEMETRY_REGION=consent`
 or `=other` sets the region yourself. [Privacy and telemetry](/privacy) has the summary. A machine that
 does not keep its settings folder between runs (a fresh container per job, for

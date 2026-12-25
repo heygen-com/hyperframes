@@ -62,6 +62,7 @@ export const ENGINE_CONFIG_ROLES = {
   frameDataUriCacheBytesLimitMb: "host",
   extractCacheDir: "host",
   extractCacheMaxBytes: "host",
+  fileNamesInErrors: "host",
   verifyRuntime: "host",
   streamingEncodeAutoDisabledOnWin32Compound: "host",
   allowNoWebGlFallback: "host",

@@ -81,15 +81,7 @@ async function straightReadEndsAt(
 }
 
 async function finalFrameSecondsOf(entry: ExtractedFrames, signal?: AbortSignal): Promise<number> {
-  const streamLead = entry.metadata.videoStreamLeadSeconds ?? 0;
-  const finalFrame = await extractFinalVideoFrameTimestamp(
-    entry.srcPath,
-    {
-      videoStreamDurationSeconds: resolvePlayableVideoDuration(entry.metadata) - streamLead,
-      videoStreamStartSeconds: entry.metadata.videoStreamStartSeconds,
-    },
-    signal,
-  );
+  const finalFrame = await extractFinalVideoFrameTimestamp(entry.srcPath, entry.metadata, signal);
   return videoStartOnMediaTimeline(entry.metadata) + finalFrame;
 }
 

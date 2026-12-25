@@ -66,6 +66,29 @@ describe.skipIf(!hasBrowser)("measureVideoShownBoxes in Chrome", () => {
     await page.close();
   });
 
+  it("measures a film whose seeks are slow in many short browser calls, with the same boxes", async () => {
+    const slowly = page1.replace(
+      "seek(t) {",
+      "seek(t) { for (const u = performance.now() + 150; performance.now() < u; );",
+    );
+    const ids = ["zoom", "late", "graded", "lane-clip", "natural", "missing"];
+    const times = Array.from({ length: 21 }, (_, n) => n / 20);
+    const [quick, slow] = [await open(page1, 2), await open(slowly, 2)];
+    let calls = 0;
+    const evaluate = slow.evaluate.bind(slow);
+    slow.evaluate = ((...call: Parameters<Page["evaluate"]>) => {
+      calls += 1;
+      return evaluate(...call);
+    }) as Page["evaluate"];
+
+    expect(await measureVideoShownBoxRanges(slow, ids, times)).toEqual(
+      await measureVideoShownBoxRanges(quick, ids, times),
+    );
+    expect(calls).toBeGreaterThan(2);
+    await quick.close();
+    await slow.close();
+  });
+
   it("shares of the frames measured on separate pages merge to what one pass measures", async () => {
     const ids = ["zoom", "late", "graded", "lane-clip", "natural", "missing"];
     const times = [0, 0.25, 0.5, 1];

@@ -201,6 +201,7 @@ export function useDomEditPersist({
         );
       }
       forceReloadSdkSession?.();
+      options?.onWritten?.(finalContent);
 
       if (!options?.skipRefresh) {
         reloadPreview();

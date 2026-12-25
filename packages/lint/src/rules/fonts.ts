@@ -76,7 +76,8 @@ function declaredFontFamilies(
 function normalizeUsedFontName(part: string): string | null {
   const name = part
     .trim()
-    .replace(/\s*!important\s*$/i, "")
+    .replace(/!important$/i, "")
+    .trim()
     .replace(/^['"]|['"]$/g, "")
     .trim()
     .toLowerCase();

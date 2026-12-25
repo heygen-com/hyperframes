@@ -26,7 +26,6 @@ describe("processTimelineMessage with an empty manifest", () => {
         setDuration: () => {},
         setCurrentTime: () => {},
         requestTimelineReady: () => {},
-        setIsPlaying: () => {},
         attachIframeShortcutListeners: () => {},
         applyPreviewAudioState: () => {},
       }));
@@ -59,7 +58,6 @@ function emptyRootPreview(src: string, compositionId: string) {
       setDuration: () => {},
       setCurrentTime: () => {},
       requestTimelineReady: () => {},
-      setIsPlaying: () => {},
       attachIframeShortcutListeners: () => {},
       applyPreviewAudioState: () => {},
     }));

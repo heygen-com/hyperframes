@@ -8,7 +8,6 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buttonSizes, buttonVariants } from "./ui";
-import { useDockLayoutStore } from "./dock/dockLayoutStore";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { shouldIgnorePlaybackShortcutTarget } from "../player/lib/playbackShortcuts";
 
@@ -21,6 +20,7 @@ const editHistory = {
   redoLabel: undefined as string | undefined,
 };
 const renderQueue = { isRendering: false, ffmpegMissing: false };
+const setRightCollapsed = vi.fn();
 
 vi.mock("../contexts/StudioContext", () => ({
   useStudioShellContext: () => ({
@@ -35,7 +35,7 @@ vi.mock("../contexts/StudioContext", () => ({
 vi.mock("../contexts/PanelLayoutContext", () => ({
   usePanelLayoutContext: () => ({
     rightCollapsed: false,
-    setRightCollapsed: vi.fn(),
+    setRightCollapsed,
     setRightPanelTab: vi.fn(),
   }),
 }));
@@ -170,13 +170,12 @@ it("shows Inspector pressed and filled only when on", () => {
 });
 
 it.each([
-  { pressed: true, hidden: true },
-  { pressed: false, hidden: false },
-])("remembers the right side as hidden: $hidden after a click on Inspector", (state) => {
-  useDockLayoutStore.getState().leaveRightHidden(!state.hidden);
-  const host = mount({ inspectorPanelActive: state.pressed });
+  { active: true, collapsed: true },
+  { active: false, collapsed: false },
+])("asks for the right side collapsed: $collapsed after a click on Inspector", (state) => {
+  const host = mount({ inspectorPanelActive: state.active });
   act(() => query(host, '[aria-label="Inspector"]').click());
-  expect(useDockLayoutStore.getState().personHidRight).toBe(state.hidden);
+  expect(setRightCollapsed).toHaveBeenLastCalledWith(state.collapsed);
 });
 
 it("keeps Capture a real download link rather than a button", () => {

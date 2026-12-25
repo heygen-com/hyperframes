@@ -154,6 +154,7 @@ export {
 export { forcePreservedDrawingBuffer } from "./services/drawElementService.js";
 export {
   createCaptureSession,
+  createStaticVerificationPage,
   initializeSession,
   closeCaptureSession,
   captureFrame,
@@ -191,6 +192,8 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { ownerFilesOf, RENDER_FOLDERS, withOwnerFiles } from "./services/ownerFiles.js";
+export { pageText, urlsIn } from "./utils/withoutFileNames.js";
 export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
@@ -477,6 +480,7 @@ export {
   type KeyframeAnalysis,
 } from "./utils/ffprobe.js";
 
+export { FfprobeInterruptedError } from "./utils/ffprobeInterruption.js";
 export { urlInputArgs, withPublicOnlyProxy } from "./utils/urlInput.js";
 export {
   assertSourceEtag,

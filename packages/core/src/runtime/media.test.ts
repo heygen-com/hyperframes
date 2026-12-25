@@ -13,6 +13,7 @@ import {
   resolveRuntimeMediaClipDuration,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
 } from "./media";
+import { hidingNotPainted } from "./preloadMedia";
 import type { RuntimeMediaClip } from "./media";
 import { resolveNaturalMediaTimelineDuration } from "./playbackRate";
 import { resetSeekDispatchState, waitForSeekCompletion } from "./adapters/seek-dispatch";
@@ -1476,6 +1477,21 @@ describe("syncRuntimeMedia", () => {
     expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(6.4), 9);
   });
 
+  // fails without the shared rule: the clip counted as on screen there, but its video was never sought.
+  it("holds a video whose end is written with other decimals than the composition's", () => {
+    const end = 500 / 30;
+    const clip = createMockClip({ start: 10, end, duration: end - 10, sourceDuration: 20 });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 16.6667,
+      playing: false,
+      playbackRate: 1,
+      canonicalFps: 30,
+      getCompositionDuration: () => 16.6667,
+    });
+    expect(clip.el.currentTime).toBeCloseTo(end - 10, 3);
+  });
+
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
     const lane: HfAutomationLane = {
       target: "rate",
@@ -2421,6 +2437,25 @@ describe("syncRuntimeMedia", () => {
     syncRuntimeMedia({ clips: [clip], timeSeconds: 6.02, playing: true, playbackRate: 1 });
     expect(seeks).toEqual([]);
   });
+
+  it.each([
+    ["visible", 0],
+    ["hidden", 6],
+  ] as const)(
+    "in a %s tab leaves a clip whose hiding is not painted yet at %s s",
+    (visibility, expected) => {
+      const clip = createMockClip({ start: 2, end: 6, mediaStart: 6 }, "video");
+      Object.defineProperty(clip.el, "readyState", { value: 4 });
+      Object.defineProperty(clip.el, "buffered", {
+        value: { length: 1, start: () => 0, end: () => 20 },
+      });
+      hidingNotPainted.set(clip.el, {});
+      const tab = vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1 });
+      tab.mockRestore();
+      expect(clip.el.currentTime).toBeCloseTo(expected, 2);
+    },
+  );
 
   it("seeks a trimmed looped sound back to its trim-in when the element wraps to the file's start", () => {
     const clip = createMockClip(
