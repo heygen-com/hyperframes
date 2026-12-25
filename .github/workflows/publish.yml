@@ -901,7 +901,10 @@ jobs:
           for name in hyperframes-lambda-handler.zip hyperframes-lambda-handler.sha256 hyperframes-lambda-video-arm64.oci.tar hyperframes-lambda-video-arm64.sha256; do
             digest="$(sha256sum "$ASSETS/$name" | cut -d' ' -f1)"
             for attempt in 1 2 3 4; do
-              gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"
+              if ! gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"; then
+                sleep "${UPLOAD_RETRY_SECONDS:-20}"
+                continue
+              fi
               existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
               # An upload that broke off leaves a half file, which would refuse the next one.
               for half in $(jq -r '.[] | select(.state == "starter") | .id' <<< "$existing"); do

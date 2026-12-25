@@ -72,7 +72,10 @@ else if (route === 'repos/test/repo/releases' && args.includes('POST')) {
 } else if (args.includes('DELETE') && route?.includes('/releases/assets/')) {
   state.assets = state.assets.filter(a => a.id !== Number(route.split('/').pop()));
   if (state.deleteAnswers404) status = 1;
-} else if (route?.includes('/releases/123/assets')) response = state.assets;
+} else if (route?.includes('/releases/123/assets')) {
+  if (state.listFails-- > 0) status = 1;
+  else response = state.assets;
+}
 else status = 1;
 fs.writeFileSync(process.env.STATE_FILE, JSON.stringify(state));
 if (response !== undefined) process.stdout.write(typeof response === 'string' ? response : JSON.stringify(response));
@@ -251,6 +254,14 @@ test("a retry deletes only its own half file, and goes on when that one is gone 
   succeeds(f.run("Attach Lambda assets to release"));
   assert.deepEqual(f.state().assets[0], others);
   assert.equal(f.state().assets.length, 5);
+});
+
+test("a list of files GitHub does not give at once is asked for again", (t) => {
+  const f = fixture(t);
+  succeeds(f.run("Create GitHub Release"));
+  f.update({ listFails: 2 });
+  succeeds(f.run("Attach Lambda assets to release"));
+  assert.equal(f.state().assets.length, 4);
 });
 
 test("an upload that arrived although its answer was lost is not sent again", (t) => {
