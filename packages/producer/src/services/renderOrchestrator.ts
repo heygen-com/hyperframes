@@ -6572,10 +6572,14 @@ async function executeRenderPipeline(input: {
         capturePath: captureObservability.capturePath,
       });
     }
-    await commitArtifactTransaction(artifactTransaction, () => {
-      assertRenderActive?.();
-      assertNotAborted();
-    });
+    await commitArtifactTransaction(
+      artifactTransaction,
+      () => {
+        assertRenderActive?.();
+        assertNotAborted();
+      },
+      executionSignal,
+    );
 
     const totalElapsed = Date.now() - pipelineStart;
 

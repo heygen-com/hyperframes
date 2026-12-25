@@ -46,6 +46,7 @@ export {
   createOwnedRenderDir,
   listAbandonedRenderDirs,
   reclaimAbandonedRenderDirs,
+  removeTransactionDirectory,
 } from "./services/render/renderDirOwner.js";
 export type { MissingPathFacts } from "./services/render/missingPath.js";
 export {
