@@ -502,7 +502,9 @@ export function videoExtractionSourceLabel(src: string, baseDir: string): string
   if (/^(data|blob):/i.test(src)) return "inline video";
   if (URL_SCHEME.test(src)) {
     try {
-      return basename(decodeURIComponent(new URL(src).pathname)) || "remote video";
+      // A link can sit encoded inside the path, once or twice, signature and all.
+      const path = decodeURIComponent(new URL(src).pathname).split(/[?#;%]/)[0]!;
+      return basename(path) || "remote video";
     } catch {
       return "remote video";
     }

@@ -666,6 +666,13 @@ describe("video extraction failure taxonomy and bounded retry", () => {
 
   it("never prints a scheme payload, username or drive path for a source that is not a project file", () => {
     expect(videoExtractionSourceLabel("file:///Users/me/private/a.mp4", "/proj")).toBe("a.mp4");
+    for (const hidden of ["%3Fsig%3Da%2Fb", "%253Fsig%253DS", ";sig=S", "%23sig"])
+      expect(
+        videoExtractionSourceLabel(
+          `https://h.example/p/https%3A%2F%2Fo.example%2Fx.mp4${hidden}`,
+          "/proj",
+        ),
+      ).toBe("x.mp4");
     expect(videoExtractionSourceLabel("data:video/mp4;base64,AAAA", "/proj")).toBe("inline video");
     expect(videoExtractionSourceLabel("blob:https://cdn.example/1f3a", "/proj")).toBe(
       "inline video",
