@@ -15,6 +15,25 @@
 locals {
   workflow_source = var.workflow_source_path != "" ? var.workflow_source_path : "${path.module}/workflow.yaml"
   name            = var.project_name
+
+  # Cloud Run refuses a revision name it already has, so the name follows every input of the revision
+  # template, and this file's own hash covers the parts that are not variables.
+  revision_id = substr(sha256(join("|", [
+    filesha256("${path.module}/main.tf"),
+    var.project_id,
+    var.image,
+    var.cpu,
+    var.memory,
+    var.request_timeout_seconds,
+    var.restrict_page_network,
+    var.min_instances,
+    var.max_instances,
+  ])), 0, 8)
+  revision_name = "${local.name}-render-${local.revision_id}"
+  tagged_revision_ids = distinct(concat(
+    [local.revision_id],
+    var.retained_revisions,
+  ))
 }
 
 # ── Storage: plan tarballs, chunk outputs, final renders ─────────────────────
@@ -72,7 +91,27 @@ resource "google_cloud_run_v2_service" "render" {
   # all durable artifacts live in GCS.
   deletion_protection = false
 
+  # A render calls the tag URL of the revision it started on (output `revision_url`), so a deploy only
+  # reaches renders that start after it. A tag with no traffic still serves its URL, and an earlier
+  # revision stays callable only while it is listed here.
+  traffic {
+    type     = "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION"
+    revision = local.revision_name
+    percent  = 100
+    tag      = "r${local.revision_id}"
+  }
+  dynamic "traffic" {
+    for_each = toset(slice(local.tagged_revision_ids, 1, length(local.tagged_revision_ids)))
+    content {
+      type     = "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION"
+      revision = "${local.name}-render-${traffic.value}"
+      percent  = 0
+      tag      = "r${traffic.value}"
+    }
+  }
+
   template {
+    revision        = local.revision_name
     service_account = google_service_account.run_sa.email
     timeout         = "${var.request_timeout_seconds}s"
     # One render (chunk / plan / assemble) per instance — each uses the whole

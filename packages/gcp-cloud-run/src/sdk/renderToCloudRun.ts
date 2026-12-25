@@ -66,11 +66,13 @@ export interface RenderToCloudRunOptions {
   workflowId: string;
   /**
    * HTTPS URL of the deployed Cloud Run render service (Terraform output
-   * `service_url`). The workflow POSTs every step (plan / renderChunk /
-   * assemble) to this URL; passed as an execution argument so the workflow
-   * definition stays free of hard-coded URLs.
+   * `service_url`). The workflow uses it as the ID token audience, and
+   * passes it as an execution argument so the workflow definition stays free
+   * of hard-coded URLs.
    */
   serviceUrl: string;
+  /** Tag URL of the revision this render runs on (Terraform output `revision_url`); every step POSTs to it. */
+  revisionUrl: string;
   /**
    * Final output GCS key. Defaults to `renders/<renderId>/output.<ext>`
    * where `<ext>` is derived from `config.format`.
@@ -122,6 +124,7 @@ export async function renderToCloudRun(opts: RenderToCloudRunOptions): Promise<R
   if (!opts.location) throw new Error("[renderToCloudRun] location is required");
   if (!opts.workflowId) throw new Error("[renderToCloudRun] workflowId is required");
   if (!opts.serviceUrl) throw new Error("[renderToCloudRun] serviceUrl is required");
+  if (!opts.revisionUrl) throw new Error("[renderToCloudRun] revisionUrl is required");
   if (!opts.siteHandle && !opts.projectDir) {
     throw new Error("[renderToCloudRun] either siteHandle or projectDir must be supplied");
   }
@@ -162,6 +165,7 @@ export async function renderToCloudRun(opts: RenderToCloudRunOptions): Promise<R
     PlanOutputGcsPrefix: planOutputGcsPrefix,
     OutputGcsUri: outputGcsUri,
     ServiceUrl: opts.serviceUrl,
+    RevisionUrl: opts.revisionUrl,
     Config: opts.config,
     PlanProtocol: "v2",
   };

@@ -49,6 +49,7 @@ let SYNTHED: ReturnType<typeof doSynth>;
 
 const EXPECTED_RESOURCE_COUNTS: Record<string, number> = {
   "AWS::Lambda::Function": 1,
+  "AWS::Lambda::Version": 1,
   "AWS::S3::Bucket": 1,
   "AWS::StepFunctions::StateMachine": 1,
   "AWS::CloudWatch::Alarm": 3,
@@ -404,16 +405,118 @@ describe("HyperframesRenderStack — snapshot", () => {
         name,
         functionName:
           action === "plan" || action === "renderChunk" || name === "CheckVideoWorker"
-            ? ["HasVideoFunction", "VideoFunctionStack.Outputs.FunctionArn", "RenderFunction.Arn"]
-            : "RenderFunction.Arn",
+            ? [
+                "HasVideoFunction",
+                "VideoFunctionStack.Outputs.FunctionVersionArn",
+                "RenderFunction.Version",
+              ]
+            : "RenderFunction.Version",
       });
     }
-    const samRole = requireRecord(readSamResources().RenderStateMachineRole, "SAM role");
-    const invoke = JSON.stringify(
-      requireRecordProperty(samRole, "Properties", "SAM role properties").Policies,
+  });
+
+  it("calls one published Lambda version from plan to assemble, so a deploy reaches only renders that start after it, in CDK and SAM", () => {
+    // CDK: every task's FunctionName resolves to the AWS::Lambda::Version, never to the function.
+    const resources = SYNTHED.template.toJSON().Resources as Record<
+      string,
+      { Type: string; DeletionPolicy?: string; UpdateReplacePolicy?: string }
+    >;
+    const [versionId, version] = Object.entries(resources).find(
+      ([, resource]) => resource.Type === "AWS::Lambda::Version",
+    )!;
+    expect([version.DeletionPolicy, version.UpdateReplacePolicy]).toEqual(["Retain", "Retain"]);
+    const stateMachine = Object.values(
+      SYNTHED.template.findResources("AWS::StepFunctions::StateMachine"),
+    )[0] as {
+      Properties: { DefinitionString: { "Fn::Join": [string, unknown[]] } };
+    };
+    const refs = stateMachine.Properties.DefinitionString["Fn::Join"][1].filter(
+      (part): part is Record<string, unknown> => typeof part === "object" && part !== null,
     );
-    expect(invoke).toContain(
-      '["RenderFunction.Arn",["HasVideoFunction","VideoFunctionStack.Outputs.FunctionArn"',
+    const calledFunctions = refs.filter(
+      (part) => !("Ref" in part && part.Ref === "AWS::Partition"),
+    );
+    expect(calledFunctions).toHaveLength(
+      Object.keys(lambdaTasks(SYNTHED.definition.States)).length,
+    );
+    expect(calledFunctions.every((part) => part.Ref === versionId)).toBe(true);
+
+    // SAM: the same, through the version SAM publishes for every property change and keeps.
+    const samFunction = requireRecordProperty(readSamResources(), "RenderFunction", "SAM function");
+    const samProperties = requireRecordProperty(
+      samFunction,
+      "Properties",
+      "SAM function properties",
+    );
+    expect([
+      samProperties.AutoPublishAlias,
+      samProperties.AutoPublishAliasAllProperties,
+      samProperties.VersionDeletionPolicy,
+    ]).toEqual(["live", true, "Retain"]);
+    const calledByTask = Object.values(lambdaTasks(readSamDefinition().States)).map((task) =>
+      JSON.stringify(
+        requireRecordProperty(requireRecord(task, "task"), "Parameters", "params").FunctionName,
+      ),
+    );
+    expect(calledByTask.every((name) => /Version/.test(name) && !/\.Arn/.test(name))).toBe(true);
+  });
+
+  it("lets the state machine call any version of its functions, so a render that began before a deploy keeps running, in CDK and SAM", () => {
+    const cdkInvoke = Object.values(SYNTHED.template.findResources("AWS::IAM::Policy"))
+      .flatMap(policyStatements)
+      .filter((statement) => statement.Action === "lambda:InvokeFunction");
+    expect(JSON.stringify(cdkInvoke)).toContain('":*"');
+
+    const samRole = requireRecord(readSamResources().RenderStateMachineRole, "SAM role");
+    const policies = requireRecordProperty(samRole, "Properties", "SAM role properties")
+      .Policies as Record<string, unknown>[];
+    const invoke = policies
+      .flatMap(
+        (policy) =>
+          requireRecordProperty(policy, "PolicyDocument", "SAM policy document")
+            .Statement as Record<string, unknown>[],
+      )
+      .filter((statement) => statement.Action === "lambda:InvokeFunction");
+    expect(invoke).toHaveLength(1);
+    // The YAML parser drops !Sub and !If tags and keeps their arguments.
+    expect(invoke[0]!.Resource).toEqual([
+      "RenderFunction.Arn",
+      "${RenderFunction.Arn}:*",
+      ["HasVideoFunction", "VideoFunctionStack.Outputs.FunctionArn", "AWS::NoValue"],
+      ["HasVideoFunction", "${VideoFunctionStack.Outputs.FunctionArn}:*", "AWS::NoValue"],
+    ]);
+  });
+
+  it("publishes a version of the arm64 video function for every input that reaches it and keeps the old ones", () => {
+    const video = readExampleTemplate("video-function.yaml");
+    const resources = requireRecordProperty(video, "Resources", "video resources");
+    const version = requireRecord(resources.Version, "video Version");
+    expect([version.Type, version.DeletionPolicy, version.UpdateReplacePolicy]).toEqual([
+      "AWS::Lambda::Version",
+      "Retain",
+      "Retain",
+    ]);
+    const properties = requireRecordProperty(version, "Properties", "Version properties");
+    expect(properties.FunctionName).toBe("Function");
+    // The YAML parser drops !Sub, !Select and !Split tags and keeps their arguments.
+    const [description, substitutions] = properties.Description as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(substitutions).toEqual({ Digest: [1, ["@", "ImageUri"]] });
+    // A version is published once per distinct Description: each input of the function names itself in it.
+    for (const input of [
+      "Digest",
+      "MemorySize",
+      "Timeout",
+      "RenderBucket",
+      "ReservedConcurrency",
+    ]) {
+      expect(description).toContain("${" + input + "}");
+    }
+    const outputs = requireRecordProperty(video, "Outputs", "video outputs");
+    expect(requireRecordProperty(outputs, "FunctionVersionArn", "version output").Value).toBe(
+      "Version",
     );
   });
 

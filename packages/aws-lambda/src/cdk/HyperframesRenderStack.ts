@@ -81,6 +81,7 @@ export class HyperframesRenderStack extends Construct {
   readonly bucket: s3.Bucket;
   /** The single Lambda function dispatching plan / renderChunk / assemble. */
   readonly renderFunction: lambda.Function;
+  readonly renderVersion: lambda.IVersion;
   /** The Step Functions state machine orchestrating the render. */
   readonly stateMachine: sfn.StateMachine;
 
@@ -128,6 +129,7 @@ export class HyperframesRenderStack extends Construct {
       architecture: lambda.Architecture.X86_64,
       reservedConcurrentExecutions: props.reservedConcurrency,
       tracing: lambda.Tracing.ACTIVE,
+      currentVersionOptions: { removalPolicy: RemovalPolicy.RETAIN },
       environment: {
         NODE_OPTIONS: "--enable-source-maps",
         TMPDIR: "/tmp",
@@ -158,6 +160,8 @@ export class HyperframesRenderStack extends Construct {
         resources: [renderFunctionArnWithoutRoleCycle],
       }),
     );
+
+    this.renderVersion = this.renderFunction.currentVersion;
 
     const stateMachineLogGroup = new logs.LogGroup(this, "RenderStateMachineLogGroup", {
       logGroupName: `/aws/states/${projectName}-render`,
@@ -300,7 +304,7 @@ export class HyperframesRenderStack extends Construct {
     };
 
     const planV2 = new tasks.LambdaInvoke(this, "PlanV2", {
-      lambdaFunction: this.renderFunction,
+      lambdaFunction: this.renderVersion,
       payload: sfn.TaskInput.fromObject({
         Action: "plan",
         PlanProtocol: "v2",
@@ -344,7 +348,7 @@ export class HyperframesRenderStack extends Construct {
     });
 
     const renderChunkV2Task = new tasks.LambdaInvoke(this, "RenderChunkV2", {
-      lambdaFunction: this.renderFunction,
+      lambdaFunction: this.renderVersion,
       payload: sfn.TaskInput.fromObject({
         Action: "renderChunk",
         PlanProtocol: "v2",
@@ -423,7 +427,7 @@ export class HyperframesRenderStack extends Construct {
     renderChunksV2.itemProcessor(renderChunkV2Task.next(chunkRecordCurrent));
 
     const assembleV2 = new tasks.LambdaInvoke(this, "AssembleV2", {
-      lambdaFunction: this.renderFunction,
+      lambdaFunction: this.renderVersion,
       payload: sfn.TaskInput.fromObject({
         Action: "assemble",
         PlanProtocol: "v2",
@@ -455,7 +459,7 @@ export class HyperframesRenderStack extends Construct {
 
     // The plan left its audio out: mix it while the chunks render.
     const audio = new tasks.LambdaInvoke(this, "Audio", {
-      lambdaFunction: this.renderFunction,
+      lambdaFunction: this.renderVersion,
       payload: sfn.TaskInput.fromObject({
         Action: "audio",
         "ProjectS3Uri.$": "$.ProjectS3Uri",
@@ -504,7 +508,7 @@ export class HyperframesRenderStack extends Construct {
     });
     // An older worker's chunk records fail the map after its uploads, so its version is checked first.
     const checkVideoWorker = new tasks.LambdaInvoke(this, "CheckVideoWorker", {
-      lambdaFunction: this.renderFunction,
+      lambdaFunction: this.renderVersion,
       payload: sfn.TaskInput.fromObject({ Action: "warm" }),
       resultSelector: { "Payload.$": "$.Payload" },
       resultPath: "$.VideoWorker",

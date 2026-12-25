@@ -44,6 +44,12 @@ describe("policies — required actions", () => {
       // A redeploy that drops a reserved concurrency rolls back without it.
       "lambda:DeleteFunctionConcurrency",
       "states:DescribeMapRun",
+      // The stack publishes a version and an alias per deploy; a stack without them fails to update.
+      "lambda:PublishVersion",
+      "lambda:CreateAlias",
+      "lambda:UpdateAlias",
+      "lambda:DeleteAlias",
+      "lambda:GetAlias",
     ]) {
       expect(actions).toContain(must);
     }

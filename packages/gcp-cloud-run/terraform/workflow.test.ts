@@ -213,6 +213,22 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
     });
   });
 
+  it("sends plan, every chunk and assemble to the one revision URL the execution started with", () => {
+    const urlOf = (call: unknown) => (call as { args: { url: string } }).args.url;
+    const renderChunks = namedStep("renderChunks").parallel as { for: { steps: Step[] } };
+    const chunkCall = namedStep("renderOneChunk", renderChunks.for.steps).try;
+    expect([
+      urlOf(namedStep("plan").try),
+      urlOf(chunkCall),
+      urlOf(namedStep("assemble").try),
+    ]).toEqual(["${revisionUrl}", "${revisionUrl}", "${revisionUrl}"]);
+    // A tag URL is not an accepted audience, so the token stays on the service URL.
+    expect(namedStep("init").assign).toContainEqual({ revisionUrl: "${args.RevisionUrl}" });
+    expect(namedStep("init").assign).toContainEqual({ serviceUrl: "${args.ServiceUrl}" });
+    // Assigned once: a later step that rebinds the URL would let a deploy reach a running render.
+    expect(source.match(/- (revisionUrl|serviceUrl):/g)).toHaveLength(2);
+  });
+
   it("pins OIDC tokens to the service and retries transient failures", () => {
     expect(source.match(/audience: \$\{serviceUrl\}/g)).toHaveLength(3);
     expect(JSON.stringify(workflow.retryable)).toContain("e.code == 403");
