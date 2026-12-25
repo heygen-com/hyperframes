@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { Agent, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
-import { readConfig } from "./config.js";
+import { readConfig, readConfigFresh } from "./config.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { hostAnswers } from "../utils/hostAnswers.js";
-import { keepUnsent, unsentBatches } from "./unsentEvents.js";
+import { forgetBatch, keepUnsent, readBatch, unsentBatches } from "./unsentEvents.js";
 
 // This is a public project API key — safe to embed in client-side code.
 // It only allows writing events, not reading data.
@@ -187,7 +187,11 @@ export function flushSync(): void {
   const payload = buildPayload(eventQueue);
   if (payload == null) return;
   eventQueue = [];
-  if (process.platform === "win32") return keepUnsent(payload);
+  if (process.platform === "win32") {
+    const stillAllowed = readConfigFresh().telemetryEnabled;
+    if (stillAllowed) keepUnsent(payload);
+    return;
+  }
 
   // The batch rides in a file, not the command line: Windows caps a command line at 32,767 chars
   // and a render's batch is larger, so the spawn threw and every event was lost.
@@ -224,8 +228,9 @@ export function sendWhileRunning(): () => Promise<void> {
   const stop = new AbortController();
   const connection = new Agent({ keepAlive: true, maxSockets: 1 });
   let sending: Promise<void> | undefined;
+  const leftBehind = unsentBatches();
   sendSoon = () => {
-    sending ??= sendAll(stop.signal, connection).finally(() => (sending = undefined));
+    sending ??= sendAll(stop.signal, connection, leftBehind).finally(() => (sending = undefined));
   };
   sendSoon();
   return async () => {
@@ -243,15 +248,25 @@ export async function sendThenExit(): Promise<void> {
   flushSync();
 }
 
-async function sendAll(signal: AbortSignal, agent: Agent | false = false): Promise<void> {
+async function sendAll(
+  signal: AbortSignal,
+  agent: Agent | false = false,
+  leftBehind: string[] = [],
+): Promise<void> {
   // Only `fetch` takes the proxy, and an aborted one would hold the end of the command.
   if (fetchGoesThroughEnvProxy()) return;
   if (!(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
   try {
     await sendQueue(signal, agent);
-    for (const file of unsentBatches()) {
-      await post(readFileSync(file, "utf8"), signal, agent);
-      rmSync(file, { force: true });
+    const commandRuns = () => sendSoon !== undefined;
+    while (commandRuns() && leftBehind.length > 0) {
+      const file = leftBehind[0]!;
+      const batch = readBatch(file);
+      if (batch !== undefined) {
+        await post(batch, signal, agent);
+        forgetBatch(file);
+      }
+      leftBehind.shift();
       await sendQueue(signal, agent);
     }
   } catch {
@@ -275,6 +290,8 @@ function post(body: string, signal: AbortSignal, agent: Agent | false): Promise<
     };
     const options = { method: "POST", headers, agent, signal, timeout: FLUSH_TIMEOUT_MS };
     const sending = request(`${POSTHOG_HOST}/batch/`, options, (response) => {
+      const status = response.statusCode ?? 0;
+      if (status === 429 || status >= 500) return sending.destroy(new Error(`answered ${status}`));
       response.resume().once("end", resolve).once("error", reject);
     });
     sending.once("timeout", () => sending.destroy(new Error("no answer")));

@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -19,7 +20,7 @@ vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "");
 vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
-const configRead = vi.hoisted(() => ({ failOnce: false }));
+const configRead = vi.hoisted(() => ({ failOnce: false, enabledNow: true }));
 const home = mkdtempSync(join(tmpdir(), "hf-telemetry-client-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
@@ -36,6 +37,7 @@ vi.mock("./config.js", () => ({
     }
     return { anonymousId: "anon-test-123", telemetryEnabled: true };
   },
+  readConfigFresh: () => ({ telemetryEnabled: configRead.enabledNow }),
   writeConfig: () => {},
   getIdentityPersistence: () => "durable",
   getIdentityWriteOutcome: () => undefined,
@@ -45,6 +47,7 @@ type Answer = (response: PassThrough) => void;
 const posts = vi.hoisted(() => ({
   bodies: [] as string[],
   answers: true,
+  status: 200,
   fail: () => {},
   agents: [] as unknown[],
 }));
@@ -62,7 +65,10 @@ vi.mock("node:https", () => ({
       end: (body: string) => {
         if (options.signal.aborted) return end();
         posts.bodies.push(body);
-        if (posts.answers) answer(new PassThrough().end() as unknown as PassThrough);
+        if (posts.answers)
+          answer(
+            Object.assign(new PassThrough().end(), { statusCode: posts.status }) as PassThrough,
+          );
         return end();
       },
     });
@@ -339,7 +345,8 @@ describe("telemetry queue delivery", () => {
     beforeEach(() => {
       onPlatform("win32");
       spawnMock.mockClear();
-      Object.assign(posts, { bodies: [], answers: true, agents: [] });
+      Object.assign(posts, { bodies: [], answers: true, status: 200, agents: [] });
+      configRead.enabledNow = true;
       proxy.set = false;
     });
     const unsent = join(home, "unsent-events");
@@ -416,10 +423,38 @@ describe("telemetry queue delivery", () => {
       expect(readFileSync(join(unsent, file!), "utf8")).toContain("cli_command_result");
     });
 
-    it("keeps a batch whose request got no answer", async () => {
+    it("keeps nothing when telemetry was turned off while the command ran", () => {
+      trackEvent("cli_command", { command: "preview" });
+      configRead.enabledNow = false;
+      flushSync();
+      expect(existsSync(unsent)).toBe(false);
+    });
+
+    it("sends the later batches when one cannot be read", async () => {
+      mkdirSync(join(unsent, "0.json"), { recursive: true });
+      writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual(["0.json"]));
+      expect(posts.bodies).toEqual(['{"batch":[]}']);
+    });
+
+    it("begins no earlier batch once the command has ended", async () => {
       mkdirSync(unsent);
       writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
-      posts.answers = false;
+      stop = sendWhileRunning();
+      await stop();
+      expect(posts.bodies).toEqual([]);
+      expect(readdirSync(unsent)).toEqual(["1-a.json"]);
+    });
+
+    it.each([
+      ["no answer", { answers: false }],
+      ["a server that is down", { status: 503 }],
+      ["a server that asks to wait", { status: 429 }],
+    ])("keeps a batch that met %s", async (_, server) => {
+      mkdirSync(unsent);
+      writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
+      Object.assign(posts, server);
       stop = sendWhileRunning();
       await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
       await stop();

@@ -1038,9 +1038,8 @@ export function harnessUsageAnswer(harness: UsageHarness): boolean | undefined {
 
 /** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
 export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
-  if (!enabled) dropUnsent();
   try {
-    return withConfigLock(() =>
+    const result = withConfigLock(() =>
       persistConfig({
         ...readConfigFresh(),
         telemetryEnabled: enabled,
@@ -1048,6 +1047,8 @@ export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
         ...(enabled ? { telemetryNoticeShown: true } : {}),
       }),
     );
+    if (!enabled) dropUnsent();
+    return result;
   } catch (error) {
     warnSettingsLockedOnce(error);
     return { ok: false, error: normalizeErrorMessage(error) };
