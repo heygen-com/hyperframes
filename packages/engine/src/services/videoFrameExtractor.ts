@@ -882,8 +882,7 @@ export interface ExtractionResult {
   totalFramesExtracted: number;
   durationMs: number;
   phaseBreakdown: ExtractionPhaseBreakdown;
-  /** Names of clips labelled constant luminance and read as their usual twin: their colours may be wrong. */
-  guessedColourSources?: string[];
+  sourcesWithGuessedColours?: string[];
 }
 
 /** Minimal structural shape for resolving parent/`<source>` media `src`. */
@@ -3436,7 +3435,7 @@ export async function extractAllVideoFrames(
     totalFramesExtracted,
     durationMs: Date.now() - startTime,
     phaseBreakdown: breakdown,
-    guessedColourSources: [...guessedColours.values()],
+    sourcesWithGuessedColours: [...guessedColours.values()],
   };
 }
 

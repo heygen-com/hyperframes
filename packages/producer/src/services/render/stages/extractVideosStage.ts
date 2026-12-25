@@ -674,8 +674,11 @@ export async function runExtractVideosStage(
   };
 }
 
-function warnOfGuessedColours({ guessedColourSources = [] }: ExtractionResult, job: RenderJob) {
-  for (const source of guessedColourSources) {
+function warnOfGuessedColours(
+  { sourcesWithGuessedColours = [] }: ExtractionResult,
+  job: RenderJob,
+) {
+  for (const source of sourcesWithGuessedColours) {
     const message = constantLuminanceNotice(source);
     if (job.warnings.some((warning) => warning.message === message)) continue;
     job.warnings.push({
