@@ -404,9 +404,9 @@ describe("shadow reload readiness and failure", () => {
   });
 
   it.each([
-    ["the playhead moved", { time: 7, isPlaying: false }],
-    ["the film plays", { time: 0, isPlaying: true }],
-  ])("waits for every clip's copy when %s while the shadow loaded", async (_name, now) => {
+    ["every clip's copy when the film plays", { time: 0, isPlaying: true }, true],
+    ["the copies shown where the playhead went", { time: 7, isPlaying: false }, false],
+  ])("waits for %s while the shadow loaded", async (_name, now, offScreenCopies) => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let painted = () => {};
@@ -423,7 +423,8 @@ describe("shadow reload readiness and failure", () => {
     await act(async () => painted());
     act(() => getApi().onShadowReadyChange(gen, true));
     expect(getApi().iframeRef.current).toBe(live);
-    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies: true }]]);
+    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies }]]);
+    expect(shadow.adapter.getTime()).toBe(now.time);
 
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
