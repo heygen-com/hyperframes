@@ -51,6 +51,8 @@ function refused(ops: Partial<RefusedRenameOps> = {}, onRename = () => {}) {
   writeFileSync(transaction.stagingPath, FILM);
   return transaction;
 }
+// A folder that refuses removals; root and Windows ignore its mode.
+const refusesRemovals = it.skipIf(process.platform === "win32" || process.getuid?.() === 0);
 const noLinks = { link: () => Promise.reject(failing("EPERM")) };
 
 describe("a finished film whose last rename Windows refuses", () => {
@@ -70,8 +72,8 @@ describe("a finished film whose last rename Windows refuses", () => {
   });
 
   it.each([
-    ["before the link", {}, true],
-    ["before the copy", noLinks, true],
+    ["before the link", {}],
+    ["before the copy", noLinks],
   ])("never touches a film that takes the name %s", async (_, ops) => {
     const transaction = refused(ops, () => writeFileSync(final, "someone else's film"));
     await expect(transaction.commit()).rejects.toThrow("EPERM");
@@ -132,38 +134,50 @@ describe("a finished film whose last rename Windows refuses", () => {
     expect(readFileSync(final, "utf8")).toBe("another render's film");
   });
 
-  it("a half film whose removal is refused: the first error stands and the next render removes it", async () => {
+  refusesRemovals(
+    "a half film whose removal is refused: the first error stands and the next render removes it",
+    async () => {
+      const transaction = refused({
+        ...noLinks,
+        append: async (target, chunk) => {
+          await target.writeFile(chunk);
+          chmodSync(dir, 0o555);
+          throw failing("ENOSPC");
+        },
+      });
+      await expect(transaction.commit()).rejects.toThrow("ENOSPC");
+      transaction.rollback();
+      chmodSync(dir, 0o755);
+      expect(statSync(final).size).toBe(0);
+      endOwner(dirname(transaction.stagingPath));
+      reclaimAbandonedRenderDirs(dir);
+      expect(readdirSync(dir)).toEqual([]);
+    },
+  );
+
+  refusesRemovals("leaves no empty film when its note cannot be written", async () => {
     const transaction = refused({
-      ...noLinks,
-      append: async (target, chunk) => {
-        await target.writeFile(chunk);
-        chmodSync(dir, 0o555);
-        throw failing("ENOSPC");
+      link: () => {
+        chmodSync(dirname(transaction.stagingPath), 0o555);
+        return Promise.reject(failing("EPERM"));
       },
     });
-    await expect(transaction.commit()).rejects.toThrow("ENOSPC");
-    transaction.rollback();
-    chmodSync(dir, 0o755);
-    expect(statSync(final).size).toBe(0);
-    endOwner(dirname(transaction.stagingPath));
-    reclaimAbandonedRenderDirs(dir);
-    expect(readdirSync(dir)).toEqual([]);
+    await expect(transaction.commit()).rejects.toThrow("EPERM");
+    chmodSync(dirname(transaction.stagingPath), 0o755);
+    expect(existsSync(final)).toBe(false);
   });
 
-  it("a whole film counts as saved when its note cannot be removed", async () => {
-    const transaction = refused({
-      ...noLinks,
-      append: async (target, chunk) => {
-        await target.writeFile(chunk);
-        chmodSync(dirname(transaction.stagingPath), 0o555);
-      },
-    });
-    await transaction.commit();
-    chmodSync(dirname(transaction.stagingPath), 0o755);
-    endOwner(dirname(transaction.stagingPath));
+  it.each([
+    ["whole", FILM],
+    ["edited in place since", Buffer.from("a shorter cut the person saved over it")],
+  ])("never removes a film whose render was killed after its last byte: %s", async (_, now) => {
+    await killedDuringCopy(final);
+    const staging = join(dir, readdirSync(dir).find((name) => name !== "film.mp4")!);
+    writeFileSync(join(staging, "film.mp4"), FILM);
+    writeFileSync(final, now); // the same file on the disk
     reclaimAbandonedRenderDirs(dir);
     expect(readdirSync(dir)).toEqual(["film.mp4"]);
-    expect(readFileSync(final).equals(FILM)).toBe(true);
+    expect(readFileSync(final).equals(now)).toBe(true);
   });
 
   it("a render killed during the copy: the next one removes its half film", async () => {
@@ -174,12 +188,16 @@ describe("a finished film whose last rename Windows refuses", () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  it("keeps a different film that took the name after a killed render", async () => {
+  it.each([
+    ["a different film", Buffer.from("another film, shorter than the drawn one")],
+    ["another render's own copy of the same film", Buffer.alloc(1000, 7)], // the fixture's film is all 7s
+  ])("keeps %s that took the name after a killed render", async (_, other) => {
     await killedDuringCopy(final);
-    writeFileSync(join(dir, "other"), "another film, shorter than the drawn one");
+    writeFileSync(join(dir, "other"), other);
     renameSync(join(dir, "other"), final);
     reclaimAbandonedRenderDirs(dir);
     expect(readdirSync(dir)).toEqual(["film.mp4"]);
+    expect(readFileSync(final).equals(other)).toBe(true);
   });
 });
 

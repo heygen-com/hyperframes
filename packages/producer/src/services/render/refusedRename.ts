@@ -1,7 +1,18 @@
-import { lstatSync, readFileSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { link, open, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { fileId } from "@hyperframes/core/file-id";
 
 /** In a transaction directory while its film is copied out: which file it is copied to. */
 const COPYING_OUT = "copying-out.json";
@@ -44,31 +55,28 @@ async function copyOut(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const target = await open(toWin32LongPath(to), "wx");
+  let file: string | null = null;
   try {
-    const { size: bytes } = await stat(toWin32LongPath(from));
-    noteCopy(from, to, bytes, await target.stat({ bigint: true }));
+    file = fileId(await target.stat({ bigint: true }));
+    const note: CopyNote = { name: basename(to), file };
+    writeFileSync(toWin32LongPath(join(dirname(from), COPYING_OUT)), JSON.stringify(note));
     await appendAll(from, target, ops, signal);
-    await target.sync();
-    const copied = await target.stat();
-    if (copied.size !== bytes)
-      throw new Error(`The copied film has ${copied.size} of ${bytes} bytes.`);
+    const [drawn, copied] = [await stat(toWin32LongPath(from)), await target.stat()];
+    if (copied.size !== drawn.size)
+      throw new Error(`The copied film has ${copied.size} of ${drawn.size} bytes.`);
   } catch (error) {
     // Through our own handle, so a film that took the name meanwhile is never the one emptied.
     await target.truncate(0).catch(() => {});
     await target.close().catch(() => {});
     try {
-      dropHalfCopy(dirname(from));
+      removeHalfFilm(to, file, from);
     } catch {
       // Refused for now: the note stays, and removeTransactionDirectory asks again.
     }
     throw error;
   }
-  await target.close();
-  try {
-    rmSync(toWin32LongPath(join(dirname(from), COPYING_OUT)), { force: true });
-  } catch {
-    // The film is out whole; its note goes with the transaction directory.
-  }
+  // The film is out whole: nothing from here on may call it failed.
+  await target.close().catch(() => {});
 }
 
 async function appendAll(
@@ -91,15 +99,13 @@ async function appendAll(
   }
 }
 
-/** Which file is ours: by its identity on the disk, since another film can take the name. */
-function noteCopy(from: string, to: string, bytes: number, file: BigIntStats): void {
-  const note = { name: basename(to), bytes, file: identityOf(file) };
-  writeFileSync(toWin32LongPath(join(dirname(from), COPYING_OUT)), JSON.stringify(note));
+/** What a copy leaves in its transaction directory: the name it goes to and, where the disk has one, its file id. */
+interface CopyNote {
+  name: string;
+  file: string | null;
 }
 
-const identityOf = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
-
-function readNote(directory: string): { name: string; bytes: number; file: string } | undefined {
+function readNote(directory: string): CopyNote | undefined {
   try {
     return JSON.parse(readFileSync(toWin32LongPath(join(directory, COPYING_OUT)), "utf-8"));
   } catch {
@@ -107,22 +113,56 @@ function readNote(directory: string): { name: string; bytes: number; file: strin
   }
 }
 
-/** Removes the half film a stopped copy left under its final name. Throws when that is refused. */
-function dropHalfCopy(directory: string): void {
-  const note = readNote(directory);
-  if (!note) return;
-  const path = toWin32LongPath(join(dirname(directory), basename(note.name)));
-  const there = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!there || identityOf(there) !== note.file || Number(there.size) >= note.bytes) return;
-  rmSync(path, { force: true, maxRetries: 3, retryDelay: 100 });
+/**
+ * Removes the film at `path` only if it is empty or the beginning of the drawn one, and not known to be another file.
+ * A whole film, an edited one and another render's all stay. Throws when the removal is refused.
+ */
+function removeHalfFilm(path: string, file: string | null, drawn: string): void {
+  const there = lstatSync(toWin32LongPath(path), { bigint: true, throwIfNoEntry: false });
+  if (!there?.isFile()) return;
+  const now = fileId(there);
+  if (file !== null && now !== null && now !== file) return;
+  if (there.size > 0n && !isBeginningOf(path, drawn)) return;
+  // Asked once: a retry could meet another film under the name.
+  unlinkSync(toWin32LongPath(path));
 }
 
-/** Removes a render's private directory, its half film first: without the note there nothing could tell it is one. */
+function isBeginningOf(half: string, whole: string): boolean {
+  if (!existsSync(toWin32LongPath(whole))) return false;
+  const files = [half, whole].map((path) => openSync(toWin32LongPath(path), "r"));
+  try {
+    const [a, b] = [Buffer.alloc(CHUNK_BYTES), Buffer.alloc(CHUNK_BYTES)];
+    for (let at = 0; ; ) {
+      const [inHalf, inWhole] = [readFull(files[0]!, a, at), readFull(files[1]!, b, at)];
+      if (!a.subarray(0, inHalf).equals(b.subarray(0, Math.min(inHalf, inWhole)))) return false;
+      if (inHalf < CHUNK_BYTES) return inHalf < inWhole;
+      at += inHalf;
+    }
+  } finally {
+    for (const fd of files) closeSync(fd);
+  }
+}
+
+function readFull(fd: number, into: Buffer, position: number): number {
+  let read = 0;
+  while (read < into.length) {
+    const more = readSync(fd, into, read, into.length - read, position + read);
+    if (more === 0) break;
+    read += more;
+  }
+  return read;
+}
+
+/** Removes a render's private directory, its half film first: the proof that it is one lies in there. */
 export function removeTransactionDirectory(
   directory: string,
   remove: (path: string) => void = (path) =>
     rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
 ): void {
-  dropHalfCopy(directory);
+  const note = readNote(directory);
+  if (note) {
+    const name = basename(note.name);
+    removeHalfFilm(join(dirname(directory), name), note.file, join(directory, name));
+  }
   remove(directory);
 }
