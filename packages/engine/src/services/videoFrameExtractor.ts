@@ -503,8 +503,10 @@ export function videoExtractionSourceLabel(src: string, baseDir: string): string
   if (URL_SCHEME.test(src)) {
     try {
       // A link can sit encoded inside the path, once or twice, signature and all.
-      const path = decodeURIComponent(new URL(src).pathname).split(/[?#;%]/)[0]!;
-      return basename(path) || "remote video";
+      const [cut] = decodeURIComponent(new URL(src).pathname).split(/[?#;&%]/);
+      const path = cut!.replace(/\\/g, "/");
+      const endsWithoutFile = path.endsWith("/") || /:\/\/[^/]*$/.test(path);
+      return endsWithoutFile ? "remote video" : basename(path);
     } catch {
       return "remote video";
     }
