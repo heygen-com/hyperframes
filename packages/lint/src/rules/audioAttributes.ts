@@ -108,14 +108,14 @@ function hasNoLength(tag: OpenTag): boolean {
 
 function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
   const id = readDecodedAttr(tag.raw, "data-audio-group");
+  const parkedWithout = (inner: OpenTag, other: OpenTag) =>
+    ctx.tags.some((at) => at.name === "template" && holds(at, inner) && !holds(at, other));
   const groups = ctx.tags.filter(
     (at) =>
       id &&
       at.name === "hf-audio-group" &&
       readDecodedAttr(at.raw, "id") === id &&
-      !ctx.tags.some(
-        (outer) => outer.name === "template" && holds(outer, at) && !holds(outer, tag),
-      ),
+      (!parkedWithout(at, tag) || parkedWithout(tag, at)),
   );
   return groups.length > 0 && groups.every((group) => hasAttrName(group.raw, "data-hidden"));
 }
