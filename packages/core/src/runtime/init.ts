@@ -3568,7 +3568,6 @@ export function initSandboxRuntimeModular(): void {
     "emptied",
   ];
   const getsNothing = new WeakSet<HTMLMediaElement>();
-  // Loading, and without its next second: the others would take the line from it.
   const isLoadedFor = (el: HTMLMediaElement, seconds: number): boolean => {
     const inPoint = readMediaStart(el);
     const from = Math.max(el.currentTime, inPoint);
@@ -3579,6 +3578,7 @@ export function initSandboxRuntimeModular(): void {
       if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return true;
     return false;
   };
+  // Loading, and without its next second: the others would take the line from it.
   const needsTheLine = (el: HTMLMediaElement): boolean => {
     const { networkState } = el;
     // Without a `src` this state also means every <source> failed, with no error on the clip.
@@ -3623,10 +3623,9 @@ export function initSandboxRuntimeModular(): void {
   };
   // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
   // film they would share it, and the one on screen runs dry.
-  const waitsForTheCut = (el: HTMLMediaElement, start: number): boolean =>
+  const waitsForTheCut = (el: HTMLMediaElement, start?: number): boolean =>
     playerFrame &&
     !studioPreview &&
-    start > clock.now() + TAKES_AHEAD_SECONDS * state.playbackRate &&
     playingOrHeldForData() &&
     [...takingTheLine.keys()].some(
       (other) =>
@@ -3636,10 +3635,11 @@ export function initSandboxRuntimeModular(): void {
         !getsNothing.has(other) &&
         visibilityDecided.get(other) === true &&
         !isLoadedFor(other, Infinity),
-    );
+    ) &&
+    (start ?? preloadStart(el)) > clock.now() + TAKES_AHEAD_SECONDS * state.playbackRate;
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
-    if (waitsForTheCut(el, (start ??= preloadStart(el)))) return true;
+    if (waitsForTheCut(el, start)) return true;
     for (const other of takingTheLine.keys()) {
       const loaded = other.networkState === HTMLMediaElement.NETWORK_IDLE && other.readyState >= 3;
       const isOnScreen = visibilityDecided.get(other) === true && !isLoadedFor(other, Infinity);

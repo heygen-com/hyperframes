@@ -938,6 +938,57 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([true]);
     });
 
+    const playingWithALaterCut = async (studio = false) => {
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      if (studio) servePreview();
+      window.__timelines = { main: pausedTimeline(30) };
+      const film = await clipOnScreenAndLaterOnes();
+      setLoading(film.now, 4, HTMLMediaElement.NETWORK_LOADING);
+      window.__player?.play();
+      return film;
+    };
+
+    // fails without the fix: ten seconds ahead was enough, so both shared a line slower than the film.
+    it("while it plays, a later cut waits until the clip on screen has its data up to its own cut", async () => {
+      const { later, arrives } = await playingWithALaterCut();
+      arrives(10);
+      expect(armed(later)).toEqual([false]);
+      arrives(20);
+      expect(armed(later)).toEqual([true]);
+    });
+
+    // fails without the fix: the next clip on the track was let in when the one on screen started.
+    it("a pause in the download does not let the later cut in", async () => {
+      const { now, later, arrives } = await playingWithALaterCut();
+      setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+      arrives(10);
+      expect(armed(later)).toEqual([false]);
+    });
+
+    it("four seconds before its cut a later clip loads, whatever the one on screen still lacks", async () => {
+      const { later, arrives } = await playingWithALaterCut();
+      arrives(17);
+      expect(armed(later)).toEqual([false]);
+      window.__player?.seek(16.5, { keepPlaying: true });
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it("a clip on screen that fails holds no later cut back", async () => {
+      const { now, later, arrives } = await playingWithALaterCut();
+      arrives(10);
+      expect(armed(later)).toEqual([false]);
+      Object.defineProperty(now, "error", { value: { code: 2 } });
+      now.dispatchEvent(new Event("error"));
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it("a paused film loads the later clip once the one on screen has its next second", async () => {
+      const { later, arrives } = await clipOnScreenAndLaterOnes();
+      arrives(10);
+      expect(armed(later)).toEqual([true]);
+    });
+
     it("enough is counted from where the clip on screen stands", async () => {
       const { now, later, arrives } = await clipOnScreenAndLaterOnes();
       Object.defineProperty(now, "currentTime", { value: 0.5, configurable: true, writable: true });
@@ -1159,9 +1210,9 @@ describe("runtime entry", () => {
       await evaluateRuntime();
       window.__player?.play();
       window.__player?.seek(0.1, { keepPlaying: true });
-      expect(armed(now, nextOnTrack, overlay)).toEqual([true, true, false]);
-      arrives(9);
-      expect(armed(overlay)).toEqual([true]);
+      expect(armed(now, nextOnTrack, overlay)).toEqual([true, false, false]);
+      arrives(30);
+      expect(armed(overlay, nextOnTrack)).toEqual([true, false]);
     });
 
     it("a clip that is given another file and gets nothing of it holds no later one back", async () => {
