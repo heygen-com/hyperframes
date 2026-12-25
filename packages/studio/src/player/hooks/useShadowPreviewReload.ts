@@ -275,9 +275,10 @@ export function useShadowPreviewReload({
       // Behind a still the live page is gone, so it has no saves to count; only the file revision tells.
       const savesSame =
         heldRef.current !== null || gestureSavesOnScreen() === savesAtRequestRef.current;
-      const saves = saveHold(saveHoldSpentRef, gen);
+      const written = !savesSame || studioFileRevision() !== revisionAtRequestRef.current;
+      const saves = saveHold(saveHoldSpentRef, gen, written);
       if (saves) return waitThenRetry(gen, "save", saves);
-      if (savesSame && studioFileRevision() === revisionAtRequestRef.current) return false;
+      if (!written) return false;
       logReload("shadow-reloaded-after-gesture-save", { gen });
       const url = new URL(shadowUrlRef.current, window.location.origin);
       url.searchParams.set("_t", String(Date.now()));

@@ -13,7 +13,12 @@ import {
 import { usePlayerStore } from "../store/playerStore";
 import { isPreviewChanging } from "../previewReloading";
 import { studioWriteHeaders } from "../../utils/studioFileVersion";
-import { openStudioEdit, SAVE_HOLD_MAX_MS } from "../../utils/studioPendingEdits";
+import {
+  beginStudioShownRestore,
+  openStudioEdit,
+  SAVE_HOLD_MAX_MS,
+  whileUploading,
+} from "../../utils/studioPendingEdits";
 import { NLEProvider, useNLEContext, type NLEContextValue } from "../../components/nle/NLEContext";
 import {
   makeAdapterWindow,
@@ -1544,7 +1549,7 @@ function stubVisibility(initial: DocumentVisibilityState) {
 
 describe("a shadow reload loading while a write lands", () => {
   /** A reload asked for before a drop is ready to show while the drop's own save is still on its way. */
-  function readyDuringASave() {
+  function readyDuringASave(start = (save: Promise<void>): unknown => openStudioEdit(() => save)) {
     const { getApi } = renderTimelinePlayerHarness();
     const liveIframe = makeLiveIframe();
     act(() => {
@@ -1558,7 +1563,7 @@ describe("a shadow reload loading while a write lands", () => {
     act(() => getApi().setShadowIframeNode(older));
     const save = Promise.withResolvers<void>();
     onTestFinished(() => save.resolve());
-    openStudioEdit(() => save.promise).catch(() => {});
+    void Promise.resolve(start(save.promise)).catch(() => {});
     act(() => {
       getApi().onShadowIframeLoad(asked.gen);
       getApi().onShadowReadyChange(asked.gen, true);
@@ -1586,12 +1591,43 @@ describe("a shadow reload loading while a write lands", () => {
     expect(usePlayerStore.getState().duration).toBe(42);
   });
 
+  it("loads the film again once a save that was sent is refused", async () => {
+    const { getApi, asked, save } = readyDuringASave();
+    studioWriteHeaders();
+    await act(async () => save.reject(new Error("ENOSPC")));
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+  });
+
   it("shows the reload it held when that save never answers", () => {
     vi.useFakeTimers();
     const { getApi, liveIframe, older } = readyDuringASave();
     act(() => vi.advanceTimersByTime(SAVE_HOLD_MAX_MS - 1));
     expect(getApi().iframeRef.current).toBe(liveIframe);
     act(() => vi.advanceTimersByTime(1));
+    expect(getApi().iframeRef.current).toBe(older);
+  });
+
+  it("loads the film again when a save that was sent never answers", () => {
+    vi.useFakeTimers();
+    const { getApi, asked } = readyDuringASave();
+    studioWriteHeaders();
+    act(() => vi.advanceTimersByTime(SAVE_HOLD_MAX_MS));
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+  });
+
+  it("does not wait for a dropped file that is still uploading", () => {
+    const { getApi, older } = readyDuringASave((upload) =>
+      openStudioEdit(() => whileUploading(() => upload)),
+    );
+    expect(getApi().iframeRef.current).toBe(older);
+  });
+
+  it("does not wait for a redo on screen, which can itself wait for the preview", () => {
+    const { getApi, older } = readyDuringASave(() => {
+      onTestFinished(beginStudioShownRestore());
+    });
     expect(getApi().iframeRef.current).toBe(older);
   });
 

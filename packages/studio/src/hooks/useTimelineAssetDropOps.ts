@@ -33,6 +33,7 @@ import { selectAndRevealTimelineElement } from "../player/components/timelineDro
 import {
   inCapturedStudioEdit,
   openingStudioEdit,
+  whileUploading,
   type StudioEditIds,
 } from "../utils/studioPendingEdits";
 
@@ -251,7 +252,7 @@ export function useTimelineAssetDropOps({
       }
       const pid = projectIdRef.current;
       if (!pid) return;
-      const uploaded = await uploadProjectFiles(files);
+      const uploaded = await whileUploading(() => uploadProjectFiles(files));
       if (uploaded.length === 0) return;
       const durations: number[] = [];
       for (const assetPath of uploaded) {
