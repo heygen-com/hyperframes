@@ -63,7 +63,6 @@ function useLastFocused(): RefObject<Node | null> {
   return lastFocusedRef;
 }
 
-/** Whether the focus is, or was last, on something outside the timeline that is still there. */
 function focusIsElsewhere(container: HTMLElement, lastFocused: Node | null): boolean {
   const { activeElement, body } = document;
   if (activeElement !== null && activeElement !== body) return true;
@@ -261,8 +260,7 @@ export function useTimelineFocusCoordinator({
     }
     const container = scrollRef.current;
     if (!container) return;
-    // The focused target went away: its stand-in takes the focus left on nothing, never one put elsewhere.
-    // An applied request that lands on its own target again is a stand-in too: undo brought that clip back.
+    // Also a stand-in: an applied request that lands on its own target again, brought back by undo.
     const standIn =
       appliedRef.current?.nonce === request.nonce || resolution.target.id !== request.id;
     if (standIn && focusIsElsewhere(container, lastFocusedRef.current)) {
