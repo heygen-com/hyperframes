@@ -269,8 +269,7 @@ function leaveReceipt({ dir, writeToken }: StepHost, path: string, after: string
   recordFileWriteReceipt(join(dir, path), { path, version, writeToken });
 }
 
-/** Removes `path`, which must still hold `before`. It is read, and copied where the store is on another drive, while it
- * has its own name: an app that ends meanwhile leaves the file in its place. */
+/** Reads and copies under the own name, renames last: an app that ends meanwhile leaves the file in its place. */
 async function takeOut(
   history: StepHost,
   folder: string,

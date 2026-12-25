@@ -104,8 +104,7 @@ function applyRecord(log: HistoryLog, record: LogRecord): void {
   else log.pins.delete(record.id);
 }
 
-/** Whether `file` ends in `text`; false when it cannot be read. */
-function endsIn(file: string, text: string): boolean {
+function canBeSeenToEndIn(file: string, text: string): boolean {
   const bytes = Buffer.from(text);
   try {
     return readFileSync(file).subarray(-bytes.length).equals(bytes);
@@ -123,11 +122,10 @@ export function saveRecord(file: string, log: HistoryLog, record: LogRecord): vo
     log.endsInHalfLine = false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return writeLog(file, log);
-    // The error leaves open whether the line landed, as when only the close failed: refused though it did, the step
-    // would be filed twice. Without its newline alone a line is still whole.
-    const isWhole = endsIn(file, JSON.stringify(record) + "\n");
-    log.endsInHalfLine = !isWhole;
-    if (!isWhole && !endsIn(file, JSON.stringify(record))) throw error;
+    const line = JSON.stringify(record);
+    log.endsInHalfLine = !canBeSeenToEndIn(file, `${line}\n`);
+    const hasLandedAnyway = !log.endsInHalfLine || canBeSeenToEndIn(file, line);
+    if (!hasLandedAnyway) throw error;
   }
   if (record.type === "baseline") log.baselineLines = (log.baselineLines ?? 0) + 1;
 }

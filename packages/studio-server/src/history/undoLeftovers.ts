@@ -24,7 +24,6 @@ interface LeftHost {
   saveJson(name: string, value: unknown): void;
 }
 
-/** A left file as it was read, so each opening does not read it again. */
 interface ReadLeft {
   size: number;
   written: number;
@@ -46,8 +45,7 @@ function saveQuietly(history: LeftHost, name: string, value: unknown): void {
   }
 }
 
-/** What `step` gives; its error goes to onError, and `otherwise` stands in: one left file never stops the next. */
-const reported = <T>(history: LeftHost, step: Promise<T>, otherwise: T): Promise<T> =>
+const orReported = <T>(history: LeftHost, step: Promise<T>, otherwise: T): Promise<T> =>
   step.catch((error) => {
     history.options.onError?.(error);
     return otherwise;
@@ -57,8 +55,7 @@ const reported = <T>(history: LeftHost, step: Promise<T>, otherwise: T): Promise
 export const noteLeaving = (history: LeftHost, name: string | null): void =>
   saveQuietly(history, NOTE_FILE, name && { name });
 
-/** Every version the log names, by path. */
-function knownVersions({ log }: LeftHost): Map<string, Set<string>> {
+function hashesByPath({ log }: LeftHost): Map<string, Set<string>> {
   const known = new Map<string, Set<string>>();
   const note = (path: string, hash: string | null) => {
     if (hash) known.set(path, (known.get(path) ?? new Set()).add(hash));
@@ -71,8 +68,7 @@ function knownVersions({ log }: LeftHost): Map<string, Set<string>> {
   return known;
 }
 
-/** Null too where a link or a file now stands in the folder's place: no undo left anything there. */
-function folderAt(history: LeftHost, path: string): string | null {
+function folderUnlessReplaced(history: LeftHost, path: string): string | null {
   try {
     return folderWithin(history.dir, path, false) ?? null;
   } catch {
@@ -80,13 +76,12 @@ function folderAt(history: LeftHost, path: string): string | null {
   }
 }
 
-/** The left files in the folder of `path`, of names the log knows. */
 async function leftBeside(
   history: LeftHost,
   path: string,
   known: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<Left[]> {
-  const folder = folderAt(history, path);
+  const folder = folderUnlessReplaced(history, path);
   if (!folder) return [];
   const names = (await readdir(folder)).filter(isAtomicTempPath);
   return names.flatMap((name) => {
@@ -98,11 +93,11 @@ async function leftBeside(
 }
 
 async function leftFiles(history: LeftHost): Promise<Left[]> {
-  const known = knownVersions(history);
+  const known = hashesByPath(history);
   const onePathPerFolder = new Map([...known.keys()].map((path) => [dirname(path), path])).values();
   const found: Left[] = [];
   for (const path of onePathPerFolder)
-    found.push(...(await reported(history, leftBeside(history, path, known), [])));
+    found.push(...(await orReported(history, leftBeside(history, path, known), [])));
   return found;
 }
 
@@ -121,7 +116,7 @@ export async function takeInLeftovers(history: LeftHost): Promise<void> {
   const still: Record<string, ReadLeft> = {};
   for (const each of left)
     if (!isBack || each !== noted)
-      await reported(history, keepForUndo(history, each, read, still), undefined);
+      await orReported(history, keepForUndo(history, each, read, still), undefined);
   if (JSON.stringify(still) !== JSON.stringify(read)) saveQuietly(history, READ_FILE, still);
 }
 
@@ -139,8 +134,7 @@ async function takesItsNameBack(history: LeftHost, { path, at, to }: Left): Prom
   );
 }
 
-/** Gives a left file a second name where an undo finds it. It may be a copy, and what the person deleted must not
- * come back by itself. */
+/** For undo only: it may be a copy, and what the person deleted must not come back by itself. */
 async function keepForUndo(
   history: LeftHost,
   left: Left,

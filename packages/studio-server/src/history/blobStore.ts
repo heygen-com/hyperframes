@@ -48,7 +48,6 @@ export interface BlobStore {
   ): Promise<BigIntStats | null>;
   bytes(): number;
   size(hash: string): number;
-  /** `isRead`: the caller has just found `hash` in it. */
   keep(
     path: string,
     absPath: string,
@@ -56,7 +55,6 @@ export interface BlobStore {
     hash: string,
     isRead?: boolean,
   ): Promise<"kept" | "changed">;
-  /** Reads a file about to be taken out while it still has its name; null when it is not `hash`. */
   readAhead(
     path: string,
     absPath: string,
@@ -435,7 +433,6 @@ export async function openBlobStore(
         return unchangedFile(before, now) && before.ctimeNs === now.ctimeNs;
       };
       if ((await hashUnlessMoved(absPath, onBytes)) !== hash || !(await isSame())) return null;
-      // Only a copy reaches another drive: made now, for the same reason.
       const isCopied =
         uncopied && !store.has(hash) && (await stat(dir, { bigint: true })).dev !== before.dev;
       if (isCopied && (await store.keep(path, absPath, false, hash, true)) !== "kept") return null;

@@ -83,8 +83,7 @@ const removeAside = (aside: string) => retryWindowsHold(() => rm(aside, { force:
 export async function removeWithin(
   folder: string,
   path: string,
-  /** `asRead`: the file as it was just before the rename, when what now stands aside is still that file. */
-  check: (aside: string, asRead: BigIntStats | undefined) => Promise<void>,
+  check: (aside: string, unchangedByRename: BigIntStats | undefined) => Promise<void>,
   displaced: (aside: string) => Promise<void>,
   leaving?: (name: string) => void,
 ): Promise<void> {
