@@ -79,6 +79,7 @@ function resetMocks(): void {
 describe("runAssembleStage audio duration parity", () => {
   beforeEach(resetMocks);
 
+  // On Windows this also holds the check to the plain path: a drive root has no stat as `\\?\C:\`.
   it("saves a video at the filesystem root without trying to create the root", async () => {
     const outputPath = join(parse(resolve(".")).root, "movie.mp4");
     vi.mocked(mkdirSync).mockClear();

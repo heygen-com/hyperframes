@@ -25,7 +25,7 @@ import { dirname, extname } from "node:path";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { AAC_DELIVERY_TRUE_PEAK_DBFS, padOrTrimAudioToVideoFrameCount } from "../audioPadTrim.js";
 import { encoderFailureError } from "../encoderInterruption.js";
-import { ensureOutputFolder } from "../renderDirOwner.js";
+import { ensureFolder } from "../renderDirOwner.js";
 import { DEFAULT_HLS_SEGMENT_SECONDS } from "../hlsConfig.js";
 import type { RenderOutputFormat } from "../renderFormat.js";
 import { reportAssembleProgress, updateJobStatus } from "../shared.js";
@@ -133,7 +133,7 @@ async function assembleOutput(
     if (isHls) {
       await runHlsPackaging(input, normalizeResult.outputPath);
     } else {
-      ensureOutputFolder(dirname(outputPath));
+      ensureFolder(dirname(outputPath));
       const muxResult = await muxVideoWithAudio(
         videoOnlyPath,
         normalizeResult.outputPath,
@@ -154,7 +154,7 @@ async function assembleOutput(
   } else if (isHls) {
     await runHlsPackaging(input, null);
   } else {
-    ensureOutputFolder(dirname(outputPath));
+    ensureFolder(dirname(outputPath));
     const faststartResult = await applyFaststart(
       videoOnlyPath,
       outputPath,
@@ -181,7 +181,7 @@ async function runHlsPackaging(
   input: AssembleStageInput,
   normalizedAudioPath: string | null,
 ): Promise<void> {
-  ensureOutputFolder(dirname(input.outputPath));
+  ensureFolder(dirname(input.outputPath));
   const packageResult = await packageHls(
     input.videoOnlyPath,
     normalizedAudioPath,

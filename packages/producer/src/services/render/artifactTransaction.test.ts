@@ -18,6 +18,7 @@ import {
   buildArtifactExpectation,
   type ArtifactDurationProbe,
 } from "./artifactTransaction.js";
+import { createRenderWorkDir } from "./renderDirOwner.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hf-artifact-transaction-"));
@@ -40,6 +41,17 @@ describe("ArtifactTransaction", () => {
 
     expect(mkdirSync).not.toHaveBeenCalled();
     transaction.rollback();
+  });
+
+  it("leaves the temp folder alone when it exists, as one that is a drive root must be", () => {
+    const [temp, output] = [tempDir(), tempDir()];
+    vi.mocked(mkdirSync).mockClear();
+    const workDir = createRenderWorkDir(join(temp, "hf-render-"), output);
+
+    expect(dirname(workDir)).toBe(temp);
+    expect(
+      vi.mocked(mkdirSync).mock.calls.filter(([path]) => basename(String(path)) === basename(temp)),
+    ).toEqual([]);
   });
 
   it("uses a private, atomically reserved sibling directory", () => {

@@ -85,6 +85,7 @@ describe("a finished film whose last rename Windows refuses", () => {
       vi.mocked(mkdirSync).mockReset();
     }
     expect(readFileSync(final).equals(FILM)).toBe(true);
+    expect(readdirSync(dir)).toEqual(["film.mp4"]);
   });
 
   it("never touches a film that already has the name", async () => {

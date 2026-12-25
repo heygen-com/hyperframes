@@ -11,7 +11,7 @@ import { publishRefusedRename } from "./refusedRename.js";
 import {
   TRANSACTION_BACKUP,
   createOwnedRenderDir,
-  ensureOutputFolder,
+  ensureFolder,
   removeTransactionDirectory,
 } from "./renderDirOwner.js";
 
@@ -177,7 +177,7 @@ function transactionStem(parent: string, name: string, rawStem: string): string 
 
 function createSiblingTransactionDirectory(destination: string): string {
   const parent = dirname(destination);
-  ensureOutputFolder(parent);
+  ensureFolder(parent);
   const name = basename(destination);
   const extension = extname(destination);
   const rawStem = extension ? basename(destination, extension) : name;
