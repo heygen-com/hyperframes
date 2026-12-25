@@ -1,12 +1,9 @@
 import type { OffScreenCopies } from "../lib/playbackTypes";
 
 export const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
-// A wait for the copies due soon reaches 2 s past its time: this far on, the next clip still has time to load.
-const DUE_WAIT_HOLDS_SECONDS = 1;
-
 const LOOK_AHEAD_SECONDS = 2;
-// Then it asks for every copy, once: a film that is paused, played and moved must not hold an edit back for good.
-const MAX_WAITS = 5;
+const TIME_LEFT_FOR_THE_NEXT_CLIP_SECONDS = 1;
+const WAITS_BEFORE_EVERY_COPY = 5;
 
 export type CopyWait = {
   gen: number;
@@ -14,7 +11,6 @@ export type CopyWait = {
   copies: OffScreenCopies;
   playing: boolean;
   time: number;
-  /** Which wait of this reload it is, from 1. */
   count: number;
 };
 
@@ -28,9 +24,9 @@ function nextWhilePaused(last: CopyWait | null, time: number): OffScreenCopies |
 function nextWhilePlaying(last: CopyWait | null, time: number): OffScreenCopies | null {
   if (!last || (last.copies === false && !last.playing)) return "due";
   const since = time - last.time;
-  // On a slow computer the first wait can take longer than that; the second one may use up the whole look-ahead.
-  const holds = last.count > 1 && last.copies ? LOOK_AHEAD_SECONDS : DUE_WAIT_HOLDS_SECONDS;
-  if (since <= -MORE_THAN_ONE_FRAME_SECONDS || since >= holds) return "due";
+  // A slow computer's first wait can take longer; its second one may use up the whole look-ahead.
+  const spare = last.count > 1 && last.copies ? 0 : TIME_LEFT_FOR_THE_NEXT_CLIP_SECONDS;
+  if (since <= -MORE_THAN_ONE_FRAME_SECONDS || since >= LOOK_AHEAD_SECONDS - spare) return "due";
   return last.copies === false ? null : false;
 }
 
@@ -41,5 +37,5 @@ export function nextCopyWait(
 ): OffScreenCopies | null {
   if (last?.copies === true || !(now.playing || now.moved)) return null;
   const next = now.playing ? nextWhilePlaying(last, now.time) : nextWhilePaused(last, now.time);
-  return next !== null && last && last.count >= MAX_WAITS ? true : next;
+  return next !== null && last && last.count >= WAITS_BEFORE_EVERY_COPY ? true : next;
 }
