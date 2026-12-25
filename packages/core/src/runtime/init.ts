@@ -3560,6 +3560,7 @@ export function initSandboxRuntimeModular(): void {
   // Enough for its picture and a start. More would hold back the first insert on another track until it is late.
   const ENOUGH_AHEAD_SECONDS = 1;
   const LINE_IS_FREE_EVENTS = [
+    "loadstart",
     "progress",
     "suspend",
     "canplaythrough",
@@ -3571,8 +3572,9 @@ export function initSandboxRuntimeModular(): void {
   const isLoadedFor = (el: HTMLMediaElement, seconds: number): boolean => {
     const inPoint = readMediaStart(el);
     const from = Math.max(el.currentTime, inPoint);
+    const length = resolveDurationForElement(el);
     const outPoint =
-      inPoint + (resolveDurationForElement(el) ?? Infinity) * readElementPlaybackRate(el);
+      length === null ? Infinity : inPoint + sourceTimeAt(readElementRateSpec(el), length);
     const until = Math.min(from + seconds, outPoint, el.duration || Infinity) - 0.1;
     for (let i = 0; i < el.buffered.length; i++)
       if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return true;
@@ -3608,7 +3610,7 @@ export function initSandboxRuntimeModular(): void {
     const el = currentTarget as HTMLMediaElement;
     if (type === "stalled" || type === "error") getsNothing.add(el);
     else getsNothing.delete(el);
-    if (type === "progress" || type === "emptied") expectData(el);
+    if (type === "loadstart" || type === "progress" || type === "emptied") expectData(el);
     if (!needsTheLine(el)) fillPrefetchSlots();
   };
   const giveUpTheLine = (el: HTMLMediaElement): boolean => {
@@ -3708,11 +3710,8 @@ export function initSandboxRuntimeModular(): void {
         next = clip;
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
-    if (mediaNearPlayhead.get(next.el) !== true) {
-      if (waitsForTheCut(next.el, next.start)) {
-        armedBy.delete(next.el);
-        return addWaitingForSlot(next.el);
-      }
+    // It stays the next one: each tick asks again (preloadNearPlayhead).
+    if (mediaNearPlayhead.get(next.el) !== true && !waitsForTheCut(next.el, next.start)) {
       mediaNearPlayhead.set(next.el, true);
       removeWaitingForSlot(next.el);
       startPrefetch(next.el);
@@ -3793,8 +3792,9 @@ export function initSandboxRuntimeModular(): void {
     }
     // An arm lasts while the clip that set it plays on screen, so a jump away drops it.
     const armer = armedBy.get(el);
-    const armed = armer !== undefined && armedFrom.has(armer);
     const decided = mediaNearPlayhead.get(el);
+    const armed =
+      armer !== undefined && armedFrom.has(armer) && (decided === true || !waitsForTheCut(el));
     const unslotted = upcoming && !visible && !armed && decided !== true && noSlotFor(el);
     if (unslotted) addWaitingForSlot(el);
     else removeWaitingForSlot(el);

@@ -988,6 +988,7 @@ describe("runtime entry", () => {
     ])("a clip that is %s while it plays holds no later cut back", async (_what, leave) => {
       const { now, later, arrives } = await playingWithALaterCut();
       arrives(10);
+      expect(armed(later)).toEqual([false]);
       leave(now);
       window.__player?.seek(1, { keepPlaying: true });
       expect(armed(later)).toEqual([true]);
@@ -1005,6 +1006,8 @@ describe("runtime entry", () => {
           const { now, later } = await playingWithALaterCut();
           if (state !== HTMLMediaElement.NETWORK_IDLE) now.removeAttribute("src");
           setLoading(now, 0, state);
+          window.__player?.seek(0.5, { keepPlaying: true });
+          expect(armed(later)).toEqual([false]);
           vi.advanceTimersByTime(4001);
           window.__player?.seek(1, { keepPlaying: true });
           expect(armed(later)).toEqual([true]);
@@ -1020,6 +1023,29 @@ describe("runtime entry", () => {
       arrives(21);
       expect(armed(later)).toEqual([false]);
       arrives(40);
+      expect(armed(later)).toEqual([true]);
+    });
+
+    it("a clip that speeds up counts with its whole ramp", async () => {
+      const { now, later, arrives } = await playingWithALaterCut();
+      now.setAttribute(
+        "data-automation",
+        JSON.stringify({
+          version: 1,
+          lanes: [
+            {
+              target: "rate",
+              points: [
+                { t: 0, v: 1 },
+                { t: 20, v: 4 },
+              ],
+            },
+          ],
+        }),
+      );
+      arrives(25);
+      expect(armed(later)).toEqual([false]);
+      arrives(80);
       expect(armed(later)).toEqual([true]);
     });
 
@@ -1252,7 +1278,33 @@ describe("runtime entry", () => {
       window.__player?.seek(0.1, { keepPlaying: true });
       expect(armed(now, nextOnTrack, overlay)).toEqual([true, false, false]);
       arrives(30);
-      expect(armed(overlay, nextOnTrack)).toEqual([true, false]);
+      expect(armed(overlay)).toEqual([true]);
+      window.__player?.seek(0.2, { keepPlaying: true });
+      expect(armed(overlay, nextOnTrack)).toEqual([true, true]);
+    });
+
+    // fails without the fix: refused once, it was forgotten until four seconds before its cut.
+    it("the next clip on a track loads as soon as the one on screen is loaded, with others between them", async () => {
+      spyLoad();
+      stubPlayback();
+      inPlayerFrame("chrome");
+      const [now, next, overlay] = videos(mountRoot(), "0", "30", "8");
+      for (const [i, clip] of [now, next, overlay].entries()) {
+        clip.setAttribute("src", `/clip-${i}.mp4`);
+        clip.dataset.duration = clip === overlay ? "2" : "30";
+        clip.dataset.trackIndex = clip === overlay ? "1" : "0";
+      }
+      window.__timelines = { main: pausedTimeline(60) };
+      const arrives = downloading(now);
+      await evaluateRuntime();
+      window.__player?.play();
+      window.__player?.seek(0.1, { keepPlaying: true });
+      window.__player?.seek(0.2, { keepPlaying: true });
+      expect(armed(next)).toEqual([false]);
+      arrives(30);
+      setLoading(overlay, 4, HTMLMediaElement.NETWORK_IDLE);
+      window.__player?.seek(0.3, { keepPlaying: true });
+      expect(armed(next)).toEqual([true]);
     });
 
     it("a clip that is given another file and gets nothing of it holds no later one back", async () => {
