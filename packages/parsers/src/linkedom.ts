@@ -312,7 +312,65 @@ function readsUnlikeBrowser(root: Document, html: string): boolean {
   return false;
 }
 
+const HEAD_CONTENT = new Set(["base", "link", "meta", "noscript", "script", "style", "title"]);
+const childNamed = (parent: ParentNode, name: string) =>
+  Array.from(parent.children).find((child) => child.localName === name);
+const isContent = (node: ChildNode) =>
+  node.nodeType === 1 || (node.nodeType === 3 && Boolean(node.nodeValue?.trim()));
+const startsBody = (node: ChildNode) =>
+  isContent(node) && !HEAD_CONTENT.has((node as Element).localName);
+
+/** The page's <html>, holding everything written before it or, where none is written, the whole page. */
+function pageElement(document: Document): Element {
+  const written = childNamed(document, "html");
+  const html = written ?? document.createElement("html");
+  const nodes = Array.from(document.childNodes);
+  const first = nodes.findIndex(isContent);
+  const loose = first < 0 ? [] : nodes.slice(first, written ? nodes.indexOf(written) : undefined);
+  html.prepend(...loose);
+  if (!written) document.append(html);
+  return html;
+}
+
+const isSettled = ({ children: [head, body] }: Element) =>
+  head?.localName === "head" && body?.localName === "body";
+
+/** What stands before the written <body>, or the whole page without one: what goes to the head, and to the body. */
+function splitBeforeBody(
+  html: Element,
+  head?: Element,
+  body?: Element,
+): [ChildNode[], ChildNode[]] {
+  const nodes = Array.from(html.childNodes);
+  const lead = body ? nodes.slice(0, nodes.indexOf(body)) : nodes;
+  const at = lead.findIndex((node) => node !== head && startsBody(node));
+  return at < 0 ? [lead, []] : [lead.slice(0, at), lead.slice(at).filter((node) => node !== head)];
+}
+
+const isPage = (document: Document) =>
+  Boolean(document.doctype) || document.documentElement?.localName === "html";
+
+/** linkedom takes <head> only as the page's first element and <body> only right after it. Otherwise reading
+ * document.body puts an empty pair inside whatever stands first, often the composition root, and a save keeps it. */
+function settleHeadAndBody(document: Document): void {
+  if (!isPage(document)) return;
+  const html = pageElement(document);
+  if (isSettled(html) || childNamed(html, "frameset")) return;
+  const writtenHead = childNamed(html, "head");
+  const writtenBody = childNamed(html, "body");
+  const [forHead, forBody] = splitBeforeBody(html, writtenHead, writtenBody);
+  const head = writtenHead ?? document.createElement("head");
+  const headAt = forHead.indexOf(head);
+  head.prepend(...forHead.slice(0, Math.max(headAt, 0)));
+  head.append(...forHead.slice(headAt + 1));
+  const body = writtenBody ?? document.createElement("body");
+  body.prepend(...forBody);
+  if (!writtenHead) html.prepend(head);
+  if (!writtenBody) head.after(body);
+}
+
 function readAsBrowser(document: Document, html: string): void {
+  settleHeadAndBody(document);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();
   readForeignText(document, html);

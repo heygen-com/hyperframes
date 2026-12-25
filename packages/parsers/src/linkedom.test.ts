@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { HTMLElement as LinkedomElement, HTMLTitleElement } from "linkedom";
-import { parseHTML } from "./linkedom.js";
+import { DOMParser, parseHTML } from "./linkedom.js";
 
 const BREAKOUT = "<script>window.pwned=1</script>";
 const countScripts = (html: string) => parseHTML(html).document.querySelectorAll("script").length;
@@ -94,5 +94,66 @@ describe("@hyperframes/parsers/linkedom", () => {
     expect(String(own).replace(/\s+/g, " ")).toBe(
       "toString() { const outerHTML = toString.call(this.cloneNode()); return outerHTML.replace('><', () => `>${this.textContent}<`); }",
     );
+  });
+
+  describe("a page without its own <head> or <body> reads as a browser reads it", () => {
+    const ROOT = '<div id="root" data-composition-id="main"><p>x</p></div>';
+    const page = (head: string, body: string, html = "<html>") =>
+      `${html}<head>${head}</head>${body}</html>`;
+    const META = '<meta charset="utf-8"><title>t</title><style>a{}</style>';
+
+    it.each([
+      ["only a doctype", `<!DOCTYPE html>${ROOT}`, page("", `<body>${ROOT}</body>`)],
+      ["head tags alone", `<!DOCTYPE html>${META}${ROOT}`, page(META, `<body>${ROOT}</body>`)],
+      [
+        "a body that is the root",
+        `<!DOCTYPE html>${META}<body id="root"><p>x</p></body>`,
+        page(META, '<body id="root"><p>x</p></body>'),
+      ],
+      [
+        "html around the root",
+        `<!DOCTYPE html><html lang="en">${ROOT}</html>`,
+        page("", `<body>${ROOT}</body>`, '<html lang="en">'),
+      ],
+      [
+        "no body after the head",
+        `<!DOCTYPE html><html><head>${META}</head>${ROOT}<script>1</script></html>`,
+        page(META, `<body>${ROOT}<script>1</script></body>`),
+      ],
+      [
+        "a style between head and body",
+        `<!DOCTYPE html><html><head><title>t</title></head><style>a{}</style><body>${ROOT}</body></html>`,
+        page("<title>t</title><style>a{}</style>", `<body>${ROOT}</body>`),
+      ],
+      [
+        "an element between head and body",
+        `<!DOCTYPE html><html><head></head><i>1</i><body class="b">${ROOT}</body></html>`,
+        page("", `<body class="b"><i>1</i>${ROOT}</body>`),
+      ],
+      [
+        "head tags before html",
+        `<!DOCTYPE html><meta charset="utf-8"><html lang="en"><head><title>t</title></head><body>${ROOT}</body></html>`,
+        page('<meta charset="utf-8"><title>t</title>', `<body>${ROOT}</body>`, '<html lang="en">'),
+      ],
+      ["nothing but text", "<!DOCTYPE html>text", page("", "<body>text</body>")],
+      ["nothing at all", "<!DOCTYPE html>", page("", "<body></body>")],
+    ])("%s", (_name, source, expected) => {
+      const { document } = parseHTML(source);
+      expect(document.head.parentElement).toBe(document.documentElement);
+      expect(document.body.parentElement).toBe(document.documentElement);
+      expect(document.toString()).toBe(`<!DOCTYPE html>${expected}`);
+      const parsed = new DOMParser().parseFromString(source, "text/html");
+      expect(parsed.toString()).toBe(document.toString());
+    });
+
+    it.each([
+      `<!DOCTYPE html>\n<!-- c -->\n<html>\n<head>\n</head>\n<!-- d -->\n<body>\n${ROOT}\n</body>\n</html>\n`,
+      `<html><head></head><body>${ROOT}</body></html><script>1</script>`,
+      ROOT,
+      `<template>${ROOT}</template>`,
+      "<svg><path /></svg>",
+    ])("a whole page and a fragment stay as written: %j", (source) => {
+      expect(parseHTML(source).document.toString()).toBe(source);
+    });
   });
 });
