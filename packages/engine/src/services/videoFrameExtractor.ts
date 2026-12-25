@@ -2088,7 +2088,6 @@ function canHoldFinalFramePastEof(video: TimelineWindowVideo): boolean {
 // one frame, while FFmpeg seeks to the separately probed real frame timestamp.
 const FINAL_FRAME_LOGICAL_DURATION_SECONDS = 1e-6;
 
-/** When the film first shows a clip; null for one that keeps its own start. */
 function firstOutputFrameTime(
   { start, loop }: Pick<VideoElement, "start" | "loop">,
   fps: number,

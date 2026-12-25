@@ -601,9 +601,7 @@ export async function runExtractVideosStage(
     extractionResult = await extractAllVideoFrames(
       composition.videos,
       projectDir,
-      // Preserve the configured rational through FFmpeg extraction. NTSC
-      // rates must remain `30000/1001`, not a rounded JavaScript decimal,
-      // because short boundary counts can differ by one frame.
+      // The configured rational, not a rounded decimal: at 30000/1001 a short count can differ by one frame.
       {
         fps: job.config.fps,
         outputDir: join(compiledDir, "__hyperframes_video_frames"),
