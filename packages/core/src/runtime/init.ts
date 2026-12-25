@@ -1559,6 +1559,7 @@ export function initSandboxRuntimeModular(): void {
     MEDIA_START_BASIS_ATTR,
     "data-playback-rate",
     "data-automation",
+    "loop",
     "data-playback-start",
     "data-media-start",
     // `data-start` may be an expression referencing another element by id, and
@@ -1662,7 +1663,7 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const invalidateOnDefaultRate = ({ target }: Event) => {
-    if (!isMediaElement(target) || lengthIsAuthored(target)) return;
+    if (!isMediaElement(target)) return;
     const kept = mediaClipIndex?.clips.find(({ el }) => el === target);
     if (kept && kept.playbackRate !== readElementPlaybackRate(target))
       invalidateCompositionTimingCaches();

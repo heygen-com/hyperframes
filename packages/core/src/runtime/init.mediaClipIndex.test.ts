@@ -405,6 +405,31 @@ describe("per-seek media clip index", () => {
     expect(indexed[0]).toMatchObject({ currentTime: mediaElementTime(3) });
   });
 
+  // fails without the fix: the sound kept its old end, so a jump past it left the sound where it stood.
+  it.each<[string, (sound: HTMLAudioElement) => void, number]>([
+    [
+      "plays slower",
+      (sound) => {
+        sound.defaultPlaybackRate = 0.5;
+        sound.dispatchEvent(new Event("ratechange")); // jsdom fires none
+      },
+      4,
+    ],
+    ["starts to loop", (sound) => (sound.loop = true), 2],
+  ])("finds a sound again that ended before its slot once it %s", (_what, change, expected) => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-start="0">
+      <audio src="/six.mp3" data-start="0" data-duration="10"></audio></div>`;
+    const sound = document.querySelector("audio")!;
+    Object.defineProperty(sound, "duration", { value: 6 });
+    window.__timelines = { main: createMockTimeline(12) };
+    initSandboxRuntimeModular();
+    window.__player!.seek(1);
+    window.__player!.seek(7);
+    change(sound);
+    window.__player!.seek(8);
+    expect(sound.currentTime).toBeCloseTo(expected, 1);
+  });
+
   it("re-derives the index when a clip is moved on the timeline", () => {
     mountClips(16);
     initSandboxRuntimeModular();
