@@ -46,8 +46,8 @@
     V.glow([[540, 972], [590, 972]], PURPLE, 12, 1, 0, null); txt("kernel", 605, 972, 46, INK, 1, { ...U, align: "left" });
     txt("width " + (1 + w).toFixed(1), 975, 972, 46, c, 1, { ...U, align: "right" });
   }
-  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.25) : seg(t, T.rule1 + 0.05, T.rule1 + 0.4));
-  const AA = (t) => seg(t, T.ans, T.ans + 0.25) * (1 - seg(t, T.rule1, T.rule1 + 0.3));
+  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
+  const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, p, a) {
     if (a <= 0.003) return;
     const c = col(p), kx = 140 + 800 * p, ky = 872, mx = 140 + 800 * PM;

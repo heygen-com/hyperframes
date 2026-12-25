@@ -266,8 +266,8 @@ function CV(opt) {
     if (fin > 0.003) { V.glow([[300, 962], [350, 962]], BLUE, 10, fin, 8, null); txt("low-pass", 365, 962, 46, INK, fin, { ...U, align: "left" }); V.glow([[600, 962], [650, 962]], RED, 10, fin, 8, null); txt("high-pass", 665, 962, 46, INK, fin, { ...U, align: "left" }); }
   }
   // ---- card A rows
-  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.25) : seg(t, T.rule1 + 0.05, T.rule1 + 0.4));
-  const AA = (t) => seg(t, T.ans, T.ans + 0.25) * (1 - seg(t, T.rule1, T.rule1 + 0.3));
+  const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
+  const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, p, a) {
     if (a <= 0.003) return;
     const col = colM(mOf(p)), kx = 140 + 800 * p, ky = 855;
