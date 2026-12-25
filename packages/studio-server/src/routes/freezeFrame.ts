@@ -28,17 +28,21 @@ import {
   readFreezeSource,
   type FreezeSource,
 } from "../helpers/freezeFrame.js";
+import { endOnAbort, readWhileOpen } from "../helpers/servedFiles.js";
 import type { SourceMutationTarget } from "../helpers/sourceMutation.js";
 
-export type FrameExtractor = (args: string[]) => Promise<{ ok: boolean; error?: string }>;
+export type FrameExtractor = (
+  args: string[],
+  signal: AbortSignal,
+) => Promise<{ ok: boolean; error?: string }>;
 
 const EXTRACT_TIMEOUT_MS = 30_000;
 
-const ffmpegExtractor: FrameExtractor = (args) => {
+const ffmpegExtractor: FrameExtractor = (args, signal) => {
   const ffmpeg = findFfBinary("ffmpeg", { configuredMustExist: true });
   if (!ffmpeg) return Promise.resolve({ ok: false, error: "ffmpeg not found" });
   return new Promise((resolvePromise) => {
-    execFile(
+    const extracting = execFile(
       ffmpeg,
       args,
       { timeout: EXTRACT_TIMEOUT_MS, windowsHide: true },
@@ -47,6 +51,7 @@ const ffmpegExtractor: FrameExtractor = (args) => {
           error ? { ok: false, error: String(stderr || error.message) } : { ok: true },
         ),
     );
+    endOnAbort(extracting, signal);
   });
 };
 
@@ -115,7 +120,9 @@ async function extractThenPublishWhole(
 ): Promise<Failure | null> {
   const unseenByHistory = atomicTempPath(imagePath);
   try {
-    const extracted = await extract(freezeExtractArgs(mediaPath, mediaTime, unseenByHistory));
+    const extracted = await readWhileOpen(mediaPath, (signal) =>
+      extract(freezeExtractArgs(mediaPath, mediaTime, unseenByHistory), signal),
+    );
     const frame = extracted.ok ? readFrame(unseenByHistory) : null;
     if (!frame?.length) {
       const reason = extracted.ok ? "no frame at this time" : (extracted.error ?? "ffmpeg failed");

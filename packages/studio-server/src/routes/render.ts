@@ -28,6 +28,7 @@ import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variable
 import { parseEncoderOptions, type EncoderOptionsBody } from "../helpers/encoderOptions.js";
 import { parseRenderRange } from "../helpers/renderRange.js";
 import { parseSingleByteRange } from "../helpers/mediaRange.js";
+import { serveWhileOpen } from "../helpers/servedFiles.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
 
 const VALID_RESOLUTIONS = new Set<string>(VALID_CANVAS_RESOLUTIONS);
@@ -52,7 +53,7 @@ function resolveRenderArtifacts(directories: readonly string[], jobId: string): 
 }
 
 function fileWebStream(filePath: string, range?: { start: number; end: number }): ReadableStream {
-  return responseBody(createReadStream(filePath, range));
+  return responseBody(serveWhileOpen(filePath, createReadStream(filePath, range)));
 }
 
 function contentDispositionHeader(disposition: "inline" | "attachment", filename: string): string {

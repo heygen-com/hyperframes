@@ -16,6 +16,7 @@ import {
 } from "@hyperframes/core";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { mediaInputArgs, NOT_MEDIA, startsAsMediaPlaylist } from "./mediaExtensions.js";
+import { endOnAbort } from "./servedFiles.js";
 import {
   DECODED_PIX_FMT_ARGS,
   decodedFrameHasAlpha,
@@ -47,13 +48,12 @@ export type FfprobeRunner = (
  * (mirrors `execFileAsync` in packages/lint/src/hevcPreviewLint.ts). */
 const execFileRunner: FfprobeRunner = (command, args, options) =>
   new Promise<FfprobeRunResult>((resolvePromise) => {
-    execFile(
+    const probe = execFile(
       command,
       args,
       {
         timeout: options?.timeout,
         maxBuffer: options?.maxBuffer,
-        signal: options?.signal,
         windowsHide: true,
       },
       (error, stdout, stderr) => {
@@ -71,6 +71,7 @@ const execFileRunner: FfprobeRunner = (command, args, options) =>
         resolvePromise({ status: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
       },
     );
+    endOnAbort(probe, options?.signal);
   });
 
 export type MediaDynamicRange = "hdr" | "sdr" | "unknown";
@@ -346,6 +347,7 @@ async function readsAsMediaPlaylist(filePath: string): Promise<boolean> {
 export async function probeAudioTrack(
   filePath: string,
   runner: FfprobeRunner = execFileRunner,
+  signal?: AbortSignal,
 ): Promise<{ stream: number; channels: number } | null> {
   if (await readsAsMediaPlaylist(filePath)) return null;
   const ffprobePath =
@@ -367,8 +369,9 @@ export async function probeAudioTrack(
       "--",
       filePath,
     ],
-    { timeout: 30_000 },
+    { timeout: 30_000, signal },
   );
+  signal?.throwIfAborted();
   if (result.status !== 0) return null;
   type Probed = { streams?: (FfprobeStreamCodec & { channels?: number })[] };
   const streams = (JSON.parse(String(result.stdout || "{}")) as Probed).streams ?? [];
