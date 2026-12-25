@@ -80,7 +80,7 @@ import {
   isMutedForVolume,
   isChromium,
   isWebKit,
-  noteSeeksUntil,
+  noteVideosSoughtAsTheyLoadUntil,
   seekMediaElement,
   seekOnceSoSafariKeepsThePicture,
 } from "./mediaClock";
@@ -4409,7 +4409,7 @@ export function initSandboxRuntimeModular(): void {
     if (isMediaElement(el) && isTransportManagedMedia(el)) seekOnceSoSafariKeepsThePicture(event);
   };
   const notingSeeks = new AbortController();
-  noteSeeksUntil(notingSeeks.signal, document);
+  noteVideosSoughtAsTheyLoadUntil(notingSeeks.signal, document);
   document.addEventListener("loadeddata", onClipHasPicture, true);
   for (const target of document.querySelectorAll("video"))
     if (target.readyState >= 2) onClipHasPicture({ target });

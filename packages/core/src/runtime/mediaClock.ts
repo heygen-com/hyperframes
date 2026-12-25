@@ -57,8 +57,7 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
 
 const soughtSinceItsLoad = new WeakSet<EventTarget>();
 
-/** Notes on which videos a seek is under way, so that one sought as it loaded is not sought again. */
-export function noteSeeksUntil(signal: AbortSignal, videos: EventTarget): void {
+export function noteVideosSoughtAsTheyLoadUntil(signal: AbortSignal, videos: EventTarget): void {
   const options = { signal, capture: true };
   videos.addEventListener("seeking", ({ target }) => soughtSinceItsLoad.add(target!), options);
   videos.addEventListener("emptied", ({ target }) => soughtSinceItsLoad.delete(target!), options);

@@ -4,7 +4,7 @@
 import type { DirectTimelineAdapter } from "./timeline-adapters.js";
 import {
   mediaElementTime,
-  noteSeeksUntil,
+  noteVideosSoughtAsTheyLoadUntil,
   seekOnceSoSafariKeepsThePicture,
 } from "@hyperframes/core/runtime/media-clock";
 
@@ -38,7 +38,7 @@ export function createVideoSource(callbacks: VideoSourceCallbacks): VideoSource 
   const listening = new AbortController();
   const { signal } = listening;
   video.addEventListener("loadedmetadata", () => callbacks.onMetadata(video), { signal });
-  noteSeeksUntil(signal, video);
+  noteVideosSoughtAsTheyLoadUntil(signal, video);
   video.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture, { signal });
   video.addEventListener("durationchange", () => callbacks.onDurationChange(video), { signal });
   video.addEventListener("resize", () => callbacks.onResize(video), { signal });
