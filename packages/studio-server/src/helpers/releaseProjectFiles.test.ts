@@ -321,42 +321,47 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     await expect(toTheEnd()).rejects.toThrow();
   }, 30_000);
 
-  /** ffmpeg is done with a sound this short while its last samples still wait for a page that reads none. */
-  async function finishedUnread(sound: ReturnType<typeof soundProject>, signal?: AbortSignal) {
-    const answer = await sound.ask("pcm/bed.wav?rate=48000", { signal });
+  /** An ffmpeg that has exited while its output, more than a pipe holds, waits for a page that reads none. */
+  async function goneBeforeRead({ ask, bed }: ReturnType<typeof soundProject>, page?: AbortSignal) {
+    const answer = await ask("pcm/bed.wav?rate=48000", { signal: page });
+    await ffmpegReads(bed);
     const running = () => processTree(String(process.pid)).filter(isFfmpeg);
-    await vi.waitFor(() => expect(running()).toEqual([]), 5_000);
+    const written = () =>
+      running().map((pid) => readFileSync(`/proc/${pid}/io`, "utf8").match(/wchar: (\d+)/)?.[1]);
+    let before: ReturnType<typeof written> = [];
+    const pipeIsFull = () => {
+      const [last, now] = [before, (before = written())];
+      expect(now).not.toEqual(["0"]);
+      expect(now).toEqual(last);
+    };
+    await vi.waitFor(pipeIsFull, { timeout: 5_000, interval: 100 });
+    const [gone] = running();
+    process.kill(Number(gone), "SIGKILL");
+    // Out of the process table, not only ended: Node has then seen the exit.
+    await vi.waitFor(() => expect(processTree(String(process.pid))).not.toContain(gone), 5_000);
     return answer.body!.getReader();
   }
 
-  function shortSoundProject() {
+  it("settles for a sound whose ffmpeg is gone and whose page does not read", async () => {
     const sound = soundProject();
-    const tone = ["-f", "lavfi", "-i", "sine=d=1.5:r=48000"];
-    execFileSync(ffmpeg!, ["-v", "error", "-y", ...tone, "--", sound.bed]);
-    return sound;
-  }
-
-  it("settles for a sound ffmpeg has finished and its page does not read", async () => {
-    const sound = shortSoundProject();
-    const reader = await finishedUnread(sound);
+    const reader = await goneBeforeRead(sound);
 
     await releaseProjectFiles(sound.dir);
 
     await expect(reader.read()).rejects.toThrow();
   }, 10_000);
 
-  it("reads on after pages left sounds ffmpeg had finished", async () => {
-    const sound = shortSoundProject();
+  it("still reads sounds after pages left ones whose ffmpeg was gone", async () => {
+    const sound = soundProject();
     for (let left = 0; left < AUDIO_DECODE_LIMIT; left++) {
       const page = new AbortController();
-      const reader = await finishedUnread(sound, page.signal);
+      const reader = await goneBeforeRead(sound, page.signal);
       page.abort();
       await reader.cancel().catch(() => undefined);
     }
 
-    const answer = await sound.ask("pcm/bed.wav?rate=48000");
+    await reading(sound.ask("pcm/bed.wav?rate=48000"));
 
-    expect((await answer.arrayBuffer()).byteLength).toBe(1.5 * 48_000 * 4);
     await releaseProjectFiles(sound.dir);
   }, 10_000);
 
