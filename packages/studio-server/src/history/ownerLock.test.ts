@@ -210,6 +210,7 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     const home = newHome();
     const lock = join(home, "owner.pid");
     writeFileSync(lock, "");
+    staysYoung(lock);
     await expect(takeHistoryOwnership(home, 150)).rejects.toThrow(HistoryBusyError);
     expect(existsSync(lock)).toBe(true);
   });
@@ -218,6 +219,7 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     const home = newHome();
     writeFileSync(join(home, "owner.pid"), "2147483646");
     writeFileSync(join(home, "owner.pid.evict"), "");
+    staysYoung(join(home, "owner.pid.evict"));
     await expect(takeHistoryOwnership(home, 150)).rejects.toThrow(HistoryBusyError);
     expect(existsSync(join(home, "owner.pid.evict"))).toBe(true);
   });
@@ -233,6 +235,12 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     await release();
   });
 });
+
+/** An empty lock counts as just taken for 2 s, which a busy machine can spend before the first look at it. */
+function staysYoung(lock: string): void {
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(lock, later, later);
+}
 
 describe("takeHistoryOwnership after the evictor of a dead owner died too", () => {
   const dead = ["2147483646", "2147483645"];

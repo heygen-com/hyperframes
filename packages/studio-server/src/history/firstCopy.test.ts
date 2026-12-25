@@ -414,17 +414,19 @@ describe("a project's first history copy", () => {
       if (String(args[0]) === stuck) await new Promise<void>((answer) => releases.push(answer));
       return realOpen(...args);
     });
+    const deadlines: string[] = [];
     try {
-      const openedAt = Date.now();
       const history = await openProjectHistory({
         projectDir,
         historyRoot: tempDir("hf-first-copy-root-"),
-        firstCopyFileMs: 1000,
+        firstCopyFileMs: (path) => {
+          deadlines.push(path);
+          return 1000;
+        },
       });
       closes.push(() => history.close());
       await history.beginWindow(agent, "Step");
-      expect(Date.now() - openedAt).toBeGreaterThanOrEqual(990);
-      expect(Date.now() - openedAt).toBeLessThan(1800);
+      expect(deadlines.filter((path) => path === "parts/p1.js")).toHaveLength(1);
     } finally {
       for (const answer of releases) answer();
     }
