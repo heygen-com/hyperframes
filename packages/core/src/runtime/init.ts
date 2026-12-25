@@ -4089,6 +4089,7 @@ export function initSandboxRuntimeModular(): void {
         isVideoElement(el) &&
         !el.error &&
         (visibilityDecided.get(el) === false || revealedByPlayback.includes(el)) &&
+        !underScriptHiddenClip(el, resolveRootCompositionElement()) &&
         (el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !hasDecodedVideoFrame(el)),
     );
 

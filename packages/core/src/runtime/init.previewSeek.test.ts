@@ -1958,20 +1958,27 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     await playOverCut("loaded", CHROME);
   });
 
-  it.each(["played through", "paused and played"])(
-    "copies no picture in Chrome for an overlay without data that is already on screen, %s",
+  it.each(["on screen", "on screen, after a pause", "in a scene a script hides"])(
+    "copies no picture in Chrome for an overlay without data that does not start there, %s",
     async (way) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let nowMs = 1000;
       vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+      const scene = document.createElement("div");
       const { clips, rafs, decoded } = playerLoopFilm(CHROME, ([, , overlay]) => {
         overlay!.video.setAttribute("data-start", "0");
         overlay!.video.setAttribute("data-duration", "8");
+        if (way !== "in a scene a script hides") return;
+        scene.setAttribute("data-start", "0");
+        scene.setAttribute("data-duration", "8");
+        overlay!.video.replaceWith(scene);
+        scene.append(overlay!.video);
       });
       const [old, next] = [clips[0]!, clips[1]!];
       void window.__player!.seek(2.9);
       old.land();
       await vi.advanceTimersByTimeAsync(10_000);
+      scene.style.visibility = "hidden";
       window.__player!.play();
       next.presentAt(0);
       decoded.add(next.video);
@@ -1984,7 +1991,7 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
       };
       playUntil(() => window.__player!.getTime() > 2.95);
       expect(nowMs).toBeGreaterThan(9000);
-      if (way === "paused and played") {
+      if (way === "on screen, after a pause") {
         window.__player!.pause();
         window.__player!.play();
       }
