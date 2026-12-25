@@ -1661,6 +1661,14 @@ export function initSandboxRuntimeModular(): void {
     invalidateCompositionTimingCaches();
   };
 
+  const seenDefaultRates = new WeakMap<HTMLMediaElement, number>();
+  const invalidateOnDefaultRate = ({ target }: Event) => {
+    if (!isMediaElement(target) || target.hasAttribute("data-playback-rate")) return;
+    if (seenDefaultRates.get(target) === target.defaultPlaybackRate) return;
+    seenDefaultRates.set(target, target.defaultPlaybackRate);
+    invalidateCompositionTimingCaches();
+  };
+
   const withoutOwnTimingRecords = (el: Element, write: () => void) => {
     const pending = compositionTimingObserver?.takeRecords() ?? [];
     write();
@@ -1690,6 +1698,7 @@ export function initSandboxRuntimeModular(): void {
     for (const eventType of COMPOSITION_TIMING_MEDIA_EVENTS) {
       document.addEventListener(eventType, invalidateOnMediaTimingEvent, true);
     }
+    document.addEventListener("ratechange", invalidateOnDefaultRate, true);
     runtimeCleanupCallbacks.push(() => {
       compositionTimingObserver?.disconnect();
       compositionTimingObserver = null;
@@ -1697,6 +1706,7 @@ export function initSandboxRuntimeModular(): void {
       for (const eventType of COMPOSITION_TIMING_MEDIA_EVENTS) {
         document.removeEventListener(eventType, invalidateOnMediaTimingEvent, true);
       }
+      document.removeEventListener("ratechange", invalidateOnDefaultRate, true);
     });
   };
   rootCompositionCacheReady = true;

@@ -271,6 +271,22 @@ describe("per-seek media clip index", () => {
     expect(await stillsAt(62)).toContain("/clip1.mp4@2.0");
   });
 
+  // fails without the fix: a changed default rate moves a clip's end, and nothing listened for it.
+  it("finds a clip that a script made last longer, and keeps the list when only the play rate changes", async () => {
+    const { stillsAt } = pausedFilm(16);
+    clip("clip4").setAttribute("data-media-start", "3");
+    clip("clip4").removeAttribute("data-duration");
+    await stillsAt(3.5);
+    clip("clip4").defaultPlaybackRate = 0.25;
+    clip("clip4").dispatchEvent(new Event("ratechange")); // jsdom fires none
+    expect(await stillsAt(5.5)).toEqual(["/clip4.mp4@3.4", "/clip5.mp4@0.5"]);
+    mediaSpy.resolved = 0;
+    clip("clip4").playbackRate = 2;
+    clip("clip4").dispatchEvent(new Event("ratechange"));
+    await stillsAt(5.6);
+    expect(mediaSpy.resolved).toBeLessThan(16);
+  });
+
   it("leaves out a clip whose script made it end sooner, which leaves no trace in the page", async () => {
     const { stillsAt } = pausedFilm(16);
     clip("clip5").removeAttribute("data-duration");
