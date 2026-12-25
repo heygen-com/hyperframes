@@ -298,7 +298,7 @@ function tokenEnd(style: string, start: number, end: string): number {
   return style.length;
 }
 
-function styleTokenEnd(style: string, i: number): number {
+export function styleTokenEnd(style: string, i: number): number {
   const ch = style[i] ?? "";
   if (ch === "\\") return i + 1;
   if (ch === "'" || ch === '"') return tokenEnd(style, i, ch);
@@ -308,7 +308,7 @@ function styleTokenEnd(style: string, i: number): number {
   return end < 0 ? style.length : end + 1;
 }
 
-function splitStyleDeclarations(style: string): string[] {
+export function splitStyleDeclarations(style: string): string[] {
   const declarations: string[] = [];
   const closers: string[] = [];
   let start = 0;
