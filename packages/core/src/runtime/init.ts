@@ -4605,21 +4605,35 @@ export function initSandboxRuntimeModular(): void {
   // A jump paints its frame first; the posts its scene mounts cause become one after.
   let jumpLanding = false;
   // Undo can land while a later clip has preload=none, so its copy may have no first frame until playback.
-  const needsCopy = (video: HTMLVideoElement) => {
+  const needsCopy = (video: HTMLVideoElement, time = state.currentTime) => {
     if (!video.isConnected) return false;
     return withTimingResolver(() => {
       if (!isTransportManagedMedia(video)) return true;
       const visibleAt = timedVisibilityAt();
       return (
-        visibleAt(video, state.currentTime) &&
-        clipChainVisibleAt(
-          video.parentElement,
-          state.currentTime,
-          visibleAt,
-          resolveRootCompositionElement(),
-        )
+        visibleAt(video, time) &&
+        clipChainVisibleAt(video.parentElement, time, visibleAt, resolveRootCompositionElement())
       );
     });
+  };
+  const startsSoon = (start: number) =>
+    start > state.currentTime && start <= state.currentTime + LOOKAHEAD_SECONDS;
+  const boxShowsSoon = (video: HTMLVideoElement) => {
+    let box = video.parentElement?.closest("[data-start]");
+    for (; box; box = box.parentElement?.closest("[data-start]")) {
+      const start = resolveStartForElement(box, 0);
+      if (startsSoon(start) && needsCopy(video, start)) return true;
+    }
+    return false;
+  };
+  const needsCopySoon = (video: HTMLVideoElement) => {
+    if (needsCopy(video)) return true;
+    if (!video.isConnected) return false;
+    const loads = approachingMedia.has(video) || waitingForSlot.has(video);
+    if (loads && startsSoon(preloadStart(video))) return true;
+    // A copy the preload window keeps out never arrives while the film stands.
+    const keptOut = mediaNearPlayhead.get(video) === false && !waitingForSlot.has(video);
+    return !keptOut && boxShowsSoon(video);
   };
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
@@ -5839,7 +5853,7 @@ export function initSandboxRuntimeModular(): void {
       prepareNative: pausedFrames.prepareNative,
       clear: (keep) => {
         const corrected = new WeakSet<HTMLVideoElement>();
-        pausedFrames.clear(keep, (video, presented) => {
+        const stillMatches = (video: HTMLVideoElement, presented: boolean) => {
           const playing = clock.isPlaying();
           if (playing && !presented) return false;
           const time = clock.now();
@@ -5851,7 +5865,8 @@ export function initSandboxRuntimeModular(): void {
           if (playing) corrected.add(video);
           seekMediaElement(video, expected);
           return false;
-        });
+        };
+        pausedFrames.clear(keep, stillMatches, (video) => revealBacking.back([video]));
       },
     },
     borrowPicture: pausedPictures.borrow,
@@ -6265,9 +6280,10 @@ export function initSandboxRuntimeModular(): void {
       forceDispatchSeekEvent(t);
     }
     releaseCaptureMotionBlurFrame();
+    const offScreen = options?.offScreenCopies;
     return waitForSeekCompletion(
       options,
-      options?.offScreenCopies === false ? needsCopy : undefined,
+      offScreen === "due" ? needsCopySoon : offScreen === false ? needsCopy : undefined,
     );
   };
   window.__hfWaitForSeekCompletion = waitForFinalFrame;

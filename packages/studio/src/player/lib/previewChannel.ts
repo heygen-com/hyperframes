@@ -5,6 +5,7 @@ import {
   EditingPortError,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
+  DUE_COPIES,
   OFF_SCREEN_COPIES,
   type EditingParams,
   type EditingPortClient,
@@ -14,7 +15,7 @@ import {
   type TextEditSelectionEvent,
 } from "@hyperframes/core/runtime/editing-port";
 import { isMessageList } from "@hyperframes/core/runtime/protocol";
-import type { ClipManifest, IframeWindow } from "./playbackTypes";
+import type { OffScreenCopies, ClipManifest, IframeWindow } from "./playbackTypes";
 import { MAX_FRAME_CLIPS, wellFormedClips } from "./manifestClips";
 import { frameRequestSent } from "./frameFacts";
 import { cssValueCanLoad } from "../../utils/cssLoads";
@@ -395,18 +396,20 @@ export async function previewRequest<K extends EditingRequestKind>(
 export async function previewSeekPainted(
   iframe: HTMLIFrameElement,
   timeoutMs?: number,
-  offScreenCopies = true,
+  offScreenCopies: OffScreenCopies = true,
 ) {
-  const leavesThemOut =
-    !offScreenCopies && (await frameAccepts(iframe).asked).has(OFF_SCREEN_COPIES);
-  const params = leavesThemOut ? { offScreenCopies: false as const } : {};
+  const needs = offScreenCopies === "due" ? DUE_COPIES : OFF_SCREEN_COPIES;
+  const params =
+    offScreenCopies !== true && (await frameAccepts(iframe).asked).has(needs)
+      ? { offScreenCopies }
+      : {};
   await previewRequest(iframe, "wait-for-seek", params, timeoutMs);
 }
 
 export function restoreSeekPainted(
   iframe: HTMLIFrameElement | null,
   timeoutMs: number,
-  offScreenCopies = false,
+  offScreenCopies: OffScreenCopies = false,
 ): Promise<void> | undefined {
   if (!iframe) return undefined;
   if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, timeoutMs, offScreenCopies);

@@ -409,10 +409,7 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
-  it.each([
-    ["every clip's copy when the film plays", { time: 0, isPlaying: true }, true],
-    ["the copies shown where the playhead went", { time: 7, isPlaying: false }, false],
-  ])("waits for %s while the shadow loaded", async (_name, now, offScreenCopies) => {
+  it("waits for the copies shown where the playhead went while the shadow loaded", async () => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let painted = () => {};
@@ -423,14 +420,13 @@ describe("shadow reload readiness and failure", () => {
       getApi().onShadowIframeLoad(gen);
       getApi().onShadowReadyChange(gen, true);
     });
-    liveAdapter.seek(now.time);
-    act(() => usePlayerStore.setState({ isPlaying: now.isPlaying }));
+    liveAdapter.seek(7);
 
     await act(async () => painted());
     act(() => getApi().onShadowReadyChange(gen, true));
     expect(getApi().iframeRef.current).toBe(live);
-    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies }]]);
-    expect(shadow.adapter.getTime()).toBe(now.time);
+    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies: false }]]);
+    expect(shadow.adapter.getTime()).toBe(7);
 
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
@@ -438,9 +434,128 @@ describe("shadow reload readiness and failure", () => {
   });
 
   it.each([
-    ["play started", { time: 7, isPlaying: true }],
-    ["the playhead moved again", { time: 12, isPlaying: false }],
-  ])("waits once more, for every copy, when %s during that wait", async (_name, next) => {
+    ["the picture on screen when the film was paused", { time: 7.8, isPlaying: false }, false],
+    ["the copies due soon where the playing film jumped", { time: 30, isPlaying: true }, "due"],
+  ])("after the landing of a playing film, waits for %s", async (_name, next, offScreenCopies) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    for (const time of [7, 7.6]) {
+      liveAdapter.seek(time);
+      await act(async () => painted());
+    }
+    expect(wait).toHaveBeenCalledTimes(3);
+    liveAdapter.seek(next.time);
+    act(() => usePlayerStore.setState({ isPlaying: next.isPlaying }));
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(live);
+    expect(wait).toHaveBeenCalledTimes(4);
+    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies });
+    expect(shadow.adapter.getTime()).toBe(next.time);
+
+    for (let left = offScreenCopies === "due" ? 2 : 1; left > 0; left--) {
+      expect(getApi().iframeRef.current).toBe(live);
+      await act(async () => painted());
+    }
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it("while the film plays, waits for the copies due soon, then for the picture where the film is", async () => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    for (const [time, offScreenCopies] of [
+      [7, "due"],
+      [7.6, false],
+    ] as const) {
+      liveAdapter.seek(time);
+      await act(async () => painted());
+      expect(getApi().iframeRef.current).toBe(live);
+      expect(wait).toHaveBeenLastCalledWith({ offScreenCopies });
+      expect(shadow.adapter.getTime()).toBe(time);
+    }
+    liveAdapter.seek(7.7);
+    await act(async () => painted());
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(7.7);
+    unmount(root);
+  });
+
+  it.each([
+    ["again for the picture when a video of the new film began meanwhile", "video", 100, [false]],
+    ["again for the picture when a video's box began meanwhile", "video in a box", 100, [false]],
+    ["no more for a caption that began meanwhile", "div", 100, []],
+    [
+      "once more for the picture, then no more, when its waits took over 5 seconds",
+      "div",
+      2600,
+      [false],
+    ],
+  ])("while the film plays, waits %s", async (_name, tagName, eachMs, more) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    const boxed = tagName === "video in a box";
+    const clips = [
+      { id: "box", tagName: boxed ? "div" : tagName, start: 7.65, duration: 1 },
+      ...(boxed ? [{ id: "shot", tagName: "video", start: 0, duration: 20 }] : []),
+    ];
+    const shot = { id: "shot", parentId: "box", children: [] };
+    const inFrame = {
+      __hfWaitForSeekCompletion: wait,
+      __clipManifest: { clips },
+      __clipTree: { roots: [{ id: "box", parentId: null, children: boxed ? [shot] : [] }] },
+    };
+    Object.assign(shadow.iframe.contentWindow!, inFrame);
+    let ms = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => ms);
+    const land = async (time: number) => {
+      ms += eachMs;
+      liveAdapter.seek(time);
+      await act(async () => painted());
+    };
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    await land(7);
+    await land(eachMs > 1000 ? 9.6 : 7.6);
+    const before = wait.mock.calls.length;
+    await land(eachMs > 1000 ? 12.2 : 7.7);
+    expect(wait.mock.calls.slice(before)).toEqual(
+      more.map((offScreenCopies) => [{ offScreenCopies }]),
+    );
+    if (more.length > 0) {
+      expect(getApi().iframeRef.current).toBe(live);
+      await land(eachMs > 1000 ? 14.8 : 7.8);
+    }
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    clock.mockRestore();
+    unmount(root);
+  });
+
+  it("waits once more, for every copy, when a paused playhead moved again", async () => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let painted = () => {};
@@ -453,19 +568,16 @@ describe("shadow reload readiness and failure", () => {
     });
     liveAdapter.seek(7);
     await act(async () => painted());
-    liveAdapter.seek(next.time);
-    act(() => usePlayerStore.setState({ isPlaying: next.isPlaying }));
-
+    liveAdapter.seek(12);
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(live);
-    expect(wait).toHaveBeenCalledTimes(3);
     expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: true });
 
-    liveAdapter.seek(next.time + 1);
+    liveAdapter.seek(12.5);
     await act(async () => painted());
     expect(wait).toHaveBeenCalledTimes(3);
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
-    expect(shadow.adapter.getTime()).toBe(next.time + 1);
+    expect(shadow.adapter.getTime()).toBe(12.5);
     unmount(root);
   });
 
