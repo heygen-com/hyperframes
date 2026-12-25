@@ -20,7 +20,10 @@ vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "");
 vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
-const configRead = vi.hoisted(() => ({ failOnce: false, enabledNow: true }));
+const configRead = vi.hoisted(() => ({
+  failOnce: false,
+  now: { telemetryEnabled: true } as Record<string, unknown>,
+}));
 const home = mkdtempSync(join(tmpdir(), "hf-telemetry-client-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
@@ -37,7 +40,7 @@ vi.mock("./config.js", () => ({
     }
     return { anonymousId: "anon-test-123", telemetryEnabled: true };
   },
-  readConfigFresh: () => ({ telemetryEnabled: configRead.enabledNow }),
+  readConfigFresh: () => configRead.now,
   writeConfig: () => {},
   getIdentityPersistence: () => "durable",
   getIdentityWriteOutcome: () => undefined,
@@ -346,7 +349,7 @@ describe("telemetry queue delivery", () => {
       onPlatform("win32");
       spawnMock.mockClear();
       Object.assign(posts, { bodies: [], answers: true, status: 200, agents: [] });
-      configRead.enabledNow = true;
+      configRead.now = { telemetryEnabled: true };
       proxy.set = false;
     });
     const unsent = join(home, "unsent-events");
@@ -423,9 +426,12 @@ describe("telemetry queue delivery", () => {
       expect(readFileSync(join(unsent, file!), "utf8")).toContain("cli_command_result");
     });
 
-    it("keeps nothing when telemetry was turned off while the command ran", () => {
+    it.each([
+      ["turned off", { telemetryEnabled: false }],
+      ["refused", { telemetryEnabled: true, telemetryConsent: "no" }],
+    ])("keeps nothing when telemetry was %s while the command ran", (_, choice) => {
       trackEvent("cli_command", { command: "preview" });
-      configRead.enabledNow = false;
+      configRead.now = choice;
       flushSync();
       expect(existsSync(unsent)).toBe(false);
     });

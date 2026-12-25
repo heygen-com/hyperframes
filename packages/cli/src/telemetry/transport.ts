@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
 import { readConfig, readConfigFresh } from "./config.js";
+import { configuredTelemetryStatus } from "./policy.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { hostAnswers } from "../utils/hostAnswers.js";
 import { forgetBatch, keepUnsent, readBatch, unsentBatches } from "./unsentEvents.js";
@@ -188,7 +189,7 @@ export function flushSync(): void {
   if (payload == null) return;
   eventQueue = [];
   if (process.platform === "win32") {
-    const stillAllowed = readConfigFresh().telemetryEnabled;
+    const stillAllowed = configuredTelemetryStatus(readConfigFresh()).enabled;
     if (stillAllowed) keepUnsent(payload);
     return;
   }
