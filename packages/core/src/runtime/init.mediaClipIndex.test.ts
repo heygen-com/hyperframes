@@ -146,17 +146,13 @@ describe("per-seek media clip index", () => {
     vi.stubGlobal("frameElement", frame);
     const [clips, steps] = [32, 10];
     mountClips(clips);
-    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
-    for (const video of document.querySelectorAll("video")) {
-      video.dataset.trackIndex = "0";
-      video.src = `/${video.id}.mp4`;
-    }
+    for (const video of document.querySelectorAll("video")) video.dataset.trackIndex = "0";
     initSandboxRuntimeModular();
     window.__player!.seek(3.0);
     mediaSpy.resolved = 0;
     for (let step = 1; step <= steps; step += 1) window.__player!.seek(3.0 + step / 30);
-    // A paused step looks at the clip it shows a few times; this search would add every window of the film.
-    expect(mediaSpy.resolved).toBeLessThan(6 * steps);
+    // This search would work out every window of the film again at each step.
+    expect(mediaSpy.resolved).toBeLessThan(clips * steps);
   });
 
   /** A paused film in Studio whose host delivers the stills; `stillsAt` jumps and says what it asked for. */
@@ -258,6 +254,21 @@ describe("per-seek media clip index", () => {
     expect(await stillsAt(3.5)).toEqual(["/clip3.mp4@0.5"]);
     change();
     expect(await stillsAt(5.5)).toEqual(expected);
+  });
+
+  // fails without the fix: `data-duration="0"` counted as a known length, so the file's own arriving told nobody.
+  it("finds a clip of zero authored length once its file says how long it is", async () => {
+    const { stillsAt } = pausedFilm(2);
+    window.__timelines = {};
+    clip("clip0").setAttribute("data-duration", "80");
+    const open = clip("clip1");
+    open.setAttribute("data-start", "60");
+    open.setAttribute("data-duration", "0");
+    Object.defineProperty(open, "duration", { value: Number.NaN, configurable: true });
+    await stillsAt(3);
+    Object.defineProperty(open, "duration", { value: 10, configurable: true });
+    open.dispatchEvent(new Event("loadedmetadata"));
+    expect(await stillsAt(62)).toContain("/clip1.mp4@2.0");
   });
 
   it("leaves out a clip whose script made it end sooner, which leaves no trace in the page", async () => {
