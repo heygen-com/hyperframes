@@ -3626,8 +3626,6 @@ export function initSandboxRuntimeModular(): void {
     // Captured: a failed <source> reports on itself, and that does not bubble. Real Safari gains nothing by this.
     for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
-  // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
-  // film they would share it, and the one on screen runs dry.
   const isShownWithoutItsData = (el: HTMLMediaElement): boolean =>
     visibilityDecided.get(el) === true &&
     el.isConnected &&
@@ -3635,6 +3633,8 @@ export function initSandboxRuntimeModular(): void {
     !getsNothing.has(el) &&
     !el.closest("[data-hidden]") &&
     !isLoadedFor(el, Infinity);
+  // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
+  // film they would share it, and the one on screen runs dry.
   const waitsForTheCut = (el: HTMLMediaElement, start?: number): boolean =>
     playerFrame &&
     !studioPreview &&
