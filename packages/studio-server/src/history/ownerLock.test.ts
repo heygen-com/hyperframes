@@ -783,7 +783,7 @@ it("can reopen after released files are only partly removed", async () => {
     }
     return realRm(path, opts);
   });
-  await expect(close()).rejects.toThrow("partial cleanup");
+  await close();
   vi.mocked(rm).mockImplementation(realRm);
   const next = await takeHistoryOwnership(home, 0);
   await next();

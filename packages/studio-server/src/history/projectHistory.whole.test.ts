@@ -576,6 +576,20 @@ describe("claim, whole: what stays true around it", () => {
     await again.close();
   });
 
+  it.each([true, false])(
+    "a pin set to %s that the full disk refused is as it was",
+    async (pinned) => {
+      const { history, historyRoot, write } = await dropping();
+      write("b.html", "B1");
+      const { id } = (await history.claim(you, "Text", ["b.html"]))!;
+      if (!pinned) history.pin(id, true);
+      logWrites.full.add(historyRoot);
+      expect(() => history.pin(id, pinned)).toThrow("The disk is full.");
+      logWrites.full.delete(historyRoot);
+      expect(history.list().find((entry) => entry.id === id)?.pinned).toBe(!pinned);
+    },
+  );
+
   it("an undo the full disk cannot note is the person's own once there is room", async () => {
     const { history, historyRoot, write, read } = await project({ "b.html": "B" });
     write("b.html", "B1");
@@ -870,6 +884,60 @@ describe("claim, whole: a write through the app's server that nobody claims for 
       expect(await allBack(drop)).toEqual(["A, clip, picture", "A, picture", "A"]);
     },
   );
+
+  it.each([
+    {
+      how: "each claim of its own",
+      coalesceKey: undefined,
+      saves: ["B1", "B2"],
+      claims: ["B", "B1"],
+    },
+    {
+      how: "three of them",
+      coalesceKey: undefined,
+      saves: ["B1", "B2", "B3"],
+      claims: ["B", "B1", "B2"],
+    },
+    { how: "all under one key", coalesceKey: "resize", saves: ["B1", "B2"], claims: ["B", "B1"] },
+  ])("saves beside the drop that outrun their claims leave it one step: $how", async (order) => {
+    const { history, serve, clip, done, read, has } = await served();
+    for (const text of order.saves) serve("b.html", text, `save ${text}`);
+    for (const over of order.claims)
+      await history.claim(you, "Text", ["b.html"], {
+        overwrote: { "b.html": fileContentVersion(over) },
+        ...(order.coalesceKey && { coalesceKey: order.coalesceKey, idleMs: Infinity }),
+      });
+    await clip("A, clip", "A");
+    await done();
+    expect(steps(history)).toEqual(["person: b.html", "person: clip.png, index.html"]);
+    await back(history);
+    expect([read("b.html"), read("index.html"), has("clip.png")]).toEqual([
+      order.saves.at(-1),
+      "A",
+      false,
+    ]);
+  });
+
+  it("a write on top of an edit that waits for the next claim is filed after that edit", async () => {
+    const { history, serve, write, done, read } = await served();
+    serve("b.html", "B1", "save 1");
+    serve("b.html", "B2", "save 2");
+    await history.claim(you, "Text", ["b.html"], {
+      overwrote: { "b.html": fileContentVersion("B") },
+    });
+    write("b.html", "B, theirs");
+    await history.checkpoint();
+    await history.claim(you, "Other", ["index.html"], { coalesceKey: "other" });
+    await done();
+    await history.flush();
+    const files = history.list().flatMap((entry) => entry.files);
+    const pages = files.filter(({ path }) => path === "b.html");
+    expect(pages.map(({ before }) => before).slice(1)).toEqual(
+      pages.map(({ after }) => after).slice(0, -1),
+    );
+    while (history.next("back", you)) await back(history);
+    expect(read("b.html")).toBe("B");
+  });
 
   it("a text's claim that takes the clip saved on top of it leaves no clip without its picture", async () => {
     const drop = await served();

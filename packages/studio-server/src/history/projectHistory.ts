@@ -1727,11 +1727,12 @@ class Engine {
   ): Promise<{ id: string } | null> {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     this.markWentAhead(pending);
+    const ofStep = whole || this.isStep(coalesceKey);
+    this.notTheSteps(ofStep, overwrote);
     const taken = await this.takeClaimed(who, paths, overwrote);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
     this.noLongerSteps(taken);
-    const ofStep = whole || this.isStep(coalesceKey);
     const group = (await this.heldOn(coalesceKey, taken, ofStep)) ?? this.newGroup(who, label);
     for (const change of taken) addChange(group, change.path, change.before, change.after);
     this.markWentAhead(pending, group);
@@ -1745,7 +1746,8 @@ class Engine {
     coalesceKey: string | undefined,
     idleMs: number | undefined,
   ): Promise<{ id: string } | null> {
-    if (coalesceKey) return this.holdClaim(group, coalesceKey, idleMs);
+    if (coalesceKey || this.waitsForClaim([...group.changes.values()]))
+      return this.holdClaim(group, coalesceKey ?? randomUUID(), idleMs);
     const entry = await this.commit(group);
     return entry && { id: entry.id };
   }
@@ -1785,7 +1787,10 @@ class Engine {
   ): Promise<{ id: string } | null> {
     const { claimed } = this;
     const own = claimed?.key === coalesceKey;
-    if (!claimed || (own && paths.length)) return null;
+    const waits =
+      paths.some((path) => claimed?.group.changes.has(this.logPath(path))) &&
+      this.waitsForClaim([...claimed!.group.changes.values()]);
+    if (!claimed || waits || (own && paths.length)) return null;
     await this.commitClaim();
     return own && claimed.group.changes.size ? { id: claimed.group.id } : null;
   }
@@ -1799,7 +1804,7 @@ class Engine {
     if (ofStep && this.step?.group !== held) await this.endStep();
     if (ofStep || !held) await this.commitClaim();
     await this.commitPendingUnasked(taken);
-    await this.endStepBefore(taken, held);
+    await this.endStepForClaim(taken, held, ofStep);
     // What was just filed may have ended the step: one already in the log never goes on.
     return ofStep && this.step?.group !== held ? null : held;
   }
@@ -1993,16 +1998,36 @@ class Engine {
     }
   }
 
+  /** Another edit's claim names the version its save replaced: that save is not the step's. */
+  notTheSteps(ofStep: boolean, overwrote: Readonly<Record<string, string>>): void {
+    if (ofStep) return;
+    for (const [path, version] of Object.entries(overwrote)) {
+      const saves = [...(this.step?.saves ?? [])].filter(
+        ([save, replaced]) =>
+          save.startsWith(`${this.logPath(path)}\n`) && replaced === hashOfVersion(version),
+      );
+      if (saves.length === 1) this.step!.saves.delete(saves[0]![0]);
+    }
+  }
+
+  /** Whether the next claim tells whose the last save in `changes` is: until then the step need not end. */
+  waitsForClaim(changes: readonly HistoryFileChange[]): boolean {
+    return (
+      changes.some((change) => this.mayBeSteps(change)) &&
+      !changes.some((change) => this.step!.group.changes.has(change.path))
+    );
+  }
+
   /** A save sent with a write token and not claimed yet: it may be the open step's. */
   mayBeSteps({ path, after }: HistoryFileChange): boolean {
     return after !== null && this.step?.saves.has(`${path}\n${after}`) === true;
   }
 
   /** The one end of the open step. What others changed meanwhile goes before it, so its undo never takes theirs. */
-  async endStep(): Promise<void> {
+  async endStep(filedNext: readonly HistoryFileChange[] = []): Promise<void> {
     const { step } = this;
     if (!step) return;
-    await this.commitOutsideBefore();
+    await this.commitOutsideBefore(filedNext);
     this.step = null;
     await this.commit(step.group);
   }
@@ -2011,7 +2036,15 @@ class Engine {
   async endStepBefore(changes: readonly HistoryFileChange[], own?: Group | null): Promise<void> {
     const follows = (change: HistoryFileChange) =>
       this.step?.group.changes.has(change.path) || this.mayBeSteps(change);
-    if (this.step?.group !== own && changes.some(follows)) await this.endStep();
+    if (this.step?.group !== own && changes.some(follows)) await this.endStep(changes);
+  }
+
+  async endStepForClaim(
+    taken: readonly HistoryFileChange[],
+    held: Group | null,
+    ofStep: boolean,
+  ): Promise<void> {
+    if (ofStep || !this.waitsForClaim(taken)) await this.endStepBefore(taken, held);
   }
 
   outsideAfterStep(): Group | null {
@@ -2024,13 +2057,18 @@ class Engine {
   }
 
   /** A change to a held file comes after what holds it, and a save not claimed yet waits for its claim. */
-  async commitOutsideBefore(): Promise<void> {
+  async commitOutsideBefore(filedNext: readonly HistoryFileChange[] = []): Promise<void> {
     const { outside } = this;
     const held = (path: string) =>
       [this.step, this.claimed].some((open) => open?.group.changes.has(path));
+    const onTop = ({ path, before }: HistoryFileChange) =>
+      filedNext.some((next) => next.path === path && next.after === before);
     const others = [...(outside?.changes.values() ?? [])].filter(
       (change) =>
-        !held(change.path) && !this.claimsAsked.has(change.path) && !this.mayBeSteps(change),
+        !held(change.path) &&
+        !onTop(change) &&
+        !this.claimsAsked.has(change.path) &&
+        !this.mayBeSteps(change),
     );
     if (!outside || !others.length) return;
     const before = { ...this.newGroup(OUTSIDE, OUTSIDE_LABEL), startedAt: outside.startedAt };
@@ -2760,9 +2798,14 @@ class Engine {
       pin: (id, pinned) => {
         this.assertOpen();
         this.entry(id);
-        if (pinned) this.log.pins.add(id);
-        else this.log.pins.delete(id);
-        this.persistLog({ type: "pin", id, pinned });
+        const { pins } = this.log;
+        this.log.pins = new Set(pinned ? [...pins, id] : [...pins].filter((kept) => kept !== id));
+        try {
+          this.persistLog({ type: "pin", id, pinned });
+        } catch (error) {
+          this.log.pins = pins;
+          throw error;
+        }
       },
       onEntry: (listener) => {
         this.listeners.add(listener);
