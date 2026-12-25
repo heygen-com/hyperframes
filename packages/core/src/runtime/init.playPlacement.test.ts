@@ -185,3 +185,24 @@ it("does not move media on play while native media sync is disabled", () => {
   expect(seeks).toEqual([]);
   expect(video.currentTime).toBe(0);
 });
+
+it("in Safari every loaded clip is sought to its own place once, in Chrome none", () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get");
+  agent.mockReturnValue(
+    "Macintosh AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15",
+  );
+  const { video, seeks } = mountPlayer("", 20);
+  expect(seeks, "loaded before the player started").toEqual([mediaElementTime(0)]);
+  seeks.length = 0;
+  video.currentTime = 0;
+  seeks.length = 0;
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks).toEqual([mediaElementTime(0)]);
+
+  window.__hfRuntimeTeardown?.();
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks).toHaveLength(1);
+
+  agent.mockReturnValue("Chrome/156.0.0.0 AppleWebKit/537.36");
+  expect(mountPlayer("", 20).seeks).toEqual([]);
+});

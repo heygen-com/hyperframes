@@ -2,7 +2,10 @@
 // `__timelines` composition uses, so play, seek, loop and `ended` share one code path.
 
 import type { DirectTimelineAdapter } from "./timeline-adapters.js";
-import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import {
+  mediaElementTime,
+  seekOnceSoSafariKeepsThePicture,
+} from "@hyperframes/core/runtime/media-clock";
 
 export function isVideoType(type: string | null): boolean {
   return type?.trim().toLowerCase().startsWith("video/") ?? false;
@@ -34,6 +37,7 @@ export function createVideoSource(callbacks: VideoSourceCallbacks): VideoSource 
   const listening = new AbortController();
   const { signal } = listening;
   video.addEventListener("loadedmetadata", () => callbacks.onMetadata(video), { signal });
+  video.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture, { signal });
   video.addEventListener("durationchange", () => callbacks.onDurationChange(video), { signal });
   video.addEventListener("resize", () => callbacks.onResize(video), { signal });
   video.addEventListener("play", () => callbacks.onPlay(video), { signal });

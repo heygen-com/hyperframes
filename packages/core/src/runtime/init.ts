@@ -81,6 +81,7 @@ import {
   isChromium,
   isWebKit,
   seekMediaElement,
+  seekOnceSoSafariKeepsThePicture,
 } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
@@ -4402,8 +4403,12 @@ export function initSandboxRuntimeModular(): void {
   // (same reasoning as the media events watchCompositionTimingInputs binds).
   const onMediaPlayWakeTransport = () => wakeTransport();
   document.addEventListener("play", onMediaPlayWakeTransport, true);
+  document.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture, true);
+  for (const target of document.querySelectorAll("video"))
+    if (target.readyState >= 2) seekOnceSoSafariKeepsThePicture({ target });
   runtimeCleanupCallbacks.push(() => {
     document.removeEventListener("play", onMediaPlayWakeTransport, true);
+    document.removeEventListener("loadeddata", seekOnceSoSafariKeepsThePicture, true);
   });
   runtimeCleanupCallbacks.push(watchAudioLoadErrors(document));
   runtimeCleanupCallbacks.push(watchMediaFetches(document));
