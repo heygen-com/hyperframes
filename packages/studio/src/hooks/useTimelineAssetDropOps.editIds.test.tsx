@@ -51,9 +51,12 @@ it("a file drop claims the id of the edit it started in, though each clip is wri
   expect(flushed).toEqual(claimed);
 });
 
-it("a dropped file holds no preview while it uploads, only while its clip is saved", async () => {
+it("a dropped file holds no preview while it uploads and its length is read, only while its clip is saved", async () => {
   const page = '<main data-composition-id="scene" data-duration="10"></main>';
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ content: page })));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ content: page })),
+  );
   const upload = Promise.withResolvers<string[]>();
   const save = Promise.withResolvers<void>();
   const writeProjectFile = vi.fn(() => save.promise);
@@ -73,10 +76,15 @@ it("a dropped file holds no preview while it uploads, only while its clip is sav
   }
   mountReactHarness(<Harness />);
   const holdsPreview = () => saveHold({ current: null }, 1, false) !== null;
-  const files = [new File(["one"], "one.png")];
+  const files = [new File(["one"], "one.mp4")];
+  const media = vi.spyOn(document, "createElement");
   const dropped = trackedStudioEdit(() => fileDrop(files, { start: 1, track: 0 }))();
   expect(holdsPreview()).toBe(false);
-  upload.resolve(["one.png"]);
+  upload.resolve(["one.mp4"]);
+  await vi.waitFor(() => expect(media).toHaveBeenCalledWith("video"));
+  expect(holdsPreview()).toBe(false);
+  const video = media.mock.results.find(({ value }) => value instanceof HTMLVideoElement)!.value;
+  video.dispatchEvent(new Event("loadedmetadata"));
   await vi.waitFor(() => expect(writeProjectFile).toHaveBeenCalled());
   expect(holdsPreview()).toBe(true);
   save.resolve();
