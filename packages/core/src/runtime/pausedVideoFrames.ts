@@ -614,7 +614,7 @@ export function createPausedPictures() {
       if (retry && needsRetry()) frame = requestAnimationFrame(() => settle(false));
     };
     const schedule = () => {
-      if (waiting() || frame !== undefined || video.readyState < 2) return;
+      if (waiting() || frame !== undefined || browserReadyState(video) < 2) return;
       frame = requestAnimationFrame(() => {
         if (verified && canVerifyStill(video) && hasVisiblePixels(video, true)) return clear();
         frame = requestAnimationFrame(() => settle(true));
@@ -805,7 +805,7 @@ export function createPausedVideoFrames() {
       const reveal = (nativeFrame: boolean) => {
         if (presented.get(entry.video) !== entry) return true;
         if (
-          entry.video.readyState < 2 ||
+          browserReadyState(entry.video) < 2 ||
           entry.video.seeking ||
           (current && !current(entry.video, nativeFrame))
         )
