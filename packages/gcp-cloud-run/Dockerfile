@@ -21,7 +21,7 @@
 # Unlike the AWS Lambda adapter there is no ZIP-size ceiling and no runtime
 # Chrome decompression step — the binary lives in the image at a fixed path.
 
-FROM node:22.23.5-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS beginframe-contract
+FROM node:22.23.5-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS system
 
 # ── System dependencies (identical set to the producer's render image) ───────
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -129,6 +129,8 @@ RUN ARCH="${TARGETARCH:-$(uname -m)}"; \
     && /root/.bun/bin/bun --version | grep -Fx "$BUN_VERSION"
 ENV PATH="/root/.bun/bin:$PATH"
 
+FROM system AS beginframe-contract
+
 # Install workspace dependencies. Copy manifests first for layer caching.
 COPY package.json bun.lock ./
 COPY packages/share/package.json packages/share/package.json
@@ -182,10 +184,7 @@ COPY packages/aws-lambda/scripts/probe-webgpu-adapter.ts packages/aws-lambda/scr
 RUN bun packages/aws-lambda/scripts/probe-webgpu-adapter.ts \
       --executable-path /opt/chrome/chrome-headless-shell
 
-# CI targets `beginframe-contract` directly, so pin/probe changes do not need
-# the full monorepo build merely to verify browser capability. The deployable
-# image continues from the already-proven binary and installed workspaces.
-FROM beginframe-contract AS runtime
+FROM beginframe-contract AS build
 
 # Copy source for the packages the render path needs, plus the shared post-emit
 # import rewrite their builds run.
@@ -216,6 +215,20 @@ RUN bun run --cwd packages/parsers build \
     && bun run --cwd packages/engine build \
     && bun run --cwd packages/producer build \
     && bun run --cwd packages/gcp-cloud-run build
+
+# Drop Bun's workspace links before copying packages into the runtime image.
+RUN rm -rf packages/*/node_modules
+
+# The build needs dev dependencies from across the monorepo.
+FROM system AS runtime
+COPY --from=build /app/package.json /app/bun.lock ./
+COPY --from=build /app/packages/ packages/
+
+# The workspaces are already built. --ignore-scripts also skips dependency
+# install scripts, so a native module that needs postinstall could fail at runtime.
+RUN timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run \
+    || { echo "Production bun install failed (exit $?), retrying once" >&2; \
+         timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run; }
 
 # Cloud Run injects PORT (default 8080). The server reads it.
 ENV PORT=8080
