@@ -97,6 +97,26 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
       ),
     ],
     [
+      "a sound whose hidden group is only in a template",
+      page(
+        root(
+          `<template><hf-audio-group id="g" data-hidden></hf-audio-group></template><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio>`,
+        ),
+      ),
+    ],
+    [
+      "a sound with an endless negative length",
+      page(
+        root(
+          `<audio id="a" src="a.wav" data-start="0" data-duration="-Infinity" data-end="4" ${BAD}></audio>`,
+        ),
+      ),
+    ],
+    [
+      "a sound with an endless negative end",
+      page(root(`<audio id="a" src="a.wav" ${TIMED} data-end="-Infinity" ${BAD}></audio>`)),
+    ],
+    [
       "a sound with a blank length",
       page(root(`<audio id="a" src="a.wav" data-start="0" data-duration=" " ${BAD}></audio>`)),
     ],
@@ -146,6 +166,44 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
     [
       "a composition inside the film",
       page(root(`${SOUND}<div data-composition-id="in" ${TIMED} ${BAD}></div>`)),
+    ],
+    [
+      "a parked scene with its hidden group",
+      page(
+        root(
+          `<template><hf-audio-group id="g" data-hidden></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template>`,
+        ),
+      ),
+    ],
+    [
+      "a parked sound whose hidden group is parked elsewhere",
+      page(
+        root(
+          `<template><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template><template><hf-audio-group id="g" data-hidden></hf-audio-group></template>`,
+        ),
+      ),
+    ],
+    [
+      "a parked sound whose hidden group is parked one deeper",
+      page(
+        root(
+          `<template><template><hf-audio-group id="g" data-hidden></hf-audio-group></template><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template>`,
+        ),
+      ),
+    ],
+    [
+      "a sound parked in a scene with its hidden group one deeper",
+      page(root(host())),
+      scene(
+        `<template><template><hf-audio-group id="g" data-hidden></hf-audio-group></template><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template>`,
+      ),
+    ],
+    [
+      "a sound in a scene's hidden group",
+      page(root(host())),
+      scene(
+        `<hf-audio-group id="g" data-hidden></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio>`,
+      ),
     ],
     ["a mounted scene", page(root(host())), scene(SOUND, BAD)],
   ];
