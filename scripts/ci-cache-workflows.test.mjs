@@ -557,6 +557,22 @@ test("Windows jobs update Defender's signatures during setup and finish before t
   }
 });
 
+// fails without the fix: the npx shim job ran with scanning on, and a PowerShell test ran past its 20 s limit.
+test("the Windows CLI shards and the npx shim job turn off Defender's scanning first", () => {
+  const jobs = {
+    ...load(join(workflowsDir, "windows-render.yml")).jobs,
+    ...load(join(workflowsDir, "ci.yml")).jobs,
+  };
+  for (const [jobId, onlyIf] of [
+    ["test-windows-lane", undefined],
+    ["cli-npx-shim", "runner.os == 'Windows'"],
+  ]) {
+    const [first] = jobs[jobId].steps;
+    assert.match(String(first.run), /^Set-MpPreference -DisableRealtimeMonitoring \$true$/m, jobId);
+    assert.equal(first.if, onlyIf, jobId);
+  }
+});
+
 // fails without the fix: 8 Windows jobs downloaded all 224 LFS files and core ran player+shader-transitions.
 test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and keeps core lane on core alone", () => {
   const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
