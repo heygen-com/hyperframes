@@ -530,6 +530,7 @@ const heldAhead = new WeakSet<HTMLMediaElement>();
 // Where a browser reports presented frames, a video nearing its out-point is paused on the last
 // frame before it, so a cut shows every frame up to the out-point and none past it.
 const OUT_POINT_WATCH_SECONDS = 0.5;
+const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
 const outPointWatch = new WeakMap<HTMLMediaElement, number>();
 const heldAtOutPoint = new WeakMap<HTMLMediaElement, number>();
 const lastFrameBefore = new WeakMap<HTMLMediaElement, { outPoint: number; at: number }>();
@@ -553,11 +554,16 @@ function watchOutPoint(el: HTMLVideoElement, outPoint: number): void {
     if (gap > 0 && gap < VIDEO_LEAD_HOLD_SECONDS) {
       shortestStep = Math.min(shortestStep, gap);
       longestStep = Math.max(longestStep, gap);
-      const framesLeft = Math.floor((outPoint - 0.001 - frame.mediaTime) / shortestStep);
+      const framesLeft = Math.floor(
+        (outPoint - JUST_BEFORE_OUT_POINT_SECONDS - frame.mediaTime) / shortestStep,
+      );
       lastFrameBefore.set(el, { outPoint, at: frame.mediaTime + framesLeft * shortestStep });
     }
     previous = frame.mediaTime;
-    if (frame.mediaTime + (longestStep || MEDIA_SYNC_TOLERANCE_SECONDS) < outPoint - 0.001) {
+    if (
+      frame.mediaTime + (longestStep || MEDIA_SYNC_TOLERANCE_SECONDS) <
+      outPoint - JUST_BEFORE_OUT_POINT_SECONDS
+    ) {
       el.requestVideoFrameCallback(onFrame);
       return;
     }
@@ -710,7 +716,10 @@ export function syncRuntimeMedia(params: {
         params.canonicalFps ?? Number.NaN,
         params.getCompositionDuration(),
       );
-    const relTime = mediaSourceTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
+    const sourceTime = mediaSourceTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
+    const relTime = isTerminalVideo
+      ? Math.max(clip.mediaStart, sourceTime - JUST_BEFORE_OUT_POINT_SECONDS)
+      : sourceTime;
     const isHeldVideoTail =
       isTerminalVideo ||
       (isNonLoopVideo && clip.sourceDuration != null && relTime >= clip.sourceDuration && inWindow);

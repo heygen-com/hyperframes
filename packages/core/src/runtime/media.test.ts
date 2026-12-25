@@ -1447,6 +1447,8 @@ describe("syncRuntimeMedia", () => {
     expect(seeks).toHaveLength(3);
   });
 
+  const justBefore = (sourceSeconds: number) => mediaElementTime(sourceSeconds - 0.001);
+
   it("holds a video that runs to the composition end on its last frame at the terminal time", () => {
     const clip = createMockClip({ start: 2.5, end: 5, duration: 2.5, sourceDuration: 10 });
     const seek = {
@@ -1456,7 +1458,7 @@ describe("syncRuntimeMedia", () => {
       getCompositionDuration: () => 5,
     };
     syncRuntimeMedia({ ...seek, timeSeconds: 5 });
-    expect(clip.el.currentTime).toBe(mediaElementTime(2.5));
+    expect(clip.el.currentTime).toBe(justBefore(2.5));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
 
@@ -1474,7 +1476,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 26.2,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(6.4), 9);
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(6.4), 9);
   });
 
   // fails without the shared rule: the clip counted as on screen there, but its video was never sought.
@@ -1489,7 +1491,7 @@ describe("syncRuntimeMedia", () => {
       canonicalFps: 30,
       getCompositionDuration: () => 16.6667,
     });
-    expect(clip.el.currentTime).toBeCloseTo(end - 10, 3);
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(end - 10), 3);
   });
 
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
@@ -1508,7 +1510,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 5)), 5);
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(sourceTimeAt(lane, 5)), 5);
     expect(clip.el.currentTime).toBeLessThan(sourceTimeAt(lane, 6));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
@@ -1522,9 +1524,30 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBe(mediaElementTime(0.25));
+    expect(clip.el.currentTime).toBe(justBefore(0.25));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["reached by playing", true],
+    ["reached by a jump", false],
+  ])(
+    "rests on the last frame before the cut, not on the one after it, at an end %s",
+    (_, playing) => {
+      const clip = createMockClip({ start: 0, end: 5.2, duration: 5.2, sourceDuration: 8 });
+      clip.el.currentTime = 5.17;
+      for (const timeSeconds of [5.2, 5.2, 5.3])
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          getCompositionDuration: () => 5.2,
+        });
+      const frameAt25 = Math.floor(clip.el.currentTime * 25 + 1e-6);
+      expect(frameAt25 / 25).toBeCloseTo(5.16, 9);
+    },
+  );
 
   it("does not hold a video that ended before the composition did", () => {
     const clip = createMockClip({ start: 0, end: 2.5, duration: 2.5, sourceDuration: 10 });
