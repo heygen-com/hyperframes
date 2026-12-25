@@ -144,7 +144,6 @@ export function useShadowPreviewReload({
   const handOverPlaybackRef = useRef(handOverPlayback);
   handOverPlaybackRef.current = handOverPlayback;
   const stopReadyTimerRef = useRef<() => void>(() => {});
-  const budgetsSpentRef = useRef(0);
   // The shadow still owed a wait budget, so a host step or a reattached frame can arm it again.
   const budgetGenRef = useRef<number | null>(null);
   const shadowFrameLeftPageRef = useRef(false);
@@ -438,7 +437,7 @@ export function useShadowPreviewReload({
   );
 
   const armReadyTimer = useCallback(
-    (gen: number) => {
+    (gen: number, budgetsSpent = 0) => {
       stopReadyTimerRef.current();
       budgetGenRef.current = gen;
       if (shadowFrameLeftPageRef.current) return;
@@ -452,13 +451,12 @@ export function useShadowPreviewReload({
         }
         if (waitsOnServer(frame, SHADOW_READY_TIMEOUT_MS)) {
           logReload("shadow-awaiting-server", { gen });
-          armReadyTimerRef.current(gen);
+          armReadyTimerRef.current(gen, budgetsSpent);
           return;
         }
-        budgetsSpentRef.current += 1;
-        if (budgetsSpentRef.current < SHADOW_READY_BUDGETS) {
-          logReload("shadow-slow", { budgetsSpent: budgetsSpentRef.current });
-          armReadyTimerRef.current(gen);
+        if (budgetsSpent + 1 < SHADOW_READY_BUDGETS) {
+          logReload("shadow-slow", { budgetsSpent: budgetsSpent + 1 });
+          armReadyTimerRef.current(gen, budgetsSpent + 1);
           return;
         }
         failShadow(gen, READY_TIMEOUT_CAUSE);
@@ -478,11 +476,10 @@ export function useShadowPreviewReload({
     if (frameGen != null && frameGen !== shadowGenRef.current) return;
     shadowIframeRef.current = node;
     shadowFrameGenRef.current = shadowGenRef.current;
-    const gen = budgetGenRef.current;
-    if (!node || !shadowFrameLeftPageRef.current || gen == null || gen !== shadowGenRef.current)
-      return;
+    if (!node || !shadowFrameLeftPageRef.current) return;
     shadowFrameLeftPageRef.current = false;
-    budgetsSpentRef.current = 0;
+    const gen = budgetGenRef.current;
+    if (gen === null || gen !== shadowGenRef.current) return;
     logReload("shadow-reattached", { gen });
     armReadyTimerRef.current(gen);
   }, []);
@@ -493,7 +490,6 @@ export function useShadowPreviewReload({
       shadowGenRef.current += 1;
       const gen = shadowGenRef.current;
       stopPendingShadow();
-      budgetsSpentRef.current = 0;
       shadowUrlRef.current = url;
       savesAtRequestRef.current = gestureSavesOnScreen();
       revisionAtRequestRef.current = studioFileRevision();
