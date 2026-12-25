@@ -3569,6 +3569,16 @@ export function initSandboxRuntimeModular(): void {
   ];
   const getsNothing = new WeakSet<HTMLMediaElement>();
   // Loading, and without its next second: the others would take the line from it.
+  const isLoadedFor = (el: HTMLMediaElement, seconds: number): boolean => {
+    const inPoint = readMediaStart(el);
+    const from = Math.max(el.currentTime, inPoint);
+    const outPoint =
+      inPoint + (resolveDurationForElement(el) ?? Infinity) * (el.defaultPlaybackRate || 1);
+    const until = Math.min(from + seconds, outPoint, el.duration || Infinity) - 0.1;
+    for (let i = 0; i < el.buffered.length; i++)
+      if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return true;
+    return false;
+  };
   const needsTheLine = (el: HTMLMediaElement): boolean => {
     const { networkState } = el;
     // Without a `src` this state also means every <source> failed, with no error on the clip.
@@ -3576,14 +3586,7 @@ export function initSandboxRuntimeModular(): void {
     if ((networkState !== HTMLMediaElement.NETWORK_LOADING && !starts) || el.error) return false;
     if (!el.isConnected || mediaNearPlayhead.get(el) === false || getsNothing.has(el)) return false;
     if (el.closest("[data-hidden]")) return false;
-    const inPoint = readMediaStart(el);
-    const from = Math.max(el.currentTime, inPoint);
-    const outPoint =
-      inPoint + (resolveDurationForElement(el) ?? Infinity) * (el.defaultPlaybackRate || 1);
-    const until = Math.min(from + ENOUGH_AHEAD_SECONDS, outPoint, el.duration || Infinity) - 0.1;
-    for (let i = 0; i < el.buffered.length; i++)
-      if (el.buffered.start(i) <= from + 0.1 && el.buffered.end(i) >= until) return false;
-    return true;
+    return !isLoadedFor(el, ENOUGH_AHEAD_SECONDS);
   };
   const NO_DATA_FOR_MS = 4000;
   const takingTheLine = new Map<HTMLMediaElement, ReturnType<typeof wallSetTimeout>>();
@@ -3618,11 +3621,29 @@ export function initSandboxRuntimeModular(): void {
     // Captured: a failed <source> reports on itself, and that does not bubble. Real Safari gains nothing by this.
     for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
+  // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
+  // film they would share it, and the one on screen runs dry.
+  const waitsForTheCut = (el: HTMLMediaElement, start: number): boolean =>
+    playerFrame &&
+    !studioPreview &&
+    start > clock.now() + TAKES_AHEAD_SECONDS * state.playbackRate &&
+    playingOrHeldForData() &&
+    [...takingTheLine.keys()].some(
+      (other) =>
+        other !== el &&
+        other.isConnected &&
+        !other.error &&
+        !getsNothing.has(other) &&
+        visibilityDecided.get(other) === true &&
+        !isLoadedFor(other, Infinity),
+    );
   const noSlotFor = (el: HTMLMediaElement, start?: number): boolean => {
     if (prefetching.size >= PREFETCH_SLOTS) return true;
+    if (waitsForTheCut(el, (start ??= preloadStart(el)))) return true;
     for (const other of takingTheLine.keys()) {
       const loaded = other.networkState === HTMLMediaElement.NETWORK_IDLE && other.readyState >= 3;
-      if (loaded || !other.isConnected) giveUpTheLine(other);
+      const isOnScreen = visibilityDecided.get(other) === true && !isLoadedFor(other, Infinity);
+      if ((loaded && !isOnScreen) || !other.isConnected) giveUpTheLine(other);
       else if (other !== el && needsTheLine(other)) {
         start ??= preloadStart(el);
         if (start <= clock.now() + DUE_SOON_SECONDS * state.playbackRate) return false;
@@ -3685,6 +3706,10 @@ export function initSandboxRuntimeModular(): void {
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
     if (mediaNearPlayhead.get(next.el) !== true) {
+      if (waitsForTheCut(next.el, next.start)) {
+        armedBy.delete(next.el);
+        return addWaitingForSlot(next.el);
+      }
       mediaNearPlayhead.set(next.el, true);
       removeWaitingForSlot(next.el);
       startPrefetch(next.el);
