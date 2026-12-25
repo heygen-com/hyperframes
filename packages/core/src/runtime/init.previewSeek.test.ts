@@ -1054,6 +1054,19 @@ it("refines the paused frame once after input settles, then warms native playbac
   expect(window.__player!.isPlaying()).toBe(false);
 });
 
+it("asks its frame provider and the video for the same last picture at the end of the film", async () => {
+  const { old, next } = film();
+  const { provider, pending } = frameProvider([...old, ...next]);
+  const landed = window.__player!.seek(10, { settled: true });
+  const asked = vi.mocked(provider.decode).mock.calls[0]![0].map(({ time }) => time);
+  pending.shift()!();
+  await landed;
+  const lastFrame = 5 - 1 / 30;
+  expect(asked).toEqual([expect.closeTo(lastFrame, 9), expect.closeTo(lastFrame, 9)]);
+  await vi.waitFor(() => expect(next.every(({ seeks }) => seeks.length > 0)).toBe(true));
+  for (const { seeks } of next) expect(seeks.at(-1)).toBeCloseTo(lastFrame, 4);
+});
+
 it("decodes frame-step seeks at settled quality immediately without a second refinement", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { old, next } = film();
@@ -1176,7 +1189,7 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   for (const clip of next) {
     clip.presentAt(0);
     clip.video.dispatchEvent(new Event("loadeddata"));
-    expect(clip.seeks.at(-1)).toBeCloseTo(5);
+    expect(clip.seeks.at(-1)).toBeCloseTo(5 - 1 / 30, 4);
     clip.land();
   }
   await seek;
