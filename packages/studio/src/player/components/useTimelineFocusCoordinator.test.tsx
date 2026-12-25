@@ -271,6 +271,25 @@ describe("useTimelineFocusCoordinator", () => {
     expect(document.activeElement).toBe(field);
   });
 
+  // fails without the fix: folded and opened again while the person typed, the timeline took the keyboard.
+  it.each([
+    ["with the clip gone", [{ ...rows[0]!, items: [] }], rowId],
+    ["with the clip still there", rows, clipId],
+  ])("a new mount leaves the focus in a field, %s", async (_, logicalRows, mountedId) => {
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    await act(async () => root.render(<Harness logicalRows={logicalRows} mountedId={mountedId} />));
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<Harness logicalRows={logicalRows} mountedId={mountedId} />));
+    expect(document.activeElement).toBe(box);
+
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(mountedId));
+    expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(mountedId);
+  });
+
   it("takes no focus after the person left a field for nothing", async () => {
     usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));

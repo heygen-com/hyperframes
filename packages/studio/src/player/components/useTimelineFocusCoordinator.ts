@@ -196,6 +196,8 @@ export function useTimelineFocusCoordinator({
   const previousRowsRef = useRef(logicalRows);
   const resolvedRef = useRef<{ nonce: number; id: string } | null>(null);
   const lastFocusedRef = useLastFocused();
+  // A request older than this mount only gives the timeline back a focus nobody has moved since.
+  const mountNonceRef = useRef(request?.nonce);
   const appliedRef = useRef<{ nonce: number; id: string } | null>(null);
   const unresolvedFocusAttemptsRef = useRef<RetryBudgetState<number>>({ id: -1, count: 0 });
   const resolution = useMemo<ResolvedFocus | null>(() => {
@@ -267,10 +269,10 @@ export function useTimelineFocusCoordinator({
     // Also a stand-in: an applied request that lands on its own target again, brought back by undo.
     const standIn =
       appliedRef.current?.nonce === request.nonce || resolution.target.id !== request.id;
-    if (standIn && focusIsElsewhere(container, lastFocusedRef.current)) {
-      appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
-      return;
-    }
+    const restored = request.nonce === mountNonceRef.current;
+    const yields = (standIn || restored) && focusIsElsewhere(container, lastFocusedRef.current);
+    if (yields) appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
+    if (yields && !restored) return;
     if (
       scrollToTarget(
         container,
@@ -285,7 +287,8 @@ export function useTimelineFocusCoordinator({
     ) {
       syncScrollViewport(container);
     }
-    const quietly = standIn && resolution.target.kind === "row";
+    if (yields) return;
+    const quietly = (standIn || restored) && resolution.target.kind === "row";
     if (!focusElement(container, resolution.target.id, quietly)) return;
     appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
   }, [
