@@ -39,6 +39,20 @@ it("two weights of one family are both drawn in the preview", () => {
   expect(document.head.querySelectorAll("style")).toHaveLength(2);
 });
 
+it("two fonts whose file names have no Latin letters are both drawn in the preview", () => {
+  document.head.innerHTML = "";
+  const font = (family: string): ImportedFontAsset => ({
+    family,
+    path: `assets/fonts/${family}.ttf`,
+    url: `/preview/assets/fonts/${family}.ttf`,
+  });
+  for (const family of ["나눔고딕", "본명조", "源ノ角ゴシック", "나눔고딕"])
+    injectPreviewImportedFont(document, font(family));
+  const css = [...document.head.querySelectorAll("style")].map((style) => style.textContent);
+  expect(css).toHaveLength(3);
+  expect(css[1]).toContain('font-family: "본명조"');
+});
+
 it("the saved rule points at the font from the file that uses it", () => {
   const bold = face("Poppins-Bold.ttf");
   expect(importedFontFaceCssFor(bold, "index.html")).toContain(

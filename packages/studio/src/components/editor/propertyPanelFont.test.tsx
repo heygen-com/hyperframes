@@ -4,7 +4,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FontFamilyField } from "./propertyPanelFont";
-import { sortFontOptions } from "./propertyPanelHelpers";
+import { sanitizeFontFilePart, sortFontOptions } from "./propertyPanelHelpers";
 
 vi.mock("./propertyPanelHelpers", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./propertyPanelHelpers")>();
@@ -74,6 +74,70 @@ describe("FontFamilyField font list", () => {
       act(() => root.unmount());
       host.remove();
     }
+  });
+});
+
+describe("FontFamilyField with font names in other scripts", () => {
+  const korean = ["나눔고딕", "본명조"].map((family) => ({
+    family,
+    path: `assets/fonts/${family}.ttf`,
+    url: `/preview/assets/fonts/${family}.ttf`,
+  }));
+
+  it("draws each imported font in its own face", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const render = (value: string) =>
+      root.render(<FontFamilyField flat value={value} importedFonts={korean} onCommit={vi.fn()} />);
+    try {
+      await act(async () => render("나눔고딕"));
+      await act(async () => render("본명조"));
+      const css = [...document.head.querySelectorAll("style")].map((style) => style.textContent);
+      expect(css.some((text) => text?.includes('"나눔고딕"'))).toBe(true);
+      expect(css.some((text) => text?.includes('"본명조"'))).toBe(true);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  // macOS can hand over file names in decomposed form (NFD), while typing gives NFC.
+  it.each([
+    ["본명", "본명조"],
+    ["본명", "본명조".normalize("NFD")],
+  ])("searching %s lists only the fonts that match (%s)", async (query, family) => {
+    const fonts = [korean[0]!, { ...korean[1]!, family }];
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(
+          <FontFamilyField flat value="Georgia" importedFonts={fonts} onCommit={vi.fn()} />,
+        ),
+      );
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[data-flat-font-trigger="true"]')?.click(),
+      );
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+      const input = document.querySelector<HTMLInputElement>('input[placeholder*="earch"]')!;
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setValue.call(input, query);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const text = document.body.textContent;
+      expect(text).toContain(family);
+      expect(text).not.toContain("나눔고딕");
+      expect(text).not.toContain("Roboto Slab");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("keeps the family in the file name of a font imported from this computer", () => {
+    expect(sanitizeFontFilePart("나눔고딕 Regular")).toBe("나눔고딕 Regular");
+    expect(sanitizeFontFilePart('A/B:C "Bold"')).toBe("A B C Bold");
   });
 });
 
