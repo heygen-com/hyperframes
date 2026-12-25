@@ -5294,6 +5294,25 @@ describe("applyRenderWarningPolicy", () => {
     const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
     const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
     expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    const guessed = {
+      code: "hdr_colour_label_guessed" as const,
+      message: "sea.mp4 may look wrong",
+    };
+    expect(() => applyRenderWarningPolicy(strict(), [guessed])).not.toThrow();
+    const noSound = {
+      code: "audio_processing_failed" as const,
+      message: "No such file",
+      details: { retryable: false },
+    };
+    const job = strict();
+    expect(() => applyRenderWarningPolicy(job, [guessed, dropped, noSound])).toThrow(
+      expect.objectContaining({
+        code: "RENDER_BLOCKED",
+        message: expect.stringContaining("blocked by 1 correctness warning:"),
+        warnings: [expect.objectContaining({ code: "audio_processing_failed" })],
+      }),
+    );
+    expect(job.warnings).toHaveLength(3);
     expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
       RenderQualityError,
     );
