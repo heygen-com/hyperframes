@@ -493,8 +493,8 @@ const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
 
 /** The source time whose picture a clip shows: a video at its end keeps the last frame the film showed of it. */
 export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?: number): number {
-  // A seek lands on the frame grid, a hair before an end written with six decimals.
-  const end = fps ? snapTimeToFrameBoundary(clip.end, fps) : clip.end;
+  // An end written with six decimals is a hair off the frame grid; a seek stops on the grid, Play on the end.
+  const end = fps ? Math.min(clip.end, snapTimeToFrameBoundary(clip.end, fps)) : clip.end;
   const atItsEnd = timeSeconds >= end || sameInstant(timeSeconds, end);
   if (!atItsEnd || clip.loop || clip.el.tagName !== "VIDEO")
     return mediaSourceTimeAt(clip, timeSeconds);

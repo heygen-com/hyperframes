@@ -1558,6 +1558,8 @@ describe("syncRuntimeMedia", () => {
     [30, 30, 1.5, 232, 5.2],
     [30, 30, 1, 79, 2.666667],
     [24, 24, 1, 75, 3.166667],
+    [30, 30, 1, 99, 3.333333],
+    [24, 24, 1, 55, 2.333333],
   ])(
     "rests a %s fps film with a %s fps file at %sx on frame %s, where a render ends it at %s s",
     (canonicalFps, fileFps, playbackRate, frame, end) => {
