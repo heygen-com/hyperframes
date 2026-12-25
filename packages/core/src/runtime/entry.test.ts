@@ -1087,6 +1087,44 @@ describe("runtime entry", () => {
       expect(armed(next)).toEqual([true]);
     });
 
+    it.each([
+      ["before", [0, 1, 2]],
+      ["after", [0, 2, 1]],
+    ] as const)(
+      "a loaded clip is kept when the clip %s it on the page takes over its arm",
+      async (_, order) => {
+        spyLoad();
+        stubPlayback();
+        inPlayerFrame("chrome");
+        const starts = ["0", "9.995", "60"];
+        const durations = ["10", "50", "10"];
+        // The clip on the other track is the nearer next one, so only its arm holds the last one.
+        const clips = videos(mountRoot(), ...order.map((i) => starts[i]), "40");
+        for (const [at, clip] of clips.entries()) {
+          clip.setAttribute("src", `/clip-${at}.mp4`);
+          clip.dataset.duration = at === 3 ? "5" : durations[order[at]];
+          clip.dataset.trackIndex = at === 3 ? "1" : "0";
+        }
+        window.__timelines = { main: pausedTimeline(80) };
+        const arrives = clips.map((clip) => downloading(clip));
+        await evaluateRuntime();
+        window.__player?.play();
+        clips.forEach((clip, at) => {
+          arrives[at](50);
+          setLoading(clip, 4, HTMLMediaElement.NETWORK_IDLE);
+        });
+        const last = clips[order.indexOf(2)];
+        for (const t of [0.1, 5, 9.98]) window.__player?.seek(t, { keepPlaying: true });
+        expect(armed(last)).toEqual([true]);
+        const src = vi.spyOn(last, "removeAttribute");
+        const before = loads.filter((el) => el === last).length;
+        window.__player?.seek(10.01, { keepPlaying: true });
+        expect(armed(last)).toEqual([true]);
+        expect(src).not.toHaveBeenCalledWith("src");
+        expect(loads.filter((el) => el === last)).toHaveLength(before);
+      },
+    );
+
     it("a clip on screen that starts its download late counts again", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {

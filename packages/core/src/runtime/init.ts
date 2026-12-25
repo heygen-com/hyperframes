@@ -3775,7 +3775,9 @@ export function initSandboxRuntimeModular(): void {
     if (claimed) parentMuted.add(el);
     return claimed;
   };
-  // The clips on screen take the line first, wherever they stand in the page: these run after them.
+  // The clips on screen take the line first, wherever they stand in the page: these run after them, the arms before
+  // the decisions, so a clip that changes its armer in one pass is kept.
+  const armAfterThoseOnScreen: HTMLMediaElement[] = [];
   const decideAfterThoseOnScreen: (() => void)[] = [];
   const preloadNearPlayhead = (
     el: HTMLMediaElement,
@@ -3790,7 +3792,7 @@ export function initSandboxRuntimeModular(): void {
     if (!(visible && playing)) armedFrom.delete(el);
     else if (!armedFrom.has(el)) {
       armedFrom.add(el);
-      if (isChromium()) decideAfterThoseOnScreen.push(() => armNextOnTrack(el));
+      if (isChromium()) armAfterThoseOnScreen.push(el);
       else armNextOnTrack(el);
     }
     // An arm lasts while the clip that set it plays on screen, so a jump away drops it.
@@ -4095,9 +4097,8 @@ export function initSandboxRuntimeModular(): void {
         const decide = () =>
           preloadNearPlayhead(rawNode, isVisibleNow, stays, currentTime, forLoop);
         const asksForTheLine =
-          (stays || armedBy.has(rawNode)) &&
           !isVisibleNow &&
-          mediaNearPlayhead.get(rawNode) !== true;
+          (armedBy.has(rawNode) || (stays && mediaNearPlayhead.get(rawNode) !== true));
         if (asksForTheLine && isChromium()) decideAfterThoseOnScreen.push(decide);
         else decide();
       }
@@ -4115,6 +4116,7 @@ export function initSandboxRuntimeModular(): void {
         hideByDisplay(rawNode, true);
       }
     }
+    for (const el of armAfterThoseOnScreen.splice(0)) armNextOnTrack(el);
     for (const decide of decideAfterThoseOnScreen.splice(0)) decide();
     if (decidedTimedClip && revealTimedClipsAfterFirstPass()) colorGradingRuntime?.refresh();
     skipFarScenes(currentTime);
