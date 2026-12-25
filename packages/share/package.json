@@ -28,6 +28,11 @@
       "types": "./dist/appOwnedPaths.d.mts",
       "default": "./src/appOwnedPaths.mjs"
     },
+    "./compositionDependencies.mjs": {
+      "import": "./src/compositionDependencies.mjs",
+      "types": "./dist/compositionDependencies.d.mts",
+      "default": "./src/compositionDependencies.mjs"
+    },
     "./grantRefusal.mjs": {
       "import": "./src/grantRefusal.mjs",
       "types": "./dist/grantRefusal.d.mts",

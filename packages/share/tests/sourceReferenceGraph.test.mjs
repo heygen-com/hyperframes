@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
+import { compositionDependencies } from "../src/compositionDependencies.mjs";
 import { retainReferencedFiles } from "../src/sources/referencedFiles.mjs";
 
 function sourceGraph(text) {
@@ -32,7 +33,13 @@ function sourceGraph(text) {
     };
   }
   const walk = { files, directoryEntries, problems: [] };
-  return { run: () => retainReferencedFiles("", walk, openListed), walk, reads };
+  const options = { roots: [], inspectSource: () => false, observe: () => {} };
+  return {
+    run: () => retainReferencedFiles("", walk, openListed),
+    deps: () => compositionDependencies("", walk, openListed, options),
+    walk,
+    reads,
+  };
 }
 
 test("shared and cyclic scripts are scanned once and resolve media in each document context", async () => {
@@ -110,4 +117,101 @@ test("an encoded separator cannot select a hidden folder", async () => {
     graph.walk.files.map((file) => file.path),
     ["index.html", "art/.icons/used logo.png"],
   );
+});
+
+const page = (body) => '<main data-composition-id="film">' + body + "</main>";
+const sorted = (paths) => [...paths].sort();
+
+for (const [name, markup, first, second] of [
+  ["video", '<video><source src="a.webm"><source src="b.mp4"></video>', "a.webm", "b.mp4"],
+  ["audio", '<audio><source src="a.ogg"><source src="b.wav"></audio>', "a.ogg", "b.wav"],
+  ["img", '<img src="a.png" srcset="b.png 2x">', "a.png", "b.png"],
+  ["img srcset", '<img srcset="a.png 1x, b.png 2x">', "a.png", "b.png"],
+  ["picture", '<picture><source srcset="a.avif"><img src="b.png"></picture>', "a.avif", "b.png"],
+  [
+    "font",
+    "<style>@font-face{font-family:D;src:url(a.woff2),url(b.woff)}</style>",
+    "a.woff2",
+    "b.woff",
+  ],
+]) {
+  test(`dependencies keep each present ${name} alternative and list all only when none is present`, async () => {
+    const index = page(markup);
+    const both = await sourceGraph({
+      "index.html": index,
+      [first]: "1",
+      [second]: "2",
+      "x.mov": "x",
+    }).deps();
+    assert.deepEqual(sorted(both.needed), sorted(["index.html", first, second]));
+    assert.deepEqual(sorted(both.missing), []);
+    const one = await sourceGraph({ "index.html": index, [second]: "2" }).deps();
+    assert.deepEqual(sorted(one.needed), sorted(["index.html", second]));
+    assert.deepEqual(sorted(one.missing), []);
+    const none = await sourceGraph({ "index.html": index }).deps();
+    assert.deepEqual(sorted(none.missing), sorted([first, second]));
+  });
+}
+
+test("one satisfied group never covers another element, a poster or a second font", async () => {
+  const markup =
+    '<video poster="still.jpg"><source src="gone.webm"><source src="used.mp4"></video>' +
+    '<img srcset="gone.png 1x, used.png 2x"><img src="lone.png">' +
+    "<style>@font-face{font-family:A;src:url(a.woff),url(used.woff)}" +
+    "@font-face{font-family:B;src:url(b.woff),url(b.woff2)}</style>";
+  const deps = await sourceGraph({
+    "index.html": page(markup),
+    "used.mp4": "video",
+    "used.png": "art",
+    "used.woff": "font",
+  }).deps();
+  assert.deepEqual(sorted(deps.missing), ["b.woff", "b.woff2", "lone.png", "still.jpg"]);
+  assert.equal(deps.opaque, false);
+});
+
+test("a local() font or an external source satisfies its list", async () => {
+  const deps = await sourceGraph({
+    "index.html": page(
+      "<style>@font-face{font-family:A;src:local(Arial),url(a.woff)}</style>" +
+        '<video><source src="gone.webm"><source src="https://cdn.example/clip.mp4"></video>',
+    ),
+  }).deps();
+  assert.deepEqual(sorted(deps.missing), []);
+});
+
+test("nested template media, a mounted picture and stylesheet fonts keep transitive files", async () => {
+  const used = {
+    "index.html": page('<div data-composition-src="scenes/scene.html"></div>'),
+    "scenes/scene.html":
+      '<template><audio><source src="missing.ogg"><source src="sound.wav"></audio></template>' +
+      '<picture><source srcset="missing.avif"><img src="logo.svg"></picture>' +
+      '<link rel="stylesheet" href="./look.css">',
+    "scenes/sound.wav": "audio",
+    "scenes/logo.svg": '<svg><image href="./texture.png"/></svg>',
+    "scenes/texture.png": "texture",
+    "scenes/look.css": "@font-face{font-family:T;src:url(../missing.woff2),url(../title.woff)}",
+    "title.woff": "font",
+  };
+  const deps = await sourceGraph({ ...used, "unused.wav": "unused" }).deps();
+  assert.deepEqual(sorted(deps.needed), Object.keys(used).sort());
+  assert.deepEqual(sorted(deps.missing), []);
+});
+
+test("a static import is required and a dynamic import is optional", async () => {
+  const deps = await sourceGraph({
+    "index.html": '<script type="module" src="main.js"></script>',
+    "main.js": 'import "./gone-static.js"; import("./gone-dynamic.js");',
+  }).deps();
+  assert.deepEqual(sorted(deps.missing), ["gone-static.js"]);
+});
+
+test("a color-grading LUT is required and a variable LUT makes the graph opaque", async () => {
+  const lut = await sourceGraph({
+    "index.html": page(`<div data-color-grading='{"lut":{"src":"looks/warm.cube"}}'></div>`),
+  }).deps();
+  assert.deepEqual(sorted(lut.missing), ["looks/warm.cube"]);
+  const dynamic = await sourceGraph({
+    "index.html": page(`<div data-color-grading='{"lut":"\${look.lut}"}'></div>`),
+  }).deps();
+  assert.equal(dynamic.opaque, true);
 });

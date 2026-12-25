@@ -1,6 +1,8 @@
 // @ts-check
 import { parse as parseScript } from "acorn";
+import { mediaSourceGroups } from "./alternativeSources.mjs";
 import { overrides, variableReferences } from "./variableAssets.mjs";
+import { isColorGradingVariableRef } from "@hyperframes/parsers/color-grading-contract";
 import { simple } from "acorn-walk";
 import { parse as parseCss, walk as walkCss } from "css-tree";
 import { rewriteSrcsetUrls } from "@hyperframes/parsers/asset-paths";
@@ -9,21 +11,51 @@ import {
   decodeAuthoredAttribute,
 } from "@hyperframes/parsers/html-attribute-spans";
 
-/** @typedef {{ id: string, values: Record<string,unknown> }} Host
- * @typedef {(value: string, base: URL, host?: Host) => void} Reference */
+/** @typedef {"host" | "scene" | "script" | "rebase-parent"} Placement
+ * @typedef {{ id: string, values: Record<string,unknown> }} Host
+ * @typedef {import("./alternativeSources.mjs").Alternatives} Alternatives */
+
+/** @typedef {(value: string, base: URL, host?: Host, optional?: boolean, placement?: Placement,
+ *   alternatives?: Alternatives) => void} Reference */
+
+/** @param {Reference} add @param {Placement} placement @returns {Reference} */
+const placed = (add, placement) => (value, base, host, optional) =>
+  add(value, base, host, optional, placement);
+
+/** @param {import("css-tree").CssNode} node */
+const isSrc = (node) => node.type === "Declaration" && node.property.toLowerCase() === "src";
+
+/** `local("Name")`: a font the machine has, so none of the declaration's files is needed.
+ * @param {import("css-tree").CssNode} node */
+function isLocalFont(node) {
+  if (node.type !== "Function" || node.name.toLowerCase() !== "local") return false;
+  return node.children.some(
+    (child) =>
+      (child.type === "String" && !!child.value.trim()) ||
+      (child.type === "Identifier" && !!child.name),
+  );
+}
 
 /** @param {string} source @param {URL} base @param {Reference} add @param {"stylesheet"|"declarationList"|"value"} context */
 function cssReferences(source, base, add, context) {
   const tree = parseCss(source, { context, parseCustomProperty: true });
+  /** @type {WeakMap<object, Alternatives>} */
+  const fonts = new WeakMap();
   walkCss(tree, function (node) {
-    if (node.type === "Url") add(node.value, base);
-    if (
-      node.type === "String" &&
-      (this.atrule?.name.toLowerCase() === "import" ||
-        /^(?:-webkit-)?image-set$/i.test(this.function?.name ?? ""))
-    )
-      add(node.value, base);
+    const rule = this.atrule?.name.toLowerCase();
+    if (rule === "font-face" && isSrc(node)) fonts.set(node, {});
+    const alternatives = this.declaration ? fonts.get(this.declaration) : undefined;
+    if (alternatives && isLocalFont(node)) alternatives.satisfied = true;
+    if (node.type === "Url")
+      add(node.value, base, undefined, undefined, "rebase-parent", alternatives);
+    if (node.type === "String" && namesFile(rule, this.function)) add(node.value, base);
   });
+}
+
+/** A bare string names a file in `@import` and in `image-set()`.
+ * @param {string | undefined} rule @param {{ name: string } | null} call */
+function namesFile(rule, call) {
+  return rule === "import" || /^(?:-webkit-)?image-set$/i.test(call?.name ?? "");
 }
 
 /** @param {import("acorn").Node | null | undefined} node */
@@ -77,18 +109,19 @@ function scriptReferences(source, moduleUrl, documentUrl, add) {
   /** @param {import("acorn").Node | null | undefined} node @param {URL} base */
   const ref = (node, base) => {
     const url = literal(node);
-    if (url) add(url, base);
+    if (url) add(url, base, undefined, true);
   };
   /** @param {import("acorn").Node|null|undefined} node */
-  const moduleRef = (node) => {
+  const moduleRef = (node, optional = false) => {
     const specifier = literal(node);
-    if (specifier && /^(?:\.\.?\/|\/)/.test(specifier)) add(specifier, moduleUrl);
+    if (specifier && /^(?:\.\.?\/|\/)/.test(specifier))
+      add(specifier, moduleUrl, undefined, optional);
   };
   simple(tree, {
     ImportDeclaration: (n) => moduleRef(n.source),
     ExportNamedDeclaration: (n) => moduleRef(n.source),
     ExportAllDeclaration: (n) => moduleRef(n.source),
-    ImportExpression: (n) => moduleRef(n.source),
+    ImportExpression: (n) => moduleRef(n.source, true),
     AssignmentExpression(n) {
       if (n.left.type === "MemberExpression" && ["src", "poster"].includes(String(nameOf(n.left))))
         ref(n.right, documentUrl);
@@ -103,7 +136,13 @@ function scriptReferences(source, moduleUrl, documentUrl, add) {
       if (nameOf(n.callee) === "Audio") ref(n.arguments[0], documentUrl);
       if (nameOf(n.callee) === "FontFace") {
         const source = literal(n.arguments[1]);
-        if (source) cssReferences(source, documentUrl, add, "value");
+        if (source)
+          cssReferences(
+            source,
+            documentUrl,
+            (value, base) => add(value, base, undefined, true),
+            "value",
+          );
       }
       const base = n.arguments[1];
       if (nameOf(n.callee) === "URL" && isImportMetaUrl(base)) ref(n.arguments[0], moduleUrl);
@@ -161,20 +200,46 @@ function compositionReference(attrs, base, add) {
       values: overrides(attrs.get("data-variable-values") ?? null),
     });
 }
+/** @param {string} tag @param {string} name @returns {Placement} */
+function placementOf(tag, name) {
+  if (tag === "link") return "scene";
+  if (tag === "script") return "script";
+  return name === "src" || name === "href" ? "rebase-parent" : "host";
+}
 
-/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add */
-function attributeReferences(tag, attrs, base, add) {
+/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
+ * @param {Alternatives} [alternatives] */
+function srcsetReferences(tag, attrs, base, add, alternatives) {
+  if (!["img", "source", "link"].includes(tag)) return;
+  const srcset = attrs.get(tag === "link" ? "imagesrcset" : "srcset");
+  if (!srcset) return;
+  rewriteSrcsetUrls(srcset, (value) => {
+    add(value, base, undefined, undefined, undefined, alternatives);
+    return value;
+  });
+}
+
+/** The lists `src` and `srcset` belong to: the media element's, else the tag's own `srcset`.
+ * @param {string} tag @param {Map<string,string>} attrs
+ * @param {import("./alternativeSources.mjs").AttributeGroups} groups */
+function ownGroups(tag, attrs, groups) {
+  const own = groups.srcset ?? {};
+  const image = tag === "img" && attrs.has("srcset") ? own : undefined;
+  return { src: groups.src ?? image, srcset: groups.srcset ?? (tag === "link" ? undefined : own) };
+}
+
+/** Posters, styles and composition mounts are required independently of a media source list.
+ * @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
+ * @param {import("./alternativeSources.mjs").AttributeGroups} [groups] */
+function attributeReferences(tag, attrs, base, add, groups = {}) {
+  const lists = ownGroups(tag, attrs, groups);
   compositionReference(attrs, base, add);
   for (const name of resourceAttributes(tag, attrs)) {
     const value = attrs.get(name);
-    if (value) add(value, base);
+    const list = name === "src" ? lists.src : undefined;
+    if (value) add(value, base, undefined, undefined, placementOf(tag, name), list);
   }
-  const srcset = tag === "link" ? attrs.get("imagesrcset") : attrs.get("srcset");
-  if (srcset && ["img", "source", "link"].includes(tag))
-    rewriteSrcsetUrls(srcset, (value) => {
-      add(value, base);
-      return value;
-    });
+  srcsetReferences(tag, attrs, base, add, lists.srcset);
   const style = attrs.get("style");
   if (style) cssReferences(style, base, add, "declarationList");
 }
@@ -183,18 +248,30 @@ function attributeReferences(tag, attrs, base, add) {
 function inlineReferences(tag, attrs, body, base, add) {
   if (tag === "style") cssReferences(body, base, add, "stylesheet");
   if (tag === "script" && !attrs.has("src") && JS_TYPE.test(attrs.get("type") ?? ""))
-    scriptReferences(body, base, base, add);
+    scriptReferences(body, base, base, placed(add, "host"));
 }
 
-/** @param {string} source @param {URL} url @param {Reference} add */
-function htmlReferences(source, url, add) {
+/** @param {string | undefined} raw @param {URL} base @param {Reference} add */
+function gradingReference(raw, base, add) {
+  if (!raw?.trimStart().startsWith("{")) return;
+  const lut = JSON.parse(raw)?.lut;
+  const src = typeof lut === "string" ? lut : lut?.src;
+  if (typeof src !== "string") return;
+  if (isColorGradingVariableRef(src)) throw new Error("Dynamic grading source");
+  add(src, base);
+}
+
+/** @param {string} source @param {URL} url @param {Reference} add @param {boolean} complete */
+function htmlReferences(source, url, add, complete) {
   const tags = scanHtmlOpeningTags(source);
   const baseTag = tags.find((tag) => tag.name === "base" && attributes(tag).has("href"));
   const base = baseTag ? new URL(attributes(baseTag).get("href") ?? "", url) : url;
   const mediaSlots = variableReferences(source, (value) => add(value, base));
+  const groups = complete && mediaSourceGroups(source, tags);
   for (const tag of tags) {
     const attrs = attributes(tag);
-    attributeReferences(tag.name, attrs, base, add);
+    if (complete) gradingReference(attrs.get("data-color-grading"), base, add);
+    attributeReferences(tag.name, attrs, base, add, groups ? groups.get(tag) : undefined);
     if (tag.rawTextEnd !== null)
       inlineReferences(tag.name, attrs, source.slice(tag.end, tag.rawTextEnd), base, add);
   }
@@ -202,8 +279,8 @@ function htmlReferences(source, url, add) {
 }
 
 /** @param {string} path @param {string} source @param {URL} url @param {URL} documentUrl @param {Reference} add */
-export function collectAssetReferences(path, source, url, documentUrl, add) {
+export function collectAssetReferences(path, source, url, documentUrl, add, complete = false) {
   if (/\.css$/i.test(path)) cssReferences(source, url, add, "stylesheet");
   else if (/\.[cm]?js$/i.test(path)) scriptReferences(source, url, documentUrl, add);
-  else return htmlReferences(source, url, add);
+  else return htmlReferences(source, url, add, complete);
 }
