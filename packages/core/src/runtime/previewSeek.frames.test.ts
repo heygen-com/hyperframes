@@ -1,8 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { pictureTimeAt } from "./media";
 import { createPreviewSeek } from "./previewSeek";
 import type { PreparedPausedVideoFrames } from "./pausedVideoFrames";
-import { isUnplayable, syncRuntimeMedia } from "./media";
+import { isUnplayable, pictureTimeAt, syncRuntimeMedia } from "./media";
 import type { RuntimeMediaClip } from "./types";
 
 const jobs: ReturnType<typeof createPreviewSeek>[] = [];

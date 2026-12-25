@@ -1,3 +1,4 @@
+import { durationToFrameCount } from "../fps";
 import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
@@ -495,7 +496,7 @@ export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?:
   if (!atItsEnd || clip.loop || clip.el.tagName !== "VIDEO")
     return mediaSourceTimeAt(clip, timeSeconds);
   const lastFrameAt = fps
-    ? (Math.ceil(clip.end * fps - 1e-6) - 1) / fps
+    ? (durationToFrameCount(clip.end, fps) - 1) / fps
     : clip.end - JUST_BEFORE_OUT_POINT_SECONDS;
   return mediaSourceTimeAt(clip, Math.max(clip.start, lastFrameAt));
 }

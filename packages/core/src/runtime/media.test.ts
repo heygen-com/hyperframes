@@ -1550,22 +1550,24 @@ describe("syncRuntimeMedia", () => {
   );
 
   it.each([
-    [25, 25, 1, 129],
-    [30, 60, 1, 310],
-    [25, 120, 1, 619],
-    [25, 25, 2, 258],
-    [30, 30, 1.5, 232],
+    [25, 25, 1, 129, 5.2],
+    [30, 60, 1, 310, 5.2],
+    [25, 120, 1, 619, 5.2],
+    [25, 25, 2, 258, 5.2],
+    [30, 30, 1.5, 232, 5.2],
+    [30, 30, 1, 79, 2.666667],
+    [24, 24, 1, 75, 3.166667],
   ])(
-    "rests a %s fps film with a %s fps file at %sx on the frame a render ends with",
-    (canonicalFps, fileFps, playbackRate, frame) => {
-      const clip = createMockClip({ start: 0, end: 5.2, duration: 5.2, playbackRate });
+    "rests a %s fps film with a %s fps file at %sx on frame %s, where a render ends it at %s s",
+    (canonicalFps, fileFps, playbackRate, frame, end) => {
+      const clip = createMockClip({ start: 0, end, duration: end, playbackRate });
       syncRuntimeMedia({
         clips: [clip],
-        timeSeconds: 5.2,
+        timeSeconds: end,
         playing: false,
         playbackRate: 1,
         canonicalFps,
-        getCompositionDuration: () => 5.2,
+        getCompositionDuration: () => end,
       });
       expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
     },
