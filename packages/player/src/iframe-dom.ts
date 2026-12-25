@@ -48,7 +48,7 @@ export function createCompositionIframe(): {
   const iframe = document.createElement("iframe");
   iframe.className = "hfp-iframe";
   iframe.sandbox.add("allow-scripts", "allow-same-origin");
-  iframe.referrerPolicy = "same-origin";
+  iframe.referrerPolicy = "strict-origin";
   iframe.title = "HyperFrames Composition";
   iframe.setAttribute(PLAYER_FRAME_ATTR, "");
   iframe.name = PLAYER_FRAME_NAME;

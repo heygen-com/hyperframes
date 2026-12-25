@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TimelineElement } from "../player";
 import { buildAtomicCutIntents, runAtomicCutTransaction } from "./razorSplitTransaction";
 import { consumeStudioWriteToken, resetStudioWriteTokens } from "./studioFileVersion";
+import { UUID_PATTERN } from "./trackedClaim.testUtils";
 
 const element = (over: Partial<TimelineElement> = {}): TimelineElement => ({
   id: "clip",
@@ -135,6 +136,7 @@ describe("runAtomicCutTransaction", () => {
     expect(recordEdit).toHaveBeenCalledWith({
       label: "Split timeline clip",
       files: { "index.html": { before: "before", after: "after" } },
+      editIds: [expect.stringMatching(UUID_PATTERN)],
     });
     expect(observe).toHaveBeenCalledWith("index.html", '"v1"');
     expect(synchronize).toHaveBeenCalledTimes(1);

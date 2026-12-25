@@ -12,6 +12,7 @@ import {
   trackRenderFeedback,
 } from "../telemetry/events.js";
 import { shouldTrack } from "../telemetry/client.js";
+import { CONSENT_REQUIRED_HINT, effectiveTelemetryStatus } from "../telemetry/policy.js";
 import { getDoctorSummary } from "../telemetry/feedback.js";
 import { readConfig, type LastCheckRecord, type RecentRenderRecord } from "../telemetry/config.js";
 import { createPublishArchive, publishProjectArchive } from "../utils/publishProject.js";
@@ -48,13 +49,23 @@ export const examples: Example[] = [
   ],
 ];
 
+function sayTextGoesToHeyGen(): void {
+  if (process.stdout.isTTY) console.log(c.dim("What you wrote is sent to HeyGen."));
+}
+
 function normalizeComment(raw?: string): string | undefined {
   return raw || undefined;
+}
+
+function sayHowToEnableWhereConsentIsRequired(): void {
+  if (effectiveTelemetryStatus(readConfig()).source === "consent_required")
+    console.log(c.dim(CONSENT_REQUIRED_HINT));
 }
 
 async function reportSearchMiss(rawWanted?: string, rawTier?: string): Promise<void> {
   if (!shouldTrack()) {
     console.log(c.dim("Telemetry is disabled. Nothing sent."));
+    sayHowToEnableWhereConsentIsRequired();
     return;
   }
   const wanted = normalizeComment(rawWanted);
@@ -63,6 +74,7 @@ async function reportSearchMiss(rawWanted?: string, rawTier?: string): Promise<v
     failUsage();
   }
   const tier = normalizeComment(rawTier);
+  sayTextGoesToHeyGen();
   trackCatalogSearchMiss({ wanted, tier });
   // Ack before the forward, which is best-effort and bounded, so the
   // reporter is never left waiting on it.
@@ -401,6 +413,7 @@ export default defineCommand({
 
     if (!shouldTrack()) {
       console.log(c.dim("Telemetry is disabled. Feedback not sent."));
+      sayHowToEnableWhereConsentIsRequired();
       return;
     }
 
@@ -419,6 +432,7 @@ export default defineCommand({
     });
     const envWithJoinKeys = doctorSummary ? `${doctorSummary} ${joinKeys}` : joinKeys;
 
+    if (comment) sayTextGoesToHeyGen();
     trackFeedback({
       rating,
       comment,

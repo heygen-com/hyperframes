@@ -13,7 +13,7 @@
 #   ./smoke.sh --project p --owner james-plan-v2 --keep-stack
 #
 # Required tools:
-#   gcloud, terraform (>= 1.5), ffmpeg, ffprobe, jq, tar, sha256sum
+#   gcloud, terraform (>= 1.5), ffmpeg, ffprobe, jq, tar, sha256sum, awk
 #
 # Exit codes:
 #   0 success                     1 arguments/pre-flight
@@ -62,7 +62,7 @@ done
   exit 1
 }
 
-for tool in gcloud terraform ffmpeg ffprobe jq tar sha256sum; do
+for tool in gcloud terraform ffmpeg ffprobe jq tar sha256sum awk; do
   command -v "$tool" >/dev/null || {
     echo "ERROR: $tool is not available on PATH" >&2
     exit 1
@@ -353,43 +353,11 @@ else
   CREATED_IMAGE=1
   BUILD_CONFIG="$ARTIFACT_DIR/cloudbuild.json"
   BUILD_IGNORE_FILE="$ARTIFACT_DIR/gcloudignore"
-  cat > "$BUILD_IGNORE_FILE" <<'EOF'
-**
-!package.json
-!bun.lock
-!scripts/
-!scripts/package-subpaths.mjs
-!packages/
-!packages/core/
-!packages/core/**
-!packages/engine/
-!packages/engine/**
-!packages/producer/
-!packages/producer/**
-!packages/gcp-cloud-run/
-!packages/gcp-cloud-run/**
-!packages/lint/
-!packages/lint/**
-!packages/parsers/
-!packages/parsers/**
-!packages/sdk/
-!packages/sdk/**
-!packages/sdk-playground/
-!packages/sdk-playground/**
-!packages/studio-server/
-!packages/studio-server/**
-!packages/player/
-!packages/player/package.json
-!packages/cli/
-!packages/cli/package.json
-!packages/studio/
-!packages/studio/package.json
-!packages/shader-transitions/
-!packages/shader-transitions/package.json
-!packages/aws-lambda/
-!packages/aws-lambda/package.json
-!packages/aws-lambda/scripts/
-!packages/aws-lambda/scripts/probe-beginframe.ts
+  awk -f "$SCRIPT_DIR/build-ignore.awk" "$REPO_ROOT/packages/gcp-cloud-run/Dockerfile.dockerignore" > "$BUILD_IGNORE_FILE"
+  cat >> "$BUILD_IGNORE_FILE" <<'EOF'
+**/.env
+**/.env.*
+**/.npmrc
 packages/**/node_modules/**
 packages/**/dist/**
 packages/**/coverage/**

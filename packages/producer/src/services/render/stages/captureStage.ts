@@ -70,7 +70,7 @@ import {
   type RenderJob,
 } from "../../renderOrchestrator.js";
 import { wrapCaptureStageError } from "../captureStageError.js";
-import { reportFrameProgress, reportWorkerStartup } from "../shared.js";
+import { reportFrameProgress, reportFramesMoved, reportWorkerStartup } from "../shared.js";
 import { type ObservedCaptureModes, withWorkerPageErrors } from "../perfSummary.js";
 import type { SdrDiskCapturePlan } from "../capturePlan.js";
 import type { OpenStallAttempt } from "../observability.js";
@@ -438,6 +438,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
           progress.totalFrames,
         );
       },
+      onFramesMoved: (done, total) => reportFramesMoved(job, done, total, onProgress),
       cfg: captureCfg,
       log,
     }).catch((error: unknown) => {

@@ -281,6 +281,8 @@ function renderCpuEventProperties(props: RenderCpuTelemetryPayload) {
   };
 }
 
+const FEEDBACK_TEXT_MAX = 2000;
+
 function redactTelemetryMessage(value: string): string {
   return redactTelemetryString(value);
 }
@@ -1116,7 +1118,7 @@ export function trackFeedbackComment(props: {
   recentRenderIds?: string[];
 }): void {
   trackEvent("cli_feedback_comment", {
-    comment: props.comment,
+    comment: redactTelemetryString(props.comment, FEEDBACK_TEXT_MAX),
     ...(props.doctorSummary ? { doctor_summary: props.doctorSummary } : {}),
     ...(props.feedbackId ? { feedback_id: props.feedbackId } : {}),
     ...(props.recentRenderIds?.length
@@ -1145,7 +1147,7 @@ export function trackRenderFeedback(props: {
   trackEvent("cli_render_feedback", {
     rating: props.rating,
     rating_scale: FEEDBACK_RATING_SCALE,
-    ...(props.comment ? { comment: props.comment } : {}),
+    ...(props.comment ? { comment: redactTelemetryString(props.comment, FEEDBACK_TEXT_MAX) } : {}),
     ...(props.renderDurationMs !== undefined ? { render_duration_ms: props.renderDurationMs } : {}),
     ...(props.doctorSummary ? { doctor_summary: props.doctorSummary } : {}),
     ...(props.feedbackId ? { feedback_id: props.feedbackId } : {}),
@@ -1163,7 +1165,7 @@ export function trackRenderFeedback(props: {
  */
 export function trackCatalogSearchMiss(props: { wanted: string; tier?: string }): void {
   trackEvent("cli_catalog_search_miss", {
-    wanted: props.wanted,
+    wanted: redactTelemetryString(props.wanted, FEEDBACK_TEXT_MAX),
     ...(props.tier ? { tier: props.tier } : {}),
   });
 }

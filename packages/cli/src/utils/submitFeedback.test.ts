@@ -30,6 +30,21 @@ describe("submitFeedback", () => {
     expect(body.comment).toBe("MISSING FEATURE: trim");
   });
 
+  it("removes paths from typed text before it is sent, in a report and in a gap report", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const typed = "crashed on /Users/jane/clips/final.mp4 again";
+
+    await submitFeedback({ comment: typed, cliVersion: "1" });
+    await submitCatalogSearchMiss({ wanted: typed, cliVersion: "1" });
+
+    for (const call of fetchMock.mock.calls) {
+      const body = String(call[1]?.body);
+      expect(body).not.toContain("/Users/jane");
+      expect(body).toContain("crashed on");
+    }
+  });
+
   it("posts feedback to the backend endpoint", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -88,7 +103,7 @@ describe("submitFeedback", () => {
 
     await submitFeedback({
       rating: 3,
-      comment: "x".repeat(2500),
+      comment: "word ".repeat(500),
       cliVersion: "v".repeat(200),
       env: "e".repeat(600),
     });
@@ -156,7 +171,7 @@ describe("submitCatalogSearchMiss", () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 202 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await submitCatalogSearchMiss({ wanted: "w".repeat(900), cliVersion: "0.7.106" });
+    await submitCatalogSearchMiss({ wanted: "word ".repeat(180), cliVersion: "0.7.106" });
 
     const [, init] = fetchMock.mock.calls[0]!;
     expect(JSON.parse(String(init?.body)).wanted).toHaveLength(500);

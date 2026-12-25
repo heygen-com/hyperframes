@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, createWriteStream, type Stats } from "node:fs";
+import {
+  constants,
+  createReadStream,
+  createWriteStream,
+  type BigIntStats,
+  type Stats,
+} from "node:fs";
 import {
   chmod,
   copyFile,
@@ -16,6 +22,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { atomicTempPath, refuseReadOnly } from "@hyperframes/core/atomic-file";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { isWindowsHold, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { stopServingAndClose } from "../helpers/servedFiles.js";
 import { assertLandedIn, assertStillWithin, folderWithin } from "./containedPath.js";
@@ -36,7 +43,7 @@ export interface BlobStore {
     root: string,
     path: string,
     beforeReplace?: () => void,
-  ): Promise<Stats | null>;
+  ): Promise<BigIntStats | null>;
   bytes(): number;
   size(hash: string): number;
   keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
@@ -84,6 +91,27 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
     onBytes?.(chunk.byteLength);
   }
   return hash.digest("hex");
+}
+
+const STRETCH_BYTES = 8 * 1024 ** 2;
+
+export async function hashInStretches(
+  path: string,
+  restWithFileClosed: () => Promise<void>,
+): Promise<string | null> {
+  const first = await stat(path, { bigint: true });
+  const isSame = async () => {
+    const now = await stat(path, { bigint: true });
+    return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
+  };
+  const hash = createHash("sha256");
+  for (let start = 0; start < first.size; start += STRETCH_BYTES) {
+    await restWithFileClosed();
+    if (!(await isSame())) return null;
+    const stretch = createReadStream(path, { start, end: start + STRETCH_BYTES - 1 });
+    for await (const chunk of stretch) hash.update(chunk);
+  }
+  return (await isSame()) ? hash.digest("hex") : null;
 }
 
 async function hashUnlessMoved(
@@ -147,7 +175,7 @@ async function cloneOrCopy(
   root: string,
   path: string,
   beforeReplace?: () => void,
-): Promise<Stats | null> {
+): Promise<BigIntStats | null> {
   const folder = folderWithin(root, path, true)!;
   const to = join(folder, basename(path));
   const servedAs = join(root, path);
@@ -155,16 +183,16 @@ async function cloneOrCopy(
   const temp = atomicTempPath(to);
   try {
     await copyFile(from, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-    assertLandedIn(folder, temp);
+    assertLandedIn(folder, temp, path);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
-    let placed: Stats | null = null;
+    let placed: BigIntStats | null = null;
     try {
       await renameWithRetryAsync(temp, to, {
         rename: async (from, to) => {
-          placed = await lstat(from);
+          placed = await lstat(from, { bigint: true });
           beforeReplace?.();
-          assertStillWithin(folder);
+          assertStillWithin(folder, path);
           await rename(from, to);
         },
       });
@@ -172,7 +200,7 @@ async function cloneOrCopy(
       if (!isWindowsHold(error)) throw error;
       beforeReplace?.();
       placed = null;
-      await writeInPlace(temp, folder, to, servedAs, hash);
+      await writeInPlace(temp, folder, path, servedAs, hash);
     }
     return placed;
   } finally {
@@ -184,13 +212,14 @@ async function cloneOrCopy(
 async function writeInPlace(
   temp: string,
   folder: string,
-  to: string,
+  path: string,
   servedAs: string,
   hash: string,
 ): Promise<void> {
+  const to = join(folder, basename(path));
   let outcome: InPlaceOutcome = "failed";
   try {
-    assertLandedIn(folder, to);
+    assertLandedIn(folder, to, path);
     await copyFile(temp, to);
     const handle = await open(to, "r+");
     try {

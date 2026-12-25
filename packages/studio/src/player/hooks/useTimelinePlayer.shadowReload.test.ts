@@ -386,8 +386,9 @@ describe("shadow reload readiness and failure", () => {
     const { getApi, live, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let seekPainted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (seekPainted = resolve)));
     Object.assign(shadow.iframe.contentWindow!, {
-      __hfWaitForSeekCompletion: () => new Promise<void>((resolve) => (seekPainted = resolve)),
+      __hfWaitForSeekCompletion: wait,
     });
     act(() => {
       getApi().setShadowIframeNode(shadow.iframe);
@@ -398,6 +399,50 @@ describe("shadow reload readiness and failure", () => {
 
     await act(async () => seekPainted());
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(wait).toHaveBeenCalledWith({ offScreenCopies: false });
+    unmount(root);
+  });
+
+  it.each([
+    ["the playhead moved", { time: 7, isPlaying: false }],
+    ["the film plays", { time: 0, isPlaying: true }],
+  ])("waits for every clip's copy when %s while the shadow loaded", async (_name, now) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    liveAdapter.seek(now.time);
+    act(() => usePlayerStore.setState({ isPlaying: now.isPlaying }));
+
+    await act(async () => painted());
+    act(() => getApi().onShadowReadyChange(gen, true));
+    expect(getApi().iframeRef.current).toBe(live);
+    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies: true }]]);
+
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it("promotes at once when a paused playhead stands between two frames", async () => {
+    const { getApi, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const wait = vi.fn(async () => {});
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    liveAdapter.seek(0.03);
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(wait).toHaveBeenCalledOnce();
     unmount(root);
   });
 

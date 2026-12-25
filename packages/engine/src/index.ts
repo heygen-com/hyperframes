@@ -91,6 +91,7 @@ export {
   SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
 } from "./utils/sdrCaptureColor.js";
+export { SourceFileChangedError } from "./utils/sourceFileChanged.js";
 export { beginFrameRunsOn } from "./services/beginFramePlatform.js";
 export {
   DEFAULT_VP9_CPU_USED,
@@ -153,6 +154,7 @@ export {
 export { forcePreservedDrawingBuffer } from "./services/drawElementService.js";
 export {
   createCaptureSession,
+  createStaticVerificationPage,
   initializeSession,
   closeCaptureSession,
   captureFrame,
@@ -190,6 +192,8 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { ownerFilesOf, RENDER_FOLDERS, withOwnerFiles } from "./services/ownerFiles.js";
+export { pageText, urlsIn } from "./utils/withoutFileNames.js";
 export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
@@ -372,7 +376,11 @@ export {
   videoAudioId,
 } from "./services/audioMixer.js";
 export { audioFailureDiagnostics } from "./services/audioFailureDiagnostic.js";
-export { cloneCaptureWarning, cloneCaptureWarnings } from "./services/captureWarning.js";
+export {
+  cloneCaptureWarning,
+  cloneCaptureWarnings,
+  redactCaptureWarnings,
+} from "./services/captureWarning.js";
 export { boundedPageText, retainCapturePerf } from "./services/pageTextBounds.js";
 export type {
   AudioElement,
@@ -472,7 +480,17 @@ export {
   type KeyframeAnalysis,
 } from "./utils/ffprobe.js";
 
+export { FfprobeInterruptedError } from "./utils/ffprobeInterruption.js";
 export { urlInputArgs, withPublicOnlyProxy } from "./utils/urlInput.js";
+export {
+  assertSourceEtag,
+  currentSourceEtags,
+  InvalidSourceEtagError,
+  SourceFileMissingError,
+  SourceUrlRefusedError,
+  withSourceEtags,
+  type SourceEtag,
+} from "./utils/sourceEtags.js";
 
 export { mediaIdPathSegment } from "./utils/mediaPathSegment.js";
 

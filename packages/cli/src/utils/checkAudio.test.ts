@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +143,17 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
         media([clip("cover.png"), clip("cover.png", { id: "camera-audio", type: "video" })]),
       ),
     ).toEqual(["audio_source_rejected:#cover-png", "audio_source_rejected:#camera"]);
+  });
+
+  // fails without the fix: it said render stops, and render now plays such a clip without sound.
+  it("warns on a video with no audio track", async () => {
+    const picture = ["-f", "lavfi", "-i", "testsrc2=size=64x64:rate=10:duration=1"];
+    execFileSync(findFfBinary("ffmpeg")!, ["-v", "error", ...picture, join(dir, "mute.mp4")]);
+    expect(await codes(media([clip("mute.mp4")]))).toEqual(["audio_clip_silent:#mute-mp4"]);
+    const video = media([clip("mute.mp4", { id: "camera-audio", type: "video" })]);
+    expect(await inspectAudio(dir, "index.html", video)).toMatchObject([
+      { selector: "#camera", fixHint: expect.stringMatching(/^Add muted to the video/) },
+    ]);
   });
 
   it("warns when a clip starts past the end of its file", async () => {

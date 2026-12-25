@@ -22,6 +22,7 @@ import { shareError } from "../share/errors.js";
 import { jsonFailure } from "../utils/jsonError.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import type { Example } from "./_examples.js";
+import { wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   ["Create a review anyone with its link can open", "hyperframes share --public"],
@@ -299,7 +300,7 @@ async function askToChangeReview(current: ShareState) {
 }
 
 function reviewConfirmationRequired(current: ShareState) {
-  const id = terminalText(current.reviewId ?? "");
+  const id = wordArg(current.reviewId ?? "", "<review id>");
   return new CliUsageError(
     `This folder came from someone else, and its review record names an existing review, ${namedReview(current)}. ` +
       `This run cannot ask you to confirm it, so nothing was changed. Pass --review ${id} to share to that review, ` +

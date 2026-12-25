@@ -38,6 +38,7 @@ import {
   sealCacheInstall,
   trustedCacheRoot,
 } from "@hyperframes/core/cache-dir";
+import { pathArg } from "../utils/shellArg.js";
 
 type PuppeteerBrowsers = typeof import("@puppeteer/browsers");
 
@@ -725,7 +726,7 @@ function wrapDownloadFailureWithBrowserPathHint(
   const installed = findSystemBrowser()?.executablePath;
   const pointAt = installed
     ? `Point hyperframes at the Chrome already installed here instead:\n\n` +
-      `  export HYPERFRAMES_BROWSER_PATH="${installed}"\n\n` +
+      `  export HYPERFRAMES_BROWSER_PATH=${pathArg(installed) ?? "<its path>"}\n\n` +
       `Run \`hyperframes doctor\` to see which Chrome was found. Then re-run your command. `
     : `No Chrome or Chromium was found on this machine. Install Google Chrome, then set ` +
       `HYPERFRAMES_BROWSER_PATH to its executable. Run \`hyperframes doctor\` to see which ` +

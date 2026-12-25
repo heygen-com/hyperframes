@@ -7,6 +7,7 @@ import { afterAll, beforeEach, inject } from "vitest";
 
 const NAMES = ["TMPDIR", "TEMP", "TMP"];
 const previous = NAMES.map((name) => process.env[name]);
+process.env.HF_TEST_TMP_BASE_CHOSEN ??= process.env.HF_TEST_TMP_BASE ? "1" : "0";
 process.env.HF_TEST_TMP_BASE ??= tmpdir();
 const dir = mkdtempSync(
   join(inject("testTmpRoot") ?? process.env.HF_TEST_TMP_BASE, "hf-test-file-tmp-"),

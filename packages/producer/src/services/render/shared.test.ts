@@ -8,6 +8,7 @@ import {
   reportEncodeProgress,
   reportExtractProgress,
   reportFrameProgress,
+  reportFramesMoved,
   reportStageFramesProgress,
   reportWorkerStartup,
   resolveBrowserMediaEnd,
@@ -171,6 +172,17 @@ describe("stage progress for machines", () => {
     expect(seen).toEqual([
       { stage: "Encoding frame 0/600", progress: 80, code: "encode", done: 0, total: 600 },
       { stage: "Encoding frame 600/600", progress: 90, code: "encode", done: 600, total: 600 },
+    ]);
+  });
+
+  it("reports frames being collected as capture that is done, with their count in the words", () => {
+    const j = job();
+    const { seen, onProgress } = heard(j);
+    reportFramesMoved(j, 1, 600, onProgress);
+    reportFramesMoved(j, 600, 600, onProgress);
+    expect(seen).toEqual([
+      { stage: "Collecting frame 1/600", progress: 70, code: "capture", done: 600, total: 600 },
+      { stage: "Collecting frame 600/600", progress: 70, code: "capture", done: 600, total: 600 },
     ]);
   });
 
