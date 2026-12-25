@@ -46,6 +46,7 @@ import {
   type ToneMapFrameColour,
   hdrToSdrToneMapFilter,
   parseFirstFrameColour,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   terminalText,
 } from "@hyperframes/core";
@@ -2612,6 +2613,18 @@ export async function extractAllVideoFrames(
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
+  const warnedColourSrcs = new Set<string>();
+  const warnOfConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
+    const first = await readFirstFrameColour(videoPath, meta.videoCodec);
+    if (!readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first)) return;
+    if (warnedColourSrcs.has(src)) return;
+    warnedColourSrcs.add(src);
+    process.stderr.write(
+      `[hyperframes:render] WARNING: video src="${terminalText(src)}" has an unusual color label ` +
+        `(bt2020c, constant luminance), so its colors may come out wrong. ` +
+        `Converting the file to standard HDR or SDR first is safe.\n`,
+    );
+  };
   for (const video of videos) {
     if (signal?.aborted) break;
     if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
@@ -3281,6 +3294,8 @@ export async function extractAllVideoFrames(
           options.toneMapHdrToSdr === true && isHdrColorSpaceUtil(metadata.colorSpace)
             ? await hdrToSdrTransformKey()
             : undefined;
+        if (hdrToSdrTransform === HDR_TO_SDR_ZSCALE_TRANSFORM_KEY)
+          await warnOfConstantLuminance(video.src, videoPath, metadata);
         const finalFrameOnly = window.finalFrameOnly === true;
         const dedupeKey = `${videoPath}\0${extractionMediaStart}\0${videoDuration}\0${fpsKey}\0${format}\0${sdrToHdrTransfer ?? ""}\0${hdrToSdrTransform ?? ""}\0${finalFrameOnly ? "final" : "range"}`;
 

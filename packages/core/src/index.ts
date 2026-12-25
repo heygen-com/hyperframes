@@ -306,6 +306,7 @@ export {
   hdrToSdrToneMapFilter,
   keyframeTransferArgs,
   parseKeyframeTransfers,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   toneMapReferenceNits,
   parseFirstFrameColour,

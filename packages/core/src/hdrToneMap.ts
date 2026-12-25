@@ -21,7 +21,15 @@ export const readsKeyframeTransfers = ({ colorTransfer }: ToneMapSourceColour): 
   colorTransfer === "arib-std-b67" || !known(colorTransfer);
 
 const CONSTANT_LUMINANCE = "bt2020c";
-const LABELS_ZSCALE_CANNOT_CONVERT = new Set(["unknown", "reserved", CONSTANT_LUMINANCE]);
+const NO_LABEL = ["unknown", "reserved"];
+const LABELS_ZSCALE_CANNOT_CONVERT = new Set([...NO_LABEL, CONSTANT_LUMINANCE]);
+
+export const readsConstantLuminanceAsMislabelled = (
+  probed: ToneMapSourceColour,
+  firstFrame: ToneMapSourceColour,
+): boolean =>
+  [firstFrame.colorSpace, probed.colorSpace].find((label) => label && !NO_LABEL.includes(label)) ===
+  CONSTANT_LUMINANCE;
 
 function known(value: string | undefined): string | undefined {
   return value && !LABELS_ZSCALE_CANNOT_CONVERT.has(value) ? value : undefined;

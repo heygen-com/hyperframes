@@ -5,6 +5,7 @@ import {
   hdrToSdrToneMapFilter,
   keyframeTransferArgs,
   parseKeyframeTransfers,
+  readsConstantLuminanceAsMislabelled,
   toneMapReferenceNits,
 } from "./hdrToneMap";
 
@@ -138,6 +139,19 @@ it.skipIf(!HAS_ZSCALE)(
     expect(new Set(pictures).size).toBe(1);
   },
 );
+
+it.each([
+  ["bt2020nc", "bt2020c", true],
+  ["bt2020c", "unknown", true],
+  ["bt2020c", undefined, true],
+  ["bt2020c", "bt2020nc", false],
+  ["bt2020nc", "unknown", false],
+  [undefined, undefined, false],
+])("probed %s and first frame %s is taken for mislabelled: %s", (probed, first, mislabelled) => {
+  expect(readsConstantLuminanceAsMislabelled({ colorSpace: probed }, { colorSpace: first })).toBe(
+    mislabelled,
+  );
+});
 
 it.skipIf(!HAS_ZSCALE)("converts a constant-luminance picture as its non-constant twin", () => {
   const picture = (colorSpace: string) => {
