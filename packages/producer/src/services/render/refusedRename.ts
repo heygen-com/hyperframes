@@ -1,6 +1,5 @@
 import {
   closeSync,
-  existsSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -128,14 +127,18 @@ function removeHalfFilm(path: string, file: string | null, drawn: string): void 
 }
 
 function isBeginningOf(half: string, whole: string): boolean {
-  if (!existsSync(toWin32LongPath(whole))) return false;
-  const files = [half, whole].map((path) => openSync(toWin32LongPath(path), "r"));
+  const [size, wholeSize] = [half, whole].map(
+    (path) => lstatSync(toWin32LongPath(path), { throwIfNoEntry: false })?.size ?? 0,
+  );
+  if (size! >= wholeSize!) return false; // told without reading: a whole film can be many GB
+  const files: number[] = [];
   try {
+    for (const path of [half, whole]) files.push(openSync(toWin32LongPath(path), "r"));
     const [a, b] = [Buffer.alloc(CHUNK_BYTES), Buffer.alloc(CHUNK_BYTES)];
     for (let at = 0; ; ) {
       const [inHalf, inWhole] = [readFull(files[0]!, a, at), readFull(files[1]!, b, at)];
       if (!a.subarray(0, inHalf).equals(b.subarray(0, Math.min(inHalf, inWhole)))) return false;
-      if (inHalf < CHUNK_BYTES) return inHalf < inWhole;
+      if (inHalf < CHUNK_BYTES) return true;
       at += inHalf;
     }
   } finally {

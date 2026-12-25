@@ -51,8 +51,8 @@ function refused(ops: Partial<RefusedRenameOps> = {}, onRename = () => {}) {
   writeFileSync(transaction.stagingPath, FILM);
   return transaction;
 }
-// A folder that refuses removals; root and Windows ignore its mode.
-const refusesRemovals = it.skipIf(process.platform === "win32" || process.getuid?.() === 0);
+// Refused by a file mode, which root and Windows ignore.
+const whereModesRefuse = it.skipIf(process.platform === "win32" || process.getuid?.() === 0);
 const noLinks = { link: () => Promise.reject(failing("EPERM")) };
 
 describe("a finished film whose last rename Windows refuses", () => {
@@ -134,7 +134,7 @@ describe("a finished film whose last rename Windows refuses", () => {
     expect(readFileSync(final, "utf8")).toBe("another render's film");
   });
 
-  refusesRemovals(
+  whereModesRefuse(
     "a half film whose removal is refused: the first error stands and the next render removes it",
     async () => {
       const transaction = refused({
@@ -155,7 +155,7 @@ describe("a finished film whose last rename Windows refuses", () => {
     },
   );
 
-  refusesRemovals("leaves no empty film when its note cannot be written", async () => {
+  whereModesRefuse("leaves no empty film when its note cannot be written", async () => {
     const transaction = refused({
       link: () => {
         chmodSync(dirname(transaction.stagingPath), 0o555);
@@ -165,6 +165,16 @@ describe("a finished film whose last rename Windows refuses", () => {
     await expect(transaction.commit()).rejects.toThrow("EPERM");
     chmodSync(dirname(transaction.stagingPath), 0o755);
     expect(existsSync(final)).toBe(false);
+  });
+
+  whereModesRefuse("never opens a whole film to check it", async () => {
+    const append: RefusedRenameOps["append"] = async (target, chunk) => {
+      await target.writeFile(chunk);
+      chmodSync(final, 0o200); // cannot be read, as while a scanner has it
+    };
+    await refused({ ...noLinks, append }).commit();
+    expect(readdirSync(dir)).toEqual(["film.mp4"]);
+    expect(statSync(final).size).toBe(FILM.length);
   });
 
   it.each([
