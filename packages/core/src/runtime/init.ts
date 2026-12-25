@@ -3369,14 +3369,18 @@ export function initSandboxRuntimeModular(): void {
   const nextTakeClips = (time: number): Set<HTMLMediaElement> => {
     // Play goes back to the start from the end, so the start comes next there.
     const atEnd = clock.getStopTime() > clock.getPlayStart() && time >= clock.getStopTime();
-    const t = atEnd ? clock.getPlayStart() - 0.001 : time;
+    const playStart = clock.getPlayStart();
+    const t = atEnd ? playStart - 0.001 : time;
     const { playbackRate: rate } = state;
     const key = `${t}:${rate}:${metadataBoundMedia.size}:${compositionTimingRevision}`;
     if (nextTakes?.key === key) return nextTakes.clips;
     const byFile = new Map<string, Take[]>();
     for (const el of metadataBoundMedia) {
       const file = fileOf(el);
-      const start = preloadStart(el);
+      const from = preloadStart(el);
+      const runsAtPlayStart =
+        atEnd && from <= t && playStart < from + (resolveDurationForElement(el) ?? 0);
+      const start = runsAtPlayStart ? playStart : from;
       if (!el.isConnected || !file || !(start > t)) continue;
       byFile.set(file, [...(byFile.get(file) ?? []), { el, start }]);
     }

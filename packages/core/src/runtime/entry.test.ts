@@ -1497,7 +1497,7 @@ describe("runtime entry", () => {
       settle();
       expect(armed(...clips)).toEqual([true, true, true]);
       window.__player?.pause();
-      window.__player?.seek(window.__player.getTime());
+      window.__player?.seek(window.__player.getTime() + 0.5);
       expect(armed(...clips)).toEqual([true, true, true]);
     });
 
@@ -1533,6 +1533,28 @@ describe("runtime entry", () => {
       expect(armed(clips[0]!, clips[1]!)).toEqual([true, false]);
       window.__player?.seek(20.5);
       expect(armed(...clips)).toEqual([false, false, true]);
+    });
+
+    it("in the player the clip already running where a range starts comes next at its end", async () => {
+      const clips = ownFiles("0", "3", "9");
+      clips.forEach((clip, i) => clip.setAttribute("data-duration", ["3", "4", "11"][i]!));
+      document.querySelector("[data-composition-id]")!.setAttribute("data-duration", "30");
+      await evaluateRuntime();
+      const settle = () => clips.forEach((clip) => clip.dispatchEvent(new Event("error")));
+      const data = {
+        source: "hf-parent",
+        type: "control",
+        action: "set-play-range",
+        startSeconds: 5,
+        endSeconds: 20,
+      };
+      window.dispatchEvent(new MessageEvent("message", { data, source: window.parent }));
+      window.__player?.seek(19);
+      settle();
+      expect(armed(...clips)).toEqual([false, false, true]);
+      window.__player?.seek(20);
+      settle();
+      expect(armed(clips[0]!, clips[1]!)).toEqual([false, true]);
     });
 
     it("in the player a new speed counts at once, also at rest", async () => {
