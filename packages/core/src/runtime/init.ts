@@ -75,6 +75,7 @@ import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipOnScreenAt, isInClipWindow } from "./clipWindow";
 import {
+  browserReadyState,
   freezesIfSoughtBeforeFirstPicture,
   isIOS,
   isMutedForVolume,
@@ -5774,7 +5775,7 @@ export function initSandboxRuntimeModular(): void {
         (clip) =>
           isVideoElement(clip.el) &&
           onScreen(clip) &&
-          !(clip.el.readyState >= 1 && clip.el.videoWidth === 0) &&
+          !(browserReadyState(clip.el) >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
           (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
@@ -5855,7 +5856,7 @@ export function initSandboxRuntimeModular(): void {
       for (const clip of clips) {
         const { el } = clip;
         if (el.preload !== "auto") setRuntimePreload(el, "auto");
-        if (el.readyState === 1 && !el.seeking)
+        if (browserReadyState(el) === 1 && !el.seeking)
           seekMediaElement(el, pictureTimeAt(clip, time, state.canonicalFps));
       }
       syncRuntimeMedia({
