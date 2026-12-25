@@ -56,7 +56,9 @@ else if (route === 'repos/test/repo/releases' && args.includes('POST')) {
   const name = new URL(route).searchParams.get('name');
   const breaksOff = state.breaksOff?.name === name && state.breaksOff.times-- > 0;
   if (breaksOff) {
-    state.assets.push({id:900+state.breaksOff.times,name,state:'starter',digest:null});
+    const digest = 'sha256:'+crypto.createHash('sha256').update(fs.readFileSync(args[args.indexOf('--input') + 1])).digest('hex');
+    const arrived = state.breaksOff.answerLost;
+    state.assets.push({id:900+state.breaksOff.times,name,state:arrived?'uploaded':'starter',digest:arrived?digest:null});
     fs.writeFileSync(process.env.STATE_FILE, JSON.stringify(state));
     if (state.breaksOff.hangs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000);
     process.exit(1);
@@ -69,6 +71,7 @@ else if (route === 'repos/test/repo/releases' && args.includes('POST')) {
   }
 } else if (args.includes('DELETE') && route?.includes('/releases/assets/')) {
   state.assets = state.assets.filter(a => a.id !== Number(route.split('/').pop()));
+  if (state.deleteAnswers404) status = 1;
 } else if (route?.includes('/releases/123/assets')) response = state.assets;
 else status = 1;
 fs.writeFileSync(process.env.STATE_FILE, JSON.stringify(state));
@@ -157,6 +160,7 @@ if (args.includes('-w')) {
           EXPECTED_RELEASE_SHA: "a".repeat(40),
           PRERELEASE: "false",
           RELEASE_ID: "123",
+          UPLOAD_RETRY_SECONDS: "0",
           ...env,
         },
       },
@@ -238,6 +242,28 @@ for (const hangs of [false, true])
     succeeds(f.run("Verify Lambda release before npm publication"));
     assert.equal(f.state().assets.length, 4);
   });
+
+test("a retry deletes only its own half file, and goes on when that one is gone already", (t) => {
+  const f = fixture(t);
+  succeeds(f.run("Create GitHub Release"));
+  const others = { id: 7, name: "other.zip", state: "starter", digest: null };
+  f.update({ assets: [others], breaksOff: { name: names[2], times: 1 }, deleteAnswers404: true });
+  succeeds(f.run("Attach Lambda assets to release"));
+  assert.deepEqual(f.state().assets[0], others);
+  assert.equal(f.state().assets.length, 5);
+});
+
+test("an upload that arrived although its answer was lost is not sent again", (t) => {
+  const f = fixture(t);
+  succeeds(f.run("Create GitHub Release"));
+  f.update({ breaksOff: { name: names[0], times: 1, answerLost: true } });
+  succeeds(f.run("Attach Lambda assets to release"));
+  const uploads = f
+    .state()
+    .calls.filter((args) => args.some((a) => a.includes(`?name=${names[0]}`)));
+  assert.equal(uploads.length, 1);
+  assert.equal(f.state().assets.length, 4);
+});
 
 test("an upload that breaks off three times stops the release and leaves no half file", (t) => {
   const f = fixture(t);
