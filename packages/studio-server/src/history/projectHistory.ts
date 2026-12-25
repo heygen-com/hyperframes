@@ -2373,7 +2373,7 @@ class Engine {
     await this.fileOwed();
   }
 
-  /** Put in from outside, so they stay, unless the step moves them or goes back to where one was deleted. */
+  /** Put in from outside, so they stay, unless the step moves them or goes back past somebody's deletion. */
   leftAsPutIn(
     target: ReadonlyMap<string, string | null>,
     { undoes, restoredTo }: Partial<HistoryEntry>,
