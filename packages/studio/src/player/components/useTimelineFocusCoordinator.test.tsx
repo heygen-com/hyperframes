@@ -242,6 +242,35 @@ describe("useTimelineFocusCoordinator", () => {
     expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(rowId);
   });
 
+  // fails without the fix: Delete in the toolbar, reached by Tab, left a person at the keys with the focus on nothing.
+  it.each([
+    ["still focused", false],
+    ["disabled with nothing left to delete", true],
+  ])("takes it from the timeline's own button, %s", async (_, blurred) => {
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const controls = document.body.appendChild(document.createElement("div"));
+    controls.setAttribute("data-timeline-controls", "");
+    const button = controls.appendChild(document.createElement("button"));
+    button.focus();
+    if (blurred) act(() => button.blur());
+    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+    await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(rowId);
+  });
+
+  it("leaves it in a field among the timeline's own controls", async () => {
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const controls = document.body.appendChild(document.createElement("div"));
+    controls.setAttribute("data-timeline-controls", "");
+    const field = controls.appendChild(document.createElement("input"));
+    field.focus();
+    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+    await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    expect(document.activeElement).toBe(field);
+  });
+
   it("takes no focus after the person left a field for nothing", async () => {
     usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));

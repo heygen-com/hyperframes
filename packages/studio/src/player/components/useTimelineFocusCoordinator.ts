@@ -51,11 +51,11 @@ function isCurrentRequest(
 }
 
 /** What the person last put the focus on: a removed element loses it silently, and a blurred one stays the last. */
-function useLastFocused(): RefObject<Node | null> {
-  const lastFocusedRef = useRef<Node | null>(null);
+function useLastFocused(): RefObject<Element | null> {
+  const lastFocusedRef = useRef<Element | null>(null);
   useEffect(() => {
     const onFocusIn = ({ target }: FocusEvent) => {
-      lastFocusedRef.current = target as Node;
+      lastFocusedRef.current = target as Element;
     };
     document.addEventListener("focusin", onFocusIn);
     return () => document.removeEventListener("focusin", onFocusIn);
@@ -63,10 +63,14 @@ function useLastFocused(): RefObject<Node | null> {
   return lastFocusedRef;
 }
 
-function focusIsElsewhere(container: HTMLElement, lastFocused: Node | null): boolean {
+const isTimelineButton = (element: Element) =>
+  element.closest("[data-timeline-controls] button") !== null;
+
+function focusIsElsewhere(container: HTMLElement, lastFocused: Element | null): boolean {
   const { activeElement, body } = document;
-  if (activeElement !== null && activeElement !== body) return true;
-  return lastFocused !== null && lastFocused.isConnected && !container.contains(lastFocused);
+  if (activeElement !== null && activeElement !== body) return !isTimelineButton(activeElement);
+  if (!lastFocused?.isConnected || container.contains(lastFocused)) return false;
+  return !isTimelineButton(lastFocused);
 }
 
 /** A row nobody moved to takes the keys without a ring around its whole width, until a key moves or opens it. */
