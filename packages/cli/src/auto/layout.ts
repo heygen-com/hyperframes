@@ -17,6 +17,7 @@ import {
   bandOf,
   captionGroups,
   captionPage,
+  captionTemplate,
   captionPlace,
   captionY,
   facesIn,
@@ -373,24 +374,24 @@ async function laidPlanned(
         : fontIn(join(from, "fonts"), name),
   );
   const template = facesIn(await readFile(join(from, "index.html"), "utf8"), style);
-  const src = "compositions/auto-captions.html";
-  await writeProjectFile(
-    work.state.project,
-    join(work.state.project, src),
-    captionPage(
-      template,
-      "auto-captions",
-      { groups, looks: looksOf(style) },
-      clip,
-      (name) => fonts.get(name) ?? "",
-    ),
+  const content = captionTemplate(
+    template,
+    "auto-captions",
+    { groups, looks: looksOf(style) },
+    clip,
+    (name) => fonts.get(name) ?? "",
   );
-  return {
-    count: groups.length,
-    rows: [
-      `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
-    ],
-  };
+  return writeCaptions(work, clip, content, groups.length);
+}
+
+async function writeCaptions(work: Work, clip: Clip, content: string, count: number) {
+  const src = "compositions/auto-captions.html";
+  await writeProjectFile(work.state.project, join(work.state.project, src), captionPage(content));
+  return { count, rows: [captionHost(src, clip)] };
+}
+
+export function captionHost(src: string, clip: Pick<Clip, "seconds" | "width" | "height">): string {
+  return `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-track-kind="captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`;
 }
 
 /** The style's captions, one layer for each treatment across the whole clip, over the graphics. */
@@ -437,21 +438,29 @@ async function laidCaptions(
       ...new Set([...page.matchAll(/url\("fonts\/([^"]+)"\)/g)].map((m) => m[1] ?? "")),
     ];
     const fonts = await fontUrls(names, (name) => fontIn(join(template, "fonts"), name));
-    const src = `compositions/auto-${id}.html`;
-    await writeProjectFile(
-      work.state.project,
-      join(work.state.project, src),
-      captionPage(page, id, { words: said, ...place }, clip, (name) => fonts.get(name) ?? ""),
+    const content = captionTemplate(
+      page,
+      id,
+      { words: said, ...place },
+      clip,
+      (name) => fonts.get(name) ?? "",
     );
     const label = String(
       objectOf(await readJson(join(preset.folder, id, "effect.json"))).name ?? id,
     );
     rows.push(
-      `      <div id="auto-${id}" data-label="${escapeHtml(label)}" data-composition-id="${id}" data-composition-src="${src}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="${2 + rows.length}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
+      `      <div id="auto-${id}" data-label="${escapeHtml(label)}" data-composition-id="${id}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="${rows.length}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>
+      <template id="${id}-template">
+${content}
+      </template>`,
     );
     count += new Set(said.map((w) => String(w.cue ?? w.start))).size;
   }
-  return { rows, count };
+  if (!rows.length) return { rows: [], count: 0 };
+  const content = `      <div id="auto-captions-root" data-composition-id="auto-captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0">
+${rows.join("\n")}
+      </div>`;
+  return writeCaptions(work, clip, content, count);
 }
 
 const wrapped = (p: Placed, inside: string) =>

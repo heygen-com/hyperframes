@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -28,7 +29,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { onRestoredInPlace, openBlobStore, readBlob } from "./blobStore.js";
+import { hashInStretches, onRestoredInPlace, openBlobStore, readBlob } from "./blobStore.js";
 import { serveWhileOpen } from "../helpers/servedFiles.js";
 
 const {
@@ -527,5 +528,58 @@ describe("a kept copy whose bytes no longer match its name", () => {
 
     await expect(store.read(hash)).rejects.toThrow(/damaged/);
     await expect(readBlob(blobs, hash)).rejects.toThrow(/damaged/);
+  });
+});
+
+describe("a large file read in stretches", () => {
+  const bytes = Buffer.alloc(20 * 1024 ** 2, "film").fill("end", 17 * 1024 ** 2);
+  let root: string;
+  let path: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "hf-stretches-")));
+    path = join(root, "film.mp4");
+    writeFileSync(path, bytes);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("has the hash of the whole file", async () => {
+    const whole = createHash("sha256").update(bytes).digest("hex");
+    expect(await hashInStretches(path, async () => {})).toBe(whole);
+  });
+
+  it.skipIf(platform !== "linux")("is closed at every rest", async () => {
+    const openAtRest: string[] = [];
+    let rests = 0;
+    await hashInStretches(path, async () => {
+      rests += 1;
+      for (const fd of readdirSync("/proc/self/fd")) {
+        try {
+          openAtRest.push(readlinkSync(`/proc/self/fd/${fd}`));
+        } catch {}
+      }
+    });
+    expect(rests).toBeGreaterThan(2);
+    expect(openAtRest.filter((open) => open.startsWith(root))).toEqual([]);
+  });
+
+  it("stops when the file is deleted during a rest", async () => {
+    let rests = 0;
+    const deleted = async () => {
+      rests += 1;
+      if (rests === 2) rmSync(path);
+    };
+    await expect(hashInStretches(path, deleted)).rejects.toThrow(/ENOENT/);
+  });
+
+  it("stops without a hash when another file of the same size took its place during a rest", async () => {
+    let rests = 0;
+    const replaced = async () => {
+      rests += 1;
+      if (rests !== 2) return;
+      rmSync(path);
+      writeFileSync(path, Buffer.alloc(bytes.length, "other"));
+    };
+    expect(await hashInStretches(path, replaced)).toBeNull();
+    expect(rests).toBe(2);
   });
 });

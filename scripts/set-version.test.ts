@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { evaluate } from "./check-pr-captures.mjs";
 import {
   changelogArtifacts,
   compareSemver,
@@ -8,6 +13,7 @@ import {
   isPrerelease,
   parseReleaseOptions,
   releaseAllowedPaths,
+  stablePrCommand,
   releaseRequiresChangelog,
   splitNulList,
 } from "./set-version.ts";
@@ -175,4 +181,53 @@ describe("changed-path guard", () => {
       ["packages/core/src/index.ts"],
     );
   });
+});
+
+it("fills the capture declaration only when the whole branch is a release bump", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "release-pr-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], {
+      cwd,
+    });
+  const commit = () => {
+    git("add", ".");
+    git("commit", "--no-gpg-sign", "-qm", "test: update fixture");
+  };
+  const command = () => stablePrCommand("1.2.3", cwd);
+  const fallback = "gh pr create --base main --head release/v1.2.3 --fill";
+  const files = ["packages/studio/package.json", "packages/player/package.json"] as const;
+  git("init", "-q");
+  git("config", "diff.renames", "true");
+  for (const path of files) {
+    mkdirSync(join(cwd, dirname(path)), { recursive: true });
+    writeFileSync(join(cwd, path), '{"version":"1.2.2"}');
+  }
+  const source = "packages/player/player.ts";
+  writeFileSync(join(cwd, source), "export {}");
+  commit();
+
+  for (const path of files) writeFileSync(join(cwd, path), '{"version":"1.2.3"}');
+  commit();
+  assert.equal(command(), fallback);
+  git("update-ref", "refs/remotes/origin/main", "HEAD^");
+  const body = command().match(/--body '([^']+)'/)?.[1] ?? "";
+  assert.ok(evaluate({ body, files: files.map((path) => ({ path })) }).ok);
+
+  mkdirSync(join(cwd, "releases"));
+  git("mv", source, "releases/v1.2.3.md");
+  commit();
+  assert.equal(command(), fallback);
+  // A version-only final commit must not hide an earlier source change.
+  writeFileSync(join(cwd, source), "export const player = 1");
+  writeFileSync(join(cwd, files[1]), '{"version":"1.2.2"}');
+  commit();
+  git("update-ref", "refs/heads/origin/main", "HEAD");
+  writeFileSync(join(cwd, files[1]), '{"version":"1.2.3"}');
+  commit();
+  assert.equal(command(), fallback);
+  writeFileSync(join(cwd, source), "export {}");
+  writeFileSync(join(cwd, files[0]), '{"version":"1.2.3","main":"new.js"}');
+  commit();
+  assert.equal(command(), fallback);
 });

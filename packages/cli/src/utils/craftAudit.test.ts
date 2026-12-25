@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   auditCraft,
   detectDeadStretches,
@@ -138,6 +138,25 @@ describe("lineFloorSec", () => {
 });
 
 describe("line_unread", () => {
+  it("measures shared line boundaries once for all lines on a card", async () => {
+    const shown = Array.from({ length: 24 }, (_, key) => ({
+      key: key + 1,
+      text: `Line ${key} belongs to the same card`,
+      from: 6.2,
+      to: 6.9,
+    }));
+    const seeks: number[] = [];
+    const findings = await detectLineUnread(film(20, shown), 20, CANVAS, async (time) => {
+      seeks.push(time);
+      return frameAt(time, shown);
+    });
+    const lines = findings[0]?.elements ?? [];
+    expect(lines).toHaveLength(shown.length);
+    for (const line of lines) expect(line.seconds).toBeCloseTo(0.7, 1);
+    expect(seeks.length).toBeGreaterThan(0);
+    expect(seeks.length).toBe(new Set(seeks).size);
+  });
+
   it("warns on a 7-word line on screen 0.7 s, measured between grid samples", async () => {
     const shown: Shown[] = [
       { key: 1, text: "Every team gets one shared calendar now", from: 6.2, to: 6.9 },
@@ -181,6 +200,20 @@ describe("line_unread", () => {
     ]);
   });
 
+  // fails without the fix: the message gave no way out for a caption timed to speech, which cannot hold longer.
+  it("names the captions track as the way to exempt a caption timed to speech", async () => {
+    const shown: Shown[] = [
+      { key: 1, text: "만오천 원 정도 받은 것 같아요", from: 1, to: 2.6 },
+      { key: 2, text: "Try it today", from: 7, to: 10 },
+      { key: 3, text: "그렇게 한 1, 2년 정도 하고", from: 8.7, to: 10 },
+    ];
+    const findings = await detectLineUnread(film(10, shown), 10, CANVAS, probeFor(shown));
+    expect(findings.map((finding) => finding.words)).toEqual([6, 6]);
+    for (const finding of findings) {
+      expect(finding.message).toContain('put data-track-kind="captions" on its clip or host');
+    }
+  });
+
   it("does not warn on a landed title held 1.5 s, a 0.4 s chapter word, captions or a 2.5 s end card", async () => {
     const shown: Shown[] = [
       { key: 1, text: "Ship it faster", from: 0.5, to: 2 },
@@ -219,6 +252,7 @@ describe("line_unread", () => {
     const [finding] = findings;
     expect(finding).toMatchObject({ code: "line_unread", floorSeconds: 2.85 });
     expect(finding?.message).toContain("closing card (7 lines)");
+    expect(finding?.message).toContain('put data-track-kind="captions" on its clip or host');
     expect(finding?.message).toContain("its longest line");
     expect(finding?.elements).toHaveLength(7);
     expect(finding?.elements?.map((element) => element.words)).toEqual([11, 1, 2, 7, 1, 1, 1]);
@@ -650,8 +684,10 @@ describe("text_below_floor", () => {
 });
 
 describe("first_frame_empty", () => {
-  it("warns when frame 0 paints nothing but the background", () => {
-    const findings = detectFirstFrameEmpty([
+  const sees = (look: "stage" | "plain" | "content") => vi.fn(async () => look);
+
+  it("warns when frame 0 paints nothing but the background", async () => {
+    const findings = await detectFirstFrameEmpty([
       frameAt(0, [], { painted: false }),
       frameAt(0.125, []),
     ]);
@@ -660,15 +696,40 @@ describe("first_frame_empty", () => {
     expect(findings[0]?.message).toContain("references/review.md");
   });
 
-  it("names the element covering frame 0, even when content is painted beneath it", () => {
-    const findings = detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#bg-rect" })]);
+  it("names the element covering frame 0, even when content is painted beneath it", async () => {
+    const findings = await detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#bg-rect" })]);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.message).toContain("covered by #bg-rect");
   });
 
-  it("does not warn when the title is already on screen at 0 s", () => {
-    expect(detectFirstFrameEmpty([frameAt(0, [], { painted: true })])).toEqual([]);
-    expect(detectFirstFrameEmpty([frameAt(0.5, [], { painted: false })])).toEqual([]);
+  it("does not warn when the title is already on screen at 0 s", async () => {
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: true })])).toEqual([]);
+    expect(await detectFirstFrameEmpty([frameAt(0.5, [], { painted: false })])).toEqual([]);
+  });
+
+  it("lets the rendered frame 0 overrule the page sample when it shows content", async () => {
+    const look = sees("content");
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], look)).toEqual([]);
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#shade" })], look)).toEqual(
+      [],
+    );
+    expect(look).toHaveBeenCalledWith(0);
+  });
+
+  it("still warns when the rendered frame 0 is the bare stage or a plain backdrop", async () => {
+    const bare = await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], sees("stage"));
+    expect(bare[0]?.message).toContain("only the background");
+    const flat = await detectFirstFrameEmpty(
+      [frameAt(0, [], { coveredBy: "#card" })],
+      sees("plain"),
+    );
+    expect(flat[0]?.message).toContain("covered by #card");
+  });
+
+  it("reads no frame when the page sample already shows content", async () => {
+    const look = sees("stage");
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: true })], look)).toEqual([]);
+    expect(look).not.toHaveBeenCalled();
   });
 });
 

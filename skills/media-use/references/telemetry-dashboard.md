@@ -11,7 +11,7 @@ from `.media/` + `~/.media`, no dashboard access needed).
 
 Events attribute to the **same person as the hyperframes CLI and studio**
 — the shared install id in `~/.hyperframes/config.json` (`anonymousId`), stitched
-to the HeyGen account (`$identify`, `distinct_id` = email/username) on sign-in.
+to the HeyGen account (`$identify`, `distinct_id` = id derived from the username; the email is never sent) on sign-in.
 Not fully anonymous by design; pseudonymous before sign-in, account-linked after.
 `$ip:null`. Opt-out: `HYPERFRAMES_NO_TELEMETRY=1` / `DO_NOT_TRACK=1` (also CI, dev).
 

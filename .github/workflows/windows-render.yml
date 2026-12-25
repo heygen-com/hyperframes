@@ -6,6 +6,9 @@ permissions:
 # Suppress hyperframes CLI telemetry from HeyGen's own CI runs.
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   HYPERFRAMES_NO_TELEMETRY: "1"
 
 # Manually triggered smoke test that renders a HyperFrames composition on a
@@ -666,7 +669,7 @@ jobs:
       - name: Verify proxy verified input binding on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/proxyCacheKey.copy.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks

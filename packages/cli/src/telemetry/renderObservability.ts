@@ -39,6 +39,8 @@ export function renderObservabilityTelemetryPayload(
     capturePageNavigationTimeoutMs: capture.pageNavigationTimeoutMs,
     capturePlayerReadyTimeoutMs: capture.playerReadyTimeoutMs,
     captureTransientRetries: capture.transientRetries,
+    captureMissingFrame: capture.missingFrame,
+    captureMissingFrameEncoder: capture.missingFrameEncoder,
     captureScreenshotRetries: capture.screenshotRetries,
     captureMemoryExhaustionDetected: capture.memoryExhaustionDetected,
     captureDeWorkerInversion: capture.deWorkerInversion,

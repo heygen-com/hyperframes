@@ -30,20 +30,23 @@ export type SeekHold =
   | "motion-blur"
   | "vfx"
   | "image-decode";
-let _pendingCompletions = new Map<Promise<SeekCompletionResult>, SeekHold>();
+type PendingHold = { hold: SeekHold; copy?: HTMLVideoElement; untilServed: boolean };
+let _pendingCompletions = new Map<Promise<SeekCompletionResult>, PendingHold>();
 let _pendingFailure: { reason: unknown } | undefined;
 let _activeCompletionBarriers = 0;
 const releaseOnDrop = new Set<() => void>();
 
 /** `work`'s result, or "dropped" once the waits are dropped first; the release is forgotten either way. */
-async function untilDropped<T>(work: Promise<T>): Promise<T | "dropped"> {
+async function untilDropped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | "dropped"> {
   let release = () => {};
   const dropped = new Promise<"dropped">((resolve) => (release = () => resolve("dropped")));
   releaseOnDrop.add(release);
+  signal?.addEventListener("abort", release);
   try {
     return await Promise.race([work, dropped]);
   } finally {
     releaseOnDrop.delete(release);
+    signal?.removeEventListener("abort", release);
   }
 }
 
@@ -88,11 +91,16 @@ function dispatch(time: number): void {
  * its preview-side capture here, so the CLI seek paths that already await this
  * barrier wait for a `self` chain's paint instead of racing it.
  */
-export function registerSeekCompletion(promise: Promise<unknown>, hold: SeekHold): void {
+export function registerSeekCompletion(
+  promise: Promise<unknown>,
+  hold: SeekHold,
+  copy?: HTMLVideoElement,
+  untilServed = false,
+): void {
   const completion = promise
     .then<SeekCompletionResult>(() => ({ status: "fulfilled" }))
     .catch<SeekCompletionResult>((reason: unknown) => ({ status: "rejected", reason }));
-  _pendingCompletions.set(completion, hold);
+  _pendingCompletions.set(completion, { hold, copy, untilServed });
   void completion.then((result) => {
     if (!_pendingCompletions.delete(completion)) return;
     if (result.status === "rejected" && _pendingFailure === undefined) {
@@ -126,19 +134,28 @@ export function isSeekCompletionBarrierActive(): boolean {
   return _activeCompletionBarriers > 0;
 }
 
-/** Settles with every pending completion, without consuming a failure the barrier reports. */
-export async function seekCompletionsSettled(): Promise<void> {
-  for (
-    let pending = [..._pendingCompletions.keys()];
-    pending.length > 0;
-    pending = [..._pendingCompletions.keys()]
-  ) {
-    if ((await untilDropped(Promise.all(pending))) === "dropped") return;
+type NeedsCopy = (video: HTMLVideoElement) => boolean;
+
+function pendingForTimeline(needsCopy?: NeedsCopy, offScreenServed = false) {
+  return [..._pendingCompletions].filter(([, { copy, untilServed }]) =>
+    untilServed ? offScreenServed : !copy || !needsCopy || needsCopy(copy),
+  );
+}
+
+export async function seekCompletionsSettled(
+  needsCopy?: NeedsCopy,
+  signal?: AbortSignal,
+): Promise<void> {
+  while (!signal?.aborted) {
+    const pending = pendingForTimeline(needsCopy);
+    if (!pending.length) return;
+    const work = Promise.all(pending.map(([completion]) => completion));
+    if ((await untilDropped(work, signal)) === "dropped") return;
   }
 }
 
-export function hasPendingSeekCompletion(): boolean {
-  return _pendingCompletions.size > 0;
+export function hasPendingSeekCompletion(needsCopy?: NeedsCopy): boolean {
+  return pendingForTimeline(needsCopy).length > 0;
 }
 
 /** All of `pending` settled, null once `deadline` (epoch ms) passes first, or "dropped" once the waits are dropped. */
@@ -159,13 +176,13 @@ async function settledBy(
 }
 
 /** `videoFrames: false` skips only video-frame holds. Past a caller's `timeoutMs` it throws, naming what is pending. */
-export async function waitForSeekCompletion(options?: {
-  videoFrames?: boolean;
-  timeoutMs?: number;
-}): Promise<void> {
+export async function waitForSeekCompletion(
+  options?: { videoFrames?: boolean; timeoutMs?: number; offScreenCopies?: boolean },
+  needsCopy?: NeedsCopy,
+): Promise<void> {
   const awaited = () =>
-    [..._pendingCompletions].filter(
-      ([, hold]) => options?.videoFrames !== false || hold !== "video-frame",
+    pendingForTimeline(needsCopy, options?.offScreenCopies === false).filter(
+      ([, { hold }]) => options?.videoFrames !== false || hold !== "video-frame",
     );
   const timeoutMs = options?.timeoutMs;
   const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
@@ -186,7 +203,7 @@ export async function waitForSeekCompletion(options?: {
           : null;
       if (results === "dropped") return;
       if (!results) {
-        const holds = [...new Set(awaited().map(([, hold]) => hold))].join(", ");
+        const holds = [...new Set(awaited().map(([, { hold }]) => hold))].join(", ");
         throw Object.assign(
           new Error(`seek did not settle within ${timeoutMs} ms: still waiting on ${holds}`),
           { name: "SeekNotSettledError" },

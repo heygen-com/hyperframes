@@ -48,6 +48,11 @@
     {
       "enabled": false,
       "matchPackageNames": ["/^@hyperframes//"]
+    },
+    {
+      "description": "From 0.18.15 `:empty` also matches an element that holds only whitespace, unlike Chrome, and saves then change that element (files.emptySelector.test.ts). Remove once a release matches Chrome again",
+      "matchPackageNames": ["linkedom"],
+      "allowedVersions": "0.18.12"
     }
   ]
 }

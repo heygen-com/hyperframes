@@ -166,9 +166,11 @@ export function devProjectApi(): Plugin {
       const signatureCache = createProjectSignatureCache({
         watch: (projectDir) => void projectWatcher.add(projectDir),
       });
-      for (const event of ["add", "change", "unlink", "addDir", "unlinkDir"] as const) {
-        projectWatcher.on(event, (filePath: string) => signatureCache.invalidate(filePath));
-      }
+      const followChanges = (onChange: (filePath: string) => void) => {
+        for (const event of ["add", "change", "unlink", "addDir", "unlinkDir"] as const)
+          projectWatcher.on(event, onChange);
+      };
+      followChanges((filePath) => signatureCache.invalidate(filePath));
 
       let _api: { fetch: (req: Request) => Promise<Response> } | null = null;
       let _studioServerModule: {
@@ -217,6 +219,7 @@ export function devProjectApi(): Plugin {
             // Projects can be created or imported after startup. Keep the canonical
             // id and real root before the signature cache starts watching them.
             onResolveProject: (project) => watchedProjects.set(project.dir, project.id),
+            followChanges,
           });
           // Same env var as the CLI preview server: extra hosts whose
           // writes the API accepts (Codespaces, tunnels).
@@ -430,7 +433,7 @@ export default defineConfig({
     // The built Studio answers no other origin; Vite's default would let any loopback page read what it serves.
     cors: false,
     // The same framing rule as the CLI Studio's shell, so another site cannot frame this one.
-    headers: { ...SAME_ORIGIN_FRAMING_HEADERS },
+    headers: { ...SAME_ORIGIN_FRAMING_HEADERS, "Referrer-Policy": "strict-origin" },
     // Vite's defaults (localhost, IP literals) still apply on top of this list.
     allowedHosts: previewAllowedHostsFromEnv(),
     watch: {

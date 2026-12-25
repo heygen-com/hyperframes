@@ -176,7 +176,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
 | `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
-| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. A refusal by the cloud service is not this code |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. When the files in the zip total more than the cloud renderer takes unzipped, `error.details` has `files_bytes` and `files_limit_bytes` instead; with more files than it takes (9,998), `file_count` and `files_limit_count`. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -259,7 +259,7 @@ npx hyperframes init my-video --tailwind
 
 | Flag                | Description                                                                                                                                                                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list.                                                                                                                                                                                     |
+| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list. Takes a name, not a path.                                                                                                                                                           |
 | `--resolution`      | Canvas preset: `landscape` (1920×1080), `portrait` (1080×1920), `landscape-4k` (3840×2160), `portrait-4k` (2160×3840), `square` (1080×1080), `square-4k` (2160×2160), `landscape-1440p` (2560×1440), `portrait-1440p` (1440×2560), `square-1440p` (1440×1440). Aliases: `1080p`, `4k`, `uhd`, `1440p`, `qhd`, `1080p-square`, `square-1080p`, `4k-square`, `1440p-portrait`, `1440p-square`. Default: keep template dimensions. |
 | `--video, -v`       | Path to a video file (MP4, WebM, MOV)                                                                                                                                                                                                                                                |
 | `--audio, -a`       | Path to an audio file (MP3, WAV, M4A)                                                                                                                                                                                                                                                |
@@ -272,7 +272,16 @@ npx hyperframes init my-video --tailwind
 | `--skip-skills`     | Leave AI coding skills alone: `init` does not install the core set. `HYPERFRAMES_SKIP_SKILLS=1` does the same.
 
 Pass `--video` or `--audio` and the CLI transcribes the audio with Whisper and
-patches the captions into the composition for you. `--skip-transcribe` turns
+fills the words into the project's captions: the captions composition of the
+play-mode, swiss-grid, vignelli and warm-grain examples, and the `caption-*`
+components already in the project (`hyperframes add caption-<style>`) except
+four whose words you write by hand: `caption-camera-follow`,
+`caption-editorial-emphasis`, `caption-parallax-layers` and
+`caption-blend-difference`. It prints the files it filled (words already there are
+replaced) and the caption components it skipped, with why. A project with no
+caption composition at all (the blank template) gets `transcript.json` and one line,
+`transcribed N words; no captions composition to fill: add one with hyperframes add caption-<style>`;
+run `hyperframes transcribe` again after adding one. `--skip-transcribe` turns
 that off. Each must be a single self-contained media file; HLS playlists and
 concat lists are refused.
 
@@ -587,14 +596,19 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 `auto`, the run says why, names the repair command, and uses whisper. Transcript files are imported and
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
-in `transcript.json`. SRT import strips formatting such as `<i>` and keeps
-comparisons such as `2 < 3` in the caption text. If the project has caption HTML, it is patched
-automatically.
+in `transcript.json`. SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
+and text style such as `{\an8}`. It keeps an override when removing it would turn literal text into markup, and it keeps
+comparisons such as `2 < 3` in the caption text. If the project has a captions composition (an
+example template's, or a `caption-*` component added with `hyperframes add`), its words are filled
+automatically and the command lists the files; a component whose words are written by hand is
+listed as not filled, with why; with neither, it prints `no captions composition to fill` and the
+`hyperframes add caption-<style>` to run. The JSON output carries `captionFiles` (`filled` and `skipped`).
 
 Word-level transcripts get grouped into readable cues at sentence boundaries.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
+VTT import recognizes spaces or tabs on the separator line before the next cue.
 Exporting straight from an `.srt` or `.vtt` keeps that file's cue boundaries.
 Add `--preserve-cues` when the source `transcript.json` already holds finished
 cues with no internal spaces — single-word or CJK captions.
@@ -694,6 +708,7 @@ npx hyperframes remove-background portrait.jpg -o cutout.png
 
 # Cutout and inverse-alpha background plate in one pass
 npx hyperframes remove-background avatar.mp4 -o subject.webm --background-output plate.webm
+npx hyperframes remove-background portrait.jpg -o cutout.png --background-output plate.png
 
 # What providers does this machine have?
 npx hyperframes remove-background --info
@@ -702,7 +717,7 @@ npx hyperframes remove-background --info
 | Flag                      | Description                                                                                                                                                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--output, -o`            | Output path. The format follows the extension: `.webm` (default), `.mov`, `.png`.                                                                                                                                                       |
-| `--background-output, -b` | Second output: the inverse-alpha plate, with the subject region transparent and its surroundings opaque. Must be `.webm` or `.mov`. It is a hole cut, not inpainted — composite something underneath.                                    |
+| `--background-output, -b` | Second output: the inverse-alpha plate, with the subject region transparent and its surroundings opaque. Use PNG for images and WebM or MOV for video. Add a layer underneath to fill the hole.                                    |
 | `--device`                | Execution provider: `auto` (default), `cpu`, `coreml`, `cuda`                                                                                                                                                                            |
 | `--quality`               | WebM preset: `fast` (crf 30), `balanced` (crf 18, default), `best` (crf 12). Higher keeps the cutout's RGB closer to the source, which matters when you overlay it on its own footage. `.webm` only. |
 | `--info`                  | Print the detected execution providers and exit                                                                                                                                                                                         |
@@ -1262,6 +1277,36 @@ A preview address or project file opened by itself in a browser tab, outside
 Studio, plays in a sandboxed page: it cannot call the Studio API and is not
 editable from that tab. Open the Studio project URL to edit.
 
+The Studio link `preview` prints carries a code, `?hf_key=…`, and the
+preview answers only requests that carry a key. Opening the link trades the
+code for a key the preview makes when it starts. The browser keeps that key in
+a cookie for that port until it closes, and the code leaves the address bar.
+The code leaves the address bar even when the browser already holds the
+cookie: any page opened with a code in its address is sent to the same address
+without it. Studio and the player give a composition only their origin as its
+referrer, never their path or query.
+The browser `preview` opens for you gets a one-time address instead,
+`?hf_open=…`. It works for one page load within a minute, on that preview only,
+and leaves the address bar the same way. When a running preview from an older
+CLI cannot issue one, the browser stays closed: open the printed link.
+The cookie counts only on requests from the Studio page itself or on an
+address you open yourself. Studio sends its key with its own requests, and the
+CLI's own commands (`history`, `--selection`, `--context`, and the checkpoints
+`render`, `check` and `snapshot` take) send your user's key, which comes from
+the private preview token in `~/.local/state/hyperframes/auth/preview-token`
+(`%LOCALAPPDATA%\hyperframes` on Windows). Any other request gets a 401, and a
+page opened without a key says to open the printed link. This holds on every
+address the preview answers, a LAN address or an allowed tunnel host included.
+A browser sends no fetch metadata over plain HTTP to a LAN address, and Safari
+before 16.4 sends none anywhere. Without it the cookie counts only when the
+request's `Origin` or `Referer` names the preview, port included. An address
+typed into a new tab then needs the printed link again.
+
+A link's code expires after an hour, and a preview that restarts makes a new
+key, so an open Studio tab asks for a new link. Run `preview` or
+`preview --status --json` to print one. Through a tunnel or Codespaces, open
+the tunnel address once with the `?hf_key=…` part of a fresh link.
+
 The server picks one of three modes by itself: **embedded** (the default for
 `npx` — Studio bundled in the CLI, no extra dependencies), **local studio**
 (Vite with full HMR, from a `@hyperframes/studio` source checkout), or
@@ -1285,6 +1330,57 @@ itself as the holder, then reading the history list once it has closed it.
 The preview takes the history again on that read, or on a save or an undo,
 once the lock is free. It does not use a timer: after 15 seconds it takes the
 history back on the next save, undo, history read or outside file change.
+
+#### Undoing one named step from another app
+
+An app running as the same user can also ask the preview to undo one step of
+the history it keeps, without taking the history over:
+`POST /__hyperframes_history/undo` with the header
+`x-hyperframes-history-undo: 1` and the JSON body
+`{"historyId", "holderPid", "entryId"}`. `entryId` is the `id` of an entry in
+the history list. The checks are the same as for a release. The request must
+come over loopback to a loopback host name with the preview's port, and must
+not carry `Origin` or any `Sec-Fetch-*` header. The first answer is
+`401 {"protocol":1,"outcome":"challenge_required","challenge":"..."}`. Send the
+same body again with that `challenge` and a `proof` made by
+`historyUndoProof` from `@hyperframes/core/preview-proof`. The proof signs the
+address and port the request connected to, `holderPid`, `historyId`, `entryId`
+and the challenge. Its key is its own, so a release proof is not accepted here.
+A challenge works once, for 10 seconds.
+
+The preview undoes exactly that step, or changes nothing and says why. It never
+undoes another step, nor more than one. The undo is filed as the person's, so
+the person's own redo in Studio redoes it as well as naming its `entryId` here:
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | `{"outcome":"undone","entryId":"..."}` | The step is undone; `entryId` is the new undo entry, which can be named to redo it. |
+| 409 | `{"outcome":"not_undone","reason":"..."}` | Nothing was written. |
+| 400, 403 | `{"outcome":"refused"}` | The request was malformed or not proven. |
+| 500 | `{"outcome":"failed"}` | The preview supports this request but could not undo the step (for example the history closed or its log could not be written). It may have written part of the step; read the history before asking again. |
+
+`reason` is one of:
+
+- `not_holder`: this preview is not `holderPid`, or keeps another history.
+- `held_elsewhere`: another app holds the history.
+- `releasing`: the preview is handing the history over.
+- `not_found`: the history keeps no step with that id.
+- `already_undone`: the step is undone already.
+- `not_newest`: a later step still in effect changed one of its files, even if it
+  put the same content back.
+- `turn_open`: the step belongs to an edit turn still open, or that turn wrote
+  one of its files.
+- `conflict`: one of its files changed since the step was recorded, found by
+  the check before writing, or while the undo wrote. In the second case the
+  preview puts back what it wrote, as far as it can.
+- `first_copy`, `not_kept`, `in_the_way`, `removes_every_file`: a first copy of
+  the project is still running, an earlier version is not kept, something on
+  disk stands where a file goes back, or the undo would leave the project
+  without a file.
+
+Every answer carries `"protocol":1`. A preview without this request answers
+404. Callers treat 404, and any answer without `protocol`, as unsupported; a
+500 that carries `protocol` is a supporting preview that failed this once.
 
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in
@@ -1391,6 +1487,9 @@ npx hyperframes publish --space <space-id>
 `publish` zips the project, uploads it, and prints a URL that resolves to stored
 content — so it keeps working after the CLI exits. No local server stays alive,
 and no tunnel is opened.
+
+Common photo and video formats are published without the location most cameras
+store in them. Your files on disk keep it.
 
 You can publish while signed out. The printed URL then carries a claim token:
 whoever opens it on `hyperframes.studio` can sign in, claim the project, and keep
@@ -1555,6 +1654,7 @@ cover every finding from the full check.
 | `--no-cache`                                  | Run the check even when the project files, flags, CLI and browser are unchanged since the last pass. Without it, an unchanged project returns that pass in about a second, marked as cached; remote scripts and assets are not fetched again for that. A failure is never cached, and a project with `node_modules` or a linked directory is never replayed. |
 | `--no-contrast`                              | Skip the WCAG pass while iterating                                                                                         |
 | `--no-craft`                                 | Skip the craft pass (dead stretches, blank stretches, unread lines, silent film), the longest part of a full check. The report marks it skipped. Use it for a render preflight; keep it on for the full check before a release. |
+| `--no-faces`                                 | Skip the search for text and graphics over a face in a video. `layout.faceCheck` says it was skipped. |
 | `--strict`                                   | Exit non-zero on warnings too (default: errors only)                                                                        |
 | `--caption-zone "<x0=..;y0=..;x1=..;y1=..>"` | Opt-in band gate. Flags a text element's DOM box that overlaps the fractional band. Optional `severity` and `seek`.         |
 | `--safe-zone <tiktok\|reels\|shorts\|standard\|off>` | Warn when text, captions included, leaves a safe area: a platform's on 9:16 compositions (default: all three), or `standard` title-safe margins (10% from each edge) on any frame. Never fails `--strict` |
@@ -1564,13 +1664,17 @@ cover every finding from the full check.
 | `--proxy` / `--no-proxy`                     | Auto-transcode browser-hostile codecs before checking (default: on)                                                        |
 | `--prepare-media`                            | Only make the browser-playable video copies, then exit: no browser, no report. `--json` lists each file as `ready`, `cached` or `failed`; exit 1 if any failed |
 
-A video Chrome cannot decode (HEVC, ProRes) is copied once, and the first check waits
+For a video Chrome cannot decode (HEVC, such as most phone footage, or ProRes), check reads the frames it
+looks at straight from the file with FFmpeg, as `snapshot` does, and makes no copy. A frame it cannot read is a
+`video_frame_unread` warning.
+
+A film with a see-through video Chrome cannot decode still needs browser-playable copies. Each is made once, and the first check waits
 for it for up to 2 minutes; past that, check stops with a `media_copies_unfinished` finding that names
 each unfinished file and its progress. Run `--prepare-media` (no time limit) to finish them. When every use of a long video in the composition has a known `data-duration` (on the video or the element that times it, no `loop`), check copies only that stretch from the start of the file, rounded up to whole 15-second pieces, instead of the whole file. A source longer than 22 seconds is copied in 15-second pieces that are kept, so a
 copy that is stopped continues from its finished pieces on the next run. While it works, the
 check prints each copy's progress to stderr every 10 seconds (stdout stays clean for `--json`),
 and ends a copy that makes no progress for 3 minutes (`HYPERFRAMES_PROXY_STALL_MS`).
-For a long project, run `hyperframes check --prepare-media` first, then the check itself finds
+For a long project of that kind, run `hyperframes check --prepare-media` first, then the check itself finds
 every copy ready.
 
 A Chrome that is not ready 3 minutes after the check begins to start it ends the check with a
@@ -1581,7 +1685,8 @@ no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is l
 
 Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
 headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
-`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. A warm
+`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. No command
+then leaves a process behind that reads large new videos for the project's history, either. A warm
 process already running still ends after its 5 idle minutes.
 
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
@@ -1611,9 +1716,17 @@ enters with `data-layout-allow-occlusion`.
 
 Text painted in front of an opaque `<video>` is judged against the faces in the
 frame that video shows at the sample. `text_over_face` is an info finding when
-the words cover 5% or more of a face; `coveredFraction` is the share of the face
-covered and `faceRect` is the face in canvas pixels. It is never more than info,
-so it never fails `--strict`: the detector can take texture for a face. The
+the words cover 5% or more of a face, and `graphic_over_face` when a card, a
+picture or another video covers 20% or more. One graphic over three quarters of the
+video is taken for a cutaway and left out with everything on it, as are a scene that
+slides in or is wiped in with `clip-path`, see-through or blended layers, scrims that
+fade to clear, vignettes, cutouts, a CSS background picture that may have clear parts and a second
+copy of the same video. Words on a reported card count with the card. A clip that is
+on screen between two samples, or sampled only near its start or end, is looked at in
+the middle of its own time, unless `--at` or `--range` picks the times.
+`coveredFraction` is the share of the face covered and `faceRect` is the face in
+canvas pixels. Neither is ever more than info, so they never fail `--strict`: the
+detector can take texture for a face. The
 faces are found in the video file itself, with the detector
 [`measure face`](#measure) uses, so only a video served from the project is
 looked at. That detector's first use downloads OpenCV; when the download has not
@@ -1621,10 +1734,11 @@ answered within 30 seconds the check goes on without this pass and `faceCheck`
 says why. A rotated video and a frame not yet
 decoded are skipped, a transparent cutout between the text and the take is looked
 through, and text behind a cutout stays `text_occluded`'s to judge. Mark an
-intended overlap with `data-layout-allow-on-face` on the text or an ancestor.
+intended overlap with `data-layout-allow-on-face` on the text or graphic, or an
+ancestor.
 `layout.faceCheck` in the JSON says whether the pass looked, so no finding reads
 apart from no look: `{ "ran": true, "candidates": 3, "faces": 2 }` counts the
-text-over-video samples examined and the distinct video frames a face was found
+samples of text or a graphic over a video examined and the distinct video frames a face was found
 in (`unreadVideos` is added when some files could not be read, `unreadTimes` when the
 samples asked for more than 300 video times, which are then read evenly spread), and
 `{ "ran": false, "reason": "..." }` says why it could not.
@@ -1678,7 +1792,7 @@ edges re-measured to about 0.01 s, and skipped for a `--range` check.
 | Code                | Warns when                                                                                                                                                                                                 |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `line_unread`       | A reading-size line (30 px or taller at 1080) is on screen for less than its floor: 0.4 s for one or two words, otherwise three quarters of 0.5 s + 0.3 s a word. The film's last line needs 2 s.          |
-| `dead_stretch`      | Nothing on screen changes for more than 3 s, by the same classifier `keepsMoving` uses.                                                                                                                    |
+| `dead_stretch`      | Matching layout signatures and rendered samples indicate a still picture for more than 3 s.                                                                                                                    |
 | `text_below_floor`  | Text under 2.6% of the frame's short side (28 px on 1080) stays on screen 0.5 s or more. One finding per file lists every such element.                                                                    |
 | `first_frame_empty` | Frame 0 paints nothing but the background (no text, image, video, canvas or SVG), or an opaque element covers every other clip and is named. The first frame is the thumbnail on social players.                                                                      |
 | `film_silent`       | A film longer than 15 s has no unmuted `<audio>` and no `<video>` with sound.                                                                                                                             |
@@ -1689,6 +1803,15 @@ text are exempt from the text rules. `dead_stretch` never counts the film's
 last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
+Check replays only possible holds, loading a fresh page and seeking once per
+sample. It repeats the first frame, then samples every 0.5 s (1.5 s for spans
+over 12 s), stops at the first frame it cannot use, and repeats the first frame
+once more if anything changed. Each seek gets 500 ms of virtual time to settle.
+Register asynchronous paint with the seek completion hook. Changes between
+samples or after settling can be missed. Replay has a 30 s capture budget per
+check. If the budget runs out, a frame cannot be captured, or the first frame
+differs on replay, `hold_unverified` asks for a preview check at info level.
+
 `blank_span` never counts a blank that opens or ends the film, one beside a fade
 (content below full opacity an 8 fps step outside it), a full-bleed card or cover
 (any rendered background), content moved off the canvas, or a stage with no opaque
@@ -1703,9 +1826,9 @@ stops the browser pass, and remote sources are not probed.
 | Code                           | Severity | Triggers when                                                                                                | Fix                                                                                          |
 | ------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
 | `audio_source_unreadable`      | error    | The file cannot be read as audio, so the render's mix fails and the render stops.                            | Point `src` at a file with an audio track, or re-export it.                                  |
-| `audio_source_rejected`        | error    | The file has no audio track, so render stops before it starts.                                               | Point `src` at a file with audio, or remove `data-has-audio="true"` from a `<video>`.        |
+| `audio_source_rejected`        | error    | An image, or a sound track ffmpeg cannot decode, so render stops before it starts.                           | Point `src` at a file with audio, or add `muted` to a `<video>`.                             |
 | `audio_starts_past_source_end` | warning  | `data-media-start` is at or past the file's length, so the clip plays nothing.                               | Lower `data-media-start` below the file's length.                                            |
-| `audio_clip_silent`            | warning  | The file is silent for the whole part the clip plays.                                                        | Check the file has sound there, or move `data-media-start` to where it does.                 |
+| `audio_clip_silent`            | warning  | The file is a video with no audio track, or is silent for the whole part the clip plays.                     | Check the file has sound there, or move `data-media-start` to where it does.                 |
 | `audio_none`                   | info     | No clip plays audio and no unmuted `<video>` has an audio track.                                             | Nothing for a silent film; otherwise add the `<audio>`.                                      |
 | `audio_check_unavailable`      | info     | The audio check itself failed, and the message says why, so the clips were not checked.                      | Re-run; if it repeats, run `hyperframes doctor`.                                             |
 | `audio_src_not_found`          | error    | An `<audio src>` names a file that is not in the project, so the render is silent. Reported by `lint`.        | Add the file or fix the path.                                                                |
@@ -1715,6 +1838,10 @@ runs at most once per file; whether a `<video>` has sound is probed on each use.
 The check runs alongside the browser pass, up to four files at a time. A clip
 longer than 3 s is first sampled at three 1-second spots and decoded in full
 only if all three are silent.
+
+Two texts do not overlap where a frame-sized scene with an opaque background colour or
+gradient hides one of them, as when it slides over the last scene. A crossfade still
+counts: both texts show.
 
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
@@ -2150,6 +2277,8 @@ exits 2 and says how to fix it.
 
 List, undo and restore the project's recorded changes. Each change is an entry
 with who made it, a label and the files it touched.
+When the history folder is read-only, `history`, `history show` and `history peek`
+use the last saved entries. Edits that have yet to be recorded won’t appear.
 
 ```bash
 npx hyperframes history                              # newest 20 entries
@@ -2191,6 +2320,17 @@ its own location.
 outbound connections are fenced and every refused probe is reported: history then always opens
 directly, as when no preview is running. `--selection` and `--context` still look for a preview.
 
+A preview that keeps a project's history records its address in the history's lock. `history` reads
+that address first, checks that it is a loopback address of a preview it can prove is the holder,
+and uses it on any port, so a preview started with `--port` outside 3002-3101 is found. When the
+address is missing or cannot be proven, the port probe above runs instead, and a preview on a port
+outside its range is not found: the command opens the history directly. With
+`HYPERFRAMES_NO_PREVIEW_DISCOVERY=1` neither is tried. While a preview that is found keeps
+the history, `begin`, `end`, `undo`, `restore` and `pin` wait 5 seconds for it, write nothing, exit
+2 and name the preview's process as the app that keeps the history; the list, `show` and `peek`
+print the history as last saved. While the preview does not keep it, the command records directly,
+as when no preview is running.
+
 When a file in the entry has changed since, `undo` writes nothing, exits 2 and
 lists the newer entries. Run it again with `--just-this` to put back only that
 entry's files over the newer edits, or `--back-to-before` to go back to before
@@ -2198,6 +2338,11 @@ it, undoing the newer entries too.
 
 When someone else changes one of those files while `undo` or `restore` is writing, the command stops, exits 2
 and puts back the files it had written. The file they changed keeps their version.
+
+`undo --who` undoes a turn's entries one by one. When a later entry stops it, the entries it
+already undid are redone. An entry whose redo is refused, because someone changed its files
+meanwhile, stays undone: the command lists it after the conflict, and `--json` lists it under
+`stillUndone`.
 
 `undo` and `restore` put back only files that Studio itself may write. Package
 and lock files, tool and agent configuration, scripts that Node tooling may run,
@@ -2250,8 +2395,8 @@ loop, up to four rounds or a minute: the model edits its page, looks at frames
 of the film with what code measured in them, and says when it is done, or takes
 the effect off and its seconds are filled. A last step in code keeps words
 inside their box and the frame and takes off what is still wrong. `--no-look`
-skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
-cloud commands, and spends credits on your plan.
+skips the loop and asks the fit again for what the layout check finds. It uses your HyperFrames
+sign-in (`hyperframes auth login`) and spends credits on your plan.
 
 With `--json`, `run` prints one event per line:
 
@@ -2321,6 +2466,9 @@ npx hyperframes render --format hls --output stream
 
 npx hyperframes render --output output.mp4 --fps 60 --quality high
 npx hyperframes render --gpu --output gpu.mp4
+
+# Keep a long render running after this command exits
+npx hyperframes render --background --output output.mp4
 ```
 
 The flags that come up most:
@@ -2337,6 +2485,7 @@ The flags that come up most:
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
 | `--batch`           | —                             | Render one output per variables row, from a JSON array or a `{ "rows": [...] }` object                                                             |
+| `--background`      | off                           | Return within a few seconds and keep the render running, or waiting its turn behind another. See [Background renders](#background-renders).        |
 | `--json`            | off                           | With `--batch`, print one final JSON result document instead of progress                                                                            |
 
 Quality and file size:
@@ -2389,29 +2538,34 @@ cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again 
 the processor.
 
 A local render brings in images, video, audio, fonts and CSS that the project
-references from outside its folder, when the project is your own or came with a
-received-files record (below). It leaves out scripts from outside the
-folder, warning with each one's name, because a script runs in the render's
-browser and can read and send anything the render can reach. Move a script you
-trust into the project, or pass `--include-outside-files` to run it where it is.
-A composition that needs the left-out script stops with a script-load error.
+references from outside its folder, when the project is your own (below). It
+leaves out scripts from outside the folder, warning with each one's name,
+because a script runs in the render's browser and can read and send anything the
+render can reach. Move a script you trust into the project, or pass
+`--include-outside-files` to run it where it is. A composition that needs the
+left-out script stops with a script-load error.
 
 Your own projects are the ones on a list in the CLI's config folder
 (`~/.hyperframes/own-projects.json`, or `HYPERFRAMES_CONFIG_DIR`), which a
 project folder cannot change. `hyperframes init` and the desktop app add each
 project they make. The first time this version runs, it adds the folders you
 opened in Studio or approved outside files for before December 17, 2026, when
-the list came in. A folder you open in Studio or approve outside files for later
-is not added that way. A project with no
-received-files record that is not on the list, such as a cloned or unzipped
-folder, renders without its outside files, and a warning names the ones its HTML
-and CSS point at. If you
-trust it, render it once with `--include-outside-files`: that brings them in and
-adds the project to the list, so later renders, `--batch`, `benchmark`,
-`audio --export-mix` and Studio's Render button included, take them without the
-flag. Studio's preview still shows those files. The warning for a Studio render
-is in the output of `hyperframes preview`: the terminal, or the log file of a
-background preview.
+the list came in, if it is still the folder you opened then. A folder you open in
+Studio or approve outside files for later is not added that way. The list holds
+the folder itself, not only its path: if you delete or move a listed project, a
+different folder put at its old path is not your own project, even under the
+same name. On a file system that reports no inode number or no creation time
+for a folder, such as some network shares, the CLI cannot tell one folder from
+another, so no project there counts as your own: pass `--include-outside-files`
+each time you render one. A project that is not on the list, such as a cloned or
+unzipped folder, renders without its outside files, and a warning names the ones
+its HTML and CSS point at. If you trust it, render it once with
+`--include-outside-files`: that brings them in and adds the project to the list,
+so later renders, `--batch`, `benchmark`, `audio --export-mix` and Studio's
+Render button included, take them without the flag. A project whose
+received-files record lists a page or code (below) still renders without them.
+The warning for a Studio render is in the output of `hyperframes preview`: the
+terminal, or the log file of a background preview.
 
 A received-files record lists the files in a folder that came from someone
 else. When a record in the project, or in a folder above it, lists anything but
@@ -2484,6 +2638,49 @@ variable that is not passed through, list its name in
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH`, separated by commas, for example
 `HYPERFRAMES_CHROME_ENV_PASSTHROUGH=KRB5CCNAME,RADV_PERFTEST`.
 
+#### Background renders
+
+A render stops when the process that started it exits, such as an agent's shell
+or a closed terminal, and says `render_cancelled_parent_exited`. `--background`
+is the way to keep it running: the command watches the render for up to 3
+seconds, prints its process id, the file it writes, its log file and the command
+that stops it, then returns. By then the render may still be waiting for another
+one to finish. A render that fails in those seconds fails the command with the
+same exit code and the last lines of its log. After that, read the log: it ends
+with the result or the reason for the failure, unless the render was killed
+outright or run with `--quiet`.
+
+```bash
+npx hyperframes render --background --output output.mp4
+# Rendering in the background (process 4321).
+# Output: /path/to/project/output.mp4
+# Log: /path/to/project/.hyperframes/renders/2026-12-24T09-30-00-000Z-4320.log
+# Stop it with: kill 4321
+```
+
+Stopping it also closes its Chrome and FFmpeg. On Windows the printed command is
+`taskkill /PID <pid> /T /F`. Ctrl+C before the command returns stops the render
+too, and the command exits 130. With `--json` the command prints
+`{ "ok": true, "background": true, "pid": 4321, "outputPath": "...", "logPath": "...", "finished": false }`;
+`finished` is `true` when the render was already done. `--background` cannot be
+combined with `--docker`, or with variables read from stdin.
+
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone. The render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
+
+With `--batch` (a regular file, not a pipe) the command prints the path of the
+batch's `manifest.json` instead of an output file (`manifestPath` with `--json`).
+The render writes it when the batch starts and updates it as rows finish; until
+then the folder may hold an earlier batch's. Once the process has ended, read the
+results there: `--batch --json --background` does not print the final result
+document.
+
 #### When a render times out
 
 Three separate budgets can expire, and the error message tells you which. All
@@ -2506,19 +2703,21 @@ does not.
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
 - **The page's script never returned.** When a capture page's main thread
-  answers nothing for 45 s, its page is closed and the render fails once with
-  "The composition's script kept the page busy", without a retry. Any single
-  synchronous task longer than the limit (a very long seek, a huge layout) fails
-  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
-  or a whole number of ms of at least 5000. The render fails without a retry
-  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
-  60 s by default): set that window lower and a blocked page is retried once
-  before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit. The failure output names where the script was stuck,
-  as `page script busy in:` and up to five frames of `script:line:column`, the
-  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
-  composition's own code, whose file and function names are left out. Reading
-  that line takes up to 2 s more before the page is closed.
+  answers nothing for 45 s, its page is closed and the render fails with
+  "The composition's script kept the page busy". When several browsers were
+  capturing, the render first tries once more with one browser, since a slow
+  page can pass the limit only because it shares the CPUs. Long renders captured
+  in segments and shader transitions skip that extra try. Any single synchronous
+  task longer than the limit (a very long seek, a huge layout) fails the same
+  way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off or a whole
+  number of ms of at least 5000. A shorter capture stall window
+  (`HF_DE_STALL_MS`, 60 s by default) can apply first. A BeginFrame render whose
+  first frame never lands can retry before this limit. The failure output names
+  where the script was stuck, as `page script busy in:` and up to five frames of
+  `script:line:column`, the innermost first: `hf:<name>` is a script HyperFrames
+  injected and `page` is the composition's own code, whose file and function
+  names are left out. Reading that line takes up to 2 s more before the page is
+  closed.
 
 #### Long renders and the capture path
 
@@ -2960,7 +3159,12 @@ surface includes. An app that launches the CLI can attach its signed-in
 person's email with the `HYPERFRAMES_FEEDBACK_EMAIL` environment variable. It
 is never a flag and never read from a project `.env`, and it goes only into
 the feedback report, not telemetry. It is not verified: treat it as a way to
-reply, not as proof of who sent the report. With
+reply, not as proof of who sent the report. Text you type
+(`--comment`, `--wanted`, and the "Any details?" prompt after a render) has local
+paths, file names and web-address query strings removed before it is sent. It still goes to the
+same places as before: the usage telemetry and, for `--comment` and `--wanted` (a
+catalog search miss), HeyGen's feedback endpoints. In a terminal the CLI tells you it is
+sent to HeyGen before it sends. With
 telemetry disabled it prints
 `Telemetry is disabled. Feedback not sent.` and exits cleanly.
 
@@ -2977,10 +3181,15 @@ Use `telemetry status --json` to check telemetry from an agent or script. It
 returns `enabled`, `source`, `configPath`, `statePath`, and `commandCount`.
 `enabled` reflects the effective state after environment
 and build overrides, and `source` names the setting or override that determines it.
-`--json` is supported only by `status`.
+In the EU, EEA, UK and Switzerland the source is `consent_required` until you run
+`telemetry enable`, and `hint` says so. `--json` is supported only by `status`.
 
-The first run only shows the telemetry notice and sends nothing. Events start
-on the next run, unless you turned telemetry off in between. A machine that
+The first run only shows the telemetry notice and sends nothing, and it makes
+no update or skills checks either. `media-use` follows the same rule. Events start
+on the next run, unless you turned telemetry off in between. In the EU, EEA, UK and
+Switzerland, told apart by the system time zone (a computer set to UTC counts as inside), nothing is sent until you run
+`telemetry enable`, and the notice says so once; `HYPERFRAMES_TELEMETRY_REGION=consent`
+or `=other` sets the region yourself. [Privacy and telemetry](/privacy) has the summary. A machine that
 does not keep its settings folder between runs (a fresh container per job, for
 example) shows the notice every time and so never sends.
 
@@ -3013,17 +3222,20 @@ They follow the same telemetry opt-outs.
 Until you sign in, usage is tied to a random install id, not a name or email. **Signed-in usage
 is not anonymous.** When you run `hyperframes auth login`, your usage is linked
 to your HeyGen account from then on: it is keyed on an id derived from your
-HeyGen username (the same id the HyperFrames web app and Desktop use), and your
-account email and username are stored with it. While you are signed in, every
-event carries that id and your username. Usage from before the first
-sign-in is merged in, unless an older CLI version had already linked the install
-to your email; that earlier history stays on its own profile. `media-use` links the same way when it finds a
-signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
-still turn all of it off.
+HeyGen username (the same id the HyperFrames web app and Desktop use), so HeyGen
+can see your CLI, web and Desktop use together. Your username is stored with it;
+your email is not sent. While you are signed in, every event carries that id and
+your username. Usage from before the first sign-in is merged in, unless an older
+CLI version had already linked the install to your email; that earlier history
+stays on its own profile. An account with no username, or whose username is an email address, is not linked.
+`media-use` links the same way when it finds a signed-in HeyGen account. Nothing
+else personal is added, and the opt-outs below still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
 Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
-reports the source `managed_sandbox` there.
+reports the source `managed_sandbox` there. The CLI is also always off in CI
+(`CI=true`, GitHub Actions and the other common CI services), reported as the
+source `ci`; `media-use` checks only `CI=true` or `CI=1`.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
@@ -3121,32 +3333,34 @@ GIT_CLONE_PROTECTION_ACTIVE=0 npx skills add heygen-com/hyperframes
 ### `usage`
 
 See how much of your AI coding subscription is left — Claude Code, Codex, or
-Grok — so an agent can size a video to the allowance before it starts. The
-HyperFrames skills ask you once whether they may read it, then run it at the
-start of a video and again before rendering.
+Grok. The HyperFrames skills run it only when you ask about usage or cost.
 
 ```bash
 npx hyperframes usage
 npx hyperframes usage --json
 npx hyperframes usage --harness codex --json
-npx hyperframes usage --allow --json
-npx hyperframes usage --deny
+npx hyperframes usage --harness codex --allow --json
+npx hyperframes usage --harness codex --deny
 ```
 
 | Flag        | Description                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--harness` | `claude-code`, `codex`, or `grok`. Default: the agent running the command, detected from `CLAUDECODE`, `CODEX_THREAD_ID`, or `GROK_AGENT=1` |
 | `--json`    | Print the result as one line of JSON                                                                                                  |
-| `--allow`   | Remember that agents may read coding-tool logins (one answer covers Claude Code, Codex and Grok), then read                           |
-| `--deny`    | Remember that agents may not read coding-tool logins                                                                                  |
+| `--allow`   | Remember that agents may read the sign-in of the tool being read (`--harness` or the detected one), then read                         |
+| `--deny`    | Remember that agents may not read the sign-in of the tool being read (`--harness` or the detected one)                                |
 
-The command reads another tool's sign-in file, so who runs it matters. Typed by
-you in a terminal, with no coding agent detected, it reads right away. Run by an
-agent (a coding agent is detected from its environment variables, or the output is not a terminal), it
-reads only after a stored yes from `--allow`. Without one it prints
-`{"status":"unknown","reason":"consent_required"}` and opens nothing; after
-`--deny` the reason is `consent_denied`. The answer is kept in the settings
-root (`~/.hyperframes`), and `--allow` or `--deny` changes it at any time.
+The command reads another tool's sign-in file, so it asks first, once per tool.
+Typed by you in a terminal, with no coding agent detected, it asks before
+reading that tool's sign-in (default no) and keeps your answer. Run by an agent
+(a coding agent is detected from its environment variables, or the output is
+not a terminal), or with `--json`, it reads only after a stored yes from
+`--allow`; without one it prints
+`{"status":"unknown","reason":"consent_required"}` and opens nothing. A stored
+no holds everywhere, a terminal included: the reason is `consent_denied`. An
+older single yes is not carried over, so each tool is asked again. Answers are
+kept in the settings root (`~/.hyperframes`), and `--allow` or `--deny` changes
+one tool's at any time.
 
 ```json
 {
@@ -3384,7 +3598,7 @@ loads outside `.hyperframes/`.
 Above the 190 MiB target, the CLI moves the largest media files it can link to HeyGen
 assets first and rewrites references in the ZIP. It keeps files it cannot match to a
 reference because a script or variable may select them at runtime. If the ZIP still
-exceeds 2 GiB, the CLI stops and lists the largest remaining files. Use
+exceeds 3 GiB, or the files in it exceed 3,200,739,328 bytes unzipped, the CLI stops and lists the largest remaining files. Use
 `.hyperframesignore` for files you have confirmed the project does not need.
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
@@ -3407,7 +3621,8 @@ file's length cannot be read, `percent` and `total_seconds` are `null` and a lin
 about once a second.
 
 The CLI aims for 190 MiB by moving media to assets. It streams larger projects
-through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
+through a temporary ZIP on disk. The ZIP can be up to 3 GiB, and the files in it up to
+3,200,739,328 bytes unzipped (the cloud renderer's cap). Above either the command
 stops before uploading it and names the largest files left. Use `--dry-run`
 first to see which media would upload and the zip's size, without
 authenticating, uploading, or starting anything. The dry run checks `--variables`
@@ -3416,7 +3631,9 @@ Under `--json` that size comes
 with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
 would move, `projected_zip` (an estimate) when some would, `partial_zip` for the
 lower bound when the zip crossed the limit during writing, or `staged_media` when
-files stored without compression already exceed the limit and no zip was built. If you are over, add only
+files stored without compression already exceed the limit and no zip was built.
+`files_bytes` and `files_limit_bytes` give the unzipped total and its cap, `files_limit_count` the most files
+the cloud renderer takes, and `exceeds_upload_limit` is true when any limit is crossed. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into

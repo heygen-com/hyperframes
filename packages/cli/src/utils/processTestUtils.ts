@@ -6,7 +6,6 @@ import {
 } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { promisify } from "node:util";
-import { processReadArgs } from "./windowsProcesses.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -67,6 +66,10 @@ interface StopTestProcessDeps {
   timeoutMs?: number;
 }
 
+const WINDOWS_TABLE =
+  "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f " +
+  "$_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc(), $_.Name }";
+
 async function processTable(): Promise<Map<number, TableEntry> | null> {
   const table = new Map<number, TableEntry>();
   if (process.platform === "linux") {
@@ -87,11 +90,15 @@ async function processTable(): Promise<Map<number, TableEntry> | null> {
   try {
     const { stdout } =
       process.platform === "win32"
-        ? await execFileAsync("powershell.exe", processReadArgs("table"), {
-            encoding: "utf8",
-            timeout: 10_000,
-            windowsHide: true,
-          })
+        ? await execFileAsync(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_TABLE],
+            {
+              encoding: "utf8",
+              timeout: 10_000,
+              windowsHide: true,
+            },
+          )
         : await execFileAsync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
             encoding: "utf8",
             timeout: 10_000,

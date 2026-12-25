@@ -193,7 +193,7 @@ describe("lambda output for people", () => {
       height: "1080",
       fps: "30",
     });
-    expect(printed()).toContain(`hyperframes lambda progress id-${SHOWN}`);
+    expect(printed()).toContain("hyperframes lambda progress <render id>");
     expectNoControlCharacters();
   });
 
@@ -210,9 +210,11 @@ describe("lambda output for people", () => {
       };
     });
     await run({ subcommand: "sites", target: "create", extra: `proj${ODD}` });
-    for (const shown of ["left out ", "site-", "s3://site/", "then ", "lambda render proj"])
+    for (const shown of ["left out ", "site-", "s3://site/", "then "])
       expect(printed()).toContain(`${shown}${SHOWN}`);
-    expect(printed()).toContain(`--site-id=site-${SHOWN} --stack-name=${STACK}`);
+    expect(printed()).toContain(
+      `lambda render <project folder> --site-id=<site id> --stack-name=${STACK}`,
+    );
     expectNoControlCharacters();
   });
 
@@ -267,7 +269,7 @@ describe("lambda output for people", () => {
       run({ subcommand: "progress", target: "render-1", "stack-name": `st${ODD}ack` }),
     ).rejects.toThrow();
     expect(printed()).toContain(`no stack state for "st${SHOWN}ack"`);
-    expect(printed()).toContain(`--stack-name=st${SHOWN}ack`);
+    expect(printed()).toContain("--stack-name=<stack name>");
     expect(printed()).toContain(`Known stacks here: ${STACK}.`);
     expectNoControlCharacters();
   });

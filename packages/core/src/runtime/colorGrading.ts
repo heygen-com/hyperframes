@@ -56,7 +56,7 @@ import {
   MEDIA_VISUAL_STYLE_PROPERTIES,
 } from "../inline-scripts/parityContract";
 import { readVariablesForElement } from "./variableScope";
-import { isWebKit, mediaElementTime } from "./mediaClock";
+import { isWebKit, mediaElementTime, playInPage, browserReadyState } from "./mediaClock";
 import { swallow } from "./diagnostics";
 import { createRecordFilter } from "./mutationRecords";
 import { findInjectedRenderFrame } from "./renderFrameSibling";
@@ -2863,7 +2863,7 @@ function readSourceSize(source: TexImageSource): { width: number; height: number
 }
 
 function isDrawableSource(source: TexImageSource): boolean {
-  if (isVideoElement(source) && source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+  if (isVideoElement(source) && browserReadyState(source) < HTMLMediaElement.HAVE_CURRENT_DATA) {
     return false;
   }
   if (isImageElement(source) && !source.complete) return false;
@@ -4104,7 +4104,9 @@ const releaseSeeks = (entry: ColorGradingEntry) => {
 };
 
 const canDraw = (video: HTMLVideoElement) =>
-  !video.error && video.readyState >= HTMLMediaElement.HAVE_METADATA && video.videoWidth > 0;
+  !video.error &&
+  browserReadyState(video) >= HTMLMediaElement.HAVE_METADATA &&
+  video.videoWidth > 0;
 
 function detachEntry(entry: ColorGradingEntry): ColorGradingRenderer | null {
   if (entry.destroyed) return null;
@@ -4601,7 +4603,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     // Borrowed before play(): the runtime stops anything running under a paused
     // clock, and the capture-phase `play` listener makes that immediate.
     pausedMediaLease?.lease(element);
-    void element.play().catch(() => undefined);
+    void playInPage(element).catch(() => undefined);
     return () => {
       pausedMediaLease?.release(element);
       element.pause();

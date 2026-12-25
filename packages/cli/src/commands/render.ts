@@ -2,7 +2,14 @@ import type { ReferenceBackgroundResult } from "@hyperframes/producer";
 import { captureArtifactRevision } from "../utils/artifactCapture.js";
 import { recordRenderSuccess, registerRenderOutput } from "@hyperframes/studio-server/history";
 import { resolveGsapVendorDir } from "../server/gsapVendor.js";
-import { failCommand, requestCliExit, scheduleCliExit } from "../utils/commandResult.js";
+import {
+  CliRuntimeError,
+  commandResultForError,
+  failCommand,
+  requestCliExit,
+  scheduleCliExit,
+  setCommandExitCode,
+} from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
@@ -10,6 +17,7 @@ import {
   createRenderPlan,
   resolveBrowserGpuForCli,
   type RenderFormat,
+  type RenderPlan,
   type RenderRange,
 } from "./render/plan.js";
 import { seedProjectAuthoringSkill } from "../utils/projectConfig.js";
@@ -43,6 +51,10 @@ export const examples: Example[] = [
     "hyperframes render --format hls --output stream/",
   ],
   ["High quality at 60fps", "hyperframes render --fps 60 --quality high --output hd.mp4"],
+  [
+    "Keep a long render running after this command exits",
+    "hyperframes render --background --output output.mp4",
+  ],
   ["Deterministic render via Docker", "hyperframes render --docker --output deterministic.mp4"],
   ["Parallel rendering with 6 workers", "hyperframes render --workers 6 --output fast.mp4"],
   ["Opt out of browser GPU render", "hyperframes render --no-browser-gpu --output cpu.mp4"],
@@ -84,7 +96,7 @@ import {
   errorBox,
 } from "../ui/format.js";
 import { warnIfWebmAlphaDropped } from "../utils/webmAlphaCheck.js";
-import { renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
+import { isDiagnosticCodeLine, renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
 import { sourceFailureHint } from "./render/sourceFailureHint.js";
 import { missingPathKind } from "../telemetry/missingPathKind.js";
 import { renderProgress, renderMachineProgress } from "../ui/progress.js";
@@ -159,7 +171,7 @@ import {
 } from "../utils/render-success-state.js";
 import type { ProducerLogger, RenderJob, RenderPerfSummary } from "@hyperframes/producer";
 import { renderInfoLineShown, renderLogLevel, requestTraceLogs } from "../utils/traceLogs.js";
-import { recordFailure } from "../utils/jsonError.js";
+import { jsonFailure, recordFailure } from "../utils/jsonError.js";
 import {
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   sandboxDeniedRemediation,
@@ -273,6 +285,13 @@ export default defineCommand({
       description: "Use Docker for deterministic render",
       default: false,
     },
+    background: {
+      type: "boolean",
+      description:
+        "Return within a few seconds and keep the render running, or waiting its turn, after this command and the shell that started it exit. " +
+        "Prints its process id, where the output goes, its log file and the command that stops it. Not with --docker.",
+      default: false,
+    },
     hdr: {
       type: "boolean",
       description: "Force HDR output even if no HDR sources are detected",
@@ -361,8 +380,9 @@ export default defineCommand({
     "include-outside-files": {
       type: "boolean",
       description:
-        "Also run .js and .mjs scripts the project references from outside its folder. Without it they are left out " +
-        "with a warning; images, video, audio, fonts and CSS outside the folder are always included.",
+        "Also run .js and .mjs scripts the project references from outside its folder, bring in its other outside files " +
+        "even when the project is not your own, and list it as your own. A received project whose record lists more " +
+        "than media, fonts and images, and a --docker render, leave outside files out either way.",
       default: false,
     },
     "refuse-outside-files": {
@@ -515,7 +535,9 @@ export default defineCommand({
   },
   // Keep the transport adapter thin: each phase has one ownership boundary.
   async run({ args }) {
-    const plan = createRenderPlan(args);
+    const now = launcherStartTime() ?? new Date();
+    const plan = createRenderPlan(args, now);
+    if (args.background) return renderInBackground(plan, now);
     const cancellation = plan.useDocker ? undefined : createRenderCancellationScope();
     try {
       // Teach the project its owning skill from an explicit --skill so every
@@ -548,6 +570,69 @@ export default defineCommand({
     }
   },
 });
+
+/** A background render names its default output after the time its launcher already reported. */
+function launcherStartTime(): Date | undefined {
+  const time = process.env.HYPERFRAMES_RENDER_STARTED_AT ?? "";
+  delete process.env.HYPERFRAMES_RENDER_STARTED_AT;
+  const launched = process.env.HYPERFRAMES_RENDER_DETACHED === "1" && /^\d{13}$/.test(time);
+  return launched ? new Date(Number(time)) : undefined;
+}
+
+/** Where to find the result: the file, or the manifest that lists a batch's files. */
+async function backgroundRenderResult(plan: RenderPlan) {
+  const { outputPath } = plan;
+  if (!plan.batchPath) return { json: { outputPath }, line: `Output: ${outputPath}` };
+  const { prepareBatchRender, exitBatchRenderInputError } = await import("./batchRender.js");
+  try {
+    const { manifestPath } = prepareBatchRender({
+      batchPath: plan.batchPath,
+      outputTemplate: plan.batchOutputTemplate,
+      indexPath: plan.renderTarget,
+      strictVariables: plan.strictVariables,
+      quiet: plan.quiet || plan.batchJson,
+      json: plan.batchJson,
+    });
+    return { json: { manifestPath }, line: `Manifest: ${manifestPath}` };
+  } catch (error) {
+    return exitBatchRenderInputError(error);
+  }
+}
+
+async function renderInBackground(plan: RenderPlan, now: Date): Promise<void> {
+  const { json, line } = await backgroundRenderResult(plan);
+  const { startBackgroundRender, stopRenderCommand } = await import("../utils/backgroundRender.js");
+  try {
+    // execArgv carries the TypeScript loader when the CLI runs from source.
+    const { pid, logPath, finished } = await startBackgroundRender(
+      [...process.execArgv, ...process.argv.slice(1)],
+      plan.project.dir,
+      now,
+    );
+    if (plan.batchJson) {
+      console.log(JSON.stringify({ ok: true, background: true, pid, ...json, logPath, finished }));
+      return;
+    }
+    console.log(
+      finished
+        ? "Render finished in the background."
+        : `Rendering in the background (process ${terminalText(String(pid))}).`,
+    );
+    console.log(terminalText(line));
+    console.log(`Log: ${terminalText(logPath)}`);
+    if (!finished) console.log(`Stop it with: ${terminalText(stopRenderCommand(pid))}`);
+  } catch (error) {
+    if (error instanceof CliRuntimeError && error.code === "background_render_stopped") {
+      if (plan.batchJson) console.log(JSON.stringify(jsonFailure(error.code, error.message)));
+      else console.error(terminalText(error.message));
+      recordFailure(error.message);
+      setCommandExitCode(error.result.exitCode);
+      return;
+    }
+    errorBox("The background render did not start", normalizeErrorMessage(error));
+    failCommand(commandResultForError(error).exitCode, error, "background_render_failed");
+  }
+}
 
 export interface SingleRenderResult extends Partial<ReferenceBackgroundResult> {
   motionBlur?: PageMotionBlurSummary;
@@ -616,7 +701,7 @@ export interface RenderOptions {
   includeOutsideScripts?: boolean;
   /**
    * True brings in no file from outside the project folder (--refuse-outside-files). False means
-   * the caller already applied the received-files rule and it allows them. Absent, the render applies it.
+   * the caller already applied the outside-files rule and it allows them. Absent, the render applies it.
    */
   refuseOutsideFiles?: boolean;
   browserPath?: string;
@@ -985,9 +1070,21 @@ export async function renderDocker(
   try {
     await new Promise<void>((resolvePromise, reject) => {
       const stderrTail = createStderrTail();
-      // stderr is piped so the failure can name its cause; it is still echoed live.
+      // stderr is piped so the failure can name its cause; it is still echoed live. Piped stdout is read for the
+      // container's own diagnostic line, so the host adds no second verdict after it.
+      const pipedStdout = !options.quiet && process.stdout.isTTY !== true;
       const child = spawn("docker", dockerArgs, {
-        stdio: options.quiet ? ["pipe", "ignore", "pipe"] : ["inherit", "inherit", "pipe"],
+        stdio: options.quiet
+          ? ["pipe", "ignore", "pipe"]
+          : ["inherit", pipedStdout ? "pipe" : "inherit", "pipe"],
+      });
+      let partialLine = "";
+      let containerDiagnosed = false;
+      child.stdout?.pipe(process.stdout, { end: false });
+      child.stdout?.on("data", (chunk: Buffer) => {
+        const lines = (partialLine + chunk.toString()).split("\n");
+        partialLine = lines.pop() ?? "";
+        containerDiagnosed ||= lines.some(isDiagnosticCodeLine);
       });
       child.stderr?.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
@@ -995,7 +1092,7 @@ export async function renderDocker(
       });
       child.on("close", (code) => {
         if (code === 0) resolvePromise();
-        else reject(new DockerRenderExitError(code, stderrTail.tail()));
+        else reject(new DockerRenderExitError(code, stderrTail.tail(), containerDiagnosed));
       });
       child.on("error", (err) => reject(err));
     });
@@ -1914,6 +2011,25 @@ function localRenderFailureHint(cancelled: boolean): string {
   return "Try --docker for containerized rendering";
 }
 
+/** The render's own advice, set only when it ran out of memory. */
+export function outOfMemoryAdvice(
+  job: Pick<RenderJob, "error" | "errorDetails"> | undefined,
+): string | undefined {
+  return job?.errorDetails?.observability?.capture.memoryExhaustionDetected ? job.error : undefined;
+}
+
+function showRenderFailure(error: unknown, message: string, hint: string, job?: RenderJob): never {
+  const advice = outOfMemoryAdvice(job);
+  const shown = (advice ?? message).split(/\r?\n/).map(terminalText).join("\n");
+  const launch = chromeLaunchFailure(message);
+  if (launch) {
+    errorBox(launch.title, shown, launch.remediation);
+    failCommand();
+  }
+  errorBox("Render failed", shown, sourceFailureHint(error) ?? (advice ? undefined : hint));
+  failCommand();
+}
+
 function handleRenderError(
   error: unknown,
   options: RenderOptions,
@@ -1961,14 +2077,7 @@ function handleRenderError(
   if (options.throwOnError) {
     throw new Error(message);
   }
-  const shown = message.split(/\r?\n/).map(terminalText).join("\n");
-  const launch = chromeLaunchFailure(message);
-  if (launch) {
-    errorBox(launch.title, shown, launch.remediation);
-    failCommand();
-  }
-  errorBox("Render failed", shown, sourceFailureHint(error) ?? hint);
-  failCommand();
+  showRenderFailure(error, message, hint, job);
 }
 
 /**

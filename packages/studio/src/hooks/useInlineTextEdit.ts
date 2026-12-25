@@ -3,7 +3,7 @@ import { sanitizeRichTextChildren } from "@hyperframes/core/rich-text-sanitize";
 import { usePreviewReadOnly } from "../components/editor/previewReadOnlyContext";
 import { usePlayerStore } from "../player/store/playerStore";
 import { holdSealedFrameKeyboard } from "../player/lib/sealedFrameKeyboard";
-import { settleOnDrain, trackStudioPendingEdit } from "../utils/studioPendingEdits";
+import { inStudioEdit, settleOnDrain, startStudioPendingEdit } from "../utils/studioPendingEdits";
 import { sealedTextEditAway } from "./textEditAway";
 import {
   isTextTargetWriting,
@@ -29,6 +29,7 @@ import {
   takePlainTextOnly,
 } from "@hyperframes/core/runtime/editing-port";
 import { isImeComposing } from "../utils/imeComposition";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 /**
  * Editing an element's text where it sits, in the composition itself.
@@ -83,6 +84,7 @@ export interface InlineTextEditSession {
    * restore the colours it replaced, not just the letters.
    */
   original: string;
+  before?: Element;
   /** The element's own outline, to put back when the session ends. */
   outline: string;
   /** The element's own outline offset, restored with the outline. */
@@ -314,9 +316,7 @@ export function useInlineTextEdit({
     open.element.style.outline = open.outline;
     open.element.style.outlineOffset = open.outlineOffset;
     if (open.element.isConnected) {
-      // Drop the highlight too. Removing contenteditable and blurring leaves a
-      // selection made inside the element painted on screen, so a word picked
-      // with a double press stayed grey after the click that closed the edit.
+      // Drop the highlight too: blurring leaves a selection inside the element painted on screen.
       clearSelectionWithin(open.element);
       open.element.blur();
     }
@@ -375,14 +375,12 @@ export function useInlineTextEdit({
       const open = {
         element,
         original: element.innerHTML,
+        before: element.cloneNode(true) as Element,
         outline: element.style.outline,
         outlineOffset: element.style.outlineOffset,
         gesture: beginStudioManualEditGesture(element, "edit"),
       };
-      // Drawn on the element itself, not in Studio's overlay above it. This is
-      // the only mark that says the caret is in the TEXT rather than the
-      // element being selected, and it has to sit in the same document as the
-      // caret to read that way.
+      // Drawn on the element itself, in the caret's document, so it says the caret is in the text.
       element.style.outline = EDITING_OUTLINE;
       element.style.outlineOffset = "2px";
       openRef.current = open;
@@ -394,6 +392,7 @@ export function useInlineTextEdit({
         if (openRef.current !== open) return;
         notYetEditable.delete(open);
         open.original = element.innerHTML;
+        open.before = element.cloneNode(true) as Element;
         element.setAttribute("contenteditable", EDITABLE);
         // Focused and selected on the next frame, not now. The press that opened
         // this is still in flight: the canvas overlay takes focus on its own
@@ -419,32 +418,35 @@ export function useInlineTextEdit({
   );
 
   const endSealed = useCallback(
-    (open: InlineTextEditSession, keep: boolean) => {
-      const sealed = open.sealed!;
-      const order = nextTextSaveOrder();
-      // A session the frame already closed (a blur) posted its outcome ahead of this end's reply.
-      let endedFirst: { html: string | null; previous: string } | null = null;
-      const stopListening = previewEditingClient(sealed.iframe).onTextEditEnded((ended) => {
-        if (ended.handle === sealed.handle) endedFirst ??= ended;
-      });
-      const params = { handle: sealed.handle, action: "end" as const, keep };
-      const ended = previewTextEdit(sealed.iframe, params).then((reply) => {
-        stopListening();
-        const outcome = reply?.applied ? reply : endedFirst;
-        if (!outcome) return reply === null && frameGone(open, keep, onLost);
-        const kept = keptMarkup(outcome);
-        if (!kept) return;
-        if (keep)
-          return onCommit(
-            orderedSave({ element: open.element, openedOn: open.openedOn, ...kept }, order),
-          );
-        if (outcome === endedFirst) {
-          const back = { html: kept.previousHtml, expect: kept.html };
-          void editPreviewElement(sealed.iframe, sealed.handle, back);
-        }
-      });
-      return trackStudioPendingEdit(ended.finally(() => sealedEditSettled(open)));
-    },
+    (open: InlineTextEditSession, keep: boolean) =>
+      startStudioPendingEdit((editIds) => {
+        const sealed = open.sealed!;
+        const order = nextTextSaveOrder();
+        // A session the frame already closed (a blur) posted its outcome ahead of this end's reply.
+        let endedFirst: { html: string | null; previous: string } | null = null;
+        const stopListening = previewEditingClient(sealed.iframe).onTextEditEnded((ended) => {
+          if (ended.handle === sealed.handle) endedFirst ??= ended;
+        });
+        const params = { handle: sealed.handle, action: "end" as const, keep };
+        const ended = previewTextEdit(sealed.iframe, params).then((reply) => {
+          stopListening();
+          const outcome = reply?.applied ? reply : endedFirst;
+          if (!outcome) return reply === null && frameGone(open, keep, onLost);
+          const kept = keptMarkup(outcome);
+          if (!kept) return;
+          if (keep)
+            return inStudioEdit(editIds, () =>
+              onCommit(
+                orderedSave({ element: open.element, openedOn: open.openedOn, ...kept }, order),
+              ),
+            );
+          if (outcome === endedFirst) {
+            const back = { html: kept.previousHtml, expect: kept.html };
+            void editPreviewElement(sealed.iframe, sealed.handle, back);
+          }
+        });
+        return ended.finally(() => sealedEditSettled(open));
+      }),
     [onCommit, onLost],
   );
 
@@ -458,19 +460,23 @@ export function useInlineTextEdit({
     if (notYetEditable.has(open)) return void teardown();
     // Sanitised here, in the element, so the preview shows exactly what will be
     // saved rather than something the server will quietly cut down.
-    sanitizeRichTextChildren(open.element);
+    sanitizeRichTextChildren(open.element, open.before);
     const html = takeDraft(open);
     if (html === open.original) return void teardown();
     // Counted and pending before the edit closes, so a reload waits for the save, not the mark.
     let settle: (saving: unknown) => void = () => {};
-    const saving = trackStudioPendingEdit(new Promise((resolve) => (settle = resolve)));
+    let editIds!: StudioEditIds;
+    const saving = startStudioPendingEdit((ids) => {
+      editIds = ids;
+      return new Promise((resolve) => (settle = resolve));
+    });
     const commitText = () => {
       teardown();
       // After teardown, so the commit path's own resync does not fight an
       // element that is still editable.
       return onCommit(orderedSave({ element: open.element, html, previousHtml: open.original }));
     };
-    settle(countStudioManualEditSave(open.element, commitText));
+    settle(inStudioEdit(editIds, () => countStudioManualEditSave(open.element, commitText)));
     return handedOff(open.element, saving);
   }, [onCommit, teardown, endSealed]);
   const commit = useCallback(() => void save(), [save]);
@@ -498,7 +504,7 @@ export function useInlineTextEdit({
       const kept = keptMarkup(ended);
       if (ended.html === null) endWithOriginal(sealed);
       const saving = kept
-        ? trackStudioPendingEdit(
+        ? startStudioPendingEdit(() =>
             handedOff(
               session.element,
               Promise.resolve(

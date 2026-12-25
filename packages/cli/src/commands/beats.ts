@@ -19,6 +19,7 @@ import { resolveProject, type ProjectDir } from "../utils/project.js";
 import type { AudioSignal } from "@hyperframes/core/audio-analysis";
 import { decodeAudio } from "../audio/analysis/decode.js";
 import { c } from "../ui/colors.js";
+import { pathArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   ["Generate the beat file for the current project", "hyperframes beats"],
@@ -135,6 +136,9 @@ async function analyzeFile(audioPath: string, json: boolean): Promise<void> {
   );
 }
 
+const folderNotFile = (file: string) =>
+  `${file} is a file; beats takes the project folder: hyperframes beats ${pathArg(dirname(file)) ?? "<project folder>"}`;
+
 export default defineCommand({
   meta: {
     name: "beats",
@@ -152,9 +156,7 @@ export default defineCommand({
   async run({ args }) {
     if (args.dir && existsSync(resolve(args.dir)) && statSync(resolve(args.dir)).isFile()) {
       if (/\.html?$/i.test(args.dir)) {
-        fail(
-          `${args.dir} is a file; beats takes the project folder: hyperframes beats ${JSON.stringify(dirname(args.dir))}`,
-        );
+        fail(folderNotFile(args.dir));
       }
       return await analyzeFile(resolve(args.dir), Boolean(args.json));
     }

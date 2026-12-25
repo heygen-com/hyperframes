@@ -10,3 +10,19 @@ export function volumeChangedOutsideRuntime(el: HTMLMediaElement): boolean {
   const last = writtenByRuntime.get(el);
   return last !== undefined && Math.abs(el.volume - last) > 1e-4;
 }
+
+const lockedVolumes = new WeakMap<HTMLMediaElement, boolean>();
+
+/** iPhones play every element at full volume whatever a page sets, and soon read it back as 1. Muting still works. */
+export function isVolumeLocked(el: HTMLMediaElement): boolean {
+  const known = lockedVolumes.get(el);
+  if (known !== undefined) return known;
+  let locked: boolean;
+  try {
+    locked = el.matches(":volume-locked");
+  } catch {
+    locked = false;
+  }
+  lockedVolumes.set(el, locked);
+  return locked;
+}

@@ -185,3 +185,48 @@ it("does not move media on play while native media sync is disabled", () => {
   expect(seeks).toEqual([]);
   expect(video.currentTime).toBe(0);
 });
+
+it("in Safari every loaded clip is sought to its own place once, in Chrome none", () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get");
+  agent.mockReturnValue(
+    "Macintosh AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15",
+  );
+  const { video, seeks } = mountPlayer("", 20);
+  expect(seeks, "loaded before the player started").toEqual([mediaElementTime(0)]);
+  seeks.length = 0;
+  video.currentTime = 0;
+  seeks.length = 0;
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks).toEqual([mediaElementTime(0)]);
+
+  video.removeAttribute("data-start");
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "timed by its composition alone").toHaveLength(2);
+
+  const home = video.parentElement!;
+  document.body.append(video);
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "outside every composition the film does not drive it").toHaveLength(2);
+  home.append(video);
+  video.setAttribute("data-start", "0");
+
+  video.dispatchEvent(new Event("seeking"));
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "already sought as it loaded").toHaveLength(2);
+  video.dispatchEvent(new Event("emptied"));
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "loaded anew").toHaveLength(3);
+  video.dispatchEvent(new Event("seeking"));
+  video.remove();
+  video.dispatchEvent(new Event("emptied"));
+  home.append(video);
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "loaded anew while out of the page").toHaveLength(4);
+
+  window.__hfRuntimeTeardown?.();
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks).toHaveLength(4);
+
+  agent.mockReturnValue("Chrome/156.0.0.0 AppleWebKit/537.36");
+  expect(mountPlayer("", 20).seeks).toEqual([]);
+});

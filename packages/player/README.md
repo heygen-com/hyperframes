@@ -91,7 +91,7 @@ Show a static image before playback starts:
 | `shader-capture-scale`  | number                          | —             | Shader transition snapshot scale forwarded to browser previews (`0.25`-`1`)            |
 | `shader-loading`        | `composition \| player \| none` | `composition` | Controls shader transition prep loading UI ownership                                   |
 | `assets-loading-ui`     | `player \| none`                | `player`      | `none` never shows the loading-assets card; asset events still fire                    |
-| `low-power-idle`        | boolean                         | false         | While paused, check in once a second, not every 80 ms (many-player pages)              |
+| `low-power-idle`        | boolean                         | false         | Check in once a second as soon as it pauses, not after 5 s (many-player pages)         |
 | `disable-click-to-play` | boolean                         | false         | A click on the player no longer plays or pauses (host overlays own clicks)             |
 | `disable-fullscreen`    | boolean                         | false         | Hide the fullscreen button; `requestFullscreen()` still works                          |
 | `no-load-timeout`       | boolean                         | false         | Slow loads never fail at the load limit; the page owns the deadline. Errors still fail |

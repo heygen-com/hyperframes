@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { installAcceleratedCanvasTracker } from "@hyperframes/core/page-motion-blur";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { HyperframesLoader } from "../../components/ui";
-import { PreviewFailed } from "./PreviewFailed";
+import { FilmPreviewFailed } from "./PreviewFailed";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
 import {
@@ -53,6 +53,7 @@ interface PlayerProps {
   loadingUi?: "studio" | "host";
   noLoadTimeout?: boolean;
   sandboxOrigin?: "opaque";
+  isPlayTarget?: boolean;
 }
 
 type Attempt = { role: "first" | "retry" | "background"; reads: AbortController };
@@ -129,13 +130,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const retryPreviewRef = useRef<(() => void) | null>(null);
     const loadIdRef = useRef(0);
     const retryCountRef = useRef(0);
-    const committed = useCommitted({
-      onLoad,
-      onReadyToShowChange,
-      onPreviewError,
-      onPainted,
-      ref,
-    });
+    const committed = useCommitted({ onLoad, onReadyToShowChange, onPreviewError, onPainted, ref });
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
     const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
@@ -233,8 +228,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       };
 
       const retryPreview = () => {
-        retryCountRef.current += 1;
-        const attempt = retryCountRef.current;
+        const attempt = ++retryCountRef.current;
+        usePlayerStore.getState().setIsPlaying(false);
         setPreviewError(null);
         setCompositionLoading(true);
         const from = knownSrc ?? plainSrc;
@@ -590,7 +585,11 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           </div>
         )}
         {previewError && (
-          <PreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
+          <FilmPreviewFailed
+            message={previewError}
+            isPlayTarget={host.isPlayTarget}
+            onRetry={() => retryPreviewRef.current?.()}
+          />
         )}
       </div>
     );

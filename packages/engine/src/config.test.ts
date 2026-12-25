@@ -1213,3 +1213,20 @@ describe("pageUnresponsiveTimeoutMs", () => {
     },
   );
 });
+
+describe("fileNamesInErrors", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["", true],
+    ["true", true],
+    ["false", false],
+    [" Off", false],
+    ["0", false],
+  ])("PRODUCER_FILE_NAMES_IN_ERRORS=%j gives %j, over what a snapshot says", (value, names) => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", value);
+    expect(resolveConfig().fileNamesInErrors).toBe(names);
+    const sent = { ...DEFAULT_CONFIG, fileNamesInErrors: !names };
+    expect(parseEngineConfigSnapshot(sent).fileNamesInErrors).toBe(names);
+  });
+});

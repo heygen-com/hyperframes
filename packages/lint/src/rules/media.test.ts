@@ -496,6 +496,21 @@ describe("media rules", () => {
     );
   });
 
+  it.each([
+    ["2.6334", "2.6333", 0],
+    ["2.02", "2", 1],
+  ])(
+    "video_audio_double_source: video ending at %s, audio starting at %s gives %i findings",
+    async (end, start, count) => {
+      const { findings } = await lintHyperframeHtml(`
+<div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+  <video id="v" src="clip.mp4" data-start="0" data-duration="${end}" data-has-audio="true"></video>
+  <audio id="a" src="clip.mp4" data-start="${start}" data-duration="3"></audio>
+</div>`);
+      expect(findings.filter((f) => f.code === "video_audio_double_source")).toHaveLength(count);
+    },
+  );
+
   it("video_audio_double_source still fires when the video starts negative", async () => {
     const html = `
 <html><body>
@@ -1867,5 +1882,24 @@ describe("speed_ramp_on_non_media", () => {
     );
     expect(bad.findings.find((f) => f.code === "speed_ramp_on_non_media")?.elementId).toBe("pic");
     expect(good.findings.some((f) => f.code === "speed_ramp_on_non_media")).toBe(false);
+  });
+
+  it("sees a wrapper closed whose name holds a no-break space, as the HTML parser reads it", async () => {
+    const { findings } = await lintHyperframeHtml(
+      '<html><body><x\u00a0y data-start="0"></x\u00a0y><video id="v" src="a.mp4" data-start="1"></video></body></html>',
+    );
+    expect(findings.map((f) => f.code)).not.toContain("video_nested_in_timed_element");
+  });
+
+  it("finds the wrapper of each of 1,000 wrapped videos in one pass", async () => {
+    const clip = (i: number) =>
+      `<div id="w${i}" data-start="${i}" data-duration="1"><video id="v${i}" src="a.mp4" muted data-start="${i}" data-duration="1"></video></div>`;
+    const clips = Array.from({ length: 1000 }, (_, i) => clip(i)).join("");
+    const { findings } = await lintHyperframeHtml(
+      `<html><body><div data-composition-id="main" data-start="0">${clips}</div></body></html>`,
+    );
+    const nested = findings.filter((f) => f.code === "video_nested_in_timed_element");
+    expect(nested).toHaveLength(1000);
+    expect(nested.at(-1)?.message).toContain('<div id="w999">');
   });
 });

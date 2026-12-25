@@ -75,14 +75,14 @@ export interface UseDomEditWiringParams {
     percentage: number,
     property: string,
     value: number | string,
-  ) => void;
+  ) => Promise<void>;
   addKeyframeBatch: (
     sel: DomEditSelection,
     animId: string,
     percentage: number,
     properties: Record<string, number | string>,
   ) => Promise<void>;
-  removeKeyframe: (sel: DomEditSelection, animId: string, percentage: number) => void;
+  removeKeyframe: (sel: DomEditSelection, animId: string, percentage: number) => Promise<void>;
   moveKeyframe: (
     sel: DomEditSelection,
     animId: string,

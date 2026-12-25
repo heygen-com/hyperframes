@@ -45,6 +45,8 @@ import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import {
   fetchPublicHttpsText,
+  ownerFilesOf,
+  redactCaptureWarnings,
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
 } from "@hyperframes/engine";
@@ -200,6 +202,11 @@ export function extractSafeRenderErrorMetadata(
     retryable: typeof retryable === "boolean" ? retryable : undefined,
     ...(isPlainObject(publicMetadata) ? { errorMetadata: publicMetadata } : {}),
   };
+}
+
+export function ownerFilesField(error: unknown): { ownerFiles?: string[] } {
+  const ownerFiles = ownerFilesOf(error);
+  return ownerFiles.length > 0 ? { ownerFiles } : {};
 }
 
 function strictVariablesResult(job: RenderJob): { strictVariablesChecked?: boolean } {
@@ -907,11 +914,12 @@ async function writeRenderStreamFailure(input: {
       errorOwner: safeError?.errorOwner,
       retryable: safeError?.retryable,
       errorMetadata: safeError?.errorMetadata,
+      ...ownerFilesField(error),
       stage: job.currentStage,
       elapsedMs,
       errorDetails: job.errorDetails ?? null,
       outcome: job.outcome ?? "failed",
-      warnings: job.warnings,
+      warnings: redactCaptureWarnings(job.warnings),
     }),
   });
 }
@@ -1067,7 +1075,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
         videoDurationSeconds: job.duration ?? null,
         outcome: job.outcome ?? "completed",
-        warnings: job.warnings,
+        warnings: redactCaptureWarnings(job.warnings),
         perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
         ...strictVariablesResult(job),
         ...(job.outputDimensionsChecked === undefined
@@ -1094,6 +1102,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
           errorOwner: safeError?.errorOwner,
           retryable: safeError?.retryable,
           errorMetadata: safeError?.errorMetadata,
+          ...ownerFilesField(error),
           stage: job.currentStage,
           durationMs,
           errorDetails: job.errorDetails ?? null,
@@ -1170,7 +1179,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
             ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
             videoDurationSeconds: job.duration ?? null,
             outcome: job.outcome ?? "completed",
-            warnings: job.warnings,
+            warnings: redactCaptureWarnings(job.warnings),
             perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
             producerVersion: readProducerVersion(),
             ...strictVariablesResult(job),
