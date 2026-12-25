@@ -191,6 +191,30 @@ export function afterStudioPendingEdits(run: () => void): () => void {
   };
 }
 
+export const SAVE_HOLD_MAX_MS = 2_000;
+
+export function saveHold(
+  spent: { current: number | null },
+  gen: number,
+): ((retry: () => void) => () => void) | null {
+  if (!isStudioEditSaving() || spent.current === gen) return null;
+  return (retry) => {
+    const stop = afterStudioPendingEdits(() => {
+      clearTimeout(timer);
+      retry();
+    });
+    const timer = setTimeout(() => {
+      stop();
+      spent.current = gen;
+      retry();
+    }, SAVE_HOLD_MAX_MS);
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  };
+}
+
 function trackStudioPendingEdit(result: Promise<unknown> | unknown): Promise<unknown> | undefined {
   return register(result, editing ?? generateId());
 }
