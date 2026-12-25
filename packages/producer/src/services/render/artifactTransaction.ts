@@ -1,13 +1,4 @@
-import {
-  closeSync,
-  existsSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  readdirSync,
-  rmSync,
-} from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { isWindowsHold } from "@hyperframes/core/rename-retry";
@@ -20,6 +11,7 @@ import { publishRefusedRename } from "./refusedRename.js";
 import {
   TRANSACTION_BACKUP,
   createOwnedRenderDir,
+  ensureFolder,
   removeTransactionDirectory,
 } from "./renderDirOwner.js";
 
@@ -185,7 +177,7 @@ function transactionStem(parent: string, name: string, rawStem: string): string 
 
 function createSiblingTransactionDirectory(destination: string): string {
   const parent = dirname(destination);
-  mkdirSync(toWin32LongPath(parent), { recursive: true });
+  ensureFolder(parent);
   const name = basename(destination);
   const extension = extname(destination);
   const rawStem = extension ? basename(destination, extension) : name;
