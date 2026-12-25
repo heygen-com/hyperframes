@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactTransaction } from "./artifactTransaction.js";
@@ -25,10 +26,10 @@ vi.mock("@hyperframes/core/rename-retry", async (original) => ({
   isWindowsHold: (error: NodeJS.ErrnoException) => error.code === "EPERM",
 }));
 
-// Real, unless a test has one removal refused.
+// Real, unless a test has one refused.
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, unlinkSync: vi.fn(fs.unlinkSync) };
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), unlinkSync: vi.fn(fs.unlinkSync) };
 });
 
 const failing = (code: string) => Object.assign(new Error(`${code}: made by the test`), { code });
@@ -68,6 +69,21 @@ describe("a finished film whose last rename Windows refuses", () => {
     ["by a copy where links are refused too", noLinks],
   ])("reaches its final name %s", async (_, ops) => {
     await refused(ops).commit();
+    expect(readFileSync(final).equals(FILM)).toBe(true);
+    expect(readdirSync(dir)).toEqual(["film.mp4"]);
+  });
+
+  it("reaches its final name in a Windows drive root, which cannot be made either", async () => {
+    const { mkdirSync: make } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(mkdirSync).mockImplementation((path, options) => {
+      if (basename(String(path)) === basename(dir)) throw failing("EPERM");
+      return make(path, options);
+    });
+    try {
+      await refused().commit();
+    } finally {
+      vi.mocked(mkdirSync).mockReset();
+    }
     expect(readFileSync(final).equals(FILM)).toBe(true);
     expect(readdirSync(dir)).toEqual(["film.mp4"]);
   });

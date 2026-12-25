@@ -45,6 +45,7 @@ import { isMissingFolder, planStep, putBack, standingAt, writeStep } from "./ste
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
+import { noteLeaving, takeInLeftovers } from "./undoLeftovers.js";
 import { writeHistoryState } from "./videoState.js";
 import {
   START,
@@ -804,6 +805,7 @@ class Engine {
     if (!this.log.keepsLedger) await this.takeInUnnamedLedger();
     this.trackAsLogged(await this.readStatCache());
     const left = await this.readAdopting();
+    await takeInLeftovers(this);
     const files = await this.historyFiles();
     const wentAhead = await this.readJson<WentAhead>("went-ahead.json", {
       pending: [],
@@ -2147,8 +2149,20 @@ class Engine {
     return this.blobs.bytes() - current;
   }
 
+  budget(): number {
+    return this.options.budgetBytes ?? 2 * 1024 ** 3;
+  }
+
+  hasRoomFor(bytes: number): boolean {
+    return this.historyBytes() + bytes <= this.budget();
+  }
+
+  noteLeaving(name: string): void {
+    noteLeaving(this, name);
+  }
+
   async keepWithinBudget(): Promise<void> {
-    const budget = this.options.budgetBytes ?? 2 * 1024 ** 3;
+    const budget = this.budget();
     let folded = false;
     while (this.historyBytes() > budget) {
       await this.blobs.prune(

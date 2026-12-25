@@ -470,8 +470,10 @@ export async function runExtractVideosStage(
     ? undefined
     : mediaAssetRoots(projectDir, compiledDir);
   const extractionPolicy = resolveVideoExtractionPolicy();
+  const fps = resolveRenderFpsConfig(job.config.fps).value;
+  // Before any colour is read: a clip the film never shows must not decide the film's colours.
   composition.videos = composition.videos.filter(
-    (video) => !isVideoPastTimelineEnd(video, composition.duration),
+    (video) => !isVideoPastTimelineEnd(video, composition.duration, fps),
   );
 
   let frameLookup: FrameLookupTable | null = null;
@@ -599,9 +601,7 @@ export async function runExtractVideosStage(
     extractionResult = await extractAllVideoFrames(
       composition.videos,
       projectDir,
-      // Preserve the configured rational through FFmpeg extraction. NTSC
-      // rates must remain `30000/1001`, not a rounded JavaScript decimal,
-      // because short boundary counts can differ by one frame.
+      // The configured rational, not a rounded decimal: at 30000/1001 a short count can differ by one frame.
       {
         fps: job.config.fps,
         outputDir: join(compiledDir, "__hyperframes_video_frames"),
@@ -643,11 +643,7 @@ export async function runExtractVideosStage(
     });
 
     if (extractionResult.extracted.length > 0) {
-      frameLookup = createFrameLookupTable(
-        composition.videos,
-        extractionResult.extracted,
-        resolveRenderFpsConfig(job.config.fps).value,
-      );
+      frameLookup = createFrameLookupTable(composition.videos, extractionResult.extracted, fps);
     }
     ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,

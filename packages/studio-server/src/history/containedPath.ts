@@ -1,7 +1,8 @@
-import { lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { lstat, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { atomicTempPath } from "@hyperframes/core/atomic-file";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
@@ -82,15 +83,17 @@ const removeAside = (aside: string) => retryWindowsHold(() => rm(aside, { force:
 export async function removeWithin(
   folder: string,
   path: string,
-  check: (aside: string) => Promise<void>,
+  check: (aside: string, unchangedByRename: BigIntStats | undefined) => Promise<void>,
   displaced: (aside: string) => Promise<void>,
+  leaving?: (name: string) => void,
 ): Promise<void> {
   const at = join(folder, basename(path));
-  const standing = lstatSync(at, { throwIfNoEntry: false });
+  const standing = lstatSync(at, { throwIfNoEntry: false, bigint: true });
   if (!standing) throw new ChangedMeanwhileError(path);
   if (standing.isDirectory()) throw inTheWay(path);
   const aside = atomicTempPath(at);
   assertStillWithin(folder, path);
+  leaving?.(basename(aside));
   try {
     renameSync(at, aside);
   } catch (error) {
@@ -99,7 +102,8 @@ export async function removeWithin(
   }
   try {
     assertLandedIn(folder, aside, path);
-    await check(aside);
+    const now = await lstat(aside, { bigint: true }).catch(missingAsUndefined);
+    await check(aside, unchangedFile(standing, now) ? standing : undefined);
   } catch (error) {
     try {
       if (await lstat(at).catch(missingAsUndefined)) {

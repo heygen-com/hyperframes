@@ -37,7 +37,7 @@ import {
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
-import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioPendingEdits";
+import { saveHold } from "../../utils/studioPendingEdits";
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
@@ -152,6 +152,7 @@ export function useShadowPreviewReload({
   const shadowUrlRef = useRef("");
   const savesAtRequestRef = useRef(0);
   const revisionAtRequestRef = useRef(0);
+  const saveHoldSpentRef = useRef<number | null>(null);
   const beginShadowReloadRef = useRef<(url: string) => void>(() => {});
   const retry = useShadowReloadRetry(shadowGenRef, shadowUrlRef, beginShadowReloadRef);
   const promoteWhenReadyRef = useRef<(gen: number) => void>(() => {});
@@ -262,8 +263,8 @@ export function useShadowPreviewReload({
     [],
   );
 
-  // Nothing replaces the preview under a gesture, and a shadow requested before a write
-  // shows the file before it: once that write has landed, a fresh one loads instead.
+  // Nothing replaces the preview under a gesture or while an edit saves, and a shadow requested
+  // before a write shows the file before it: once that write has landed, a fresh one loads instead.
   const heldOrStale = useCallback(
     (gen: number) => {
       const liveDoc = gestureDocumentOf(iframeRef.current);
@@ -274,8 +275,10 @@ export function useShadowPreviewReload({
       // Behind a still the live page is gone, so it has no saves to count; only the file revision tells.
       const savesSame =
         heldRef.current !== null || gestureSavesOnScreen() === savesAtRequestRef.current;
-      if (savesSame && studioFileRevision() === revisionAtRequestRef.current) return false;
-      if (isStudioEditSaving()) return waitThenRetry(gen, "save", afterStudioPendingEdits);
+      const written = !savesSame || studioFileRevision() !== revisionAtRequestRef.current;
+      const saves = saveHold(saveHoldSpentRef, gen, written);
+      if (saves) return waitThenRetry(gen, "save", saves);
+      if (!written) return false;
       logReload("shadow-reloaded-after-gesture-save", { gen });
       const url = new URL(shadowUrlRef.current, window.location.origin);
       url.searchParams.set("_t", String(Date.now()));
