@@ -217,39 +217,28 @@ function placementOf(tag, name) {
   return name === "src" || name === "href" ? "rebase-parent" : "host";
 }
 
-/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
- * @param {Alternatives} [alternatives] */
-function srcsetReferences(tag, attrs, base, add, alternatives) {
+/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add */
+function srcsetReferences(tag, attrs, base, add) {
   if (!["img", "source", "link"].includes(tag)) return;
   const srcset = attrs.get(tag === "link" ? "imagesrcset" : "srcset");
   if (!srcset) return;
   rewriteSrcsetUrls(srcset, (value) => {
-    add(value, base, undefined, undefined, undefined, alternatives);
+    add(value, base);
     return value;
   });
 }
 
-/** The lists `src` and `srcset` belong to: the media element's, else the tag's own `srcset`.
- * @param {string} tag @param {Map<string,string>} attrs
- * @param {import("./alternativeSources.mjs").AttributeGroups} groups */
-function ownGroups(tag, attrs, groups) {
-  const own = groups.srcset ?? {};
-  const image = tag === "img" && attrs.has("srcset") ? own : undefined;
-  return { src: groups.src ?? image, srcset: groups.srcset ?? (tag === "link" ? undefined : own) };
-}
-
 /** Posters, styles and composition mounts are required independently of a media source list.
  * @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
- * @param {import("./alternativeSources.mjs").AttributeGroups} [groups] */
-function attributeReferences(tag, attrs, base, add, groups = {}) {
-  const lists = ownGroups(tag, attrs, groups);
+ * @param {Alternatives} [alternatives] */
+function attributeReferences(tag, attrs, base, add, alternatives) {
   compositionReference(attrs, base, add);
   for (const name of resourceAttributes(tag, attrs)) {
     const value = attrs.get(name);
-    const list = name === "src" ? lists.src : undefined;
+    const list = name === "src" ? alternatives : undefined;
     if (value) add(value, base, undefined, undefined, placementOf(tag, name), list);
   }
-  srcsetReferences(tag, attrs, base, add, lists.srcset);
+  srcsetReferences(tag, attrs, base, add);
   const style = attrs.get("style");
   if (style) cssReferences(style, base, add, "declarationList");
 }

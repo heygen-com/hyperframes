@@ -125,9 +125,6 @@ const sorted = (paths) => [...paths].sort();
 for (const [name, markup, first, second] of [
   ["video", '<video><source src="a.webm"><source src="b.mp4"></video>', "a.webm", "b.mp4"],
   ["audio", '<audio><source src="a.ogg"><source src="b.wav"></audio>', "a.ogg", "b.wav"],
-  ["img", '<img src="a.png" srcset="b.png 2x">', "a.png", "b.png"],
-  ["img srcset", '<img srcset="a.png 1x, b.png 2x">', "a.png", "b.png"],
-  ["picture", '<picture><source srcset="a.avif"><img src="b.png"></picture>', "a.avif", "b.png"],
   [
     "font",
     "<style>@font-face{font-family:D;src:url(a.woff2),url(b.woff)}</style>",
@@ -153,16 +150,35 @@ for (const [name, markup, first, second] of [
   });
 }
 
+// A browser picks one of these and shows a broken image when that file is not there.
+for (const markup of [
+  '<img src="a.png" srcset="b.png 2x">',
+  '<img srcset="a.png 1x, b.png 2x">',
+  '<picture><source srcset="a.png"><img src="b.png"></picture>',
+  '<picture><source srcset="a.png 1x, b.png 2x"></picture>',
+]) {
+  test(`each missing candidate of an image is reported: ${markup}`, async () => {
+    const index = page(markup);
+    for (const [there, gone] of [
+      ["a.png", "b.png"],
+      ["b.png", "a.png"],
+    ]) {
+      const deps = await sourceGraph({ "index.html": index, [there]: "1" }).deps();
+      assert.deepEqual(sorted(deps.needed), sorted(["index.html", there]));
+      assert.deepEqual(sorted(deps.missing), [gone]);
+    }
+  });
+}
+
 test("one satisfied group never covers another element, a poster or a second font", async () => {
   const markup =
     '<video poster="still.jpg"><source src="gone.webm"><source src="used.mp4"></video>' +
-    '<img srcset="gone.png 1x, used.png 2x"><img src="lone.png">' +
+    '<img src="lone.png">' +
     "<style>@font-face{font-family:A;src:url(a.woff),url(used.woff)}" +
     "@font-face{font-family:B;src:url(b.woff),url(b.woff2)}</style>";
   const deps = await sourceGraph({
     "index.html": page(markup),
     "used.mp4": "video",
-    "used.png": "art",
     "used.woff": "font",
   }).deps();
   assert.deepEqual(sorted(deps.missing), ["b.woff", "b.woff2", "lone.png", "still.jpg"]);
@@ -194,7 +210,7 @@ test("nested template media, a mounted picture and stylesheet fonts keep transit
   };
   const deps = await sourceGraph({ ...used, "unused.wav": "unused" }).deps();
   assert.deepEqual(sorted(deps.needed), Object.keys(used).sort());
-  assert.deepEqual(sorted(deps.missing), []);
+  assert.deepEqual(sorted(deps.missing), ["scenes/missing.avif"]);
 });
 
 test("a static import is required and a dynamic import is optional", async () => {

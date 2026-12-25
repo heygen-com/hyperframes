@@ -3,13 +3,12 @@ import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/link
 import { decodeAuthoredAttribute } from "@hyperframes/parsers/html-attribute-spans";
 
 /** @typedef {import("@hyperframes/parsers/html-attribute-spans").HtmlOpeningTagSpan} Tag
- * @typedef {{ satisfied?: boolean }} Alternatives
- * @typedef {{ src?: Alternatives, srcset?: Alternatives }} AttributeGroups */
+ * @typedef {{ satisfied?: boolean }} Alternatives */
 
 /** Template contents are separate fragments in the DOM, but are present in the opening-tag scan.
  * @param {Document} document */
 function* mediaElements(document) {
-  const selector = "img,source,template";
+  const selector = "source,template";
   const stack = [Array.from(document.querySelectorAll(selector))[Symbol.iterator]()];
   while (stack.length) {
     const entry = stack[stack.length - 1].next();
@@ -26,20 +25,12 @@ function* mediaElements(document) {
   }
 }
 
-/** A picture's sources precede its image. A media element's own src takes precedence over child sources.
- * @param {Element} parent @param {WeakMap<Element,AttributeGroups>} members */
+/** A media element's own src takes precedence over child sources. A picture falls back to no other file.
+ * @param {Element} parent @param {WeakMap<Element,Alternatives>} members */
 function groupChildren(parent, members) {
-  const picture = parent.localName === "picture";
-  if (!picture && !["video", "audio"].includes(parent.localName)) return;
-  const group = { satisfied: !picture && !!parent.getAttribute("src")?.trim() };
-  for (const child of parent.children) {
-    if (child.localName === "source")
-      members.set(child, picture ? { srcset: group } : { src: group });
-    if (picture && child.localName === "img") {
-      members.set(child, { src: group, srcset: group });
-      break;
-    }
-  }
+  if (!["video", "audio"].includes(parent.localName)) return;
+  const group = { satisfied: !!parent.getAttribute("src")?.trim() };
+  for (const child of parent.children) if (child.localName === "source") members.set(child, group);
 }
 
 /** @param {Element} element @param {Tag} tag */
@@ -55,11 +46,11 @@ function sameMediaTag(element, tag) {
 }
 
 /** Only group distinct opening tags when the HTML parser confirms their ownership.
- * @param {string} markup @param {Tag[]} tags @returns {Map<Tag,AttributeGroups>} */
+ * @param {string} markup @param {Tag[]} tags @returns {Map<Tag,Alternatives>} */
 export function mediaSourceGroups(markup, tags) {
   const groups = new Map();
-  if (!tags.some((tag) => tag.name === "source")) return groups;
-  const media = tags.filter((tag) => tag.name === "img" || tag.name === "source");
+  const media = tags.filter((tag) => tag.name === "source");
+  if (!media.length) return groups;
   let document;
   try {
     ({ document } = parseHTML(markup));
