@@ -45,10 +45,12 @@ This copies the picture and re-encodes only the sound. Don't use `-c copy` here:
 padding, so the sound drifts out of sync as joins add up.
 
 Every clip needs sound with the same sample rate and channel count, or parts of the sound go missing or land in the
-wrong place. Convert any clip that differs first; if the first clip has no sound, the whole file has none.
+wrong place. If they differ, convert every clip whose sound isn't 48 kHz stereo. Give a clip with no sound a silent
+track; if the first clip has none, the whole file has none.
 
 ```bash
-ffmpeg -i in.mp4 -c:v copy -c:a aac -ar 48000 -ac 2 out.mp4
+ffmpeg -i in.mp4 -c:v copy -c:a aac -ar 48000 -ac 2 out.mp4                                   # has sound
+ffmpeg -i in.mp4 -f lavfi -i anullsrc=r=48000:cl=stereo -c:v copy -c:a aac -shortest out.mp4  # no sound
 ```
 
 ## Silence-cut / highlight: trim dead air, grab the best moment
