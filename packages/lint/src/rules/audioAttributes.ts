@@ -64,6 +64,8 @@ function parseEnvelope(json: string): ({ version?: unknown } & Record<string, un
   return raw as { version?: unknown } & Record<string, unknown>;
 }
 
+const quoted = (word: string) => JSON.stringify(word.slice(0, 40));
+
 function entryShapeError(
   attr: AudioAttribute,
   item: string,
@@ -75,11 +77,11 @@ function entryShapeError(
   if (attr === "data-fx-chain") {
     if (typeof fields.type !== "string") return `Node ${i} has no effect \`type\``;
     if (AUDIO_FX_TYPES.includes(fields.type)) return null;
-    return `Node ${i} has the unknown effect type "${fields.type}" (use ${AUDIO_FX_TYPES.join(", ")})`;
+    return `Node ${i} has the unknown effect type ${quoted(fields.type)} (use ${AUDIO_FX_TYPES.join(", ")})`;
   }
   if (typeof fields.target !== "string") return `Lane ${i} has no \`target\``;
   if (!LANE_TARGET.test(fields.target)) {
-    return `Lane ${i} has the unknown target "${fields.target}" (use "volume", "rate" or "fx.<node id>.<parameter>")`;
+    return `Lane ${i} has the unknown target ${quoted(fields.target)} (use "volume", "rate" or "fx.<node id>.<parameter>")`;
   }
   if (!Array.isArray(fields.points)) return `Lane ${i} is missing a \`points\` array`;
   return null;
@@ -101,7 +103,7 @@ export function findUnreadableAudioAttributeFindings(ctx: LintContext): Hyperfra
         severity: "error",
         message: `${id ? `#${id}` : `<${tag.name}>`} has a \`${attr}\` the render cannot read: ${reason}. The render fails on it, locally and in the cloud.`,
         elementId: id || undefined,
-        fixHint: `Write it as {"version": ${AUDIO_ATTRIBUTE_VERSION}, "${list}": [...]}, or remove the attribute.`,
+        fixHint: `Correct what the message names and keep the form {"version": ${AUDIO_ATTRIBUTE_VERSION}, "${list}": [...]}, or remove the attribute.`,
         snippet: truncateSnippet(tag.raw),
       });
     }

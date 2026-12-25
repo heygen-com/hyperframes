@@ -40,6 +40,7 @@ describe("audio_attribute_unreadable", () => {
     expect(found[0]!.message).toContain(
       'Lane 1 has the unknown target "voiceover" (use "volume", "rate" or "fx.<node id>.<parameter>")',
     );
+    expect(found[0]!.fixHint).toContain("Correct what the message names");
   });
 
   // fails without the fix: as above, for an effect that does not exist.
@@ -88,6 +89,11 @@ describe("audio_attribute_unreadable", () => {
       /^Lane 0 is missing a `points` array$/,
     ],
     ["data-automation", '{"version": 1, "lanes": [{"points": []}]}', /^Lane 0 has no `target`$/],
+    [
+      "data-automation",
+      '{"version": 1, "lanes": [{"target": " volume", "points": []}]}',
+      /^Lane 0 has the unknown target " volume" /,
+    ],
     ["data-fx-chain", '{"version": 1, "nodes": [7]}', /^Node 0 is not an object$/],
     ["data-fx-chain", '{"version": 1, "nodes": [{"id": "n1"}]}', /^Node 0 has no effect `type`$/],
     [
