@@ -218,7 +218,7 @@ function CV(opt) {
       V.glow(curve(kd, s), c, 18, 0.5, 0, null); V.dot(x, y, 20, "#fff", 1, 10); V.dot(x, y, 14, RED, 1, 14);
     });
     V.glow([[80, 972], [130, 972]], BLUE, 10, 0.5, 0, null); txt("no zero", 145, 972, 46, INK, 1, { ...U, align: "left" });
-    V.glow([[330, 972], [380, 972]], c, 12, 1, 8, null); txt("zero added", 395, 972, 46, INK, 1, { ...U, align: "left" });
+    V.glow([[330, 972], [380, 972]], c, 12, 1, 8, null); txt("zero", 395, 972, 46, INK, 1, { ...U, align: "left" });
     txt("overshoot " + (100 * ovOf(kd)).toFixed(0) + " %", 975, 972, 46, c, 1, { ...U, align: "right" });
     const w = (PX1 - PX0) / TS * 0.5; V.glow([[PX0, 1405], [PX0 + w, 1405]], INK, 7, 1, 0, null); V.glow([[PX0, 1393], [PX0, 1417]], INK, 5, 1, 0, null); V.glow([[PX0 + w, 1393], [PX0 + w, 1417]], INK, 5, 1, 0, null);
     txt("0.5 s", PX0 + w + 24, 1405, 46, INK, 1, { ...U, align: "left" });

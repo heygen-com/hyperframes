@@ -198,13 +198,13 @@ function CV(opt) {
     for (let i = 0; i < n; i++) { const f = 0.15 + 0.7 * (i + 0.5) / n, s = i % 2 ? amp : -amp; pts.push([x0 + dx * f + nx * s, y0 + dy * f + ny * s]); } pts.push([x0 + dx * 0.85, y0 + dy * 0.85], [x1, y1]); V.glow(pts, c, w, 1, glow, null);
   }
   function bridge(t, x, p) {
-    const c = col(p), hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), TOP = [540, 628], BOT = [540, 790], LFT = [310, 709], RGT = [770, 709];
+    const c = col(p), hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), TOP = [540, 656], BOT = [540, 784], LFT = [310, 720], RGT = [770, 720];
     zig(TOP[0], TOP[1], LFT[0], LFT[1], 9, 3, LINE, 6, 0); zig(LFT[0], LFT[1], BOT[0], BOT[1], 9, 3, LINE, 6, 0); zig(TOP[0], TOP[1], RGT[0], RGT[1], 9, 3, LINE, 6, 0);
     zig(RGT[0], RGT[1], BOT[0], BOT[1], 11, 3, c, 9, 10 + 14 * hot);
     [TOP, BOT, LFT, RGT].forEach(([px, py]) => V.dot(px, py, 10, LINE, 1));
-    txt("R", 395, 652, 46, INK, 1, { ...U, align: "right" }); txt("R", 395, 770, 46, INK, 1, { ...U, align: "right" }); txt("R", 685, 652, 46, INK, 1, { ...U, align: "left" }); txt("Rg", 685, 770, 46, c, 1, { ...U, align: "left" });
-    txt("5 V", 495, 614, 46, INK, 1, { ...U, align: "right" }); txt("A", 262, 709, 46, INK, 1, U); txt("B", 822, 709, 46, INK, 1, U);
-    txt("0 V", 495, 806, 46, INK, 1, { ...U, align: "right" });
+    txt("R", 395, 672, 46, INK, 1, { ...U, align: "right" }); txt("R", 395, 766, 46, INK, 1, { ...U, align: "right" }); txt("R", 685, 672, 46, INK, 1, { ...U, align: "left" }); txt("Rg", 738, 774, 46, c, 1, { ...U, align: "left" });
+    txt("5 V", 495, 642, 46, INK, 1, { ...U, align: "right" }); txt("A", 262, 720, 46, INK, 1, U); txt("B", 822, 720, 46, INK, 1, U);
+    txt("0 V", 495, 798, 46, INK, 1, { ...U, align: "right" });
   }
   function meters(t, x, p, aa) {
     const c = col(p), v = vb(x), vo = vout(x) * 1000;
