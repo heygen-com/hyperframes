@@ -1,3 +1,4 @@
+import { quantizeTimeToFrame } from "../inline-scripts/parityContract";
 import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
@@ -1560,16 +1561,18 @@ describe("syncRuntimeMedia", () => {
   ])(
     "rests a %s fps film with a %s fps file at %sx on frame %s, where a render ends it at %s s",
     (canonicalFps, fileFps, playbackRate, frame, end) => {
-      const clip = createMockClip({ start: 0, end, duration: end, playbackRate });
-      syncRuntimeMedia({
-        clips: [clip],
-        timeSeconds: end,
-        playing: false,
-        playbackRate: 1,
-        canonicalFps,
-        getCompositionDuration: () => end,
-      });
-      expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
+      for (const timeSeconds of [end, quantizeTimeToFrame(end, canonicalFps)]) {
+        const clip = createMockClip({ start: 0, end, duration: end, playbackRate });
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing: false,
+          playbackRate: 1,
+          canonicalFps,
+          getCompositionDuration: () => end,
+        });
+        expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
+      }
     },
   );
 

@@ -16,6 +16,7 @@ import {
   startsSoundOnlyInsideATap,
 } from "./mediaClock";
 import { sameInstant } from "../clipFacts";
+import { snapTimeToFrameBoundary } from "../inline-scripts/parityContract.js";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
 import { fadeGain, NO_FADES, readElementFades } from "../audioFade.js";
@@ -492,7 +493,9 @@ const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
 
 /** The source time whose picture a clip shows: a video at its end keeps the last frame the film showed of it. */
 export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?: number): number {
-  const atItsEnd = timeSeconds >= clip.end || sameInstant(timeSeconds, clip.end);
+  // A seek lands on the frame grid, a hair before an end written with six decimals.
+  const end = fps ? snapTimeToFrameBoundary(clip.end, fps) : clip.end;
+  const atItsEnd = timeSeconds >= end || sameInstant(timeSeconds, end);
   if (!atItsEnd || clip.loop || clip.el.tagName !== "VIDEO")
     return mediaSourceTimeAt(clip, timeSeconds);
   const lastFrameAt = fps
