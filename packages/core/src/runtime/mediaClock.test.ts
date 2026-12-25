@@ -155,6 +155,11 @@ describe("media currentTime writers", () => {
   // and drawing go by the browser's.
   it("read a clip's readyState as the browser's or as the page's, by name", () => {
     const direct = sources(join(packages, "core/src/runtime"))
+      .concat(
+        ["compositionReadiness.ts", "lottieReadiness.ts"].map((name) =>
+          join(packages, "core/src", name),
+        ),
+      )
       .filter((file) => basename(file) !== "mediaClock.ts")
       .flatMap((file) =>
         readFileSync(file, "utf8")
