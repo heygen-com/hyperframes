@@ -150,6 +150,21 @@ function continuesWord(previous: string, rawText: string, text: string): boolean
   );
 }
 
+/** Whether a spaced token starts the word that the next token finishes, as in ` "` + `hello`. */
+function opensNextWord(rawText: string, nextRawText: string): boolean {
+  const nextText = nextRawText.trim();
+  return (
+    rawText.startsWith(" ") &&
+    nextText !== "" &&
+    !TRAILING_PUNCTUATION.test(nextText) &&
+    continuesWord(rawText.trim(), nextRawText, nextText)
+  );
+}
+
+function isNonSpeechToken(text: string): boolean {
+  return !text || text.startsWith("[_") || text.startsWith("[BLANK");
+}
+
 function parseWhisperCpp(data: Record<string, unknown>): Word[] {
   const words: Word[] = [];
   const transcription = data.transcription as Array<{
@@ -160,13 +175,16 @@ function parseWhisperCpp(data: Record<string, unknown>): Word[] {
   }>;
 
   for (const seg of transcription ?? []) {
-    for (const token of seg.tokens ?? []) {
+    const tokens = (seg.tokens ?? []).filter((t) => !isNonSpeechToken((t.text ?? "").trim()));
+    for (const [index, token] of tokens.entries()) {
       const rawText = token.text ?? "";
       const text = rawText.trim();
-      if (!text || text.startsWith("[_") || text.startsWith("[BLANK")) continue;
-
       const lastWord = words[words.length - 1];
-      if (lastWord && continuesWord(lastWord.text, rawText, text)) {
+      if (
+        lastWord &&
+        !opensNextWord(rawText, tokens[index + 1]?.text ?? "") &&
+        continuesWord(lastWord.text, rawText, text)
+      ) {
         lastWord.text += text;
         lastWord.end = round3((token.offsets?.to ?? 0) / 1000);
         continue;
