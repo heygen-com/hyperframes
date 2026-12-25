@@ -151,6 +151,20 @@ describe("media currentTime writers", () => {
     expect(direct).toEqual([]);
   });
 
+  // The page's is for "may the film run on" alone: a page can say 1 to hold the film for a clip. Loading, seeking
+  // and drawing go by the browser's.
+  it("read a clip's readyState as the browser's or as the page's, by name", () => {
+    const direct = sources(join(packages, "core/src/runtime"))
+      .filter((file) => basename(file) !== "mediaClock.ts")
+      .flatMap((file) =>
+        readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => /(?<!\b(document|doc))\??\.readyState\b/.test(line))
+          .map((line) => `${relative(packages, file)}: ${line.trim()}`),
+      );
+    expect(direct).toEqual([]);
+  });
+
   it("play the film's videos through playInPage", () => {
     const playsOnlyAudioOrVideosItMadeInline = [
       "mediaClock.ts",

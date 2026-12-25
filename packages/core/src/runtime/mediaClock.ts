@@ -37,7 +37,9 @@ const readyStateBeforeThePageRedefinesIt =
     ? undefined
     : Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "readyState")?.get;
 
-export const browserReadyState = (el: HTMLMediaElement): number =>
+export const pageReadyState = (el: Pick<HTMLMediaElement, "readyState">): number => el.readyState;
+
+export const browserReadyState = (el: Pick<HTMLMediaElement, "readyState">): number =>
   readyStateBeforeThePageRedefinesIt?.call(el) ?? el.readyState;
 
 export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
