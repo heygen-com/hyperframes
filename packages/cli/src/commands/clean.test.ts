@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -131,6 +132,20 @@ describe("cleanLeftovers", () => {
   });
 
   // fails without the fix: a plain clean swept temp, debug renders and every known project.
+  it("removes the half film a killed render was copying out, and only counts it in a dry run", async () => {
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const staging = plant(renders, ".half.hf-transaction-Hh12Qa", dead);
+    const half = join(renders, "half.mp4");
+    writeFileSync(half, "half");
+    const { dev, ino } = statSync(half, { bigint: true });
+    const note = { name: "half.mp4", bytes: 1000, file: `${dev}:${ino}` };
+    writeFileSync(join(staging, "copying-out.json"), JSON.stringify(note));
+    await run({ dryRun: true });
+    expect([existsSync(half), existsSync(staging)]).toEqual([true, true]);
+    await run();
+    expect([existsSync(half), existsSync(staging)]).toEqual([false, false]);
+  });
+
   it("touches only the project by default, and labels what --global adds", async () => {
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     const own = plant(renders, `work-${JOB}-Pr0000`, dead);

@@ -8,7 +8,6 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
@@ -16,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import { ownerRecordState, processOwnerRecord, type OwnerRecord } from "@hyperframes/engine";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
-import { dropHalfCopy } from "./refusedRename.js";
+import { removeTransactionDirectory } from "./refusedRename.js";
 
 const OWNER_FILE = "owner.json";
 const OWNER_RECORD_MAX_BYTES = 64 * 1024;
@@ -117,8 +116,7 @@ export function reclaimAbandonedRenderDirs(
 ): void {
   for (const dir of listAbandonedRenderDirs(parent, options)) {
     try {
-      dropHalfCopy(dir);
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      removeTransactionDirectory(dir);
     } catch {
       // Reclaiming a dead render's dir is best-effort; it must never fail the render that found it.
     }

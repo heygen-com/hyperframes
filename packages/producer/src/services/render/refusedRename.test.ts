@@ -1,19 +1,21 @@
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactTransaction } from "./artifactTransaction.js";
-import { COPYING_OUT, publishRefusedRename, type RefusedRenameOps } from "./refusedRename.js";
+import { publishRefusedRename, type RefusedRenameOps } from "./refusedRename.js";
 import { reclaimAbandonedRenderDirs } from "./renderDirOwner.js";
 
 // Windows' refusal, on every platform the tests run on.
@@ -53,7 +55,7 @@ const noLinks = { link: () => Promise.reject(failing("EPERM")) };
 
 describe("a finished film whose last rename Windows refuses", () => {
   it.each([
-    ["by a hard link", {}],
+    ["by a hard link", { append: () => Promise.reject(new Error("copied, not linked")) }],
     ["by a copy where links are refused too", noLinks],
   ])("reaches its final name %s", async (_, ops) => {
     await refused(ops).commit();
@@ -110,36 +112,91 @@ describe("a finished film whose last rename Windows refuses", () => {
     expect(existsSync(final)).toBe(false);
   });
 
-  it("a render killed during the copy: the next one removes its half film", async () => {
-    const script = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__/copyThenHang.ts");
-    const child = spawn(process.execPath, ["--import", "tsx", script, final], {
-      stdio: ["ignore", "pipe", "inherit"],
+  it.each([
+    ["the copy fails", failing("ENOSPC"), undefined],
+    ["the person cancels", undefined, new Error("cancelled by the person")],
+  ])("keeps another render's film that took the name when %s", async (_, failure, cancelled) => {
+    const cancel = new AbortController();
+    const transaction = refused({
+      ...noLinks,
+      append: async (target, chunk) => {
+        await target.writeFile(chunk);
+        writeFileSync(join(dir, "other"), "another render's film");
+        renameSync(join(dir, "other"), final);
+        if (failure) throw failure;
+        cancel.abort(cancelled);
+      },
     });
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    await new Promise((resolve) => child.stdout.once("data", resolve));
-    child.kill("SIGKILL");
-    await exited;
-    const half = statSync(final).size;
-    expect(half).toBeGreaterThan(0);
-    expect(readdirSync(dir)).toHaveLength(2);
+    await expect(transaction.commit(cancel.signal)).rejects.toBe(failure ?? cancelled);
+    transaction.rollback();
+    expect(readFileSync(final, "utf8")).toBe("another render's film");
+  });
 
+  it("a half film whose removal is refused: the first error stands and the next render removes it", async () => {
+    const transaction = refused({
+      ...noLinks,
+      append: async (target, chunk) => {
+        await target.writeFile(chunk);
+        chmodSync(dir, 0o555);
+        throw failing("ENOSPC");
+      },
+    });
+    await expect(transaction.commit()).rejects.toThrow("ENOSPC");
+    transaction.rollback();
+    chmodSync(dir, 0o755);
+    expect(statSync(final).size).toBe(0);
+    endOwner(dirname(transaction.stagingPath));
     reclaimAbandonedRenderDirs(dir);
     expect(readdirSync(dir)).toEqual([]);
   });
 
-  it("keeps a different film that took the name after a killed render", () => {
-    const transaction = refused();
-    const staging = dirname(transaction.stagingPath);
-    writeFileSync(join(staging, COPYING_OUT), JSON.stringify({ name: basename(final) }));
-    writeFileSync(join(staging, "owner.json"), JSON.stringify(goneOwner(staging)));
-    writeFileSync(final, "another film, shorter than the drawn one");
+  it("a whole film counts as saved when its note cannot be removed", async () => {
+    const transaction = refused({
+      ...noLinks,
+      append: async (target, chunk) => {
+        await target.writeFile(chunk);
+        chmodSync(dirname(transaction.stagingPath), 0o555);
+      },
+    });
+    await transaction.commit();
+    chmodSync(dirname(transaction.stagingPath), 0o755);
+    endOwner(dirname(transaction.stagingPath));
+    reclaimAbandonedRenderDirs(dir);
+    expect(readdirSync(dir)).toEqual(["film.mp4"]);
+    expect(readFileSync(final).equals(FILM)).toBe(true);
+  });
+
+  it("a render killed during the copy: the next one removes its half film", async () => {
+    await killedDuringCopy(final);
+    expect(statSync(final).size).toBeGreaterThan(0);
+    expect(readdirSync(dir)).toHaveLength(2);
+    reclaimAbandonedRenderDirs(dir);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("keeps a different film that took the name after a killed render", async () => {
+    await killedDuringCopy(final);
+    writeFileSync(join(dir, "other"), "another film, shorter than the drawn one");
+    renameSync(join(dir, "other"), final);
     reclaimAbandonedRenderDirs(dir);
     expect(readdirSync(dir)).toEqual(["film.mp4"]);
   });
 });
 
-/** The directory's own owner record, for a process that has ended. */
-function goneOwner(staging: string): object {
-  const owner = JSON.parse(readFileSync(join(staging, "owner.json"), "utf8")) as { pid: number };
-  return { ...owner, pid: 2 ** 22 + 12345 };
+async function killedDuringCopy(film: string): Promise<void> {
+  const script = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__/copyThenHang.ts");
+  const child = spawn(process.execPath, ["--import", "tsx", script, film], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  await new Promise((resolve) => child.stdout.once("data", resolve));
+  child.kill("SIGKILL");
+  await exited;
+}
+
+/** Makes the directory's own owner record name a process that has ended. */
+function endOwner(staging: string): void {
+  const path = join(staging, "owner.json");
+  const owner = JSON.parse(readFileSync(path, "utf8")) as { pid: number };
+  writeFileSync(path, JSON.stringify({ ...owner, pid: 2 ** 22 + 12345 }));
 }

@@ -16,7 +16,7 @@ import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
-import { publishRefusedRename } from "./refusedRename.js";
+import { publishRefusedRename, removeTransactionDirectory } from "./refusedRename.js";
 import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
 
 export type ArtifactKind = "file" | "directory";
@@ -570,7 +570,9 @@ export class ArtifactTransaction {
 
   private cleanupTransactionDirectory(): void {
     try {
-      this.fileSystem.rmSync(this.transactionDirectory, { recursive: true, force: true });
+      removeTransactionDirectory(this.transactionDirectory, (path) =>
+        this.fileSystem.rmSync(path, { recursive: true, force: true }),
+      );
     } catch {
       // Never turn a successfully published artifact into a failed render just
       // because best-effort cleanup of its private transaction directory failed.

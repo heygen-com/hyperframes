@@ -1,20 +1,11 @@
-import {
-  closeSync,
-  openSync,
-  readFileSync,
-  readSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { link, open, rm, stat, type FileHandle } from "node:fs/promises";
+import { lstatSync, readFileSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
+import { link, open, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 
-/** In a transaction directory while its film is copied out: the name it is copied to. */
-export const COPYING_OUT = "copying-out.json";
+/** In a transaction directory while its film is copied out: which file it is copied to. */
+const COPYING_OUT = "copying-out.json";
 const CHUNK_BYTES = 4 * 1024 * 1024;
-const COMPARED_BYTES = 64 * 1024;
 
 export interface RefusedRenameOps {
   link(from: string, to: string): Promise<void>;
@@ -52,26 +43,32 @@ async function copyOut(
   ops: RefusedRenameOps,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const note = toWin32LongPath(join(dirname(from), COPYING_OUT));
-  // Before the file exists, so the next render always knows a killed one's half film (dropHalfCopy).
-  writeFileSync(note, JSON.stringify({ name: basename(to) }));
   const target = await open(toWin32LongPath(to), "wx");
   try {
-    try {
-      await appendAll(from, target, ops, signal);
-      await target.sync();
-    } finally {
-      await target.close();
-    }
-    const drawn = await stat(toWin32LongPath(from));
-    const copied = await stat(toWin32LongPath(to));
-    if (drawn.size !== copied.size)
-      throw new Error(`The copied film has ${copied.size} of ${drawn.size} bytes.`);
+    const { size: bytes } = await stat(toWin32LongPath(from));
+    noteCopy(from, to, bytes, await target.stat({ bigint: true }));
+    await appendAll(from, target, ops, signal);
+    await target.sync();
+    const copied = await target.stat();
+    if (copied.size !== bytes)
+      throw new Error(`The copied film has ${copied.size} of ${bytes} bytes.`);
   } catch (error) {
-    await rm(toWin32LongPath(to), { force: true, maxRetries: 3, retryDelay: 100 });
+    // Through our own handle, so a film that took the name meanwhile is never the one emptied.
+    await target.truncate(0).catch(() => {});
+    await target.close().catch(() => {});
+    try {
+      dropHalfCopy(dirname(from));
+    } catch {
+      // Refused for now: the note stays, and removeTransactionDirectory asks again.
+    }
     throw error;
   }
-  rmSync(note, { force: true });
+  await target.close();
+  try {
+    rmSync(toWin32LongPath(join(dirname(from), COPYING_OUT)), { force: true });
+  } catch {
+    // The film is out whole; its note goes with the transaction directory.
+  }
 }
 
 async function appendAll(
@@ -94,37 +91,38 @@ async function appendAll(
   }
 }
 
-/** Removes the half film a killed render left under its final name: only a file that is the start of the drawn one. */
-export function dropHalfCopy(transactionDirectory: string): void {
+/** Which file is ours: by its identity on the disk, since another film can take the name. */
+function noteCopy(from: string, to: string, bytes: number, file: BigIntStats): void {
+  const note = { name: basename(to), bytes, file: identityOf(file) };
+  writeFileSync(toWin32LongPath(join(dirname(from), COPYING_OUT)), JSON.stringify(note));
+}
+
+const identityOf = ({ dev, ino }: BigIntStats): string => `${dev}:${ino}`;
+
+function readNote(directory: string): { name: string; bytes: number; file: string } | undefined {
   try {
-    const { name } = JSON.parse(
-      readFileSync(toWin32LongPath(join(transactionDirectory, COPYING_OUT)), "utf-8"),
-    ) as { name?: unknown };
-    if (typeof name !== "string" || name !== basename(name)) return;
-    const half = join(dirname(transactionDirectory), name);
-    if (isStartOf(half, join(transactionDirectory, name)))
-      rmSync(toWin32LongPath(half), { force: true });
+    return JSON.parse(readFileSync(toWin32LongPath(join(directory, COPYING_OUT)), "utf-8"));
   } catch {
-    // No copy was under way, or a file is gone: nothing to take back.
+    return undefined; // no copy was begun, or it was killed before a byte was out
   }
 }
 
-function isStartOf(half: string, whole: string): boolean {
-  const size = statSync(toWin32LongPath(half)).size;
-  if (size >= statSync(toWin32LongPath(whole)).size) return false;
-  return [0, Math.max(0, size - COMPARED_BYTES)].every((at) => {
-    const length = Math.min(COMPARED_BYTES, size - at);
-    return bytesAt(half, at, length).equals(bytesAt(whole, at, length));
-  });
+/** Removes the half film a stopped copy left under its final name. Throws when that is refused. */
+function dropHalfCopy(directory: string): void {
+  const note = readNote(directory);
+  if (!note) return;
+  const path = toWin32LongPath(join(dirname(directory), basename(note.name)));
+  const there = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!there || identityOf(there) !== note.file || Number(there.size) >= note.bytes) return;
+  rmSync(path, { force: true, maxRetries: 3, retryDelay: 100 });
 }
 
-function bytesAt(path: string, position: number, length: number): Buffer {
-  const fd = openSync(toWin32LongPath(path), "r");
-  try {
-    const bytes = Buffer.alloc(length);
-    readSync(fd, bytes, 0, length, position);
-    return bytes;
-  } finally {
-    closeSync(fd);
-  }
+/** Removes a render's private directory, its half film first: without the note there nothing could tell it is one. */
+export function removeTransactionDirectory(
+  directory: string,
+  remove: (path: string) => void = (path) =>
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
+): void {
+  dropHalfCopy(directory);
+  remove(directory);
 }
