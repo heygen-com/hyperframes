@@ -500,8 +500,7 @@ export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number, fps?:
   // An end written with six decimals is a hair off the frame grid; a seek stops on the grid, Play on the end.
   const end = fps ? Math.min(clip.end, exportClipWindow(clip.start, clip.end, fps).end) : clip.end;
   const atItsEnd = timeSeconds >= end || sameInstant(timeSeconds, end);
-  if (!atItsEnd || clip.loop || clip.el.tagName !== "VIDEO")
-    return mediaSourceTimeAt(clip, timeSeconds);
+  if (!atItsEnd || clip.el.tagName !== "VIDEO") return mediaSourceTimeAt(clip, timeSeconds);
   const lastFrameAt = fps
     ? (durationToFrameCount(clip.end, fps) - 1) / fps
     : clip.end - JUST_BEFORE_OUT_POINT_SECONDS;
@@ -726,7 +725,7 @@ export function syncRuntimeMedia(params: {
     // A video that runs to the composition end stays the visible frame at and past it, so it
     // is held on the frame it shows at its own end rather than left on a stale one.
     const isTerminalVideo =
-      isNonLoopVideo &&
+      el.tagName === "VIDEO" &&
       !inWindow &&
       (params.timeSeconds >= clip.end || sameInstant(params.timeSeconds, clip.end)) &&
       isClipOnScreenAt(

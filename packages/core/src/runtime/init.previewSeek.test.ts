@@ -2085,6 +2085,13 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(pictureOf(old)).toBe(true);
     next.presentAt(0);
     next.video.dispatchEvent(new Event("loadeddata"));
+    expect(
+      next.seeks.at(-1),
+      "one seek, so Safari never shows its first picture again",
+    ).toBeLessThan(0.001);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pictureOf(old), "the seek has not landed").toBe(true);
+    next.land();
     await vi.advanceTimersByTimeAsync(249);
     expect(pictureOf(old)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);

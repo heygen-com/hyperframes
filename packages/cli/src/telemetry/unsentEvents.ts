@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { hyperframesConfigDir } from "../utils/configDir.js";
 
 const MOST_FILES = 20;
+const KEPT_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 const folder = () => hyperframesConfigDir("unsent-events");
 
 function unlessRefused<T>(work: () => T): T | undefined {
@@ -15,13 +16,14 @@ function unlessRefused<T>(work: () => T): T | undefined {
   }
 }
 
-/** Batches earlier commands could not send, oldest first. */
+/** Batches earlier commands could not send, oldest first; one older than a week is deleted instead. */
 export function unsentBatches(): string[] {
   const names = unlessRefused(() => readdirSync(folder())) ?? [];
-  return names
-    .filter((name) => name.endsWith(".json"))
-    .sort()
-    .map((name) => join(folder(), name));
+  const isOldOrMisdated = (name: string) =>
+    Math.abs(Date.now() - Number.parseInt(name, 10)) > KEPT_FOR_MS && /\.json(\.part)?$/.test(name);
+  for (const name of names.filter(isOldOrMisdated)) forgetBatch(join(folder(), name));
+  const batches = names.filter((name) => name.endsWith(".json") && !isOldOrMisdated(name)).sort();
+  return batches.map((name) => join(folder(), name));
 }
 
 export const readBatch = (file: string): string | undefined =>
