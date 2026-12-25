@@ -22,7 +22,6 @@ export type CopyWait = {
 
 export type CopyWaitNow = { playing: boolean; moved: boolean; time: number };
 
-/** Where the film is, and whether the reloaded preview still stands somewhere else. */
 export function copyWaitNow(playing: boolean, time: number, shadowTime: number): CopyWaitNow {
   return { playing, moved: Math.abs(time - shadowTime) > MORE_THAN_ONE_FRAME_SECONDS, time };
 }
