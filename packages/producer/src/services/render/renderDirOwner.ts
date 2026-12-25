@@ -110,10 +110,7 @@ export function listAbandonedRenderDirs(
     .filter((dir) => isAbandoned(dir, options.ownerlessIdleMs, now));
 }
 
-/**
- * Removes a render's private directory: its half film outside first, since the proof that it is one lies in here, and
- * the owner record last, since a directory without one is never reclaimed when Windows refuses the rest.
- */
+/** Half film outside first: the drawn one in here proves it. Owner record last: no reclaim without it. */
 export function removeTransactionDirectory(
   directory: string,
   remove: (path: string) => void = (path) =>
