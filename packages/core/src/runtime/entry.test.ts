@@ -1535,6 +1535,17 @@ describe("runtime entry", () => {
       expect(armed(...clips)).toEqual([false, false, true]);
     });
 
+    it("a Studio preview in Safari loads nothing from the start of the film at its end", async () => {
+      inPlayerFrame("safari");
+      const clips = ownFiles("0", "10", "20");
+      document.querySelector("[data-composition-id]")!.setAttribute("data-duration", "21.5");
+      servePreview();
+      await evaluateRuntime();
+      window.__player?.seek(21.5);
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(clips[0]!, clips[1]!)).toEqual([false, false]);
+    });
+
     it("in the player the clip already running where a range starts comes next at its end", async () => {
       const clips = ownFiles("0", "3", "9");
       clips.forEach((clip, i) => clip.setAttribute("data-duration", ["3", "4", "11"][i]!));

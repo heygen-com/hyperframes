@@ -3368,8 +3368,8 @@ export function initSandboxRuntimeModular(): void {
   };
   const nextTakeClips = (time: number): Set<HTMLMediaElement> => {
     // Play goes back to the start from the end, so the start comes next there.
-    const atEnd = clock.getStopTime() > clock.getPlayStart() && time >= clock.getStopTime();
     const playStart = clock.getPlayStart();
+    const atEnd = !studioPreview && clock.getStopTime() > playStart && time >= clock.getStopTime();
     const t = atEnd ? playStart - 0.001 : time;
     const { playbackRate: rate } = state;
     const key = `${t}:${rate}:${metadataBoundMedia.size}:${compositionTimingRevision}`;
