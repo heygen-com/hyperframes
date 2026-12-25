@@ -17,6 +17,9 @@ on:
       - "v*-*"
 
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   # Every package a release publishes; the publish job orders uploads by their dependencies. The CLI is packed from
   # @hyperframes/cli and published as the unscoped "hyperframes" package.
   NPM_PACKAGES: >-

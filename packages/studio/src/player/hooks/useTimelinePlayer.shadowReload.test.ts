@@ -404,9 +404,9 @@ describe("shadow reload readiness and failure", () => {
   });
 
   it.each([
-    ["the playhead moved", { time: 7, isPlaying: false }],
-    ["the film plays", { time: 0, isPlaying: true }],
-  ])("waits for every clip's copy when %s while the shadow loaded", async (_name, now) => {
+    ["every clip's copy when the film plays", { time: 0, isPlaying: true }, true],
+    ["the copies shown where the playhead went", { time: 7, isPlaying: false }, false],
+  ])("waits for %s while the shadow loaded", async (_name, now, offScreenCopies) => {
     const { getApi, live, liveAdapter, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let painted = () => {};
@@ -423,10 +423,78 @@ describe("shadow reload readiness and failure", () => {
     await act(async () => painted());
     act(() => getApi().onShadowReadyChange(gen, true));
     expect(getApi().iframeRef.current).toBe(live);
-    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies: true }]]);
+    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies }]]);
+    expect(shadow.adapter.getTime()).toBe(now.time);
 
     await act(async () => painted());
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it.each([
+    ["play started", { time: 7, isPlaying: true }],
+    ["the playhead moved again", { time: 12, isPlaying: false }],
+  ])("waits once more, for every copy, when %s during that wait", async (_name, next) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    liveAdapter.seek(7);
+    await act(async () => painted());
+    liveAdapter.seek(next.time);
+    act(() => usePlayerStore.setState({ isPlaying: next.isPlaying }));
+
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(live);
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: true });
+
+    liveAdapter.seek(next.time + 1);
+    await act(async () => painted());
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(next.time + 1);
+    unmount(root);
+  });
+
+  it("promotes when the live playhead is past the edited film's end", async () => {
+    const { getApi, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const seek = shadow.adapter.seek;
+    shadow.adapter.seek = vi.fn((time: number) => seek(Math.min(time, 10)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: async () => {} });
+    liveAdapter.seek(12);
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it("leaves the shadow where it was restored when the live page is gone", async () => {
+    usePlayerStore.setState({ currentTime: 7 });
+    const { getApi, live, liveAdapter, root } = beginReload();
+    liveAdapter.seek(7);
+    act(() => getApi().refreshPlayer());
+    const gen = getApi().previewSlots.find((s) => s.role === "shadow")!.gen;
+    const shadow = makeShadowWithSpies();
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: async () => {} });
+    Object.assign(live.contentWindow!, { __player: undefined });
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(7);
     unmount(root);
   });
 
