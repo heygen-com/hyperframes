@@ -19,11 +19,10 @@ function unlessRefused<T>(work: () => T): T | undefined {
 /** Batches earlier commands could not send, oldest first; one older than a week is deleted instead. */
 export function unsentBatches(): string[] {
   const names = unlessRefused(() => readdirSync(folder())) ?? [];
-  // A name from the future was written under a wrong clock and would never grow old.
-  const isOld = (name: string) =>
+  const isOldOrMisdated = (name: string) =>
     Math.abs(Date.now() - Number.parseInt(name, 10)) > KEPT_FOR_MS && /\.json(\.part)?$/.test(name);
-  for (const name of names.filter(isOld)) forgetBatch(join(folder(), name));
-  const batches = names.filter((name) => name.endsWith(".json") && !isOld(name)).sort();
+  for (const name of names.filter(isOldOrMisdated)) forgetBatch(join(folder(), name));
+  const batches = names.filter((name) => name.endsWith(".json") && !isOldOrMisdated(name)).sort();
   return batches.map((name) => join(folder(), name));
 }
 
