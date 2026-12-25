@@ -178,8 +178,13 @@ describe("useTimelineFocusCoordinator", () => {
     await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
     const row = document.activeElement as HTMLElement;
     expect([row.dataset.timelineFocusId, row.style.outlineStyle]).toEqual([rowId, "none"]);
+    const key = (name: string) =>
+      act(() => void row.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })));
+    key(" ");
+    expect(row.style.outlineStyle, "Space plays: no frame then either").toBe("none");
+    key("ArrowDown");
+    expect(row.style.outlineStyle, "a person at the keys sees where they are").toBe("");
     act(() => row.blur());
-    expect(row.style.outlineStyle).toBe("");
 
     await act(async () => usePlayerStore.getState().requestTimelineFocus(rowId));
     expect(document.activeElement).toBe(row);
@@ -205,6 +210,36 @@ describe("useTimelineFocusCoordinator", () => {
 
     await act(async () => usePlayerStore.getState().requestTimelineFocus(rowId));
     expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(rowId);
+  });
+
+  // fails without the fix: the clip an undo brought back took the keyboard once its neighbour went.
+  it("leaves it there too when the clip comes back and its neighbour goes", async () => {
+    const other = timelineClipFocusId("other");
+    const items = rows[0]!.items;
+    const both = [
+      { ...rows[0]!, items: [{ ...items[0]!, id: other, elementId: "other" }, ...items] },
+    ];
+    const onlyOther = [{ ...rows[0]!, items: [both[0]!.items[0]!] }];
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness logicalRows={both} mountedId={clipId} />));
+    await act(async () => root.render(<Harness logicalRows={onlyOther} mountedId={other} />));
+    expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(other);
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    await act(async () => root.render(<Harness logicalRows={both} mountedId={other} />));
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("takes no focus after the person left a field for nothing", async () => {
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    act(() => box.blur());
+    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+    await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("moves focus to the next surviving row when both a clip and its parent track disappear", async () => {

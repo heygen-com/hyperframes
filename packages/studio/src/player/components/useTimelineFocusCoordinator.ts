@@ -5,6 +5,7 @@ import type { TimelineFocusRequest } from "../store/timelineFocusState";
 import type { TimelineRowGeometry } from "./timelineLayout";
 import { CLIP_Y, RULER_H } from "./timelineLayout";
 import {
+  isTimelineNavigationKey,
   locateTimelineLogicalTarget,
   resolveTimelineFocusFallback,
   type TimelineLogicalRow,
@@ -49,9 +50,35 @@ function isCurrentRequest(
   );
 }
 
-/** Whether the person's focus is on something that is still there: a removed element leaves it on the body. */
-function focusIsHeld({ activeElement, body }: Document): boolean {
-  return activeElement !== null && activeElement !== body;
+/** Whether the person last put the focus outside the timeline: removing a focused element says nothing. */
+function useFocusedElsewhere(scrollRef: RefObject<HTMLDivElement | null>): RefObject<boolean> {
+  const elsewhereRef = useRef(false);
+  useEffect(() => {
+    const onFocusIn = ({ target }: FocusEvent) => {
+      elsewhereRef.current = !scrollRef.current?.contains(target as Node);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, [scrollRef]);
+  return elsewhereRef;
+}
+
+const focusIsOnNothing = () =>
+  document.activeElement === null || document.activeElement === document.body;
+
+/** A row nobody moved to takes the keys without a ring around its whole width, until a key moves or opens it. */
+function hideRingUntilUsed(row: HTMLElement): void {
+  row.style.outlineStyle = "none";
+  const used = new AbortController();
+  const show = () => {
+    row.style.outlineStyle = "";
+    used.abort();
+  };
+  const onKeyDown = ({ key }: KeyboardEvent) => {
+    if (isTimelineNavigationKey(key) || key === "Enter") show();
+  };
+  row.addEventListener("keydown", onKeyDown, { signal: used.signal });
+  row.addEventListener("blur", show, { signal: used.signal });
 }
 
 function focusElement(container: HTMLDivElement, targetId: string, quietly: boolean): boolean {
@@ -68,16 +95,10 @@ function focusElement(container: HTMLDivElement, targetId: string, quietly: bool
     return false;
   }
   // The reveal highlight is intentionally one-shot; ordinary refocus uses the standard focus ring.
-  // A row nobody moved to takes the keys without a ring around its whole width, until the focus moves on.
-  if (quietly) target.style.outlineStyle = "none";
-  target.addEventListener(
-    "blur",
-    () => {
-      target.removeAttribute("data-reveal-highlight");
-      target.style.outlineStyle = "";
-    },
-    { once: true },
-  );
+  target.addEventListener("blur", () => target.removeAttribute("data-reveal-highlight"), {
+    once: true,
+  });
+  if (quietly) hideRingUntilUsed(target);
   return true;
 }
 
@@ -167,6 +188,7 @@ export function useTimelineFocusCoordinator({
   const request = usePlayerStore((state) => state.timelineFocus);
   const previousRowsRef = useRef(logicalRows);
   const resolvedRef = useRef<{ nonce: number; id: string } | null>(null);
+  const elsewhereRef = useFocusedElsewhere(scrollRef);
   const appliedRef = useRef<{ nonce: number; id: string } | null>(null);
   const unresolvedFocusAttemptsRef = useRef<RetryBudgetState<number>>({ id: -1, count: 0 });
   const resolution = useMemo<ResolvedFocus | null>(() => {
@@ -235,9 +257,11 @@ export function useTimelineFocusCoordinator({
     }
     const container = scrollRef.current;
     if (!container) return;
-    // The focused target went away: its stand-in takes a focus left on nothing, never one the person has put elsewhere.
-    const standIn = resolution.target.id !== request.id;
-    if (standIn && focusIsHeld(container.ownerDocument)) {
+    // The focused target went away: its stand-in takes the focus left on nothing, never one put elsewhere.
+    // An applied request that lands on its own target again is a stand-in too: undo brought that clip back.
+    const standIn =
+      appliedRef.current?.nonce === request.nonce || resolution.target.id !== request.id;
+    if (standIn && (elsewhereRef.current || !focusIsOnNothing())) {
       appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
       return;
     }
@@ -262,6 +286,7 @@ export function useTimelineFocusCoordinator({
     allowHorizontal,
     contentOrigin,
     elements,
+    elsewhereRef,
     lastScrollLeftRef,
     pixelsPerSecond,
     projectId,
