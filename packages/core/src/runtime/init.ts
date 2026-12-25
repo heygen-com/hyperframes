@@ -4601,7 +4601,8 @@ export function initSandboxRuntimeModular(): void {
   };
   const needsCopySoon = (video: HTMLVideoElement) =>
     needsCopy(video) ||
-    (approachingMedia.has(video) && preloadStart(video) <= state.currentTime + LOOKAHEAD_SECONDS);
+    ((approachingMedia.has(video) || waitingForSlot.has(video)) &&
+      preloadStart(video) <= state.currentTime + LOOKAHEAD_SECONDS);
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
     const root = resolveRootCompositionElement();

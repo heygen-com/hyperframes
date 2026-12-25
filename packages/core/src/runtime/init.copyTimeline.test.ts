@@ -91,6 +91,46 @@ it.each([
   expect(shown).toHaveBeenCalledOnce();
 });
 
+it("a film that plays waits for the copies of all clips due soon, those in line to load too", async () => {
+  resetRuntimeFixtureDom();
+  const { initSandboxRuntimeModular } = await import("./init");
+  const { setProxyDisplayScale, swapToProxy } = await import("./mediaProxy");
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", async () => new Response("copy", { status: 206 }));
+  const cuts = [2, 2.2, 2.4, 2.6, 2.8].map(
+    (start, i) =>
+      `<video id="cut${i}" src="/cut${i}.mp4" preload="none" data-start="${start}" data-duration="0.2" data-track-index="0" muted></video>`,
+  );
+  document.body.innerHTML = `<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10">${cuts.join("")}</div>`;
+  const videos = [...document.querySelectorAll("video")];
+  for (const video of videos) {
+    video.load = vi.fn();
+    video.pause = vi.fn();
+    vi.spyOn(video, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 180));
+  }
+  window.__timelines = { main: createMockTimeline(10) };
+  vi.spyOn(window.parent, "postMessage").mockImplementation(() => {});
+  initSandboxRuntimeModular();
+  setProxyDisplayScale(1);
+  for (const video of videos)
+    swapToProxy(video, null, "light", { width: 1920, height: 1080, bitDepth: 8, bitrate: 1000000 });
+  await vi.advanceTimersByTimeAsync(500);
+  window.__player!.seek(1.5);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(videos.filter((video) => video.preload === "none")).toHaveLength(2);
+
+  const shown = vi.fn();
+  void window.__hfWaitForSeekCompletion!({ offScreenCopies: "due" }).then(shown);
+  for (const video of videos) {
+    await vi.advanceTimersByTimeAsync(50);
+    expect(shown).not.toHaveBeenCalled();
+    Object.defineProperty(video, "readyState", { value: 2, configurable: true });
+    video.dispatchEvent(new Event("loadeddata"));
+  }
+  await vi.advanceTimersByTimeAsync(50);
+  expect(shown).toHaveBeenCalledOnce();
+});
+
 it("a refreshed preview waits until the copy of a clip off screen is served", async () => {
   const { video } = await preview(false);
   const refreshed = vi.fn();

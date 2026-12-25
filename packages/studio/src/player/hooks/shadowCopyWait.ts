@@ -9,22 +9,30 @@ export type CopyWait = {
   settled: boolean;
   copies: OffScreenCopies;
   again: boolean;
+  playing: boolean;
   time: number;
 };
 
-/** Which copies a reloaded preview still waits for before it is shown at `time`; null when it can be shown. While the
- * film plays: those due soon, then, where it has got to since, the picture on screen. */
+function nextWhilePaused(last: CopyWait | null, time: number): OffScreenCopies | null {
+  if (last?.copies !== false) return false;
+  if (Math.abs(time - last.time) <= MORE_THAN_ONE_FRAME_SECONDS) return null;
+  return !last.playing;
+}
+
+/** Those due soon, then the picture on screen where the film has got to since. */
+function nextWhilePlaying(last: CopyWait | null, time: number): OffScreenCopies | null {
+  if (!last || (last.copies === false && !last.again)) return "due";
+  const since = time - last.time;
+  const playedOn = since > -MORE_THAN_ONE_FRAME_SECONDS && since < DUE_WAIT_HOLDS_SECONDS;
+  if (last.copies === "due") return last.again || playedOn ? false : "due";
+  return playedOn ? null : true;
+}
+
+/** Which copies a reloaded preview still waits for before it is shown at `time`; null when it can be shown. */
 export function nextCopyWait(
   last: CopyWait | null,
   now: { playing: boolean; moved: boolean; time: number },
 ): OffScreenCopies | null {
-  if ((!now.playing && !now.moved) || last?.copies === true) return null;
-  const since = now.time - (last?.time ?? 0);
-  if (!now.playing) {
-    if (last?.copies !== false) return false;
-    return Math.abs(since) <= MORE_THAN_ONE_FRAME_SECONDS ? null : true;
-  }
-  if (last?.copies === "due")
-    return last.again || (since >= 0 && since < DUE_WAIT_HOLDS_SECONDS) ? false : "due";
-  return last?.again ? null : "due";
+  if (last?.copies === true || !(now.playing || now.moved)) return null;
+  return now.playing ? nextWhilePlaying(last, now.time) : nextWhilePaused(last, now.time);
 }
