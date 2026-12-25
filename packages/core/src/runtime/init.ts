@@ -4093,7 +4093,10 @@ export function initSandboxRuntimeModular(): void {
         const forLoop = loadsAhead && dueAtLoopStart(rawNode, visibleAt);
         const decide = () =>
           preloadNearPlayhead(rawNode, isVisibleNow, stays, currentTime, forLoop);
-        const asksForTheLine = stays && !isVisibleNow && mediaNearPlayhead.get(rawNode) !== true;
+        const asksForTheLine =
+          (stays || armedBy.has(rawNode)) &&
+          !isVisibleNow &&
+          mediaNearPlayhead.get(rawNode) !== true;
         if (asksForTheLine && isChromium()) decideAfterThoseOnScreen.push(decide);
         else decide();
       }

@@ -1026,6 +1026,53 @@ describe("runtime entry", () => {
       expect(armed(later)).toEqual([true]);
     });
 
+    // fails without the fix: the next clip stands before the new one in the page and was decided first.
+    it("the next clip on a track waits for a clip that comes on screen in the same step", async () => {
+      spyLoad();
+      stubPlayback();
+      inPlayerFrame("chrome");
+      const clips = videos(mountRoot(), "0", "0", "60", "10", "35");
+      const [now, first, next, second] = clips;
+      for (const [i, clip] of clips.entries()) {
+        clip.setAttribute("src", `/clip-${i}.mp4`);
+        clip.dataset.duration = ["60", "10", "10", "20", "5"][i];
+        clip.dataset.trackIndex = clip === now || clip === next ? "0" : "1";
+      }
+      window.__timelines = { main: pausedTimeline(80) };
+      const nowArrives = downloading(now);
+      const firstArrives = downloading(first);
+      const secondArrives = downloading(second);
+      await evaluateRuntime();
+      window.__player?.play();
+      window.__player?.seek(0.1, { keepPlaying: true });
+      expect(armed(next)).toEqual([false]);
+      window.__player?.seek(9.9, { keepPlaying: true });
+      nowArrives(60);
+      firstArrives(10);
+      secondArrives(2);
+      window.__player?.seek(10.05, { keepPlaying: true });
+      window.__player?.seek(10.1, { keepPlaying: true });
+      expect(armed(next)).toEqual([false]);
+      secondArrives(20);
+      window.__player?.seek(10.2, { keepPlaying: true });
+      expect(armed(next)).toEqual([true]);
+    });
+
+    it("a clip on screen that starts its download late counts again", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { now, later } = await playingWithALaterCut();
+        setLoading(now, 0, HTMLMediaElement.NETWORK_IDLE);
+        vi.advanceTimersByTime(4001);
+        setLoading(now, 0, HTMLMediaElement.NETWORK_LOADING);
+        now.dispatchEvent(new Event("loadstart"));
+        window.__player?.seek(0.5, { keepPlaying: true });
+        expect(armed(later)).toEqual([false]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("a clip that speeds up counts with its whole ramp", async () => {
       const { now, later, arrives } = await playingWithALaterCut();
       now.setAttribute(
