@@ -97,7 +97,7 @@ async function walkOrder(seed: number) {
     goBack: () => history.restore(pick([START, ...history.list().map(({ id }) => id)]), PERSON),
     async byEntry() {
       const entry = pick(history.list());
-      const mode = pick([undefined, "just-this", "back-to-before"] as const);
+      const mode = pick([undefined, "just-this", "back-to-before", "keep-later-edits"] as const);
       if (entry) await history.undo(entry.id, { who: PERSON, ...(mode && { mode }) });
     },
   };

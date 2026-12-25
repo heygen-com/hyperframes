@@ -190,56 +190,83 @@ const isPutIn = (who: HistoryWho, file: HistoryFileChange): boolean =>
 export const isOnlyPutIn = ({ who, files }: Pick<HistoryEntry, "who" | "files">): boolean =>
   files.length > 0 && files.every((file) => isPutIn(who, file));
 
-export function pathsPutIn(entries: readonly HistoryEntry[]): Set<string> {
-  const paths = new Set<string>();
-  for (const entry of entries) {
+interface PutIn {
+  /** Which entry put it in or moved it here last. */
+  at: number;
+  movedFrom: readonly string[];
+}
+
+function putInBy(
+  { who, files }: HistoryEntry,
+  at: number,
+  file: HistoryFileChange,
+  known: ReadonlyMap<string, PutIn>,
+): PutIn | undefined {
+  const from = files.find((each) => each.after === null && each.before === file.after)?.path;
+  const source = from === undefined ? undefined : known.get(from);
+  if (!isPutIn(who, file) && !source) return undefined;
+  return { at, movedFrom: from === undefined ? [] : [from, ...(source?.movedFrom ?? [])] };
+}
+
+export function pathsPutIn(entries: readonly HistoryEntry[]): Map<string, PutIn> {
+  const paths = new Map<string, PutIn>();
+  for (const [at, entry] of entries.entries()) {
     if (entry.undoes || entry.restoredTo) continue;
-    for (const file of entry.files)
-      if (isPutIn(entry.who, file)) paths.add(file.path);
-      else if (file.before === null) paths.delete(file.path);
+    for (const file of entry.files.filter(({ before }) => before === null)) {
+      const putIn = putInBy(entry, at, file, paths);
+      if (putIn) paths.set(file.path, putIn);
+      else paths.delete(file.path);
+    }
   }
   return paths;
+}
+
+export const isDeletedBetween = (
+  entries: readonly HistoryEntry[],
+  path: string,
+  from: number,
+  to: number,
+): boolean =>
+  entries
+    .slice(from + 1, to + 1)
+    .some(
+      ({ files, undoes, restoredTo }) =>
+        !undoes && !restoredTo && files.some((f) => f.path === path && f.after === null),
+    );
+
+export function standingFiles(log: HistoryLog): Manifest {
+  const manifest = new Map(log.baseline);
+  for (const entry of log.entries) applyEntry(manifest, entry, "after");
+  return manifest;
 }
 
 /** Whether `entry` undid `step`, and not an undo; a step no longer kept is told by the entry's label. */
 export const isUndo = (entry: HistoryEntry, step: HistoryEntry | undefined): boolean =>
   entry.undoes !== undefined && (step ? !step.undoes : entry.label.startsWith("Undid: "));
 
-/** The step a chain of undos goes back to (undefined once folded away), and whether it is left undone. */
-export function undoneStep(
-  entry: HistoryEntry,
-  byId: ReadonlyMap<string, HistoryEntry>,
-): { step: HistoryEntry | undefined; isUndone: boolean } {
-  let isUndone = false;
-  let at = entry;
-  const seen = new Set<HistoryEntry>();
-  while (at.undoes !== undefined) {
-    const isDamagedLog = seen.has(at);
-    if (isDamagedLog) return { step: undefined, isUndone };
-    seen.add(at);
-    isUndone = !isUndone;
-    const step = byId.get(at.undoes);
-    if (!step) return { step, isUndone: at.label.startsWith("Undid: ") ? isUndone : !isUndone };
-    at = step;
-  }
-  return { step: at, isUndone };
-}
-
 /** Whether an undo, redo or restore in effect took out a file the folder does not hold: its only copy is here. */
 export function tookOnlyCopy(log: HistoryLog, among: (entry: HistoryEntry) => boolean): boolean {
   const undone = undoneIds(log.entries);
   const tookOut = log.entries.filter(
-    (entry) =>
-      among(entry) &&
-      !undone.has(entry.id) &&
-      (entry.restoredTo !== undefined || entry.undoes !== undefined),
+    (entry) => among(entry) && (entry.restoredTo !== undefined || entry.undoes !== undefined),
   );
   if (!tookOut.length) return false;
-  const inFolder = new Set(manifestAt(log, log.entries.at(-1)!.id)?.values());
-  return tookOut.some(({ files }) =>
+  const inFolder = new Set(standingFiles(log).values());
+  // An undo that kept later edits brought back only the paths it wrote.
+  const isBack = (id: string, path: string, before: string) =>
+    log.entries.some(
+      (entry) =>
+        entry.undoes === id &&
+        !undone.has(entry.id) &&
+        entry.files.some((f) => f.path === path && f.after === before),
+    );
+  return tookOut.some(({ id, files }) =>
     files.some(
       ({ path, before, after }) =>
-        before !== null && !inFolder.has(before) && (after === null || !WRITTEN_AS_TEXT.test(path)),
+        before !== null &&
+        !inFolder.has(before) &&
+        (after === null || !WRITTEN_AS_TEXT.test(path)) &&
+        !(undone.has(id) && isBack(id, path, before)),
     ),
   );
 }

@@ -418,3 +418,99 @@ test("footage copied in during an agent's turn goes with its undo, and its undo 
   await history.undo(undone.entry.id, { who: PERSON });
   expect(readFileSync(film.at("take.mp4"))).toEqual(take);
 });
+
+test("a file written under another name first is still there to redo after an undo and a reopen", async () => {
+  const film = project();
+  const history = await film.open();
+  const turn = await history.beginWindow(AGENT, "Turn");
+  const take = bytes();
+  writeFileSync(film.at("take.mp4.part"), take);
+  await history.claim(PERSON, "Nothing", []);
+  renameSync(film.at("take.mp4.part"), film.at("take.mp4"));
+  await turn.close();
+  await history.step("back", PERSON);
+  expect(film.names()).toEqual([]);
+  await history.close();
+  const again = await film.open();
+  onTestFinished(() => again.close());
+  expect((await again.step("forward", PERSON)).ok).toBe(true);
+  expect(readFileSync(film.at("take.mp4"))).toEqual(take);
+});
+
+test("over the budget, undoing a going back but keeping later edits keeps the copy it did not bring back", async () => {
+  const film = project();
+  const history = await film.open(1);
+  onTestFinished(() => history.close());
+  const take = bytes();
+  writeFileSync(film.at("take.mp4"), take);
+  writeFileSync(film.at("song.mp3"), bytes());
+  await history.claim(PERSON, "Added", ["take.mp4", "song.mp3"]);
+  await history.flush();
+  const back = await history.restore(START, PERSON);
+  await importTake(film, history);
+  await history.undo(back!.id, { who: PERSON, mode: "keep-later-edits" });
+  expect(film.names()).toEqual(["song.mp3", "take.mp4"]);
+  for (const text of ["two", "three"]) await editPage(film, history, text);
+  const stored = readdirSync(film.root, { recursive: true, encoding: "utf8" })
+    .filter((name) => /[0-9a-f]{64}$/.test(name))
+    .map((name) => readFileSync(join(film.root, name)));
+  expect(stored.some((kept) => kept.equals(take))).toBe(true);
+});
+
+test("a copy of a picture made by hand stays when a step writes the picture's old bytes back", async () => {
+  const film = project();
+  const picture = bytes();
+  writeFileSync(film.at("logo.png"), picture);
+  const history = await film.open();
+  onTestFinished(() => history.close());
+  writeFileSync(film.at("logo-old.png"), picture);
+  writeFileSync(film.at("logo.png"), bytes());
+  await history.step("back", PERSON);
+  expect(readFileSync(film.at("logo.png"))).toEqual(picture);
+  expect(readFileSync(film.at("logo-old.png"))).toEqual(picture);
+});
+
+test("a file put in by hand and renamed in the app stays when going back past both", async () => {
+  const film = project();
+  const history = await film.open();
+  onTestFinished(() => history.close());
+  writeFileSync(film.at("photo.jpg"), bytes());
+  await history.checkpoint();
+  await history.flush();
+  renameSync(film.at("photo.jpg"), film.at("take.mp4"));
+  await history.claim(PERSON, "Renamed", ["photo.jpg", "take.mp4"]);
+  await history.flush();
+  await history.step("back", PERSON);
+  expect(film.names()).toEqual(["photo.jpg"]);
+  await history.step("forward", PERSON);
+  expect(film.names()).toEqual(["take.mp4"]);
+  await history.restore(START, PERSON);
+  expect(film.names()).toEqual(["take.mp4"]);
+});
+
+test("a file put in by hand and deleted in the app is gone again when going back to after its deletion", async () => {
+  const film = project();
+  const history = await film.open();
+  onTestFinished(() => history.close());
+  writeFileSync(film.at("photo.jpg"), bytes());
+  await history.checkpoint();
+  await history.flush();
+  rmSync(film.at("photo.jpg"));
+  await history.claim(PERSON, "Removed", ["photo.jpg"]);
+  await history.flush();
+  await editPage(film, history, "two");
+  const [putIn, removed] = history.list();
+  await history.restore(putIn!.id, PERSON);
+  expect(film.names()).toEqual(["photo.jpg"]);
+  await history.restore(removed!.id, PERSON);
+  expect(film.names()).toEqual([]);
+  await history.step("back", PERSON);
+  expect(film.names()).toEqual(["photo.jpg"]);
+  await history.step("forward", PERSON);
+  expect(film.names()).toEqual([]);
+  await history.restore(START, PERSON);
+  film.putIn();
+  await history.checkpoint();
+  await history.restore(removed!.id, PERSON);
+  expect(film.names()).toEqual(FOOTAGE);
+});

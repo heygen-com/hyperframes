@@ -386,7 +386,6 @@ export async function openBlobStore(
       const to = join(folderWithin(root, path, true)!, basename(path));
       const isTaken = async () => (await lstat(to).catch(() => null)) !== null;
       if (await isTaken()) return false;
-      // Another drive or a hold refuses the move; the caller then copies.
       let isMoved = true;
       await renameWithRetryAsync(blobPath(asideDir, hash), to, {
         rename: async (from, at) => {

@@ -57,7 +57,7 @@ import {
   referencedHashes,
   stepTarget,
   undoneIds,
-  undoneStep,
+  isDeletedBetween,
   isOnlyPutIn,
   pathsPutIn,
   stepPaths,
@@ -2373,27 +2373,21 @@ class Engine {
     await this.fileOwed();
   }
 
-  /** Put in from outside, so they stay, unless the step moves them or is the redo of one that deleted them. */
-  leftAsPutIn(target: ReadonlyMap<string, string | null>, undoes: string | undefined): string[] {
-    const putIn = pathsPutIn(this.log.entries);
-    for (const path of this.deletedByRedone(undoes)) putIn.delete(path);
-    const hashAt = (path: string) => this.tracked.get(path)?.hash ?? null;
-    const written = new Set([...target].flatMap(([path, to]) => (to !== hashAt(path) ? [to] : [])));
+  /** Put in from outside, so they stay, unless the step moves them or goes back to where one was deleted. */
+  leftAsPutIn(
+    target: ReadonlyMap<string, string | null>,
+    { undoes, restoredTo }: Partial<HistoryEntry>,
+  ): string[] {
+    const { entries } = this.log;
+    const putIn = pathsPutIn(entries);
+    const indexOf = (point: string) => entries.findIndex(({ id }) => id === point);
+    const goesBackTo = undoes ? indexOf(undoes) - 1 : indexOf(restoredTo ?? START);
     return [...target].flatMap(([path, to]) => {
-      const standing = hashAt(path);
-      return to === null && putIn.has(path) && standing !== null && !written.has(standing)
-        ? [path]
-        : [];
+      const standing = this.tracked.get(path)?.hash ?? null;
+      const found = to === null && standing !== null ? putIn.get(path) : undefined;
+      if (!found || found.movedFrom.some((from) => target.get(from) === standing)) return [];
+      return isDeletedBetween(entries, path, found.at, goesBackTo) ? [] : [path];
     });
-  }
-
-  deletedByRedone(undoes: string | undefined): string[] {
-    const byId = new Map(this.log.entries.map((entry) => [entry.id, entry]));
-    const undo = undoes === undefined ? undefined : byId.get(undoes);
-    if (!undo) return [];
-    const { step, isUndone } = undoneStep(undo, byId);
-    if (!step || !isUndone || step.restoredTo !== undefined) return [];
-    return step.files.flatMap(({ path, after }) => (after === null ? [path] : []));
   }
 
   trackStep(changes: readonly HistoryFileChange[], group: Group, heard: typeof this.overwritten) {
@@ -2409,7 +2403,6 @@ class Engine {
     return trackedBefore;
   }
 
-  /** A step is not owed like an edit: the caller can still put its files back. */
   refuseIfOwed(entry: HistoryEntry | null): void {
     if (!entry || !this.owed.includes(entry)) return;
     this.owed = this.owed.filter((each) => each !== entry);
@@ -2424,7 +2417,7 @@ class Engine {
     extra: Partial<HistoryEntry>,
   ): Promise<HistoryEntry | null> {
     this.assertWritable();
-    const putIn = this.leftAsPutIn(target, extra.undoes);
+    const putIn = this.leftAsPutIn(target, extra);
     const planned = new Map([...target].filter(([path]) => !putIn.includes(path)));
     const { changes, named } = await planStep(this, planned);
     for (const path of putIn) named.add(path);
