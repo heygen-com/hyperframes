@@ -32,14 +32,13 @@ export function isWebKit(): boolean {
 
 const seeksKeptForFirstPicture = new WeakMap<HTMLMediaElement, number>();
 
-// Read once, before the page's scripts run: a page can redefine it, in either direction.
-const browserReadyState =
+const readyStateBeforeThePageRedefinesIt =
   typeof HTMLMediaElement === "undefined"
     ? undefined
     : Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "readyState")?.get;
 
 const hasNoPictureYet = (el: HTMLMediaElement): boolean =>
-  (browserReadyState?.call(el) ?? el.readyState) < 2;
+  (readyStateBeforeThePageRedefinesIt?.call(el) ?? el.readyState) < 2;
 
 export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
   return el.tagName === "VIDEO" && startsSoundOnlyInsideATap() && hasNoPictureYet(el);
