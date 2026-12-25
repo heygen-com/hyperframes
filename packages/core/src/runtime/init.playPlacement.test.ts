@@ -216,10 +216,16 @@ it("in Safari every loaded clip is sought to its own place once, in Chrome none"
   video.dispatchEvent(new Event("emptied"));
   video.dispatchEvent(new Event("loadeddata"));
   expect(seeks, "loaded anew").toHaveLength(3);
+  video.dispatchEvent(new Event("seeking"));
+  video.remove();
+  video.dispatchEvent(new Event("emptied"));
+  home.append(video);
+  video.dispatchEvent(new Event("loadeddata"));
+  expect(seeks, "loaded anew while out of the page").toHaveLength(4);
 
   window.__hfRuntimeTeardown?.();
   video.dispatchEvent(new Event("loadeddata"));
-  expect(seeks).toHaveLength(3);
+  expect(seeks).toHaveLength(4);
 
   agent.mockReturnValue("Chrome/156.0.0.0 AppleWebKit/537.36");
   expect(mountPlayer("", 20).seeks).toEqual([]);

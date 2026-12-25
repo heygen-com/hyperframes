@@ -56,12 +56,14 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
 }
 
 const soughtSinceItsLoad = new WeakSet<EventTarget>();
+const forgetItsSeek = ({ target }: Event) => soughtSinceItsLoad.delete(target!);
+const noteItsSeek = ({ target }: Event) => {
+  soughtSinceItsLoad.add(target!);
+  target!.addEventListener("emptied", forgetItsSeek, { once: true });
+};
 
-export function noteVideosSoughtAsTheyLoadUntil(signal: AbortSignal, videos: EventTarget): void {
-  const options = { signal, capture: true };
-  videos.addEventListener("seeking", ({ target }) => soughtSinceItsLoad.add(target!), options);
-  videos.addEventListener("emptied", ({ target }) => soughtSinceItsLoad.delete(target!), options);
-}
+export const noteVideosSoughtAsTheyLoadUntil = (signal: AbortSignal, videos: EventTarget): void =>
+  videos.addEventListener("seeking", noteItsSeek, { signal, capture: true });
 
 export function seekOnceSoSafariKeepsThePicture({ target }: Pick<Event, "target">): void {
   const el = target as HTMLMediaElement;
