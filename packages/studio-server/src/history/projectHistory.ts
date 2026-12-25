@@ -440,6 +440,9 @@ const ADOPTION_SAVE_MS = 2000;
 
 const sameWho = (a: HistoryWho, b: HistoryWho) => a.kind === b.kind && a.name === b.name;
 
+/** A write the app's server made while a step is open. */
+type StepSave = { path: string; replaced: string; unclaimed: boolean };
+
 /** Cuts a change at the overwritten `at`: [kept before it, claimed after]; `at` unknown or not kept claims all. */
 function splitAt(
   change: HistoryFileChange,
@@ -573,7 +576,7 @@ class Engine {
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
-  step: { group: Group; key: string; saves: Map<string, string> } | null = null;
+  step: { group: Group; key: string; saves: Map<string, StepSave> } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
   wentAhead = new Set<string>();
@@ -866,7 +869,7 @@ class Engine {
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
-      if (sentToken) this.step?.saves.set(`${path}\n${after}`, replaced);
+      this.step?.saves.set(`${path}\n${after}`, { path, replaced, unclaimed: sentToken });
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -1728,11 +1731,10 @@ class Engine {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     this.markWentAhead(pending);
     const ofStep = whole || this.isStep(coalesceKey);
-    this.forgetSavesOthersClaim(ofStep, overwrote);
     const taken = await this.takeClaimed(who, paths, overwrote);
+    this.settleSaves(ofStep, taken, overwrote);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
-    this.noLongerSteps(taken);
     const group = (await this.heldOn(coalesceKey, taken, ofStep)) ?? this.newGroup(who, label);
     for (const change of taken) addChange(group, change.path, change.before, change.after);
     this.markWentAhead(pending, group);
@@ -1974,7 +1976,7 @@ class Engine {
   }
 
   holdStep(group: Group, key: string): { id: string } {
-    const saves = this.isStep(key) ? this.step!.saves : new Map<string, string>();
+    const saves = this.isStep(key) ? this.step!.saves : new Map<string, StepSave>();
     this.step = { group, key, saves };
     return { id: group.id };
   }
@@ -1991,22 +1993,32 @@ class Engine {
     return key !== undefined && this.step?.key === key;
   }
 
-  noLongerSteps(claimed: readonly HistoryFileChange[]): void {
-    for (const { path, before, after } of claimed) {
-      const save = `${path}\n${after}`;
-      if (this.step?.saves.get(save) === before) this.step!.saves.delete(save);
+  /** A claim names the version its save replaced: another edit's claims that save alone, whatever else it takes. */
+  settleSaves(
+    ofStep: boolean,
+    taken: readonly HistoryFileChange[],
+    overwrote: Readonly<Record<string, string>>,
+  ): void {
+    const named = new Map(
+      ofStep
+        ? []
+        : Object.entries(overwrote).map(([path, version]) => [
+            this.logPath(path),
+            hashOfVersion(version),
+          ]),
+    );
+    for (const { path, before, after } of taken) {
+      const save = this.step?.saves.get(`${path}\n${after}`);
+      if (save?.replaced === before && !named.has(path)) save.unclaimed = false;
+    }
+    for (const [path, version] of named) {
+      const [save, another] = this.savesOf(path).filter(({ replaced }) => replaced === version);
+      if (save && !another) save.unclaimed = false;
     }
   }
 
-  forgetSavesOthersClaim(ofStep: boolean, overwrote: Readonly<Record<string, string>>): void {
-    if (ofStep) return;
-    for (const [path, version] of Object.entries(overwrote)) {
-      const saves = [...(this.step?.saves ?? [])].filter(
-        ([save, replaced]) =>
-          save.startsWith(`${this.logPath(path)}\n`) && replaced === hashOfVersion(version),
-      );
-      if (saves.length === 1) this.step!.saves.delete(saves[0]![0]);
-    }
+  savesOf(path: string): StepSave[] {
+    return [...(this.step?.saves.values() ?? [])].filter((save) => save.path === path);
   }
 
   /** Whether the next claim tells whose the last save in `changes` is: until then the step need not end. */
@@ -2017,9 +2029,17 @@ class Engine {
     );
   }
 
-  /** A save sent with a write token and not claimed yet: it may be the open step's. */
-  mayBeSteps({ path, after }: HistoryFileChange): boolean {
-    return after !== null && this.step?.saves.has(`${path}\n${after}`) === true;
+  /** Whether `change` holds a save sent with a write token and not claimed yet: it may be the open step's. */
+  mayBeSteps({ path, before, after }: HistoryFileChange): boolean {
+    const walked = new Set<string>();
+    for (let at = after; at !== null && at !== before; ) {
+      const save = this.step?.saves.get(`${path}\n${at}`);
+      if (!save || walked.has(at)) return this.savesOf(path).some(({ unclaimed }) => unclaimed);
+      if (save.unclaimed) return true;
+      walked.add(at);
+      at = save.replaced;
+    }
+    return false;
   }
 
   /** The one end of the open step. What others changed meanwhile goes before it, so its undo never takes theirs. */

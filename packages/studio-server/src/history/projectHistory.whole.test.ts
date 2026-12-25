@@ -939,6 +939,43 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     expect(read("b.html")).toBe("B");
   });
 
+  it.each([
+    { order: ["save t1", "save clip", "save t2", "claim t1", "claim clip", "claim t2"] },
+    { order: ["save t1", "save clip", "save t2", "claim t1", "claim t2", "claim clip"] },
+    { order: ["save t1", "save t2", "claim t1", "save clip", "claim t2", "claim clip"] },
+    { order: ["save clip", "other o1", "save t2", "claim t2", "claim clip"] },
+    { order: ["save clip", "other o1", "agent turn", "claim clip"] },
+    { order: ["save t1", "save clip", "other o1", "claim t1", "claim clip"] },
+  ])("no undo leaves a clip without its picture: $order", async ({ order }) => {
+    const { history, serve, write, done, read, has } = await served();
+    const replaced = new Map<string, string>();
+    for (const act of order) {
+      const [verb, what] = act.split(" ") as [string, string];
+      if (verb === "save") {
+        replaced.set(what, read("index.html"));
+        serve("index.html", `${read("index.html")} ${what}`, `save ${what}`);
+      } else if (verb === "other") write("index.html", `${read("index.html")} ${what}`);
+      else if (verb === "agent") {
+        const agents = await history.beginWindow(agent, "Turn");
+        write("index.html", `${read("index.html")} agent`);
+        await agents.close();
+      } else if (what === "clip")
+        await history.claim(you, "Clip", ["index.html"], overwrote(replaced.get(what)!));
+      else
+        await history.claim(you, "Text", ["index.html"], {
+          overwrote: { "index.html": fileContentVersion(replaced.get(what)!) },
+        });
+    }
+    await done();
+    const whole = () => has("clip.png") || !read("index.html").includes("clip");
+    expect(whole()).toBe(true);
+    while (history.next("back", you)) {
+      await back(history);
+      expect([read("index.html"), whole()]).toEqual([read("index.html"), true]);
+    }
+    expect([read("index.html"), has("clip.png")]).toEqual(["A", false]);
+  });
+
   it("a text's claim that takes the clip saved on top of it leaves no clip without its picture", async () => {
     const drop = await served();
     drop.serve("index.html", "A, text", "studio");
