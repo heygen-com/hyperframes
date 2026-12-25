@@ -259,7 +259,7 @@ npx hyperframes init my-video --tailwind
 
 | Flag                | Description                                                                                                                                                                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list.                                                                                                                                                                                     |
+| `--example, -e`     | Example to scaffold. Default is the centered blank. See [Examples](/examples) for the full list. Takes a name, not a path.                                                                                                                                                           |
 | `--resolution`      | Canvas preset: `landscape` (1920×1080), `portrait` (1080×1920), `landscape-4k` (3840×2160), `portrait-4k` (2160×3840), `square` (1080×1080), `square-4k` (2160×2160), `landscape-1440p` (2560×1440), `portrait-1440p` (1440×2560), `square-1440p` (1440×1440). Aliases: `1080p`, `4k`, `uhd`, `1440p`, `qhd`, `1080p-square`, `square-1080p`, `4k-square`, `1440p-portrait`, `1440p-square`. Default: keep template dimensions. |
 | `--video, -v`       | Path to a video file (MP4, WebM, MOV)                                                                                                                                                                                                                                                |
 | `--audio, -a`       | Path to an audio file (MP3, WAV, M4A)                                                                                                                                                                                                                                                |
@@ -2664,6 +2664,15 @@ too, and the command exits 130. With `--json` the command prints
 `{ "ok": true, "background": true, "pid": 4321, "outputPath": "...", "logPath": "...", "finished": false }`;
 `finished` is `true` when the render was already done. `--background` cannot be
 combined with `--docker`, or with variables read from stdin.
+
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone. The render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
 
 With `--batch` (a regular file, not a pipe) the command prints the path of the
 batch's `manifest.json` instead of an output file (`manifestPath` with `--json`).

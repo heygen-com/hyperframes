@@ -202,7 +202,7 @@ export function useTimelinePlayer({
   }, []);
   const play = useCallback(() => {
     const state = usePlayerStore.getState();
-    state.setPlayWhenReady(!canPlay(state) && !state.playLocked);
+    state.setPlayWhenReady(!canPlay(state));
     if (!canPlay(state)) return;
     stopRAFLoop();
     stopReverseLoop();

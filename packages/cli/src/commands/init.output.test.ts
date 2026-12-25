@@ -123,12 +123,10 @@ describe("init output without prompts", () => {
     expectNoControlCharacters();
   });
 
-  // fails without the fix: the example name and the reason are printed as they arrived.
+  // fails without the fix: the reason is printed as it arrived.
   it("shows control characters in a failed example download as text", async () => {
-    await expect(run({ name: join(work, "film"), example: `ex-${ODD}` })).rejects.toThrow();
-    expect(printed()).toContain(
-      `Failed to scaffold example "ex-${SHOWN}": gone ${SHOWN}\nsecond line`,
-    );
+    await expect(run({ name: join(work, "film"), example: "ex-far" })).rejects.toThrow();
+    expect(printed()).toContain(`Failed to scaffold example "ex-far": gone ${SHOWN}\nsecond line`);
     expectNoControlCharacters();
   });
 
@@ -190,10 +188,10 @@ describe("init output with prompts", () => {
     expectNoControlCharacters();
   });
 
-  // fails without the fix: the example name and the reason are printed as they arrived.
+  // fails without the fix: the reason is printed as it arrived.
   it("shows control characters in a failed example download as text", async () => {
-    await expect(run({ name: join(work, "film"), example: `ex-${ODD}` })).rejects.toThrow();
-    expect(printed()).toContain(`Downloading example ex-${SHOWN}...`);
+    await expect(run({ name: join(work, "film"), example: "ex-far" })).rejects.toThrow();
+    expect(printed()).toContain("Downloading example ex-far...");
     expect(printed()).toContain(`gone ${SHOWN}\nsecond line`);
     expectNoControlCharacters();
   });

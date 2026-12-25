@@ -170,9 +170,9 @@ it("a player that is gone leaves no Play behind for the next one", async () => {
 });
 
 it.each([
-  ["during the load", false],
-  ["after the preview failed", true],
-])("a Play pressed %s starts in the page an edit reloads", async (_when, failed) => {
+  ["during the load", "starts in", false],
+  ["on the error card", "does not start", true],
+])("a Play pressed %s %s the page an edit reloads", async (_when, _does, failed) => {
   const { getApi, root } = renderTimelinePlayerHarness();
   unmounts.push(() => act(() => root.unmount()));
   const page = (path: string) => {
@@ -186,21 +186,23 @@ it.each([
     getApi().iframeRef.current = first.iframe;
   });
   act(() => usePlayerStore.setState({ timelineReady: failed, previewFailed: failed }));
+  const cardGone = failed ? store().showErrorCard() : () => {};
   press(" ", "Space");
   act(() => getApi().refreshPlayer());
   const reload = getApi().previewSlots.find((slot) => slot.role === "shadow");
   const second = page("?_t=1");
+  cardGone();
   act(() => {
     getApi().setShadowIframeNode(second.iframe);
     getApi().onShadowIframeLoad(reload!.gen);
     getApi().onShadowReadyChange(reload!.gen, true);
   });
-  await act(() => vi.waitFor(() => expect(store().isPlaying).toBe(true)));
-  expect(getApi().iframeRef.current).toBe(second.iframe);
-  expect(second.adapter.play).toHaveBeenCalled();
+  await act(() => vi.waitFor(() => expect(getApi().iframeRef.current).toBe(second.iframe)));
   expect(store().previewFailed, "repaired by the edit").toBe(false);
   await twoFrames();
-  expect(second.adapter.isPlaying(), "and goes on").toBe(true);
+  if (failed) expect(second.adapter.play).not.toHaveBeenCalled();
+  expect(second.adapter.isPlaying(), "and stays so").toBe(!failed);
+  expect(store().isPlaying).toBe(!failed);
 });
 
 it("a Play that started just before the load step goes on after it, and playing backward does not turn round", async () => {
@@ -268,7 +270,10 @@ it("a Play pressed after a failed preview is retried waits for the new page", as
   await film.load();
   act(() => film.api.play());
   act(() => store().setPreviewFailed(true));
-  act(() => store().setIsPlaying(false)); // Retry
+  const cardGone = store().showErrorCard();
+  press(" ", "Space");
+  expect(store().playWhenReady, "dropped on the error card").toBe(false);
+  act(cardGone); // Retry
   await twoFrames();
   press(" ", "Space");
   expect(film.adapter.play, "the failed page is not started again").toHaveBeenCalledTimes(1);
@@ -279,4 +284,31 @@ it("a Play pressed after a failed preview is retried waits for the new page", as
   expect(next.adapter.play).not.toHaveBeenCalled();
   act(() => store().setPreviewFailed(false)); // the new page is ready to show
   expect(next.adapter.play).toHaveBeenCalledTimes(1);
+});
+
+it("Space while another composition loads plays it, though the last preview had failed", async () => {
+  const film = loadingFilm();
+  await film.load();
+  act(() => store().setPreviewFailed(true));
+  act(() => film.api.resetPreviewSlots());
+  const next = makeAdapterWindow();
+  film.api.iframeRef.current = makeFakeIframe(next.win);
+  press(" ", "Space");
+  await film.load();
+  act(() => store().setPreviewFailed(false)); // ready to show
+  expect(next.adapter.play).toHaveBeenCalledTimes(1);
+});
+
+it("a retried preview that fails too drops the Play and takes no new one", async () => {
+  const film = loadingFilm();
+  await film.load();
+  act(() => store().setPreviewFailed(true));
+  press(" ", "Space");
+  expect(store().playWhenReady).toBe(true);
+  act(() => store().setPreviewFailed(true));
+  const cardGone = store().showErrorCard();
+  expect(store().playWhenReady).toBe(false);
+  press(" ", "Space");
+  expect(store().playWhenReady).toBe(false);
+  cardGone();
 });

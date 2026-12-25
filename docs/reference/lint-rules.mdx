@@ -675,9 +675,9 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `audio_attribute_unreadable`
 
-**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, or a node whose `type` is missing or unknown. The audio mix fails on it, locally and in the cloud. **Warning** where the file shows that the mix never reads it (a muted video, a hidden or zero-length clip): the render leaves the whole attribute out there, a speed curve on a video included.
 
-**Fix:** Write it as `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute.
+**Fix:** Correct what the message names and keep the form `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute. A lane's `target` is `volume`, `rate`, `fx.<node id>.<parameter>` or `fx.preset.<preset id>`; it is never the id of a clip.
 
 ### `audio_carve_ungrouped_sources`
 

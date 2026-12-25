@@ -42,6 +42,11 @@ import {
 } from "./sourceEtags.js";
 import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
+import {
+  asInterruption,
+  FfprobeInterruptedError,
+  killedFromOutside,
+} from "./ffprobeInterruption.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
@@ -121,7 +126,9 @@ export function runFfprobe(
     (probeSignal) =>
       retrySpawnWhileLocked(getFfprobeBinary(), () =>
         runFfprobeWhileDropped(filePath, argsWithoutInput, probeSignal, stdoutOptions),
-      ),
+      ).catch((error: unknown) => {
+        throw asInterruption(error);
+      }),
     signal,
   );
 }
@@ -292,6 +299,9 @@ async function spawnFfprobe(
       `[FFmpeg] ffprobe could not read the linked file: ${diagnostic}`,
       stalledMs,
     );
+  }
+  if (killedFromOutside(outcome)) {
+    throw new FfprobeInterruptedError(`it was stopped by ${outcome.signal}`);
   }
   if (!succeeded) {
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
