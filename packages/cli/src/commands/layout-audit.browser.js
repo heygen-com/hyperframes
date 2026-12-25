@@ -2286,11 +2286,18 @@
     return Number.isFinite(number) && number >= 0 ? number : null;
   }
 
+  // The runtime moves a sub-composition's data-duration to data-hf-authored-duration (runtime/init.ts).
+  function authoredDuration(element) {
+    return Number(
+      element.getAttribute("data-duration") ?? element.getAttribute("data-hf-authored-duration"),
+    );
+  }
+
   function clipLifetime(element) {
     const own = element.closest("[data-start]");
     if (!own) return null;
     const start = Number(own.getAttribute("data-start"));
-    const duration = Number(own.getAttribute("data-duration"));
+    const duration = authoredDuration(own);
     if (!Number.isFinite(start) || !(duration > 0)) return null;
     const hosts = [];
     for (let host = own.parentElement; host; host = host.parentElement) {
@@ -2308,7 +2315,7 @@
         0;
       if (inPoint > 0) {
         const hostEnd = Number(host.getAttribute("data-end"));
-        const hostDuration = Number(host.getAttribute("data-duration")) || hostEnd - hostStart;
+        const hostDuration = authoredDuration(host) || hostEnd - hostStart;
         cutStart = Math.max(cutStart, offset + hostStart);
         if (hostDuration > 0) cutEnd = Math.min(cutEnd, offset + hostStart + hostDuration);
       }
