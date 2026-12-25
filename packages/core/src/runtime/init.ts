@@ -4600,6 +4600,7 @@ export function initSandboxRuntimeModular(): void {
     });
   };
   const needsCopySoon = (video: HTMLVideoElement) => {
+    if (!video.isConnected) return false;
     if (needsCopy(video)) return true;
     if (!approachingMedia.has(video) && !waitingForSlot.has(video)) return false;
     const ahead = preloadStart(video) - state.currentTime;

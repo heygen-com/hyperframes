@@ -430,6 +430,14 @@ export async function previewClipManifest(iframe: HTMLIFrameElement): Promise<Cl
   return { ...(manifest as ClipManifest), clips: wellFormed, scenes: listedScenes };
 }
 
+/** Where the film's clips begin; none when it does not say. */
+export async function previewClipStarts(iframe: HTMLIFrameElement): Promise<number[]> {
+  const manifest = previewFrameOpaque(iframe)
+    ? await previewClipManifest(iframe)
+    : (iframe.contentWindow as IframeWindow | null)?.__clipManifest;
+  return manifest?.clips.map((clip) => clip.start) ?? [];
+}
+
 export async function previewClipParents(iframe: HTMLIFrameElement): Promise<Map<string, string>> {
   const snapshot = await previewRequest(iframe, "runtime-snapshot", {});
   const pairs: unknown = snapshot?.clipParents;

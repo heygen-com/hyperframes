@@ -27,7 +27,7 @@ import {
 } from "./useTimelineSyncCallbacks";
 import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
-import { previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
+import { previewClipStarts, previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
 import {
   onFrameRefused,
   previewErrorOrigin,
@@ -41,7 +41,12 @@ import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioP
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
-import { MORE_THAN_ONE_FRAME_SECONDS, nextCopyWait, type CopyWait } from "./shadowCopyWait";
+import {
+  MORE_THAN_ONE_FRAME_SECONDS,
+  nextCopyWait,
+  startCopyWait,
+  type CopyWait,
+} from "./shadowCopyWait";
 import { stageUnseen } from "./stageUnseen";
 import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
@@ -320,16 +325,17 @@ export function useShadowPreviewReload({
       const moved = Math.abs(time - shadowTime) > MORE_THAN_ONE_FRAME_SECONDS;
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
-      const waitFor = nextCopyWait(copies, { playing, moved, time });
+      const now = { playing, moved, time, at: performance.now() };
+      const waitFor = nextCopyWait(copies, now);
       if (liveTime != null && moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
       const painted =
         waitFor !== null && restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, waitFor);
       if (painted) {
-        const count = (copies?.count ?? 0) + 1;
-        const waiting = { gen, settled: false, copies: waitFor, playing, time, count };
+        const waiting = startCopyWait(gen, copies, waitFor, now);
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
-        void painted.then(() => {
+        void Promise.all([previewClipStarts(shadow), painted]).then(([starts]) => {
+          waiting.starts = starts;
           waiting.settled = true;
           promoteWhenReadyRef.current(gen);
         });
