@@ -37,11 +37,11 @@ const readyStateBeforeThePageRedefinesIt =
     ? undefined
     : Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "readyState")?.get;
 
-const hasNoPictureYet = (el: HTMLMediaElement): boolean =>
-  (readyStateBeforeThePageRedefinesIt?.call(el) ?? el.readyState) < 2;
+export const browserReadyState = (el: HTMLMediaElement): number =>
+  readyStateBeforeThePageRedefinesIt?.call(el) ?? el.readyState;
 
 export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
-  return el.tagName === "VIDEO" && startsSoundOnlyInsideATap() && hasNoPictureYet(el);
+  return el.tagName === "VIDEO" && startsSoundOnlyInsideATap() && browserReadyState(el) < 2;
 }
 
 export const hasKeptSeek = (el: HTMLMediaElement): boolean => seeksKeptForFirstPicture.has(el);

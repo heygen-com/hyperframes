@@ -1,6 +1,6 @@
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
 import { isUnplayable, mediaSourceTimeAt } from "./media";
-import { freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
+import { browserReadyState, freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
 import { currentSrcValue } from "./mediaSourceLookup";
 import { runtimeLoad } from "./runtimeLoad";
 import type { RuntimeMediaClip } from "./types";
@@ -21,7 +21,7 @@ import {
 function waitingForFirstPicture(el: HTMLMediaElement): boolean {
   return (
     hasKeptSeek(el) &&
-    el.readyState === el.HAVE_METADATA &&
+    browserReadyState(el) === el.HAVE_METADATA &&
     el.networkState === el.NETWORK_IDLE &&
     el.paused &&
     !el.seeking &&

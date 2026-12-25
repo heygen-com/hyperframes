@@ -1183,6 +1183,21 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   expect(window.__player!.getTime()).toBe(10);
 });
 
+it("wakes an idle iOS video for a paused seek also when the page calls it ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, metadataAt } of next) {
+    metadataAt(0);
+    Object.defineProperty(video, "networkState", { value: 1 });
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+  }
+  void window.__player!.seek(10);
+  for (const { video, seeks } of next) {
+    expect(seeks).toEqual([]);
+    expect(video.load).toHaveBeenCalledTimes(1);
+  }
+});
+
 it("stops waking idle iOS videos when a load handler switches clips", async () => {
   const { old, next, main } = safariPlayerFilm(true);
   for (const clip of next) {
