@@ -202,17 +202,18 @@ export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal):
   });
 }
 
-export async function generateWaveformCache(projectDir: string, assetPath: string): Promise<void> {
+export function generateWaveformCache(projectDir: string, assetPath: string): Promise<void> {
   const audioPath = join(projectDir, assetPath);
-  const stats = await stat(audioPath).catch(() => null);
-  if (!stats) return;
+  return readWhileOpen(audioPath, async (signal) => {
+    const stats = await stat(audioPath).catch(() => null);
+    if (!stats) return;
 
-  const cacheDir = join(projectDir, ".waveform-cache");
-  const cachePath = join(cacheDir, buildWaveformCacheKey(assetPath, stats));
-  if (await isProjectCacheFileAsync(projectDir, cachePath)) return;
+    const cacheDir = join(projectDir, ".waveform-cache");
+    const cachePath = join(cacheDir, buildWaveformCacheKey(assetPath, stats));
+    if (await isProjectCacheFileAsync(projectDir, cachePath)) return;
 
-  const peaks = await readWhileOpen(audioPath, (signal) => decodeAudioPeaks(audioPath, signal));
-  await writeWaveformCache(cachePath, peaks);
+    await writeWaveformCache(cachePath, await decodeAudioPeaks(audioPath, signal));
+  });
 }
 
 async function sameCacheDirectory(

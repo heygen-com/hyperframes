@@ -403,6 +403,18 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     expect(await drawn).toBe("ended");
   }, 30_000);
 
+  it("ends an added sound's waveform asked for just before, which then opens nothing", async () => {
+    const { dir } = soundProject();
+    const drawn = outcome(generateWaveformCache(dir, "bed.wav"));
+
+    await releaseProjectFiles(dir);
+
+    const ended = await Promise.race([drawn, new Promise((later) => setTimeout(later, 2_000))]);
+    await releaseProjectFiles(dir);
+    expect(ended).toBe("ended");
+    expect(openIn(dir)).toEqual([]);
+  }, 30_000);
+
   it("ends the probe a sound stream starts with, and answers that it ended", async () => {
     const { dir, bed, ask } = soundProject();
     try {
