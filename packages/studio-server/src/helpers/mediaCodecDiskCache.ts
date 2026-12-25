@@ -9,6 +9,7 @@ import {
   mkdirOwnedWithinProjectAsync,
   projectRelativePath,
   readProjectCacheFileAsync,
+  realFilePath,
   realpath,
   resolveWithinProject,
 } from "./safePath.js";
@@ -16,7 +17,7 @@ import type { AssetCodecFacts, CachedAssetProbe, MediaCodecProbeCache } from "./
 
 const CACHE_DIR = ".hyperframes";
 const CACHE_FILE = "media-codec-cache.json";
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_DISK_ENTRIES = 512;
 const VERSION_TIMEOUT_MS = 2_000;
@@ -175,31 +176,40 @@ export async function hydrateProjectCodecCache(
   ) {
     return;
   }
+  const realRoot = realFilePath(projectDir);
   let loaded = 0;
   for (const [relPath, entry] of Object.entries(parsed.entries)) {
     if (loaded >= MAX_DISK_ENTRIES) break;
     if (!isValidDiskEntry(entry)) continue;
     const absPath = resolveWithinProject(projectDir, relPath);
-    if (!absPath || cache.has(absPath)) continue;
-    cache.set(absPath, { target: entry.target, version: entry.version, facts: entry.facts });
+    const target = resolveWithinProject(realRoot, entry.target);
+    if (!absPath || !target || cache.has(absPath)) continue;
+    cache.set(absPath, { target, version: entry.version, facts: entry.facts });
     loaded++;
   }
 }
 
-/** Atomically persists steady codec probe entries belonging to `projectDir` under `.hyperframes/`. */
+function ownRelativePath(base: string, file: string): string | null {
+  const relPath = projectRelativePath(base, file);
+  return relPath && resolveWithinProject(base, relPath) ? relPath : null;
+}
+
+/** Atomically persists steady codec probe entries of `projectDir`'s own files, by project-relative paths only. */
 export async function persistProjectCodecCache(
   projectDir: string,
   cache: MediaCodecProbeCache,
   envKey?: string,
 ): Promise<void> {
   const entries: DiskCachePayload["entries"] = {};
+  const realRoot = realFilePath(projectDir);
   let count = 0;
   for (const [filePath, entry] of cache.entries()) {
     if (count >= MAX_DISK_ENTRIES) break;
     if (entry.retryAt !== undefined) continue;
-    const relPath = projectRelativePath(projectDir, filePath);
-    if (!relPath) continue;
-    entries[relPath] = { target: entry.target, version: entry.version, facts: entry.facts };
+    const relPath = ownRelativePath(projectDir, filePath);
+    const target = ownRelativePath(realRoot, entry.target);
+    if (!relPath || !target) continue;
+    entries[relPath] = { target, version: entry.version, facts: entry.facts };
     count++;
   }
   if (count === 0) return;

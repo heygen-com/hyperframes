@@ -4,6 +4,11 @@
 
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  beginStudioManualEditGesture,
+  endStudioManualEditGesture,
+} from "../../components/editor/manualEditGesture";
+import { usePlayerStore } from "../store/playerStore";
 import { BEFORE_PROMOTE_MAX_MS } from "./hostStepWithin";
 import {
   makeAdapterWindow,
@@ -137,6 +142,121 @@ describe("a host step before a reloaded preview is shown", () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(200)));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     expect(harness.getApi().iframeRef.current).toBe(shadow);
+    act(() => harness.root.unmount());
+  });
+
+  it("gives up on a page that starts loading again while its picture is waited for", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const harness = renderTimelinePlayerHarness({
+      beforePreviewShown: async () => {},
+      onPreviewReloadFailed,
+    });
+    act(() => {
+      harness.getApi().iframeRef.current = makeFakeIframe(makeAdapterWindow().win);
+      harness.getApi().onIframeLoad();
+    });
+    act(() => harness.getApi().refreshPlayer());
+    const { gen } = harness.getApi().previewSlots.find((s) => s.role === "shadow")!;
+    const shadow = makeFakeIframe(makeAdapterWindow().win);
+    const painted: Array<() => void> = [];
+    Object.assign(shadow.contentWindow!, {
+      __hfWaitForSeekCompletion: () => new Promise<void>((resolve) => painted.push(resolve)),
+    });
+    await act(async () => {
+      harness.getApi().setShadowIframeNode(shadow);
+      harness.getApi().onShadowIframeLoad(gen);
+      harness.getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => usePlayerStore.setState({ isPlaying: true }));
+    await act(async () => painted[0]());
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(painted).toHaveLength(2);
+
+    act(() => harness.getApi().onShadowReadyChange(gen, false));
+    await act(async () => painted[1]());
+    const limit = SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
+    expect(onPreviewReloadFailed).toHaveBeenCalled();
+    act(() => harness.root.unmount());
+  });
+
+  it.each([
+    ["with a host step", async () => {}],
+    ["without a host step", undefined],
+  ])("gives up on a page that starts loading again under a drag, %s", async (_name, step) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const harness = renderTimelinePlayerHarness({
+      beforePreviewShown: step,
+      onPreviewReloadFailed,
+    });
+    const live = makeFakeIframe(makeAdapterWindow().win);
+    const page = document.implementation.createHTMLDocument("live");
+    const dragged = page.body.appendChild(page.createElement("div"));
+    Object.defineProperty(live, "contentDocument", { value: page, configurable: true });
+    act(() => {
+      harness.getApi().iframeRef.current = live;
+      harness.getApi().onIframeLoad();
+    });
+    act(() => harness.getApi().refreshPlayer());
+    const { gen } = harness.getApi().previewSlots.find((s) => s.role === "shadow")!;
+    const drag = beginStudioManualEditGesture(dragged, "move");
+    await act(async () => {
+      harness.getApi().setShadowIframeNode(makeFakeIframe(makeAdapterWindow().win));
+      harness.getApi().onShadowIframeLoad(gen);
+      harness.getApi().onShadowReadyChange(gen, true);
+    });
+    act(() => harness.getApi().onShadowReadyChange(gen, false));
+    const limit = SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    await act(async () => endStudioManualEditGesture(dragged, drag));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit)));
+    expect(onPreviewReloadFailed).toHaveBeenCalled();
+    act(() => harness.root.unmount());
+  });
+
+  it("gives a page its whole time again after a drag, also when its frame came back meanwhile", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const harness = renderTimelinePlayerHarness({ onPreviewReloadFailed });
+    const live = makeFakeIframe(makeAdapterWindow().win);
+    const page = document.implementation.createHTMLDocument("live");
+    const dragged = page.body.appendChild(page.createElement("div"));
+    Object.defineProperty(live, "contentDocument", { value: page, configurable: true });
+    act(() => {
+      harness.getApi().iframeRef.current = live;
+      harness.getApi().onIframeLoad();
+    });
+    act(() => harness.getApi().refreshPlayer());
+    const { gen } = harness.getApi().previewSlots.find((s) => s.role === "shadow")!;
+    const shadow = makeFakeIframe(makeAdapterWindow().win);
+    const connected = vi.spyOn(shadow, "isConnected", "get").mockReturnValue(true);
+    act(() => harness.getApi().setShadowIframeNode(shadow));
+    act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS));
+    connected.mockReturnValue(false);
+    act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS));
+
+    const drag = beginStudioManualEditGesture(dragged, "move");
+    await act(async () => {
+      harness.getApi().onShadowIframeLoad(gen);
+      harness.getApi().onShadowReadyChange(gen, true);
+    });
+    connected.mockReturnValue(true);
+    act(() => harness.getApi().setShadowIframeNode(shadow));
+    act(() => harness.getApi().onShadowReadyChange(gen, false));
+    await act(async () => endStudioManualEditGesture(dragged, drag));
+
+    const limit = SHADOW_READY_TIMEOUT_MS * SHADOW_READY_BUDGETS;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(limit - 1000)));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+    expect(onPreviewReloadFailed).toHaveBeenCalled();
     act(() => harness.root.unmount());
   });
 

@@ -4,6 +4,7 @@ import { EDITING_ELEMENT_HANDLE, type EditingElementHandle } from "../editingEle
 import { elementForHandle } from "../editingHandles";
 import { isStylableElement, type StylableElement } from "../domRealm";
 import { parseStrictFiniteTimingNumber } from "../playbackRate";
+import { setMarkupAround } from "../../utils/richTextSanitize";
 import { DATA_ATTRIBUTE, holdsOnlyTextMarkup, MAX_EDIT_VALUE, MAX_TEXT_MARKUP } from "./textMarkup";
 
 export type ElementEditEntry = [name: string, value: string | null];
@@ -111,7 +112,10 @@ function valuesBefore(
   };
 }
 
-function draw(element: StylableElement, { styles, attributes, html }: EditElementParams) {
+function draw(element: StylableElement, { styles, attributes, html }: EditElementParams): boolean {
+  const putBack = html === undefined ? () => {} : setMarkupAround(element, html);
+  if (!putBack) return false;
+  putBack();
   for (const [name, value, priority] of styles) {
     if (value === null) element.style.removeProperty(name);
     else element.style.setProperty(name, value, priority ?? "");
@@ -120,7 +124,7 @@ function draw(element: StylableElement, { styles, attributes, html }: EditElemen
     if (value === null) element.removeAttribute(name);
     else element.setAttribute(name, value);
   }
-  if (html !== undefined) element.innerHTML = html;
+  return true;
 }
 
 const COMPOSITION = "[data-composition-id]";
@@ -146,7 +150,7 @@ export function editElement(params: EditElementParams): EditElementResult {
   const before = valuesBefore(element, params);
   if (![...before.styles, ...before.attributes].every(([, value]) => isValue(value)))
     return NOT_APPLIED;
-  draw(element, params);
+  if (!draw(element, params)) return NOT_APPLIED;
   widenRootSoNoPostDropsTheClip(element, params.attributes);
   return before;
 }

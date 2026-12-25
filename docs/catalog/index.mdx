@@ -7,13 +7,18 @@ description: "Browse reusable HyperFrames scenes, transitions, captions, overlay
 
 import { catalogGalleryData } from "/snippets/catalog-gallery-data.mdx";
 import { CatalogGallery } from "/snippets/catalog-gallery.jsx";
+import CatalogList from "/snippets/catalog-list.mdx";
 
 <CatalogGallery catalog={catalogGalleryData} />
+
+<Accordion title="Every catalog item as a list">
+  <CatalogList />
+</Accordion>
 
 ## Related topics
 
 <CardGroup cols={2}>
-  <Card title="Add Catalog items in Studio" icon="wand-magic-sparkles" href="/studio/assets-and-blocks">
+  <Card title="How to add Catalog items" icon="wand-magic-sparkles" href="/studio/assets-and-blocks">
     Drop a catalog block or component into a project from the browser editor.
   </Card>
   <Card title="Put blocks together into one video" icon="layer-group" href="/concepts/compositions">

@@ -400,12 +400,18 @@ function makePng16(width: number, height: number, pixels: number[]): Buffer {
   ]);
 }
 
-function makePngWithIdat(width: number, height: number, bitDepth: number, idat: Buffer): Buffer {
+function makePngWithIdat(
+  width: number,
+  height: number,
+  bitDepth: number,
+  idat: Buffer,
+  colorType: 2 | 6 = 2,
+): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = bitDepth;
-  ihdr[9] = 2;
+  ihdr[9] = colorType;
   return Buffer.concat([
     PNG_SIG,
     makeChunk("IHDR", ihdr),
@@ -455,6 +461,12 @@ describe("decodePngToRgb48le", () => {
     // Spot-check raw byte order: low byte first, then high
     expect(data[0]).toBe(0x34);
     expect(data[1]).toBe(0x12);
+  });
+
+  it("drops alpha between 16-bit RGBA pixels without shifting the next color", () => {
+    const row = Buffer.from("00123456789abc0000def012345678ffff", "hex");
+    const png = makePngWithIdat(2, 1, 16, deflateSync(row), 6);
+    expect(decodePngToRgb48le(png).data.toString("hex")).toBe("34127856bc9af0de34127856");
   });
 
   it("preserves full 16-bit precision (no 8-bit truncation)", () => {
@@ -899,6 +911,7 @@ describe("parseTransformMatrix", () => {
     const cos = Math.cos(Math.PI / 4);
     const sin = Math.sin(Math.PI / 4);
     const m = parseTransformMatrix(`matrix(${cos}, ${sin}, ${-sin}, ${cos}, 0, 0)`);
+    expect(m).toBeDefined();
     expect(m).not.toBeNull();
     if (!m) return;
     expect(m[0]).toBeCloseTo(cos, 10);
@@ -940,6 +953,7 @@ describe("parseTransformMatrix", () => {
     const m = parseTransformMatrix(
       `matrix3d(${cos}, ${sin}, 0, 0, ${-sin}, ${cos}, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)`,
     );
+    expect(m).toBeDefined();
     expect(m).not.toBeNull();
     if (!m) return;
     expect(m[0]).toBeCloseTo(cos, 10);
@@ -998,6 +1012,9 @@ describe("blitRgb48leAffine", () => {
     blitRgb48leRegion(canvas1, source, 0, 0, 2, 2, 4, 4);
     blitRgb48leAffine(canvas2, source, identity, 2, 2, 4, 4);
 
+    expect(canvas2.readUInt16LE(0)).toBe(10000);
+    expect(canvas2.readUInt16LE(2)).toBe(20000);
+    expect(canvas2.readUInt16LE(4)).toBe(30000);
     expect(Buffer.compare(canvas1, canvas2)).toBe(0);
   });
 

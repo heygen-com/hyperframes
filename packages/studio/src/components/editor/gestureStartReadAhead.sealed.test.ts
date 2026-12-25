@@ -9,7 +9,7 @@ import { describePreviewElements, queryPreviewElements } from "../../player/lib/
 import { previewRequest } from "../../player/lib/previewChannel";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
 import { usePlayerStore } from "../../player/store/playerStore";
-import { isStudioEditSaving, trackStudioPendingEdit } from "../../utils/studioPendingEdits";
+import { isStudioEditSaving, startStudioPendingEdit } from "../../utils/studioPendingEdits";
 import type { UseDomEditOverlayGesturesOptions } from "./domEditOverlayGestures";
 import { gestureStartReadAhead, keepGestureStartReadAhead } from "./gestureStartReadAhead";
 import { createPreviewGestureStarts } from "./previewGestureStarts";
@@ -162,7 +162,7 @@ it("starts a press on a sealed preview at once from the read made before it, ask
 it("starts a press made after an edit from where the edit left the layer, not from the read before it", async () => {
   const { box, selection, opts } = await selectBoxOnSealedFrame();
   let saved!: () => void;
-  const save = trackStudioPendingEdit(new Promise<void>((resolve) => (saved = resolve)));
+  const save = startStudioPendingEdit(() => new Promise<void>((resolve) => (saved = resolve)));
   // The edit moves the layer 40 frame px right, 20 page px at this preview's scale.
   box.style.translate = "40px 0px";
   saved();

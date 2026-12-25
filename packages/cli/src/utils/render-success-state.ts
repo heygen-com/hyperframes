@@ -22,7 +22,7 @@
  * still exited 1 after the terminal "artifact validated" checkpoint.
  */
 
-import { terminalLines } from "@hyperframes/core";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import { sanitizeSuccessfulExitCode } from "./commandResult.js";
 
 let renderSucceeded = false;

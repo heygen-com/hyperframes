@@ -75,7 +75,7 @@ test("a standalone install runs the newest CLI that moves into the project, and 
     cwd: "/work/project",
     npmCwd: "/home/person",
   });
-  assert.equal(STANDALONE_CLI, "hyperframes@>=0.10.31");
+  assert.equal(STANDALONE_CLI, "hyperframes@>=0.10.33");
   assert.equal(result.command, "npx");
   assert.equal(result.cwd, "/home/person");
   assert.deepEqual(result.args, ["--yes", STANDALONE_CLI, "skills", "update"]);
@@ -112,7 +112,7 @@ test("standalone release selection keeps npm in the home folder and passes only 
   };
   for (const [release, args] of [
     ["latest", ["upgrade", "--project", ".", "--check"]],
-    ["0.10.31+build-1", ["--version"]],
+    ["0.10.33+build-1", ["--version"]],
     ["1.0.0-rc.1", ["reverse", "start", "a b.mp4"]],
   ]) {
     const run = invocation(["--cli-version", release, ...args], options);
@@ -136,8 +136,8 @@ test("standalone release selection keeps npm in the home folder and passes only 
       /requires latest or an exact/,
     );
   }
-  for (const release of ["0.9.33", "0.10.31-rc.1+build"]) {
-    assert.throws(() => invocation(["--cli-version", release], options), /0\.10\.31 or newer/);
+  for (const release of ["0.9.33", "0.10.33-rc.1+build"]) {
+    assert.throws(() => invocation(["--cli-version", release], options), /0\.10\.33 or newer/);
   }
   assert.throws(
     () => invocation(["--cli-version", "latest"], { version: "1.2.3" }),
@@ -149,14 +149,14 @@ test("standalone release selection keeps npm in the home folder and passes only 
 // received project's package.json could start a CLI without the protections for received projects.
 test("a standalone selection older than the floor is refused, by flag or by environment", () => {
   const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
-  const tooOld = /lacks protections for received projects; this launcher runs 0\.10\.31 or newer/;
-  for (const release of ["0.9.34", "0.9.80", "0.10.15", "0.10.30"]) {
+  const tooOld = /lacks protections for received projects; this launcher runs 0\.10\.33 or newer/;
+  for (const release of ["0.9.34", "0.9.80", "0.10.15", "0.10.30", "0.10.31", "0.10.32"]) {
     assert.throws(() => invocation(["--cli-version", release, "check"], options), tooOld);
     const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
     assert.throws(() => invocation(["check"], { ...options, env }), tooOld);
     assert.throws(() => invocation(["--script", "helper.mjs"], { ...options, env }), tooOld);
   }
-  for (const release of ["latest", "0.10.31", "0.11.0"]) {
+  for (const release of ["latest", "0.10.33", "0.11.0"]) {
     const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
     const spec = `hyperframes@${release}`;
     assert.equal(invocation(["--cli-version", release, "check"], options).args[1], spec);
@@ -356,34 +356,85 @@ for (const [install, manifest, spec] of [
 }
 
 test("rejects a plugin release older than the first one this launcher runs", (t) => {
-  for (const version of ["0.9.33", "0.9.80", "0.10.30", "0.10.31-alpha.1", "0.8.99"]) {
+  for (const version of ["0.9.33", "0.9.80", "0.10.30", "0.10.32", "0.10.33-alpha.1", "0.8.99"]) {
     const { root } = fixture(t, "plugin.json", version);
-    assert.throws(() => pluginVersion(root), /this launcher runs 0\.10\.31 or newer/);
+    assert.throws(() => pluginVersion(root), /this launcher runs 0\.10\.33 or newer/);
   }
-  for (const version of ["0.10.31", "0.11.0", "1.0.0-beta.1"]) {
+  for (const version of ["0.10.33", "0.11.0", "1.0.0-beta.1"]) {
     const { root } = fixture(t, "plugin.json", version);
     assert.equal(pluginVersion(root), version);
   }
 });
 
-// fails without the fix: the floor stayed at 0.10.30, so 0.10.30 and older started without the fixes for
-// projects received from someone else that 0.10.31 carries.
-test("the launcher starts no release older than 0.10.31, by flag or by plugin pin", (t) => {
+// Each release that added a protection for projects received from someone else, with the pull
+// requests that added it. docs/contributing/changelog-process.mdx asks for a row here whenever a
+// release adds one, and the launcher's floor must then move up to that release.
+const RECEIVED_PROJECT_PROTECTIONS = [
+  ["0.10.29", "#9755, #9764"],
+  ["0.10.30", "#9777, #9781, #9786"],
+  ["0.10.31", "#9829, #9830"],
+  ["0.10.33", "#9909"],
+];
+
+const releaseParts = (release) => release.split(".").map(Number);
+const compareReleases = (a, b) => {
+  const [left, right] = [releaseParts(a), releaseParts(b)];
+  const at = left.findIndex((part, index) => part !== right[index]);
+  return at === -1 ? 0 : left[at] - right[at];
+};
+
+// fails without the fix: the floor stayed at 0.10.31 after 0.10.33 added a protection.
+test("the floor is at least the newest release that added a received-project protection", () => {
+  const source = readFileSync(new URL("./plugin-cli.mjs", import.meta.url), "utf8");
+  // Desktop's release checks read the floor from this line of the published package.
+  const floor = /^const CLI_FLOOR = "(\d+\.\d+\.\d+)";$/m.exec(source)?.[1];
+  assert.ok(floor, "CLI_FLOOR must stay a plain string literal");
+  assert.equal(STANDALONE_CLI, `hyperframes@>=${floor}`);
+  const [newest] = RECEIVED_PROJECT_PROTECTIONS.map(([release]) => release).sort((a, b) =>
+    compareReleases(b, a),
+  );
+  assert.ok(
+    compareReleases(floor, newest) >= 0,
+    `CLI_FLOOR ${floor} is older than ${newest}, which added a received-project protection`,
+  );
+});
+
+// fails without the fix: the floor stayed at 0.10.31, so 0.10.31 and 0.10.32 started without the
+// protection for received projects that 0.10.33 carries.
+test("0.10.31 and 0.10.32 are refused by flag, environment, helper and every plugin manifest", (t) => {
   const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
-  for (const release of ["0.10.30", "0.9.80"]) {
+  const tooOld = /lacks protections for received projects; this launcher runs 0\.10\.33 or newer/;
+  for (const release of ["0.10.31", "0.10.32"]) {
+    const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
+    assert.throws(() => invocation(["--cli-version", release, "check"], options), tooOld);
+    assert.throws(() => invocation(["check"], { ...options, env }), tooOld);
+    assert.throws(() => invocation(["--script", "helper.mjs"], { ...options, env }), tooOld);
     assert.throws(
-      () => invocation(["--cli-version", release, "check"], options),
-      /0\.10\.31 or newer/,
+      () => invocation(["--cli-version", release, "--script", "helper.mjs"], options),
+      tooOld,
     );
-    const { root } = fixture(t, "plugin.json", release);
-    assert.throws(() => pluginVersion(root), /0\.10\.31 or newer/);
+    for (const manifest of [
+      "plugin.json",
+      ".claude-plugin/plugin.json",
+      ".codex-plugin/plugin.json",
+      ".cursor-plugin/plugin.json",
+      "gemini-extension.json",
+    ]) {
+      const { root } = fixture(t, manifest, release);
+      assert.throws(
+        () => pluginVersion(root),
+        new RegExp(
+          `pins HyperFrames ${release.replaceAll(".", "\\.")}; this launcher runs 0\\.10\\.33 or newer`,
+        ),
+      );
+    }
   }
   assert.equal(
-    invocation(["--cli-version", "0.10.31", "check"], options).args[1],
-    "hyperframes@0.10.31",
+    invocation(["--cli-version", "0.10.33", "check"], options).args[1],
+    "hyperframes@0.10.33",
   );
-  const { root } = fixture(t, "plugin.json", "0.10.31");
-  assert.equal(pluginVersion(root), "0.10.31");
+  const { root } = fixture(t, "plugin.json", "0.10.33");
+  assert.equal(pluginVersion(root), "0.10.33");
 });
 
 test("a bundle keeps its pin when the CLI works in a project beside it", (t) => {
@@ -405,6 +456,62 @@ for (const bundle of [
   });
 }
 
+// fails without the fix: a Claude Code source: "./skills" cache puts plugin.json two levels above
+// plugin-cli.mjs, so the launcher dropped its release pin and fell back to standalone mode.
+test(
+  "a Claude Code cache with plugin.json at the skills root keeps its CLI pin",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "hf-claude-skills-root-")));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const home = join(base, "home");
+    mkdirSync(home, { mode: 0o700 });
+    const root = join(home, ".claude/plugins/cache/hyperframes/hyperframes/1.2.3");
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(root, "hyperframes/scripts/lib"), { recursive: true });
+    writeFileSync(
+      join(root, ".claude-plugin/plugin.json"),
+      JSON.stringify({ name: "hyperframes", version: "1.2.3" }),
+    );
+    const launcher = join(root, "hyperframes/scripts/plugin-cli.mjs");
+    copyFileSync(new URL("./plugin-cli.mjs", import.meta.url), launcher);
+    for (const lib of ["main-module.mjs", "windows-exe-search.mjs"]) {
+      copyFileSync(
+        new URL(`./lib/${lib}`, import.meta.url),
+        join(root, "hyperframes/scripts/lib", lib),
+      );
+    }
+    const bin = join(base, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "npx"),
+      `#!${process.execPath}\nconst e=process.env;console.log(JSON.stringify({args:process.argv.slice(2),skip:e.HYPERFRAMES_SKIP_SKILLS,noUpdate:e.HYPERFRAMES_NO_UPDATE_CHECK,plugin:e.HYPERFRAMES_PLUGIN_VERSION,pkg:e.HYPERFRAMES_SKILL_PKG_VERSION}));`,
+      { mode: 0o755 },
+    );
+    for (const workRel of ["home", "home/work/project", "elsewhere"]) {
+      const cwd = join(base, workRel);
+      mkdirSync(cwd, { recursive: true });
+      const result = spawnSync(process.execPath, [launcher, "--version"], {
+        cwd,
+        encoding: "utf8",
+        env: runEnv(home, bin),
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(
+        JSON.parse(result.stdout),
+        {
+          args: ["--yes", "hyperframes@1.2.3", "--version"],
+          skip: "1",
+          noUpdate: "1",
+          plugin: "1.2.3",
+          pkg: "1.2.3",
+        },
+        workRel,
+      );
+    }
+  },
+);
+
 // fails without the fix: a manifest beside a project-level skills install pinned an old CLI and
 // turned off update checks and standalone skill refreshes.
 for (const [layout, bundle, workDir] of [
@@ -415,7 +522,12 @@ for (const [layout, bundle, workDir] of [
   ["the project's skills folder, run from a subfolder", "user project", "user project/sub"],
   ["a monorepo package, run from the monorepo", "user project/packages/video", "user project"],
 ]) {
-  for (const manifest of ["plugin.json", ".claude-plugin/plugin.json", "gemini-extension.json"]) {
+  for (const manifest of [
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    "skills/.claude-plugin/plugin.json",
+    "gemini-extension.json",
+  ]) {
     test(
       `a ${manifest} beside skills in ${layout} leaves the call as it is without one`,
       { skip: process.platform === "win32" },

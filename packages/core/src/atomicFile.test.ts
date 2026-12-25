@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   createStagingDir,
+  createStagingDirAsync,
   atomicTempPath,
   createFileAtomically,
   isAtomicTempPath,
@@ -388,6 +389,35 @@ describe("replaceFileAtomicallyAsync", () => {
     ).rejects.toThrow("EIO");
     expect(readFileSync(file, "utf8")).toBe('{"kept":true}');
     expect(fs.readdirSync(dir)).toEqual(["video-state.json"]);
+  });
+
+  it("skips fsync when durable is false", async () => {
+    const fsp = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "atomic-async-nondurable-"));
+    dirs.push(dir);
+    const file = join(dir, "owner.json");
+    let syncs = 0;
+    const operations = {
+      open: async (path: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+        const handle = await fsp.open(path, flags, mode);
+        return {
+          writeFile: (data: string | Uint8Array, encoding?: BufferEncoding) =>
+            handle.writeFile(data, encoding),
+          sync: async () => {
+            syncs += 1;
+            await handle.sync();
+          },
+          close: () => handle.close(),
+        };
+      },
+      chmod: fsp.chmod,
+      rename: fsp.rename,
+      unlink: fsp.unlink,
+    };
+
+    await replaceFileAtomicallyAsync(file, '{"pid":1}', 0o644, operations, { durable: false });
+    expect(readFileSync(file, "utf8")).toBe('{"pid":1}');
+    expect(syncs).toBe(0);
   });
 });
 
@@ -814,17 +844,33 @@ describe("createStagingDir", () => {
     if (process.platform !== "win32") expect(fs.statSync(first).mode & 0o777).toBe(0o700);
   });
 
+  it("stages asynchronously beside the target without creating missing parents", async () => {
+    const parent = root();
+    const dir = await createStagingDirAsync(parent, ".stage-");
+    expect(dir).toBe(join(parent, basename(dir)));
+    expect(fs.statSync(dir).isDirectory()).toBe(true);
+    await expect(createStagingDirAsync(join(parent, "missing"), ".stage-")).rejects.toThrow(
+      /ENOENT/,
+    );
+  });
+
   it("does not create the parent", () => {
     expect(() => createStagingDir(join(root(), "missing"), ".s-")).toThrow(/ENOENT/);
   });
 
-  it.runIf(process.platform === "win32")("works when the full path passes 260 characters", () => {
-    let parent = root();
-    while (parent.length < 280) parent = join(parent, "d".repeat(40));
-    fs.mkdirSync(parent, { recursive: true });
-    const dir = createStagingDir(parent, ".stage-");
-    expect(dir.length).toBeGreaterThan(260);
-    expect(dir.startsWith("\\\\?\\")).toBe(false);
-    expect(fs.statSync(dir).isDirectory()).toBe(true);
-  });
+  it.runIf(process.platform === "win32")(
+    "works when the full path passes 260 characters",
+    async () => {
+      let parent = root();
+      while (parent.length < 280) parent = join(parent, "d".repeat(40));
+      fs.mkdirSync(parent, { recursive: true });
+      const asyncDir = await createStagingDirAsync(parent, ".stage-");
+      expect(asyncDir).toBe(join(parent, basename(asyncDir)));
+      expect(fs.statSync(asyncDir).isDirectory()).toBe(true);
+      const dir = createStagingDir(parent, ".stage-");
+      expect(dir.length).toBeGreaterThan(260);
+      expect(dir.startsWith("\\\\?\\")).toBe(false);
+      expect(fs.statSync(dir).isDirectory()).toBe(true);
+    },
+  );
 });

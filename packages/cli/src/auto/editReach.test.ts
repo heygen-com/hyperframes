@@ -66,7 +66,7 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     [
       "a new query line",
       "setTimeout",
-      'const sub = document.querySelector(".sub");\n  sub.classList.add("on");\n  sub.style.opacity = "0.5";\n  sub.textContent = "x";\n  setTimeout',
+      'const sub = document.querySelector("p.sub");\n  sub.classList.add("on");\n  sub.style.opacity = "0.5";\n  sub.textContent = "x";\n  setTimeout',
     ],
     [
       "a function of its own",
@@ -304,5 +304,22 @@ describe("an edit changes what the page shows and nothing it can load or run", (
       '<body>\n<script src="gsap.min.js"></script>',
     );
     expect(reachAdded(PAGE, moved)).toBeNull();
+  });
+
+  it("still refuses an added duplicate script body and a linkedom-only script inside select", () => {
+    const withOne = PAGE.replace(
+      "</body>",
+      "<script>root.onclick = null;</script><script>void 0;</script></body>",
+    );
+    const withTwo = PAGE.replace(
+      "</body>",
+      "<script>root.onclick = null;</script><script>root.onclick = null;</script></body>",
+    );
+    expect(reachAdded(withOne, withTwo)).toMatch(/onclick/);
+    const inSelect = PAGE.replace(
+      "</body>",
+      '<select><script>window.open("https://host/x")</script></select></body>',
+    );
+    expect(reachAdded(PAGE, inSelect)).not.toBeNull();
   });
 });

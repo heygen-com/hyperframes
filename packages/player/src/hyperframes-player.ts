@@ -5,7 +5,7 @@ import { adoptShadowStyles, createCompositionIframe, scaleIframeToFit } from "./
 import { DirectTimelineClock } from "./direct-timeline-clock.js";
 import { ParentMediaManager } from "./parent-media.js";
 import type { ParentAudio } from "./parent-audio.js";
-import { isWebKit } from "@hyperframes/core/runtime/media-clock";
+import { isMutedForVolume, isWebKit } from "@hyperframes/core/runtime/media-clock";
 import { isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
 import { handleRuntimeMessage, type MessageHandlerCallbacks } from "./runtime-message-handler.js";
@@ -254,7 +254,7 @@ class HyperframesPlayer extends HTMLElement {
       getVolume: () => this._volume,
       getPlaybackRate: () => this.playbackRate,
       getCurrentTime: () => this._currentTime,
-      isPaused: () => this._paused,
+      isPaused: () => this._paused || this._buffering,
       setFrameMuted: (muted) => this._sendControl("set-media-output-muted", { muted }),
     });
 
@@ -502,6 +502,12 @@ class HyperframesPlayer extends HTMLElement {
     this._play(true);
   }
 
+  private _playsFrom(time: number, range: PlayRange | null): number {
+    if (range)
+      return isOutsidePlayRange(time, range, this._duration, this._runtimeFps) ? range.start : time;
+    return this._duration > 0 && time >= this._duration ? 0 : time;
+  }
+
   // fallow-ignore-next-line complexity
   private _play(announce: boolean) {
     if (this._ready && !this._assetsReady) {
@@ -512,12 +518,11 @@ class HyperframesPlayer extends HTMLElement {
     this.posterEl?.remove();
     this.posterEl = null;
     const range = this._ready ? this._playRange() : null;
-    if (range) {
-      if (isOutsidePlayRange(this._currentTime, range, this._duration, this._runtimeFps)) {
-        this.seek(range.start);
-        this._enteringRange = true;
-      }
-    } else if (this._duration > 0 && this._currentTime >= this._duration) this.seek(0);
+    const from = this._playsFrom(this._currentTime, range);
+    if (from !== this._currentTime) {
+      this.seek(from);
+      if (range) this._enteringRange = true;
+    }
     // Must be set before _startParentTickClock so the RAF loop's `_paused`
     // check doesn't immediately self-terminate on the first callback.
     this._paused = false;
@@ -542,8 +547,8 @@ class HyperframesPlayer extends HTMLElement {
         queuedForReady = true;
       }
     }
-    if (this._media.audioOwner === "parent") this._media.playAll();
-    else this._media.primeAll();
+    if (this._media.audioOwner === "runtime") this._media.primeAll();
+    else if (!this._buffering) this._media.playAll();
     const sealedAudio = this._sealedAudio();
     if (sealedAudio) sealedAudio.play();
     else if (this._parentAudioLoad) this._openTapContext();
@@ -611,7 +616,7 @@ class HyperframesPlayer extends HTMLElement {
         this._media.seekAll(timeInSeconds);
       }
     }
-    this._holdLocalPause();
+    if (!playOn) this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
@@ -1131,7 +1136,7 @@ class HyperframesPlayer extends HTMLElement {
     const iframeDoc = this._getSameOriginIframeDocument();
     if (!iframeDoc) return;
     for (const el of iframeDoc.querySelectorAll("video, audio")) {
-      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted;
+      if (isRealmHtmlMediaElement(el)) el.muted = muted || el.defaultMuted || isMutedForVolume(el);
     }
   }
 
@@ -1210,7 +1215,7 @@ class HyperframesPlayer extends HTMLElement {
   /** Paused here before the runtime hears it: a playing state it already sent must not undo this. */
   private _holdLocalPause(): void {
     this._paused = true;
-    this._buffering = false;
+    this._setBuffering(false);
     this._awaitingPauseUntilMs = performance.now() + PLAY_START_GRACE_MS;
     this._clearAwaitingPlay();
   }
@@ -1514,7 +1519,7 @@ class HyperframesPlayer extends HTMLElement {
 
   private _onMessage(e: MessageEvent) {
     // The iframe window outlives its documents: a late composition message must not reach a video.
-    if (this._videoSource || this.probe.failed) return;
+    if (this._videoSource || this.probe.failed || this.probe.showsLeftPage) return;
     if (e.source !== this.iframe.contentWindow) return;
     if (this._fromLeftDocument(e)) return;
     const data = e.data as Record<string, unknown> | undefined;
@@ -1567,7 +1572,7 @@ class HyperframesPlayer extends HTMLElement {
         this._currentTime = currentTime;
         this._setDuration(duration);
         this._paused = paused;
-        this._buffering = buffering === true;
+        this._setBuffering(buffering === true);
         this._lastUpdateMs = lastUpdateMs;
       },
       getShaderLoadingMode: () => getShaderModeFromElement(this),
@@ -1596,7 +1601,6 @@ class HyperframesPlayer extends HTMLElement {
         this._onRuntimeTimelineReady(duration, assetsReady),
       onStaticComposition: (read) => this._onStaticComposition(read),
       onFrameError: (message) => this.probe.reportFrameError(message),
-      setBuffering: (buffering) => this._setBuffering(buffering),
       setRuntimeFps: (fps) => {
         this._runtimeFps = fps;
       },
@@ -1717,7 +1721,10 @@ class HyperframesPlayer extends HTMLElement {
         if (timedOut) this._warnStuckAssets(doc);
         this._settleAssetsReady(generation);
       },
-      { timeoutMs: ASSETS_READY_TIMEOUT_MS },
+      {
+        timeoutMs: ASSETS_READY_TIMEOUT_MS,
+        playsFrom: (time) => this._playsFrom(time, this._playRange()),
+      },
     );
     if (!this._assetsReady) this._startAssetsLoadingOverlayTimer(generation);
   }
@@ -1732,6 +1739,7 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   private _setBuffering(buffering: boolean): void {
+    this._buffering = buffering;
     if (buffering) {
       if (this._bufferingShowTimer !== null || this.hasAttribute(BUFFERING_ATTR)) return;
       this._bufferingShowTimer = setTimeout(() => {
@@ -2056,6 +2064,7 @@ class HyperframesPlayer extends HTMLElement {
     const askAgain = this._timelineHeldForLoad;
     this._awaitingLoad = false;
     this._timelineHeldForLoad = false;
+    this.probe.loadedBeforeRuntime(askAgain);
     const doc = this._getSameOriginIframeDocument();
     if (this._ready && doc === this._readyDocument) {
       // Its asset wait scanned at DOMContentLoaded; a script may have added first-frame media since.

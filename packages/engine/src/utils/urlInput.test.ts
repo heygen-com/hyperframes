@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VideoSourceExtractionError } from "../services/videoFrameExtractor.js";
 import { getFfmpegBinary, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { _setDemuxerListingForTests } from "@hyperframes/parsers/ff-binaries";
-import { redactUrlQueriesInError, urlInputArgs } from "./urlInput.js";
+import { redactUrlQueriesDeep, redactUrlQueriesInError, urlInputArgs } from "./urlInput.js";
 
 const signed =
   "https://bucket.s3.us-east-2.amazonaws.com/a/b?X-Amz-Credential=AKID&X-Amz-Signature=deadbeef";
@@ -261,5 +261,60 @@ describe("redactUrlQueriesInError", () => {
       new Error("render failed", { cause: new Error(`read ${signed}`) }),
     );
     expect(String((error.cause as Error).message)).not.toContain("deadbeef");
+  });
+});
+
+describe("redactUrlQueriesDeep", () => {
+  it.each([
+    [
+      "https://cdn.example.com/media/a/b.png?Expires=1767225600&Signature=abc~def__&Key-Pair-Id=KTESTPAIR",
+      "https://cdn.example.com/media/a/b.png?…",
+    ],
+    [
+      "https://bucket.s3.amazonaws.com/k.mp3?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261221&X-Amz-Security-Token=tok&X-Amz-Signature=f00d",
+      "https://bucket.s3.amazonaws.com/k.mp3?…",
+    ],
+    [
+      "https://bucket.s3.amazonaws.com/k.png?response-content-disposition=attachment%3B%20filename%3D%22Clip%20(5).png%22&X-Amz-Signature=f00d",
+      "https://bucket.s3.amazonaws.com/k.png?…",
+    ],
+    [
+      "see (https://bucket.s3.amazonaws.com/k.png?response-content-disposition=attachment%3B%20filename%3D%22Clip%20(Copy%20(2)).png%22&X-Amz-Signature=f00d) here",
+      "see (https://bucket.s3.amazonaws.com/k.png?… here",
+    ],
+    ["https://cdn.example.com/plain/clip.mp4", "https://cdn.example.com/plain/clip.mp4"],
+    ["/assets/local.png", "/assets/local.png"],
+    ["not a url", "not a url"],
+    ["data:image/png;base64,AAAA", "data:image/png;base64,AAAA"],
+    ["blob:http://127.0.0.1:1234/uuid", "blob:http://127.0.0.1:1234/uuid"],
+  ])("redacts %s", (input, output) => {
+    expect(redactUrlQueriesDeep(input)).toBe(output);
+  });
+
+  it("redacts strings inside arrays and objects and keeps other values", () => {
+    const signedCloudFront =
+      "https://cdn.example.com/x.png?Expires=1&Signature=s3cr3t&Key-Pair-Id=K1";
+    expect(
+      redactUrlQueriesDeep({
+        mediaType: "image",
+        sources: [signedCloudFront, signed],
+        timeoutMs: 45000,
+        nested: { url: signed, ok: true, none: null },
+      }),
+    ).toEqual({
+      mediaType: "image",
+      sources: [
+        "https://cdn.example.com/x.png?…",
+        "https://bucket.s3.us-east-2.amazonaws.com/a/b?…",
+      ],
+      timeoutMs: 45000,
+      nested: { url: "https://bucket.s3.us-east-2.amazonaws.com/a/b?…", ok: true, none: null },
+    });
+  });
+
+  it("never throws on values that are not plain data", () => {
+    expect(redactUrlQueriesDeep(undefined)).toBeUndefined();
+    expect(redactUrlQueriesDeep(42)).toBe(42);
+    expect(redactUrlQueriesDeep([])).toEqual([]);
   });
 });

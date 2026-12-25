@@ -1,3 +1,4 @@
+import { networkTimelineRegistrations } from "../networkTimeline";
 import { replaceBlockComments } from "../linearScans";
 import postcss from "postcss";
 import { styleRoot } from "../styleRoots";
@@ -68,6 +69,7 @@ import {
   TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
 } from "../utils";
 import { collectAllDeclaredVariableIds } from "./composition";
+import { findArrayTweenVars } from "./gsapVarsArray";
 
 // ── GSAP-specific types ────────────────────────────────────────────────────
 
@@ -309,7 +311,7 @@ function collectStaticCssVariableDefinitions(
     ...styles.map((style) => style.content),
     ...tags.map((tag) => readDecodedAttr(tag.raw, "style") ?? ""),
   ];
-  const definitionPattern = /(?:^|[;{])\s*(--[A-Za-z0-9_-]+)\s*:/gm;
+  const definitionPattern = /(?:^|[;{])[^\S\r\n\u2028\u2029]*(--[A-Za-z0-9_-]+)\s*:/gm;
   for (const source of sources) {
     const withoutComments = replaceBlockComments(source, " ");
     for (const match of withoutComments.matchAll(definitionPattern)) {
@@ -656,7 +658,9 @@ function extractStandaloneGsapTransformCalls(script: string): GsapTransformCall[
     const method = match[1] ?? "set";
     const selector = match[3] ?? "";
     const propsBody = match[4] ?? "";
-    const properties = [...propsBody.matchAll(/([A-Za-z_$][\w$]*)\s*:/g)].map((m) => m[1] ?? "");
+    const properties = [...propsBody.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*:/g)].map(
+      (m) => m[1] ?? "",
+    );
     calls.push({ method, selector, properties, raw: truncateSnippet(match[0]) ?? match[0] });
   }
   return calls;
@@ -710,10 +714,39 @@ function isRelativeTweenValue(value: string | number | undefined): boolean {
 // live animated geometry, so their result depends on the worker's own seek
 // order. Transform-invariant layout reads (intrinsic size, path geometry) give
 // the same answer on every worker as long as layout itself is not animated.
-const TRANSFORM_SENSITIVE_READ =
-  /\.getBoundingClientRect\s*\(|\bgetComputedStyle\s*\(|\bgsap\.getProperty\s*\(/;
+const GEOMETRY_READ = /\.getBoundingClientRect\s*\(|\bgsap\.getProperty\s*\(/;
+const NON_GEOMETRY_COMPUTED_PROP =
+  /^\s*\.\s*(?:color|backgroundColor|borderColor|borderTopColor|borderRightColor|borderBottomColor|borderLeftColor|outlineColor|textDecorationColor|fill|stroke|fontFamily|fontWeight|fontStyle|textAlign|textTransform|whiteSpace)\b|^\s*\.\s*getPropertyValue\s*\(\s*["']--[^"']+["']\s*\)/;
 const TRANSFORM_INVARIANT_READ =
   /\.(?:getTotalLength|getBBox)\s*\(|\.(?:offsetWidth|offsetHeight|clientWidth|clientHeight)\b/;
+
+function findClosingParen(text: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    if (text[i] === "(") depth += 1;
+    else if (text[i] === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function classifyComputedStyleReads(body: string): "geometry" | "style" | null {
+  let sawStyle = false;
+  for (const match of body.matchAll(/\bgetComputedStyle\s*\(/g)) {
+    const open = (match.index ?? 0) + match[0].length - 1;
+    const close = findClosingParen(body, open);
+    if (close < 0 || !NON_GEOMETRY_COMPUTED_PROP.test(body.slice(close + 1))) return "geometry";
+    sawStyle = true;
+  }
+  return sawStyle ? "style" : null;
+}
+
+function classifyFunctionValueRead(body: string): "geometry" | "style" | "layout" | null {
+  if (GEOMETRY_READ.test(body)) return "geometry";
+  const computed = classifyComputedStyleReads(body);
+  if (computed === "geometry") return "geometry";
+  if (TRANSFORM_INVARIANT_READ.test(body)) return "layout";
+  return computed;
+}
 // Measurement set for CALLBACK analysis: gsap.getProperty is deliberately
 // excluded — callbacks that read animated values to drive derived output
 // (scramble text, typewriter cursors) are per-frame deterministic and
@@ -884,8 +917,7 @@ function sliceExpression(source: string, start: number): string {
 type ParsedFunctionValue = { firstParam: string | null; body: string };
 
 function normalizeFirstParam(raw: string): string | null {
-  let param = raw.trim().replace(/=.*$/, "").trim();
-  param = param.replace(/\s*:\s*[\w$|<>,\s[\].]+$/, "").trim();
+  const param = (raw.split(/[=:]/)[0] ?? "").trim();
   if (!param || /^[[{]/.test(param)) return null;
   if (!/^[A-Za-z_$][\w$]*$/.test(param)) return null;
   return param;
@@ -895,7 +927,7 @@ function normalizeFirstParam(raw: string): string | null {
 function parseFunctionValueSource(code: string): ParsedFunctionValue | null {
   const src = code.trim();
   const match =
-    src.match(/^(?:async\s+)?function\s*[\w$]*\s*\(([^)]*)\)/) ??
+    src.match(/^(?:async\s+)?function(?:\s+[\w$]+)?\s*\(([^)]*)\)/) ??
     src.match(/^(?:async\s*)?\(([^)]*)\)\s*=>/) ??
     src.match(/^(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>/);
   if (!match) return null;
@@ -1057,11 +1089,13 @@ function resolveScriptElementTokens(
     for (const token of targetedSelectorTokens(match[3] ?? "")) add(match[1] ?? "", token);
   }
   for (const match of source.matchAll(
-    /\b([A-Za-z_$][\w$]*)\.setAttribute\(\s*(["'])class\2\s*,\s*(["'])([^"'`]*)\3/g,
+    /(?<![\w$])([A-Za-z_$][\w$]*)\.setAttribute\(\s*(["'])class\2\s*,\s*(["'])([^"'`]*)\3/g,
   )) {
     for (const cls of (match[4] ?? "").split(/\s+/).filter(Boolean)) add(match[1] ?? "", `.${cls}`);
   }
-  for (const match of source.matchAll(/\b([A-Za-z_$][\w$]*)\.className\s*=\s*(["'])([^"'`]*)\2/g)) {
+  for (const match of source.matchAll(
+    /(?<![\w$])([A-Za-z_$][\w$]*)\.className\s*=\s*(["'])([^"'`]*)\2/g,
+  )) {
     for (const cls of (match[3] ?? "").split(/\s+/).filter(Boolean)) add(match[1] ?? "", `.${cls}`);
   }
   return tokensByVar;
@@ -1099,7 +1133,7 @@ function gsapDasharrayValueLooksMultiComponent(valueSource: string): boolean {
 /** Byte ranges of every function body (declarations, expressions, block arrows). */
 function collectFunctionBodyRanges(source: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
-  const openerPatterns = [/\bfunction\b[^{;()]*\([^)]*\)\s*\{/g, /=>\s*\{/g];
+  const openerPatterns = [/\bfunction\b(?:(?!\bfunction\b)[^{;()])*\([^)]*\)\s*\{/g, /=>\s*\{/g];
   for (const pattern of openerPatterns) {
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(source)) !== null) {
@@ -2060,6 +2094,17 @@ export const gsapRules: LintRule<LintContext>[] = [
     return findings;
   },
 
+  ({ scripts, locate }) =>
+    networkTimelineRegistrations(scripts).map(({ script, offset }) => ({
+      ...locate(script, offset),
+      code: "gsap_timeline_registered_behind_network_fetch",
+      severity: "warning",
+      message:
+        "GSAP timeline registration waits for a network request. Preview and render can miss the timeline if the request stalls or fails.",
+      fixHint:
+        "Prepare the data before rendering and build and register the paused timeline synchronously.",
+    })),
+
   // CSS/GSAP-hidden reveal safety. A fromTo() whose from-vars make an element
   // visible but whose destination omits opacity works during sequential seeks,
   // yet cold render workers restore the authored hidden state and encode it
@@ -2416,16 +2461,18 @@ export const gsapRules: LintRule<LintContext>[] = [
           // Non-function raw values (gsap.utils.wrap(...), identifiers, arithmetic)
           // are statically opaque — conservatively skipped.
           if (!fn) continue;
-          const readsSensitive = TRANSFORM_SENSITIVE_READ.test(fn.body);
-          const readsInvariant = TRANSFORM_INVARIANT_READ.test(fn.body);
+          const readKind = classifyFunctionValueRead(fn.body);
+          const readsSensitive = readKind === "geometry";
           const badMember = firstParamMemberAccessHazard(fn);
-          if (!readsSensitive && !readsInvariant && !badMember) continue;
+          if (!readKind && !badMember) continue;
           const reason = readsSensitive
             ? "reads transform-sensitive geometry, so its result depends on the worker's own seek order"
             : badMember
               ? `accesses .${badMember} on its first parameter. GSAP function values receive (index, target, targets), ` +
                 "so the first parameter is a NUMBER and this throws at tween init"
-              : "measures layout at tween init, which is deterministic across cold render workers only while the measured layout never animates";
+              : readKind === "style"
+                ? "reads computed style at tween init, which is deterministic across cold render workers only while that property never animates"
+                : "measures layout at tween init, which is deterministic across cold render workers only while the measured layout never animates";
           findings.push({
             code: "gsap_function_value_hazard",
             severity: readsSensitive || badMember ? "error" : "warning",
@@ -2589,7 +2636,8 @@ export const gsapRules: LintRule<LintContext>[] = [
   // gsap_group_selector_keyframes
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
-    const pattern = /\.(?:to|from|fromTo)\(\s*["']([^"']+,\s*[^"']+)["']\s*,\s*\{[^}]*keyframes/g;
+    const pattern =
+      /\.(?:to|from|fromTo)\(\s*["']([^"'][^"',]*,[^"']+)["']\s*,\s*\{[^}]*keyframes/g;
     for (const { match, snippet } of scanScriptsForRegexMatches(scripts, pattern, {
       stripComments: true,
       contextBefore: 20,
@@ -2652,7 +2700,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       const reported = new Set<string>();
 
       const writerPattern =
-        /\b[\w$]+\.(set|to|fromTo)\s*\(\s*(?:(["'])([^"'`]+)\2|([A-Za-z_$][\w$]*))\s*,\s*\{/g;
+        /(?<![\w$])[\w$]+\.(set|to|fromTo)\s*\(\s*(?:(["'])([^"'`]+)\2|([A-Za-z_$][\w$]*))\s*,\s*\{/g;
       let match: RegExpExecArray | null;
       while ((match = writerPattern.exec(source)) !== null) {
         const method = match[1] ?? "";
@@ -2831,7 +2879,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       const varTokens = resolveScriptElementTokens(source, documentIds);
       const functionRanges = collectFunctionBodyRanges(source);
       const createdVars = new Set(
-        [...source.matchAll(/([A-Za-z_$][\w$]*)\s*=\s*document\.createElementNS\(/g)].map(
+        [...source.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*=\s*document\.createElementNS\(/g)].map(
           (m) => m[1] ?? "",
         ),
       );
@@ -2839,9 +2887,9 @@ export const gsapRules: LintRule<LintContext>[] = [
       // GSAP attr plugin (`gsap.set(wire, { attr: { d: "..." } })`). Both count,
       // with the same lexical-order semantics.
       const dAssignments = [
-        ...[...source.matchAll(/\b([A-Za-z_$][\w$]*)\.setAttribute\(\s*["']d["']\s*,/g)].map(
-          (m) => ({ varName: m[1] ?? "", index: m.index ?? 0 }),
-        ),
+        ...[
+          ...source.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\.setAttribute\(\s*["']d["']\s*,/g),
+        ].map((m) => ({ varName: m[1] ?? "", index: m.index ?? 0 })),
         ...[
           ...source.matchAll(
             /\.(?:set|to|fromTo)\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*\{[^{}]*\battr\s*:\s*\{[^{}]*\bd\s*:/g,
@@ -2850,7 +2898,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       ];
       const reported = new Set<string>();
 
-      const measurePattern = /\b([A-Za-z_$][\w$]*)\.getTotalLength\s*\(/g;
+      const measurePattern = /(?<![\w$])([A-Za-z_$][\w$]*)\.getTotalLength\s*\(/g;
       let match: RegExpExecArray | null;
       while ((match = measurePattern.exec(source)) !== null) {
         const varName = match[1] ?? "";
@@ -2902,6 +2950,40 @@ export const gsapRules: LintRule<LintContext>[] = [
             "Assign the path's `d` synchronously at build time (top level, before measuring), or author a static " +
             "d attribute in the HTML.",
           snippet: truncateSnippet(match[0] + ")"),
+        });
+      }
+    }
+    return findings;
+  },
+
+  // gsap_vars_array — GSAP reads an array's index as CSS property "0"; once the element has an
+  // inline style, the strict-mode `style[0] = ...` write throws before the timeline registers.
+  ({ scripts, locate }) => {
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      for (const hit of findArrayTweenVars(script.content)) {
+        const single = hit.singleObjectSource?.replace(/\s+/g, " ");
+        const example = single && single.length <= 60 ? single : "{ opacity: 0 }";
+        const which =
+          hit.methodName === "fromTo"
+            ? hit.argIndex === 1
+              ? "from settings"
+              : "to settings"
+            : "settings";
+        findings.push({
+          ...locate(script, hit.callStart),
+          code: "gsap_vars_array",
+          severity: "error",
+          message:
+            `\`${hit.method}()\` gets its ${which} as an array. GSAP settings must be an object: ` +
+            `write \`${example}\`, not \`[${example}]\`. GSAP reads the array index as a CSS property ` +
+            'named "0", which throws once the element has an inline style and stops the ' +
+            "composition's timeline from registering.",
+          fixHint: single
+            ? "Remove the square brackets around the settings object."
+            : "Pass one settings object. For steps in sequence, put them in `keyframes: [...]` " +
+              "inside it, or write one tween per step.",
+          snippet: truncateSnippet(hit.callSource),
         });
       }
     }

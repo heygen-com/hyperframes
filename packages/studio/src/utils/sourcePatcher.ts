@@ -121,6 +121,7 @@ export interface PatchOperation {
   value: string | null;
   childSelector?: string;
   childIndex?: number;
+  childCount?: number;
 }
 
 export interface PatchTarget {

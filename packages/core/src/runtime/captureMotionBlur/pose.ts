@@ -7,6 +7,8 @@
  * layout reads only; no paint.
  */
 
+import { isSvgGraphicsElement } from "../domRealm";
+import type { Mover } from "./mover";
 export interface Affine {
   a: number;
   b: number;
@@ -218,11 +220,11 @@ export function thinTaps(taps: Affine[], travel: number, spacing = 1.5): Affine[
  * Reads poses relative to `scene`, memoised for one timeline time: movers share ancestors, so
  * each node's matrix is computed once from its parent's. Call `reset()` after every seek.
  *
- * `dynamic` names the nodes whose transform can change over time; everyone else's own
- * transform is read once and cached for the reader's lifetime.
+ * `dynamic` names the nodes whose transform changes between pose reads; everyone else's own
+ * transform is read once per frame (`newFrame()`): a callback blur does not run can move it there.
  */
 export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Element>) {
-  const staticOwn = new Map<Element, Affine | null>();
+  let staticOwn = new Map<Element, Affine | null>();
   let positions = new Map<Element, [number, number]>();
   let matrices = new Map<Element, Affine>();
 
@@ -274,11 +276,47 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
   };
 
   return {
-    pose: matrixOf as (el: HTMLElement) => Affine,
+    pose: (el: Mover) => (isSvgGraphicsElement(el) ? graphicPose(el, scene) : matrixOf(el)),
     reset(): void {
       positions = new Map();
       matrices = new Map();
     },
+    newFrame(): void {
+      staticOwn = new Map();
+    },
+  };
+}
+
+export function graphicScreenMatrix(el: SVGGraphicsElement): DOMMatrix | null {
+  let m = el.getScreenCTM();
+  if (!m) return null;
+  // The outer SVG filter works in CSS pixels. Undo the viewBox mapping only there.
+  if (!el.ownerSVGElement) {
+    const viewport = el.getCTM();
+    if (viewport && viewport.a * viewport.d !== viewport.b * viewport.c)
+      m = m.multiply(viewport.inverse());
+    const cs = getComputedStyle(el);
+    m = m.translate(
+      -el.clientLeft - parseFloat(cs.paddingLeft),
+      -el.clientTop - parseFloat(cs.paddingTop),
+    );
+  }
+  return m;
+}
+
+function graphicPose(el: SVGGraphicsElement, scene: HTMLElement): Affine {
+  const m = graphicScreenMatrix(el);
+  if (!m) return IDENTITY;
+  const rect = scene.getBoundingClientRect();
+  const sx = rect.width ? scene.offsetWidth / rect.width : 1;
+  const sy = rect.height ? scene.offsetHeight / rect.height : 1;
+  return {
+    a: m.a * sx,
+    b: m.b * sy,
+    c: m.c * sx,
+    d: m.d * sy,
+    e: (m.e - rect.left) * sx,
+    f: (m.f - rect.top) * sy,
   };
 }
 

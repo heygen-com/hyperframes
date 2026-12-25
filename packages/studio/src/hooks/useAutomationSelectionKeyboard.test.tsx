@@ -216,6 +216,24 @@ describe("useAutomationSelectionKeyboard", () => {
     input.remove();
   });
 
+  it("is inert while a dialog is open", () => {
+    usePlayerStore.setState({ elements: [bgmElement], selectedElementId: "bgm" });
+    usePlayerStore
+      .getState()
+      .setAutomationSelection(wholeAxis({ elementKey: "bgm", target: "volume", t0: 1, t1: 3 }));
+    const { onCommit } = setup({});
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    try {
+      key("Delete");
+    } finally {
+      dialog.remove();
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    key("Delete");
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
   describe("with a focused picker", () => {
     const picker = document.createElement("button");
     picker.setAttribute("role", "combobox");

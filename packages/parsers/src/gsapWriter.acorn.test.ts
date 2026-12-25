@@ -17,7 +17,7 @@ import {
   updateAnimationInScript,
   updateKeyframeInScript,
 } from "./gsapWriterAcorn.js";
-import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
+import { extractGsapLabels, parseGsapScriptAcorn } from "./gsapParserAcorn.js";
 import { parseGsapScript } from "./gsapParser.js";
 import { validateCompositionGsap } from "./gsapSerialize.js";
 
@@ -788,5 +788,25 @@ window.__timelines["t"] = tl;`;
     });
     const { toCalls } = runScript(result);
     expect(toCalls[0]![1]).toEqual({ duration: 1.5, ease: "power2.out", stagger: 0.1 });
+  });
+});
+
+describe("module-only syntax", () => {
+  const MODULE_SCRIPT = `\
+const base = import.meta.url;
+const tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 10, duration: 1 }, 0);
+tl.addLabel("intro", 0.5);`;
+
+  it("applies an edit to a tween the read path found", () => {
+    const anim = parseGsapScriptAcorn(MODULE_SCRIPT).animations[0];
+    expect(anim.duration).toBe(1);
+    const out = updateAnimationInScript(MODULE_SCRIPT, anim.id, { duration: 3 });
+    expect(out).toContain("duration: 3");
+    expect(out.replace("duration: 3", "duration: 1")).toBe(MODULE_SCRIPT);
+  });
+
+  it("reads labels", () => {
+    expect(extractGsapLabels(MODULE_SCRIPT)).toEqual([{ name: "intro", position: 0.5 }]);
   });
 });

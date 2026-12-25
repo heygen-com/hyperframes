@@ -1,17 +1,18 @@
 import { afterAll, beforeEach, describe, expect, it, mock, setSystemTime, vi } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-stage-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
-import { CaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, isPageBusyOnly } from "@hyperframes/engine";
 import {
   isPageScriptBusyError,
   PageScriptBusyError,
 } from "../../../../../engine/src/services/pageResponsiveness.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
+import { encoderFailureError } from "../encoderInterruption.js";
 import { createCapturePlan } from "../capturePlan.js";
 import { ObservedCaptureModes } from "../perfSummary.js";
 import type { CaptureHdrStageInput } from "./captureHdrStage.js";
@@ -23,6 +24,7 @@ type MinimalEngineConfig = {
   lowMemoryMode?: boolean;
 };
 
+let encoderExited = false;
 const writeFrame = mock((_buffer: Buffer) => true);
 const closeEncoder = mock(async () => ({
   success: true,
@@ -33,7 +35,7 @@ const closeEncoder = mock(async () => ({
 const spawnStreamingEncoder = mock(async () => ({
   writeFrame,
   close: closeEncoder,
-  getExitStatus: () => "success",
+  getExitStatus: () => (encoderExited ? "error" : "success"),
   getExitError: () => undefined,
 }));
 let failCaptureFrameToBuffer = false;
@@ -45,7 +47,9 @@ let hangAbortCause: Error | undefined;
 let stallParallelAfterFrames: number | number[] | null = null;
 let parallelAttempts = 0;
 const distributeCalls: Array<{ frames: number; rangeStart: number }> = [];
+const distributeBlockSizes: number[] = [];
 const reorderStarts: number[] = [];
+const reorderMaxFrames: Array<number | undefined> = [];
 const distributeWorkers: number[] = [];
 // Parallel capture that writes `after` frames of the range it was given, then fails the pool with
 // `failure`, or wedges when the entry has none: one entry per attempt, an attempt past the list completes.
@@ -56,7 +60,10 @@ const parallelIsScripted = () => stallParallelAfterFrames !== null || parallelSt
 // Which phase the wedged worker reports. frame_capture = past init, wedged in
 // a capture call (the watchdog's job); session_init = still booting (not).
 let hangParallelPhase: "session_init" | "frame_capture" = "frame_capture";
-let failWorkerTransient = false;
+let finishPendingWrite: (() => Promise<void>) | undefined;
+let scriptedPoolFailure: ScriptedPoolFailure | undefined;
+// The engine shortens the caller's tasks when it runs fewer browsers than asked for.
+let poolRuns: number | undefined;
 let workerFailurePageErrors: string[] = [];
 // Parallel capture that reports this many frames, advancing the clock by parallelFrameMs each.
 let parallelFrames = 0;
@@ -99,10 +106,25 @@ let hangInitializeSession = false;
 let failPrepareCaptureSessionForReuse = false;
 let initializeSessionErrorMessage = "initialize failed";
 const browserConsoleBuffer = ["[FrameCapture:ERROR] page.goto failed"];
+const concatVideoFiles = mock(async (inputs: string[], outputPath: string) => {
+  writeFileSync(outputPath, Buffer.from(inputs.join(",")));
+  return { success: true, outputPath };
+});
+let parallelSegmentReplay: Array<{ session: unknown; start: number; end: number }> | null = null;
+const contiguousDistributeCalls: Array<{ frames: number; workers: number; rangeStart: number }> =
+  [];
 const closeCaptureSession = mock(async () => {});
 beforeEach(() => {
-  for (const spy of [writeFrame, closeEncoder, spawnStreamingEncoder, closeCaptureSession])
+  for (const spy of [
+    writeFrame,
+    closeEncoder,
+    spawnStreamingEncoder,
+    closeCaptureSession,
+    concatVideoFiles,
+  ])
     spy.mockClear();
+  parallelSegmentReplay = null;
+  contiguousDistributeCalls.length = 0;
 });
 class DrawElementVerificationError extends Error {}
 // Ground truth the drawElement session arms, and the PSNR the fake comparison reports per frame.
@@ -167,7 +189,265 @@ async function replayStalledCapture(
   return [];
 }
 
+async function replayParallelSegments(
+  onFrameBuffer: ((frame: number, buffer: Buffer, session: unknown) => Promise<void>) | undefined,
+): Promise<never[]> {
+  for (const slice of parallelSegmentReplay ?? []) {
+    for (let frame = slice.start; frame < slice.end; frame++) {
+      await onFrameBuffer?.(frame, Buffer.from(`f${frame}`), slice.session);
+    }
+  }
+  return [];
+}
+
+function replayParallelFrameTicks(onProgress: ((progress: unknown) => void) | undefined): void {
+  const report = (capturedFrames: number, phase?: string) =>
+    onProgress?.({
+      totalFrames: parallelFrames,
+      capturedFrames,
+      activeWorkers: 2,
+      workerProgress: new Map(),
+      latestWorkerPhase: phase && {
+        workerId: 0,
+        phase,
+        browserExecutable: "chrome",
+        browserVersion: "Chrome/152.0.7977.30",
+        canvasDrawElement: true,
+        gpuBackend: "swiftshader",
+      },
+    });
+  report(0, "browser_launch");
+  report(0, "frame_capture");
+  let now = Date.now();
+  for (let frame = 1; frame <= parallelFrames; frame++) {
+    now += parallelFrameMs;
+    setSystemTime(now);
+    report(frame);
+  }
+  setSystemTime();
+}
+
 // Replays parallelStops: the failure reaches the worker-failure hook, then the pool rejects.
+// A peer's protocol timeout reaches the hook first; the pool then names the busy page.
+type WorkerFailureHooks = { onWorkerFailure?: (failure: Error) => void };
+
+const rejectAfterWorkerTransient: ScriptedPoolFailure = async (hooks) => {
+  // One worker's Chrome died: the hook gets the original failure, then the pool rejects with its flattened summary.
+  // That order is the engine's, pinned by parallelCoordinator.test.ts "createPoolFailureHandler"; this only replays it.
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  injectedWorkerFailure = new CaptureFailure({
+    kind: "transient_browser",
+    message: "Protocol error (Page.captureScreenshot): Target closed",
+    pageErrorLines: workerFailurePageErrors,
+  });
+  hooks?.onWorkerFailure?.(injectedWorkerFailure);
+  throw new CaptureFailure({
+    kind: "transient_browser",
+    message:
+      "[Parallel] Capture failed: Worker 1: Target closed; diagnostics: [Browser:ERROR] ENOENT",
+    cause: injectedWorkerFailure,
+  });
+};
+
+type ScriptedPoolFailure = (
+  hooks?: WorkerFailureHooks,
+  onFrameBuffer?: (frame: number, buffer: Buffer, session: unknown) => Promise<void>,
+  signal?: AbortSignal,
+  onProgress?: (progress: unknown) => void,
+) => Promise<never>;
+
+const POOL_DIAGNOSTICS = [
+  { workerId: 0, framesCaptured: 3, startFrame: 0, endFrame: 50, lines: ["busy"] },
+  { workerId: 1, framesCaptured: 5, startFrame: 50, endFrame: 100, lines: ["stopped"] },
+];
+
+// The engine hands its hook the failure it reports: here a page found busy, with no stall timer of the caller's.
+async function rejectWithBusyPage(hooks?: WorkerFailureHooks): Promise<never> {
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  const busy = new CaptureFailure({
+    kind: "authoring",
+    message: "busy",
+    cause: new PageScriptBusyError(45_000, { step: "seeking the timeline" }),
+  });
+  hooks?.onWorkerFailure?.(busy);
+  throw new CaptureFailure({
+    kind: "authoring",
+    message: "[Parallel] Capture failed: Worker 0: busy",
+    cause: busy,
+    workerDiagnostics: POOL_DIAGNOSTICS,
+  });
+}
+
+// A frame landed, the stage's stall stop fired, and a worker handed over a frame after it: the queue refuses it.
+const rejectWithBusyPageAfterTheStageStalls: ScriptedPoolFailure = async (
+  hooks,
+  onFrameBuffer,
+  signal,
+  onProgress,
+) => {
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await onFrameBuffer?.(0, Buffer.from("0"), {});
+  await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+  await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+  return rejectWithBusyPage(hooks);
+};
+
+// One attempt: a frame lands, the next frame's write fails, then the stage's stall stop fires; a resume would succeed.
+let failedWriteThenStalled = false;
+const failAWriteThenStall: ScriptedPoolFailure = async (
+  _hooks,
+  onFrameBuffer,
+  _signal,
+  onProgress,
+) => {
+  if (failedWriteThenStalled) return [] as never;
+  failedWriteThenStalled = true;
+  reorderAbortCalls.length = 0;
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await onFrameBuffer?.(0, Buffer.from("0"), {});
+  writeFrame.mockImplementationOnce(() => {
+    throw new Error("FFmpeg stdin closed");
+  });
+  await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+  while (reorderAbortCalls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  throw new Error("[Parallel] Capture failed: stalled");
+};
+
+// A busy page reached the hook first, but the pool found another worker failed of something else.
+async function busyAmongOthers(): Promise<[hooked: Error, pool: Error]> {
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  const busy = new CaptureFailure({
+    kind: "authoring",
+    message: "busy",
+    cause: new PageScriptBusyError(45_000),
+  });
+  const pool = new CaptureFailure({
+    kind: "authoring",
+    message: "[Parallel] Capture failed: Worker 0: busy; Worker 1: Target closed",
+    cause: busy,
+    pageBusy: false,
+  });
+  return [busy, pool];
+}
+
+const rejectWithBusyAmongOthers: ScriptedPoolFailure = async (hooks) => {
+  const [busy, pool] = await busyAmongOthers();
+  hooks?.onWorkerFailure?.(busy);
+  throw pool;
+};
+
+async function workerTransient(): Promise<[hooked: Error, pool: Error]> {
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  return [
+    new CaptureFailure({ kind: "transient_browser", message: "Target closed" }),
+    new Error("[Parallel] Capture failed: Worker 1: Target closed"),
+  ];
+}
+
+// A worker's own failure reaches the hook, then the stage's stall stop fires: the written prefix can still resume.
+let attemptsAfterWorkerFailure = 0;
+const failAWorkerThenStall =
+  (failures = workerTransient): ScriptedPoolFailure =>
+  async (hooks, onFrameBuffer, _signal, onProgress) => {
+    attemptsAfterWorkerFailure++;
+    if (attemptsAfterWorkerFailure > 1) return [] as never;
+    reorderAbortCalls.length = 0;
+    onProgress?.({
+      totalFrames: 100,
+      capturedFrames: 1,
+      activeWorkers: 2,
+      workerProgress: new Map(),
+    });
+    await onFrameBuffer?.(0, Buffer.from("0"), {});
+    const [hooked, pool] = await failures();
+    hooks?.onWorkerFailure?.(hooked);
+    // A surviving worker's next frame meets the queue the failure closed.
+    await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+    const stalled = () =>
+      reorderAbortCalls.some(
+        (reason) => (reason as Error)?.constructor?.name === "ParallelCaptureStallError",
+      );
+    while (!stalled()) await new Promise((resolve) => setTimeout(resolve, 5));
+    throw pool;
+  };
+
+const untilStalled = async () => {
+  const stalled = () =>
+    reorderAbortCalls.some(
+      (reason) => (reason as Error)?.constructor?.name === "ParallelCaptureStallError",
+    );
+  while (!stalled()) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+// The stall stop fires first; a worker's timeout that does not carry the stop lands inside it.
+const timeOutAWorkerAfterTheStall: ScriptedPoolFailure = async (
+  hooks,
+  _onFrameBuffer,
+  _signal,
+  onProgress,
+) => {
+  reorderAbortCalls.length = 0;
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await untilStalled();
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  hooks?.onWorkerFailure?.(
+    new CaptureFailure({
+      kind: "protocol_timeout",
+      message: "Parallel worker operation timeout exceeded after 30000ms",
+    }),
+  );
+  throw new Error("[Parallel] Capture failed: Worker 1: timeout exceeded");
+};
+
+// A worker's failure reaches the hook while a frame's write is in flight; that write then fails, then the stall stop.
+let attemptsAfterLateWriteFailure = 0;
+const failAWorkerThenAWrite: ScriptedPoolFailure = async (
+  hooks,
+  onFrameBuffer,
+  _signal,
+  onProgress,
+) => {
+  attemptsAfterLateWriteFailure++;
+  if (attemptsAfterLateWriteFailure > 1) return [] as never;
+  reorderAbortCalls.length = 0;
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await onFrameBuffer?.(0, Buffer.from("0"), {});
+  let failWrite: (error: Error) => void = () => {};
+  writeFrame.mockImplementationOnce(
+    () => new Promise<boolean>((_resolve, reject) => (failWrite = reject)) as unknown as boolean,
+  );
+  const inFlight = onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  hooks?.onWorkerFailure?.(
+    new CaptureFailure({ kind: "transient_browser", message: "Target closed" }),
+  );
+  failWrite(new Error("FFmpeg stdin closed"));
+  await inFlight;
+  await untilStalled();
+  throw new Error("[Parallel] Capture failed: Worker 1: Target closed");
+};
+
 async function replayStoppedCapture(
   signal: AbortSignal | undefined,
   onProgress: ((progress: unknown) => void) | undefined,
@@ -287,6 +567,8 @@ mock.module("@hyperframes/engine", () => ({
     return { buffer: Buffer.from("frame"), captureTimeMs: 1 };
   },
   closeCaptureSession,
+  concatVideoFiles,
+  cpuBudget: () => 8,
   cloneCaptureWarnings: () => [],
   completeDeferredDrawElementInit: async () => {},
   createCaptureSession: async (
@@ -310,10 +592,12 @@ mock.module("@hyperframes/engine", () => ({
   }),
   createOrderedFrameDrainQueue: (options: {
     startFrame: number;
+    maxBufferedFrames?: number;
     writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
     onError?: (err: Error) => void;
   }) => {
     reorderStarts.push(options.startFrame);
+    reorderMaxFrames.push(options.maxBufferedFrames);
     let aborted: Error | null = null;
     let nextFrame = options.startFrame;
     return {
@@ -336,22 +620,34 @@ mock.module("@hyperframes/engine", () => ({
         reorderAbortCalls.push(reason);
         if (!aborted) aborted = reason;
       },
-      waitForInFlightWrite: async () => {},
+      waitForInFlightWrite: async () => finishPendingWrite?.(),
       getNextFrame: () => nextFrame,
-      isWriting: () => false,
+      isWriting: () => Boolean(finishPendingWrite),
     };
   },
-  distributeFrames: () => [],
-  distributeFramesInterleaved: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
+  distributeFrames: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
+    contiguousDistributeCalls.push({ frames, workers, rangeStart });
+    return Array.from({ length: workers }, (_, workerId) => ({ workerId }));
+  },
+  resolveInterleaveBlockSize: (frames: number, workers: number) =>
+    workers <= 1 || frames <= 0 ? 1 : Math.max(1, Math.min(16, Math.floor(frames / workers))),
+  distributeFramesInterleaved: (
+    frames: number,
+    workers: number,
+    _dir: string,
+    rangeStart = 0,
+    blockSize = 1,
+  ) => {
     distributeCalls.push({ frames, rangeStart });
+    distributeBlockSizes.push(blockSize);
     distributeWorkers.push(workers);
-    return [{ workerId: 0, startFrame: rangeStart, endFrame: rangeStart + frames }];
+    return Array.from({ length: workers }, (_, workerId) => ({ workerId }));
   },
   DrawElementVerificationError,
   executeParallelCapture: async (
     _url: string,
     _workDir: string,
-    _tasks: unknown,
+    tasks: unknown[],
     _opts: unknown,
     _hook: unknown,
     signal?: AbortSignal,
@@ -360,26 +656,12 @@ mock.module("@hyperframes/engine", () => ({
     _config?: unknown,
     hooks?: { onWorkerFailure?: (failure: Error) => void },
   ) => {
+    if (poolRuns) tasks.splice(poolRuns);
+    if (parallelSegmentReplay) return replayParallelSegments(onFrameBuffer);
     if (parallelIsScripted()) {
       return replayStoppedCapture(signal, onProgress, onFrameBuffer, hooks);
     }
-    if (failWorkerTransient) {
-      // One worker's Chrome died. The engine reports the ORIGINAL failure
-      // through the hook, then the pool rejects with its flattened summary.
-      // That ordering is the engine's contract, pinned without a browser by
-      // parallelCoordinator.test.ts "createPoolFailureHandler"; this mock
-      // only replays it.
-      const { CaptureFailure } = await import("@hyperframes/engine");
-      injectedWorkerFailure = new CaptureFailure({
-        kind: "transient_browser",
-        message: "Protocol error (Page.captureScreenshot): Target closed",
-        pageErrorLines: workerFailurePageErrors,
-      });
-      hooks?.onWorkerFailure?.(injectedWorkerFailure);
-      throw new Error(
-        "[Parallel] Capture failed: Worker 1: Protocol error (Page.captureScreenshot): Target closed",
-      );
-    }
+    if (scriptedPoolFailure) return scriptedPoolFailure(hooks, onFrameBuffer, signal, onProgress);
     if (hangParallelUntilAbort) {
       onProgress?.({
         totalFrames: 100,
@@ -401,32 +683,7 @@ mock.module("@hyperframes/engine", () => ({
       await rejectWhenAborted(signal);
     }
     if (slowParallel) return replaySlowCapture(signal, onProgress);
-    if (parallelFrames > 0) {
-      const report = (capturedFrames: number, phase?: string) =>
-        onProgress?.({
-          totalFrames: parallelFrames,
-          capturedFrames,
-          activeWorkers: 2,
-          workerProgress: new Map(),
-          latestWorkerPhase: phase && {
-            workerId: 0,
-            phase,
-            browserExecutable: "chrome",
-            browserVersion: "Chrome/152.0.7977.30",
-            canvasDrawElement: true,
-            gpuBackend: "swiftshader",
-          },
-        });
-      report(0, "browser_launch");
-      report(0, "frame_capture");
-      let now = Date.now();
-      for (let frame = 1; frame <= parallelFrames; frame++) {
-        now += parallelFrameMs;
-        setSystemTime(now);
-        report(frame);
-      }
-      setSystemTime();
-    }
+    if (parallelFrames > 0) replayParallelFrameTicks(onProgress);
     return [];
   },
   getCapturePerfSummary: () => ({}),
@@ -559,6 +816,22 @@ function createInput(cfg: MinimalEngineConfig) {
 }
 
 describe("runCaptureStreamingStage", () => {
+  it("keeps a sequential encoder exit when the page goes busy during the write", async () => {
+    const session = fakeSession(false);
+    writeFrame.mockImplementationOnce(() => {
+      Object.assign(session, { pageUnresponsive: new PageScriptBusyError(5_000) });
+      throw encoderFailureError("Streaming encoder exited", { error: "disk full" });
+    });
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    await expect(
+      runCaptureStreamingStage({
+        ...createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 }),
+        probeSession: session as never,
+        totalFrames: 1,
+      }),
+    ).rejects.toThrow(/Streaming encoder exited/);
+  });
+
   it("passes the resolved engine config to spawnStreamingEncoder", async () => {
     failCaptureFrameToBuffer = false;
     failInitializeSession = false;
@@ -582,6 +855,26 @@ describe("runCaptureStreamingStage", () => {
     await runCaptureStreamingStage(createInput({ forceScreenshot: false }));
 
     expect(spawnStreamingEncoder.mock.calls[0]?.[1]).toMatchObject({ belowNormalPriority: true });
+  });
+
+  it("uses block-interleaved distribution and scales reorder buffer for parallel streaming", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    distributeCalls.length = 0;
+    distributeBlockSizes.length = 0;
+    reorderMaxFrames.length = 0;
+
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const input = {
+      ...baseInput,
+      totalFrames: 200,
+      plan: { ...baseInput.plan, workerCount: 4, forceParallelStream: true },
+    };
+
+    await runCaptureStreamingStage(input);
+
+    expect(distributeCalls).toEqual([{ frames: 200, rangeStart: 0 }]);
+    expect(distributeBlockSizes).toEqual([16]);
+    expect(reorderMaxFrames).toEqual([128]);
   });
 
   describe("drawElement self-verify on the sequential loop", () => {
@@ -721,6 +1014,252 @@ describe("runCaptureStreamingStage", () => {
     expect((caught as Error).name).not.toBe("ParallelCaptureStallError");
     expect((caught as Error).message).toContain("kept the page busy");
   });
+
+  it.each(["mp4", "webm"] as const)(
+    "keeps an encoder exit between writes beside a busy page (%s)",
+    async (outputFormat) => {
+      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+      const base = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      let pools = 0;
+      scriptedPoolFailure = async (hooks, onFrameBuffer) => {
+        pools++;
+        await onFrameBuffer?.(0, Buffer.from("0"), {});
+        encoderExited = true;
+        return rejectWithBusyPage(hooks);
+      };
+      try {
+        await expect(
+          runCaptureStreamingStage({
+            ...base,
+            outputFormat,
+            workDir: mkdtempSync(join(fixtureRoot, "encoder-exit-")),
+            totalFrames: 100,
+            plan: { ...base.plan, workerCount: 2, forceParallelStream: true },
+          }),
+        ).rejects.toThrow(/Streaming encode failed/);
+        expect(pools).toBe(1);
+      } finally {
+        encoderExited = false;
+        scriptedPoolFailure = undefined;
+      }
+    },
+  );
+
+  it("fails on the busy page the pool names, though its own stall timer never fired", async () => {
+    scriptedPoolFailure = rejectWithBusyPage;
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+
+    expect(isPageScriptBusyError(caught)).toBe(true);
+    expect((caught as Error).message).not.toContain("timed out");
+  });
+
+  it("fails on the busy page the pool names after the stage's own stall stop refused a frame", async () => {
+    scriptedPoolFailure = rejectWithBusyPageAfterTheStageStalls;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(isPageScriptBusyError(caught)).toBe(true);
+  });
+
+  it("keeps the pool's own error, with every worker's diagnostics, on the busy verdict it chose", async () => {
+    scriptedPoolFailure = rejectWithBusyPage;
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+
+    expect(String(caught)).toContain("[Parallel] Capture failed: Worker 0: busy");
+    expect((caught as { workerDiagnostics?: unknown }).workerDiagnostics).toEqual(POOL_DIAGNOSTICS);
+  });
+
+  it("fails on a recorded write failure instead of resuming the stall that followed it", async () => {
+    failedWriteThenStalled = false;
+    scriptedPoolFailure = failAWriteThenStall;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(String(caught)).toContain("FFmpeg stdin closed");
+  });
+
+  it("keeps the typed stall error over a worker timeout that landed inside the stall stop", async () => {
+    scriptedPoolFailure = timeOutAWorkerAfterTheStall;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).catch((error: unknown) => error);
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect((caught as Error).name).toBe("ParallelCaptureStallError");
+  });
+
+  it("fails on a write that failed after a worker's failure instead of resuming the stall", async () => {
+    attemptsAfterLateWriteFailure = 0;
+    scriptedPoolFailure = failAWorkerThenAWrite;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).catch((error: unknown) => error);
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(attemptsAfterLateWriteFailure).toBe(1);
+    expect(String(caught)).toContain("FFmpeg stdin closed");
+  });
+
+  it.each([
+    ["a worker failure its pool hook reported", workerTransient],
+    ["a busy page that was not the pool's whole failure", busyAmongOthers],
+  ])("still resumes a stall after %s", async (_, failures) => {
+    attemptsAfterWorkerFailure = 0;
+    scriptedPoolFailure = failAWorkerThenStall(failures);
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).catch(() => {});
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(attemptsAfterWorkerFailure).toBe(2);
+  });
+
+  it("fails on the pool's verdict, not its first busy worker, when another worker failed of something else", async () => {
+    scriptedPoolFailure = rejectWithBusyAmongOthers;
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+
+    expect(isPageBusyOnly(caught)).toBe(false);
+    expect(String(caught)).toContain("Worker 1: Target closed");
+  });
+
+  for (const order of ["write first", "busy first", "pool settled first"]) {
+    it(`fails on its own write failure beside a busy page (${order})`, async () => {
+      scriptedPoolFailure = async (hooks, onFrameBuffer) => {
+        let failWrite!: (error: Error) => void;
+        const writing = new Promise<void>((started) => {
+          writeFrame.mockImplementationOnce(() => {
+            started();
+            return new Promise<boolean>((_, reject) => {
+              failWrite = reject;
+            }) as unknown as boolean;
+          });
+        });
+        const frame = onFrameBuffer?.(0, Buffer.from("0"), {}).catch(() => {});
+        await writing;
+        if (order === "write first") {
+          failWrite(new Error("FFmpeg stdin closed"));
+          await frame;
+          return rejectWithBusyPage(hooks);
+        }
+        const finish = async () => {
+          failWrite(new Error("FFmpeg stdin closed"));
+          await frame;
+        };
+        if (order === "pool settled first") {
+          finishPendingWrite = finish;
+          return rejectWithBusyPage(hooks);
+        }
+        return rejectWithBusyPage(hooks).catch(async (poolError) => {
+          await finish();
+          throw poolError;
+        });
+      };
+      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+      const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      const caught = await runCaptureStreamingStage({
+        ...baseInput,
+        totalFrames: 100,
+        plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+        parallelCaptureLabel: "screenshot",
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      scriptedPoolFailure = undefined;
+      finishPendingWrite = undefined;
+
+      expect(isPageScriptBusyError(caught)).toBe(false);
+      expect(String(caught)).toContain("FFmpeg stdin closed");
+    });
+  }
 
   describe("a system sleep during capture", () => {
     const settled = (promise: Promise<unknown>) => {
@@ -939,7 +1478,7 @@ describe("runCaptureStreamingStage", () => {
     },
   );
 
-  describe("a parallel capture stopped for memory", () => {
+  describe("a parallel capture resumed with fewer workers", () => {
     const stopped = (sizes: string) =>
       new CaptureFailure({
         kind: "memory_exhaustion",
@@ -949,11 +1488,16 @@ describe("runCaptureStreamingStage", () => {
     const twoFit = () => stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
     const run = async (
       stops: Array<Error | "stall">,
-      pool: { workers?: number; label?: string; abortSignal?: AbortSignal } = {},
+      pool: { workers?: number; label?: string; abortSignal?: AbortSignal; runs?: number } = {},
     ) => {
-      parallelStops = stops.map((failure) =>
-        failure === "stall" ? { after: 0 } : { after: 4, failure },
-      );
+      poolRuns = pool.runs;
+      parallelStops = stops.map((failure) => {
+        if (failure === "stall") return { after: 0 };
+        // As the engine does: the hook gets the worker's failure, and the pool rejects with its own around it.
+        const worker = isPageScriptBusyError(failure) ? failure.cause : undefined;
+        if (worker instanceof Error) return { after: 4, failure: worker, pool: failure };
+        return { after: 4, failure };
+      });
       parallelAttempts = 0;
       distributeCalls.length = 0;
       distributeWorkers.length = 0;
@@ -977,6 +1521,7 @@ describe("runCaptureStreamingStage", () => {
         );
         return { caught, warn };
       } finally {
+        poolRuns = undefined;
         parallelStops = null;
         stallParallelAfterFrames = null;
       }
@@ -1050,6 +1595,53 @@ describe("runCaptureStreamingStage", () => {
       expect(caught?.cause).toBe(second);
       expect(caught?.memoryRetryUsed).toBe(true);
       expect(distributeWorkers).toEqual([4, 2]);
+    });
+
+    const busyPage = (pageBusy = true) =>
+      new CaptureFailure({
+        kind: "authoring",
+        message: "[Parallel] Capture failed: Worker 0: busy",
+        cause: new CaptureFailure({
+          kind: "authoring",
+          message: "busy",
+          cause: new PageScriptBusyError(45_000),
+        }),
+        pageBusy,
+      });
+
+    // Guards: a slow page that only outlasts the limit while other browsers share the CPUs failed the whole render.
+    it.each(["screenshot", "BeginFrame", "drawElement"])(
+      "captures the unwritten frames with one worker after a busy page (%s)",
+      async (label) => {
+        const { caught, warn } = await run([busyPage()], { label });
+        expect(caught).toBeUndefined();
+        expect(distributeWorkers).toEqual([4, 1]);
+        expect(distributeCalls[1]).toEqual({ frames: 6, rangeStart: 4 });
+        expect(written()).toEqual(Array.from({ length: 10 }, (_, i) => `f${i}`));
+        expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "busy beside other browsers; resuming from the first unwritten frame",
+          ),
+          expect.objectContaining({ fromWorkers: 4, toWorkers: 1, resumeFrom: 4 }),
+        );
+      },
+    );
+
+    it("fails when the page is still busy with one worker", async () => {
+      const { caught } = await run([busyPage(), busyPage()]);
+      expect(isPageScriptBusyError(caught)).toBe(true);
+      expect(distributeWorkers).toEqual([4, 1]);
+    });
+
+    it.each([
+      ["another worker failed of something else", false, {}],
+      ["the caller cancelled", true, { abortSignal: AbortSignal.abort() }],
+      ["the engine ran one browser of four", true, { runs: 1 }],
+    ])("does not resume a busy page when %s", async (_name, pageBusy, pool) => {
+      const { caught } = await run([busyPage(pageBusy)], pool);
+      expect(caught).toBeDefined();
+      expect(distributeWorkers).toEqual([4]);
     });
 
     // Guards: a stall after the resume marked as a spent memory retry, which would skip the caller's stall retry.
@@ -1283,7 +1875,7 @@ describe("runCaptureStreamingStage", () => {
     // in the ordered writer until the watchdog relabelled it a stall a minute
     // later; the original transient error — the one the orchestrator knows how
     // to retry — was lost.
-    failWorkerTransient = true;
+    scriptedPoolFailure = rejectAfterWorkerTransient;
     reorderAbortCalls.length = 0;
     const prev = process.env.HF_DE_STALL_MS;
     process.env.HF_DE_STALL_MS = "600000";
@@ -1302,7 +1894,7 @@ describe("runCaptureStreamingStage", () => {
     } catch (error) {
       caught = error;
     } finally {
-      failWorkerTransient = false;
+      scriptedPoolFailure = undefined;
       if (prev === undefined) delete process.env.HF_DE_STALL_MS;
       else process.env.HF_DE_STALL_MS = prev;
     }
@@ -1318,7 +1910,7 @@ describe("runCaptureStreamingStage", () => {
   });
 
   it("reports the script's page errors when a worker dies in a streaming render", async () => {
-    failWorkerTransient = true;
+    scriptedPoolFailure = rejectAfterWorkerTransient;
     workerFailurePageErrors = ["[Browser:PAGEERROR] ReferenceError: gsap is not defined"];
     const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
     const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
@@ -1335,7 +1927,7 @@ describe("runCaptureStreamingStage", () => {
     } catch (error) {
       caught = error;
     } finally {
-      failWorkerTransient = false;
+      scriptedPoolFailure = undefined;
       workerFailurePageErrors = [];
     }
 
@@ -1799,6 +2391,157 @@ describe("runCaptureStreamingStage", () => {
     } finally {
       hangInitializeSession = false;
     }
+  });
+
+  it("uses contiguous per-worker closed-GOP segment encoders for multi-worker webm even when forceParallelStream is set", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
+    const workDir = mkdtempSync(join(fixtureRoot, "webm-seg-"));
+    const videoOnlyPath = join(workDir, "video_only.webm");
+    const s0 = { id: 0, captureMode: "beginframe" };
+    const s1 = { id: 1, captureMode: "beginframe" };
+    parallelSegmentReplay = [
+      { session: s1, start: 30, end: 60 },
+      { session: s0, start: 0, end: 30 },
+    ];
+    distributeCalls.length = 0;
+
+    const result = await runCaptureStreamingStage({
+      ...createInput(cfg),
+      workDir,
+      videoOnlyPath,
+      outputFormat: "webm",
+      totalFrames: 60,
+      plan: createCapturePlan({
+        workerCount: 2,
+        forceScreenshot: false,
+        forceParallelStream: true,
+        useStreamingEncode: true,
+        useLayeredComposite: false,
+        usePageSideCompositing: false,
+        hasHdrContent: false,
+        needsAlpha: true,
+      }),
+      streamingEncoderOptions: {
+        fps: { num: 30, den: 1 },
+        width: 1920,
+        height: 1080,
+        codec: "vp9",
+        preset: "good",
+        quality: 24,
+        pixelFormat: "yuva420p",
+        imageFormat: "png",
+        useGpu: false,
+      },
+    });
+
+    expect(result.success).toBe(true);
+    expect(contiguousDistributeCalls).toHaveLength(1);
+    expect(distributeCalls).toHaveLength(0);
+    expect(spawnStreamingEncoder).toHaveBeenCalledTimes(2);
+    for (const call of spawnStreamingEncoder.mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({
+          codec: "vp9",
+          lockGopForChunkConcat: true,
+          gopSize: 30,
+          softwareEncoderThreads: 4,
+        }),
+      );
+    }
+    expect(concatVideoFiles).toHaveBeenCalledTimes(1);
+    const concatInputs = concatVideoFiles.mock.calls[0]![0] as string[];
+    expect(concatInputs.map((p) => p.split("/").pop())).toEqual([
+      "seg_0000000.webm",
+      "seg_0000030.webm",
+    ]);
+  });
+
+  it("restarts webm segments from frame 0 on new encoders with one worker after a busy page", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const workDir = mkdtempSync(join(fixtureRoot, "webm-busy-"));
+    const closedBefore = closeEncoder.mock.calls.length;
+    let closedAtRestart = 0;
+    let pools = 0;
+    scriptedPoolFailure = async (hooks, onFrameBuffer) => {
+      pools++;
+      if (pools === 1) {
+        await onFrameBuffer?.(0, Buffer.from("a0"), { id: 0 });
+        await onFrameBuffer?.(30, Buffer.from("a30"), { id: 1 });
+        return rejectWithBusyPage(hooks);
+      }
+      closedAtRestart = closeEncoder.mock.calls.length - closedBefore;
+      for (let f = 0; f < 60; f++) await onFrameBuffer?.(f, Buffer.from(`b${f}`), { id: 2 });
+      writeFileSync(join(workDir, "parallel-segments", "seg_0000000.webm"), "x");
+      return [] as never;
+    };
+    try {
+      const base = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      const result = await runCaptureStreamingStage({
+        ...base,
+        workDir,
+        videoOnlyPath: join(workDir, "video_only.webm"),
+        outputFormat: "webm",
+        totalFrames: 60,
+        plan: { ...base.plan, workerCount: 2, forceParallelStream: true },
+      });
+      expect(result.success).toBe(true);
+    } finally {
+      scriptedPoolFailure = undefined;
+    }
+    expect(contiguousDistributeCalls).toEqual([
+      { frames: 60, workers: 2, rangeStart: 0 },
+      { frames: 60, workers: 1, rangeStart: 0 },
+    ]);
+    expect(closedAtRestart).toBe(2);
+    const retried = writeFrame.mock.calls.map(([b]) => b.toString()).filter((b) => b[0] === "b");
+    expect(retried).toEqual(Array.from({ length: 60 }, (_, f) => `b${f}`));
+  });
+
+  it("falls back to the single interleaved encoder for webm when captureOverrides.parallelWebmSegments is false", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const cfg = {
+      forceScreenshot: false,
+      ffmpegStreamingTimeout: 3_600_000,
+      captureOverrides: { parallelWebmSegments: false },
+    };
+    const workDir = mkdtempSync(join(fixtureRoot, "webm-single-"));
+    distributeCalls.length = 0;
+
+    const result = await runCaptureStreamingStage({
+      ...createInput(cfg),
+      workDir,
+      videoOnlyPath: join(workDir, "video_only.webm"),
+      outputFormat: "webm",
+      totalFrames: 60,
+      plan: createCapturePlan({
+        workerCount: 2,
+        forceScreenshot: false,
+        forceParallelStream: true,
+        useStreamingEncode: true,
+        useLayeredComposite: false,
+        usePageSideCompositing: false,
+        hasHdrContent: false,
+        needsAlpha: true,
+      }),
+      streamingEncoderOptions: {
+        fps: { num: 30, den: 1 },
+        width: 1920,
+        height: 1080,
+        codec: "vp9",
+        preset: "good",
+        quality: 24,
+        pixelFormat: "yuva420p",
+        imageFormat: "png",
+        useGpu: false,
+      },
+    });
+
+    expect(result.success).toBe(true);
+    expect(distributeCalls).toHaveLength(1);
+    expect(contiguousDistributeCalls).toHaveLength(0);
+    expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
+    expect(concatVideoFiles).not.toHaveBeenCalled();
   });
 });
 

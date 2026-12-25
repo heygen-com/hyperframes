@@ -88,6 +88,8 @@ export interface EngineConfig {
    * `HF_STATIC_DEDUP` in {false,0,off}. Only arms in screenshot capture mode.
    */
   staticFrameDedup: boolean;
+  /** Pre-bake static large CSS blur layers onto canvases at init (`HF_PREBAKE_STATIC_BLUR=false` to disable). */
+  prebakeStaticBlur: boolean;
   /** Opt-in `HF_VIDEO_LAYER_PASSTHROUGH`: ffmpeg composites a full-canvas source video under the page capture. */
   videoLayerPassthrough: boolean;
   /**
@@ -267,6 +269,14 @@ export interface EngineConfig {
   pageNavigationTimeout: number;
 
   // ── Runtime ──────────────────────────────────────────────────────────
+  /**
+   * Whether errors and log lines name files. When false they count them or keep the extension; `ownerFilesOf(error)` has the paths
+   * either way. Before the page opens, only the env setting counts. Not covered: names the page prints without an address, files
+   * over the size limit, audio mix and video extraction errors, and the engine's exported file server.
+   *
+   * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
+   */
+  fileNamesInErrors: boolean;
   /** Verify Hyperframe runtime SHA256 checksums. */
   verifyRuntime: boolean;
   /** Custom manifest path for Hyperframe runtime. */
@@ -341,6 +351,7 @@ export interface CaptureOverrides {
   segmentedMinSeconds?: number;
   shortBandMinFrames?: number;
   shortBandMaxElements?: number;
+  parallelWebmSegments?: boolean;
 }
 
 const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
@@ -368,6 +379,7 @@ const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
   segmentedMinSeconds: "HF_SEGMENTED_MIN_SECONDS",
   shortBandMinFrames: "HF_DE_SHORT_MIN_FRAMES",
   shortBandMaxElements: "HF_DE_SHORT_MAX_ELEMENTS",
+  parallelWebmSegments: "HF_PARALLEL_WEBM_SEGMENTS",
 };
 
 /** The value that turns a switch on, where it isn't "true". */
@@ -397,6 +409,7 @@ const ROUTING_OVERRIDE_PARSE: Partial<
 > = {
   deParallelRouter: (raw) => !isOffSpelling(raw),
   captureParallelStream: (raw) => !isOffSpelling(raw),
+  parallelWebmSegments: (raw) => !isOffSpelling(raw),
   segmentedCapture: (raw) => (isOffSpelling(raw) ? false : raw === "true" ? true : undefined),
 };
 
@@ -486,6 +499,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   forceScreenshot: false,
   windowsBeginFrame: false,
   staticFrameDedup: true,
+  prebakeStaticBlur: true,
   videoLayerPassthrough: false,
   useDrawElement: true,
   enableDrawElementWorkerEncode: true,
@@ -518,6 +532,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   renderReadyTimeout: 15_000,
   pageNavigationTimeout: 60_000,
 
+  fileNamesInErrors: true,
   verifyRuntime: true,
 
   extractCacheMaxBytes: 2 * 1024 ** 3,
@@ -545,6 +560,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
 const LATER_ENGINE_CONFIG_DEFAULTS = {
   windowsBeginFrame: false,
   vp9Deadline: DEFAULT_VP9_DEADLINE,
+  prebakeStaticBlur: true,
 } as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
@@ -554,6 +570,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "forceScreenshot",
   "windowsBeginFrame",
   "staticFrameDedup",
+  "prebakeStaticBlur",
   "videoLayerPassthrough",
   "useDrawElement",
   "enableDrawElementWorkerEncode",
@@ -564,6 +581,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "enableStreamingEncode",
   "streamingEncodeDurationCapEnabled",
   "hdrAutoDetect",
+  "fileNamesInErrors",
   "verifyRuntime",
   "debug",
 ] as const;
@@ -784,10 +802,19 @@ export function validateEngineConfigSnapshot(value: unknown): asserts value is E
   parseEngineConfigSnapshot(value);
 }
 
+export function fileNamesInErrorsFromEnv(): boolean {
+  const raw = process.env.PRODUCER_FILE_NAMES_IN_ERRORS?.trim().toLowerCase();
+  return !(raw === "false" || raw === "off" || raw === "0");
+}
+
 /** The snapshot, validated, with any field added after it was written set to its default. */
 export function parseEngineConfigSnapshot(value: unknown): EngineConfig {
   if (!isPlainObject(value)) throw new Error("Engine config snapshot must be a plain object");
-  const config: Record<string, unknown> = { ...LATER_ENGINE_CONFIG_DEFAULTS, ...value };
+  const config: Record<string, unknown> = {
+    ...LATER_ENGINE_CONFIG_DEFAULTS,
+    ...value,
+    fileNamesInErrors: fileNamesInErrorsFromEnv(),
+  };
   validateRequiredEngineConfigFields(config);
   validateEngineConfigScalars(config);
   validateEngineConfigParallelism(config);
@@ -1163,6 +1190,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     forceScreenshot: envBool("PRODUCER_FORCE_SCREENSHOT", DEFAULT_CONFIG.forceScreenshot),
     windowsBeginFrame: envBool("PRODUCER_WINDOWS_BEGINFRAME", DEFAULT_CONFIG.windowsBeginFrame),
     staticFrameDedup: resolveStaticFrameDedup(),
+    prebakeStaticBlur: envBool("HF_PREBAKE_STATIC_BLUR", DEFAULT_CONFIG.prebakeStaticBlur),
     videoLayerPassthrough: envBool(
       "HF_VIDEO_LAYER_PASSTHROUGH",
       DEFAULT_CONFIG.videoLayerPassthrough,
@@ -1239,6 +1267,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ),
     pageNavigationTimeout: resolvePageNavigationTimeout(),
 
+    fileNamesInErrors: fileNamesInErrorsFromEnv(),
     verifyRuntime: env("PRODUCER_VERIFY_HYPERFRAME_RUNTIME") !== "false",
     runtimeManifestPath: env("PRODUCER_HYPERFRAME_MANIFEST_PATH"),
 

@@ -1,3 +1,4 @@
+import { createCaptureSession, PageScriptBusyError } from "@hyperframes/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShaderBlendRequest } from "../../shaderTransitionWorkerPool.js";
 import { type HybridLoopInput, runHybridLayeredFrameLoop } from "./captureHdrHybridLoop.js";
@@ -118,6 +119,41 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
   });
   afterEach(() => {
     process.off("unhandledRejection", onUnhandled);
+  });
+
+  it("uses the second worker's busy verdict when its page closes", async () => {
+    const busy = new PageScriptBusyError(5_000);
+    vi.mocked(createCaptureSession).mockResolvedValueOnce({
+      page: {},
+      pageUnresponsive: busy,
+    } as Awaited<ReturnType<typeof createCaptureSession>>);
+    vi.mocked(captureTransitionFrameOnWorker).mockRejectedValueOnce(new Error("Target closed"));
+    await expect(runHybridLayeredFrameLoop(loopInput({}))).rejects.toBe(busy);
+  });
+
+  it("keeps an independent worker failure beside a busy page", async () => {
+    const input = loopInput({});
+    Object.assign(input.domSession, { pageUnresponsive: new PageScriptBusyError(5_000) });
+    const other = new Error("disk is full");
+    vi.mocked(seekInjectAndQueryStacking).mockRejectedValueOnce(input.domSession.pageUnresponsive);
+    vi.mocked(captureTransitionFrameOnWorker).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      throw other;
+    });
+    await expect(runHybridLayeredFrameLoop(input)).rejects.toBe(other);
+  });
+
+  it("preserves an encoder exit when the second worker's page goes busy during a write", async () => {
+    const session = { page: {} } as Awaited<ReturnType<typeof createCaptureSession>>;
+    vi.mocked(createCaptureSession).mockResolvedValueOnce(session);
+    const input = loopInput({
+      writeFrame: (frame) => {
+        if (frame !== 14) return true;
+        session.pageUnresponsive = new PageScriptBusyError(5_000);
+        return false;
+      },
+    });
+    await expect(runHybridLayeredFrameLoop(input)).rejects.toThrow(/Streaming encoder exited/);
   });
 
   it("writes every frame and settles every blend when nothing fails", async () => {

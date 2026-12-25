@@ -1,6 +1,14 @@
 // @vitest-environment node
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -158,5 +166,66 @@ describe("config writes across processes", () => {
 
     writeConfig({ ...early, commandCount: early.commandCount + 1 });
     expect(consentOnDisk()).toBe(false);
+  });
+
+  it("never lets a copy read before a no to one tool's usage turn it back into a yes", async () => {
+    const { readConfig, setHarnessUsageConsent, writeConfig } = await import("./config.js");
+    expect(setHarnessUsageConsent("codex", true)).toBe(true);
+    const early = readConfig();
+    writeFileSync(
+      join(configDir, "config.json"),
+      JSON.stringify({
+        ...early,
+        harnessUsageAllowed: false,
+        harnessUsageConsent: { codex: false },
+      }),
+    );
+
+    writeConfig({ ...early, commandCount: early.commandCount + 1 });
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.harnessUsageConsent).toEqual({ codex: false });
+    expect(onDisk.harnessUsageAllowed).toBe(false);
+    expect(onDisk.commandCount).toBe(early.commandCount + 1);
+  });
+
+  it("drops an older single yes once one tool has its own answer", async () => {
+    const { setHarnessUsageConsent } = await import("./config.js");
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({ harnessUsageAllowed: true }));
+    expect(setHarnessUsageConsent("codex", false)).toBe(true);
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.harnessUsageAllowed).toBeUndefined();
+  });
+
+  it("deletes what was not sent yet when telemetry is turned off", async () => {
+    const { setTelemetryChoice } = await import("./config.js");
+    const { keepUnsent, unsentBatches } = await import("./unsentEvents.js");
+    keepUnsent("{}");
+    expect(setTelemetryChoice(true).ok).toBe(true);
+    expect(unsentBatches()).toHaveLength(1);
+    expect(setTelemetryChoice(false).ok).toBe(true);
+    expect(unsentBatches()).toEqual([]);
+  });
+
+  it.each([
+    ["is missing", undefined],
+    ["can't be read", "{torn"],
+  ])("a choice asked for when the file %s changes nothing on disk", async (_, content) => {
+    const { telemetryChoiceOnDisk } = await import("./config.js");
+    const file = join(configDir, "config.json");
+    if (content) writeFileSync(file, content);
+    expect(telemetryChoiceOnDisk()).toBeUndefined();
+    expect(readdirSync(configDir)).toEqual(content ? ["config.json"] : []);
+    if (content) expect(readFileSync(file, "utf-8")).toBe(content);
+  });
+
+  it("never lets a copy read before `telemetry enable` take the yes back", async () => {
+    const { readConfig, setTelemetryChoice, writeConfig } = await import("./config.js");
+    const early = readConfig();
+    expect(setTelemetryChoice(true).ok).toBe(true);
+    expect(readConfig().telemetryNoticeShown).toBe(true);
+
+    writeConfig({ ...early, commandCount: early.commandCount + 1 });
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.telemetryConsent).toBe("yes");
   });
 });

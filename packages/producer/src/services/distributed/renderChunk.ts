@@ -96,8 +96,10 @@ import { createCapturePlan } from "../render/capturePlan.js";
 import {
   type ChunkSliceJson,
   type LockedRenderConfig,
+  readPlanRemoteFiles,
   recomputePlanHashFromPlanDir,
 } from "../render/stages/freezePlan.js";
+import { MissingFileRequests, plannedLinkedUses } from "./linkedFiles.js";
 import { sha256File, sha256Hex } from "../render/stages/planHash.js";
 import { applyRuntimeEnvSnapshot } from "../render/runtimeEnvSnapshot.js";
 import {
@@ -125,6 +127,7 @@ import {
   buildChunkCaptureOptions,
   createChunkVideoFrameInjectorFactory,
   extractDeferredVideoFramesForChunk,
+  getChunkStaticDedupMemo,
   MISSING_PLAN_ARTIFACT,
   PLAN_HASH_MISMATCH,
   FFMPEG_VERSION_MISMATCH,
@@ -252,6 +255,7 @@ export interface RenderChunkOptions {
    */
   maxCaptureWorkers?: number;
   interleaveCapture?: boolean;
+  signal?: AbortSignal;
   logger?: ProducerLogger;
 }
 
@@ -621,10 +625,18 @@ export function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"):
  * the contract without a fast-test signal.
  */
 export function resolvePresetForLockedEncoder<
-  P extends { codec: "h264" | "h265" | "vp9" | "prores" },
->(basePreset: P, lockedEncoder: LockedRenderConfig["encoder"]): P {
+  P extends { codec: "h264" | "h265" | "vp9" | "prores"; preset: string },
+>(
+  basePreset: P,
+  lockedEncoder: LockedRenderConfig["encoder"],
+  quality: "draft" | "standard" | "high" = "standard",
+): P {
   if (lockedEncoder === "libx265-software") {
-    return { ...basePreset, codec: "h265" as const };
+    return {
+      ...basePreset,
+      codec: "h265" as const,
+      preset: getEncoderPreset(quality, "mp4", undefined, undefined, "420", "h265").preset,
+    };
   }
   return basePreset;
 }
@@ -822,6 +834,9 @@ export async function renderChunk(
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
   let setupPassedEarlier = encoder.setupChecked === true;
+  const missingFiles = new MissingFileRequests();
+  const assertNoLinkedFileNeeded = () =>
+    missingFiles.throwIfNeeded(plannedLinkedUses(readPlanRemoteFiles(planDir)));
   const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
     const opened = await createVerifiedDistributedCaptureSession(...args);
     setupPassedEarlier = true;
@@ -879,6 +894,8 @@ export async function renderChunk(
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
       captureOverrides: cfg.captureOverrides,
+      fileNamesInErrors: cfg.fileNamesInErrors,
+      onMissingFile: missingFiles.note,
     });
 
     const captureOptions = buildChunkCaptureOptions({
@@ -886,9 +903,13 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
+      compositionHash: plan.planHash,
+      staticDedupMemo: getChunkStaticDedupMemo(plan.planHash),
+      staticDedupFrameRange: { start: range.startFrame, end: range.endFrame },
       // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
       ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
+    captureOptions.visibilityChunkIndex = chunkIndex;
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
     // Resolve worker count up-front. Sequential capture reuses the initialized
@@ -1060,6 +1081,7 @@ export async function renderChunk(
               remoteSources,
               shownBoxes,
               onProgress: () => noteCaptureActivity(job),
+              ...(options?.signal && { signal: options.signal }),
             }).then((frames) => {
               videoExtractMs = Date.now() - extractStarted;
               return frames;
@@ -1106,7 +1128,7 @@ export async function renderChunk(
         undefined,
         encoder.proresProfile,
       );
-      const preset = resolvePresetForLockedEncoder(basePreset, encoder.encoder);
+      const preset = resolvePresetForLockedEncoder(basePreset, encoder.encoder, job.config.quality);
       const effectiveQuality = encoder.crf ?? preset.quality;
       const effectiveBitrate = encoder.crf != null ? undefined : encoder.bitrate;
       // For non-pngseq, encodeStage writes to `outputPath` when `isPngSequence`
@@ -1400,6 +1422,7 @@ export async function renderChunk(
           chunkIndex: audioChunks.index,
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
+          ...(options?.signal && { signal: options.signal }),
         });
         removeWorkDir(videoOnlyPath, log);
         removeWorkDir(audioScratchPath, log);
@@ -1424,6 +1447,9 @@ export async function renderChunk(
       // Leave the temp work dir on failure (helps debugging); remove it on
       // success below.
     }
+
+    assertNoLinkedFileNeeded();
+    v2Materialization?.linkedMedia.assertUnchanged();
 
     // ── Hash the output + write the perf sidecar ──
     if (!captureMode) {
@@ -1492,7 +1518,11 @@ export async function renderChunk(
       perfPath,
     };
   } catch (error) {
-    throw settleSetupRejectedCode(error, setupPassedEarlier);
+    assertNoLinkedFileNeeded();
+    throw (
+      v2Materialization?.linkedMedia.changeError() ??
+      settleSetupRejectedCode(error, setupPassedEarlier)
+    );
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.

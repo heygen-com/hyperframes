@@ -28,6 +28,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 import * as fsp from "node:fs/promises";
 import { fileContentVersion, recordFileWriteReceipt } from "../helpers/fileVersion.js";
+import * as historyLog from "./historyLog.js";
 import { readLog, START, type HistoryWho } from "./historyLog.js";
 import { blobPath } from "./blobStore.js";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
@@ -159,6 +160,24 @@ async function step(history: ProjectHistory, writes: () => void, notes: string[]
   return (await window.close())!;
 }
 
+// fails without the fix: the page was taken out of the pending changes before the list was written, and lost.
+it("an edit claimed with a file still being copied is not lost when the disk is full", async () => {
+  const { file, opts } = project();
+  stallRead(file("parts/p1.js"));
+  const history = await open(opts);
+  writeFileSync(file("index.html"), "<html>edited</html>");
+  const full = vi.spyOn(historyLog, "saveRecord").mockImplementation(() => {
+    throw new Error("The disk is full.");
+  });
+  await expect(
+    history.claim(you, "Edit", [file("index.html"), file("parts/p1.js")]),
+  ).rejects.toThrow("The disk is full.");
+  full.mockRestore();
+  await history.flush();
+  const edited = history.list().flatMap(({ files }) => files.map(({ path }) => path));
+  expect(edited).toContain("index.html");
+});
+
 describe("an agent step that began while a file's first copy was pending", () => {
   it("refuses its whole undo while the copy is still pending", async () => {
     const { file, read, opts } = project();
@@ -178,6 +197,16 @@ describe("an agent step that began while a file's first copy was pending", () =>
     expect(history.list()).toHaveLength(listed);
     expect(read("index.html")).toBe("<html>agent</html>");
     expect(read("parts/p1.js")).toBe("// agent\n");
+  });
+
+  it("names the pending copy as what keeps the history from being handed over, until it lands", async () => {
+    const { file, historyRoot, opts } = project();
+    const release = stallRead(file("parts/p1.js"));
+    const history = await open(opts);
+    expect(history.releaseBlocker()).toBe("first_copy");
+    release();
+    await landed(historyRoot);
+    await vi.waitFor(() => expect(history.releaseBlocker()).toBeNull());
   });
 
   it("stops Cmd+Z at a step whose only write was the pending file", async () => {

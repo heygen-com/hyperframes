@@ -5,7 +5,7 @@ import {
   renderAudioFxChainInProcess,
 } from "./audioFxProcessors.js";
 import { truePeakLatencySamples } from "./audioFxTruePeak.js";
-import type { HfAudioFxChain } from "../audioFx.js";
+import { AudioFxChainError, type HfAudioFxChain } from "../audioFx.js";
 
 const SR = 48_000;
 
@@ -100,7 +100,7 @@ describe("renderAudioFxChainInProcess", () => {
     }
     const expected = ref.map((p) => p.subarray(latency));
 
-    const actual = renderAudioFxChainInProcess(input, SR, {
+    const actual = await renderAudioFxChainInProcess(input, SR, {
       version: 1,
       nodes: [{ type: "truepeak", id: "delivery", params }],
     });
@@ -115,9 +115,9 @@ describe("renderAudioFxChainInProcess", () => {
     }
   });
 
-  it("extends tail for pitchshift and applies gain stages in order", () => {
+  it("extends tail for pitchshift and applies gain stages in order", async () => {
     const input = [sine(440, 0.5, 0.2)];
-    const out = renderAudioFxChainInProcess(input, SR, {
+    const out = await renderAudioFxChainInProcess(input, SR, {
       version: 1,
       nodes: [
         { type: "pitchshift", id: "p", params: { semitones: 5, mix: 1 } },
@@ -125,5 +125,51 @@ describe("renderAudioFxChainInProcess", () => {
       ],
     });
     expect(out[0]!.length).toBe(input[0]!.length + Math.ceil(0.2 * SR));
+  });
+
+  it("refuses chains over the node limit before running any DSP", async () => {
+    const input = [sine(440, 0.5, 0.05)];
+    const overLimit: HfAudioFxChain = {
+      version: 1,
+      nodes: Array.from({ length: 65 }, (_, i) => ({
+        type: "gain",
+        id: `g${i}`,
+        params: { gain: 0 },
+      })),
+    };
+    await expect(renderAudioFxChainInProcess(input, SR, overLimit)).rejects.toThrow(
+      AudioFxChainError,
+    );
+  });
+
+  it("yields to the event loop and honors mid-render abort signals", async () => {
+    const input = [sine(440, 0.5, 0.25), sine(660, 0.5, 0.25)];
+    const chain: HfAudioFxChain = {
+      version: 1,
+      nodes: Array.from({ length: 4 }, (_, i) => ({
+        type: "truepeak",
+        id: `tp${i}`,
+        params: { ceiling: -1, lookahead: 3, release: 50 },
+      })),
+    };
+
+    // Proves queued timers run during an in-process render rather than waiting for completion.
+    let timerFiredDuringRender = false;
+    let renderDone = false;
+    const timer = setTimeout(() => {
+      if (!renderDone) timerFiredDuringRender = true;
+    }, 0);
+    const out = await renderAudioFxChainInProcess(input, SR, chain, 0, { yieldEveryMs: 0 });
+    renderDone = true;
+    clearTimeout(timer);
+    expect(out[0]!.length).toBe(input[0]!.length);
+    expect(timerFiredDuringRender).toBe(true);
+
+    // Proves abort stops a running render on the next yield instead of running to completion.
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new Error("stop-mid-render")), 0);
+    await expect(
+      renderAudioFxChainInProcess(input, SR, chain, 0, { signal: ac.signal, yieldEveryMs: 0 }),
+    ).rejects.toThrow(/stop-mid-render/);
   });
 });

@@ -99,10 +99,9 @@ import {
 import { resolveCommandUsage, type ResolvedCommandUsage } from "./utils/commandUsageResolution.js";
 import { closestMatch, closestNames, commandRedirect, fileHint } from "./utils/didYouMean.js";
 import { errorBox } from "./ui/format.js";
-import { renderExitDiagnostic } from "./ui/renderDiagnostic.js";
 import { failureShown, jsonErrorBody, watchOutput, writeJsonFailure } from "./utils/jsonError.js";
 import { isDevMode } from "./utils/env.js";
-import { terminalLines, terminalText } from "@hyperframes/core";
+import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import {
   CliResultSignal,
   CliRuntimeError,
@@ -288,6 +287,8 @@ let _printUpdateNotice: (() => void) | undefined;
 let _printStalePinNotice: (() => void) | undefined;
 let _printSkillsUpdateNotice: (() => void) | undefined;
 let telemetryReady: Promise<void> = Promise.resolve();
+let telemetryNoticeRun = false;
+let stopSending = async () => {};
 
 // `events` is a telemetry-internal beacon: it self-tracks + self-flushes, so it
 // skips the per-command wrapper (no duplicate cli_command, no first-run notice
@@ -303,11 +304,17 @@ if (
     _flushSync = mod.flushSync;
     _trackCliError = mod.trackCliError;
     _trackCommandResult = mod.trackCommandResult;
-    mod.showTelemetryNotice();
+    telemetryNoticeRun = mod.showTelemetryNotice() === true;
     mod.trackCommand(command, runId);
-    if (mod.shouldTrack()) mod.incrementCommandCount();
+    if (!mod.shouldTrack()) return mod.dropUnsent();
+    mod.incrementCommandCount();
+    if (!telemetryNoticeRun) stopSending = mod.sendWhileRunning();
   });
 }
+
+// The run that prints the telemetry notice reaches no network: imports start at once, only the calls wait.
+const mayUseNetwork = (): Promise<boolean> =>
+  telemetryReady.catch(() => {}).then(() => !telemetryNoticeRun);
 
 // `events` skips the update check too — a skill-usage beacon must not add
 // network latency or trigger a background self-upgrade on the calling skill.
@@ -340,8 +347,11 @@ if (
         _printStalePinNotice = mod.printStalePinNotice;
         const result = mod.cachedUpdateCheck();
         if (result.updateAvailable) {
-          const auto = await import("./utils/autoUpdate.js").catch(() => null);
-          auto?.scheduleBackgroundInstall(result.latest, result.current);
+          const [auto, networkOk] = await Promise.all([
+            import("./utils/autoUpdate.js").catch(() => null),
+            mayUseNetwork(),
+          ]);
+          if (networkOk) auto?.scheduleBackgroundInstall(result.latest, result.current);
         }
       })
       .catch(() => {});
@@ -356,7 +366,11 @@ if (
       .catch(() => {});
 
   // The notices read the caches; a detached child refreshes them for the next run.
-  import("./utils/backgroundChecks.js").then((mod) => mod.launchBackgroundChecks()).catch(() => {});
+  Promise.all([import("./utils/backgroundChecks.js"), mayUseNetwork()])
+    .then(([mod, networkOk]) => {
+      if (networkOk) mod.launchBackgroundChecks();
+    })
+    .catch(() => {});
 }
 
 // A command run on a project the desktop app chatted about since it was last caught up on ends by saying so.
@@ -371,13 +385,11 @@ if (!isHelp && !["unknown", "catch-up", "events", "telemetry"].includes(command)
 
 const commandStart = Date.now();
 const runId = getRunId();
-let finalized = false;
+let finalizing: Promise<void> | undefined;
 
 // Root-only lifecycle fan-in: telemetry, notices, flushing, then exit code.
 // fallow-ignore-next-line complexity
-async function finalizeCli(result: CommandResult): Promise<void> {
-  if (finalized) return;
-  finalized = true;
+async function finalizeOnce(result: CommandResult): Promise<void> {
   // Once the artifact has validated and been committed to disk, the run
   // delivered — anything recorded as a failure after that is teardown noise.
   // The uncaughtException / unhandledRejection handlers already consult
@@ -400,9 +412,15 @@ async function finalizeCli(result: CommandResult): Promise<void> {
     durationMs: Date.now() - commandStart,
     runId,
   });
-  // No network wait: the exit handler's flushSync() delivers what is still queued.
   if (result.kind !== "usage_error") printNotices();
   process.exitCode = exitCode;
+  // No network wait but a short one on Windows: the exit handler's flushSync() delivers what is still queued.
+  await stopSending();
+}
+
+/** A second caller, such as scheduleCliExit's timer, waits for the end the first one began. */
+function finalizeCli(result: CommandResult): Promise<void> {
+  return (finalizing ??= finalizeOnce(result));
 }
 
 function printNotices(): void {
@@ -444,7 +462,7 @@ process.on(
   "exit",
   // fallow-ignore-next-line complexity
   (code) => {
-    if (!finalized) {
+    if (!finalizing) {
       _trackCommandResult?.({
         command,
         success: code === 0 && commandSucceededForTelemetry(),
@@ -536,8 +554,15 @@ function sayCrash(error: Error): void {
 }
 
 const quietRun = argv.includes("--quiet");
+let _renderExitDiagnostic: ((error: unknown, fallback: string) => void) | null = null;
+const renderDiagnosticReady =
+  command === "render" && !quietRun && !hasJsonFlag
+    ? import("./ui/renderDiagnostic.js").then((mod) => {
+        _renderExitDiagnostic = mod.renderExitDiagnostic;
+      })
+    : Promise.resolve();
 function sayRenderCode(error: unknown, fallback: string): void {
-  if (command === "render" && !quietRun && !hasJsonFlag) renderExitDiagnostic(error, fallback);
+  if (command === "render" && !quietRun && !hasJsonFlag) _renderExitDiagnostic?.(error, fallback);
 }
 
 /** The first caller line of a stack, past the Error's own line and the result bookkeeping that recorded it. */
@@ -696,7 +721,10 @@ async function executeCli(): Promise<void> {
       commandFailed = true;
       errorReported = true;
       await reportCommandFailure(command, error);
-      if (result.kind !== "usage_error") sayRenderCode(error, "RENDER_FAILED");
+      if (result.kind !== "usage_error") {
+        await renderDiagnosticReady.catch(() => {});
+        sayRenderCode(error, "RENDER_FAILED");
+      }
       const typed = error instanceof CliUsageError || error instanceof CliRuntimeError;
       const usage = error instanceof CliUsageError && !error.result.presented;
       if (usage && !error.hint) await showRequestedUsage(console.error);

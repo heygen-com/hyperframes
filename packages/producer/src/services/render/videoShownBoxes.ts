@@ -19,13 +19,14 @@ export async function oversizedVideos(
   projectDir: string,
   compiledDir: string,
   canvas: { width: number; height: number },
+  signal?: AbortSignal,
 ): Promise<VideoElement[]> {
   const sized = await Promise.all(
     videos.map(async (video) => {
-      if (/^https?:\/\//i.test(video.src)) return false;
+      if (signal?.aborted || /^https?:\/\//i.test(video.src)) return false;
       try {
         const path = resolveProjectRelativeSrc(video.src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > canvas.width || height > canvas.height;
       } catch {
         return false; // extraction reports the unreadable source
@@ -61,27 +62,28 @@ export function shownBoxTimes(
 }
 
 /**
- * The box to extract each video at: the largest it is drawn at, plus headroom when it moves. Undefined when
- * the measure fails, and every video then keeps its full size.
+ * The box to extract each video at: the largest it is drawn at, plus headroom when it moves; undefined (full size)
+ * when the measure fails. Seeks ahead, so `openPage` opens one that never renders.
  */
 export async function measureLocalShownBoxes(
-  page: Page,
+  openPage: () => Promise<Page>,
   videos: readonly VideoElement[],
   fps: { num: number; den: number },
   duration: number,
   log: ProducerLogger,
+  onMeasured?: (done: number, total: number) => void,
 ): Promise<Map<string, ShownBox> | undefined> {
   let times: number[] = [];
   const startedAt = Date.now();
+  let page: Page | undefined;
   try {
+    page = await openPage();
     times = shownBoxTimes(videos, fps, duration);
     const ranges = await measureVideoShownBoxRanges(
       page,
       videos.map((video) => video.id),
       times,
-    );
-    await page.evaluate(() =>
-      (window as { __hf?: { seek?: (t: number) => void } }).__hf?.seek?.(0),
+      onMeasured,
     );
     const boxes = new Map<string, ShownBox>();
     for (const [id, { largest, smallest }] of ranges) {
@@ -103,5 +105,7 @@ export async function measureLocalShownBoxes(
       elapsedMs: Date.now() - startedAt,
     });
     return undefined;
+  } finally {
+    await page?.close().catch(() => {});
   }
 }

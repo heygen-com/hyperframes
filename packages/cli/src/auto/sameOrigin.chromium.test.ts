@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import puppeteer, { type Browser } from "puppeteer-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { guardRequests } from "../capture/captureCompositionFrame.js";
 import { OffOrigin, originGuard } from "./sameOrigin.js";
 
@@ -41,6 +41,9 @@ describe.runIf(executablePath)("a page in Chrome asking for another host", () =>
       res.end(page(otherHost));
     });
     pageHost = await listening(pageServer);
+  });
+  beforeEach(() => {
+    other.length = 0;
   });
   afterAll(async () => {
     await browser?.close();

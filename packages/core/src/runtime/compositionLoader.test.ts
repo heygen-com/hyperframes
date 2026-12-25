@@ -31,6 +31,7 @@ function appendExternalHost(source: string, compositionId: string): HTMLDivEleme
 const nativeQuerySelector = Element.prototype.querySelector;
 const nativeQuerySelectorAll = Element.prototype.querySelectorAll;
 afterEach(() => {
+  vi.restoreAllMocks();
   Element.prototype.querySelector = nativeQuerySelector;
   Element.prototype.querySelectorAll = nativeQuerySelectorAll;
   delete window.__hfSvgSelectorAliases;
@@ -67,7 +68,6 @@ describe("loadCompositions external hosts", () => {
     delete (window as Window & { __timelines?: unknown }).__timelines;
     delete (window as WindowWithScopedVars).__hfVariablesByComp;
     delete (document as { fonts?: unknown }).fonts;
-    vi.restoreAllMocks();
   });
 
   it("does nothing when no composition-src elements exist", async () => {
@@ -204,10 +204,10 @@ describe("loadCompositions external hosts", () => {
     document.body.appendChild(host);
 
     const compositionHtml = `
-      <html><body>
+      <html><body><div data-composition-id="comp">
         <style>.test { color: red; }</style>
         <p>Styled</p>
-      </body></html>
+      </div></body></html>
     `;
 
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
@@ -468,6 +468,60 @@ describe("loadCompositions external hosts", () => {
     },
   );
 
+  it.each([
+    ["a bare page", `<body><p>page</p><script>window.__page = 1;</script></body>`],
+    [
+      "a template",
+      `<template id="x-template"><p>page</p><script>window.__page = 1;</script></template>`,
+    ],
+    [
+      "a page with the id on its body element",
+      `<html><body data-composition-id="x"><p>page</p><script>window.__page = 1;</script></body></html>`,
+    ],
+    [
+      "a page with the id on its html element",
+      `<html data-composition-id="x"><body><p>page</p><script>window.__page = 1;</script></body></html>`,
+    ],
+    [
+      "a page with the id in its head",
+      `<html><head><meta data-composition-id="x"></head><body><p>page</p><script>window.__page = 1;</script></body></html>`,
+    ],
+    [
+      "a page whose id sits outside its template",
+      `<div data-composition-id="x"></div><template><p>page</p><script>window.__page = 1;</script></template>`,
+    ],
+  ])("shows an .html file with no composition id in its content: %s", async (_, html) => {
+    const host = appendExternalHost("https://example.com/page.html", "x");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    const onDiagnostic = vi.fn();
+    const { injectedScripts } = await loadFixture({ onDiagnostic });
+    expect(host.querySelector("p")?.textContent).toBe("page");
+    expect(injectedScripts).toHaveLength(1);
+    expect(onDiagnostic).not.toHaveBeenCalled();
+  });
+
+  it("leaves a drawing alone, even when it carries composition attributes", async () => {
+    document.body.innerHTML =
+      `<svg data-composition-src="scene.html" data-composition-id="x"><path d="M0 0"/></svg>` +
+      `<svg><g data-composition-src="scene.html"><path d="M0 0"/></g></svg>`;
+    const before = document.body.innerHTML;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(`<div data-composition-id="x"><p>scene</p></div>`));
+    await loadFixture();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).toBe(before);
+  });
+
+  it("loads into a div inside a foreignObject", async () => {
+    document.body.innerHTML = `<svg><foreignObject><div data-composition-src="https://example.com/scene.html" data-composition-id="x"></div></foreignObject></svg>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`<div data-composition-id="x"><p>scene</p></div>`),
+    );
+    await loadFixture();
+    expect(document.body.textContent).toContain("scene");
+  });
+
   describe("a project under /api/projects/p1/preview/", () => {
     beforeEach(() => {
       document.querySelector("base")!.href = "https://example.com/api/projects/p1/preview/";
@@ -576,7 +630,7 @@ describe("loadCompositions external hosts", () => {
     host.innerHTML = "<span>Old content</span>";
     document.body.appendChild(host);
 
-    const compositionHtml = `<html><body><p>New</p></body></html>`;
+    const compositionHtml = `<html><body><div data-composition-id="comp"><p>New</p></div></body></html>`;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
 
     await loadFixture();
@@ -590,10 +644,10 @@ describe("loadCompositions external hosts", () => {
 
     // Only inline scripts (no external src) to avoid waitForExternalScriptLoad timeout
     const compositionHtml = `
-      <html><body>
+      <html><body><div data-composition-id="comp">
         <script>console.log("inline")</script>
         <p>With inline script</p>
-      </body></html>
+      </div></body></html>
     `;
 
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
@@ -604,27 +658,45 @@ describe("loadCompositions external hosts", () => {
     expect(injectedScripts[0].textContent).toContain("console.log");
   });
 
-  it("mounts the content, then runs its scripts only once web fonts are ready", async () => {
-    const host = document.createElement("div");
-    host.setAttribute("data-composition-src", "https://example.com/comp.html");
-    document.body.appendChild(host);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(`<html><body><p>Text</p><script>void 0</script></body></html>`, {
-        status: 200,
-      }),
-    );
-    let fontsLoaded = () => {};
-    const ready = new Promise<void>((resolve) => (fontsLoaded = resolve));
-    Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
-    const injectedScripts: HTMLScriptElement[] = [];
+  it.each([
+    ["Chrome", "Chrome/156.0.0.0 AppleWebKit/537.36", "void 0"],
+    [
+      "Safari, whose scripts wait for them",
+      "iPhone AppleWebKit/605.1.15",
+      "document.fonts.ready.then(() => {})",
+    ],
+  ])(
+    "in %s mounts the content, then runs its scripts only once web fonts are ready",
+    async (_, agent, script) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+      const host = document.createElement("div");
+      host.setAttribute("data-composition-src", "https://example.com/comp.html");
+      document.body.appendChild(host);
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          `<html><body><div data-composition-id="comp"><p>Text</p><script>${script}</script></div></body></html>`,
+          {
+            status: 200,
+          },
+        ),
+      );
+      let fontsLoaded = () => {};
+      const ready = new Promise<void>((resolve) => (fontsLoaded = resolve));
+      Object.defineProperty(document, "fonts", {
+        configurable: true,
+        value: Object.assign([], { ready }),
+      });
+      const injectedScripts: HTMLScriptElement[] = [];
 
-    const loading = loadCompositions({ ...createLoaderParams(), injectedScripts });
-    await vi.waitFor(() => expect(host.textContent).toContain("Text"));
-    expect(injectedScripts).toHaveLength(0);
-    fontsLoaded();
-    await loading;
-    expect(injectedScripts).toHaveLength(1);
-  });
+      const loading = loadCompositions({ ...createLoaderParams(), injectedScripts });
+      await vi.waitFor(() => expect(host.textContent).toContain("Text"));
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(injectedScripts).toHaveLength(0);
+      fontsLoaded();
+      await loading;
+      expect(injectedScripts).toHaveLength(1);
+    },
+  );
 
   it("scopes injected styles and document selectors to the mounted composition root", async () => {
     const otherRoot = document.createElement("div");
@@ -939,9 +1011,16 @@ describe("loadCompositions external hosts", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : (input as Request).url;
       if (url.includes("a.html")) {
-        return new Response("<html><body><p>A</p></body></html>", { status: 200 });
+        return new Response(
+          `<html><body><div data-composition-id="a"><p>A</p></div></body></html>`,
+          {
+            status: 200,
+          },
+        );
       }
-      return new Response("<html><body><p>B</p></body></html>", { status: 200 });
+      return new Response(`<html><body><div data-composition-id="b"><p>B</p></div></body></html>`, {
+        status: 200,
+      });
     });
 
     await loadFixture();
@@ -1513,7 +1592,6 @@ describe("loadCompositions inline templates", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.querySelectorAll("style").forEach((s) => s.remove());
-    vi.restoreAllMocks();
   });
 
   it("mounts template content into matching empty host", async () => {
@@ -1953,7 +2031,6 @@ describe("namespaceMountedSvgIds", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.querySelectorAll("style").forEach((s) => s.remove());
-    vi.restoreAllMocks();
   });
 
   const CLIPPED = (id: string) =>

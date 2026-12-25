@@ -234,3 +234,623 @@ describe("a style value built in code is judged by every property that can load 
     kept(PAGE, old, now);
   });
 });
+
+describe("a value is judged however an edit reaches the object a sink reads", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", color: "#2bd46b", lines: ["One", "Two"] };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  let pick = () => P.avatar;
+  document.getElementById("pic").src = pick();
+  document.getElementById("title").style.setProperty("--ink", P.color);
+  document.getElementById("list").innerHTML = "<li>" + P.lines[0] + "</li>";`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const after = (line: string) => [P_LINE, `${P_LINE}\n  ${line}`] as const;
+
+  // Each fails without the fix: a write was followed only under the name it was spelled with.
+  it.each([
+    ["a second name", ...after(`const Q = P;\n  Q.avatar = ${FAR};`)],
+    ["a parameter", ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  setPic(P);`)],
+    ["an arrow called at once", ...after(`((o) => {\n    o.avatar = ${FAR};\n  })(P);`)],
+    ["a callback", ...after(`[P].forEach((o) => {\n    o.avatar = ${FAR};\n  });`)],
+    ["a loop's variable", ...after(`for (const o of [P]) o.avatar = ${FAR};`)],
+    [
+      "a function's arguments",
+      ...after(`function setPic() {\n    arguments[0].avatar = ${FAR};\n  }\n  setPic(P);`),
+    ],
+    ["a target chosen at run time", ...after(`(Date.now() > 0 ? P : DEFAULTS).avatar = ${FAR};`)],
+    ["a list's element", ...after(`[P][0].avatar = ${FAR};`)],
+    ["a call's result", ...after(`const get = () => P;\n  get().avatar = ${FAR};`)],
+    [
+      "a name given a call's result",
+      ...after(`const get = () => P;\n  const R = get();\n  R.avatar = ${FAR};`),
+    ],
+    ["an element a list method finds", ...after(`[P].find(Boolean).avatar = ${FAR};`)],
+    ["fill", ...after(`${EQ}\n  P.lines.fill(${JOINED_TAG});`)],
+    ["fill on a second name", ...after(`const L = P.lines;\n  ${EQ}\n  L.fill(${JOINED_TAG});`)],
+    [
+      "fill on a name a pattern binds",
+      ...after(`const { lines } = P;\n  ${EQ}\n  lines.fill(${JOINED_TAG});`),
+    ],
+    ["a tween on the object with a quiet key", ...after(`gsap.set(P, { color: ${FAR_CSS} });`)],
+    [
+      "a tween on a second name",
+      ...after(`const Q = P;\n  gsap.to(Q, { color: ${FAR_CSS}, duration: 1 });`),
+    ],
+    ["a new function for the name a sink calls", ...after(`pick = () => ${FAR};`)],
+    [
+      "a callback passed by name",
+      ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  [P].forEach(setPic);`),
+    ],
+    [
+      "an arrow passed by name",
+      ...after(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  [P].map(setPic);`),
+    ],
+    ["a destructuring of the name a sink calls", ...after(`[pick] = [() => ${FAR}];`)],
+    ["a loop over the name a sink calls", ...after(`for (pick of [() => ${FAR}]);`)],
+    [
+      "a second name for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = setPic;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
+      "a choice of second names for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = Date.now() > 0 ? setPic : null;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
+      "a function handed to a setter of the name a sink calls",
+      ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),
+    ],
+    [
+      "a tween function value's target",
+      ...after(
+        `gsap.set(P, {\n    x: (i, o) => {\n      o.avatar = ${FAR};\n      return 0;\n    },\n  });`,
+      ),
+    ],
+    [
+      "a tween function value's list of targets",
+      ...after(
+        `gsap.set(P, {\n    x: (i, o, all) => {\n      all[0].avatar = ${FAR};\n      return 0;\n    },\n  });`,
+      ),
+    ],
+    [
+      "a tween modifier's target",
+      ...after(
+        `gsap.to(P, {\n    x: 1,\n    duration: 1,\n    modifiers: {\n      x: (v, o) => {\n        o.avatar = ${FAR};\n        return v;\n      },\n    },\n  });`,
+      ),
+    ],
+    [
+      "a tween function value chosen by a condition",
+      ...after(`gsap.set(P, { x: P ? (i, o) => {\n    o.avatar = ${FAR};\n  } : 0 });`),
+    ],
+    [
+      "a tween function value chosen by a logical operator",
+      ...after(`gsap.set(P, { x: null || ((i, o) => {\n    o.avatar = ${FAR};\n  }) });`),
+    ],
+    [
+      "a tween function value at the end of a sequence",
+      ...after(`gsap.set(P, { x: (0, (i, o) => {\n    o.avatar = ${FAR};\n  }) });`),
+    ],
+    [
+      "a tween function value's target, into markup",
+      ...after(
+        `gsap.set(P, {\n    x: (i, o) => {\n      ${EQ}\n      o.lines.fill(${JOINED_TAG});\n      return 0;\n    },\n  });`,
+      ),
+    ],
+  ])(
+    "refuses a value built in code written through %s, at the edit and at the save",
+    (_, old, now) => {
+      refused(PAGE, old, now);
+    },
+  );
+
+  const before = (line: string) => [P_LINE, `${line}\n  ${P_LINE}`] as const;
+  const F = `function f(v) {\n    v.avatar = ${FAR};\n  }`;
+  const MK = `const mk = () => (v) => {\n    v.avatar = ${FAR};\n  };`;
+
+  it.each([
+    [
+      "a named function's parameter",
+      ...before(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  setPic(DEFAULTS);`),
+    ],
+    [
+      "a named arrow's parameter",
+      ...before(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  setPic(DEFAULTS);`),
+    ],
+    [
+      "a callback handed by name to a list's loop",
+      ...before(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  [DEFAULTS].forEach(setPic);`),
+    ],
+    [
+      "a holder's named member",
+      ...before(`const holder = { d: DEFAULTS };\n  holder.d.avatar = ${FAR};`),
+    ],
+    [
+      "a curried helper's parameter",
+      ...before(`const mk = () => (o) => {\n    o.avatar = ${FAR};\n  };\n  mk()(DEFAULTS);`),
+    ],
+    [
+      "a name given a curried helper",
+      ...before(
+        `const mk = () => (o) => {\n    o.avatar = ${FAR};\n  };\n  const w = mk();\n  w(DEFAULTS);`,
+      ),
+    ],
+    [
+      "a function taken from a list",
+      ...before(`[(o) => {\n    o.avatar = ${FAR};\n  }].forEach((f) => f(DEFAULTS));`),
+    ],
+    [
+      "a tag's parameter",
+      ...before(`const t = (s, o) => {\n    o.avatar = ${FAR};\n  };\n  t\`\${DEFAULTS}\`;`),
+    ],
+    [
+      "an object's method",
+      ...before(
+        `const h = {\n    set(o) {\n      o.avatar = ${FAR};\n    },\n  };\n  h.set(DEFAULTS);`,
+      ),
+    ],
+    [
+      "a class's method",
+      ...before(
+        `class W {\n    set(o) {\n      o.avatar = ${FAR};\n    }\n  }\n  new W().set(DEFAULTS);`,
+      ),
+    ],
+    ["a key given a named function", ...before(`${F}\n  const o = { to: f };\n  o.to(DEFAULTS);`)],
+    [
+      "a key given a curried helper",
+      ...before(`${MK}\n  const o = { to: mk() };\n  o.to(DEFAULTS);`),
+    ],
+    [
+      "a class field given a curried helper",
+      ...before(`${MK}\n  class W {\n    to = mk();\n  }\n  new W().to(DEFAULTS);`),
+    ],
+    [
+      "a class field given a named function",
+      ...before(`${F}\n  class W {\n    to = f;\n  }\n  new W().to(DEFAULTS);`),
+    ],
+    [
+      "a key given a list's element",
+      ...before(`${F}\n  const fs = [f];\n  const o = { to: fs[0] };\n  o.to(DEFAULTS);`),
+    ],
+    [
+      "a key given a parameter",
+      ...before(
+        `${F}\n  function use(g) {\n    const o = { to: g };\n    o.to(DEFAULTS);\n  }\n  use(f);`,
+      ),
+    ],
+    [
+      "a getter",
+      ...before(
+        `const h = {\n    get to() {\n      return (v) => {\n        v.avatar = ${FAR};\n      };\n    },\n  };\n  h.to(DEFAULTS);`,
+      ),
+    ],
+    [
+      "a tween's complete params",
+      ...before(
+        `${F}\n  gsap.set("#title", { x: 0, onComplete: f, onCompleteParams: [DEFAULTS] });`,
+      ),
+    ],
+    [
+      "a tween's start params",
+      ...before(
+        `${F}\n  gsap.to("#title", { x: 0, duration: 1, onStart: f, onStartParams: [DEFAULTS] });`,
+      ),
+    ],
+    ["a timeline call's params", ...before(`${F}\n  gsap.timeline().call(f, [DEFAULTS], 0);`)],
+    ["a call forwarded twice", ...before(`${F}\n  f.call.call(f, null, DEFAULTS);`)],
+    [
+      "a call forwarded three times",
+      ...before(`${F}\n  f.call.call.call(f.call, f, null, DEFAULTS);`),
+    ],
+    ["a call forwarded through apply", ...before(`${F}\n  f.call.apply(f, [null, DEFAULTS]);`)],
+    [
+      "a call forwarded to a function it cannot name",
+      ...before(`${F}\n  const args = [f, null, DEFAULTS];\n  f.call.apply(f.call, args);`),
+    ],
+    ["a method table's function", ...before(`${F}\n  const acts = { f };\n  acts.f(DEFAULTS);`)],
+    [
+      "a call whose this is spread from a list",
+      ...before(`${F}\n  const a = [null, DEFAULTS];\n  f.call(...a);`),
+    ],
+    [
+      "a call whose this is spread from a literal",
+      ...before(`${F}\n  f.call(...[null, DEFAULTS]);`),
+    ],
+    [
+      "a method table's key given the function later",
+      ...before(`${F}\n  const acts = { f: () => 0 };\n  acts.f = f;\n  acts.f(DEFAULTS);`),
+    ],
+    [
+      "a method table built after the call",
+      ...before(
+        `(() => {\n    ${F}\n    const run = () => acts.f(DEFAULTS);\n    const acts = { f };\n    run();\n  })();`,
+      ),
+    ],
+  ])("refuses a value built in code written into the defaults through %s", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["a list method with no rule", "const Q = [P].map((o) => o)[0];"],
+    ["Array.from", "const Q = Array.from([P])[0];"],
+    ["a library's list helper", "const Q = gsap.utils.toArray([P])[0];"],
+    ["a tagged template", "const tag = (s, o) => o;\n  const Q = tag`${P}`;"],
+    [
+      "new on a function returning its argument",
+      "function Box(o) {\n    return o;\n  }\n  const Q = new Box(P);",
+    ],
+    ["a getter", "const h = {\n    get o() {\n      return P;\n    },\n  };\n  const Q = h.o;"],
+    ["a generator", "function* gen() {\n    yield P;\n  }\n  const Q = gen().next().value;"],
+    ["concat", "const Q = [].concat(P)[0];"],
+    ["concat of a list", "const Q = [].concat([P])[0];"],
+  ])("refuses a value built in code written through a name given %s", (_, copy) => {
+    refused(PAGE, ...after(`${copy}\n  Q.avatar = ${FAR};`));
+  });
+
+  it("refuses a value built in code written through a method key inside an array pattern", () => {
+    const at = "  const holder = { pick: () => P.avatar };";
+    const page = pageWith(`  const P = { avatar: "assets/pic.png" };
+${at}
+  document.getElementById("pic").src = holder.pick();`);
+    refused(page, at, `${at}\n  [holder.pick] = [() => ${FAR}];`);
+  });
+
+  it.each([
+    ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
+    ["new words", 'lines: ["One", "Two"]', 'lines: ["Uno", "Dos"]'],
+    [
+      "a picture written out through a second name",
+      ...after('const Q = P;\n  Q.avatar = "assets/other.png";'),
+    ],
+    ["words written out and filled in", ...after('P.lines.fill("Hello");')],
+    ["a colour written out through a tween", ...after('gsap.set(P, { color: "#ff3355" });')],
+    [
+      "a tween function value that only reads its target",
+      ...after("gsap.to(P, { x: (i, o) => (o.avatar ? 1 : 0), duration: 1 });"),
+    ],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+
+  const SHOW = "function show(o) {\n    o.seen = 1;\n  }";
+  const TABLES = [
+    `${SHOW}\n  const acts = { show };\n  acts.show(P);`,
+    `${SHOW}\n  const acts = { show: () => 0 };\n  acts.show = show;\n  acts.show(P);`,
+  ];
+  it.each([
+    ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
+    ["new words", 'lines: ["One", "Two"]', 'lines: ["Uno", "Dos"]'],
+  ])("keeps %s on a page that calls its function through a method table", (_, old, now) => {
+    for (const table of TABLES)
+      kept(
+        PAGE.replace(P_LINE, () => `${P_LINE}\n  ${table}`),
+        old,
+        now,
+      );
+  });
+});
+
+describe("a block's function is one of the values its name may hold where the browser lifts it", () => {
+  const PAGE = pageWith(`  const title = document.getElementById("title");
+  function wrap(s) {
+    return "<b>" + s + "</b>";
+  }
+  function show(words) {
+    title.innerHTML = wrap(words);
+  }
+  show("Sample");`);
+  const SHOW = "function show(words) {";
+  const BUILT = `{ function wrap() { ${EQ} return ${JOINED_TAG}; } }`;
+
+  // Each fails without the fix: a catch clause's pattern or a let in another block kept the function in its block.
+  it.each([
+    [
+      "a catch clause's pattern in a function",
+      SHOW,
+      `${SHOW}\n    try {} catch ([wrap]) {}\n    ${BUILT}`,
+    ],
+    ["a let in another block of a function", SHOW, `${SHOW}\n    { let wrap = 0; }\n    ${BUILT}`],
+    [
+      "a catch clause's pattern in the script",
+      'show("Sample");',
+      `try {} catch ([wrap]) {}\n  ${BUILT}\n  show("Sample");`,
+    ],
+    [
+      "a let in another block of the script",
+      'show("Sample");',
+      `{ let wrap = 0; }\n  ${BUILT}\n  show("Sample");`,
+    ],
+  ])("refuses markup built in code by a function beside %s", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it("keeps a block's function its block's own let holds", () => {
+    kept(PAGE, SHOW, `${SHOW}\n    { let wrap = 0; { function wrap() { return 1; } } }`);
+  });
+});
+
+describe("a function a sink shows as its code is judged as a value built in code", () => {
+  const PAGE = pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", green: "#2bd46b" };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  const title = document.getElementById("title");
+  function wrap(s) {
+    return "<b>" + s + "</b>";
+  }
+  const SAY = "Sample";
+  let html = wrap(SAY);
+  title.innerHTML = html;
+  document.getElementById("pic").src = P.avatar;
+  title.style.setProperty("--green", P.green);`);
+  const RETURN = 'return "<b>" + s + "</b>";';
+  const HTML = "let html = wrap(SAY);";
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const FN = "() => tl.play()";
+  const then = (line: string) => [HTML, `${HTML}\n  ${line}`] as const;
+
+  it.each([
+    [
+      "returned by the markup's helper beside its words",
+      RETURN,
+      `return Date.now() > 0 ? ${FN} : "<b>" + s + "</b>";`,
+    ],
+    [
+      "returned by the markup's helper in a logical branch",
+      RETURN,
+      `return ("<b>" + s + "</b>") || ${FN};`,
+    ],
+    [
+      "returned by the markup's helper through a name",
+      RETURN,
+      `const f = ${FN};\n    return Date.now() > 0 ? f : "<b>" + s + "</b>";`,
+    ],
+    ["given to the markup's name", ...then(`html = ${FN};`)],
+    ["in a branch", ...then(`html = Date.now() > 0 ? ${FN} : html;`)],
+    ["in a logical branch", ...then(`html = html || ${FN};`)],
+    ["in a list", ...then(`html = [${FN}];`)],
+    ["through a name bound to it", ...then(`const f = ${FN};\n  html = f;`)],
+    ["given to an address", P_LINE, `${P_LINE}\n  P.avatar = ${FN};`],
+    ["given to a style property", P_LINE, `${P_LINE}\n  P.green = ${FN};`],
+  ])("refuses a function %s", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["new words for the helper", 'const SAY = "Sample";', 'const SAY = "Yours";'],
+    ["another colour", 'green: "#2bd46b"', 'green: "#ff3355"'],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
+
+describe("a value is judged when a default or an instance holds the object a sink reads", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", color: "#2bd46b", lines: ["One", "Two"] };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  document.getElementById("pic").src = P.avatar;
+  document.getElementById("list").innerHTML = "<li>" + P.lines[0] + "</li>";`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const after = (line: string) => [P_LINE, `${P_LINE}\n  ${line}`] as const;
+  const before = (line: string) => [P_LINE, `${line}\n  ${P_LINE}`] as const;
+  const PIC = `avatar = ${FAR}`;
+  const WORDS = `lines = [${JOINED_TAG}]`;
+
+  // Each is kept without the fix: the object reached through the default, the field or the instance was held by no
+  // name the check follows, so the write was filed nowhere.
+  it.each([
+    [
+      "a parameter's default",
+      ...before(`function setPic(o = DEFAULTS) {\n    if (o) o.${PIC};\n  }\n  setPic();`),
+    ],
+    ["an arrow's default", ...after(`((o = P) => {\n    if (o) o.${PIC};\n  })();`)],
+    ["a pattern's default", ...before(`const { color: o = DEFAULTS } = {};\n  if (o) o.${PIC};`)],
+    ["a list pattern's default", ...after(`const [o = P] = [];\n  if (o) o.${PIC};`)],
+    [
+      "a default holding the object in a member",
+      ...before(
+        `function setPic(h = { color: DEFAULTS }) {\n    if (h) h.color.${PIC};\n  }\n  setPic();`,
+      ),
+    ],
+    [
+      "a default holding the object two members deep",
+      ...after(
+        `function setPic(h = { color: { lines: P } }) {\n    if (h) h.color.lines.${PIC};\n  }\n  setPic();`,
+      ),
+    ],
+    [
+      "a holder two members deep",
+      ...after(`const h = { color: { lines: P } };\n  if (h) h.color.lines.${PIC};`),
+    ],
+    ["a class field", ...before(`class H {\n    color = DEFAULTS;\n  }\n  new H().color.${PIC};`)],
+    [
+      "a class field read through a name",
+      ...after(`class H {\n    color = P;\n  }\n  const h = new H();\n  if (h) h.color.${PIC};`),
+    ],
+    [
+      "a class expression's field",
+      ...before(`const H = class {\n    color = DEFAULTS;\n  };\n  new H().color.${PIC};`),
+    ],
+    ["a static field", ...after(`class H {\n    static color = P;\n  }\n  if (H) H.color.${PIC};`)],
+    [
+      "a method writing through a field",
+      ...before(
+        `class H {\n    color = DEFAULTS;\n    lines() {\n      this.color.${PIC};\n    }\n  }\n  new H().lines();`,
+      ),
+    ],
+    [
+      "a field's arrow writing through another field",
+      ...after(
+        `class H {\n    color = P;\n    lines = () => {\n      this.color.${PIC};\n    };\n  }\n  new H().lines();`,
+      ),
+    ],
+    [
+      "a function run with new",
+      ...before(`function H() {\n    this.color = DEFAULTS;\n  }\n  new H().color.${PIC};`),
+    ],
+    [
+      "a class handed to a helper that makes it",
+      ...after(
+        `class H {\n    color = P;\n  }\n  const make = (K) => new K();\n  make(H).color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extended through a second name",
+      ...after(
+        `class A {\n    color = P;\n  }\n  const K = A;\n  class B extends K {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extended through a call",
+      ...after(
+        `class A {\n    color = P;\n  }\n  const mk = () => A;\n  class B extends mk() {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "new on a list's element",
+      ...after(`class H {\n    color = P;\n  }\n  const ks = [H];\n  new ks[0]().color.${PIC};`),
+    ],
+    [
+      "new on an object's key",
+      ...after(
+        `class H {\n    color = P;\n  }\n  const ns = { lines: H };\n  new ns.lines().color.${PIC};`,
+      ),
+    ],
+    [
+      "new on another instance's field",
+      ...after(
+        `class H {\n    color = P;\n  }\n  class G {\n    lines = H;\n  }\n  new (new G().lines)().color.${PIC};`,
+      ),
+    ],
+    [
+      "a static field read through a subclass",
+      ...after(
+        `class A {\n    static color = P;\n  }\n  class B extends A {}\n  const K = B;\n  if (K) K.color.${PIC};`,
+      ),
+    ],
+    [
+      "a getter",
+      ...after(
+        `class H {\n    get color() {\n      return P;\n    }\n  }\n  new H().color.${PIC};`,
+      ),
+    ],
+    [
+      "a static getter",
+      ...after(
+        `class H {\n    static get color() {\n      return P;\n    }\n  }\n  if (H) H.color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document",
+      ...after(
+        `class A {\n    color = P;\n  }\n  document.color = A;\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on a library's object",
+      ...after(
+        `class A {\n    color = P;\n  }\n  gsap.color = A;\n  new gsap.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document's head",
+      ...after(
+        `class A {\n    color = P;\n  }\n  document.head.color = A;\n  new document.head.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extending one put on a window key the page reads",
+      ...after(
+        `class A {\n    color = P;\n  }\n  window.__EFFECT_PARAMS = A;\n  class B extends window.__EFFECT_PARAMS {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document where a function shares its key",
+      ...after(
+        `class A {\n    color = P;\n  }\n  function color() {}\n  document.color = A;\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a pattern",
+      ...after(
+        `class A {\n    color = P;\n  }\n  ({ color: document.color } = { color: A });\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a list pattern",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [document.color] = [A];\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a pattern's default",
+      ...after(
+        `class A {\n    color = P;\n  }\n  ({ color: document.color = A } = {});\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a loop",
+      ...after(
+        `class A {\n    color = P;\n  }\n  for (document.color of [A]);\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put in place of a library's",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [Intl.NumberFormat] = [A];\n  new Intl.NumberFormat().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extending one put in place of a library's",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [Intl.NumberFormat] = [A];\n  class B extends Intl.NumberFormat {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "words for markup through a class field",
+      ...after(`${EQ}\n  class H {\n    color = P;\n  }\n  new H().color.${WORDS};`),
+    ],
+    [
+      "words for markup through a parameter's default",
+      ...before(`${EQ}\n  function put(o = DEFAULTS) {\n    if (o) o.${WORDS};\n  }\n  put();`),
+    ],
+  ])(
+    "refuses a value built in code written through %s, at the edit and at the save",
+    (_, old, now) => {
+      refused(PAGE, old, now);
+    },
+  );
+
+  it.each([
+    [
+      "a picture written out through a parameter's default",
+      ...after(
+        'function setPic(o = P) {\n    if (o) o.avatar = "assets/other.png";\n  }\n  setPic();',
+      ),
+    ],
+    [
+      "a picture written out through a class field",
+      ...after('class H {\n    color = P;\n  }\n  new H().color.avatar = "assets/other.png";'),
+    ],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+
+  it.each([
+    ["a namespace's constructor", 'const fmt = new Intl.NumberFormat("en-US");'],
+    ["the window's constructor", "const pic = new window.Image();"],
+  ])("keeps a tween's new timing on a page with a class and %s", (_, made) => {
+    const page = pageWith(`  class Counter {
+    constructor(el) {
+      this.el = el;
+    }
+    set(n) {
+      this.el.textContent = String(n);
+    }
+  }
+  const c = new Counter(document.getElementById("title"));
+  ${made}
+  c.set(1234);`);
+    kept(page, "y: 40, duration: 1", "y: 40, duration: 2");
+  });
+});

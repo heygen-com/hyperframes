@@ -245,19 +245,16 @@ export function createVideoFrameInjector(
       }
     }
 
-    await syncVideoFrameVisibility(page, Array.from(activeIds));
+    const activeVideoIds = Array.from(activeIds);
     if (updates.length > 0 || restyleIds.length > 0) {
-      // Only record cache entries for videos the page actually painted.
-      // injectVideoFramesBatch skips any video whose visual ancestor is
-      // hidden (sub-comp host out-of-window) and returns the subset of ids
-      // it really wrote — recording the rest would short-circuit the next
-      // call at the same frameIndex and leave the host's first visible
-      // frame blank.
+      // Only record cache entries for videos the page actually painted; hidden
+      // hosts are skipped so the first visible frame is not short-circuited.
       const injectedIds = new Set(
         await injectVideoFramesBatch(
           page,
           updates.map((u) => ({ videoId: u.videoId, dataUri: u.dataUri })),
           restyleIds,
+          { activeVideoIds, reseekGpuTime: time },
         ),
       );
       for (const update of updates) {
@@ -265,17 +262,8 @@ export function createVideoFrameInjector(
           lastInjectedFrameByVideo.set(update.videoId, update.frameIndex);
         }
       }
-      if (injectedIds.size > 0) {
-        // GPU compositions (WebGL / WebGPU) that sample these videos as
-        // textures already rendered once on the pre-injection seek, reading a
-        // stale/black frame. Now that the decoded `__render_frame__` images are
-        // in the DOM, re-render the GPU adapters at the same time so they
-        // re-upload their video textures from the correct frame. No-op in
-        // compositions without a GPU adapter.
-        await page.evaluate((t: number) => {
-          (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(t);
-        }, time);
-      }
+    } else {
+      await syncVideoFrameVisibility(page, activeVideoIds);
     }
   };
   return Object.assign(inject, { fresh: () => createVideoFrameInjector(frameLookup, config) });
@@ -381,8 +369,9 @@ export async function measureVideoShownBoxRanges(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
+  onMeasured?: (done: number, total: number) => void,
 ): Promise<Map<string, ShownBoxRange>> {
-  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times);
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times, onMeasured);
   if (seen.everyFullSize) return new Map();
   const fullSize = new Set(seen.fullSize);
   return new Map(
@@ -438,14 +427,51 @@ interface SeenVideoBoxes {
   everyFullSize: boolean;
 }
 
+/** One browser call that lasts too long fails, and this may seek a whole film: so it takes many of about a second. */
 async function seekAndMeasureVideoBoxes(
   page: Page,
   videoIds: readonly string[],
   times: readonly number[],
+  onMeasured: (done: number, total: number) => void = () => {},
 ): Promise<SeenVideoBoxes> {
-  if (videoIds.length === 0 || times.length === 0) {
-    return { boxes: [], fullSize: [], everyFullSize: false };
+  const boxes = new Map<string, { largest: ShownBox; smallest: ShownBox | null }>();
+  const fullSize = new Set<string>();
+  for (let measured = 0; videoIds.length > 0 && measured < times.length; ) {
+    const seen = await measureVideoBoxesForATurn(page, videoIds, times.slice(measured));
+    if (seen.everyFullSize) return { boxes: [], fullSize: [], everyFullSize: true };
+    for (const id of seen.fullSize) fullSize.add(id);
+    for (const [id, box] of seen.boxes) boxes.set(id, joinBoxes(boxes.get(id), box));
+    measured += seen.measured;
+    onMeasured(measured, times.length);
   }
+  return { boxes: [...boxes], fullSize: [...fullSize], everyFullSize: false };
+}
+
+function joinBoxes(
+  before: { largest: ShownBox; smallest: ShownBox | null } | undefined,
+  now: { largest: ShownBox; smallest: ShownBox | null },
+) {
+  if (!before) return now;
+  const pick = (choose: typeof Math.max, a: ShownBox, b: ShownBox): ShownBox => ({
+    width: choose(a.width, b.width),
+    height: choose(a.height, b.height),
+  });
+  return {
+    largest: pick(Math.max, before.largest, now.largest),
+    smallest:
+      before.smallest && now.smallest
+        ? pick(Math.min, before.smallest, now.smallest)
+        : (before.smallest ?? now.smallest),
+  };
+}
+
+const MEASURE_TURN_MS = 1_000;
+
+async function measureVideoBoxesForATurn(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+): Promise<SeenVideoBoxes & { measured: number }> {
   return page.evaluate(
     async (
       ids: string[],
@@ -454,9 +480,14 @@ async function seekAndMeasureVideoBoxes(
       gradingCanvasPrefix: string,
       groupAttr: string,
       groupTag: string,
+      turnMs: number,
     ) => {
+      // The render holds the page's clocks still; an event's own time stamp runs on.
+      const now = () => new Event("turn").timeStamp;
+      const startedAt = now();
+      let measured = 0;
       const hf = (window as Window & { __hf?: { seek?: (t: number) => void } }).__hf;
-      const everyFullSize = { boxes: [], fullSize: [], everyFullSize: true };
+      const everyFullSize = { boxes: [], fullSize: [], everyFullSize: true, measured };
       if (typeof hf?.seek !== "function") return everyFullSize;
       const waitForSeek = (window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> })
         .__hfWaitForSeekCompletion;
@@ -509,6 +540,8 @@ async function seekAndMeasureVideoBoxes(
         // A canvas could sample any video, so every video keeps full size.
         if (pageHasCanvas()) return everyFullSize;
         for (const id of ids) measure(id);
+        measured += 1;
+        if (now() - startedAt >= turnMs) break;
       }
       return {
         boxes: Array.from(largest).map(
@@ -519,6 +552,7 @@ async function seekAndMeasureVideoBoxes(
         ),
         fullSize: Array.from(fullSize),
         everyFullSize: false,
+        measured,
       };
     },
     [...videoIds],
@@ -527,6 +561,7 @@ async function seekAndMeasureVideoBoxes(
     HF_COLOR_GRADING_CANVAS_ID_PREFIX,
     HF_COLOR_GROUP_ATTR,
     HF_COLOR_GROUP_TAG,
+    MEASURE_TURN_MS,
   );
 }
 

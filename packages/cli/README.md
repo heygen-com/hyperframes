@@ -82,15 +82,32 @@ npx hyperframes render -o output.mp4
 npx hyperframes render -c ./my-composition.html -o output.mp4
 ```
 
-A render stops when the process that started it exits. To keep one running after
-its launcher exits, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
+A render stops when the process that started it exits, and says so under
+`Render cancelled: render_cancelled_parent_exited`. To keep one running after
+its launcher exits, add `--background`: the command returns within a few seconds
+and prints the process id, the output path, the log file and the command that
+stops the render.
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone: the render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
+To detach it yourself, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 
-Piped, non-quiet renders emit a single `@hf-diagnostic ` JSON line when an audio
-failure reaches the CLI error handler. Version 1 has `operation: "render"` and
-at most 16 `audioFailures`: allowlisted stage, reason, owner, retryable, and
-optional subprocess exit code, signal, termination reason and OS code. It omits
-messages, stderr, source paths/URLs, element IDs and command arguments. Consumers
+Piped, non-quiet renders that fail emit a single `@hf-diagnostic ` JSON line.
+Version 1 has `operation: "render"`, a `code` naming the failure (for example
+`CAPTURE_PAGE_BUSY` or `RENDER_FAILED`), and, when audio failed, at most 16
+`audioFailures`: allowlisted stage, reason, owner, retryable, and optional
+subprocess exit code, signal, termination reason and OS code. `CAPTURE_PAGE_BUSY`
+means the composition's own script kept a page busy and nothing else failed.
+A slow machine may finish on retry. Mixed failures keep the usual render
+classification and never report `CAPTURE_PAGE_BUSY`. A `--docker` render prints the container's line
+as its own. The line omits messages, stderr, source paths/URLs, element IDs and
+command arguments. Consumers
 must ignore unknown versions and fields. This is local CLI output; uploading it
 requires the caller's existing consent and privacy checks. Quiet mode (including
 batch JSON mode) emits no diagnostic line.
@@ -153,10 +170,10 @@ npx hyperframes compositions
 
 ### `benchmark`
 
-Run rendering benchmarks:
+Run rendering benchmarks for a project directory containing `index.html`:
 
 ```bash
-npx hyperframes benchmark ./my-composition.html
+npx hyperframes benchmark ./my-video
 ```
 
 ### `doctor`

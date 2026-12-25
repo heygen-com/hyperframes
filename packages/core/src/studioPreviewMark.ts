@@ -70,6 +70,8 @@ export const STUDIO_PREVIEW_LAZY_ATTR = "data-hf-preview-lazy";
 export const STUDIO_PREVIEW_ERRORS = "__hfPreviewErrors";
 export const STUDIO_PREVIEW_ERROR_MESSAGE = "preview-error";
 export const STUDIO_PREVIEW_ERROR_KINDS = "__hfPreviewErrorKinds";
+export const STACK_FRAME = /:\d+:\d+\)?\s*$/;
+export const EXTENSION_URL = /\b(?:chrome|moz|safari|safari-web)-extension:\/\//;
 export const STUDIO_PREVIEW_RETRY_AFTER = "__hfPreviewRetryAfter";
 export const STUDIO_PREVIEW_PAGE_DEADLINE_MS = 120_000;
 export function previewConsoleErrorText(args: readonly unknown[]): string | null {

@@ -1,6 +1,7 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { sameFile } from "../utils/sameFile.js";
+import { existsSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
@@ -14,6 +15,7 @@ import {
   formatVtt,
   loadTranscript,
   patchCaptionHtml,
+  type CaptionPatch,
   type TranscriptFormat,
   type Word,
 } from "../whisper/normalize.js";
@@ -107,12 +109,19 @@ export type TranscribeResult =
       model: string;
       detectedLanguage: string | null;
       wordCount: number;
+      captionFiles: CaptionPatch;
       durationSeconds: number;
       speechOnsetSeconds: number | null;
       transcriptPath: string;
       captions?: { format: CaptionFormat; outputPath: string };
     }
-  | { kind: "imported"; format: TranscriptFormat; wordCount: number; transcriptPath: string }
+  | {
+      kind: "imported";
+      format: TranscriptFormat;
+      wordCount: number;
+      captionFiles: CaptionPatch;
+      transcriptPath: string;
+    }
   | { kind: "exported"; format: CaptionFormat; wordCount: number; outputPath: string };
 
 export type TranscribeErrorCode =
@@ -249,21 +258,6 @@ function overwriteProblem(outPath: string, keep: string[]): string | undefined {
   return hit && `The caption file would overwrite ${hit}; choose another file with --output`;
 }
 
-function sameFile(out: string, file: string): boolean {
-  if (existsSync(out) && existsSync(file)) {
-    const [a, b] = [statSync(out, { bigint: true }), statSync(file, { bigint: true })];
-    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
-    // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
-    return realpathSync.native(out) === realpathSync.native(file);
-  }
-  // Letter case is ignored so a case-insensitive disk cannot alias.
-  const realDir = (p: string) =>
-    existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
-  return (
-    realDir(out) === realDir(file) && basename(out).toLowerCase() === basename(file).toLowerCase()
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Import and export existing transcripts
 // ---------------------------------------------------------------------------
@@ -286,8 +280,8 @@ function importTranscript(inputPath: string, dir: string): TranscribeResult {
 
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
   replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
-  return { kind: "imported", format, wordCount: words.length, transcriptPath };
+  const captionFiles = patchCaptionHtml(dir, words);
+  return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {
@@ -394,7 +388,7 @@ function finishTranscript(
   const { words } = loadTranscript(result.transcriptPath);
 
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
+  const captionFiles = patchCaptionHtml(dir, words);
   if (sidecar) {
     try {
       writeCaptionSidecar(words, sidecar, false);
@@ -413,6 +407,7 @@ function finishTranscript(
     model: result.model,
     detectedLanguage: result.detectedLanguage,
     wordCount: words.length,
+    captionFiles,
     durationSeconds: result.durationSeconds,
     speechOnsetSeconds: result.speechOnsetSeconds,
     transcriptPath: result.transcriptPath,

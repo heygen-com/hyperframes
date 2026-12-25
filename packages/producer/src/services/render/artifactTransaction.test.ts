@@ -254,13 +254,6 @@ describe("ArtifactTransaction", () => {
   });
 
   // ── #3395: validate() must catch a truncated render before commit() ───────
-  // `ArtifactTransaction.validate()` previously only checked "file exists and
-  // is non-empty". A multi-worker encode that drops ~326 frames reported
-  // success because the file is readable and not empty — the gate the
-  // reporter (miguel-heygen, #3395) named. The fix adds an expected-duration
-  // probe when the caller passes an expectation; the cases below exercise
-  // the truncate path against the frame-tolerance default and the off-by-one
-  // boundaries the gate must NOT trip on.
 
   const neverCalled: ArtifactDurationProbe = () => {
     throw new Error("duration probe must not be called for non-file artifacts");
@@ -504,7 +497,8 @@ describe("ArtifactTransaction", () => {
           fps: 30,
           expectedFrames: 120,
         });
-        if (frames >= 119) await expect(validation).resolves.toBeUndefined();
+        // The staged file is not a real video, so how the frame was lost cannot be told.
+        if (frames >= 119) expect(await validation).toBe(frames === 119 ? "unknown" : undefined);
         else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
         expect(debug).not.toHaveBeenCalled();
       } finally {
@@ -648,10 +642,8 @@ describe("ArtifactTransaction", () => {
   });
 
   it("rejects a video whose probed frame count is far short of the captured frame count", async () => {
-    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566) are
-    // both well beyond the single-frame tolerance, so the frame-count check
-    // must catch them even when container duration is reported correctly
-    // (the truncation mode that motivated this fix in the first place).
+    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566): the frame count must
+    // catch them even when the container duration is right.
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
     const probe: ArtifactDurationProbe = async () => ({

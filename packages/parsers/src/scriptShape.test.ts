@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { scriptShape } from "./scriptShape";
 
+const shapeOf = (source: string, maskNumbers = false): string => {
+  const shape = scriptShape(source, maskNumbers);
+  expect(typeof shape).toBe("string");
+  return shape as string;
+};
+
 const same = (a: string, b: string, maskNumbers = false) =>
-  scriptShape(a, maskNumbers) === scriptShape(b, maskNumbers);
+  shapeOf(a, maskNumbers) === shapeOf(b, maskNumbers);
 
 describe("scriptShape", () => {
   it("matches a script to esbuild's re-print of it", () => {

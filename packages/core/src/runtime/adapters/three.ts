@@ -94,7 +94,7 @@ export function createThreeAdapter(): RuntimeDeterministicAdapter {
       forcedTime = Math.max(0, Number(ctx.time) || 0);
       lastForcedTime = forcedTime;
       window.__hfThreeTime = forcedTime;
-      dispatchSeekEvent(forcedTime);
+      if (!ctx.deferSeekEvent) dispatchSeekEvent(forcedTime);
     },
     pause: () => {
       if (forcedTime == null) {

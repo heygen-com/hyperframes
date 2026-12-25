@@ -9,7 +9,6 @@ export interface StudioUiPreferences {
   timelineVisible?: boolean;
   playbackRate?: number;
   previewQuality?: PreviewQuality;
-  audioMuted?: boolean;
   audioVolume?: number;
   thumbnailMode?: "adaptive" | "hidden";
   recentBlocks?: string[];
@@ -47,6 +46,8 @@ export interface StudioUiPreferences {
   theme?: StudioTheme;
   /** The dock's serialized panel tree; parsed by `parseDockLayout` on read. */
   dockLayout?: SerializedDockview;
+  dockLayoutSavedInProject?: string;
+  dockRightHidden?: boolean;
   linkedSelectionEnabled?: boolean;
   syncIndicatorsVisible?: boolean;
 }
@@ -89,13 +90,10 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     if (isPreviewQuality(parsed.previewQuality)) {
       preferences.previewQuality = parsed.previewQuality;
     }
-    if (typeof parsed.audioMuted === "boolean") {
-      preferences.audioMuted = parsed.audioMuted;
-    }
     if (
       typeof parsed.audioVolume === "number" &&
       Number.isFinite(parsed.audioVolume) &&
-      parsed.audioVolume >= 0 &&
+      isAudibleVolume(parsed.audioVolume) &&
       parsed.audioVolume <= 1
     ) {
       preferences.audioVolume = parsed.audioVolume;
@@ -161,6 +159,12 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     }
     const dockLayout = parseDockLayout(parsed.dockLayout);
     if (dockLayout) preferences.dockLayout = dockLayout;
+    if (typeof parsed.dockRightHidden === "boolean") {
+      preferences.dockRightHidden = parsed.dockRightHidden;
+    }
+    if (typeof parsed.dockLayoutSavedInProject === "string") {
+      preferences.dockLayoutSavedInProject = parsed.dockLayoutSavedInProject;
+    }
     return preferences;
   } catch {
     return {};
@@ -196,4 +200,21 @@ export function writeStudioUiPreferences(
   } catch {
     /* localStorage may be unavailable or full */
   }
+}
+
+export const isAudibleVolume = (volume: number) => Math.round(volume * 100) >= 1;
+
+const VOLUME_REST_MS = 400;
+let pendingVolumeSave: ReturnType<typeof setTimeout> | undefined;
+
+export function keepVolume(volume: number): number {
+  const level = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
+  clearTimeout(pendingVolumeSave);
+  if (isAudibleVolume(level)) {
+    pendingVolumeSave = setTimeout(
+      () => writeStudioUiPreferences({ audioVolume: level }),
+      VOLUME_REST_MS,
+    );
+  }
+  return level;
 }

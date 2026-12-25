@@ -12,7 +12,12 @@ interface StoredReceipt extends FileWriteReceipt {
   recordedAt: number;
 }
 
-type OverwriteListener = (absPath: string, version: string, overwrote: string | Uint8Array) => void;
+type OverwriteListener = (
+  absPath: string,
+  version: string,
+  overwrote: string | Uint8Array,
+  sentToken: boolean,
+) => void;
 
 const RECEIPT_TTL_MS = 10_000;
 const receipts = new Map<string, StoredReceipt[]>();
@@ -51,9 +56,11 @@ export function settledFileTag(
   return fileStatStamp(stat);
 }
 
+const NO_TOKEN_SENT = "no-token-sent:";
+
 export function createWriteToken(requestToken?: string): string {
   const token = requestToken?.trim();
-  return token && token.length <= 200 ? token : randomUUID();
+  return token && token.length <= 200 ? token : `${NO_TOKEN_SENT}${randomUUID()}`;
 }
 
 /** Hears the bytes each API write replaced, so a project history can keep a save it never saw. */
@@ -76,7 +83,8 @@ export function recordFileWriteReceipt(
   const receipt = { path, version, writeToken };
   const absPath = realFilePath(filePath);
   if (overwrote !== undefined)
-    for (const listener of overwriteListeners) listener(absPath, receipt.version, overwrote);
+    for (const listener of overwriteListeners)
+      listener(absPath, version, overwrote, !writeToken.startsWith(NO_TOKEN_SENT));
   const now = Date.now();
   for (const [path, list] of receipts) {
     const live = list.filter((entry) => now - entry.recordedAt < RECEIPT_TTL_MS);

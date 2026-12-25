@@ -7,6 +7,7 @@ import {
   typeAfterFonts,
 } from "../compiler/scriptRuns";
 import { postRuntimeMessage } from "./bridge";
+import { isWebKit } from "./mediaClock";
 import { applyTextBindings } from "./applyVariableBindings";
 
 /** Past the 3 s a font-display:block face holds text back, far under the engine's 45 s player-ready wait. */
@@ -48,8 +49,46 @@ function reportNoLayout(): void {
   });
 }
 
+const settled = (target: EventTarget): Promise<unknown> =>
+  new Promise((resolve) => {
+    for (const type of ["load", "error"]) target.addEventListener(type, resolve, { once: true });
+  });
+
+const IMPORT_RULE = 3;
+
+/** Whether a sheet and all it imports are there. Throws for one of another origin, which a page may not read. */
+const isWhole = (sheet: CSSStyleSheet | null): boolean =>
+  sheet !== null &&
+  Array.from(sheet.cssRules).every(
+    (rule) => rule.type !== IMPORT_RULE || isWhole((rule as CSSImportRule).styleSheet),
+  );
+
+async function sheetsArrive(): Promise<void> {
+  const owners = document.querySelectorAll<HTMLLinkElement | HTMLStyleElement>(
+    'style, link[rel~="stylesheet"][href]',
+  );
+  const isThere = (owner: HTMLLinkElement | HTMLStyleElement) =>
+    owner.disabled || (owner.tagName === "STYLE" && !owner.sheet) || isWhole(owner.sheet);
+  await Promise.all(Array.from(owners, (owner) => isThere(owner) || settled(owner)));
+}
+
+/** WebKit says ready only after the load event, which a video holds back. Rejects where only its word will do. */
+async function facesSettled(fonts: FontFaceSet, scripts: readonly string[]): Promise<void> {
+  if (scripts.some((text) => /\bfonts\b[^]*\bready\b/.test(text)))
+    throw new Error("a script waits for fonts.ready");
+  const seen = new Set<FontFace>();
+  let faces = Array.from(fonts);
+  await sheetsArrive();
+  do {
+    for (const face of faces) seen.add(face);
+    await Promise.allSettled(faces.map((face) => face.load()));
+    void document.body?.offsetHeight;
+    faces = Array.from(fonts).filter((face) => !seen.has(face) && face.status !== "unloaded");
+  } while (faces.length > 0);
+}
+
 /** Resolves once the page has layout and its web fonts are ready, or each timeout passes, reporting what it waited for. */
-export async function waitForFonts(): Promise<void> {
+export async function waitForFonts(scripts: readonly string[]): Promise<void> {
   const layout = waitForLayout();
   if (layout) await layout;
   const fonts = document.fonts;
@@ -60,8 +99,17 @@ export async function waitForFonts(): Promise<void> {
     if (face.status === "unloaded") void face.load().catch(() => {});
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const browserSays = fonts.ready.then(() => false);
   const timedOut = await Promise.race([
-    fonts.ready.then(() => false),
+    browserSays,
+    ...(isWebKit()
+      ? [
+          facesSettled(fonts, scripts).then(
+            () => false,
+            () => browserSays,
+          ),
+        ]
+      : []),
     new Promise<boolean>(
       (resolve) => (timer = wallSetTimeout(resolve, FONT_WAIT_TIMEOUT_MS, true)),
     ),
@@ -117,17 +165,38 @@ function holdPassedLoadEvents(target: Document | Window, held: HeldListener[]): 
   };
 }
 
-function runInPlace(el: Element): HTMLScriptElement | undefined {
-  if (!el.isConnected) return;
-  const script = document.createElement("script");
-  for (const { name, value } of Array.from(el.attributes)) script.setAttribute(name, value);
+/** A waiting script as the page served it, read before any composition script runs. */
+interface Served {
+  el: Element;
+  attributes: [string, string][];
+  type: string | null;
+  late: boolean;
+  text: string;
+}
+
+function served(el: Element): Served {
   const type = typeAfterFonts(el);
-  if (type === null) script.removeAttribute("type");
-  else script.setAttribute("type", type);
+  return {
+    el,
+    attributes: Array.from(el.attributes, ({ name, value }): [string, string] => [name, value]),
+    type,
+    late: type === "module" || el.matches(DEFERRED_FILE),
+    text: el.textContent ?? "",
+  };
+}
+
+const hasSrc = ({ attributes }: Served) => attributes.some(([name]) => name === "src");
+
+function runInPlace(one: Served): HTMLScriptElement | undefined {
+  if (!one.el.isConnected || (one.text === "" && !hasSrc(one))) return;
+  const script = document.createElement("script");
+  for (const [name, value] of one.attributes) script.setAttribute(name, value);
+  if (one.type === null) script.removeAttribute("type");
+  else script.setAttribute("type", one.type);
   // Not async: inserted src and module scripts then run in insertion order.
-  script.async = el.hasAttribute("async");
-  script.text = el.textContent ?? "";
-  el.replaceWith(script);
+  script.async = script.hasAttribute("async");
+  script.text = one.text;
+  one.el.replaceWith(script);
   return script;
 }
 
@@ -178,21 +247,21 @@ export async function runScriptsAfterFonts(
   scripts: readonly Element[],
   afterRun?: () => void,
 ): Promise<void> {
-  await waitForFonts();
+  const waiting = scripts.map(served);
+  await waitForFonts(waiting.map(({ text }) => text));
   applyTextBindings(document);
-  const isLate = (el: Element) => typeAfterFonts(el) === "module" || el.matches(DEFERRED_FILE);
   const held: HeldListener[] = [];
   const release = [document, window].map((target) => holdPassedLoadEvents(target, held));
   const turns = givesTurns();
   let slice = performance.now();
-  for (const el of [...scripts.filter((el) => !isLate(el)), ...scripts.filter(isLate)]) {
+  for (const one of [...waiting.filter((one) => !one.late), ...waiting.filter((one) => one.late)]) {
     if (turns && performance.now() - slice > PREVIEW_SCRIPT_SLICE_MS) {
       await nextUnclampedTask();
       slice = performance.now();
     }
-    const script = runInPlace(el);
+    const script = runInPlace(one);
     if (script?.hasAttribute("src") && !script.async && !script.noModule) await loaded(script);
-    else if (typeAfterFonts(el) === "module") await afterQueuedModules();
+    else if (one.type === "module") await afterQueuedModules();
   }
   for (const undo of release) undo();
   afterRun?.();

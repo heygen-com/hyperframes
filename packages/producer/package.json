@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/producer",
-  "version": "0.10.33",
+  "version": "0.10.72",
   "description": "HTML-to-video rendering engine using Chrome's BeginFrame API",
   "repository": {
     "type": "git",
@@ -33,6 +33,11 @@
       "bun": "./src/s3.ts",
       "import": "./src/s3.ts",
       "types": "./src/s3.ts"
+    },
+    "./bridge": {
+      "bun": "./src/bridge.ts",
+      "import": "./src/bridge.ts",
+      "types": "./src/bridge.ts"
     }
   },
   "publishConfig": {
@@ -57,6 +62,11 @@
         "import": "./dist/s3.js",
         "types": "./dist/s3.d.ts",
         "default": "./dist/s3.js"
+      },
+      "./bridge": {
+        "import": "./dist/bridge.js",
+        "types": "./dist/bridge.d.ts",
+        "default": "./dist/bridge.js"
       }
     },
     "registry": "https://registry.npmjs.org/"
@@ -64,7 +74,7 @@
   "scripts": {
     "build": "bun run build:hf-early-stub && bun run --cwd ../.. build:hyperframes-runtime:modular && node build.mjs",
     "build:hf-early-stub": "bun run scripts/build-hf-early-stub.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "parity:check": "tsx src/parity-harness.ts",
     "parity:fixtures": "tsx src/parity-fixtures.ts",
     "parity:fixtures:ci": "tsx src/parity-fixtures.ts",
@@ -102,7 +112,7 @@
     "@hyperframes/share": "workspace:*",
     "@hyperframes/studio-server": "workspace:*",
     "hono": "^4.13.16",
-    "linkedom": "^0.18.12",
+    "linkedom": "0.18.12",
     "postcss": "^8.4.0",
     "puppeteer": "~25.13.0",
     "puppeteer-core": "^25.13.0"
@@ -117,6 +127,14 @@
     "tsx": "^4.21.0",
     "typescript": "^5.7.2",
     "vitest": "^4.1.12"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-s3": "^3.729.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22.19.0"

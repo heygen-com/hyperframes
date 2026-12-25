@@ -158,7 +158,9 @@ export async function projectHistoryId(projectDir: string, historyRoot: string):
   ) {
     id = randomUUID();
     await mkdirOwnedWithinProjectAsync(dir, join(dir, ".hyperframes"));
-    await replaceFileAtomicallyAsync(join(dir, ID_PATH), `${id}\n`);
+    await replaceFileAtomicallyAsync(join(dir, ID_PATH), `${id}\n`, undefined, undefined, {
+      durable: false,
+    });
   }
   const mount = await mountPointOffThread(dir, folder);
   await recordProjectOffThread(join(historyRoot, id), dir, {
@@ -238,5 +240,11 @@ async function recordProjectOffThread(
     return;
   }
   await mkdir(historyDir, { recursive: true });
-  await replaceFileAtomicallyAsync(join(historyDir, "project.json"), JSON.stringify(record), 0o644);
+  await replaceFileAtomicallyAsync(
+    join(historyDir, "project.json"),
+    JSON.stringify(record),
+    0o644,
+    undefined,
+    { durable: false },
+  );
 }

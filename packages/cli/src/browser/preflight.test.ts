@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   checkDisk,
   extractMajorVersion,
@@ -9,11 +9,14 @@ import {
   resolveRenderBrowser,
   runEnvironmentChecks,
 } from "./preflight.js";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import * as manager from "./manager.js";
 import * as linuxDeps from "./linuxDeps.js";
 
 const runProcess = vi.hoisted(() => vi.fn());
 
+const fileVersion = vi.hoisted(() => vi.fn<(path: string) => Promise<number | undefined>>());
+vi.mock("../utils/windowsFileVersion.js", () => ({ windowsFileVersionMajor: fileVersion }));
 vi.mock("../utils/cancellableProcess.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/cancellableProcess.js")>();
   return {
@@ -135,6 +138,35 @@ describe("runEnvironmentChecks", () => {
     expect(result.ffprobePath).toBeUndefined();
   });
 
+  it("keeps the FFprobe path but blocks readiness when its version probe fails", async () => {
+    runProcess
+      .mockResolvedValueOnce({ stdout: "ffmpeg version 7.1.1\n" })
+      .mockRejectedValueOnce(new Error("cannot execute ffprobe"));
+
+    const result = await runEnvironmentChecks({
+      includeBrowser: true,
+      browserPath: process.execPath,
+    });
+
+    expect(result.browser).toBeDefined();
+    expect(result.ffprobePath).toBe(process.execPath);
+    expect(result.outcomes.every((check) => check.ok)).toBe(true);
+    expect(result.renderToolsReady).toBe(false);
+  });
+
+  it.each(["HYPERFRAMES_FFMPEG_PATH", "HYPERFRAMES_FFPROBE_PATH"])(
+    "blocks readiness when %s points to a missing file",
+    async (name) => {
+      process.env[name] = "/missing/binary";
+      const result = await runEnvironmentChecks({
+        includeBrowser: true,
+        browserPath: process.execPath,
+      });
+      expect(result.browser).toBeDefined();
+      expect(result.renderToolsReady).toBe(false);
+    },
+  );
+
   it("fails early when an explicit FFmpeg env override points at a missing file", async () => {
     process.env.HYPERFRAMES_FFMPEG_PATH = "/missing/ffmpeg.exe";
 
@@ -245,11 +277,10 @@ describe("runEnvironmentChecks", () => {
     });
 
     it("reads Chrome's version from the file, never from a `--version` run that exits 21", async () => {
+      fileVersion.mockResolvedValue(131);
       runProcess.mockImplementation((binaryPath: string, args: string[]) => {
         if (binaryPath === process.execPath && args[0] === "--version")
           throw Object.assign(new Error("exit 21"), { status: 21 });
-        if (binaryPath === "powershell.exe")
-          return Promise.resolve({ stdout: "131.0.6778.85\r\n", stderr: "" });
         return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
       });
 
@@ -262,13 +293,61 @@ describe("runEnvironmentChecks", () => {
         ok: true,
         versionMajor: 131,
       });
+      expect(runProcess).not.toHaveBeenCalledWith(
+        process.execPath,
+        ["--version"],
+        expect.anything(),
+      );
+    });
+
+    describe("with the pinned headless shell", () => {
+      let shell: string;
+      beforeEach(() => {
+        shell = join(mkdtempSync(join(tmpdir(), "hf-preflight-")), "chrome-headless-shell.exe");
+        writeFileSync(shell, "");
+        fileVersion.mockResolvedValue(158);
+      });
+      afterEach(() => rmSync(dirname(shell), { recursive: true, force: true }));
+
+      const chromeWhen = async (error: Error & { code?: string; status?: number }) => {
+        runProcess.mockImplementation((binaryPath: string) => {
+          if (binaryPath === shell) return Promise.reject(error);
+          return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
+        });
+        const result = await runEnvironmentChecks({ includeBrowser: true, browserPath: shell });
+        return result.outcomes.find((outcome) => outcome.name === "Chrome");
+      };
+
+      it.each(["EPERM", "EACCES", "UNKNOWN"])(
+        "says Chrome cannot start when Windows refuses it with %s, in the engine's words that callers match",
+        async (code) => {
+          const refused = Object.assign(new Error(`spawn ${code}`), { code });
+          expect(await chromeWhen(refused)).toMatchObject({
+            ok: false,
+            title: "Chrome cannot start",
+            detail: `Windows refused to start the browser at ${shell} (spawn ${code}).`,
+            hint: REFUSED_CHROME_ADVICE,
+          });
+        },
+      );
+
+      it("takes a start that times out as a start", async () => {
+        const slow = Object.assign(new Error("Process timed out after 60000 ms"), {
+          code: "ETIMEDOUT",
+          killed: true,
+        });
+        expect(await chromeWhen(slow)).toMatchObject({ ok: true, versionMajor: 158 });
+      });
+
+      it("takes a start that ends with an exit code as a start", async () => {
+        const exited = Object.assign(new Error("exit 21"), { status: 21 });
+        expect(await chromeWhen(exited)).toMatchObject({ ok: true, versionMajor: 158 });
+      });
     });
 
     it("still reports Chrome usable when its version cannot be read", async () => {
-      runProcess.mockImplementation((binaryPath: string) => {
-        if (binaryPath === "powershell.exe") throw new Error("powershell unavailable");
-        return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
-      });
+      fileVersion.mockResolvedValue(undefined);
+      runProcess.mockResolvedValue({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
 
       const result = await runEnvironmentChecks({
         includeBrowser: true,
@@ -351,6 +430,7 @@ describe("runEnvironmentChecks", () => {
         hint: "Run: npx hyperframes browser ensure",
       });
       expect(result.browser).toBeUndefined();
+      expect(result.renderToolsReady).toBe(false);
     } finally {
       lookup.mockRestore();
     }
@@ -361,6 +441,7 @@ describe("runEnvironmentChecks", () => {
     try {
       const result = await runEnvironmentChecks({ includeBrowser: true });
 
+      expect(result.renderToolsReady).toBe(false);
       expect(result.outcomes.find((outcome) => outcome.name === "Chrome")).toMatchObject({
         ok: false,
         code: "chrome_not_found",
@@ -369,6 +450,19 @@ describe("runEnvironmentChecks", () => {
       });
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports the render tools ready with a working cached Chrome", async () => {
+    const lookup = vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
+      executablePath: process.execPath,
+      source: "cache",
+    });
+    try {
+      const result = await runEnvironmentChecks({ includeBrowser: true });
+      expect(result.renderToolsReady).toBe(true);
+    } finally {
+      lookup.mockRestore();
     }
   });
 
@@ -392,7 +486,9 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
   beforeEach(() => {
     Object.defineProperty(process, "platform", { value: "linux", configurable: true });
     runProcess.mockReset();
-    runProcess.mockResolvedValue({ stdout: "", stderr: "" });
+    runProcess.mockImplementation((command: string) =>
+      Promise.resolve({ stdout: command === "fc-list" ? FONT_FILES : "", stderr: "" }),
+    );
   });
 
   afterEach(() => {
@@ -474,6 +570,127 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
     vi.spyOn(manager, "findRenderBrowser").mockResolvedValue(undefined);
     await expect(resolveRenderBrowser()).rejects.toThrow(
       /Not downloaded yet: render downloads chrome-headless-shell.*npx hyperframes browser ensure/,
+    );
+  });
+});
+
+const FONT_FILES = "/usr/share/fonts/DejaVuSans.ttf\n/usr/share/fonts/DejaVuSerif.ttf\n";
+
+describe("runEnvironmentChecks — fonts (Linux)", () => {
+  const originalPlatform = process.platform;
+  const fontsListing = (fcList: () => Promise<{ stdout: string; stderr: string }>) =>
+    runProcess.mockImplementation((command: string) =>
+      command === "fc-list" ? fcList() : Promise.resolve({ stdout: "", stderr: "" }),
+    );
+
+  beforeEach(() => {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    runProcess.mockReset();
+    vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
+      executablePath: process.execPath,
+      source: "system",
+    });
+    vi.spyOn(linuxDeps, "detectLinuxDistro").mockReturnValue({
+      family: "debian",
+      id: "debian",
+      prettyName: "Debian GNU/Linux 12 (bookworm)",
+      isWsl: false,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    vi.restoreAllMocks();
+  });
+
+  it("refuses to render when fontconfig lists no fonts", async () => {
+    fontsListing(() => Promise.resolve({ stdout: "", stderr: "" }));
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toMatchObject({
+      ok: false,
+      level: "error",
+      code: "fonts_missing",
+      title: "No fonts installed",
+      hint: expect.stringContaining("apt-get install -y fonts-dejavu-core"),
+    });
+    expect(runProcess).toHaveBeenCalledWith("fc-list", [":", "file"], expect.anything());
+  });
+
+  it("reports the font count when fonts are installed", async () => {
+    fontsListing(() => Promise.resolve({ stdout: FONT_FILES, stderr: "" }));
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toMatchObject({
+      ok: true,
+      level: "ok",
+      detail: "2 fonts",
+    });
+  });
+
+  it("warns without failing when fc-list cannot run", async () => {
+    fontsListing(() =>
+      Promise.reject(Object.assign(new Error("spawn fc-list ENOENT"), { code: "ENOENT" })),
+    );
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toMatchObject({
+      ok: true,
+      level: "warn",
+    });
+    expect(result.browser?.executablePath).toBe(process.execPath);
+  });
+
+  it("says the font count timed out instead of calling fc-list missing", async () => {
+    fontsListing(() =>
+      Promise.reject(
+        Object.assign(new Error("Process timed out after 5000 ms"), { code: "ETIMEDOUT" }),
+      ),
+    );
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toMatchObject({
+      ok: true,
+      level: "warn",
+      detail: expect.stringContaining("timed out"),
+    });
+  });
+
+  it("skips the font count when Chrome already failed, so Chrome's refusal stays the one reported", async () => {
+    runProcess.mockImplementation((command: string) =>
+      Promise.resolve({
+        stdout: command === "ldd" ? "libnss3.so => not found\n" : "",
+        stderr: "",
+      }),
+    );
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Chrome")?.ok).toBe(false);
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toBeUndefined();
+    expect(runProcess).not.toHaveBeenCalledWith("fc-list", expect.anything(), expect.anything());
+    await expect(resolveRenderBrowser()).rejects.toThrow(/missing system libraries/);
+  });
+
+  it("does not count fonts off Linux", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    fontsListing(() => Promise.resolve({ stdout: "", stderr: "" }));
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toBeUndefined();
+    expect(runProcess).not.toHaveBeenCalledWith("fc-list", expect.anything(), expect.anything());
+  });
+
+  it("resolveRenderBrowser refuses a Studio render when no fonts are installed", async () => {
+    fontsListing(() => Promise.resolve({ stdout: "", stderr: "" }));
+
+    await expect(resolveRenderBrowser()).rejects.toThrow(
+      /No fonts installed: fontconfig lists no fonts.*fonts-dejavu-core/,
     );
   });
 });

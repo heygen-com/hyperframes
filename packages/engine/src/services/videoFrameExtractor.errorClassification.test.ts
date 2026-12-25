@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +46,70 @@ describe("classifyFfmpegSpawnError", () => {
       kind: "ffmpeg_transient",
       retryable: true,
     });
+  });
+});
+
+describe("an ffprobe the machine stops or cannot start", () => {
+  const probeWith = async (spawn: () => unknown) => {
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { runFfprobe } = await import("../utils/ffprobe.js");
+    const extractor = await import("./videoFrameExtractor.js");
+    const error = await runFfprobe("/clip.mp4", []).catch((thrown: unknown) => thrown);
+    return { error, classified: extractor.classifyVideoExtractionError(error) };
+  };
+  const endingWith = (exitCode: number | null, signal: string | null) => () => {
+    const pipe = () => new EventEmitter();
+    const proc = Object.assign(new EventEmitter(), { stdout: pipe(), stderr: pipe(), pid: 4242 });
+    setImmediate(() => proc.emit("close", exitCode, signal));
+    return proc;
+  };
+  const refusingToStart = (code: string) => () => {
+    throw Object.assign(new Error(`spawn ${code}`), { code, syscall: "spawn" });
+  };
+  const failingToStart = (code: string) => () => {
+    const syscall = "spawn /x/ffprobe";
+    const pipe = () => new EventEmitter();
+    const proc = Object.assign(new EventEmitter(), { stdout: pipe(), stderr: pipe() });
+    setImmediate(() =>
+      proc.emit("error", Object.assign(new Error(`${syscall} ${code}`), { code, syscall })),
+    );
+    return proc;
+  };
+
+  afterEach(() => {
+    vi.doUnmock("child_process");
+    vi.resetModules();
+  });
+
+  // fails without the fix: invalid_media or internal, retryable false, which blames the file.
+  it.each([
+    ["SIGKILL", endingWith(null, "SIGKILL")],
+    ["SIGTERM", endingWith(null, "SIGTERM")],
+    ["EAGAIN", failingToStart("EAGAIN")],
+    ["ENOMEM", refusingToStart("ENOMEM")],
+    ["EBUSY", refusingToStart("EBUSY")],
+  ])("is an interruption to try again: %s", async (_, spawn) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { error, classified } = await probeWith(spawn);
+    expect(error).toMatchObject({ code: "ENCODER_INTERRUPTED", owner: "system", retryable: true });
+    expect(classified).toMatchObject({ kind: "external_interruption", retryable: true });
+  });
+
+  // Guards a file that is broken, or crashes ffprobe each time: no other try cures it.
+  it.each([
+    ["exit code 1", endingWith(1, null)],
+    ["SIGSEGV", endingWith(null, "SIGSEGV")],
+  ])("stays the file's fault: %s", async (_, spawn) => {
+    const { classified } = await probeWith(spawn);
+    expect(classified).toMatchObject({ kind: "invalid_media", retryable: false });
+  });
+
+  // Guards an ffprobe that may not be run: that is a broken setup, and every try meets it.
+  it("ends for good when ffprobe may not be run", async () => {
+    const { error, classified } = await probeWith(failingToStart("EACCES"));
+    expect(error).toMatchObject({ code: "EACCES" });
+    expect(classified.retryable).toBe(false);
   });
 });
 
@@ -133,5 +198,60 @@ describe("extractAllVideoFrames download failure metadata", () => {
         retry: { phase: "download", used: 1, budget: 1 },
       },
     });
+  });
+
+  // fails without the fix: a 429 that spent both of its waited retries reported "used 1 of 1".
+  it("reports a rate-limited download's own retry budget, spent", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "0" } }));
+    stubFetch(fetchMock);
+
+    const result = await extractAllVideoFrames(
+      [
+        {
+          id: "v1",
+          src: "https://limited-cdn.example/clip.mp4",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          playbackRate: 1,
+          loop: false,
+          hasAudio: false,
+        },
+      ],
+      extractionOutputDir(),
+      { fps: 30, outputDir: extractionOutputDir() },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.errors[0]?.group?.retry).toEqual({ phase: "download", used: 2, budget: 2 });
+  });
+
+  it("reports a rate-limited download that waited no retry against its own budget", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+    stubFetch(fetchMock);
+
+    const result = await extractAllVideoFrames(
+      [
+        {
+          id: "v1",
+          src: "https://limited-cdn.example/clip.mp4",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          playbackRate: 1,
+          loop: false,
+          hasAudio: false,
+        },
+      ],
+      extractionOutputDir(),
+      { fps: 30, outputDir: extractionOutputDir() },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.errors[0]?.group?.retry).toEqual({ phase: "download", used: 0, budget: 2 });
   });
 });

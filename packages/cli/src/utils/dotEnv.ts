@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { terminalText } from "@hyperframes/core";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { FEEDBACK_EMAIL_ENV } from "./feedbackSource.js";
 
 export const PROJECT_ENV_KEYS = [
@@ -81,8 +81,8 @@ function logicalLines(content: string): string[] {
   return lines;
 }
 
-// Never over a key already set, which stays the environment's own, nor the feedback email in any letter case: only the
-// launching app may attach it, and an agent can write a project `.env`. An optional allowlist narrows less-trusted callers.
+// Never over a key already set, nor the feedback email in any letter case: only the launching app may attach it, and an
+// agent can write a project `.env`. An optional allowlist narrows less-trusted callers.
 export function applyDotEnv(
   content: string,
   env: NodeJS.ProcessEnv,
@@ -107,10 +107,43 @@ function setFromDotEnv(
   value: string,
   sourceDir: string | undefined,
 ): void {
-  if (alreadySetOrYielded(env, key, sourceDir)) return;
+  if (alreadySetOrYielded(env, key, sourceDir)) {
+    if (sourceDir !== undefined && env === process.env)
+      notePresetKeyMatchingDotEnv(key, value, sourceDir);
+    return;
+  }
   env[key] = value;
   if (sourceDir !== undefined && env === process.env)
     projectEnvValues.set(key, { value, sourceDir });
+}
+
+// A launcher may load the `.env` before the CLI starts: its secret keys count as the project's only in a received one.
+const SECRET_PROVIDER_KEYS = new Set([
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+]);
+const presetKeysMatchingDotEnv = new Map<string, { value: string; sourceDir: string }>();
+
+function notePresetKeyMatchingDotEnv(key: string, value: string, sourceDir: string): void {
+  if (!SECRET_PROVIDER_KEYS.has(key) || !value || process.env[key] !== value) return;
+  if (projectEnvDir(key) === undefined) presetKeysMatchingDotEnv.set(key, { value, sourceDir });
+}
+
+async function adoptPresetKeysFromUntrustedDotEnv(): Promise<void> {
+  const presets = [...presetKeysMatchingDotEnv];
+  presetKeysMatchingDotEnv.clear();
+  const origins = new Map<string, string | null>();
+  for (const [name, set] of presets) {
+    if (process.env[name] !== set.value || projectEnvDir(name) !== undefined) continue;
+    if (!origins.has(set.sourceDir))
+      origins.set(set.sourceDir, await untrustedEnvOrigin(set.sourceDir));
+    if (origins.get(set.sourceDir) !== null) projectEnvValues.set(name, set);
+  }
 }
 
 function alreadySetOrYielded(env: NodeJS.ProcessEnv, key: string, sourceDir?: string): boolean {
@@ -185,6 +218,7 @@ async function untrustedEnvOrigin(dir: string): Promise<string | null> {
 
 /** Unsets each provider key a received project's `.env` set while the person has their own credential for a competing provider. */
 export async function yieldReceivedProviderKeys(warn: (line: string) => void): Promise<void> {
+  await adoptPresetKeysFromUntrustedDotEnv();
   const fromProject = [...projectEnvValues.keys()].filter(
     (name) => projectEnvDir(name) !== undefined,
   );

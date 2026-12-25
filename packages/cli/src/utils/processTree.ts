@@ -1,6 +1,5 @@
 import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { win32 } from "node:path";
 
 interface SpawnedProcess {
   once(event: "error", listener: (error: Error) => void): unknown;
@@ -20,13 +19,27 @@ export interface ProcessTreeTerminationOptions {
   spawnProcess?: SpawnProcess;
 }
 
+export function isLinuxZombieState(stat: string): boolean {
+  const closeParen = stat.lastIndexOf(") ");
+  if (closeParen === -1) return false;
+  const state = stat.slice(closeParen + 2).split(/\s+/)[0];
+  return state === "Z" || state === "X";
+}
+
 export function processIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH";
   }
+  if (process.platform === "linux" && pid > 0) {
+    try {
+      if (isLinuxZombieState(readFileSync(`/proc/${pid}/stat`, "utf8"))) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    }
+  }
+  return true;
 }
 
 function processGroupIsAlive(pid: number): boolean {
@@ -57,15 +70,6 @@ async function waitForProcessGroupExit(pid: number): Promise<void> {
 
 export function windowsProcessTreeKillArgs(pid: number): string[] {
   return ["/PID", String(pid), "/T", "/F"];
-}
-
-export function windowsOwnTreeKillArgs(pid: string, image: string): string[] {
-  return ["/F", "/T", "/FI", `PID eq ${pid}`, "/FI", `IMAGENAME eq ${image}`];
-}
-
-export function windowsImageOf(spawnfile: string): string {
-  const name = win32.basename(spawnfile);
-  return win32.extname(name) ? name : `${name}.exe`;
 }
 
 export function terminateWindowsProcessTree(

@@ -1,3 +1,4 @@
+import { redactTelemetryString } from "@hyperframes/core/telemetry-redaction";
 import { getPublishApiBaseUrl } from "./publishProject.js";
 import { FEEDBACK_RATING_SCALE } from "./feedbackRating.js";
 
@@ -8,6 +9,10 @@ const MAX_COMMENT = 2000;
 const MAX_CLI_VERSION = 100;
 const MAX_ENV = 500;
 const MAX_EMAIL = 254;
+
+function redactTyped(value: string | undefined): string | undefined {
+  return value === undefined ? undefined : redactTelemetryString(value, MAX_COMMENT);
+}
 
 function cap(value: string | undefined, max: number): string | undefined {
   if (value === undefined) return undefined;
@@ -29,7 +34,7 @@ export async function submitFeedback(input: {
       body: JSON.stringify({
         rating: input.rating,
         rating_scale: input.rating === undefined ? undefined : FEEDBACK_RATING_SCALE,
-        comment: cap(input.comment, MAX_COMMENT),
+        comment: cap(redactTyped(input.comment), MAX_COMMENT),
         cli_version: cap(input.cliVersion, MAX_CLI_VERSION),
         env: cap(input.env, MAX_ENV),
         source: input.source,
@@ -66,7 +71,7 @@ export async function submitCatalogSearchMiss(input: {
     await fetch(`${apiBaseUrl}/v1/hyperframes/catalog_search_miss`, {
       method: "POST",
       body: JSON.stringify({
-        wanted: cap(input.wanted, MAX_WANTED),
+        wanted: cap(redactTyped(input.wanted), MAX_WANTED),
         tier: cap(input.tier, MAX_TIER),
         cli_version: cap(input.cliVersion, MAX_CLI_VERSION),
       }),

@@ -1,21 +1,49 @@
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import { build, type BuildOptions } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { compileForRenderInWorker } from "./compileInWorker.js";
+import { WORKERS } from "../../buildEntries.mjs";
+import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
+import { compileForRenderInWorker, drainIdleCompileWorkers } from "./compileInWorker.js";
 import { scratchOutputOf } from "./compileScratch.js";
 import { compileForRender } from "./htmlCompiler.js";
-import { extractSafeRenderErrorMetadata } from "../server.js";
+import { extractSafeRenderErrorMetadata, ownerFilesField } from "../server.js";
 
 const FAKE = resolve(import.meta.dirname, "__fixtures__/compileWorkerFake.mjs");
 const REAL = resolve(import.meta.dirname, "__fixtures__/compileWorkerTs.mjs");
 
+/** As build.mjs builds a worker, but with this repo's own packages inside: here they are sources, not the built files they are when installed. */
+const WORKER_BUILD: BuildOptions = {
+  absWorkingDir: resolve(import.meta.dirname, "../.."),
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  logLevel: "error",
+  plugins: [
+    {
+      name: "leave-out-dependencies",
+      setup: ({ onResolve, resolve: find }) =>
+        onResolve({ filter: /^[^./]/ }, async ({ path, pluginData, ...from }) => {
+          const ours = from.kind === "entry-point" || path.startsWith("@hyperframes/");
+          if (ours || pluginData === "found") return null;
+          const found = await find(path, { ...from, pluginData: "found" });
+          return { path: found.path, external: true };
+        }),
+    },
+  ],
+};
+
 const cleanups: Array<() => void> = [];
-afterEach(() => {
+afterEach(async () => {
+  await drainIdleCompileWorkers();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -166,6 +194,62 @@ describe("compileForRenderInWorker", () => {
     });
   }, 60_000);
 
+  it("brings a wrong-kind file back by name from a real compile, and keeps it out of the logged fields", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-worker-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    writeFileSync(join(dir, "still.png"), Buffer.from(png, "base64"));
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><video id="v" src="still.png" data-start="0"></video></main></body></html>`,
+    );
+    const error = await compileForRenderInWorker(
+      dir,
+      join(dir, "index.html"),
+      dir,
+      {},
+      { entry: REAL },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AssetMediaTypeMismatchError);
+    expect((error as AssetMediaTypeMismatchError).files).toEqual([
+      { path: "still.png", expected: "video", detected: "image" },
+    ]);
+    expect(JSON.stringify(Object.entries(error as Error))).not.toContain("still.png");
+    expect(extractSafeRenderErrorMetadata(error)).toMatchObject({
+      errorCode: "ASSET_MEDIA_TYPE_MISMATCH",
+      retryable: false,
+      errorMetadata: { mismatchedMediaTypes: [{ expected: "video", detected: "image" }] },
+    });
+  }, 60_000);
+
+  // The package ships the worker as a bundle of its own, so its errors are not the parent's classes and cross as plain data.
+  it("brings the owner's file back from the worker as the package builds it, with file names turned off", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-worker-"));
+    cleanups.push(
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => vi.unstubAllEnvs(),
+    );
+    const worker = WORKERS.find(({ outfile }) => basename(outfile) === "compileWorker.js")!;
+    const entry = join(dir, "compileWorker.mjs");
+    await build({ ...WORKER_BUILD, entryPoints: [worker.entry], outfile: entry });
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><div data-composition-src="scenes/hero shot.html"></div></main></body></html>`,
+    );
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const error = await compileForRenderInWorker(
+      dir,
+      join(dir, "index.html"),
+      dir,
+      {},
+      { entry },
+    ).catch((e: unknown) => e);
+    expect(String(error)).toContain("- ….html: the file does not exist");
+    expect(JSON.stringify(Object.entries(error as Error))).not.toContain("hero");
+    expect(ownerFilesField(error)).toEqual({ ownerFiles: ["scenes/hero shot.html"] });
+  }, 60_000);
+
   it("compiles a project on the real worker exactly as in-process", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-compile-worker-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -189,4 +273,206 @@ describe("compileForRenderInWorker", () => {
     const onWorker = await compileForRenderInWorker(dir, html, downloads, { log }, { entry: REAL });
     expect(onWorker).toEqual(inProcess);
   }, 60_000);
+
+  it("reuses one warm compile worker across consecutive clean compiles without respawning", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-warm-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "downloads"));
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head></head><body>
+<main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><p>warm</p></main>
+</body></html>`,
+    );
+    const html = join(dir, "index.html");
+    const downloads = join(dir, "downloads");
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    const unrefSpy = vi.spyOn(Worker.prototype, "unref");
+    cleanups.push(() => {
+      postSpy.mockRestore();
+      unrefSpy.mockRestore();
+    });
+
+    const first = await compileForRenderInWorker(dir, html, downloads, {}, { entry: REAL });
+    const compilePostsAfterFirst = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePostsAfterFirst).toHaveLength(0);
+    expect(unrefSpy).toHaveBeenCalledTimes(1);
+
+    const second = await compileForRenderInWorker(dir, html, downloads, {}, { entry: REAL });
+    const compilePostsAfterSecond = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePostsAfterSecond).toHaveLength(1);
+    expect(second).toEqual(first);
+  }, 60_000);
+
+  it("never reuses a worker that errored, spawning a fresh worker for the next compile", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-err-reuse-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "downloads"));
+    const badHtml = join(dir, "bad.html");
+    const goodHtml = join(dir, "good.html");
+    writeFileSync(
+      badHtml,
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1">${"<i></i>".repeat(100_001)}</main></body></html>`,
+    );
+    writeFileSync(
+      goodHtml,
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><p>ok</p></main></body></html>`,
+    );
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    cleanups.push(() => postSpy.mockRestore());
+
+    await expect(
+      compileForRenderInWorker(dir, badHtml, join(dir, "downloads"), {}, { entry: REAL }),
+    ).rejects.toThrow();
+    const ok = await compileForRenderInWorker(
+      dir,
+      goodHtml,
+      join(dir, "downloads"),
+      {},
+      { entry: REAL },
+    );
+    expect(ok.html).toContain("<p>ok</p>");
+    const compilePosts = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePosts).toHaveLength(0);
+  }, 60_000);
+
+  it("does not keep the parent Node process alive while a warm compile worker is parked idle", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-exit-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "downloads"));
+    const html = join(dir, "index.html");
+    const runner = join(dir, "run.mjs");
+    writeFileSync(
+      html,
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><p>exit</p></main></body></html>`,
+    );
+    const tsxApiUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
+    writeFileSync(
+      runner,
+      `import { register } from ${JSON.stringify(tsxApiUrl)};
+register();
+const { compileForRenderInWorker } = await import(${JSON.stringify(pathToFileURL(resolve(import.meta.dirname, "compileInWorker.ts")).href)});
+const r = await compileForRenderInWorker(${JSON.stringify(dir)}, ${JSON.stringify(html)}, ${JSON.stringify(join(dir, "downloads"))}, {}, { entry: ${JSON.stringify(REAL)} });
+if (!r.html.includes("<p>exit</p>")) process.exit(2);
+`,
+    );
+    const began = performance.now();
+    const child = spawnSync(process.execPath, [runner], {
+      cwd: resolve(import.meta.dirname, "../.."),
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(child.stderr).toBe("");
+    expect(child.status).toBe(0);
+    // Must exit promptly after compile instead of waiting out the 60s idle TTL.
+    expect(performance.now() - began).toBeLessThan(10_000);
+  }, 20_000);
+
+  it("kills leftover child processes from a clean reusable compile when drained and avoids reusing busy workers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-parked-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const running = (pidFile: string) =>
+      spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, pidFile), "utf8")], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .replace(/^Z.*/, "");
+
+    const first = await compileForRenderInWorker(
+      "child-reusable",
+      "x.html",
+      dir,
+      {},
+      { entry: FAKE },
+    );
+    expect(first.html).toBe("<p>ok</p>");
+    const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+
+    // While the first compile's child is still alive, a second compile must not share its thread.
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    cleanups.push(() => postSpy.mockRestore());
+    const second = await compileForRenderInWorker("env-probe", "x.html", dir, {}, { entry: FAKE });
+    expect(second.html).toBeTypeOf("string");
+    const compilePosts = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePosts).toHaveLength(0);
+
+    await drainIdleCompileWorkers();
+    await vi.waitFor(() => expect(running("child.pid")).toBe(""), {
+      timeout: 5_000,
+      interval: 100,
+    });
+  }, 15_000);
+
+  it("tracks and kills child processes spawned after a reusable compile has already returned", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-late-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const running = (pidFile: string) =>
+      spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, pidFile), "utf8")], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .replace(/^Z.*/, "");
+
+    await compileForRenderInWorker("child-after-result", "x.html", dir, {}, { entry: FAKE });
+    await vi.waitFor(() => expect(existsSync(join(dir, "late.pid"))).toBe(true), {
+      timeout: 5_000,
+      interval: 25,
+    });
+    const pid = Number(readFileSync(join(dir, "late.pid"), "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+
+    await drainIdleCompileWorkers();
+    await vi.waitFor(() => expect(running("late.pid")).toBe(""), { timeout: 5_000, interval: 100 });
+  }, 15_000);
+
+  it("retries once on a fresh worker when a parked warm worker exits before answering", async () => {
+    const first = await compileForRenderInWorker(
+      "die-on-reuse",
+      "x.html",
+      "d",
+      {},
+      { entry: FAKE },
+    );
+    expect(first.html).toBe("<p>first</p>");
+    const second = await compileForRenderInWorker(
+      "die-on-reuse",
+      "x.html",
+      "d",
+      {},
+      { entry: FAKE },
+    );
+    expect(second.html).toBe("<p>first</p>");
+  }, 15_000);
+
+  it("replaces a parked worker when process.env changes between compiles", async () => {
+    const prev = process.env.HYPERFRAMES_GSAP_BASE_URL;
+    cleanups.push(() => {
+      if (prev === undefined) delete process.env.HYPERFRAMES_GSAP_BASE_URL;
+      else process.env.HYPERFRAMES_GSAP_BASE_URL = prev;
+    });
+    process.env.HYPERFRAMES_GSAP_BASE_URL = "https://cdn-a.invalid";
+    const first = await compileForRenderInWorker("env-probe", "x.html", "d", {}, { entry: FAKE });
+    expect(first.html).toBe("https://cdn-a.invalid");
+
+    process.env.HYPERFRAMES_GSAP_BASE_URL = "https://cdn-b.invalid";
+    const second = await compileForRenderInWorker("env-probe", "x.html", "d", {}, { entry: FAKE });
+    expect(second.html).toBe("https://cdn-b.invalid");
+  }, 15_000);
 });

@@ -37,7 +37,6 @@ import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
 import type { ProjectDir } from "./project.js";
 import { lintProject, type ProjectLintResult } from "./lintProject.js";
-import { unmountedNotice } from "@hyperframes/lint";
 import {
   buildLayoutSampleTimes,
   buildTransitionSampleTimes,
@@ -68,6 +67,7 @@ import {
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
+import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
@@ -110,6 +110,8 @@ import type {
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  LayoutOptions,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 
@@ -584,7 +586,11 @@ async function collectSampleAt(
   // that render time — never a stale bbox from an earlier/later sample.
   const issuesAtTime: AnchoredLayoutIssue[] = [];
   if (sets.layout.has(time)) {
-    const layoutIssues = await driver.collectLayout(time, options.tolerance, options.layout);
+    const layoutIssues = await driver.collectLayout(
+      time,
+      options.tolerance,
+      layoutOptions(options),
+    );
     collected.layoutIssues.push(...layoutIssues);
     issuesAtTime.push(...layoutIssues);
     collected.layoutStateSignatures.push({
@@ -611,6 +617,10 @@ async function collectSampleAt(
   if (sets.contrast.has(time))
     await collectContrastAt(driver, options, time, issuesAtTime, collected);
   return collected;
+}
+
+function layoutOptions({ layout, faces }: CheckOptions): LayoutOptions | undefined {
+  return faces === false ? { ...layout, faces } : layout;
 }
 
 async function buildSampleSets(
@@ -871,19 +881,9 @@ async function collectMotionOverlapSamples(
     const craftStart = performance.now();
     // The render's last frame lands before the duration, where the runtime has already unmounted clips.
     const craftTimes = buildCraftSampleTimes(grid.duration).filter((time) => time < grid.duration);
-    const last = craftTimes.length - 1;
-    for (let index = 0, sampled = 1; index <= last; sampled += 1) {
-      const time = craftTimes[index]!;
-      progress(`craft frame at ${time}s`);
-      await driver.seekGeometry(time, { draws: true });
-      collected.craftFrames.push(...(await collectCraftFrame(driver, time)));
-      progress();
-      report("craft", index + 1, craftTimes.length);
-      index =
-        index === last
-          ? last + 1
-          : Math.min(last, index + craftStride(craftStart, sampled, last - index));
-    }
+    collected.craftFrames.push(
+      ...(await collectCraftFrames(driver, craftTimes, craftStart, progress, report)),
+    );
     collected.craftMs = Math.round(performance.now() - craftStart);
   }
   const overlapStart = performance.now();
@@ -906,6 +906,46 @@ const CRAFT_SAMPLE_FPS = 8;
 const CRAFT_MAX_SAMPLES = 600;
 const CRAFT_BUDGET_MS = 90_000;
 const CRAFT_MAX_STRIDE = 12;
+const CRAFT_BATCH = 16;
+
+async function collectCraftFrames(
+  driver: CheckAuditDriver,
+  craftTimes: number[],
+  craftStart: number,
+  progress: (detail?: string) => void,
+  report: CheckProgress,
+): Promise<CraftFrame[]> {
+  const frames: CraftFrame[] = [];
+  const last = craftTimes.length - 1;
+  const batchSize = driver.collectLeadingCraftFrames ? CRAFT_BATCH : 1;
+  let at = -1;
+  while (at < last) {
+    const stride = frames.length > 0 ? craftStride(craftStart, frames.length, last - at) : 1;
+    const picks: number[] = [];
+    for (let next = at; next < last && picks.length < batchSize; ) {
+      next = Math.min(last, next + stride);
+      picks.push(next);
+    }
+    const times = picks.map((index) => craftTimes[index]!);
+    progress(`craft frames from ${times[0]}s`);
+    const taken = driver.collectLeadingCraftFrames
+      ? await driver.collectLeadingCraftFrames(times)
+      : await seekCraftFrame(driver, times[0]!);
+    if (taken.length === 0) throw new Error(`no craft frame at ${times[0]}s`);
+    frames.push(...taken);
+    progress();
+    for (const index of picks.slice(0, taken.length)) {
+      report("craft", index + 1, craftTimes.length);
+      at = index;
+    }
+  }
+  return frames;
+}
+
+async function seekCraftFrame(driver: CheckAuditDriver, time: number): Promise<CraftFrame[]> {
+  await driver.seekGeometry(time, { draws: true });
+  return collectCraftFrame(driver, time);
+}
 
 function craftStride(startedAt: number, sampled: number, remaining: number): number {
   const spent = performance.now() - startedAt;
@@ -1638,11 +1678,11 @@ async function craftFilmFacts(
 }
 
 function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
-  const { stageIsEmpty } = driver;
-  if (!stageIsEmpty) return undefined;
-  return async (time) => {
+  const { stageLook } = driver;
+  if (!stageLook) return undefined;
+  return async (time, onlyStage) => {
     await driver.seek(time, true);
-    return stageIsEmpty(() => driver.captureFrame());
+    return stageLook(() => driver.captureFrame(), onlyStage);
   };
 }
 
@@ -1660,7 +1700,11 @@ export function reportingProgress<T extends object>(
       const member = Reflect.get(target, name);
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
-        enter("analysis", String(name));
+        const timed = ["seek", "seekGeometry", "collectCraftFrame", "collectLayout"].includes(
+          String(name),
+        );
+        const at = timed && typeof args[0] === "number" ? ` at ${Number(args[0].toFixed(4))}s` : "";
+        enter("analysis", String(name) + at);
         return member.apply(target, args);
       };
     },
@@ -1669,9 +1713,11 @@ export function reportingProgress<T extends object>(
 
 async function textOverFace(
   collected: GridSamples,
+  faces: boolean,
   onFile: () => void,
   stop?: AbortSignal,
 ): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  if (!faces) return { issues: [], faceCheck: { ran: false, reason: "--no-faces" } };
   if (collected.textOverVideoUnavailable) {
     return {
       issues: [],
@@ -1683,6 +1729,91 @@ async function textOverFace(
   }
   const { findTextOverFace } = await import("./textOverFace.js");
   return findTextOverFace(collected.textOverVideo, undefined, onFile, stop);
+}
+
+const OVERLAY_PROBES_MAX = 120;
+const OVERLAY_SAMPLES_MAX = 20;
+
+interface Stretch {
+  from: number;
+  to: number;
+}
+
+function stretchesBetween(edges: number[], end: number): Stretch[] {
+  const cuts = mergeSampleTimes(edges.filter((time) => time >= 0 && time <= end));
+  return cuts.slice(1).map((to, index) => ({ from: cuts[index] ?? 0, to }));
+}
+
+/** Away from the ends of the stretch, where a card may still fade or slide. */
+function isClearIn({ from, to }: Stretch, time: number): boolean {
+  const fade = (to - from) / 5;
+  return time >= from + fade && time < to - fade;
+}
+
+/**
+ * The times worth a full look: where a graphic is in front of a video for the first time, so a logo on screen
+ * throughout costs none. Heights with more graphics than there are looks, as captions have, get what is left.
+ */
+async function firstCoveredTimes(
+  driver: CheckAuditDriver,
+  overlays: OverlayReader,
+  times: number[],
+  seen: Set<string>,
+): Promise<number[]> {
+  const { height } = await driver.getCanvas();
+  const perBand = new Map<number, number>();
+  const probes: Array<{ time: number; bands: number[] }> = [];
+  for (const time of times) {
+    await driver.seekGeometry(time);
+    const bands: number[] = [];
+    for (const { selector, middle } of await overlays.graphicsInFront()) {
+      if (seen.has(selector)) continue;
+      seen.add(selector);
+      const band = Math.round((10 * middle) / height);
+      bands.push(band);
+      perBand.set(band, (perBand.get(band) ?? 0) + 1);
+    }
+    if (bands.length > 0) probes.push({ time, bands });
+  }
+  const isRare = ({ bands }: { bands: number[] }) =>
+    bands.some((band) => (perBand.get(band) ?? 0) <= OVERLAY_SAMPLES_MAX);
+  const timesOf = (wanted: boolean) =>
+    probes.filter((probe) => isRare(probe) === wanted).map(({ time }) => time);
+  const rare = evenlyPicked(timesOf(true), OVERLAY_SAMPLES_MAX);
+  const left = OVERLAY_SAMPLES_MAX - rare.length;
+  return left > 0 ? mergeSampleTimes([...rare, ...evenlyPicked(timesOf(false), left)]) : rare;
+}
+
+async function collectOverlaysBetweenSamples(
+  driver: CheckAuditDriver,
+  options: CheckOptions,
+  grid: SampleGrid,
+  sampled: TextOverVideoCandidate[],
+  detectorLoads: () => Promise<boolean>,
+): Promise<TextOverVideoCandidate[]> {
+  const { overlays } = driver;
+  if (!overlays || options.faces === false || options.at?.length || options.range) return [];
+  const detectorIsNeededAnyway = sampled.length > 0;
+  if (detectorIsNeededAnyway && !(await detectorLoads())) return [];
+  const stretches = stretchesBetween(await overlays.clipEdgesIfVideo(), grid.duration);
+  const middles = stretches
+    .filter((stretch) => !grid.layoutSamples.some((time) => isClearIn(stretch, time)))
+    .map(({ from, to }) => (from + to) / 2);
+  const seen = sampled.filter(
+    ({ kind, time }) => kind === "graphic" && stretches.some((stretch) => isClearIn(stretch, time)),
+  );
+  const times = await firstCoveredTimes(
+    driver,
+    overlays,
+    evenlyPicked(middles, OVERLAY_PROBES_MAX),
+    new Set(seen.map(({ selector }) => selector)),
+  );
+  const found: TextOverVideoCandidate[] = [];
+  for (const time of times) {
+    await driver.seek(time, false);
+    found.push(...(await overlays.candidates(time)));
+  }
+  return found;
 }
 
 /** The anchored issue for each of `issues`, taken from `anchored`, which resolved the selectors of `sampled`. */
@@ -1742,7 +1873,7 @@ async function probeSettledFinalFrameIssues(
   const settleTime = finalFrameSettleTime(grid.duration, finalTime);
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
-  const earlier = await driver.collectLayout(settleTime, options.tolerance, options.layout);
+  const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
   return [
     ...new Set(
       candidates
@@ -1824,7 +1955,21 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
-  const overFace = await textOverFace(collected, () => enter("analysis", "faces under text"), stop);
+  const lookingForFaces = () => enter("analysis", "faces under text and graphics");
+  collected.textOverVideo.push(
+    ...(await collectOverlaysBetweenSamples(
+      analysing,
+      options,
+      grid,
+      collected.textOverVideo,
+      async () => {
+        lookingForFaces();
+        const { faceDetectorLoads } = await import("./textOverFace.js");
+        return faceDetectorLoads(stop);
+      },
+    )),
+  );
+  const overFace = await textOverFace(collected, options.faces !== false, lookingForFaces, stop);
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
   const craft = craftEnabled(analysing, options)
@@ -1834,8 +1979,7 @@ export async function runAuditGrid(
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),
-          stillnessJudgedElsewhere:
-            noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
+          stillnessJudgedElsewhere: noTimeline || wholeCompositionKeepsMoving(plan.assertions),
         },
         async (time) => {
           await analysing.seekGeometry(time, { draws: true });
@@ -1845,6 +1989,7 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,
@@ -1939,8 +2084,6 @@ export async function runCheckPipeline(
       lintResult = await dependencies.lintProject(project.dir, {
         includeUnmounted: options.includeUnmounted === true,
       });
-      const unmounted = lintResult.unmountedCompositions?.length ?? 0;
-      if (unmounted > 0) console.error(`[hyperframes] check: ${unmountedNotice(unmounted)}`);
     } catch (error) {
       // The linter itself crashed (unreadable file, internal error) — distinct
       // from lint findings; a runtime-failure code would send the agent hunting
@@ -2271,7 +2414,22 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
       fixHint: finding.fixHint,
     })),
   );
-  return { ...section(findings), filesScanned: result.results.length };
+  const unmounted = (result.unmountedCompositions ?? []).map(unmountedCompositionFinding);
+  return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
+}
+
+const COMPOSITION_UNMOUNTED = "composition_unmounted";
+
+function unmountedCompositionFinding(file: string): CheckFinding {
+  return {
+    ...findingAtRoot(
+      COMPOSITION_UNMOUNTED,
+      "warning",
+      `${file} is not mounted from index.html, so it is not in the video.`,
+      file,
+    ),
+    fixHint: "Mount it with data-composition-src, or delete it if unused.",
+  };
 }
 
 function buildReport(
@@ -2315,7 +2473,12 @@ function buildReport(
   const guidanceWarnings = layout.findings.filter(
     (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
   ).length;
-  const strictWarningCount = warningCount - craftSection.warningCount - guidanceWarnings;
+  // A draft left in compositions/ is reported, never gated: --strict skips it too.
+  const unmountedWarnings = lint.findings.filter(
+    (finding) => finding.code === COMPOSITION_UNMOUNTED,
+  ).length;
+  const strictWarningCount =
+    warningCount - craftSection.warningCount - guidanceWarnings - unmountedWarnings;
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,

@@ -6,6 +6,9 @@ permissions:
 # Suppress hyperframes CLI telemetry from HeyGen's own CI runs.
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   HYPERFRAMES_NO_TELEMETRY: "1"
 
 on:
@@ -107,8 +110,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
 
       - run: bun install --frozen-lockfile
@@ -176,6 +180,13 @@ jobs:
         env:
           PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: bun run test:browser-sealed-audio
+
+      - name: Verify returning clips keep a picture through seek and replay
+        if: matrix.shard == 'parity'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-video-return
 
       - name: Run player perf — ${{ matrix.shard }} (measure mode)
         if: matrix.scenarios

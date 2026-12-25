@@ -35,6 +35,8 @@ function makeManager(overrides: Partial<{ isPaused: boolean; owner: "runtime" | 
   return mgr;
 }
 
+afterEach(() => document.body.replaceChildren());
+
 describe("ParentMediaManager audio-src proxy lifecycle", () => {
   it("replaces the audio-src proxy instead of stacking a second one", () => {
     const mgr = makeManager();
@@ -200,6 +202,20 @@ describe("ParentMediaManager priming", () => {
     return calls;
   }
 
+  it("plays its copy of a sealed film's video in the page, which iOS else opens full screen", () => {
+    const made = vi.spyOn(document, "createElement");
+    const clip = { kind: "video", src: "https://films.test/a/clip.mp4", start: 0, duration: 8 };
+    makeManager().setupFromList(
+      [{ ...clip, mediaStart: 0, loop: false, attrs: {} }],
+      "https://films.test/a/",
+    );
+    const copies = made.mock.results.map(({ value }) => value as HTMLVideoElement);
+    made.mockRestore();
+    expect(copies.map((el) => [el.src, el.hasAttribute("playsinline")])).toEqual([
+      [clip.src, true],
+    ]);
+  });
+
   it("plays then pauses every idle copy so iOS lets it start after the tap", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
     expect(primed()).toEqual(["play", "pause"]);
@@ -211,8 +227,6 @@ describe("ParentMediaManager priming", () => {
 });
 
 describe("ParentMediaManager across documents", () => {
-  afterEach(() => document.body.replaceChildren());
-
   it("drops the previous document's proxies on reset and keeps the audio-src one", () => {
     const mgr = makeManager();
     mgr.setupFromUrl("https://example.test/narration.mp3");
@@ -252,7 +266,6 @@ describe("ParentMediaManager across documents", () => {
 });
 
 describe("ParentMediaManager following its clips", () => {
-  afterEach(() => document.body.replaceChildren());
   const flushObserver = () => new Promise((resolveFlush) => setTimeout(resolveFlush, 0));
 
   function adoptedClip(mgr: ParentMediaManager, src: string): HTMLVideoElement {
@@ -266,6 +279,43 @@ describe("ParentMediaManager following its clips", () => {
   }
 
   const copy = "https://example.test/clip.mov?hf-proxy=h264";
+
+  it("drops and restores a parent copy as a clip joins and leaves a hidden group", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = '<hf-audio-group id="vo" data-hidden></hf-audio-group>';
+    const clip = adoptedClip(mgr, copy);
+    const proxy = mgr.entries[0]!.el;
+
+    clip.setAttribute("data-audio-group", "vo");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+
+    clip.removeAttribute("data-audio-group");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([copy]);
+  });
+
+  it("stops and restores a copied track when its group outside the composition is hidden and shown", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = `
+      <hf-audio-group id="vo"></hf-audio-group>
+      <div data-composition-id="root">
+        <audio src="voice.m4a" data-audio-group="vo" data-start="0" preload="auto"></audio>
+      </div>`;
+    const group = document.getElementById("vo")!;
+    mgr.setupFromIframe(document);
+    const proxy = mgr.entries[0]!.el;
+    group.setAttribute("data-hidden", "true");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+    group.removeAttribute("data-hidden");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([
+      new URL("voice.m4a", document.baseURI).href,
+    ]);
+  });
 
   it("drops a clip's proxy when the runtime stops preloading the clip, and adopts it again when due", async () => {
     const mgr = makeManager();
@@ -390,8 +440,6 @@ describe("ParentMediaManager clip window", () => {
 });
 
 describe("ParentMediaManager takes cut from one joined file", () => {
-  afterEach(() => document.body.replaceChildren());
-
   const FILE = "https://example.test/joined.mp4";
   // [data-start, data-duration, data-media-start] of each take: the picture cuts hard, the audio window
   // starts a little before the cut and ends a little after it.

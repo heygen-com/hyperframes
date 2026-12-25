@@ -38,7 +38,12 @@ export const flipped = (base, results) =>
 const summary = (e) =>
   e.error
     ? "error"
-    : `${GATED_PX.map((m) => `${m} ${e[m] ?? "-"}`).join(", ")}, undo ${e.undo}, teleport ${e.teleport ?? "-"}`;
+    : [
+        ...GATED_PX.map((m) => `${m} ${e[m] ?? "-"}`),
+        `undo ${e.undo}`,
+        `teleport ${e.teleport ?? "-"}`,
+        ...(e.unsettled ? [`unsettled ${e.unsettled.join(", ")}`] : []),
+      ].join(", ");
 
 const misses = (entries) => entries.filter((e) => !accurate(e)).length;
 /** The gate's verdict on one case's runs: it passes when fewer than half fail. */

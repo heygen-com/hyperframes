@@ -23,6 +23,7 @@ import {
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
 import { setPreviewPageAwaited } from "./shadowPagePhase";
+import { fetchDocumentTicket } from "../lib/frameToken";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -385,8 +386,9 @@ describe("shadow reload readiness and failure", () => {
     const { getApi, live, gen, root } = beginReload();
     const shadow = makeShadowWithSpies();
     let seekPainted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (seekPainted = resolve)));
     Object.assign(shadow.iframe.contentWindow!, {
-      __hfWaitForSeekCompletion: () => new Promise<void>((resolve) => (seekPainted = resolve)),
+      __hfWaitForSeekCompletion: wait,
     });
     act(() => {
       getApi().setShadowIframeNode(shadow.iframe);
@@ -397,6 +399,118 @@ describe("shadow reload readiness and failure", () => {
 
     await act(async () => seekPainted());
     expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(wait).toHaveBeenCalledWith({ offScreenCopies: false });
+    unmount(root);
+  });
+
+  it.each([
+    ["every clip's copy when the film plays", { time: 0, isPlaying: true }, true],
+    ["the copies shown where the playhead went", { time: 7, isPlaying: false }, false],
+  ])("waits for %s while the shadow loaded", async (_name, now, offScreenCopies) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    liveAdapter.seek(now.time);
+    act(() => usePlayerStore.setState({ isPlaying: now.isPlaying }));
+
+    await act(async () => painted());
+    act(() => getApi().onShadowReadyChange(gen, true));
+    expect(getApi().iframeRef.current).toBe(live);
+    expect(wait.mock.calls).toEqual([[{ offScreenCopies: false }], [{ offScreenCopies }]]);
+    expect(shadow.adapter.getTime()).toBe(now.time);
+
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it.each([
+    ["play started", { time: 7, isPlaying: true }],
+    ["the playhead moved again", { time: 12, isPlaying: false }],
+  ])("waits once more, for every copy, when %s during that wait", async (_name, next) => {
+    const { getApi, live, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    let painted = () => {};
+    const wait = vi.fn(() => new Promise<void>((resolve) => (painted = resolve)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    liveAdapter.seek(7);
+    await act(async () => painted());
+    liveAdapter.seek(next.time);
+    act(() => usePlayerStore.setState({ isPlaying: next.isPlaying }));
+
+    await act(async () => painted());
+    expect(getApi().iframeRef.current).toBe(live);
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: true });
+
+    liveAdapter.seek(next.time + 1);
+    await act(async () => painted());
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(next.time + 1);
+    unmount(root);
+  });
+
+  it("promotes when the live playhead is past the edited film's end", async () => {
+    const { getApi, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const seek = shadow.adapter.seek;
+    shadow.adapter.seek = vi.fn((time: number) => seek(Math.min(time, 10)));
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: async () => {} });
+    liveAdapter.seek(12);
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it("leaves the shadow where it was restored when the live page is gone", async () => {
+    usePlayerStore.setState({ currentTime: 7 });
+    const { getApi, live, liveAdapter, root } = beginReload();
+    liveAdapter.seek(7);
+    act(() => getApi().refreshPlayer());
+    const gen = getApi().previewSlots.find((s) => s.role === "shadow")!.gen;
+    const shadow = makeShadowWithSpies();
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: async () => {} });
+    Object.assign(live.contentWindow!, { __player: undefined });
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(shadow.adapter.getTime()).toBe(7);
+    unmount(root);
+  });
+
+  it("promotes at once when a paused playhead stands between two frames", async () => {
+    const { getApi, liveAdapter, gen, root } = beginReload();
+    const shadow = makeShadowWithSpies();
+    const wait = vi.fn(async () => {});
+    Object.assign(shadow.iframe.contentWindow!, { __hfWaitForSeekCompletion: wait });
+    liveAdapter.seek(0.03);
+    await act(async () => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+      getApi().onShadowReadyChange(gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    expect(wait).toHaveBeenCalledOnce();
     unmount(root);
   });
 
@@ -425,9 +539,10 @@ describe("shadow reload readiness and failure", () => {
     expect(getApi().previewSlots).toEqual([{ gen: 0, role: "live" }]);
     expect(getApi().iframeRef.current).toBe(live);
     expect(live.style.visibility).toBe("");
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
+      null,
     );
     expect(consoleError).toHaveBeenCalled();
     unmount(root);
@@ -452,9 +567,10 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
     expect(getApi().previewSlots).toEqual([{ gen: 0, role: "live" }]);
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
+      null,
     );
     unmount(root);
   });
@@ -485,6 +601,7 @@ describe("shadow reload readiness and failure", () => {
       act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
       expect(onPreviewReloadFailed).toHaveBeenCalledWith(
         expect.stringContaining(`Its page had got to: ${phase}.`),
+        null,
       );
       unmount(root);
     },
@@ -604,6 +721,37 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  // fails without the fix: a sealed player adds its frame only once its frame token and ticket reads answer, so a
+  // reload on a busy app gave up with no frame while those reads still waited.
+  it("keeps a sealed reload with no frame yet pending while its player's reads are unanswered", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise((_answer, refuse) =>
+          init?.signal?.addEventListener("abort", () => refuse(new DOMException("", "AbortError"))),
+        ),
+    );
+    const onPreviewReloadFailed = vi.fn();
+    const { root } = beginReload({ onPreviewReloadFailed });
+    const read = fetchDocumentTicket("/api/projects/demo/preview");
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS + 16_000));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(90_000 - FULL_WAIT_MS - 16_000);
+      expect(await read).toBeNull();
+    });
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain("Its page had got to: no-frame.");
+    unmount(root);
+  });
+
   it("gives up on a sealed reload the host calls unanswered forever, once the server's page deadline has passed", () => {
     const { onPreviewReloadFailed, root } = sealedShadowWhileHostSays(() => true);
     act(() => void vi.advanceTimersByTime(STUDIO_PREVIEW_PAGE_DEADLINE_MS));
@@ -629,6 +777,7 @@ describe("shadow reload readiness and failure", () => {
 
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for its timeline to be ready"),
+      null,
     );
     unmount(root);
   });
@@ -676,7 +825,9 @@ describe("shadow reload readiness and failure", () => {
 
       act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
 
-      const [message] = onPreviewReloadFailed.mock.calls[0]!;
+      const [message, errorFrom] = onPreviewReloadFailed.mock.calls[0]!;
+      // fails without the fix: a host never learned whose script threw, as only the console said it.
+      expect(errorFrom).toBe("project");
       // fails without the fix: a sealed page whose player never came up read as one waiting on its timeline.
       expect(message).toContain("still waiting for the page and its runtime to load");
       expect(message).toContain(`Its page had got to: ${step}.`);
@@ -747,6 +898,7 @@ describe("shadow reload readiness and failure", () => {
 
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for its loaders to clear"),
+      null,
     );
     unmount(root);
   });
@@ -805,7 +957,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     unmount(root);
   });
 
@@ -850,7 +1002,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -894,7 +1046,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -933,7 +1085,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -994,7 +1146,7 @@ describe("shadow reload readiness and failure", () => {
       .mockImplementation((x) => (x > 800 ? sidebar : live));
 
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     sample.mockRestore();
     pane.remove();
     sidebar.remove();
@@ -1011,7 +1163,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
     seen(true);
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -1027,7 +1179,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => getApi().refreshPlayer());
     act(() => frames.resume());
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     unmount(root);
   });
 
@@ -1052,6 +1204,7 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
+      null,
     );
     unmount(root);
   });
@@ -1078,17 +1231,24 @@ describe("shadow reload readiness and failure", () => {
       ),
     );
     expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("came from");
+    expect(onPreviewReloadFailed.mock.calls[0]![1]).toBe("project");
     unmount(root);
   });
 
-  it("logs no error origin for a page that recorded none", () => {
+  // fails without the fix: a page Studio can read could hand the host any word its own script had written there.
+  it.each([
+    ["none", {}],
+    ["a made-up one", { [STUDIO_PREVIEW_ERROR_KINDS]: [{ origin: "made up" }] }],
+  ])("names no error origin for a page that recorded %s", (_, page) => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { getApi, gen, root } = beginReload();
-    act(() => getApi().setShadowIframeNode(makeFakeIframe({})));
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+    act(() => getApi().setShadowIframeNode(makeFakeIframe(page)));
 
     act(() => getApi().onShadowError(gen, "Composition timeline not found after 8s"));
 
     expect(consoleError.mock.calls[0]![0]).not.toContain("came from");
+    expect(onPreviewReloadFailed.mock.calls[0]![1]).toBeNull();
     unmount(root);
   });
 
@@ -1103,6 +1263,7 @@ describe("shadow reload readiness and failure", () => {
     expect(getApi().iframeRef.current).toBe(live);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("Composition timeline not found after 8s"),
+      null,
     );
     unmount(root);
   });
@@ -1355,7 +1516,11 @@ function holdFrames() {
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
     if (flowing) return Number(setTimeout(() => callback(performance.now()), 16));
     held.push(callback);
-    return held.length;
+    return -held.length;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    if (id > 0) clearTimeout(id);
+    else held[-id - 1] = () => {};
   });
   return {
     resume: () => {

@@ -1,3 +1,10 @@
+import { shiftAutomationAttr } from "@hyperframes/core/audio-automation";
+import {
+  resolveRateSpec,
+  sourceTimeAt,
+  timeAtSourceTime,
+  type RateSpec,
+} from "@hyperframes/core/speed-ramp";
 import { clampPlaybackRate } from "@hyperframes/parsers/media-duration";
 import { roundToCenti } from "../../utils/rounding";
 import type { TimelineElement } from "../store/playerStore";
@@ -30,8 +37,20 @@ export function resolveTimelineMinDuration(minDuration?: number): number {
 }
 
 /** Playback rate never drops to zero (would make media-in-point math divide by ~0). */
-export function resolveTimelinePlaybackRate(rate?: number): number {
+function resolveTimelinePlaybackRate(rate?: number): number {
   return clampPlaybackRate(rate ?? 1);
+}
+
+export function clipRateSpec(clip: { playbackRate?: number; automation?: string }): RateSpec {
+  return resolveRateSpec(clip.automation, resolveTimelinePlaybackRate(clip.playbackRate));
+}
+
+/** Lane times count from the clip's start, so a trimmed start shifts them. */
+export function trimmedAutomation(
+  clip: Pick<TimelineElement, "start" | "automation" | "fxChain">,
+  start: number,
+): string | undefined {
+  return clip.automation && shiftAutomationAttr(clip.automation, clip.fxChain, start - clip.start);
 }
 
 interface TimelineStartTrimClip {
@@ -39,12 +58,18 @@ interface TimelineStartTrimClip {
   duration: number;
   playbackStart?: number;
   playbackRate?: number;
+  automation?: string;
 }
+
+const mediaZeroOf = (clip: TimelineStartTrimClip): number =>
+  clip.playbackStart != null
+    ? clip.start + timeAtSourceTime(clipRateSpec(clip), -clip.playbackStart)
+    : -Infinity;
 
 /**
  * Delta bounds for trimming a clip's START edge (shared by single-clip and group
  * resize). Left-bounded by how far the start can move toward `minStart` and by the
- * media in-point (`playbackStart / playbackRate`); right-bounded by `minDuration`, the start
+ * media's first frame; right-bounded by `minDuration`, the start
  * floored onto the centisecond grid. Otherwise unrounded; applyClipStartTrimDelta rounds.
  */
 export function clipStartTrimDeltaBounds(
@@ -52,11 +77,8 @@ export function clipStartTrimDeltaBounds(
   minStart: number,
   minDuration: number,
 ): { minDelta: number; maxDelta: number } {
-  const playbackRate = resolveTimelinePlaybackRate(clip.playbackRate);
-  const maxLeftExtensionFromMedia =
-    clip.playbackStart != null ? clip.playbackStart / playbackRate : Number.POSITIVE_INFINITY;
   return {
-    minDelta: -Math.min(clip.start - minStart, maxLeftExtensionFromMedia),
+    minDelta: -Math.min(clip.start - minStart, clip.start - mediaZeroOf(clip)),
     maxDelta: floorTimelineTime(clip.start + clip.duration - minDuration) - clip.start,
   };
 }
@@ -64,22 +86,22 @@ export function clipStartTrimDeltaBounds(
 /**
  * Apply a start-edge delta to one clip: rounds the start once, keeps the end fixed,
  * and derives the media in-point from the rounded start (clamped at 0), so the media
- * clock `start - playbackStart / playbackRate` survives any number of head trims.
+ * clock survives any number of head trims.
  */
 export function applyClipStartTrimDelta(
   clip: TimelineStartTrimClip,
   delta: number,
 ): { start: number; duration: number; playbackStart?: number } {
-  const playbackRate = resolveTimelinePlaybackRate(clip.playbackRate);
-  const mediaZero =
-    clip.playbackStart != null ? clip.start - clip.playbackStart / playbackRate : -Infinity;
-  const start = Math.max(roundTimelineTime(clip.start + delta), ceilTimelineTime(mediaZero));
+  const start = Math.max(
+    roundTimelineTime(clip.start + delta),
+    ceilTimelineTime(mediaZeroOf(clip)),
+  );
   return {
     start,
     duration: roundTimelineTime(clip.start + clip.duration - start),
     playbackStart:
       clip.playbackStart != null
-        ? Math.max(0, clip.playbackStart + (start - clip.start) * playbackRate)
+        ? Math.max(0, clip.playbackStart + sourceTimeAt(clipRateSpec(clip), start - clip.start))
         : undefined,
   };
 }
@@ -89,6 +111,7 @@ export interface TimelineGroupTimingMember {
   duration: number;
   playbackStart?: number;
   playbackRate?: number;
+  automation?: string;
   minStart?: number;
 }
 
@@ -247,6 +270,7 @@ export function buildTimelineGroupResizeMembers(
         ? (element.playbackStart ?? 0)
         : element.playbackStart,
     playbackRate: element.playbackRate,
+    automation: element.automation,
     minStart: clampToHostStart(element, 0),
   }));
 }

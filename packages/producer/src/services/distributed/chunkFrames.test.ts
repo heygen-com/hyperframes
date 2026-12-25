@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { buildChunkCaptureOptions } from "./chunkFrames.js";
+import { buildChunkCaptureOptions, getChunkStaticDedupMemo } from "./chunkFrames.js";
 
 const input = {
   dimensions: { width: 320, height: 240, fpsNum: 30, fpsDen: 1, format: "mp4" as const },
@@ -24,5 +24,28 @@ describe("buildChunkCaptureOptions", () => {
 
   it("asks for no engine motion blur either", () => {
     expect(buildChunkCaptureOptions(input).motionBlur).toBeUndefined();
+  });
+
+  // fails without the fix: chunk capture options omitted compositionHash, staticDedupMemo, and staticDedupFrameRange.
+  it("forwards compositionHash, shared staticDedupMemo, and chunk staticDedupFrameRange", () => {
+    const memo = getChunkStaticDedupMemo("plan-hash-a");
+    expect(getChunkStaticDedupMemo("plan-hash-a")).toBe(memo);
+    expect(getChunkStaticDedupMemo("plan-hash-b")).not.toBe(memo);
+
+    const opts = buildChunkCaptureOptions({
+      ...input,
+      compositionHash: "plan-hash-a",
+      staticDedupMemo: memo,
+      staticDedupFrameRange: { start: 40, end: 80 },
+    });
+    expect(opts.compositionHash).toBe("plan-hash-a");
+    expect(opts.staticDedupMemo).toBe(memo);
+    expect(opts.staticDedupFrameRange).toEqual({ start: 40, end: 80 });
+  });
+
+  it("evicts the oldest static-dedup memo past the LRU cap", () => {
+    const first = getChunkStaticDedupMemo("lru-0");
+    for (let i = 1; i <= 16; i++) getChunkStaticDedupMemo(`lru-${i}`);
+    expect(getChunkStaticDedupMemo("lru-0")).not.toBe(first);
   });
 });

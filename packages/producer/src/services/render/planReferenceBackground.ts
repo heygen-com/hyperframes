@@ -13,6 +13,7 @@ import {
   closeFileServerSafely,
   createFileServer,
   type FileServerHandle,
+  type FileServerOptions,
   VIRTUAL_TIME_SHIM,
 } from "../fileServer.js";
 import type { ProducerLogger } from "../../logger.js";
@@ -27,6 +28,8 @@ interface PlanReferenceInput {
   compositionVideos: CompositionMetadata["videos"];
   html: string;
   log: ProducerLogger;
+  signal?: AbortSignal;
+  onMissingFile?: FileServerOptions["onMissingFile"];
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
@@ -36,6 +39,7 @@ export async function readPlanReferenceBackground(
 ): Promise<ReferenceBackgroundResult> {
   let server: FileServerHandle | undefined;
   let session: CaptureSession | undefined;
+  if (input.signal?.aborted) return referenceBackgroundResult(undefined);
   try {
     server = await createFileServer({
       projectDir: input.projectDir,
@@ -44,18 +48,30 @@ export async function readPlanReferenceBackground(
       preHeadScripts: [VIRTUAL_TIME_SHIM],
       fps: input.options.fps,
       captureOverrides: input.cfg.captureOverrides,
+      fileNamesInErrors: input.cfg.fileNamesInErrors,
+      onMissingFile: input.onMissingFile,
     });
+    const videoHold = input.signal
+      ? await probeVideoHold(
+          input.compositionVideos,
+          input.html,
+          input.projectDir,
+          join(input.workDir, "compiled"),
+          input.signal,
+        )
+      : await probeVideoHold(
+          input.compositionVideos,
+          input.html,
+          input.projectDir,
+          join(input.workDir, "compiled"),
+        );
+    if (input.signal?.aborted) return referenceBackgroundResult(undefined);
     session = await createCaptureSession(
       server.url,
       join(input.workDir, "reference"),
       {
         ...input.options,
-        ...(await probeVideoHold(
-          input.compositionVideos,
-          input.html,
-          input.projectDir,
-          join(input.workDir, "compiled"),
-        )),
+        ...videoHold,
         requiresWebGpu: false,
       },
       null,

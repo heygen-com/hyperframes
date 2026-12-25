@@ -1,9 +1,10 @@
 // Script names resolve by scope: a declaration covers its own function or block, and each script is a function of
 // its own at run time. Globals such as Object or console count as new names unless the page already uses them.
-import { parse } from "acorn";
+import { parse, type Token } from "acorn";
 import {
   ADDRESS_ATTRS,
   bump,
+  charRefsRead,
   emptyReach,
   LIST_ATTRS,
   LOADERS,
@@ -12,6 +13,7 @@ import {
   SETS_MARKUP_OR_ADDRESS,
   textAddresses,
 } from "./editAddress.js";
+import { type Bindings, bindingsOf } from "./editBindings.js";
 import { constantTag, CREATES, type Makers, makersOf, NUMBER_OPS, tagTexts } from "./editMakers.js";
 import {
   eventAttribute,
@@ -33,17 +35,36 @@ import {
   lexicalIn,
   nameOf,
   patternLeaves,
+  scopeFor,
   scopeOf,
+  settingsAt,
+  sloppyScript,
   varsIn,
 } from "./editScope.js";
 import {
   cssWord,
+  framesWithin,
+  holdsTweenVars,
   MEMBER_WORDS,
-  nestedKey,
   quietCss,
   styleSink,
   tweenObjects,
 } from "./editSinks.js";
+import {
+  callLandsInOther,
+  destructured,
+  fixedValue,
+  landsInOther,
+  LOOKUPS,
+  lookupsDefined,
+  NODES_INTO,
+  plainReceiver,
+  TEXT_INTO,
+  textIntoScript,
+} from "./editTextInto.js";
+import { strayKeys } from "./editTweenKeys.js";
+import { readsAsCode, readsTwoWays } from "./editTokens.js";
+import { WINDOW_HELD } from "./windowNames.js";
 
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
@@ -76,20 +97,25 @@ const NAME_TEXT = words(
 );
 const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
 const SAFE_OBJECT = words("keys freeze isFrozen is");
-const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text");
-const TEXT_CALLS = words(
-  "append prepend before after replaceChildren replaceWith createTextNode appendChild insertBefore replaceChild",
-);
+const TEXT_CALLS = new Set([...NODES_INTO, "createTextNode"]);
 const KEYED = words("getProperty quickSetter quickTo");
-const HELD_CALLS = new Set([...TEXT_CALLS, ...KEYED, "createElement", "createElementNS"]);
+const TWEEN_CALLS = words("to from fromTo set timeline defaults");
+const HELD_CALLS = new Set([
+  ...TEXT_CALLS,
+  ...KEYED,
+  ...TWEEN_CALLS,
+  "createElement",
+  "createElementNS",
+  "interpolate",
+]);
 const QUICK_PROPS = words(
   "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +
     "scaleY scaleZ skewX skewY opacity autoAlpha width height left top right bottom zIndex fontSize " +
     "letterSpacing lineHeight borderRadius borderWidth color backgroundColor borderColor transformOrigin " +
     "strokeDashoffset",
 );
-// Members whose value is a list of attribute names chosen by the page's markup, not by the script.
-const KEY_SOURCES = words("dataset attributes getAttributeNames");
+// Members whose value is a list of names chosen by the page's markup or by a pattern's groups, not by the script.
+const KEY_SOURCES = words("dataset attributes getAttributeNames groups");
 const NESTED_VARS = words("attr css startAt keyframes defaults");
 const MADE_NODES = words("createElement createElementNS createTextNode cloneNode");
 const NUMBER_CALLS = words("Number parseInt parseFloat");
@@ -113,9 +139,10 @@ const WINDOW_MEMBERS = words(
 );
 // Names another script reads as the window's: a script that declares or assigns one changes what they mean there.
 const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
+const windowName = (name: string) => GUARDED.has(name) || WINDOW_HELD.has(name);
 const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
-  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath)|^(content|style)$/;
+  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath|marker)|^(content|style)$/;
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 const LOADS_CODE = [
   "ImportExpression",
@@ -218,6 +245,7 @@ const MADE_COMPUTED = "an element made from a tag computed in code";
 const GLOBAL_USE = "a name the window holds";
 const MAKER = "a function that makes an element from the tag it is given";
 const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
+const TANGLED = "a script whose objects are written through more names than can be followed";
 const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
 const HELD_CALL = "a call held as a value";
 const HELPER_SET = "a number helper or a global replaced";
@@ -228,9 +256,18 @@ const VALUE_REACHED =
   "a value built in code that reaches an address, a style, text or a library call";
 const KEYED_USE =
   "a property named by a value, or on the document or window, for a helper that reads or sets it";
-const KEYS_HELD = "an element's attribute names held as a value";
+const KEYS_HELD = "names the script does not write, held as a value";
 const SPREAD = "keys spread in from another value";
 const VARS_BUILT = "tween settings not written out where they are used";
+const TEXT_LANDS = "text or nodes put into an element that may be a script or a style";
+const LOOKUP_SET = "a lookup the check follows, replaced";
+const LOOKUP_DEFINED = "a lookup the check follows, defined by a derived class";
+const TWEEN_KEY = "a tween key that is not a style, a number or one of gsap's own";
+const SETTINGS_HELD = "a tween's settings read back";
+const TWEEN_MEMBER_SET = "a member written onto a tween function";
+const REGISTERED = "a function given to gsap to run on later tweens' targets";
+const TWO_WAYS = "a pattern where a browser reads division";
+const PATTERN_CODE = "a pattern that also reads as script";
 
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
@@ -238,15 +275,20 @@ const CALLED = new WeakSet<object>();
 const CALLBACKS = new WeakSet<object>();
 const STYLED = new WeakSet<object>();
 const READ_INTO = new WeakSet<object>();
+const SPENT = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
+let pageBindings: Bindings = { fingerprint: () => "" };
 let values = false;
 
 let statement: Ast | null = null;
 const CALL_OF = new WeakMap<object, Ast>();
 
 const pin = (into: Reach, label: string, node: Ast) =>
-  bump(into.forms, `${label} (${source.slice(Number(node.start), Number(node.end))})`);
+  bump(
+    into.forms,
+    `${label} (${source.slice(Number(node.start), Number(node.end))})${pageBindings.fingerprint(node)}`,
+  );
 
 const pinUse = (into: Reach, label: string, node: Ast) =>
   pin(into, label, CALL_OF.get(node) ?? statement ?? node);
@@ -259,6 +301,19 @@ function namedText(text: string, into: Reach): void {
     bump(into.forms, `the name "${text}" written as text`);
 }
 
+const codeName = (name: string) => DANGER.has(name) || NAME_TEXT.has(name) || WINDOWS.has(name);
+
+const LOOKUP_WORDS = words("call apply bind caller callee arguments ownerDocument getRootNode");
+const keptWord = (text: string) =>
+  MEMBER_DENY.has(text) ||
+  codeName(text) ||
+  WINDOW_MEMBERS.has(text) ||
+  SET_TEXT.has(text.toLowerCase()) ||
+  handlerText(text) ||
+  LOOKUP_WORDS.has(text);
+
+export const pageBindingsOf = (trees: Ast[]): Bindings => bindingsOf(trees, keptWord, VARS_AT);
+
 const pieceInto = (text: string, into: Reach) =>
   bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
 
@@ -267,6 +322,8 @@ function textInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
   namedText(text, into);
   if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
+  const read = text.includes("&") ? charRefsRead(text) : text;
+  if (read !== text) textInto(read, into);
 }
 
 // What text joined in code reaches is counted apart: the page writes none of its addresses.
@@ -317,10 +374,19 @@ const onThis: Handler = (node, into) => {
   return null;
 };
 
+function groupKeys(pattern: string, node: Ast, into: Reach): void {
+  for (const [, name = ""] of pattern.matchAll(/\(\?<([^>=!]+)>/g)) {
+    bump(into.keys, name);
+    if (pinnedName(name) || variantKey(name)) pin(into, DENIED_USE, node);
+  }
+}
+
 const onLiteral: Handler = (node, into) => {
   if (typeof node.value === "string") textInto(node.value, into);
   const pattern = (node.regex as { pattern?: string } | undefined)?.pattern;
   if (pattern) builtText(pattern, into);
+  if (pattern) groupKeys(pattern, node, into);
+  if (pattern && readsAsCode(pattern, codeName)) pin(into, PATTERN_CODE, node);
   return null;
 };
 
@@ -330,6 +396,7 @@ const onTemplate: Handler = (node, into) => {
 };
 
 const onFolded: Handler = (node, into, scopes) => {
+  if (node.type === "BinaryExpression") SPENT.add(node.left as Ast).add(node.right as Ast);
   const text =
     node.type === "TemplateLiteral" || node.operator === "+" ? foldText(node, scopes) : null;
   if (text !== null) builtText(text, into);
@@ -373,12 +440,20 @@ function attrInto(one: Ast, node: Ast, into: Reach): void {
 const objectLiteral = (value: unknown): value is Ast =>
   isAst(value) && value.type === "ObjectExpression";
 
+const writtenFrame = (one: Ast) =>
+  one.type === "Property" &&
+  (one.computed ||
+    !holdsTweenVars(nameOf(one.key) ?? "", one.value, true) ||
+    objectLiteral(one.value));
+
+const writtenFrames = (value: unknown) =>
+  isAst(value) &&
+  (value.type === "ArrayExpression"
+    ? (value.elements as unknown[]).every(objectLiteral)
+    : value.type === "ObjectExpression" && (value.properties as Ast[]).every(writtenFrame));
+
 const writtenVars = (name: string, value: unknown) =>
-  objectLiteral(value) ||
-  (name === "keyframes" &&
-    isAst(value) &&
-    value.type === "ArrayExpression" &&
-    (value.elements as unknown[]).every(objectLiteral));
+  name === "keyframes" ? writtenFrames(value) : objectLiteral(value);
 
 function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
   if (!NESTED_VARS.has(name)) return;
@@ -392,6 +467,27 @@ const helperWrite = (left: Ast, name: string, scopes: Set<string>[]) =>
   globalNamed(left.object, NUMBER_HELPERS, scopes) ||
   (isWindow(left.object, scopes) && GUARDED.has(name));
 
+const UNCALLABLE = words(
+  "Literal TemplateLiteral BinaryExpression UnaryExpression UpdateExpression",
+);
+
+function callable(value: unknown): boolean {
+  if (!isAst(value)) return true;
+  if (value.type === "ConditionalExpression")
+    return callable(value.consequent) || callable(value.alternate);
+  return !UNCALLABLE.has(value.type);
+}
+
+const FORWARD_READS = words("call apply bind");
+const REGISTERS = words("registerPlugin registerEffect");
+
+const tweenFunction = (node: unknown) =>
+  isAst(node) &&
+  node.type === "MemberExpression" &&
+  !node.computed &&
+  TWEEN_CALLS.has(nameOf(node.property) ?? "") &&
+  !plainReceiver(node.object);
+
 function memberWrite(
   left: Ast,
   value: unknown,
@@ -401,9 +497,34 @@ function memberWrite(
 ): void {
   const name = nameOf(left.property) ?? "";
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
+  if (tweenFunction(left.object)) pin(into, TWEEN_MEMBER_SET, whole);
   styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
-  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_SETTERS);
+  intoWrites(name, left, value, whole, into, scopes);
+  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_INTO);
+}
+
+function intoWrites(
+  name: string,
+  left: Ast,
+  value: unknown,
+  whole: Ast,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
+  if (TEXT_INTO.has(name) && !numeric(value, scopes) && !landsInOther(name, left.object))
+    pinLands(into, whole, left.object, [value]);
+  if (LOOKUPS.has(name) && !styleMember(left) && !plainReceiver(left.object) && callable(value))
+    pin(into, LOOKUP_SET, whole);
+}
+
+const textOf = (node: Ast) => source.slice(Number(node.start), Number(node.end));
+const labelsOf = (node: unknown) => (isAst(node) ? pageBindings.fingerprint(node) : "");
+
+function pinLands(into: Reach, whole: Ast, receiver: unknown, values: unknown[]): void {
+  const fixed = fixedValue(receiver);
+  const held = fixed ? ` ⟨${textOf(fixed)}⟩${labelsOf(fixed)}` : labelsOf(receiver);
+  bump(into.forms, `${TEXT_LANDS} (${textOf(whole)})${held}${values.map(labelsOf).join("")}`);
 }
 
 type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
@@ -429,7 +550,10 @@ function writeTarget(
     WRITES[one.type]?.(one, one === target ? value : null, whole, into, scopes);
 }
 
+const LOGICAL_SET = words("&&= ||= ??=");
+
 const onAssignment: Handler = (node, into, scopes) => {
+  if (!LOGICAL_SET.has(String(node.operator))) SPENT.add(node.left as Ast);
   writeTarget(node.left, node.right, node, into, scopes);
   return [];
 };
@@ -451,10 +575,17 @@ const onIndex: Handler = (node, into, scopes) => {
   return [];
 };
 
-function readMember(name: string, node: Ast, into: Reach): void {
+const heldCall = (name: string, node: Ast, from: unknown) =>
+  HELD_CALLS.has(name) &&
+  !CALLED.has(node) &&
+  !(TWEEN_CALLS.has(name) && (SPENT.has(node) || plainReceiver(from)));
+
+function readMember(name: string, node: Ast, into: Reach, from: unknown): void {
   bump(into.members, name);
-  if (HELD_CALLS.has(name) && !CALLED.has(node)) pin(into, HELD_CALL, node);
+  if (heldCall(name, node, from)) pin(into, HELD_CALL, node);
   if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
+  if (name === "vars") pin(into, SETTINGS_HELD, node);
+  if (REGISTERS.has(name)) pinUse(into, REGISTERED, node);
 }
 
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
@@ -465,12 +596,15 @@ function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]
 
 const onMember: Handler = (node, into, scopes) => {
   READ_INTO.add(node.object as Ast);
+  if (node.computed) SPENT.add(node.property as Ast);
+  if (node.computed || !FORWARD_READS.has(nameOf(node.property) ?? ""))
+    SPENT.add(node.object as Ast);
   if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
   const name = nameOf(property) ?? "";
   HELD.add(node.object as Ast);
-  readMember(name, node, into);
+  readMember(name, node, into, node.object);
   memberForms(node, name, into, scopes);
   return ["property"];
 };
@@ -489,7 +623,7 @@ const callbackKey = (node: Ast) =>
 function valueForms(name: string, node: Ast, into: Reach, scopes: Set<string>[]): void {
   styleBuilt(name, node, node.value, into, scopes, STYLED.has(node));
   attrValue(name, node.value, node, into);
-  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_SETTERS);
+  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_INTO);
 }
 
 const onKey: Handler = (node, into, scopes) => {
@@ -507,7 +641,7 @@ const onKey: Handler = (node, into, scopes) => {
 };
 
 function patternKey(one: Ast, into: Reach, scopes: Set<string>[]): void {
-  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into);
+  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into, destructured(one));
   pin(into, COMPUTED, one);
   scriptWalk(one.key as Ast, scopes, into);
 }
@@ -559,6 +693,17 @@ function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): 
   if (name === null || pageWide(call.args[0], scopes) || keyedDenied(call.name, name))
     pin(into, KEYED_USE, node);
   else if (!QUICK_PROPS.has(name)) bump(into.members, name);
+  if (name !== null && KEY_SOURCES.has(name)) pin(into, KEYS_HELD, node);
+}
+
+const forwardedCall = (node: Ast, call: Call) => call.callee !== node.callee;
+
+function textLands(node: Ast, call: Call, into: Reach): void {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || !NODES_INTO.has(call.name)) return;
+  const other = !forwardedCall(node, call) && !call.unknown;
+  if (!other || !callLandsInOther(call.name, callee.object, call.args))
+    pinLands(into, node, callee.object, call.args);
 }
 
 function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
@@ -566,6 +711,7 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   const member = callee.type === "MemberExpression";
   if (member && reflective(callee.object, call.name, scopes)) pin(into, REFLECT, node);
   if (member && callee.computed) pin(into, COMPUTED, node);
+  textLands(node, call, into);
   if (ATTR_SETTERS.has(call.name)) attrSet(node, call, into, scopes);
   else if (textBuilt(call, scopes)) pin(into, TEXT_BUILT, node);
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
@@ -621,16 +767,19 @@ function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]):
 const entryName = (one: Ast) =>
   one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
 
-function styledVars(vars: Ast): void {
-  for (const one of vars.properties as Ast[])
-    if (nestedKey(entryName(one))) nestedVars(one.value);
+function styledVars(vars: Ast, frames = false): void {
+  for (const one of vars.properties as Ast[]) {
+    const name = entryName(one);
+    if (holdsTweenVars(name, one.value, frames)) nestedVars(one.value, framesWithin(name, frames));
     else STYLED.add(one);
+  }
 }
 
-function nestedVars(value: unknown): void {
+function nestedVars(value: unknown, frames: boolean): void {
   if (!isAst(value)) return;
-  if (value.type === "ObjectExpression") styledVars(value);
-  else if (value.type === "ArrayExpression") (value.elements as unknown[]).forEach(nestedVars);
+  if (value.type === "ObjectExpression") styledVars(value, frames);
+  else if (value.type === "ArrayExpression")
+    for (const one of value.elements as unknown[]) nestedVars(one, false);
 }
 
 const VARS_AT = new Map<string, number[]>([
@@ -640,14 +789,21 @@ const VARS_AT = new Map<string, number[]>([
   ["fromTo", [1, 2]],
   ["timeline", [0]],
   ["quickTo", [2]],
+  ["defaults", [0]],
 ]);
 
 function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const at = VARS_AT.get(call.name) ?? [];
   if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
-  for (const vars of at.map((k) => call.args[k]))
-    if (isAst(vars) && !objectLiteral(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
-      pin(into, VARS_BUILT, vars);
+  for (const vars of settingsAt(call.name, call.args, at).map((k) => call.args[k]))
+    varsForm(vars, into, scopes);
+}
+
+function varsForm(vars: unknown, into: Reach, scopes: Set<string>[]): void {
+  if (objectLiteral(vars))
+    for (const one of strayKeys(vars, (value) => numeric(value, scopes))) pin(into, TWEEN_KEY, one);
+  else if (isAst(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
+    pin(into, VARS_BUILT, vars);
 }
 
 function listValues(list: Ast, into: Reach, scopes: Set<string>[]): void {
@@ -720,6 +876,11 @@ const declares =
     return [];
   };
 
+const onClass: Handler = (node, into, scopes) => {
+  for (const one of lookupsDefined(node)) pin(into, LOOKUP_DEFINED, one);
+  return declares("as a class", "id")(node, into, scopes);
+};
+
 const onLoadsCode: Handler = (node, into) => {
   pin(into, `an ${node.type}`, node);
   return [];
@@ -746,6 +907,10 @@ const HANDLERS: Record<string, Handler> = {
   BinaryExpression: onFolded,
   TemplateLiteral: onFolded,
   MetaProperty: () => null,
+  ConditionalExpression: (node) => {
+    SPENT.add(node.test as Ast);
+    return [];
+  },
   LabeledStatement: () => ["label"],
   BreakStatement: () => ["label"],
   ContinueStatement: () => ["label"],
@@ -762,8 +927,8 @@ const HANDLERS: Record<string, Handler> = {
   NewExpression: onNew,
   VariableDeclaration: onDeclaration,
   CatchClause: declares("in a catch clause", "param"),
-  ClassDeclaration: declares("as a class", "id"),
-  ClassExpression: declares("as a class", "id"),
+  ClassDeclaration: onClass,
+  ClassExpression: onClass,
   FunctionDeclaration: onFunction,
   FunctionExpression: onFunction,
   ArrowFunctionExpression: onFunction,
@@ -793,13 +958,16 @@ function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   if (isStatement(node)) statement = node;
   reachedForms(node, into, inner);
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
-  if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
+  if (except)
+    for (const child of childrenOf(node, except))
+      scriptWalk(child, scopeFor(node, child, scopes, inner), into);
   statement = outer;
 }
 
 /** The script's tree in the goal a browser runs it in, with its comments, or null when it does not parse there. */
 export function scriptTree(code: string, goal: "script" | "module"): Ast | null {
   const comments: string[] = [];
+  const tokens: Token[] = [];
   try {
     const tree = parse(code, {
       ecmaVersion: "latest",
@@ -807,8 +975,9 @@ export function scriptTree(code: string, goal: "script" | "module"): Ast | null 
       allowHashBang: true,
       sourceType: goal,
       onComment: (_block, text) => void comments.push(text),
+      onToken: tokens,
     }) as unknown as Ast;
-    return Object.assign(tree, { comments });
+    return Object.assign(tree, { comments, twoWays: readsTwoWays(tokens) });
   } catch {
     return null;
   }
@@ -816,10 +985,12 @@ export function scriptTree(code: string, goal: "script" | "module"): Ast | null 
 
 function classicForms(tree: Ast, into: Reach): void {
   const lexical = lexicalIn(tree.body as unknown[]);
-  const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
+  const vars = [...varsIn(tree, new Set(), sloppyScript(tree))].filter(
+    (name) => !lexical.includes(name),
+  );
   for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
   for (const name of [...lexical, ...vars])
-    if (GUARDED.has(name)) bump(into.forms, `the global "${name}" declared`);
+    if (windowName(name)) bump(into.forms, `the global "${name}" declared`);
 }
 
 const commentsOf = (tree: Ast) => (tree.comments as string[] | undefined) ?? [];
@@ -829,12 +1000,17 @@ export function scriptReach(
   code: string,
   into: Reach,
   makers: Makers = makersOf([tree]),
+  bindings: Bindings = pageBindingsOf([tree]),
 ): void {
   source = code;
   statement = null;
   pageMakers = makers;
+  textIntoScript(tree);
+  pageBindings = bindings;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
+  if (makers.tangled.has(tree)) pin(into, TANGLED, tree);
+  if (tree.twoWays) pin(into, TWO_WAYS, tree);
   for (const text of commentsOf(tree)) commentInto(text, into);
   if (tree.sourceType !== "module") classicForms(tree, into);
   scriptWalk(tree, [], into);
@@ -864,10 +1040,20 @@ function memberAdded(was: Reach, now: Reach): string | null {
     : null;
 }
 
+const BOUND = / ⟦[^⟧]*⟧$/;
+
+function formShown(form: string, was: Reach): string {
+  const text = form.replace(BOUND, "");
+  const rebound = [...was.forms.keys()].some(
+    (one) => one !== form && one.replace(BOUND, "") === text,
+  );
+  return `${text.slice(0, 160)} in a script${rebound ? ", with its names now standing for other values" : ""}`;
+}
+
 /** What `now`'s scripts can reach that `was`'s could not, or null. */
 export function scriptAdded(was: Reach, now: Reach): string | null {
   const form = grown(was.forms, now.forms, () => true);
-  if (form) return `${form.slice(0, 160)} in a script`;
+  if (form) return formShown(form, was);
   const danger = grown(was.names, now.names, (name) => DANGER.has(name));
   if (danger) return `the name "${danger}" in a script, used more often than the page did`;
   const free = grown(

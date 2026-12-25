@@ -11,6 +11,7 @@
  * Needs html-in-canvas (`drawElementImage`); without it nothing changes.
  */
 
+import { SVG_DRAWN_BY_REFERENCE, type Mover } from "./mover";
 import { wallClearTimeout, wallSetTimeout } from "../wallClock";
 import {
   htmlInCanvasForm,
@@ -46,6 +47,7 @@ import type { MotionBlurFingerprint } from "../../motionBlurFingerprint";
 import {
   type CaptureMotionBlurHost,
   type Config,
+  type HandedOffScan,
   type Report,
   type Tier,
   chooseTier,
@@ -68,13 +70,12 @@ const HIDE_ATTR = "data-hf-motion-blur-hide";
 /** On the root while the movers alone are captured; the movers carry MOVER_ATTR. */
 const ONLY_ATTR = "data-hf-motion-blur-only";
 const MOVER_ATTR = "data-hf-motion-blur-mover";
-const SVG_DRAWN_BY_REFERENCE = ["defs", "clipPath", "mask", "pattern", "marker", "symbol"];
 const IN_SVG_RESOURCE = SVG_DRAWN_BY_REFERENCE.flatMap((tag) => [tag, `${tag} *`]).join(", ");
 const NESTED_CANVAS_KEEPS_ITS_PLACE = `:where([data-hf-motion-blur="capture"] canvas) { translate: 0 0 0; }`;
 
 interface Job {
   seq: number;
-  els: HTMLElement[];
+  els: Mover[];
   frames: MoverFrame[];
   kept: boolean[];
   /** What the next paint captures: the sharp frame, the movers alone, or the background. */
@@ -180,8 +181,8 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     NESTED_CANVAS_KEEPS_ITS_PLACE,
   ].join("\n");
 
-  let movers: HTMLElement[] = [];
-  let pads = new Map<HTMLElement, number>();
+  let movers: Mover[] = [];
+  let pads = new Map<Mover, number>();
   let reader: ReturnType<typeof createPoseReader> | null = null;
   let pending: Job | null = null;
   // While a frame is in flight (two paints), newer requests collapse into the latest one.
@@ -198,6 +199,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
   let scanMs = 0;
   let fingerprint: MotionBlurFingerprint | null = null;
   let scannedTimeline: unknown = undefined;
+  let lastScan: HandedOffScan | null = null;
   let scanDefect: CaptureDefect | null = null;
   let faceNow: () => boolean = () => false;
   const loggedBackstops = new Set<string>();
@@ -254,7 +256,8 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
 
   const seek = (t: number): void => host.seek(t, !config.events);
   let readEvents = false;
-  const readSeek = (t: number): void => host.seek(t, !readEvents);
+  const measure = host.measure ?? host.seek;
+  const readSeek = (t: number): void => measure(t, !readEvents);
 
   function discover(restoreTo: number): void {
     scannedTimeline = host.timeline();
@@ -267,7 +270,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         scene: root,
         durationSeconds: duration,
         fps: host.fps,
-        seek: host.seek,
+        seek: measure,
         events: config.events,
         onStep: (i, steps) => defects.sample(i, steps, (i / steps) * duration),
         onFast: coverage.sample,
@@ -283,9 +286,16 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     fingerprint = compositionFingerprint(root, movers, coverage.covered);
     reader = createPoseReader(root, found.dynamic);
     scanMs = Math.round(performance.now() - s0);
+    lastScan = {
+      timeline: scannedTimeline,
+      discovery: { movers: found.movers, dynamic: found.dynamic, pads: found.pads },
+      readEvents,
+      fingerprint,
+      scanMs,
+    };
   }
 
-  function frames(t: number, reads: number): { els: HTMLElement[]; frames: MoverFrame[] } {
+  function frames(t: number, reads: number): { els: Mover[]; frames: MoverFrame[] } {
     if (!reader) return { els: [], frames: [] };
     const poseReader = reader;
     return whileCallbacksMuted(host, readEvents, () =>
@@ -298,6 +308,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         reads,
         ...shutterTimes(config.shutterDeg, config.phaseDeg, host.fps),
         taps: config.samples,
+        svgCropInCssPixels: true,
         pads,
         frameW: width,
         scene: root,
@@ -439,6 +450,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     disabled = null;
     disabledCode = null;
     reader = null;
+    lastScan = null;
     src.addEventListener("paint", onPaint);
   }
 
@@ -488,9 +500,12 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
   }
 
   /** Who should draw instead of capture: it turned itself off. */
-  function handOff(): CaptureDefect | null {
-    if (disabled) return { code: disabledCode ?? "capture-failures", reason: disabled };
-    return null;
+  function handOff(): { defect: CaptureDefect; scan: HandedOffScan | null } | null {
+    if (!disabled) return null;
+    return {
+      defect: { code: disabledCode ?? "capture-failures", reason: disabled },
+      scan: lastScan && lastScan.timeline === host.timeline() ? lastScan : null,
+    };
   }
 
   /** Scan when the timeline is new; true when the scan found a defect (blur is then off). */
@@ -618,12 +633,15 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     busy: (): boolean => pending !== null,
     rediscover: () => {
       reader = null;
+      lastScan = null;
       clearDefectBlock();
     },
   };
 }
 
-type Active = Tier & { handOff?: () => CaptureDefect | null };
+type Active = Tier & {
+  handOff?: () => { defect: CaptureDefect; scan: HandedOffScan | null } | null;
+};
 let instance: Active | null = null;
 let activeHost: CaptureMotionBlurHost | null = null;
 let activeConfig: Config | null = null;
@@ -750,12 +768,12 @@ function bindApi(w: CompositeWindow, config: Config): void {
 
 /** A scan that found a defect turned capture off for this timeline: draw with filters instead. */
 function settleTier(): void {
-  const defect = instance?.handOff?.();
-  if (!fallbackEnabled || !instance || !defect || !activeHost || !activeConfig) return;
+  const handoff = instance?.handOff?.();
+  if (!fallbackEnabled || !instance || !handoff || !activeHost || !activeConfig) return;
   instance.teardown();
-  instance = createFilterTier(activeHost, activeConfig, defect);
+  instance = createFilterTier(activeHost, activeConfig, handoff.defect, handoff.scan);
   onFallback = true;
-  console.info(`[motion-blur] filter fallback: ${defect.reason}`);
+  console.info(`[motion-blur] filter fallback: ${handoff.defect.reason}`);
 }
 
 /**

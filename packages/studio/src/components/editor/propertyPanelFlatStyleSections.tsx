@@ -4,6 +4,7 @@ import { isTextEditableSelection, type DomEditSelection } from "./domEditing";
 import { buildDefaultGradientModel, serializeGradient } from "./gradientValue";
 import { BorderRadiusEditor } from "./BorderRadiusEditor";
 import { STROKE_STYLE_OPTIONS } from "./propertyPanelFlatStyleHelpers";
+import { commitStyleUpdates } from "./propertyPanelStyleCommit";
 import {
   buildBoxShadowPresetValue,
   buildClipPathValue,
@@ -184,16 +185,11 @@ function FlatStrokeRow({
             fallback: borderWidthValue,
           });
           if (!normalizedWidth) return;
-          // buildStrokeWidthStyleUpdates already covers "a width typed in
-          // from 0 needs a style to actually render a visible border" —
-          // it only defaults to solid when the current style is none/hidden,
-          // never clobbering an already-chosen style (dashed, dotted, …).
-          for (const [property, value] of buildStrokeWidthStyleUpdates(
-            normalizedWidth,
-            borderStyleValue,
-          )) {
-            await onSetStyle(property, value);
-          }
+          // A width from 0 also sets a visible style unless one is chosen.
+          await commitStyleUpdates(
+            onSetStyle,
+            buildStrokeWidthStyleUpdates(normalizedWidth, borderStyleValue),
+          );
         }}
       />
       <FlatSelectRow
@@ -206,12 +202,10 @@ function FlatStrokeRow({
         tier={resolveValueTier(styles["border-style"], "none")}
         disabled={disabled}
         onChange={async (next) => {
-          for (const [property, value] of buildStrokeStyleUpdates(
-            next,
-            formatPxMetricValue(borderWidthValue),
-          )) {
-            await onSetStyle(property, value);
-          }
+          await commitStyleUpdates(
+            onSetStyle,
+            buildStrokeStyleUpdates(next, formatPxMetricValue(borderWidthValue)),
+          );
         }}
       />
       <ColorField

@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { platform } from "node:os";
+import { win32 } from "node:path";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import {
   ensureBrowser,
@@ -20,12 +22,13 @@ import {
   chromeDepsInstallCommand,
   detectLinuxDistro,
   distroLabel,
+  fontInstallCommand,
   parseLddMissingLibs,
 } from "./linuxDeps.js";
 import { getFreeDiskMb } from "../telemetry/system.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
-import { processReadArgs } from "../utils/windowsProcesses.js";
+import { windowsFileVersionMajor } from "../utils/windowsFileVersion.js";
 
 export type EnvironmentCheckLevel = "ok" | "warn" | "error";
 
@@ -44,6 +47,7 @@ export interface EnvironmentCheckOutcome {
 
 export interface EnvironmentCheckResult {
   outcomes: EnvironmentCheckOutcome[];
+  renderToolsReady: boolean;
   ffmpegPath?: string;
   ffprobePath?: string;
   browser?: BrowserResult;
@@ -180,7 +184,9 @@ async function checkFFmpeg(signal?: AbortSignal): Promise<EnvironmentCheckOutcom
   };
 }
 
-async function checkFFprobe(signal?: AbortSignal): Promise<EnvironmentCheckOutcome> {
+async function checkFFprobe(
+  signal?: AbortSignal,
+): Promise<EnvironmentCheckOutcome & { versionOk?: boolean }> {
   const missingConfigured = configuredMissingDetail(FFPROBE_PATH_ENV);
   if (missingConfigured) {
     return {
@@ -197,7 +203,14 @@ async function checkFFprobe(signal?: AbortSignal): Promise<EnvironmentCheckOutco
   const path = findFfBinary("ffprobe", { configuredMustExist: true });
   if (path) {
     const version = await readToolVersion(path, signal);
-    return { name: "FFprobe", ok: true, level: "ok", detail: version.detail, path };
+    return {
+      name: "FFprobe",
+      ok: true,
+      level: "ok",
+      detail: version.detail,
+      path,
+      versionOk: version.ok,
+    };
   }
 
   return {
@@ -266,6 +279,42 @@ async function chromeSharedLibOutcome(
   };
 }
 
+/** Chromium draws no text at all, web fonts included, when fontconfig lists zero fonts. */
+async function checkFonts(signal?: AbortSignal): Promise<EnvironmentCheckOutcome | undefined> {
+  if (process.platform !== "linux") return undefined;
+  let stdout: string;
+  try {
+    ({ stdout } = await runCancellableProcess("fc-list", [":", "file"], {
+      signal,
+      timeoutMs: 5000,
+      maxBufferBytes: 16 * 1024 * 1024,
+    }));
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    const timedOut = (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+    return {
+      name: "Fonts",
+      ok: true,
+      level: "warn",
+      detail: timedOut
+        ? "Counting the fonts Chrome can use with fc-list timed out."
+        : "Could not run fc-list to count the fonts Chrome can use.",
+      hint: "If rendered text comes out blank, install a font package.",
+    };
+  }
+  const count = stdout.split("\n").filter((line) => line.trim()).length;
+  if (count > 0) return { name: "Fonts", ok: true, level: "ok", detail: `${count} fonts` };
+  return {
+    name: "Fonts",
+    ok: false,
+    level: "error",
+    title: "No fonts installed",
+    code: "fonts_missing",
+    detail: "fontconfig lists no fonts, so Chrome would render every frame without text.",
+    hint: fontInstallCommand(detectLinuxDistro().family),
+  };
+}
+
 function chromeLaunchFailureDetails(error: unknown): string {
   if (typeof error !== "object" || error === null) return "";
   const status = "status" in error ? error.status : undefined;
@@ -280,24 +329,6 @@ function chromeLaunchFailureDetails(error: unknown): string {
     .join(", ");
 }
 
-// Windows chrome.exe prints nothing for --version and can exit 21 while rendering fine: read the file's version.
-async function windowsChromeVersionMajor(
-  executablePath: string,
-  signal?: AbortSignal,
-): Promise<number | undefined> {
-  try {
-    const { stdout } = await runCancellableProcess(
-      "powershell.exe",
-      processReadArgs("version", executablePath),
-      { signal, timeoutMs: 10_000, maxBufferBytes: 4 * 1024 },
-    );
-    return extractMajorVersion(stdout);
-  } catch {
-    if (signal?.aborted) signal.throwIfAborted();
-    return undefined;
-  }
-}
-
 async function chromeLaunchOutcome(
   executablePath: string,
   found: EnvironmentCheckOutcome,
@@ -306,7 +337,14 @@ async function chromeLaunchOutcome(
   const libraries = await chromeSharedLibOutcome(executablePath, found, signal);
   if (!libraries.ok) return libraries;
   if (process.platform === "win32") {
-    return { ...found, versionMajor: await windowsChromeVersionMajor(executablePath, signal) };
+    const refusal = await windowsRefusal(executablePath, signal);
+    if (refusal)
+      return cannotStart(
+        executablePath,
+        `Windows refused to start the browser at ${executablePath} (spawn ${refusal}).`,
+        REFUSED_CHROME_ADVICE,
+      );
+    return { ...found, versionMajor: await windowsFileVersionMajor(executablePath) };
   }
   try {
     const { stdout } = await runCancellableProcess(executablePath, ["--version"], {
@@ -319,17 +357,51 @@ async function chromeLaunchOutcome(
   } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
     const details = chromeLaunchFailureDetails(error);
-    return {
-      name: "Chrome",
-      ok: false,
-      level: "error",
-      title: "Chrome cannot start",
-      detail: `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
-      hint:
-        "Select a working Chrome/Chromium binary for this OS and architecture with " +
-        "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force",
-      path: executablePath,
-    };
+    return cannotStart(
+      executablePath,
+      `Failed to run "${executablePath}" --version${details ? ` (${details})` : ""}.`,
+      CHOOSE_CHROME,
+    );
+  }
+}
+
+const CHOOSE_CHROME =
+  "Select a working Chrome/Chromium binary for this OS and architecture with " +
+  "HYPERFRAMES_BROWSER_PATH, or reinstall with: npx hyperframes browser ensure --force";
+
+function cannotStart(path: string, detail: string, hint: string): EnvironmentCheckOutcome {
+  return {
+    name: "Chrome",
+    ok: false,
+    level: "error",
+    title: "Chrome cannot start",
+    detail,
+    hint,
+    path,
+  };
+}
+
+const REFUSED_STARTS = ["EPERM", "EACCES", "UNKNOWN"];
+
+/** An installed chrome.exe or msedge.exe is not asked: `--version` can open a window there. */
+async function windowsRefusal(
+  executablePath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (win32.basename(executablePath).toLowerCase() !== "chrome-headless-shell.exe")
+    return undefined;
+  try {
+    await runCancellableProcess(executablePath, ["--version"], {
+      env: buildChromeLaunchEnv(),
+      signal,
+      timeoutMs: FIRST_LAUNCH_TIMEOUT_MS,
+      maxBufferBytes: 64 * 1024,
+    });
+    return undefined;
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    const { code } = error as NodeJS.ErrnoException;
+    return code !== undefined && REFUSED_STARTS.includes(code) ? code : undefined;
   }
 }
 
@@ -422,11 +494,12 @@ const renderDownloadsChrome = (): EnvironmentCheckOutcome => ({
 /** Resolves the render browser the way `hyperframes render` does; a refusal carries the check's own message. */
 export async function resolveRenderBrowser(signal?: AbortSignal): Promise<BrowserResult> {
   const { outcomes, browser } = await runEnvironmentChecks({ includeBrowser: true, signal });
-  if (browser) return browser;
-  const chrome = outcomes.find((outcome) => outcome.name === "Chrome");
-  const headline = [chrome?.title, chrome?.detail].filter(Boolean).join(": ");
+  const fonts = outcomes.find((outcome) => outcome.name === "Fonts" && !outcome.ok);
+  if (browser && !fonts) return browser;
+  const refusal = fonts ?? outcomes.find((outcome) => outcome.name === "Chrome");
+  const headline = [refusal?.title, refusal?.detail].filter(Boolean).join(": ");
   throw new Error(
-    [headline, chrome?.hint].filter(Boolean).join(" ") ||
+    [headline, refusal?.hint].filter(Boolean).join(" ") ||
       "Chrome Headless Shell could not be resolved for rendering.",
   );
 }
@@ -489,6 +562,8 @@ export async function runEnvironmentChecks(
       };
     }
     browserVersionMajor = chrome.versionMajor;
+    const fonts = chrome.ok ? await checkFonts(options.signal) : undefined;
+    if (fonts) outcomes.push(fonts);
   }
 
   if (options.includeDisk) {
@@ -503,6 +578,7 @@ export async function runEnvironmentChecks(
 
   return {
     outcomes,
+    renderToolsReady: Boolean(ffmpeg.ok && ffprobe.versionOk && browser),
     ...(ffmpeg.ok && ffmpeg.path ? { ffmpegPath: ffmpeg.path } : {}),
     ...(ffprobe.path ? { ffprobePath: ffprobe.path } : {}),
     ...(browser ? { browser, browserInstall: describeBrowserInstall(browser.executablePath) } : {}),
