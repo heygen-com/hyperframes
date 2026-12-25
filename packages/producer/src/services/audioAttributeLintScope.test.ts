@@ -66,6 +66,31 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
       page(root(`<img data-hidden src="a.png"><audio id="a" src="a.wav" ${TIMED} ${BAD}></audio>`)),
     ],
     ["the film", page(root(SOUND, BAD))],
+    [
+      "a film after a template",
+      page(`<template><div data-composition-id="x"></div></template>${root(SOUND, BAD)}`),
+    ],
+    ["a hidden film with a sound beside it", page(root("", `data-hidden ${BAD}`) + SOUND)],
+    [
+      "a group in a hidden box",
+      page(
+        root(
+          `<div data-hidden><hf-audio-group id="g" ${BAD}></hf-audio-group></div><audio id="a" src="a.wav" data-audio-group="g" ${TIMED}></audio>`,
+        ),
+      ),
+    ],
+    [
+      "a sound whose group has a hidden namesake in a template",
+      page(
+        root(
+          `<template><hf-audio-group id="g" data-hidden></hf-audio-group></template><hf-audio-group id="g"></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio>`,
+        ),
+      ),
+    ],
+    [
+      "a sound with a blank length",
+      page(root(`<audio id="a" src="a.wav" data-start="0" data-duration=" " ${BAD}></audio>`)),
+    ],
     ["the film in a box", page(`<div class="wrap">${root(SOUND, BAD)}</div>`)],
     [
       "a sound in a scene",
@@ -101,7 +126,19 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
       page(root(`<video id="a" src="a.mp4" data-has-audio="false" ${TIMED} ${BAD}></video>`)),
     ],
     ["a box", page(root(`<div id="a" ${BAD}></div>${SOUND}`))],
-    ["a scene", page(root(host())), scene(SOUND, BAD)],
+    [
+      "a hidden group",
+      page(
+        root(
+          `<hf-audio-group id="g" data-hidden ${BAD}></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED}></audio>`,
+        ),
+      ),
+    ],
+    [
+      "a composition inside the film",
+      page(root(`${SOUND}<div data-composition-id="in" ${TIMED} ${BAD}></div>`)),
+    ],
+    ["a mounted scene", page(root(host())), scene(SOUND, BAD)],
   ];
 
   // Loops, not `it.each`: Bun fills a row's missing last field with its own callback.

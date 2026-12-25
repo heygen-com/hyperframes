@@ -101,27 +101,29 @@ const isHidden = (ctx: LintContext, tag: OpenTag) =>
   ctx.tags.some((at) => hasAttrName(at.raw, "data-hidden") && (at === tag || holds(at, tag)));
 
 function hasNoLength(tag: OpenTag): boolean {
-  const read = (name: string) => Number(readDecodedAttr(tag.raw, name) || Number.NaN);
+  const read = (name: string) => Number(readDecodedAttr(tag.raw, name)?.trim() || Number.NaN);
   return read("data-duration") <= 0 || read("data-end") <= (read("data-start") || 0);
 }
 
 function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
   const id = readDecodedAttr(tag.raw, "data-audio-group");
-  const group = ctx.tags.find(
+  const groups = ctx.tags.filter(
     (at) => id && at.name === "hf-audio-group" && readDecodedAttr(at.raw, "id") === id,
   );
-  return group !== undefined && hasAttrName(group.raw, "data-hidden");
+  return groups.length > 0 && groups.every((group) => hasAttrName(group.raw, "data-hidden"));
 }
+
+const isComposition = (tag: OpenTag) => hasAttrName(tag.raw, "data-composition-id");
 
 /** Whether this file alone proves that the export's sound mix never reads the attribute. */
 function isNeverMixed(ctx: LintContext, tag: OpenTag, attr: AudioAttribute): boolean {
-  if (isHidden(ctx, tag)) return true;
-  if (tag.name === "hf-audio-group") return false;
+  if (tag.name === "hf-audio-group") return hasAttrName(tag.raw, "data-hidden");
   if (tag.name === "audio" || (tag.name === "video" && isAudibleVideoTag(tag.raw))) {
-    return hasNoLength(tag) || isInHiddenGroup(ctx, tag);
+    return isHidden(ctx, tag) || hasNoLength(tag) || isInHiddenGroup(ctx, tag);
   }
-  const film = ctx.tags.find((at) => hasAttrName(at.raw, "data-composition-id"));
-  return attr !== "data-fx-chain" || ctx.options.isSubComposition === true || tag !== film;
+  if (attr !== "data-fx-chain" || !isComposition(tag)) return true;
+  const isMounted = ctx.options.isSubComposition === true;
+  return isMounted || ctx.tags.some((at) => isComposition(at) && holds(at, tag));
 }
 
 function consequence(tag: OpenTag, attr: AudioAttribute, neverMixed: boolean): string {
