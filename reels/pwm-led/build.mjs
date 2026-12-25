@@ -19,5 +19,5 @@ const T = { s0: 0.3, s1: 7.0, ans: 8.0, ret0: 10.0, ret1: 11.7, rule1: 10.35 };
 const GEO = { A: { x: 32, y: 520, w: 1016, h: 395 }, B: { x: 32, y: 935, w: 1016, h: 505 } };
 const NOBLUR = "<style>.glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.82) 0%,rgba(255,255,255,.58) 48%,rgba(255,255,255,.68) 100%)}</style>";
 const panels = NOBLUR + Object.values(GEO).map((z) => glass("", z.x, z.y, z.w, z.h, 44)).join("");
-build({ dir: import.meta.url, title: "Never less than 5 V. So why is it dim? (PWM)", DUR, cfg: { T, GEO }, panels, sched: { T, LEAD: 0 } });
+build({ dir: import.meta.url, title: "Only 5 V or 0 V. So why is it dim? (PWM)", DUR, cfg: { T, GEO }, panels, sched: { T, LEAD: 0 } });
 console.log("DUR", DUR, JSON.stringify(T));

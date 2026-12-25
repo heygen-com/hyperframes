@@ -18,7 +18,7 @@
   function hook(t) {
     const p = t < 0.5 ? 1 + 0.08 * (1 - backOut(t / 0.45, 2.2)) : 1 + 0.08 * seg(t, DUR - 0.45, DUR);
     ctx.save(); ctx.translate(540, 390); ctx.scale(p, p); ctx.translate(-540, -390);
-    txt("Never less than 5 V.", 540, 324, 88, INK, 1, { ...U, scale: p });
+    txt("Only 5 V or 0 V.", 540, 324, 88, INK, 1, { ...U, scale: p });
     txt("So why is it dim?", 540, 456, 92, RED, 1, { ...U, shadow: "rgba(255,0,68,.25)", scale: p });
     ctx.restore();
   }

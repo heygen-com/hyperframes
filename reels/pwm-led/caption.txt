@@ -1,4 +1,4 @@
-Never less than 5 V. So why is it dim? 💡
+Only 5 V or 0 V. So why is it dim? 💡
 A 5 V supply drives an LED through a switch at a fixed 1 kHz. The duty cycle goes from 10% to 90%.
 
 The LED only ever gets 5 V (on) or 0 V (off), never anything in between. What the eye sees is the average: D × 5 V.
