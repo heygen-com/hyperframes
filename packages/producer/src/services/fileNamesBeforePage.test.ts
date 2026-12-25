@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ownerFilesOf } from "@hyperframes/engine";
+import { _setDownloadFetchForTests, ownerFilesOf } from "@hyperframes/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultLogger } from "../logger.js";
+import { prepareAnimatedGifInputs } from "./animatedGifPrep.js";
 import { prepareHeifImageInputs } from "./heifImagePrep.js";
-import { compileForRender } from "./htmlCompiler.js";
+import { compileForRender, inlineExternalScripts } from "./htmlCompiler.js";
 import { resolveEntryHtmlPath } from "./render/stages/compileStage.js";
 
 const FILE = "scenes/hero shot.html";
@@ -32,6 +33,7 @@ describe("messages from before the page opens, with file names turned off", () =
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    _setDownloadFetchForTests();
     rmSync(projectDir, { recursive: true, force: true });
   });
 
@@ -108,5 +110,84 @@ describe("messages from before the page opens, with file names turned off", () =
     );
     expect(error.message).toContain('image "….heic" to JPEG: cannot read ….heic.');
     expect(ownerFilesOf(error)).toEqual(["hero shot.heic"]);
+  });
+
+  it("has no owner's file for a downloaded photo that cannot be converted", async () => {
+    const copy = join(projectDir, "dl", "_remote_media", "hero.heic");
+    mkdirSync(join(projectDir, "dl", "_remote_media"), { recursive: true });
+    writeFileSync(
+      copy,
+      readFileSync(new URL("../../tests/fixtures/heic/rotated-grid.heic", import.meta.url)),
+    );
+    const failed = (dir: string) =>
+      errorOf(() =>
+        prepareHeifImageInputs('<img src="_remote_media/hero.heic">', {
+          projectDir: dir,
+          downloadDir: join(projectDir, "dl"),
+          cacheDir: join(projectDir, "cache"),
+          transcode: () => Promise.reject(new Error("cannot read")),
+        }),
+      );
+    expect(ownerFilesOf(await failed(join(projectDir, "scenes")))).toEqual([]);
+    expect(ownerFilesOf(await failed(join(projectDir, "dl")))).toEqual([]);
+  });
+
+  it("names a video that cannot be read by its project path, not as the page wrote it", async () => {
+    mkdirSync(join(projectDir, "clips"));
+    write("clips/hero shot.mp4", Buffer.alloc(4096, 7));
+    const error = await errorOf(() =>
+      compile(
+        page(
+          '<video id="v" src="./clips/hero%20shot.mp4?v=2" data-start="0" muted playsinline></video>',
+        ),
+      ),
+    );
+    expect(error.message).toContain("[src=[file]]");
+    expect(error.message).not.toContain("hero");
+    expect(ownerFilesOf(error)).toEqual(["clips/hero shot.mp4"]);
+  });
+
+  it.skipIf(process.platform === "win32")("cuts a GIF's name out of what ffmpeg said", async () => {
+    // One pixel, two frames. The stand-in ffmpeg fails saying its arguments, the GIF's path among them.
+    const frame = [0x21, 0xf9, 4, 0, 5, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0];
+    const head = [...Buffer.from("GIF89a"), 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255];
+    write("hero loop.gif", Buffer.from([...head, ...frame, ...frame, 0x3b]));
+    writeFileSync(join(projectDir, "ffmpeg"), '#!/bin/sh\necho "$*" >&2\nexit 1\n', {
+      mode: 0o755,
+    });
+    vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", join(projectDir, "ffmpeg"));
+    const error = await errorOf(() =>
+      prepareAnimatedGifInputs('<img src="hero loop.gif">', {
+        projectDir,
+        downloadDir: join(projectDir, "dl"),
+      }),
+    );
+    expect(error.message).toMatch(/^Animated GIF transcode failed \(1\): .*-i ….gif /);
+    expect(error.message).not.toContain("hero");
+    expect(ownerFilesOf(error)).toEqual(["hero loop.gif"]);
+  });
+
+  it.each([
+    ["is not an .html file", "hero shot.txt"],
+    ["leads outside the project folder", "hero link.html"],
+  ])("cuts an entry file that %s", async (why, file) => {
+    if (file.endsWith(".txt")) write(file, page(""));
+    else symlinkSync(import.meta.filename, join(projectDir, file));
+    const error = await errorOf(() =>
+      compileForRender(projectDir, join(projectDir, file), join(projectDir, "dl")),
+    );
+    expect(error.message).toBe(
+      `Entry file ….${file.split(".")[1]} ${why}${file.endsWith(".txt") ? ", so it is refused" : ""}`,
+    );
+    expect(ownerFilesOf(error)).toEqual([file]);
+  });
+
+  it("cuts the address of a script whose bytes are not the pinned ones", async () => {
+    _setDownloadFetchForTests(() => Promise.resolve(new Response("changed")));
+    const html = page(
+      `<script src="https://cdn.test/kit/hero.js?token=abc" integrity="sha384-YQ=="></script>`,
+    );
+    const error = await errorOf(() => inlineExternalScripts(html));
+    expect(error.message).toBe("Subresource integrity mismatch for https://cdn.test/….js");
   });
 });

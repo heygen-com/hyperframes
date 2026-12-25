@@ -226,7 +226,7 @@ function assertSafeRelativePath(path: string): void {
     isAbsolute(path) ||
     normalized.some((part) => part === "" || part === "." || part === "..")
   ) {
-    throw new PlanV2IntegrityError(`unsafe artifact path: ${JSON.stringify(path)}`);
+    throw new PlanV2IntegrityError(`unsafe artifact path: ${JSON.stringify(shownFile(path))}`);
   }
 }
 
@@ -245,7 +245,7 @@ function listFiles(root: string): Array<{ path: string; absolutePath: string }> 
         });
       } else {
         throw new PlanV2IntegrityError(
-          `unsupported filesystem entry (symlinks and special files are not allowed): ${absolutePath}`,
+          `unsupported filesystem entry (symlinks and special files are not allowed): ${shownFile(absolutePath)}`,
         );
       }
     }

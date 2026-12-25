@@ -67,6 +67,11 @@ describe("shownFile, for messages from before the page opens", () => {
     ["fonts/README", "…"],
     ["index.html", "index.html"],
     ["https://cdn.test/kit/scene.js", "https://cdn.test/….js"],
+    ["https://cdn.test/kit/first cut.mp3?key=a b", "https://cdn.test/….mp3"],
+    [`https://cdn.test/kit/first "cut" <1>.mp3`, "https://cdn.test/….mp3"],
+    ["https://cdn.test", "https://cdn.test"],
+    ["https://cdn.test/", "https://cdn.test/"],
+    ["https://cdn.test?key=hidden", "https://cdn.test"],
   ])("shows %j as %j only when this machine turned file names off", (file, expected) => {
     expect(shownFile(file)).toBe(file);
     expect(shownText(`read ${file}`)).toBe(`read ${file}`);
@@ -79,5 +84,13 @@ describe("shownFile, for messages from before the page opens", () => {
     expect(shownText("HTTP 404 for https://cdn.test/kit/scene.js")).toBe(
       "HTTP 404 for https://cdn.test/….js",
     );
+  });
+
+  it("cuts the file a text is about, wherever it stands", () => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const said = "/p/first cut.gif: bad header; cannot read /p/first cut.gif";
+    expect(shownText(said, "/p/first cut.gif")).toBe("….gif: bad header; cannot read ….gif");
+    const src = "https://cdn.test/first cut.js";
+    expect(shownText(`HTTP 404 for ${src}`, src)).toBe("HTTP 404 for https://cdn.test/….js");
   });
 });

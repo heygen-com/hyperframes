@@ -126,6 +126,7 @@ import {
   type OutsideFilePolicy,
   refusesOutsideLink,
   toExternalAssetKey,
+  withProjectFile,
 } from "../utils/paths.js";
 import { collectHiddenVideoIds, collectRenderMedia } from "./renderMediaCollector.js";
 import {
@@ -890,9 +891,8 @@ async function resolveMediaDuration(
     if (error instanceof NotMediaPayloadError || error instanceof FfprobeInterruptedError)
       return error;
     const originalMessage = error instanceof Error ? error.message : String(error);
-    const safeSrc = redactTelemetryString(src);
-    const wrapped = new Error(`${originalMessage} [src=${shownFile(safeSrc)}]`);
-    if (projectPath) withOwnerPaths(wrapped, [src]);
+    const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
+    if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
     return wrapped;
   };
@@ -1893,6 +1893,7 @@ export async function inlineExternalScripts(
                 redactUrlQueryStrings(
                   `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
                 ),
+                redactUrlQueryStrings(src),
               ),
             );
             return standIn;
@@ -1915,7 +1916,7 @@ export async function inlineExternalScripts(
       } else {
         bytes = await fetchOnce(src);
         if (!matchesScriptIntegrity(bytes, integrity)) {
-          fail(new ScriptIntegrityError(`Subresource integrity mismatch for ${src}`));
+          fail(new ScriptIntegrityError(`Subresource integrity mismatch for ${shownFile(src)}`));
         }
         if (placed.has(src)) charge(bytes.byteLength);
         placed.add(src);
@@ -1954,6 +1955,7 @@ export async function inlineExternalScripts(
               `The render may fail if this script is required (e.g. GSAP). ` +
               `Consider bundling it locally in your project.`,
           ),
+          redactUrlQueryStrings(src),
         ),
       );
     }
@@ -2860,17 +2862,19 @@ async function compileWithAssets(
 ): Promise<CompiledComposition> {
   const assetRoot = options.allowOutsideProjectAssets ? undefined : projectDir;
   const outsideFiles: OutsideFilePolicy = { includeScripts: options.includeOutsideScripts };
+  const entryRefused = (why: string) =>
+    withProjectFile(new Error(`Entry file ${shownFile(htmlPath)} ${why}`), projectDir, htmlPath);
   if (isPathInside(htmlPath, projectDir) && escapesAssetRoot(htmlPath, assetRoot)) {
-    throw new Error(`Entry file ${htmlPath} leads outside the project folder`);
+    throw entryRefused("leads outside the project folder");
   }
   if (
     isPathInside(htmlPath, projectDir) &&
     runsOutsideMarkupUnasked(projectDir, htmlPath, assetRoot, outsideFiles)
   ) {
-    throw new Error(`Entry file ${htmlPath} ${OUTSIDE_COMPOSITION_NEEDS_FLAG}`);
+    throw entryRefused(OUTSIDE_COMPOSITION_NEEDS_FLAG);
   }
   if (!COMPOSITION_FILE.test(htmlPath)) {
-    throw new Error(`Entry file ${htmlPath} is not an .html file, so it is refused`);
+    throw entryRefused("is not an .html file, so it is refused");
   }
   assertCompositionFileSize(htmlPath, basename(htmlPath));
   const budget = new CompositionExpansionBudget();

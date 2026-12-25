@@ -22,8 +22,9 @@ import {
   urlInputArgs,
   RENDER_FOLDERS,
   shownFile,
-  withOwnerPaths,
+  shownText,
 } from "@hyperframes/engine";
+import { withProjectFile } from "../utils/paths.js";
 import { readHeifPrimaryRotation } from "./heifRotation.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 import {
@@ -257,7 +258,10 @@ export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<
       );
     }
     throw (
-      result.error ?? new Error(`ffmpeg exited ${result.exitCode}: ${result.stderr.slice(-300)}`)
+      result.error ??
+      new Error(
+        `ffmpeg exited ${result.exitCode}: ${shownText(result.stderr, request.inputPath).slice(-300)}`,
+      )
     );
   }
 
@@ -277,8 +281,6 @@ interface ImageSource {
   path: string | null;
   bytes: Buffer;
   label: string;
-  /** The file as the page names it, for the owner. */
-  file?: string;
 }
 
 function resolveImageSource(
@@ -295,8 +297,11 @@ function resolveImageSource(
   const path = resolveLocalImageSourcePath(src, options);
   const head = path ? readHead(path) : null;
   if (!path || !head || !isHeifBytes(head)) return null;
-  const file = splitUrlSuffix(src).basePath;
-  return { path, bytes: readFileSync(path), label: `"${shownFile(file)}"`, file };
+  return {
+    path,
+    bytes: readFileSync(path),
+    label: `"${shownFile(splitUrlSuffix(src).basePath)}"`,
+  };
 }
 
 function isUsableFile(path: string): boolean {
@@ -336,18 +341,15 @@ async function ensurePreparedJpeg(
       renameWithRetry(tmpPath, cachePath);
     } catch (error) {
       if (options.signal?.aborted) throw abortError();
-      const said = error instanceof Error ? error.message : String(error);
-      const reason = said.replaceAll(inputPath, shownFile(inputPath));
-      throw withOwnerPaths(
-        TOOL_FAILURE_RE.test(reason)
-          ? new HeifToolUnavailableError(source.label, reason)
-          : new HeifImageConversionError(
-              source.label,
-              reason,
-              error instanceof HeifConversionInterrupted,
-            ),
-        source.file ? [source.file] : [],
-      );
+      const reason = shownText(error instanceof Error ? error.message : String(error), inputPath);
+      const failure = TOOL_FAILURE_RE.test(reason)
+        ? new HeifToolUnavailableError(source.label, reason)
+        : new HeifImageConversionError(
+            source.label,
+            reason,
+            error instanceof HeifConversionInterrupted,
+          );
+      throw source.path ? withProjectFile(failure, options.projectDir, source.path) : failure;
     } finally {
       rmSync(tmpPath, { force: true });
       rmSync(inlinePath, { force: true });

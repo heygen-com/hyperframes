@@ -11,7 +11,7 @@ import {
   isAbsolute as nodeIsAbsolute,
 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { shownFile } from "@hyperframes/engine";
+import { shownFile, withOwnerPaths } from "@hyperframes/engine";
 import { isPrivateFileUnder, isSafePath, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import {
   type LeftOutReason,
@@ -75,6 +75,12 @@ export function isPathInside(
   // is above the parent, and an absolute path when they live on different
   // drives/volumes (Windows) — none of which count as "inside".
   return rel !== "" && !LEADING_PARENT_SEGMENT_RE.test(rel) && !isPathAbsolute(rel);
+}
+
+/** `error` with `path` as the owner's file, when it is a file of the project. */
+export function withProjectFile<E extends Error>(error: E, projectDir: string, path: string): E {
+  const file = nodeRelative(projectDir, path).split(sep).join("/");
+  return withOwnerPaths(error, isPathInside(path, projectDir) && file ? [file] : []);
 }
 
 /** True when `assetRoot` is set and `path`, symlinks resolved, leaves it. */

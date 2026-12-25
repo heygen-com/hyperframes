@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { inspect } from "node:util";
+import { describe, expect, it, vi } from "vitest";
+import { ownerFilesOf } from "../services/ownerFiles.js";
 import {
   assertSourceEtag,
   currentSourceEtags,
   ifMatchArgs,
   sourceRefusalWatcher,
+  SourceUrlRefusedError,
   withSourceEtags,
 } from "./sourceEtags.js";
 
@@ -91,5 +94,14 @@ describe("withSourceEtags", () => {
     expect(error).toMatchObject({ code, retryable: false, projectPaths: ["media/a.mp4"] });
     expect((error as Error).cause).toBeUndefined();
     expect(String((error as Error).stack)).not.toContain("secret");
+  });
+
+  it("names the source for its owner only, when this machine turned file names off", () => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const error = new SourceUrlRefusedError(["media/a.mp4", "media/a.mp4 (audio file)"]);
+    expect(inspect(error)).not.toContain("media");
+    expect(ownerFilesOf(error)).toEqual(["media/a.mp4"]);
+    expect(() => assertSourceEtag(source("W/1"))).toThrow("invalid etag for ….mp4");
+    vi.unstubAllEnvs();
   });
 });

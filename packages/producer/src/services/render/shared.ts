@@ -201,7 +201,7 @@ export function writeCompiledArtifacts(
     const outPath = resolve(join(compileDir, relativePath));
     if (!isPathInside(outPath, compileDir)) {
       console.warn(
-        `[Render] Skipping external asset with unsafe path: ${terminalText(relativePath)}`,
+        `[Render] Skipping external asset with unsafe path: ${terminalText(shownFile(relativePath))}`,
       );
       continue;
     }

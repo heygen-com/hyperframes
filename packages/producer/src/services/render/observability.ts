@@ -288,7 +288,10 @@ export interface RenderObservabilitySummary {
 }
 
 const MAX_EVENTS = 160;
-/** Allow-list of non-sensitive string fields accepted into structured render trace data. */
+/**
+ * Allow-list of string fields accepted into structured render trace data. Each holds a fixed word, an id or a hash: never add
+ * one that can hold free text or a file's name.
+ */
 const ALLOWED_STRING_DATA_KEYS = new Set([
   "browserGpuMode",
   "captureMode",

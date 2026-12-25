@@ -12,14 +12,13 @@ export const RENDER_FOLDERS = {
 } as const;
 const renderFolders: ReadonlySet<string> = new Set(Object.values(RENDER_FOLDERS));
 
-/** The project path of a file the page's own server sent, or undefined: no other address, inline file or folder has one, nor a copy the render made. */
+/** The project path of a file the page's own server sent, or undefined: no other address, inline file or folder has one. */
 function projectPath(source: string, pageOrigin: string): string | undefined {
   if (!URL.canParse(source)) return undefined;
   const url = new URL(source);
   if (!/^https?:$/.test(url.protocol) || url.origin !== pageOrigin) return undefined;
   try {
-    const path = decodeURIComponent(url.pathname.slice(1));
-    return path === "" || renderFolders.has(path.split("/", 1)[0] ?? "") ? undefined : path;
+    return decodeURIComponent(url.pathname.slice(1)) || undefined;
   } catch {
     return undefined;
   }
@@ -37,9 +36,10 @@ export function withOwnerFiles<E extends Error>(
   );
 }
 
-/** The same, for an error from before the page opens, which has the files' project paths. */
+/** The same, for an error from before the page opens, which has the files' project paths. A copy the render made has no owner. */
 export function withOwnerPaths<E extends Error>(error: E, paths: readonly string[]): E {
-  const files = [...new Set(paths)].slice(0, MAX_FILES);
+  const owned = paths.filter((path) => !renderFolders.has(path.split("/", 1)[0] ?? ""));
+  const files = [...new Set(owned)].slice(0, MAX_FILES);
   return Object.defineProperty(error, OWNER_FILES, { value: files });
 }
 
