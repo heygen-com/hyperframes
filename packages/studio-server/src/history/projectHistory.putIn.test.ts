@@ -514,3 +514,77 @@ test("a file put in by hand and deleted in the app is gone again when going back
   await history.restore(removed!.id, PERSON);
   expect(film.names()).toEqual(FOOTAGE);
 });
+
+for (const way of ["deleted in the app", "deleted outside", "renamed outside"])
+  test(`a photo ${way} and replaced by hand under its name: undo goes back step by step`, async () => {
+    const film = project();
+    const old = bytes();
+    writeFileSync(film.at("photo.jpg"), old);
+    const history = await film.open();
+    onTestFinished(() => history.close());
+    await editPage(film, history, "two");
+    if (way === "renamed outside") renameSync(film.at("photo.jpg"), film.at("old.jpg"));
+    else rmSync(film.at("photo.jpg"));
+    if (way === "deleted in the app") await history.claim(PERSON, "Deleted", ["photo.jpg"]);
+    else await history.checkpoint();
+    await history.flush();
+    const photo = bytes();
+    writeFileSync(film.at("photo.jpg"), photo);
+    await history.checkpoint();
+    await history.flush();
+    for (const direction of ["back", "back", "back"] as const)
+      expect((await history.step(direction, PERSON)).ok).toBe(true);
+    expect(film.pageNow()).toBe("one");
+    expect(readFileSync(film.at("photo.jpg"))).toEqual(old);
+    for (const direction of ["forward", "forward", "forward"] as const)
+      expect((await history.step(direction, PERSON)).ok).toBe(true);
+    expect(film.pageNow()).toBe("two");
+    expect(readFileSync(film.at("photo.jpg"))).toEqual(photo);
+    await history.step("back", PERSON);
+    const withoutPhoto = history.list().at(-1)!.id;
+    await history.step("forward", PERSON);
+    await history.restore(withoutPhoto, PERSON);
+    expect(film.names()).toEqual([]);
+  });
+
+test("a file put in under the name of an import that was undone stays, and no redo is offered over it", async () => {
+  const film = project();
+  const history = await film.open();
+  onTestFinished(() => history.close());
+  await editPage(film, history, "two");
+  await importTake(film, history);
+  await history.step("back", PERSON);
+  const take = bytes();
+  writeFileSync(film.at("take.mp4"), take);
+  await history.checkpoint();
+  await history.flush();
+  expect(history.next("forward", PERSON)).toBeUndefined();
+  expect((await history.step("back", PERSON)).ok).toBe(true);
+  expect(film.pageNow()).toBe("one");
+  expect(readFileSync(film.at("take.mp4"))).toEqual(take);
+});
+
+for (const way of ["deleted in the app", "taken out by going back"])
+  test(`over the budget, a file put in under the name of an import ${way} is kept through its undo and a reopen`, async () => {
+    const film = project();
+    const history = await film.open(1);
+    await editPage(film, history, "two");
+    await importTake(film, history);
+    if (way === "deleted in the app") {
+      rmSync(film.at("take.mp4"));
+      await history.claim(PERSON, "Deleted", ["take.mp4"]);
+      await history.flush();
+    } else await history.restore(START, PERSON);
+    const take = bytes();
+    writeFileSync(film.at("take.mp4"), take);
+    await history.checkpoint();
+    await history.flush();
+    expect((await history.step("back", PERSON)).ok).toBe(true);
+    const undo = history.list().at(-1)!;
+    for (const text of ["three", "four"]) await editPage(film, history, text);
+    await history.close();
+    const again = await film.open(1);
+    onTestFinished(() => again.close());
+    expect((await again.undo(undo.id, { who: PERSON })).ok).toBe(true);
+    expect(readFileSync(film.at("take.mp4"))).toEqual(take);
+  });

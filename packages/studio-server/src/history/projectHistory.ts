@@ -58,11 +58,13 @@ import {
   stepTarget,
   undoneIds,
   isDeletedBetween,
-  isOnlyPutIn,
+  isNameUsedBefore,
+  onlyPutIn,
   pathsPutIn,
   stepPaths,
   writeLog,
   type HistoryEntry,
+  type PutIn,
   type HistoryTarget,
   type HistoryEntrySide,
   type HistoryFileChange,
@@ -2382,12 +2384,22 @@ class Engine {
     const putIn = pathsPutIn(entries);
     const indexOf = (point: string) => entries.findIndex(({ id }) => id === point);
     const goesBackTo = undoes ? indexOf(undoes) - 1 : indexOf(restoredTo ?? START);
+    const isStep = (path: string, at: number) =>
+      undoes !== undefined && at === goesBackTo + 1 && isNameUsedBefore(entries, at, path);
+    const isLeft = (path: string, standing: string, { at, movedFrom }: PutIn) =>
+      !movedFrom.some((from) => target.get(from) === standing) &&
+      !isDeletedBetween(entries, path, at, goesBackTo) &&
+      !isStep(path, at);
     return [...target].flatMap(([path, to]) => {
-      const standing = this.tracked.get(path)?.hash ?? null;
-      const found = to === null && standing !== null ? putIn.get(path) : undefined;
-      if (!found || found.movedFrom.some((from) => target.get(from) === standing)) return [];
-      return isDeletedBetween(entries, path, found.at, goesBackTo) ? [] : [path];
+      const standing = this.tracked.get(path)?.hash;
+      const found = to === null ? putIn.get(path) : undefined;
+      return found && standing && isLeft(path, standing, found) ? [path] : [];
     });
+  }
+
+  isOnlyPutInYet({ who, changes }: Group): boolean {
+    const unfiled = { id: "unfiled", who, files: [...changes.values()] };
+    return onlyPutIn([...this.log.entries, unfiled]).has(unfiled.id);
   }
 
   trackStep(changes: readonly HistoryFileChange[], group: Group, heard: typeof this.overwritten) {
@@ -2523,7 +2535,7 @@ class Engine {
       .map((open) => ({ filedEntryIds: open.parts ?? new Set<string>() }));
     const refusal = namedUndoRefusal(this.log.entries, id, openTurns);
     if (refusal) return { ok: false, reason: refusal };
-    if (isOnlyPutIn(this.entry(id))) return { ok: false, reason: "not_found" };
+    if (onlyPutIn(this.log.entries).has(id)) return { ok: false, reason: "not_found" };
     try {
       const result = await this.undoNow(id, who);
       if (!result.ok) return { ok: false, reason: "conflict" };
@@ -2549,7 +2561,7 @@ class Engine {
         entry: await this.restoreNow(point, who, `Went back to before: ${entry.label}`),
       };
     }
-    if (isOnlyPutIn(entry)) return { ok: true, entry: null };
+    if (onlyPutIn(this.log.entries).has(entry.id)) return { ok: true, entry: null };
     const taken = steps.filter((step) => mode !== "keep-later-edits" || !changed.includes(step));
     const inPlace = taken.flatMap((step) =>
       step.to !== null && hashOf(step.path) === step.to ? [[step.path, step.to]] : [],
@@ -2612,8 +2624,7 @@ class Engine {
         group &&
         writes([...group.changes.keys(), ...(group.wentAheadOf ?? [])]) &&
         mine(group.who) &&
-        (group.wentAheadOf?.size ||
-          !isOnlyPutIn({ who: group.who, files: [...group.changes.values()] })),
+        (group.wentAheadOf?.size || !this.isOnlyPutInYet(group)),
     );
     if (pending) return direction === "back" ? this.pendingEntry(pending) : undefined;
     const everyone = this.options.undoScope === "everyone";
