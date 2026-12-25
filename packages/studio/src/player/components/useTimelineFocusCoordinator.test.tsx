@@ -231,6 +231,17 @@ describe("useTimelineFocusCoordinator", () => {
     expect(document.activeElement).toBe(box);
   });
 
+  it("takes it when the menu that deleted the clip goes with it", async () => {
+    usePlayerStore.getState().requestTimelineFocus(clipId);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const menu = document.body.appendChild(document.createElement("button"));
+    menu.focus();
+    menu.remove();
+    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+    await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(rowId);
+  });
+
   it("takes no focus after the person left a field for nothing", async () => {
     usePlayerStore.getState().requestTimelineFocus(clipId);
     await act(async () => root.render(<Harness mountedId={clipId} />));

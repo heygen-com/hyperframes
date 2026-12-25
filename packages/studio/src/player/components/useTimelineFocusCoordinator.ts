@@ -50,21 +50,25 @@ function isCurrentRequest(
   );
 }
 
-/** Whether the person last put the focus outside the timeline: removing a focused element says nothing. */
-function useFocusedElsewhere(scrollRef: RefObject<HTMLDivElement | null>): RefObject<boolean> {
-  const elsewhereRef = useRef(false);
+/** What the person last put the focus on: a removed element loses it silently, and a blurred one stays the last. */
+function useLastFocused(): RefObject<Node | null> {
+  const lastFocusedRef = useRef<Node | null>(null);
   useEffect(() => {
     const onFocusIn = ({ target }: FocusEvent) => {
-      elsewhereRef.current = !scrollRef.current?.contains(target as Node);
+      lastFocusedRef.current = target as Node;
     };
     document.addEventListener("focusin", onFocusIn);
     return () => document.removeEventListener("focusin", onFocusIn);
-  }, [scrollRef]);
-  return elsewhereRef;
+  }, []);
+  return lastFocusedRef;
 }
 
-const focusIsOnNothing = () =>
-  document.activeElement === null || document.activeElement === document.body;
+/** Whether the focus is, or was last, on something outside the timeline that is still there. */
+function focusIsElsewhere(container: HTMLElement, lastFocused: Node | null): boolean {
+  const { activeElement, body } = document;
+  if (activeElement !== null && activeElement !== body) return true;
+  return lastFocused !== null && lastFocused.isConnected && !container.contains(lastFocused);
+}
 
 /** A row nobody moved to takes the keys without a ring around its whole width, until a key moves or opens it. */
 function hideRingUntilUsed(row: HTMLElement): void {
@@ -188,7 +192,7 @@ export function useTimelineFocusCoordinator({
   const request = usePlayerStore((state) => state.timelineFocus);
   const previousRowsRef = useRef(logicalRows);
   const resolvedRef = useRef<{ nonce: number; id: string } | null>(null);
-  const elsewhereRef = useFocusedElsewhere(scrollRef);
+  const lastFocusedRef = useLastFocused();
   const appliedRef = useRef<{ nonce: number; id: string } | null>(null);
   const unresolvedFocusAttemptsRef = useRef<RetryBudgetState<number>>({ id: -1, count: 0 });
   const resolution = useMemo<ResolvedFocus | null>(() => {
@@ -261,7 +265,7 @@ export function useTimelineFocusCoordinator({
     // An applied request that lands on its own target again is a stand-in too: undo brought that clip back.
     const standIn =
       appliedRef.current?.nonce === request.nonce || resolution.target.id !== request.id;
-    if (standIn && (elsewhereRef.current || !focusIsOnNothing())) {
+    if (standIn && focusIsElsewhere(container, lastFocusedRef.current)) {
       appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
       return;
     }
@@ -286,7 +290,7 @@ export function useTimelineFocusCoordinator({
     allowHorizontal,
     contentOrigin,
     elements,
-    elsewhereRef,
+    lastFocusedRef,
     lastScrollLeftRef,
     pixelsPerSecond,
     projectId,
