@@ -479,8 +479,7 @@ export function privateMediaDir(parent: string): string {
 }
 
 let remoteVideoDir: string | undefined;
-/** Where each downloaded copy came from, without the query, which can hold a key. */
-const addressOfCopy = new Map<string, string>();
+const addressWithoutKeyOfCopy = new Map<string, string>();
 
 /** A local copy of a remote clip, or null: FFmpeg never gets the URL, since it would follow redirects unchecked. */
 export async function remoteVideoInput(
@@ -496,7 +495,7 @@ export async function remoteVideoInput(
     remoteVideoDir ??= privateMediaDir(tmpdir());
     const copy = await download(url, remoteVideoDir, FFMPEG_EXTRACT_TIMEOUT_MS);
     const { origin, pathname } = new URL(url);
-    addressOfCopy.set(copy, origin + pathname);
+    addressWithoutKeyOfCopy.set(copy, origin + pathname);
     return copy;
   } catch {
     return null;
@@ -725,7 +724,7 @@ async function videoColour(ffmpegPath: string, videoPath: string, warnings: stri
 }
 
 function warnOddColourLabelOnce(videoPath: string, warnings: string[]): void {
-  const message = `${addressOfCopy.get(videoPath) ?? videoPath} has an unusual color label (bt2020c, constant luminance), so its colors may come out wrong. Converting the file to standard HDR or SDR first is safe.`;
+  const message = `${addressWithoutKeyOfCopy.get(videoPath) ?? videoPath} has an unusual color label (bt2020c, constant luminance), so its colors may come out wrong. Converting the file to standard HDR or SDR first is safe.`;
   if (warnings.includes(message)) return;
   warnings.push(message);
   console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
