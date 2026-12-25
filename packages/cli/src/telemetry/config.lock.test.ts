@@ -188,6 +188,16 @@ describe("config writes across processes", () => {
     expect(onDisk.harnessUsageAllowed).toBeUndefined();
   });
 
+  it("deletes what was not sent yet when telemetry is turned off", async () => {
+    const { setTelemetryChoice } = await import("./config.js");
+    const { keepUnsent, unsentBatches } = await import("./unsentEvents.js");
+    keepUnsent("{}");
+    expect(setTelemetryChoice(true).ok).toBe(true);
+    expect(unsentBatches()).toHaveLength(1);
+    expect(setTelemetryChoice(false).ok).toBe(true);
+    expect(unsentBatches()).toEqual([]);
+  });
+
   it("never lets a copy read before `telemetry enable` take the yes back", async () => {
     const { readConfig, setTelemetryChoice, writeConfig } = await import("./config.js");
     const early = readConfig();

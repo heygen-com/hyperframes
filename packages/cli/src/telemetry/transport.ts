@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { Agent, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { POSTHOG_API_KEY } from "./posthogKey.js";
 import { readConfig } from "./config.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { hostAnswers } from "../utils/hostAnswers.js";
+import { keepUnsent, unsentBatches } from "./unsentEvents.js";
 
 // This is a public project API key — safe to embed in client-side code.
 // It only allows writing events, not reading data.
@@ -180,13 +181,13 @@ async function postWithFetch(body: string, signal: AbortSignal): Promise<void> {
  * Fire-and-forget flush for use in the `exit` event handler.
  * Spawns a detached child process that sends the HTTP request independently,
  * so the parent process exits immediately without waiting. On Windows no
- * child is started, and what sendWhileRunning() could not send in time is lost.
+ * child is started: what is still queued goes into a file for the next command to send.
  */
 export function flushSync(): void {
   const payload = buildPayload(eventQueue);
   if (payload == null) return;
   eventQueue = [];
-  if (process.platform === "win32") return;
+  if (process.platform === "win32") return keepUnsent(payload);
 
   // The batch rides in a file, not the command line: Windows caps a command line at 32,767 chars
   // and a render's batch is larger, so the spawn threw and every event was lost.
@@ -216,7 +217,7 @@ let sendSoon: (() => void) | undefined;
 
 /**
  * On Windows no process outlives the command, so its events go out while it runs. The answer ends that:
- * it gives the last request END_WAIT_MS, then drops it.
+ * it gives the last request END_WAIT_MS, then leaves the rest to flushSync().
  */
 export function sendWhileRunning(): () => Promise<void> {
   if (process.platform !== "win32") return async () => {};
@@ -247,12 +248,21 @@ async function sendAll(signal: AbortSignal, agent: Agent | false = false): Promi
   if (fetchGoesThroughEnvProxy()) return;
   if (!(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
   try {
-    for (let batch = eventQueue.slice(); batch.length > 0; batch = eventQueue.slice()) {
-      await post(buildPayload(batch)!, signal, agent);
-      forget(batch);
+    await sendQueue(signal, agent);
+    for (const file of unsentBatches()) {
+      await post(readFileSync(file, "utf8"), signal, agent);
+      rmSync(file, { force: true });
+      await sendQueue(signal, agent);
     }
   } catch {
     // expected: stopped at the end of the command, or no answer; the next event tries again
+  }
+}
+
+async function sendQueue(signal: AbortSignal, agent: Agent | false): Promise<void> {
+  for (let batch = eventQueue.slice(); batch.length > 0; batch = eventQueue.slice()) {
+    await post(buildPayload(batch)!, signal, agent);
+    forget(batch);
   }
 }
 

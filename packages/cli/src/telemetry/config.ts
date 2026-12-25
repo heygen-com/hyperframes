@@ -9,6 +9,7 @@ import { telemetryRuntimeOverride } from "./policy.js";
 import { isAttendedTerminal } from "../utils/attendedTerminal.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
 import { hyperframesConfigDir, seededConfigFile } from "../utils/configDir.js";
+import { dropUnsent } from "./unsentEvents.js";
 
 // ---------------------------------------------------------------------------
 // Config directory: ~/.hyperframes/
@@ -1037,6 +1038,7 @@ export function harnessUsageAnswer(harness: UsageHarness): boolean | undefined {
 
 /** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
 export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
+  if (!enabled) dropUnsent();
   try {
     return withConfigLock(() =>
       persistConfig({

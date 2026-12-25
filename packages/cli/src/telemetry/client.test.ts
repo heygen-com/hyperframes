@@ -1,5 +1,13 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -334,9 +342,11 @@ describe("telemetry queue delivery", () => {
       Object.assign(posts, { bodies: [], answers: true, agents: [] });
       proxy.set = false;
     });
+    const unsent = join(home, "unsent-events");
     afterEach(async () => {
       await stop();
       flushSync();
+      rmSync(unsent, { recursive: true, force: true });
     });
     const sentCommands = () =>
       posts.bodies.flatMap((body) =>
@@ -375,7 +385,7 @@ describe("telemetry queue delivery", () => {
       expect(sentCommands()).toEqual(["check", "result"]);
     });
 
-    it("starts no process at the end and drops what was not out in time", async () => {
+    it("starts no process at the end and lets the next command send what was not out in time", async () => {
       posts.answers = false;
       trackEvent("cli_command", { command: "check" });
       stop = sendWhileRunning();
@@ -385,12 +395,46 @@ describe("telemetry queue delivery", () => {
       expect(Date.now() - asked).toBeLessThan(1_500);
       flushSync();
       expect(spawnMock).not.toHaveBeenCalled();
-      expect(readdirSync(home)).toEqual([]);
+      expect(readdirSync(unsent)).toHaveLength(1);
 
       posts.answers = true;
+      trackEvent("cli_command", { command: "next" });
       stop = sendWhileRunning();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(posts.bodies).toHaveLength(1);
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "next", "check"]));
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([]));
+      const ids = posts.bodies.map((body) => JSON.parse(body).batch[0].uuid);
+      expect(ids[2]).toBe(ids[0]);
+    });
+
+    it("keeps the result of a command that ends at once, without its own end", async () => {
+      posts.answers = false;
+      trackEvent("cli_command", { command: "login" });
+      stop = sendWhileRunning();
+      trackEvent("cli_command_result", { command: "result" });
+      flushSync();
+      const [file] = readdirSync(unsent);
+      expect(readFileSync(join(unsent, file!), "utf8")).toContain("cli_command_result");
+    });
+
+    it("keeps a batch whose request got no answer", async () => {
+      mkdirSync(unsent);
+      writeFileSync(join(unsent, "1-a.json"), '{"batch":[]}');
+      posts.answers = false;
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
+      await stop();
+      expect(readdirSync(unsent)).toEqual(["1-a.json"]);
+    });
+
+    it("leaves the 20 newest batches on a machine that never gets through", () => {
+      mkdirSync(unsent);
+      for (let i = 10; i < 35; i++) writeFileSync(join(unsent, `${i}-a.json`), "{}");
+      trackEvent("cli_command", { command: "check" });
+      flushSync();
+      const left = readdirSync(unsent).sort();
+      expect(left).toHaveLength(20);
+      expect(left).toContain("34-a.json");
+      expect(left).not.toContain("15-a.json");
     });
 
     it("tries again with the next event after a failed request", async () => {
