@@ -6,11 +6,11 @@ import { shownFile } from "./withoutFileNames.js";
 export class SourceFilesError extends Error {
   readonly projectPaths: readonly string[];
 
-  constructor(said: string, projectPaths: readonly string[]) {
+  constructor(said: string, projectPaths: readonly string[], ownerPaths = projectPaths) {
     const shown = projectPaths.map(shownFile);
     super(`${said}: ${shown.join(", ")}`);
     this.projectPaths = shown;
-    withOwnerPaths(this, projectPaths);
+    withOwnerPaths(this, ownerPaths);
   }
 }
 
@@ -18,8 +18,8 @@ export class SourceFileChangedError extends SourceFilesError {
   readonly code = "SOURCE_FILE_CHANGED";
   readonly retryable = false;
 
-  constructor(projectPaths: readonly string[]) {
-    super("source file changed during the render", projectPaths);
+  constructor(projectPaths: readonly string[], ownerPaths = projectPaths) {
+    super("source file changed during the render", projectPaths, ownerPaths);
     this.name = "SourceFileChangedError";
   }
 }

@@ -65,6 +65,7 @@ import {
 import {
   PLAN_V2_INTEGRITY_UNRECOVERABLE,
   PlanV2IntegrityError,
+  isPlanProjectFile,
   planProjectPath,
 } from "./planV2Errors.js";
 import { planV2BlobPath } from "./planV2Layout.js";
@@ -1196,7 +1197,10 @@ function verifyMaterializedArtifact(
   linkedMedia: LinkedMedia,
 ): void {
   const path = join(planDir, ...artifact.path.split("/"));
-  if (isLinkedMediaPath(artifact.path)) linkedMedia.record(path, planProjectPath(artifact.path));
+  if (isLinkedMediaPath(artifact.path)) {
+    const owned = isPlanProjectFile(artifact.path);
+    linkedMedia.record(path, planProjectPath(artifact.path), owned);
+  }
   if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
     throw new PlanV2IntegrityError(
       `materialized artifact missing or truncated: ${shownFile(artifact.path)}`,
