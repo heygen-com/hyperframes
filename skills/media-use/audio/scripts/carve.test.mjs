@@ -441,6 +441,46 @@ test("a composition whose media are files in its folder still carves", () =>
     assert.match(readFileSync(join(dir, "index.html"), "utf8"), /data-fx-chain=/);
   }));
 
+test("a trimmed or sped-up voice is carved where it plays, not where its file speaks", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 8, 1000).status, 0);
+    const silentThenSpeech = join(dir, "narration.wav");
+    const made = spawnSync(
+      "ffmpeg",
+      ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=1000:duration=2"].concat([
+        "-af",
+        "adelay=4000",
+        silentThenSpeech,
+      ]),
+      { encoding: "utf8" },
+    );
+    assert.equal(made.status, 0, made.stderr);
+    const carvedSpan = (attrs) => {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<audio id="music-bed" src="bed.wav" data-start="0"></audio>\n` +
+          `<audio id="narration" src="narration.wav" data-start="1" ${attrs}></audio>\n`,
+      );
+      const run = runCarve(dir);
+      assert.equal(run.status, 0, run.stderr);
+      const written = readFileSync(join(dir, "index.html"), "utf8");
+      const automation = written.match(/data-automation="([^"]*)"/)[1].replaceAll("&quot;", '"');
+      // The last lane is the bed's level, which recovers slowly on purpose.
+      const deep = JSON.parse(automation)
+        .lanes.slice(0, -1)
+        .flatMap((lane) => lane.points)
+        .filter((point) => point.v < -9);
+      return [Math.min(...deep.map((p) => p.t)), Math.max(...deep.map((p) => p.t))];
+    };
+    const assertSpan = ([from, to], start, end) => {
+      assert.ok(Math.abs(from - start) < 0.3, `carve starts at ${from}, speech at ${start}`);
+      assert.ok(Math.abs(to - end) < 0.5, `carve ends at ${to}, speech at ${end}`);
+    };
+    assertSpan(carvedSpan('data-media-start="4" data-duration="2"'), 1, 3);
+    assertSpan(carvedSpan('data-media-start="4" data-duration="1"'), 1, 2);
+    assertSpan(carvedSpan('data-media-start="4" data-duration="1" data-playback-rate="2"'), 1, 2);
+  }));
+
 // fails without the fix: main() read the composition with readFileSync, which follows a link at the name.
 test("a link at the composition name stops the carve before anything is read or written", () =>
   inTempDir((dir) => {
