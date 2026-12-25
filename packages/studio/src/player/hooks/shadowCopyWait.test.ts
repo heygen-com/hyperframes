@@ -15,17 +15,31 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
   it.each([
     ["none for a still playhead", null, paused(5, false), null],
     ["those on screen where a paused playhead went", null, paused(5), false],
-    ["those due soon while the film plays", null, playing(5), "due"],
     ["none once a paused playhead stood still", wait(false), paused(5), null],
-    ["none while the film is within what the wait covered", wait("due"), playing(5.9), null],
-    ["every one when the film ran past it", wait("due"), playing(6.1), true],
-    ["every one when the film went back", wait("due"), playing(4), true],
     ["every one when the paused playhead moved again", wait(false), paused(9), true],
+    ["none after every one", wait(true, true), paused(30), null],
+    ["those due soon while the film plays", null, playing(5), "due"],
+    ["then the picture where the film is now", wait("due"), playing(5.9), false],
+    ["and none after that", wait(false, true), playing(6.1), null],
+    ["those due soon again when the film ran past them", wait("due"), playing(6.1), "due"],
+    ["those due soon again when the film went back", wait("due"), playing(4), "due"],
+    ["the picture on screen when it ran past them twice", wait("due", true), playing(9), false],
     ["those due soon when play started meanwhile", wait(false), playing(5), "due"],
     ["those on screen when play stopped elsewhere", wait("due"), paused(9), false],
-    ["every one on the third", wait("due", true), paused(9), true],
-    ["none after every one", wait(true, true), playing(30), null],
   ])("%s", (_name, last, now, expected) => {
     expect(nextCopyWait(last, now)).toBe(expected);
+  });
+
+  it("ends after a few waits, whatever the film does meanwhile", () => {
+    const nows = [paused(1), paused(9), playing(2), playing(5), playing(9)];
+    const longest = (last: CopyWait | null, depth: number): number =>
+      Math.max(
+        ...nows.map((now) => {
+          const copies = nextCopyWait(last, now);
+          if (copies === null || depth > 9) return depth;
+          return longest({ ...wait(copies, last !== null), time: now.time }, depth + 1);
+        }),
+      );
+    expect(longest(null, 0)).toBeLessThanOrEqual(5);
   });
 });
