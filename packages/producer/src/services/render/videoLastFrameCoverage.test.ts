@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveConfig, type VideoElement } from "@hyperframes/engine";
@@ -16,37 +16,57 @@ describe.skipIf(!HAS_FFMPEG)("a clip that starts as the film ends", () => {
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-last-frame-"));
     const source = ["-f", "lavfi", "-i", "color=red:s=64x36:r=30:d=3"];
-    const made = spawnSync("ffmpeg", ["-v", "error", ...source, join(dir, "clip.mp4")]);
-    if (made.status !== 0) throw new Error(String(made.stderr));
+    const pq =
+      "-pix_fmt yuv420p10le -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc";
+    for (const [name, colours] of [
+      ["clip.mp4", []],
+      ["hdr.mp4", pq.split(" ")],
+    ] as const) {
+      const made = spawnSync("ffmpeg", ["-v", "error", ...source, ...colours, join(dir, name)]);
+      if (made.status !== 0) throw new Error(String(made.stderr));
+    }
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  /** A 9 s slot from `start`, extracted by the render's own stage. */
-  async function render(start: number, fps: { num: number; den: number }) {
-    const compiledDir = join(dir, `compiled-${start}-${fps.num}`);
-    mkdirSync(compiledDir);
-    const last: VideoElement = {
-      id: "last",
-      src: "clip.mp4",
-      start,
-      end: start + 9,
-      mediaStart: 0,
-      loop: false,
-      hasAudio: false,
-    };
+  const clip = (id: string, src: string, start: number): VideoElement => {
+    return { id, src, start, end: start + 9, mediaStart: 0, loop: false, hasAudio: false };
+  };
+
+  /** 9 s slots, extracted by the render's own stage. */
+  async function extract(
+    videos: VideoElement[],
+    fps: { num: number; den: number },
+    hdrMode: "auto" | "force-sdr",
+  ) {
+    const compiledDir = mkdtempSync(join(dir, "compiled-"));
     const size = { width: 64, height: 36 };
-    const composition = { duration: FILM_SECONDS, ...size, videos: [last], audios: [], images: [] };
-    const { extractionResult } = await runExtractVideosStage({
+    const composition = { duration: FILM_SECONDS, ...size, videos, audios: [], images: [] };
+    const { extractionResult, nativeHdrVideoIds } = await runExtractVideosStage({
       projectDir: dir,
       compiledDir,
-      job: createRenderJob({ fps, quality: "standard", hdrMode: "force-sdr" }),
+      job: createRenderJob({ fps, quality: "standard", hdrMode }),
       cfg: resolveConfig({}),
       composition,
       abortSignal: undefined,
       assertNotAborted: () => {},
     });
-    return { composition, extracted: extractionResult?.extracted ?? [] };
+    return { composition, extracted: extractionResult?.extracted ?? [], nativeHdrVideoIds };
   }
+  const render = (start: number, fps: { num: number; den: number }) =>
+    extract([clip("last", "clip.mp4", start)], fps, "force-sdr");
+
+  // fails without the fix: the HDR clip nobody sees turned the other clip's frames into HDR, in an SDR film.
+  it("does not change the colours of the clips the film shows", async () => {
+    const firstPicture = async (videos: VideoElement[]) => {
+      const { extracted, nativeHdrVideoIds } = await extract(videos, { num: 30, den: 1 }, "auto");
+      expect(extracted.map(({ videoId }) => videoId)).toEqual(["shown"]);
+      expect([...nativeHdrVideoIds]).toEqual([]);
+      return readFileSync(extracted[0]!.framePaths.get(0)!);
+    };
+    const alone = await firstPicture([clip("shown", "clip.mp4", 0)]);
+    const beside = [clip("shown", "clip.mp4", 0), clip("last", "hdr.mp4", 5.99)];
+    expect((await firstPicture(beside)).equals(alone)).toBe(true);
+  });
 
   for (const [name, fps] of [
     ["30", { num: 30, den: 1 }],

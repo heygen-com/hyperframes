@@ -470,8 +470,10 @@ export async function runExtractVideosStage(
     ? undefined
     : mediaAssetRoots(projectDir, compiledDir);
   const extractionPolicy = resolveVideoExtractionPolicy();
+  const fps = resolveRenderFpsConfig(job.config.fps).value;
+  // Before any colour is read: a clip the film never shows must not decide the film's colours.
   composition.videos = composition.videos.filter(
-    (video) => !isVideoPastTimelineEnd(video, composition.duration),
+    (video) => !isVideoPastTimelineEnd(video, composition.duration, fps),
   );
 
   let frameLookup: FrameLookupTable | null = null;
@@ -633,8 +635,6 @@ export async function runExtractVideosStage(
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
     logShortenedVideoDurations(extractionResult, log);
     warnOfGuessedColours(extractionResult, job);
-    const unseen = new Set(extractionResult.videoIdsWithoutOutputFrames);
-    composition.videos = composition.videos.filter((video) => !unseen.has(video.id));
 
     await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
@@ -645,11 +645,7 @@ export async function runExtractVideosStage(
     });
 
     if (extractionResult.extracted.length > 0) {
-      frameLookup = createFrameLookupTable(
-        composition.videos,
-        extractionResult.extracted,
-        resolveRenderFpsConfig(job.config.fps).value,
-      );
+      frameLookup = createFrameLookupTable(composition.videos, extractionResult.extracted, fps);
     }
     ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,
