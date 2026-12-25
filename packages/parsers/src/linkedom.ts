@@ -364,7 +364,7 @@ function settleHeadAndBody(document: Document): void {
   head.append(...forHead.slice(headAt + 1));
   const body = writtenBody ?? document.createElement("body");
   body.prepend(...forBody);
-  if (!writtenHead) html.prepend(head);
+  if (html.firstElementChild !== head) html.prepend(head);
   if (!writtenBody) head.after(body);
 }
 

@@ -135,6 +135,11 @@ describe("@hyperframes/parsers/linkedom", () => {
         `<!DOCTYPE html><meta charset="utf-8"><html lang="en"><head><title>t</title></head><body>${ROOT}</body></html>`,
         page('<meta charset="utf-8"><title>t</title>', `<body>${ROOT}</body>`, '<html lang="en">'),
       ],
+      [
+        "a head after the body",
+        `<!DOCTYPE html><html><body>${ROOT}</body><head><title>t</title></head></html>`,
+        page("<title>t</title>", `<body>${ROOT}</body>`),
+      ],
       ["nothing but text", "<!DOCTYPE html>text", page("", "<body>text</body>")],
       ["nothing at all", "<!DOCTYPE html>", page("", "<body></body>")],
     ])("%s", (_name, source, expected) => {
