@@ -184,6 +184,21 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
       ),
     ],
     [
+      "a parked sound whose hidden group is parked one deeper",
+      page(
+        root(
+          `<template><template><hf-audio-group id="g" data-hidden></hf-audio-group></template><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template>`,
+        ),
+      ),
+    ],
+    [
+      "a sound parked in a scene with its hidden group one deeper",
+      page(root(host())),
+      scene(
+        `<template><template><hf-audio-group id="g" data-hidden></hf-audio-group></template><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template>`,
+      ),
+    ],
+    [
       "a sound in a scene's hidden group",
       page(root(host())),
       scene(
