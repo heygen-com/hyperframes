@@ -29,6 +29,7 @@ import {
   mirrorGlobalSkills,
   skillInstallFolders,
 } from "../utils/skillsMirror.js";
+import { ensureSkillsRepoMirror, publishedSkillNames } from "../utils/skillsRepoMirror.js";
 import { invalidateSkillsCache } from "../utils/skillsUpdateCheck.js";
 import { trackSkillsInstallSkipped } from "../telemetry/events.js";
 import type { Example } from "./_examples.js";
@@ -176,11 +177,16 @@ function skillSelectionArgs(selection: SkillSelection): string[] {
 // Pinned: a bare `npx skills` runs whatever upstream published last.
 const SKILLS_CLI = "skills@1.5.13";
 
-function runSkillsAdd(source: string, selection: SkillSelection): Promise<void> {
+// `localRepo` is the sparse skills mirror, already at the ref to install.
+function runSkillsAdd(
+  source: string,
+  selection: SkillSelection,
+  localRepo?: string,
+): Promise<void> {
   return spawnNpx([
     SKILLS_CLI,
     "add",
-    source,
+    localRepo ?? source,
     ...skillSelectionArgs(selection),
     ...globalInstallArgsTail(),
   ]);
@@ -203,10 +209,11 @@ const SOURCES = [{ name: "HyperFrames", url: "https://github.com/heygen-com/hype
 // ~/.claude/skills, which is shared with the user's other Claude skills (gstack,
 // personal, company). No-op when nothing is attributed or the global store is
 // absent, so it's safe to run unconditionally after any install. Best-effort: a
-// mirror failure must not fail the install.
-function mirrorToInstalledAgents(): void {
+// mirror failure must not fail the install. `also` carries what this run
+// installed: a local-mirror install leaves no `owner/repo` provenance to find.
+function mirrorToInstalledAgents(also: readonly string[] = []): void {
   try {
-    const names = hyperframesSkillNames({ scope: "global" });
+    const names = [...new Set([...hyperframesSkillNames({ scope: "global" }), ...also])];
     if (names.length === 0) return;
     const { mirrored, skipped } = mirrorGlobalSkills({ skills: names });
     const n = mirrored.length;
@@ -325,29 +332,46 @@ async function installSkills(
   if (safeSelection === null || !skillsToolingReady(opts.strict ?? false)) return "done";
   if (!(await approvedToInstall(safeSelection, opts.confirm))) return "declined";
 
-  await addFromSources(safeSelection, opts);
-  mirrorToInstalledAgents();
+  mirrorToInstalledAgents(await addFromSources(safeSelection, opts));
   return "done";
 }
 
 async function addFromSources(
   selection: SkillSelection,
-  { ref, strict }: { ref: string; strict?: boolean },
-): Promise<void> {
+  opts: { ref: string; strict?: boolean },
+): Promise<string[]> {
+  const justInstalled: string[] = selection === "*" ? [] : [...selection];
+  for (const source of SOURCES) {
+    const published = await installSourceSkills(source, selection, opts);
+    if (selection === "*") justInstalled.push(...published);
+  }
+  return justInstalled;
+}
+
+async function installSourceSkills(
+  source: (typeof SOURCES)[number],
+  safeSelection: SkillSelection,
+  opts: { strict?: boolean; ref: string },
+): Promise<string[]> {
+  const { ref } = opts;
+  diag.notice();
+  diag.notice(c.bold(`Installing ${source.name} skills...`));
+  diag.notice();
+  const mirror = ensureSkillsRepoMirror({ url: source.url, ref });
   // stderr (via diag): installSkills runs on the `skills update --json` path before
   // its JSON envelope is written to stdout — progress here must not corrupt it.
-  for (const source of SOURCES) {
-    diag.notice();
-    diag.notice(c.bold(`Installing ${source.name} skills...`));
-    diag.notice();
-    try {
-      await runSkillsAdd(ref === "main" ? source.url : `${source.url}#${ref}`, selection);
-    } catch (err) {
-      if (strict) throw err instanceof Error ? err : new Error(String(err));
-      // warn, not notice: this is a non-fatal skip after a caught install error.
-      diag.warn(c.dim(`${source.name} skills skipped`));
-    }
+  try {
+    await runSkillsAdd(
+      ref === "main" ? source.url : `${source.url}#${ref}`,
+      safeSelection,
+      mirror?.dir,
+    );
+  } catch (err) {
+    if (opts.strict) throw err instanceof Error ? err : new Error(String(err));
+    // warn, not notice: this is a non-fatal skip after a caught install error.
+    diag.warn(c.dim(`${source.name} skills skipped`));
   }
+  return publishedSkillNames(mirror?.dir);
 }
 
 // ── targeted install engine ───────────────────────────────────────────────────────────────────
