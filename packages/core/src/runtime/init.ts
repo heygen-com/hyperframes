@@ -1661,6 +1661,13 @@ export function initSandboxRuntimeModular(): void {
     invalidateCompositionTimingCaches();
   };
 
+  const invalidateOnDefaultRate = ({ target }: Event) => {
+    if (!isMediaElement(target) || lengthIsAuthored(target)) return;
+    const kept = mediaClipIndex?.clips.find(({ el }) => el === target);
+    if (kept && kept.playbackRate !== readElementPlaybackRate(target))
+      invalidateCompositionTimingCaches();
+  };
+
   const withoutOwnTimingRecords = (el: Element, write: () => void) => {
     const pending = compositionTimingObserver?.takeRecords() ?? [];
     write();
@@ -1690,6 +1697,7 @@ export function initSandboxRuntimeModular(): void {
     for (const eventType of COMPOSITION_TIMING_MEDIA_EVENTS) {
       document.addEventListener(eventType, invalidateOnMediaTimingEvent, true);
     }
+    document.addEventListener("ratechange", invalidateOnDefaultRate, true);
     runtimeCleanupCallbacks.push(() => {
       compositionTimingObserver?.disconnect();
       compositionTimingObserver = null;
@@ -1697,6 +1705,7 @@ export function initSandboxRuntimeModular(): void {
       for (const eventType of COMPOSITION_TIMING_MEDIA_EVENTS) {
         document.removeEventListener(eventType, invalidateOnMediaTimingEvent, true);
       }
+      document.removeEventListener("ratechange", invalidateOnDefaultRate, true);
     });
   };
   rootCompositionCacheReady = true;
@@ -4191,6 +4200,11 @@ export function initSandboxRuntimeModular(): void {
     return mediaClipIndex;
   };
 
+  const clipWindows = (revision?: number): RuntimeMediaClip[] =>
+    renderCaptureSeekStarted
+      ? buildRuntimeMediaCache().mediaClips
+      : resolveMediaClipIndex(revision).clips;
+
   /** Clips whose `endpoint` lies in [lo, hi], via binary search on the sorted
    *  array. Inclusive at both ends: over-visiting is free, under-visiting is a
    *  clip left playing. */
@@ -5748,18 +5762,22 @@ export function initSandboxRuntimeModular(): void {
 
   const previewVideoClipsAt = (time: number) =>
     withTimingResolver(() => {
-      const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
-      const visibleAt = timedVisibilityAt();
+      const revision = readCompositionTimingRevision();
+      const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0, revision);
+      const visibleAt = timedVisibilityAt(revision);
       const root = resolveRootCompositionElement();
-      return (transportMovableClips(buildRuntimeMediaCache().mediaClips) ?? []).filter(
+      const onScreen = (clip: RuntimeMediaClip) =>
+        isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration);
+      const shown = (transportMovableClips(clipWindows(revision)) ?? []).filter(
         (clip) =>
           isVideoElement(clip.el) &&
+          onScreen(clip) &&
           !(clip.el.readyState >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
           (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
-          isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );
+      return buildRuntimeMediaCache(shown.map(({ el }) => el)).mediaClips.filter(onScreen);
     });
 
   previewSeek = createPreviewSeek({
@@ -5817,9 +5835,7 @@ export function initSandboxRuntimeModular(): void {
     videosToHold: () => {
       pausedPictures.beginSeek();
       return withTimingResolver(() =>
-        (transportMovableClips(buildRuntimeMediaCache().mediaClips) ?? [])
-          .map(({ el }) => el)
-          .filter(isVideoElement),
+        (transportMovableClips(clipWindows()) ?? []).map(({ el }) => el).filter(isVideoElement),
       );
     },
     scenesReadyAt: (time) =>
@@ -5913,7 +5929,7 @@ export function initSandboxRuntimeModular(): void {
     bufferingFor = [];
     pauseTimelineIfPossible(state.capturedTimeline);
     runAdapters("pause");
-    const clips = withTimingResolver(() => buildRuntimeMediaCache().mediaClips);
+    const clips = withTimingResolver(() => clipWindows());
     for (const { el } of transportMovableClips(clips) ?? []) {
       if (!el.paused) el.pause();
     }
@@ -5948,7 +5964,7 @@ export function initSandboxRuntimeModular(): void {
         const landed = previewSeek?.handoff(nativePlayTime);
         if (landed) {
           bufferingFor = withTimingResolver(() =>
-            (transportMovableClips(buildRuntimeMediaCache().mediaClips) ?? []).map(({ el }) => el),
+            (transportMovableClips(clipWindows()) ?? []).map(({ el }) => el),
           );
           postState(true);
           void landed.then(() => {
