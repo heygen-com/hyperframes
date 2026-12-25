@@ -1661,12 +1661,11 @@ export function initSandboxRuntimeModular(): void {
     invalidateCompositionTimingCaches();
   };
 
-  const seenDefaultRates = new WeakMap<HTMLMediaElement, number>();
   const invalidateOnDefaultRate = ({ target }: Event) => {
-    if (!isMediaElement(target) || target.hasAttribute("data-playback-rate")) return;
-    if (seenDefaultRates.get(target) === target.defaultPlaybackRate) return;
-    seenDefaultRates.set(target, target.defaultPlaybackRate);
-    invalidateCompositionTimingCaches();
+    if (!isMediaElement(target) || lengthIsAuthored(target)) return;
+    const kept = mediaClipIndex?.clips.find(({ el }) => el === target);
+    if (kept && kept.playbackRate !== readElementPlaybackRate(target))
+      invalidateCompositionTimingCaches();
   };
 
   const withoutOwnTimingRecords = (el: Element, write: () => void) => {
