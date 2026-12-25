@@ -181,6 +181,69 @@ export const stepPaths = (entry: HistoryEntry): string[] => [
   ...new Set([...entry.files.map((file) => file.path), ...Object.keys(entry.keptInPlace ?? {})]),
 ];
 
+const WRITTEN_AS_TEXT = /\.(html|css|js|mjs|cjs|ts|tsx|jsx|json|jsonl|md|txt|srt|vtt)$/i;
+
+/** From outside and no text an agent writes: a person put it there, so no step adds it. */
+const isPutIn = (who: HistoryWho, file: HistoryFileChange): boolean =>
+  who.kind === "outside" && file.before === null && !WRITTEN_AS_TEXT.test(file.path);
+
+export const isOnlyPutIn = ({ who, files }: Pick<HistoryEntry, "who" | "files">): boolean =>
+  files.length > 0 && files.every((file) => isPutIn(who, file));
+
+export function pathsPutIn(entries: readonly HistoryEntry[]): Set<string> {
+  const paths = new Set<string>();
+  for (const entry of entries) {
+    if (entry.undoes || entry.restoredTo) continue;
+    for (const file of entry.files)
+      if (isPutIn(entry.who, file)) paths.add(file.path);
+      else if (file.before === null) paths.delete(file.path);
+  }
+  return paths;
+}
+
+/** Whether `entry` undid `step`, and not an undo; a step no longer kept is told by the entry's label. */
+export const isUndo = (entry: HistoryEntry, step: HistoryEntry | undefined): boolean =>
+  entry.undoes !== undefined && (step ? !step.undoes : entry.label.startsWith("Undid: "));
+
+/** The step a chain of undos goes back to (undefined once folded away), and whether it is left undone. */
+export function undoneStep(
+  entry: HistoryEntry,
+  byId: ReadonlyMap<string, HistoryEntry>,
+): { step: HistoryEntry | undefined; isUndone: boolean } {
+  let isUndone = false;
+  let at = entry;
+  const seen = new Set<HistoryEntry>();
+  while (at.undoes !== undefined) {
+    const isDamagedLog = seen.has(at);
+    if (isDamagedLog) return { step: undefined, isUndone };
+    seen.add(at);
+    isUndone = !isUndone;
+    const step = byId.get(at.undoes);
+    if (!step) return { step, isUndone: at.label.startsWith("Undid: ") ? isUndone : !isUndone };
+    at = step;
+  }
+  return { step: at, isUndone };
+}
+
+/** Whether an undo, redo or restore in effect took out a file the folder does not hold: its only copy is here. */
+export function tookOnlyCopy(log: HistoryLog, among: (entry: HistoryEntry) => boolean): boolean {
+  const undone = undoneIds(log.entries);
+  const tookOut = log.entries.filter(
+    (entry) =>
+      among(entry) &&
+      !undone.has(entry.id) &&
+      (entry.restoredTo !== undefined || entry.undoes !== undefined),
+  );
+  if (!tookOut.length) return false;
+  const inFolder = new Set(manifestAt(log, log.entries.at(-1)!.id)?.values());
+  return tookOut.some(({ files }) =>
+    files.some(
+      ({ path, before, after }) =>
+        before !== null && !inFolder.has(before) && (after === null || !WRITTEN_AS_TEXT.test(path)),
+    ),
+  );
+}
+
 /**
  * What Cmd+Z (back) or Cmd+Shift+Z (forward) reverts for `mine`. Back: the newest change `mine` owns that is still
  * in effect. Forward: the newest of `mine`'s undos still in effect, while `mine` has made no change since.
@@ -193,7 +256,7 @@ export function stepTarget(
   const undone = undoneIds(entries);
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const owns = ownerOf(entries, byId, mine);
-  const newestFirst = [...entries].reverse();
+  const newestFirst = entries.filter((entry) => !isOnlyPutIn(entry)).reverse();
   if (direction === "back")
     return newestFirst.find((entry) => !entry.undoes && !undone.has(entry.id) && owns(entry));
   for (const entry of newestFirst) {
@@ -201,8 +264,7 @@ export function stepTarget(
       if (owns(entry)) return undefined;
       continue;
     }
-    const target = byId.get(entry.undoes);
-    if (mine(entry) && !undone.has(entry.id) && target && !target.undoes) return entry;
+    if (mine(entry) && !undone.has(entry.id) && isUndo(entry, byId.get(entry.undoes))) return entry;
   }
   return undefined;
 }
@@ -222,12 +284,13 @@ function ownerOf(
 }
 
 /**
- * Folds the oldest entry into the baseline unless it is pinned. ponytail: an old pin therefore holds everything
- * after it; per-point snapshots would lift that. Returns whether one was folded.
+ * Folds the oldest entry into the baseline unless it is pinned or holds an only copy; returns whether it did.
+ * ponytail: either therefore holds everything after it; per-point snapshots would lift that.
  */
 export function foldOldest(log: HistoryLog): boolean {
   const oldest = log.entries[0];
   if (!oldest || log.pins.has(oldest.id)) return false;
+  if (tookOnlyCopy(log, (entry) => entry === oldest || entry.undoes === oldest.id)) return false;
   applyEntry(log.baseline, oldest, "after");
   log.entries.shift();
   return true;

@@ -41,7 +41,7 @@ import {
   type FolderIdentity,
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
-import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { isMissingFolder, planStep, putBack, standingAt, writeStep } from "./stepWriter.js";
 import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes, type ProvenStat } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
@@ -57,6 +57,9 @@ import {
   referencedHashes,
   stepTarget,
   undoneIds,
+  undoneStep,
+  isOnlyPutIn,
+  pathsPutIn,
   stepPaths,
   writeLog,
   type HistoryEntry,
@@ -2370,6 +2373,49 @@ class Engine {
     await this.fileOwed();
   }
 
+  /** Put in from outside, so they stay, unless the step moves them or is the redo of one that deleted them. */
+  leftAsPutIn(target: ReadonlyMap<string, string | null>, undoes: string | undefined): string[] {
+    const putIn = pathsPutIn(this.log.entries);
+    for (const path of this.deletedByRedone(undoes)) putIn.delete(path);
+    const hashAt = (path: string) => this.tracked.get(path)?.hash ?? null;
+    const written = new Set([...target].flatMap(([path, to]) => (to !== hashAt(path) ? [to] : [])));
+    return [...target].flatMap(([path, to]) => {
+      const standing = hashAt(path);
+      return to === null && putIn.has(path) && standing !== null && !written.has(standing)
+        ? [path]
+        : [];
+    });
+  }
+
+  deletedByRedone(undoes: string | undefined): string[] {
+    const byId = new Map(this.log.entries.map((entry) => [entry.id, entry]));
+    const undo = undoes === undefined ? undefined : byId.get(undoes);
+    if (!undo) return [];
+    const { step, isUndone } = undoneStep(undo, byId);
+    if (!step || !isUndone || step.restoredTo !== undefined) return [];
+    return step.files.flatMap(({ path, after }) => (after === null ? [path] : []));
+  }
+
+  trackStep(changes: readonly HistoryFileChange[], group: Group, heard: typeof this.overwritten) {
+    const trackedBefore = new Map(changes.map(({ path }) => [path, this.tracked.get(path)]));
+    for (const { path, before, after } of changes) {
+      if (after !== null) this.tracked.set(path, { hash: after, stat: "" });
+      else {
+        this.tracked.delete(path);
+        this.forgetWritesBefore(path, null, heard.get(path));
+      }
+      addChange(group, path, before, after);
+    }
+    return trackedBefore;
+  }
+
+  /** A step is not owed like an edit: the caller can still put its files back. */
+  refuseIfOwed(entry: HistoryEntry | null): void {
+    if (!entry || !this.owed.includes(entry)) return;
+    this.owed = this.owed.filter((each) => each !== entry);
+    this.throwRefused();
+  }
+
   /** Writes `target` (path to hash, null deletes) as one entry of `who`'s. */
   async writeAs(
     who: HistoryWho,
@@ -2378,7 +2424,10 @@ class Engine {
     extra: Partial<HistoryEntry>,
   ): Promise<HistoryEntry | null> {
     this.assertWritable();
-    const { changes, named } = await planStep(this, target);
+    const putIn = this.leftAsPutIn(target, extra.undoes);
+    const planned = new Map([...target].filter(([path]) => !putIn.includes(path)));
+    const { changes, named } = await planStep(this, planned);
+    for (const path of putIn) named.add(path);
     const group = this.newGroup(who, label);
     const heard = new Map(this.overwritten);
     try {
@@ -2389,16 +2438,7 @@ class Engine {
       await this.commitOutside();
       throw error;
     }
-    const spelled = await this.asSpelledOnDisk(changes);
-    const trackedBefore = new Map(spelled.map(({ path }) => [path, this.tracked.get(path)]));
-    for (const { path, before, after } of spelled) {
-      if (after !== null) this.tracked.set(path, { hash: after, stat: "" });
-      else {
-        this.tracked.delete(path);
-        this.forgetWritesBefore(path, null, heard.get(path));
-      }
-      addChange(group, path, before, after);
-    }
+    const trackedBefore = this.trackStep(await this.asSpelledOnDisk(changes), group, heard);
     const leftInPlace = [...named].map((path) => [path, this.tracked.get(path)!.hash]);
     const kept = { ...extra.keptInPlace, ...Object.fromEntries(leftInPlace) };
     let entry: HistoryEntry | null;
@@ -2407,11 +2447,14 @@ class Engine {
         ...extra,
         ...(Object.keys(kept).length && { keptInPlace: kept }),
       });
+      this.refuseIfOwed(entry);
     } catch (error) {
       for (const [path, file] of trackedBefore) {
         if (file) this.tracked.set(path, file);
         else this.tracked.delete(path);
       }
+      const written = changes.map((change) => ({ change }));
+      await putBack(this, written);
       throw error;
     }
     await this.sweep(new Set(), Infinity, "all", "leave").catch((error) => {
@@ -2487,6 +2530,7 @@ class Engine {
       .map((open) => ({ filedEntryIds: open.parts ?? new Set<string>() }));
     const refusal = namedUndoRefusal(this.log.entries, id, openTurns);
     if (refusal) return { ok: false, reason: refusal };
+    if (isOnlyPutIn(this.entry(id))) return { ok: false, reason: "not_found" };
     try {
       const result = await this.undoNow(id, who);
       if (!result.ok) return { ok: false, reason: "conflict" };
@@ -2512,6 +2556,7 @@ class Engine {
         entry: await this.restoreNow(point, who, `Went back to before: ${entry.label}`),
       };
     }
+    if (isOnlyPutIn(entry)) return { ok: true, entry: null };
     const taken = steps.filter((step) => mode !== "keep-later-edits" || !changed.includes(step));
     const inPlace = taken.flatMap((step) =>
       step.to !== null && hashOf(step.path) === step.to ? [[step.path, step.to]] : [],
@@ -2571,7 +2616,11 @@ class Engine {
       this.claimed?.group,
     ].find(
       (group) =>
-        group && writes([...group.changes.keys(), ...(group.wentAheadOf ?? [])]) && mine(group.who),
+        group &&
+        writes([...group.changes.keys(), ...(group.wentAheadOf ?? [])]) &&
+        mine(group.who) &&
+        (group.wentAheadOf?.size ||
+          !isOnlyPutIn({ who: group.who, files: [...group.changes.values()] })),
     );
     if (pending) return direction === "back" ? this.pendingEntry(pending) : undefined;
     const everyone = this.options.undoScope === "everyone";

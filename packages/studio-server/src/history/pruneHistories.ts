@@ -16,6 +16,7 @@ import {
   readRecordOffThread,
   statOffThread,
 } from "./historyId.js";
+import { readLog, tookOnlyCopy } from "./historyLog.js";
 import {
   HistoryBusyError,
   readPlainFile,
@@ -197,6 +198,11 @@ async function recheckAndMoveAway(historyRoot: string, id: string, run: PruneRun
   return { projectDir, trash };
 }
 
+async function holdsNoOnlyCopy(home: string): Promise<boolean> {
+  const log = await readLog(join(home, "log.jsonl"), () => {});
+  return !log || !tookOnlyCopy(log, () => true);
+}
+
 /** The folder a history was recorded for, when that project is gone; null while it may still need its history. Its
  * folder is read off the thread: a project not opened in weeks may sit on a slow, cloud or unmounted disk. */
 async function abandonedProject(home: string, id: string, run: PruneRun): Promise<string | null> {
@@ -204,7 +210,7 @@ async function abandonedProject(home: string, id: string, run: PruneRun): Promis
   const dir = record?.dir;
   if (!record || typeof dir !== "string") return null;
   if (
-    !run.lowDisk &&
+    !(run.lowDisk && (await holdsNoOnlyCopy(home))) &&
     run.now - (await lastUsedOffThread(home)) < KEEP_GONE_PROJECT_HISTORY_MS &&
     !isSafePath(run.tempDir, dir)
   )
