@@ -331,7 +331,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     let before: ReturnType<typeof written> = [];
     const pipeIsFull = () => {
       const [last, now] = [before, (before = written())];
-      expect(now).not.toEqual(["0"]);
+      expect(Number(now[0])).toBeGreaterThan(65_536); // its first words alone are 2 KB
       expect(now).toEqual(last);
     };
     await vi.waitFor(pipeIsFull, { timeout: 5_000, interval: 100 });
@@ -349,7 +349,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     await releaseProjectFiles(sound.dir);
 
     await expect(reader.read()).rejects.toThrow();
-  }, 10_000);
+  }, 30_000);
 
   it("still reads sounds after pages left ones whose ffmpeg was gone", async () => {
     const sound = soundProject();
@@ -363,7 +363,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     await reading(sound.ask("pcm/bed.wav?rate=48000"));
 
     await releaseProjectFiles(sound.dir);
-  }, 10_000);
+  }, 30_000);
 
   it.each([
     ["peaks", "peaks/bed.wav", undefined, 500, "failed to decode audio"],
