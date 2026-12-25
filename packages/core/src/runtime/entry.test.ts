@@ -977,14 +977,32 @@ describe("runtime entry", () => {
     });
 
     it("a clip that came to rest before its cut still holds the later cut back", async () => {
-      const { now, later, arrives } = await playingWithALaterCut();
-      window.__player?.pause();
-      setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
-      now.dispatchEvent(new Event("suspend"));
-      later.preload = "none";
+      spyLoad();
+      inPlayerFrame("chrome");
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+      vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      const root = mountRoot();
+      window.__timelines = { main: pausedTimeline(60) };
+      const [first, long, later] = ["0", "10", "40"].map((start, i) => {
+        const clip = timed(root, "video", start);
+        clip.setAttribute("src", `/clip-${i}.mp4`);
+        clip.setAttribute("data-duration", ["10", "30", "2"][i]!);
+        return clip;
+      }) as [HTMLVideoElement, HTMLVideoElement, HTMLVideoElement];
+      const [firstArrives, longArrives] = [downloading(first), downloading(long)];
+      await evaluateRuntime();
+      setLoading(first, 4, HTMLMediaElement.NETWORK_LOADING);
       window.__player?.play();
-      arrives(10);
+      firstArrives(5);
+      setLoading(long, 4, HTMLMediaElement.NETWORK_IDLE);
+      longArrives(10);
+      long.dispatchEvent(new Event("suspend"));
       expect(armed(later)).toEqual([false]);
+      window.__player?.seek(10.1, { keepPlaying: true });
+      longArrives(10);
+      expect(armed(later)).toEqual([false]);
+      longArrives(30);
+      expect(armed(later)).toEqual([true]);
     });
 
     it("four seconds before its cut a later clip loads, whatever the one on screen still lacks", async () => {
