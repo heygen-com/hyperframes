@@ -351,7 +351,6 @@ const isPage = (document: Document) =>
 const isSettled = ({ children: [head, body] }: Element) =>
   head?.localName === "head" && body?.localName === "body";
 
-// Nothing stands in the wrong place, so the page keeps its line breaks where they are.
 const lacksOnlyTags = (html: Element, head: Element, body: Element) =>
   !(head.parentNode && body.parentNode) &&
   Array.from(head.childNodes).every(goesInHead) &&

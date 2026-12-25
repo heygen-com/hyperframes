@@ -847,8 +847,7 @@ function splitTweens(
   return split.skippedSelectors;
 }
 
-// linkedom answers `document.body` on a page without these tags by writing an empty one into the film.
-function bodyOrOutermost(el: Element): Element {
+function bodyOrOutermostWithoutWriting(el: Element): Element {
   let outer = el;
   while (outer.localName !== "body" && outer.parentElement) outer = outer.parentElement;
   return outer;
@@ -875,7 +874,7 @@ export function applySplit(
   const timed = plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy;
   retime(plan, timed);
   el.after(copy);
-  assignHfIds(bodyOrOutermost(el));
+  assignHfIds(bodyOrOutermostWithoutWriting(el));
   const names = { ids, hfIds: hfIdNames(pairs) };
   const startsAt = roundMs(plan.splitTime - plan.start);
   copyRules(document, names, { copy, timed, startsAt }, rewritten);
