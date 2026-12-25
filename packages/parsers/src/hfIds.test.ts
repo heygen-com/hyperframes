@@ -37,6 +37,11 @@ describe("an empty head and body an earlier save left inside the root", () => {
     expect(out).toContain(PAIR);
     expect(idOf(out, "p")).toMatch(/^hf-/);
   });
+
+  it("a body with content or attributes keeps getting one", () => {
+    const out = ensureHfIds('<!doctype html><div><body class="z"><i>1</i></body></div>');
+    expect(idOf(out, "div > body")).toMatch(/^hf-/);
+  });
 });
 
 describe("ensureHfIds fragment detection", () => {

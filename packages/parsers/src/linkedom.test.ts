@@ -160,6 +160,11 @@ describe("@hyperframes/parsers/linkedom", () => {
         `<style>a{}</style><html><body>${ROOT}</body></html>`,
         page("<style>a{}</style>", `<body>${ROOT}</body>`),
       ],
+      [
+        "a second head",
+        `<!DOCTYPE html><html><head><title>t</title></head><head><style>a{}</style></head><body>${ROOT}</body></html>`,
+        page("<title>t</title><style>a{}</style>", `<body>${ROOT}</body>`),
+      ],
       ["nothing but text", "<!DOCTYPE html>text", page("", "<body>text</body>")],
       ["nothing at all", "<!DOCTYPE html>", page("", "<body></body>")],
     ])("%s", (_name, source, expected) => {
@@ -177,6 +182,7 @@ describe("@hyperframes/parsers/linkedom", () => {
       ROOT,
       `<template>${ROOT}</template>`,
       "<svg><path /></svg>",
+      "<!DOCTYPE html><html><head></head><frameset><frame></frame></frameset></html>",
     ])("a whole page and a fragment stay as written: %j", (source) => {
       expect(parseHTML(source).document.toString()).toBe(source);
     });
