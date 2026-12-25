@@ -11,8 +11,7 @@ export const RENDER_FOLDERS = {
   injectedFrames: "__hyperframes_video_frames__",
   outsideFiles: "hf-ext",
 } as const;
-/** What a render reads a linked clip's sound from is named by the clip, with this after it. */
-const SOUND_OF_CLIP = / \(audio file\)$/;
+const LINKED_CLIP_SOUND_SUFFIX = / \(audio file\)$/;
 const renderFolders: ReadonlySet<string> = new Set(Object.values(RENDER_FOLDERS));
 
 /** The project path of a file the page's own server sent, or undefined: no other address, inline file or folder has one. */
@@ -39,11 +38,9 @@ export function withOwnerFiles<E extends Error>(
   );
 }
 
-/** The same, for an error from before the page opens, which has the files' project paths. A copy the render made has no owner. */
 export function withOwnerPaths<E extends Error>(error: E, paths: readonly string[]): E {
-  // At any depth: a render that writes inside the project keeps these folders below its own work folder.
   const owned = paths.filter((path) => !path.split("/").some((part) => renderFolders.has(part)));
-  const files = [...new Set(owned.map((path) => path.replace(SOUND_OF_CLIP, "")))].slice(
+  const files = [...new Set(owned.map((path) => path.replace(LINKED_CLIP_SOUND_SUFFIX, "")))].slice(
     0,
     MAX_FILES,
   );

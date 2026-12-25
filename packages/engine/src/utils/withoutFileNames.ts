@@ -40,22 +40,14 @@ export const urlsIn = (text: string): string[] =>
 export const pageText = (config: Partial<EngineConfig> | undefined, text: string): string =>
   (config?.fileNamesInErrors ?? DEFAULT_CONFIG.fileNamesInErrors) ? text : withoutFileNames(text);
 
-/**
- * Text from before the page opens as a message may show it: when this machine turned file names off, without addresses and
- * without `file`, the path or address it is about. Cut the text to a length after this, or half a name can be left.
- */
+/** Text from before the page opens, about `file`. Cut it to a length after this, or half a name can be left. */
 export function shownText(text: string, file?: string): string {
   if (fileNamesInErrorsFromEnv()) return text;
   return withoutFileNames(file ? text.replaceAll(file, () => shownFile(file)) : text);
 }
 
-/**
- * A file's path or address as a message from before the page opens may show it: only its extension when this machine turned
- * file names off. `index.html` stays, as every project has one.
- */
 export function shownFile(file: string): string {
   if (fileNamesInErrorsFromEnv() || file === "index.html") return file;
-  // All of it is the address: a page's author can leave a space or a quote in one.
   const site = /^(?:https?|file):\/\/[^/?#]*\/?/i.exec(file)?.[0] ?? "";
   const path = file.slice(site.length).replace(/[?#][^]*/, "");
   return site && !path ? site : `${site}…${SHOWN_END.exec(`/${path}`)?.[0] ?? ""}`;

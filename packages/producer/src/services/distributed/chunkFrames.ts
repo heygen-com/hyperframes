@@ -48,12 +48,11 @@ export type RenderChunkValidationCode =
 /** A malformed planDir or a worker that does not match the plan's fingerprint; adapters key retries off `code`. */
 export class RenderChunkValidationError extends Error {
   readonly code: RenderChunkValidationCode;
-  /** `path` is the plan's file the message is about. */
-  constructor(code: RenderChunkValidationCode, message: string, path?: string) {
+  constructor(code: RenderChunkValidationCode, message: string, planFile?: string) {
     super(message);
     this.name = "RenderChunkValidationError";
     this.code = code;
-    withPlanFile(this, path);
+    withPlanFile(this, planFile);
   }
 }
 

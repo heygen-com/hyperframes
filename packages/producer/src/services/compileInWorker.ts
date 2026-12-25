@@ -273,7 +273,6 @@ type SerializedError = {
   stack?: string;
   props: object;
   mismatch?: Pick<AssetMediaTypeMismatchError, "mismatches" | "files">;
-  /** Kept out of `props`: the error holds them where nothing prints them. */
   ownerFiles?: string[];
 };
 

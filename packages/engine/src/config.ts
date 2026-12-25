@@ -270,10 +270,9 @@ export interface EngineConfig {
 
   // ── Runtime ──────────────────────────────────────────────────────────
   /**
-   * Whether errors and log lines name the files behind them. When false they count them, or cut a name to its extension;
-   * `ownerFilesOf(error)` has their paths either way. Messages from before the page opens follow the env setting only. Not
-   * covered: names or relative paths the page prints without an address, files over the size limit, audio mix and video
-   * extraction errors, and the engine's own exported file server.
+   * Whether errors and log lines name files. When false they count them or keep the extension; `ownerFilesOf(error)` has the paths
+   * either way. Before the page opens, only the env setting counts. Not covered: names the page prints without an address, files
+   * over the size limit, audio mix and video extraction errors, and the engine's exported file server.
    *
    * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
    */
@@ -803,7 +802,6 @@ export function validateEngineConfigSnapshot(value: unknown): asserts value is E
   parseEngineConfigSnapshot(value);
 }
 
-/** This machine's own setting, for messages written where no config is at hand. */
 export function fileNamesInErrorsFromEnv(): boolean {
   const raw = process.env.PRODUCER_FILE_NAMES_IN_ERRORS?.trim().toLowerCase();
   return !(raw === "false" || raw === "off" || raw === "0");
