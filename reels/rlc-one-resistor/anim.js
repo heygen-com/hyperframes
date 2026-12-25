@@ -90,8 +90,8 @@
     });
   }
   // ---- card A rows: readout + knob (SA) / rule (AA)
-  const SAtop = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.25) : seg(t, T.rule1 + 0.05, T.rule1 + 0.4));
-  const AAtop = (t) => seg(t, T.ans, T.ans + 0.25) * (1 - seg(t, T.rule1, T.rule1 + 0.3));
+  const SAtop = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
+  const AAtop = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, p, a) {
     if (a <= 0.003) return;
     const col = colZ(20 * Math.pow(50, p)), kx = 140 + 800 * p, ky = 832;
@@ -122,7 +122,7 @@
   V.run((t) => {
     if (t >= DUR) t -= DUR;
     const R = Rof(t), p = pOf(t);
-    const kA = t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.25) : seg(t, T.rule1 + 0.05, T.rule1 + 0.4);
+    const kA = t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25);
     hook(t);
     circuit(t, 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2));
     rowTop(t, R, SAtop(t)); knob(t, p, kA); rule(t, AAtop(t));
