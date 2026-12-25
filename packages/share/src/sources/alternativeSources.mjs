@@ -25,14 +25,14 @@ function* mediaElements(document) {
   }
 }
 
-/** An export reads a media element's own src, else its first local source, and tries no other.
+/** An export reads a media element's own src, else its first source, and tries no other.
  * @param {Element} parent @param {WeakMap<Element,Alternatives>} members */
 function groupChildren(parent, members) {
   if (!["video", "audio"].includes(parent.localName)) return;
   const sources = [...parent.children].filter((child) => child.localName === "source");
   const exported = parent.getAttribute("src")?.trim()
     ? undefined
-    : sources.find((source) => !/^(?:https?:|$)/i.test(source.getAttribute("src") ?? ""));
+    : sources.find((source) => source.getAttribute("src"));
   for (const source of sources) members.set(source, { satisfied: source !== exported });
 }
 

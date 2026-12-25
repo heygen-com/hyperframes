@@ -149,14 +149,16 @@ for (const [name, markup, first, second] of [
 }
 
 test("of a media element's sources only the one an export reads is required", async () => {
-  const list = '<source src="https://cdn.example/a.mp4"><source src="b.webm"><source src="c.mp4">';
+  const remote = '<source src="https://cdn.example/a.mp4">';
+  const list = '<source><source src="b.webm"><source src="c.mp4">';
+  const missing = async (markup, there = {}) =>
+    sorted((await sourceGraph({ "index.html": page(markup), ...there }).deps()).missing);
   for (const tag of ["video", "audio"]) {
-    const missing = async (markup, there) =>
-      sorted((await sourceGraph({ "index.html": page(markup), ...there }).deps()).missing);
     const markup = `<${tag}>${list}</${tag}>`;
     assert.deepEqual(await missing(markup, { "c.mp4": "1" }), ["b.webm"]);
     assert.deepEqual(await missing(markup, { "b.webm": "1" }), []);
-    assert.deepEqual(await missing(`<${tag} src="own.mp4">${list}</${tag}>`, {}), ["own.mp4"]);
+    assert.deepEqual(await missing(`<${tag}>${remote}${list}</${tag}>`), []);
+    assert.deepEqual(await missing(`<${tag} src="own.mp4">${list}</${tag}>`), ["own.mp4"]);
     const all = { "b.webm": "1", "c.mp4": "1" };
     const { needed } = await sourceGraph({ "index.html": page(markup), ...all }).deps();
     assert.deepEqual(sorted(needed), ["b.webm", "c.mp4", "index.html"]);
