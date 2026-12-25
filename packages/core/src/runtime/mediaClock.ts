@@ -55,6 +55,23 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
   return true;
 }
 
+const soughtSinceItsLoad = new WeakSet<EventTarget>();
+const forgetItsSeek = ({ target }: Event) => soughtSinceItsLoad.delete(target!);
+const noteItsSeek = ({ target }: Event) => {
+  soughtSinceItsLoad.add(target!);
+  target!.addEventListener("emptied", forgetItsSeek, { once: true });
+};
+
+export const noteVideosSoughtAsTheyLoadUntil = (signal: AbortSignal, videos: EventTarget): void =>
+  videos.addEventListener("seeking", noteItsSeek, { signal, capture: true });
+
+export function seekOnceSoSafariKeepsThePicture({ target }: Pick<Event, "target">): void {
+  const el = target as HTMLMediaElement;
+  if (el.tagName !== "VIDEO" || !isWebKit() || el.seeking || soughtSinceItsLoad.has(el)) return;
+  if (!hasKeptSeek(el) && !freezesIfSoughtBeforeFirstPicture(el))
+    el.currentTime = mediaElementTime(el.currentTime);
+}
+
 function makeKeptSeek({ currentTarget }: Event): void {
   const el = currentTarget as HTMLMediaElement;
   if (freezesIfSoughtBeforeFirstPicture(el)) return;
