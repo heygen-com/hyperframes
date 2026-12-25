@@ -1728,7 +1728,7 @@ class Engine {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     this.markWentAhead(pending);
     const ofStep = whole || this.isStep(coalesceKey);
-    this.notTheSteps(ofStep, overwrote);
+    this.forgetSavesOthersClaim(ofStep, overwrote);
     const taken = await this.takeClaimed(who, paths, overwrote);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
@@ -1998,8 +1998,7 @@ class Engine {
     }
   }
 
-  /** Another edit's claim names the version its save replaced: that save is not the step's. */
-  notTheSteps(ofStep: boolean, overwrote: Readonly<Record<string, string>>): void {
+  forgetSavesOthersClaim(ofStep: boolean, overwrote: Readonly<Record<string, string>>): void {
     if (ofStep) return;
     for (const [path, version] of Object.entries(overwrote)) {
       const saves = [...(this.step?.saves ?? [])].filter(
