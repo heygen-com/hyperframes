@@ -146,6 +146,7 @@ import {
   failedToLoad,
   isUnplayable,
   mediaSourceTimeAt,
+  pictureTimeAt,
   primeMediaForLaterStarts,
   readElementPlaybackRate,
   readElementPlaybackStart,
@@ -5804,7 +5805,7 @@ export function initSandboxRuntimeModular(): void {
             {
               video: clip.el,
               source: clip.el.src || clip.el.currentSrc,
-              time: mediaSourceTimeAt(clip, time),
+              time: pictureTimeAt(clip, time),
               settled,
               ...(seekMode ? { seekMode } : {}),
               ...(maxWidth !== undefined ? { maxWidth } : {}),
@@ -5823,7 +5824,7 @@ export function initSandboxRuntimeModular(): void {
           const time = clock.now();
           const clip = previewVideoClipsAt(time).find(({ el }) => el === video);
           if (!clip) return true;
-          const expected = mediaSourceTimeAt(clip, time);
+          const expected = pictureTimeAt(clip, time);
           if (playing && corrected.has(video)) return true;
           if (Math.abs(video.currentTime - expected) < (playing ? 0.5 : 0.02)) return true;
           if (playing) corrected.add(video);
@@ -5853,7 +5854,7 @@ export function initSandboxRuntimeModular(): void {
       for (const clip of clips) {
         const { el } = clip;
         if (el.preload !== "auto") setRuntimePreload(el, "auto");
-        if (el.readyState === 1 && !el.seeking) seekMediaElement(el, mediaSourceTimeAt(clip, time));
+        if (el.readyState === 1 && !el.seeking) seekMediaElement(el, pictureTimeAt(clip, time));
       }
       syncRuntimeMedia({
         clips,

@@ -487,6 +487,17 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
   return target;
 }
 
+const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
+
+/** The source time whose picture a clip shows: a video at its end keeps the last one before the cut. */
+export function pictureTimeAt(clip: RuntimeMediaClip, timeSeconds: number): number {
+  const sourceTime = mediaSourceTimeAt(clip, timeSeconds);
+  const atItsEnd = timeSeconds >= clip.end || sameInstant(timeSeconds, clip.end);
+  return atItsEnd && !clip.loop && clip.el.tagName === "VIDEO"
+    ? Math.max(clip.mediaStart, sourceTime - JUST_BEFORE_OUT_POINT_SECONDS)
+    : sourceTime;
+}
+
 function prepareUpcomingMedia(
   clip: RuntimeMediaClip,
   time: number,
@@ -530,7 +541,6 @@ const heldAhead = new WeakSet<HTMLMediaElement>();
 // Where a browser reports presented frames, a video nearing its out-point is paused on the last
 // frame before it, so a cut shows every frame up to the out-point and none past it.
 const OUT_POINT_WATCH_SECONDS = 0.5;
-const JUST_BEFORE_OUT_POINT_SECONDS = 0.001;
 const outPointWatch = new WeakMap<HTMLMediaElement, number>();
 const heldAtOutPoint = new WeakMap<HTMLMediaElement, number>();
 const lastFrameBefore = new WeakMap<HTMLMediaElement, { outPoint: number; at: number }>();
@@ -716,10 +726,7 @@ export function syncRuntimeMedia(params: {
         params.canonicalFps ?? Number.NaN,
         params.getCompositionDuration(),
       );
-    const sourceTime = mediaSourceTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
-    const relTime = isTerminalVideo
-      ? Math.max(clip.mediaStart, sourceTime - JUST_BEFORE_OUT_POINT_SECONDS)
-      : sourceTime;
+    const relTime = pictureTimeAt(clip, params.timeSeconds - (params.clockAhead?.(el) ?? 0));
     const isHeldVideoTail =
       isTerminalVideo ||
       (isNonLoopVideo && clip.sourceDuration != null && relTime >= clip.sourceDuration && inWindow);
