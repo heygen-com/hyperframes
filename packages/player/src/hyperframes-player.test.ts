@@ -4891,6 +4891,37 @@ describe("HyperframesPlayer asset-ready gate", () => {
     }
   });
 
+  it("waits for a stalled opening clip only where play starts on it, as past a play range", async () => {
+    const waitAt = async (time: number, rangeEnd?: string) => {
+      const player = await createConnectedPlayer();
+      if (rangeEnd) player.setAttribute("range-end", rangeEnd);
+      const { doc, video } = createStalledVideoDoc();
+      video.setAttribute("data-start", "0");
+      video.setAttribute("data-duration", "2");
+      const defaultView = {
+        Element,
+        HTMLMediaElement,
+        __player: { getTime: () => time, getDuration: () => 10 },
+        requestAnimationFrame: (frame: FrameRequestCallback) =>
+          setTimeout(() => frame(performance.now()), 16),
+        cancelAnimationFrame: clearTimeout,
+      };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      player._waitForAssetsReady(doc);
+      return player;
+    };
+    const past = await waitAt(7, "6");
+    const within = await waitAt(5, "6");
+    const free = await waitAt(7);
+
+    await vi.waitFor(() => expect([within.assetsReady, free.assetsReady]).toEqual([true, true]), {
+      timeout: 4000,
+    });
+    expect(past.assetsReady).toBe(false);
+
+    for (const player of [past, within, free]) player.remove();
+  });
+
   it("fires painted only after the raised loader has faded out, not at assetsready", async () => {
     const player = await createConnectedPlayer();
     const { doc, video } = createStalledVideoDoc();

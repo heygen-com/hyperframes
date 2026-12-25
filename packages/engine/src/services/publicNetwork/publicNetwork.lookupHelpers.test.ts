@@ -34,7 +34,7 @@ describe("system lookup helpers", () => {
     vi.resetAllMocks();
     mocks.resolve4.mockRejectedValue(new Error("queryA ENOTFOUND"));
     mocks.execFile.mockImplementation((_file, args: string[], _options, ends: HelperEnds) => {
-      running.push({ host: args[2] ?? "", ends });
+      running.push({ host: args[1] ?? "", ends });
       return Object.assign(new EventEmitter(), { kill: vi.fn() });
     });
   });

@@ -732,6 +732,7 @@ export interface FileServerOptions {
   allowOutsideProjectAssets?: boolean;
   includeOutsideScripts?: boolean;
   onMissingFile?: (projectPath: string, destination: string | undefined) => void;
+  fileNamesInErrors?: boolean;
 }
 
 export interface FileServerHandle {
@@ -830,11 +831,19 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   const app = new Hono();
   app.onError(answerFailedRoute);
   const htmlCache = new Map<string, { key: string; html: string }>();
-  const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
+  const namesFiles = options.fileNamesInErrors !== false;
+  const warn = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
+  const warnLeftOut = (line: string) =>
+    warn(namesFiles ? line : "Left a project file out of the render");
   const outsidePolicy = { includeScripts: includeOutsideScripts };
   let listeningPort = -1;
 
-  const warnRefused = (line: string) => warnLeftOut(boundedPageText(line));
+  const warnRefused = (line: string) =>
+    warn(
+      boundedPageText(
+        namesFiles ? line : line.replace(/^Refused .*: /s, "Refused a project file: "),
+      ),
+    );
   refuseSignInReturns(app, warnRefused);
   answerPageLoadsFromOwnOriginOnly(app, warnRefused);
   app.use(async function loadEachFileOnlyAsItsNamedType(c, next) {
@@ -885,7 +894,8 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       if (font) return font;
       options.onMissingFile?.(relativePath.replace(/^\/+/, ""), c.req.header("sec-fetch-dest"));
       if (!/favicon\.ico$/i.test(requestPath)) {
-        console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(requestPath))}`);
+        const shown = namesFiles ? requestPath : "a project file";
+        console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(shown))}`);
       }
       return c.text("Not found", 404);
     }

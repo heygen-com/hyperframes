@@ -666,7 +666,7 @@ jobs:
       - name: Verify proxy verified input binding on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/proxyCacheKey.copy.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks

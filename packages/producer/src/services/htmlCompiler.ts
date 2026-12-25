@@ -140,8 +140,10 @@ import {
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
+  FfprobeInterruptedError,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  RENDER_FOLDERS,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -826,6 +828,7 @@ async function resolveMediaDuration(
   assetRoot?: string,
 ): Promise<{ duration: number | null; resolvedPath: string }> {
   let filePath = src;
+  let projectPath: string | null = null;
 
   if (isHttpUrl(src)) {
     const remoteDir = join(downloadDir, REMOTE_MEDIA_SUBDIR);
@@ -848,6 +851,7 @@ async function resolveMediaDuration(
     ) {
       return { duration: null, resolvedPath: filePath };
     }
+    projectPath = filePath;
     // ffprobe reads only the header of a remote source, so it is probed in place.
     filePath = urlByAbsentLocalPath?.get(filePath) ?? filePath;
     if (!isHttpUrl(filePath) && namesAnotherNetworkRoot(baseDir, filePath)) {
@@ -876,7 +880,8 @@ async function resolveMediaDuration(
     // it in a bare Error drops all four, flipping a user-input bug to
     // generic/system/retryable: it pages ops and re-runs the render. Pass it
     // through untouched.
-    if (error instanceof NotMediaPayloadError) return error;
+    if (error instanceof NotMediaPayloadError || error instanceof FfprobeInterruptedError)
+      return error;
     const originalMessage = error instanceof Error ? error.message : String(error);
     const safeSrc = redactTelemetryString(src);
     const wrapped = new Error(`${originalMessage} [src=${safeSrc}]`);
@@ -936,6 +941,7 @@ async function resolveMediaDuration(
     tagName === "video" ? "video" : "audio",
     outcome.profile,
     elementIdentity,
+    { path: projectPath, projectDir },
   );
   if (outcome.fileDuration === null) return { duration: null, resolvedPath: filePath };
   const duration = resolveNaturalMediaTimelineDurationFromValues(
@@ -2031,7 +2037,7 @@ export function collectExternalAssets(
   };
 }
 
-export const REMOTE_MEDIA_SUBDIR = "_remote_media";
+export const REMOTE_MEDIA_SUBDIR = RENDER_FOLDERS.remoteMedia;
 /**
  * Download a set of remote URLs in parallel into `remoteDir`, build the
  * `{ relPath → absPath }` asset map, and rewrite every occurrence of each

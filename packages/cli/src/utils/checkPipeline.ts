@@ -1789,9 +1789,12 @@ async function collectOverlaysBetweenSamples(
   options: CheckOptions,
   grid: SampleGrid,
   sampled: TextOverVideoCandidate[],
+  detectorLoads: () => Promise<boolean>,
 ): Promise<TextOverVideoCandidate[]> {
   const { overlays } = driver;
   if (!overlays || options.faces === false || options.at?.length || options.range) return [];
+  const detectorIsNeededAnyway = sampled.length > 0;
+  if (detectorIsNeededAnyway && !(await detectorLoads())) return [];
   const stretches = stretchesBetween(await overlays.clipEdgesIfVideo(), grid.duration);
   const middles = stretches
     .filter((stretch) => !grid.layoutSamples.some((time) => isClearIn(stretch, time)))
@@ -1952,15 +1955,21 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
+  const lookingForFaces = () => enter("analysis", "faces under text and graphics");
   collected.textOverVideo.push(
-    ...(await collectOverlaysBetweenSamples(analysing, options, grid, collected.textOverVideo)),
+    ...(await collectOverlaysBetweenSamples(
+      analysing,
+      options,
+      grid,
+      collected.textOverVideo,
+      async () => {
+        lookingForFaces();
+        const { faceDetectorLoads } = await import("./textOverFace.js");
+        return faceDetectorLoads(stop);
+      },
+    )),
   );
-  const overFace = await textOverFace(
-    collected,
-    options.faces !== false,
-    () => enter("analysis", "faces under text and graphics"),
-    stop,
-  );
+  const overFace = await textOverFace(collected, options.faces !== false, lookingForFaces, stop);
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
   const craft = craftEnabled(analysing, options)

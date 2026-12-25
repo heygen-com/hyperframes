@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   checkDisk,
   extractMajorVersion,
@@ -9,11 +9,14 @@ import {
   resolveRenderBrowser,
   runEnvironmentChecks,
 } from "./preflight.js";
+import { REFUSED_CHROME_ADVICE } from "@hyperframes/engine/chrome-startup";
 import * as manager from "./manager.js";
 import * as linuxDeps from "./linuxDeps.js";
 
 const runProcess = vi.hoisted(() => vi.fn());
 
+const fileVersion = vi.hoisted(() => vi.fn<(path: string) => Promise<number | undefined>>());
+vi.mock("../utils/windowsFileVersion.js", () => ({ windowsFileVersionMajor: fileVersion }));
 vi.mock("../utils/cancellableProcess.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils/cancellableProcess.js")>();
   return {
@@ -274,11 +277,10 @@ describe("runEnvironmentChecks", () => {
     });
 
     it("reads Chrome's version from the file, never from a `--version` run that exits 21", async () => {
+      fileVersion.mockResolvedValue(131);
       runProcess.mockImplementation((binaryPath: string, args: string[]) => {
         if (binaryPath === process.execPath && args[0] === "--version")
           throw Object.assign(new Error("exit 21"), { status: 21 });
-        if (binaryPath === "powershell.exe")
-          return Promise.resolve({ stdout: "131.0.6778.85\r\n", stderr: "" });
         return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
       });
 
@@ -291,13 +293,61 @@ describe("runEnvironmentChecks", () => {
         ok: true,
         versionMajor: 131,
       });
+      expect(runProcess).not.toHaveBeenCalledWith(
+        process.execPath,
+        ["--version"],
+        expect.anything(),
+      );
+    });
+
+    describe("with the pinned headless shell", () => {
+      let shell: string;
+      beforeEach(() => {
+        shell = join(mkdtempSync(join(tmpdir(), "hf-preflight-")), "chrome-headless-shell.exe");
+        writeFileSync(shell, "");
+        fileVersion.mockResolvedValue(158);
+      });
+      afterEach(() => rmSync(dirname(shell), { recursive: true, force: true }));
+
+      const chromeWhen = async (error: Error & { code?: string; status?: number }) => {
+        runProcess.mockImplementation((binaryPath: string) => {
+          if (binaryPath === shell) return Promise.reject(error);
+          return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
+        });
+        const result = await runEnvironmentChecks({ includeBrowser: true, browserPath: shell });
+        return result.outcomes.find((outcome) => outcome.name === "Chrome");
+      };
+
+      it.each(["EPERM", "EACCES", "UNKNOWN"])(
+        "says Chrome cannot start when Windows refuses it with %s, in the engine's words that callers match",
+        async (code) => {
+          const refused = Object.assign(new Error(`spawn ${code}`), { code });
+          expect(await chromeWhen(refused)).toMatchObject({
+            ok: false,
+            title: "Chrome cannot start",
+            detail: `Windows refused to start the browser at ${shell} (spawn ${code}).`,
+            hint: REFUSED_CHROME_ADVICE,
+          });
+        },
+      );
+
+      it("takes a start that times out as a start", async () => {
+        const slow = Object.assign(new Error("Process timed out after 60000 ms"), {
+          code: "ETIMEDOUT",
+          killed: true,
+        });
+        expect(await chromeWhen(slow)).toMatchObject({ ok: true, versionMajor: 158 });
+      });
+
+      it("takes a start that ends with an exit code as a start", async () => {
+        const exited = Object.assign(new Error("exit 21"), { status: 21 });
+        expect(await chromeWhen(exited)).toMatchObject({ ok: true, versionMajor: 158 });
+      });
     });
 
     it("still reports Chrome usable when its version cannot be read", async () => {
-      runProcess.mockImplementation((binaryPath: string) => {
-        if (binaryPath === "powershell.exe") throw new Error("powershell unavailable");
-        return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
-      });
+      fileVersion.mockResolvedValue(undefined);
+      runProcess.mockResolvedValue({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
 
       const result = await runEnvironmentChecks({
         includeBrowser: true,

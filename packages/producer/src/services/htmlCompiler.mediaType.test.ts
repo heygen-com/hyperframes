@@ -118,14 +118,11 @@ describe("compileForRender media-type ownership", () => {
     expect(sound?.end).toBeCloseTo(0.8, 1);
   });
 
-  it("does not silently drop a silent video authored as audio", async () => {
-    await expect(
-      compile('<audio id="voice" src="extensionless-video" data-start="0"></audio>'),
-    ).rejects.toMatchObject({
-      code: "ASSET_MEDIA_TYPE_MISMATCH",
-      owner: "user",
-      retryable: false,
-    });
+  it("does not silently drop a silent video authored as audio, but leaves it to the preflight", async () => {
+    const compiled = await compile(
+      '<audio id="voice" src="extensionless-video" data-start="0"></audio>',
+    );
+    expect(compiled.audios).toMatchObject([{ id: "voice", end: 0 }]);
   });
 
   it("reports sparse keyframes without asserting failed frame extraction", async () => {

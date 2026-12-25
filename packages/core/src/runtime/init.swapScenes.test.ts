@@ -1890,6 +1890,20 @@ describe("the preview's scene window", () => {
     }
   });
 
+  // fails without the fix: the last scene ended just before the film did, and was parked at its end.
+  it.each([3.99998, 3.985])(
+    "keeps a last scene from %s s that ends within the last frame",
+    async (start) => {
+      bootWindowed([S0, S1, { ...S2, start }], trackingRoot().root);
+      await tick();
+      await seekAndSettle(6);
+      for (let i = 0; i < 5; i++) await tick();
+      expect(window.__player?.getTime()).toBe(6);
+      expect(sceneHost("s2").textContent).toBe("two");
+      expect(parked()).not.toContain("s2");
+    },
+  );
+
   it("mounts the scene a seek lands in before the seek counts as done, then parks the far ones", async () => {
     const { root, children } = trackingRoot();
     bootWindowed([S0, S1, S2], root);

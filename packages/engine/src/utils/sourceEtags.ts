@@ -1,5 +1,6 @@
 // fallow-ignore-file unused-class-member
 import { AsyncLocalStorage } from "node:async_hooks";
+import { ReadRetryBudget } from "./droppedSourceRead.js";
 import { SourceFileChangedError } from "./sourceFileChanged.js";
 
 /** A linked source and the strong ETag every read of it must match. */
@@ -59,6 +60,7 @@ interface EtagScope {
   readonly sources: ReadonlyMap<string, SourceEtag>;
   /** Project paths by the HTTP status their reads were refused with. */
   readonly refused: Map<string, Set<string>>;
+  readonly retries: ReadRetryBudget;
 }
 
 const REFUSALS = new Map<string, new (paths: readonly string[]) => Error>([
@@ -88,7 +90,8 @@ export async function withSourceEtags<T>(
   const entries = new Map(sources.map((source) => [source.url, source]));
   let result: T;
   try {
-    result = await scope.run({ id: ++scopes, sources: entries, refused }, work);
+    const retries = new ReadRetryBudget();
+    result = await scope.run({ id: ++scopes, sources: entries, refused, retries }, work);
   } catch (error) {
     failIfRefused();
     throw error;
@@ -111,6 +114,12 @@ export function ifMatchArgs(input: string): string[] {
 function sourceEtagOf(input: string): string | undefined {
   return scope.getStore()?.sources.get(input)?.etag;
 }
+
+export function sourceRetryBudget(inputs: readonly string[]): ReadRetryBudget | undefined {
+  return inputs.some(sourceEtagOf) ? scope.getStore()?.retries : undefined;
+}
+
+export const sourceRetriesSpent = (): boolean => scope.getStore()?.retries.spent ?? false;
 
 /** Tells apart reads that must not share a result: a shared read reports its refusal to one scope only. */
 export function sourceVersionOf(input: string): string | undefined {

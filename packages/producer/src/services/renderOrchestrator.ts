@@ -87,6 +87,7 @@ import {
   type VideoFrameFormat,
   closeCaptureSession,
   createCaptureSession,
+  createStaticVerificationPage,
   initializeSession,
   type CaptureOptions,
   type CaptureVideoMetadataHint,
@@ -138,13 +139,16 @@ import {
   type MotionBlurOptions,
   type PageMotionBlurSummary,
   type ParallelCaptureHooks,
+  urlsIn,
+  withOwnerFiles,
 } from "@hyperframes/engine";
 import {
   referenceBackgroundResult,
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { join, dirname, resolve, extname } from "path";
+import { basename, join, dirname, resolve, extname } from "path";
+import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { link } from "node:fs/promises";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { totalmem } from "node:os";
@@ -181,6 +185,7 @@ import {
   captureActivity,
   type MemorySampler,
   reportExtractProgress,
+  reportFilmWalkProgress,
   updateJobStatus,
   audioWaitReporter,
   AUDIO_STAGE,
@@ -930,6 +935,9 @@ export class RenderQualityError extends Error {
     } else if (warnings.length > 0 && warnings.every((w) => w.details?.retryable === false)) {
       this.code = "RENDER_BLOCKED";
     }
+    const urls = warnings.flatMap((warning) => warning.details?.sources ?? []).flatMap(urlsIn);
+    const pageUrl = urls.find((url) => /^http:\/\/(?:localhost|127\.0\.0\.1):/.test(url));
+    withOwnerFiles(this, urls, pageUrl ? new URL(pageUrl).origin : "");
   }
 }
 
@@ -1482,6 +1490,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
+  /** Once every frame is drawn: how many of them are in `framesDir`. */
+  onFramesMoved?: (done: number, total: number) => void;
   /** Workers take frames round-robin so an in-order consumer (the overlapped encoder) is never starved. */
   interleaveFrames?: boolean;
   cfg: EngineConfig;
@@ -1566,6 +1576,8 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.frameExt,
         );
         const recorded = new Set<string>();
+        const moves: Promise<boolean>[] = [];
+        let capturing = true;
         try {
           const workerResults = await executeParallelCapture(
             options.serverUrl,
@@ -1575,7 +1587,18 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
             options.createBeforeCaptureHook,
             attemptSignal,
             (progress) => {
-              if (progress.landedFrame) recorded.add(resolve(progress.landedFrame.path));
+              if (progress.landedFrame) {
+                const { path } = progress.landedFrame;
+                recorded.add(resolve(path));
+                // drawElement reads its frames back to verify them; an abandoned worker's late frame is not wanted.
+                if (capturing && !options.cfg.useDrawElement)
+                  moves.push(
+                    renameWithRetryAsync(path, join(options.framesDir, basename(path))).then(
+                      () => true,
+                      () => false, // expected: the merge below moves what is still there, or fails on it
+                    ),
+                  );
+              }
               options.onProgress?.({
                 ...progress,
                 totalFrames: options.totalFrames,
@@ -1603,7 +1626,15 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           options.observedModes?.addPool(error);
           throw error;
         } finally {
-          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded);
+          capturing = false;
+          let inPlace = capturedBeforeBatch;
+          const allDrawn = inPlace + recorded.size >= options.totalFrames;
+          const countMoved = () => {
+            inPlace = Math.min(inPlace + 1, options.totalFrames);
+            if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
+          };
+          await Promise.all(moves.map(async (move) => (await move) && countMoved()));
+          await mergeWorkerFrames(attemptWorkDir, tasks, options.framesDir, recorded, countMoved);
         }
       }
 
@@ -3891,16 +3922,22 @@ async function executeRenderPipeline(input: {
       : probeResult.duration;
     captureTotalFrames = totalFrames;
     // Before the video layer may close the probe page; no box means full size, as before.
+    const measuredSession = probeSession;
     const shownBoxes =
-      largerThanCanvas.length > 0 && probeSession?.isInitialized
+      largerThanCanvas.length > 0 && measuredSession?.isInitialized
         ? await measureLocalShownBoxes(
-            probeSession.page,
+            () => createStaticVerificationPage(measuredSession),
             largerThanCanvas,
             job.config.fps,
             probeResult.duration,
             log,
+            (done, total) => {
+              assertNotAborted();
+              reportFilmWalkProgress(job, "boxes", done, total, onProgress);
+            },
           )
         : undefined;
+    assertNotAborted();
 
     perfStages.browserProbeMs = probeResult.browserProbeMs;
     perfStages.compileMs = Date.now() - stage1Start;
@@ -3996,16 +4033,17 @@ async function executeRenderPipeline(input: {
       if (failed || !probeSession) {
         log.info(`[Render] Video layer passthrough off: ${failed ?? "probe_page"}`);
       } else {
+        const planPage = await createStaticVerificationPage(probeSession);
         videoLayerPlan = await planVideoLayerPassthrough({
           videos: composition.videos,
           duration: probeResult.duration,
           fps: job.config.fps,
           canvas: { width, height },
-          page: probeSession.page,
+          page: planPage,
           projectDir,
           compiledDir: join(workDir, "compiled"),
           signal: executionSignal,
-        });
+        }).finally(() => planPage.close().catch(() => {}));
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
@@ -4248,6 +4286,7 @@ async function executeRenderPipeline(input: {
           preHeadScripts: [VIRTUAL_TIME_SHIM],
           fps: job.config.fps,
           captureOverrides: cfg.captureOverrides,
+          fileNamesInErrors: cfg.fileNamesInErrors,
           allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
           includeOutsideScripts: job.config.includeOutsideScripts,
         });
@@ -6137,6 +6176,8 @@ async function executeRenderPipeline(input: {
           capturePlan = replanAfterFailure(capturePlan, failure);
           syncCapturePlan();
           startFreshAttempt();
+          // Left on, the disk path would treat the screenshots as drawElement's and hold every frame back to the end.
+          if (capturePlan.forceScreenshot) cfg.useDrawElement = false;
           updateCaptureObservability({
             forceScreenshot: capturePlan.forceScreenshot,
             deSelfVerifyFallback,

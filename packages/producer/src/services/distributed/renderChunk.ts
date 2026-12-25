@@ -894,6 +894,7 @@ export async function renderChunk(
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
       captureOverrides: cfg.captureOverrides,
+      fileNamesInErrors: cfg.fileNamesInErrors,
       onMissingFile: missingFiles.note,
     });
 

@@ -83,6 +83,7 @@ import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   buildWeightedChunkSlices,
   planFrameWeights,
+  toneMappedMegapixelsPerFrame,
   withChunkCaptureCost,
 } from "./chunkWeights.js";
 import { runAudioStage } from "../render/stages/audioStage.js";
@@ -126,6 +127,7 @@ import {
   type PlanVideosJson,
   readFfmpegVersion,
   readProducerVersion,
+  serializePlanVideosJson,
 } from "./shared.js";
 import type { RenderRequestOptions } from "../../renderRequest.js";
 import { writeChunkAudioSlices } from "./chunkAudio.js";
@@ -501,12 +503,21 @@ export const MAX_PARALLEL_CHUNKS_CEILING = 256;
 // 10 GB Lambda, fixed cost included; heavier compositions cost more, hence the margin and overhead.
 const ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME = 0.11;
 const ESTIMATED_CHUNK_OVERHEAD_SECONDS = 60;
+// Twice the most a 4K frame cost on 6 CPUs, since a worker may be slower.
+const ESTIMATED_TONE_MAP_SECONDS_PER_MEGAPIXEL = 0.004;
 /** Share of the worker time limit a chunk's predicted time may use. */
 const WORKER_TIMEOUT_MARGIN = 0.75;
 
-/** Seconds one frame is priced at: the per-pixel estimate, or the measured cost when it is higher. */
-function estimateFrameSeconds(megapixels: number, measuredSecondsPerFrame = 0): number {
-  return Math.max(ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME * megapixels, measuredSecondsPerFrame);
+/** Seconds one frame is priced at: the per-pixel estimate or a higher measured cost, plus its HDR conversion. */
+function estimateFrameSeconds(
+  megapixels: number,
+  measuredSecondsPerFrame = 0,
+  toneMappedMegapixels = 0,
+): number {
+  return (
+    Math.max(ESTIMATED_SECONDS_PER_MEGAPIXEL_FRAME * megapixels, measuredSecondsPerFrame) +
+    ESTIMATED_TONE_MAP_SECONDS_PER_MEGAPIXEL * toneMappedMegapixels
+  );
 }
 
 /** Predicted seconds for one chunk of `frames` frames at `megapixels` output pixels per frame. */
@@ -590,6 +601,8 @@ export function resolveMaxParallelChunks(
   log: ProducerLogger = defaultLogger,
   /** Measured capture seconds per frame; frames are priced at it when it beats the estimate. */
   measuredSecondsPerFrame?: number,
+  /** Source megapixels converted from HDR per frame, on average: more chunks, but never a refusal. */
+  toneMappedMegapixels = 0,
 ): number {
   if (config.maxParallelChunks !== undefined) return config.maxParallelChunks;
   const { workerTimeoutSeconds, workerConcurrency } = config;
@@ -598,20 +611,28 @@ export function resolveMaxParallelChunks(
     MAX_PARALLEL_CHUNKS_CEILING,
   );
   if (!chunkSizingUsesFrameCost(config)) return wave;
-  const secondsPerFrame = estimateFrameSeconds(megapixels, measuredSecondsPerFrame);
+  const secondsPerFrame = estimateFrameSeconds(
+    megapixels,
+    measuredSecondsPerFrame,
+    toneMappedMegapixels,
+  );
   const minFramesPerChunk = Math.ceil(ESTIMATED_CHUNK_OVERHEAD_SECONDS / secondsPerFrame);
   const wide = Math.max(1, Math.min(wave, Math.floor(totalFrames / minFramesPerChunk)));
   if (workerTimeoutSeconds === undefined) return wide;
 
-  const maxFramesPerChunk = framesWithinWorkerTimeout(workerTimeoutSeconds, secondsPerFrame);
-  const needed = maxFramesPerChunk < 1 ? Infinity : Math.ceil(totalFrames / maxFramesPerChunk);
-  if (needed > MAX_PARALLEL_CHUNKS_CEILING) {
+  const chunksToFit = (frameSeconds: number) => {
+    const maxFramesPerChunk = framesWithinWorkerTimeout(workerTimeoutSeconds, frameSeconds);
+    return maxFramesPerChunk < 1 ? Infinity : Math.ceil(totalFrames / maxFramesPerChunk);
+  };
+  const captureSeconds = estimateFrameSeconds(megapixels, measuredSecondsPerFrame);
+  if (chunksToFit(captureSeconds) > MAX_PARALLEL_CHUNKS_CEILING) {
     const framesAtCeiling = Math.ceil(totalFrames / MAX_PARALLEL_CHUNKS_CEILING);
     throw new ChunkExceedsWorkerTimeoutError(
       Math.ceil(estimateChunkSeconds(framesAtCeiling, megapixels, measuredSecondsPerFrame)),
       workerTimeoutSeconds,
     );
   }
+  const needed = Math.min(chunksToFit(secondsPerFrame), MAX_PARALLEL_CHUNKS_CEILING);
   if (needed > wave) {
     log.warn(
       `[plan] ${needed} chunks are needed to keep each under the ${workerTimeoutSeconds} s ` +
@@ -1447,6 +1468,7 @@ async function compilePlanComposition(
   // ── Probe ──
   stageStarted = Date.now();
   const probeResult = await runProbeStage({
+    urlByAbsentLocalPath,
     onMissingFile: missingFiles.note,
     recordReferenceBackground: createReferenceBackgroundRecorder((result) =>
       Object.assign(job, result),
@@ -1787,7 +1809,7 @@ async function buildExecutionPlan(
   );
   writeFileSync(
     join(planDir, PLAN_VIDEOS_META_RELATIVE_PATH),
-    JSON.stringify(planVideosJson, null, 2),
+    serializePlanVideosJson(planVideosJson),
     "utf-8",
   );
 
@@ -1797,14 +1819,14 @@ async function buildExecutionPlan(
   const digests: PlanFileDigests = options.digests ?? new Map();
   const separateAudio = plansSeparateAudio(config, options);
   const chunksCarryAudio = !separateAudio && carriesChunkAudio(config, options);
-  const frameWeights = planFrameWeights({
+  const shown = {
     videos: planVideosJson.videos,
     extracted: planVideosJson.extracted,
     totalFrames,
     fps: config.fps,
-    width,
-    height,
-  });
+  };
+  const frameWeights = planFrameWeights({ ...shown, width, height });
+  const toneMappedMegapixels = toneMappedMegapixelsPerFrame(shown);
   stageStarted = Date.now();
   const [audioOutcome, overlapOutcome, frameCostOutcome] = await Promise.allSettled([
     separateAudio
@@ -1848,12 +1870,15 @@ async function buildExecutionPlan(
   }
   if (frameCostOutcome.value !== undefined) {
     log.info("[plan] measured frame cost", { secondsPerFrame: frameCostOutcome.value });
+  }
+  if (frameCostOutcome.value !== undefined || toneMappedMegapixels > 0) {
     maxParallel = resolveMaxParallelChunks(
       config,
       totalFrames,
       megapixels,
       log,
       frameCostOutcome.value,
+      toneMappedMegapixels,
     );
   }
   const { chunkCount, effectiveChunkSize } = resolveChunkPlan(
@@ -1871,7 +1896,7 @@ async function buildExecutionPlan(
     chunkSizingUsesFrameCost(config) && config.workerTimeoutSeconds !== undefined
       ? framesWithinWorkerTimeout(
           config.workerTimeoutSeconds,
-          estimateFrameSeconds(megapixels, frameCostOutcome.value),
+          estimateFrameSeconds(megapixels, frameCostOutcome.value, toneMappedMegapixels),
         )
       : undefined,
   );

@@ -247,9 +247,8 @@ only one group, so this is the way to put one effect across everything.
 - An unreadable master chain **fails the whole mix**: the render stops with an
   `audio_processing_failed` error under every strictness setting, and exports
   nothing. Preview plays dry with no message. `audio_attribute_unreadable` catches
-  a chain that is not JSON, has no `"version": 1` or no `nodes` array; an unknown
-  effect type still only shows up at render. Check a master chain in preview
-  before rendering.
+  it before the render: a chain that is not JSON, has no `"version": 1` or no
+  `nodes` array, or names an unknown effect type.
 
 ## Effect registry
 
@@ -555,11 +554,12 @@ Almost no static gate covers a mix. Five rules exist:
 
 | Rule | Reports |
 | --- | --- |
-| `audio_attribute_unreadable` | A `data-automation` or `data-fx-chain` the render cannot parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `target` or `points`, a node without `type`. The render fails on it, locally and in the cloud |
+| `audio_attribute_unreadable` | A `data-automation` or `data-fx-chain` the render cannot parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, a node whose `type` is missing or unknown. The render fails on it, locally and in the cloud; where the mix never reads it, as on a muted video or a hidden clip, it is only a warning |
 | `audio_carve_ungrouped_sources` | A carve naming two or more plain clip ids instead of a group |
 | `audio_volume_double_automation` | A `volume` lane on a track that also has a GSAP tween on `volume` — the lane wins, the tween is ignored |
 | `audio_volume_tween_overrides_gain` | An authored `data-volume` on a track whose `volume` is tweened — the tween's values are absolute and replace that gain rather than scaling it |
 | `media_invalid_data_volume` | A `data-volume` that is not a number or is outside 0 to 3.98 (+12 dB), which the runtime silently clamps, or plays at the number it starts with (`1` if none) |
 
-Nothing checks a lane's target or an effect's type and parameters. What enforces
-those is the render. Beyond that, a mix is verified by rendering and listening.
+Nothing checks an effect's parameters, or that the effect a lane aims at is on the
+clip: the render ignores such a lane. Beyond that, a mix is verified by rendering
+and listening.
