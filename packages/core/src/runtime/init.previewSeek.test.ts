@@ -353,6 +353,72 @@ it("holds overlapping same-clip seeks too, and repositions a reloaded source at 
   expect(main.time?.()).toBe(2);
 });
 
+describe("a clip that changes while a jump waits for its picture", () => {
+  async function changed(change: (video: HTMLVideoElement) => void) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const made = film();
+    let landed = false;
+    void Promise.resolve(window.__player!.seek(6)).then(() => (landed = true));
+    for (const { video } of made.next) change(video);
+    await tick();
+    return { ...made, landed: () => landed };
+  }
+  async function tick() {
+    await Promise.resolve();
+    const frames = vi.mocked(window.requestAnimationFrame).mock.calls.splice(0);
+    for (const [frame] of frames) frame(0);
+  }
+
+  it("moved: the jump seeks to its new place and lands there", async () => {
+    const { main, next, landed } = await changed((video) => (video.dataset.start = "4"));
+    for (const { video } of next) expect(video.currentTime).toBeCloseTo(2, 3);
+    expect(main.time?.()).toBe(0);
+    for (const video of next) video.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([landed(), main.time?.()]).toEqual([true, 6]);
+  });
+
+  it("trimmed away from under the needle: the jump lands without it", async () => {
+    const { main, landed } = await changed((video) => (video.dataset.duration = "0.5"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([landed(), main.time?.()]).toEqual([true, 6]);
+  });
+
+  it("moved while iPhone still seeks it: the jump lands at its new place once that seek is done", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile Safari/604.1",
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { main, next } = film();
+    for (const video of next) video.presentAt(0);
+    let landed = false;
+    void Promise.resolve(window.__player!.seek(6)).then(() => (landed = true));
+    expect(next.map(({ video }) => video.seeking)).toEqual([true, true]);
+    for (const { video } of next) video.dataset.start = "4";
+    await tick();
+    for (const video of next) video.land();
+    for (const { video } of next) expect(video.currentTime).toBeCloseTo(2, 3);
+    for (const video of next) video.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([landed, main.time?.()]).toEqual([true, 6]);
+  });
+
+  it("moved away and back over and over: the jump waits no longer than one that nobody disturbs", async () => {
+    const { next, landed } = await changed(() => {});
+    for (let i = 0; i < 32; i++) {
+      next[0]!.video.dataset.start = i % 2 ? "5" : "7";
+      await tick();
+      await vi.advanceTimersByTimeAsync(160);
+    }
+    expect(landed()).toBe(true);
+  });
+
+  it("another attribute changed: no second seek", async () => {
+    const { next } = await changed((video) => (video.dataset.volume = "0.5"));
+    expect(next.map(({ seeks }) => seeks.length)).toEqual([1, 1]);
+  });
+});
+
 it("holds a paused keepPlaying seek and normal seeks after a non-export renderSeek", async () => {
   const { main, old, next } = film();
   window.__player!.renderSeek(0.2);
