@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { pruneHistoryToGlobalCap } from "./globalHistoryCap.js";
 import { START, type HistoryEntry } from "./historyLog.js";
-import { openProjectHistory, readProjectHistory, type ProjectHistory } from "./projectHistory.js";
+import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
 import { pruneGoneProjectHistories } from "./pruneHistories.js";
 
 const PERSON = { kind: "person", name: "You" } as const;
@@ -45,27 +45,6 @@ const editPage = async (film: Film, history: ProjectHistory, text: string) => {
   await history.claim(PERSON, "Edited", ["index.html"]);
   await history.flush();
 };
-
-for (const whileOpen of [false, true])
-  test(`undo leaves files put in the folder while the history is ${whileOpen ? "open" : "closed"}, and takes the person's own edit`, async () => {
-    const film = project();
-    let history = await film.open();
-    onTestFinished(() => history.close());
-    await editPage(film, history, "two");
-    if (!whileOpen) await history.close();
-    film.putIn();
-    if (!whileOpen) history = await film.open();
-    await history.checkpoint();
-    expect(history.next("back", PERSON)?.label).toBe("Edited");
-    await history.step("back", PERSON);
-    expect(film.pageNow()).toBe("one");
-    expect(film.names()).toEqual(FOOTAGE);
-    expect(await history.step("back", PERSON)).toEqual({ ok: true, entry: null });
-    writeFileSync(film.at("later.mov"), bytes());
-    await history.step("forward", PERSON);
-    expect(film.pageNow()).toBe("two");
-    expect(film.names()).toEqual(FOOTAGE);
-  });
 
 test("the person's own deletion of a file put in by hand is undone and redone", async () => {
   const film = project();
@@ -155,32 +134,6 @@ test("over the budget, a going back that is undone and redone keeps the only cop
   expect(readFileSync(film.at("take.mp4"))).toEqual(take);
 });
 
-test("undoing the entry of files put in by hand itself changes nothing and files nothing", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  film.putIn();
-  await history.checkpoint();
-  const [put] = history.list();
-  expect(await history.undo(put.id, { who: PERSON })).toEqual({ ok: true, entry: null });
-  expect(film.names()).toEqual(FOOTAGE);
-  expect(history.list().map(({ id, undone }) => [id, undone])).toEqual([[put.id, false]]);
-});
-
-test("a page and footage that came together: undo takes the page's change alone, redo brings it back", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  film.page("another program's");
-  film.putIn();
-  expect((await history.step("back", PERSON)).ok).toBe(true);
-  expect(film.pageNow()).toBe("one");
-  expect(film.names()).toEqual(FOOTAGE);
-  expect((await history.step("forward", PERSON)).ok).toBe(true);
-  expect(film.pageNow()).toBe("another program's");
-  expect(film.names()).toEqual(FOOTAGE);
-});
-
 test("text put in from outside is still a step", async () => {
   const film = project();
   const history = await film.open();
@@ -191,52 +144,6 @@ test("text put in from outside is still a step", async () => {
   expect(files()).toEqual(["index.html", "words.srt"]);
   await history.step("back", PERSON);
   expect(files()).toEqual(["index.html"]);
-});
-
-test("going back to the start or to before an edit leaves footage put in since", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  film.putIn();
-  await history.checkpoint();
-  await editPage(film, history, "two");
-  await history.restore(START, PERSON);
-  expect(film.pageNow()).toBe("one");
-  expect(film.names()).toEqual(FOOTAGE);
-});
-
-test("a rename by hand is still taken back, and going back past it keeps the file", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  film.putIn();
-  await history.checkpoint();
-  await history.flush();
-  renameSync(film.at("take.mp4"), film.at("best take.mp4"));
-  await history.checkpoint();
-  expect((await history.step("back", PERSON)).ok).toBe(true);
-  expect(film.names()).toEqual(FOOTAGE);
-  await history.step("forward", PERSON);
-  expect(readdirSync(film.dir).includes("best take.mp4")).toBe(true);
-  await history.restore(START, PERSON);
-  expect(readdirSync(film.dir).includes("best take.mp4")).toBe(true);
-});
-
-test("a photo put in by hand and changed by an agent: undo takes the change back, the next one leaves the photo", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  const own = bytes();
-  writeFileSync(film.at("photo.jpg"), own);
-  await history.checkpoint();
-  await history.flush();
-  const turn = await history.beginWindow(AGENT, "Turn");
-  writeFileSync(film.at("photo.jpg"), bytes());
-  await turn.close();
-  for (const _press of [1, 2]) {
-    await history.step("back", PERSON);
-    expect(readFileSync(film.at("photo.jpg"))).toEqual(own);
-  }
 });
 
 /** The app's own import, claimed as the person's step. */
@@ -356,40 +263,6 @@ async function leftByAnOlderVersion(film: Film) {
   return { take, file, records, put };
 }
 
-test("a file an older version's undo took out comes back with redo, and the next undo leaves it", async () => {
-  const film = project();
-  const { take } = await leftByAnOlderVersion(film);
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  const redone = await history.step("forward", PERSON);
-  expect(readFileSync(film.at("take.mp4"))).toEqual(take);
-  const view = await readProjectHistory({ projectDir: film.dir, historyRoot: film.root });
-  expect(view.next("back", PERSON)?.label).toBe("Edited");
-  await history.step("back", PERSON);
-  expect(film.pageNow()).toBe("one");
-  expect(film.names()).toEqual(["take.mp4"]);
-  await history.undo(redone.entry.id, { who: PERSON });
-  expect(film.names()).toEqual(["take.mp4"]);
-});
-
-test("a file an older version took out, its step folded away since, still comes back with redo", async () => {
-  const film = project();
-  const { take, file, records, put } = await leftByAnOlderVersion(film);
-  const baseline = records.findLast(({ type }) => type === "baseline");
-  // Folded oldest first, as its clean-up does: the edit, then the footage's own step.
-  const folded = records.slice(0, records.indexOf(put) + 1).filter(({ entry }) => entry);
-  for (const { entry } of folded)
-    for (const { path, after } of entry.files) baseline.files[path] = after;
-  const left = records.filter((record) => record.entry && !folded.includes(record));
-  expect(left.length).toBe(1);
-  writeRecords(file, [baseline, ...left]);
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  expect(history.next("back", PERSON)).toBeUndefined();
-  expect((await history.step("forward", PERSON)).ok).toBe(true);
-  expect(readFileSync(film.at("take.mp4"))).toEqual(take);
-});
-
 test("a damaged log whose undos name each other opens, and keeps saving over the budget", async () => {
   const film = project();
   const { file, records } = await leftByAnOlderVersion(film);
@@ -457,37 +330,6 @@ test("over the budget, undoing a going back but keeping later edits keeps the co
   expect(stored.some((kept) => kept.equals(take))).toBe(true);
 });
 
-test("a copy of a picture made by hand stays when a step writes the picture's old bytes back", async () => {
-  const film = project();
-  const picture = bytes();
-  writeFileSync(film.at("logo.png"), picture);
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  writeFileSync(film.at("logo-old.png"), picture);
-  writeFileSync(film.at("logo.png"), bytes());
-  await history.step("back", PERSON);
-  expect(readFileSync(film.at("logo.png"))).toEqual(picture);
-  expect(readFileSync(film.at("logo-old.png"))).toEqual(picture);
-});
-
-test("a file put in by hand and renamed in the app stays when going back past both", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  writeFileSync(film.at("photo.jpg"), bytes());
-  await history.checkpoint();
-  await history.flush();
-  renameSync(film.at("photo.jpg"), film.at("take.mp4"));
-  await history.claim(PERSON, "Renamed", ["photo.jpg", "take.mp4"]);
-  await history.flush();
-  await history.step("back", PERSON);
-  expect(film.names()).toEqual(["photo.jpg"]);
-  await history.step("forward", PERSON);
-  expect(film.names()).toEqual(["take.mp4"]);
-  await history.restore(START, PERSON);
-  expect(film.names()).toEqual(["take.mp4"]);
-});
-
 test("a file put in by hand and deleted in the app is gone again when going back to after its deletion", async () => {
   const film = project();
   const history = await film.open();
@@ -508,11 +350,6 @@ test("a file put in by hand and deleted in the app is gone again when going back
   expect(film.names()).toEqual(["photo.jpg"]);
   await history.step("forward", PERSON);
   expect(film.names()).toEqual([]);
-  await history.restore(START, PERSON);
-  film.putIn();
-  await history.checkpoint();
-  await history.restore(removed!.id, PERSON);
-  expect(film.names()).toEqual(FOOTAGE);
 });
 
 for (const way of ["deleted in the app", "deleted outside", "renamed outside"])
@@ -547,23 +384,6 @@ for (const way of ["deleted in the app", "deleted outside", "renamed outside"])
     expect(film.names()).toEqual([]);
   });
 
-test("a file put in under the name of an import that was undone stays, and no redo is offered over it", async () => {
-  const film = project();
-  const history = await film.open();
-  onTestFinished(() => history.close());
-  await editPage(film, history, "two");
-  await importTake(film, history);
-  await history.step("back", PERSON);
-  const take = bytes();
-  writeFileSync(film.at("take.mp4"), take);
-  await history.checkpoint();
-  await history.flush();
-  expect(history.next("forward", PERSON)).toBeUndefined();
-  expect((await history.step("back", PERSON)).ok).toBe(true);
-  expect(film.pageNow()).toBe("one");
-  expect(readFileSync(film.at("take.mp4"))).toEqual(take);
-});
-
 for (const way of ["deleted in the app", "taken out by going back"])
   test(`over the budget, a file put in under the name of an import ${way} is kept through its undo and a reopen`, async () => {
     const film = project();
@@ -587,4 +407,26 @@ for (const way of ["deleted in the app", "taken out by going back"])
     onTestFinished(() => again.close());
     expect((await again.undo(undo.id, { who: PERSON })).ok).toBe(true);
     expect(readFileSync(film.at("take.mp4"))).toEqual(take);
+  });
+
+for (const way of ["back", "restore"] as const)
+  test(`over the budget, files put in by hand that ${way === "back" ? "an undo" : "a going back"} took out are kept and come back`, async () => {
+    const film = project();
+    const history = await film.open(1);
+    await editPage(film, history, "two");
+    film.putIn();
+    await history.checkpoint();
+    await history.flush();
+    const read = () => FOOTAGE.map((name) => readFileSync(film.at(name)));
+    const footage = read();
+    if (way === "back") await history.step("back", PERSON);
+    else await history.restore(START, PERSON);
+    expect(film.names()).toEqual([]);
+    const tookOut = history.list().at(-1)!.id;
+    for (const text of ["three", "four"]) await editPage(film, history, text);
+    await history.close();
+    const again = await film.open(1);
+    onTestFinished(() => again.close());
+    await again.undo(tookOut, { who: PERSON, mode: "just-this" });
+    expect(read()).toEqual(footage);
   });

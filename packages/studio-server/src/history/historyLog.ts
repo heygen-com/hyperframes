@@ -2,6 +2,8 @@ import { appendFileSync, constants, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import { retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { missingAsUndefined } from "../helpers/safePath.js";
 
 export interface HistoryWho {
   kind: "person" | "agent" | "outside";
@@ -71,17 +73,14 @@ function parseRecord(line: string): LogRecord | null {
   }
 }
 
-/** `onUnreadable` hears of a damaged line; a torn last line (a crash mid-append) is expected and dropped quietly. */
+/** Null only where no log exists: a held log rejects, since a caller would take "none" as leave to start or delete.
+ * `onUnreadable` hears of a damaged line; a torn last line (a crash mid-append) is expected and dropped quietly. */
 export async function readLog(
   file: string,
   onUnreadable: (line: number) => void,
 ): Promise<HistoryLog | null> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf-8");
-  } catch {
-    return null;
-  }
+  const text = await retryWindowsHold(() => readFile(file, "utf-8")).catch(missingAsUndefined);
+  if (text === undefined) return null;
   const log: HistoryLog = { baseline: new Map(), entries: [], pins: new Set() };
   const lines = text.split("\n");
   lines.forEach((line, index) => {
@@ -168,7 +167,7 @@ export function manifestAround(
 }
 
 /** Entries currently reverted: an undo that is itself in effect reverts its target. */
-export function undoneIds(entries: readonly Pick<HistoryEntry, "id" | "undoes">[]): Set<string> {
+export function undoneIds(entries: readonly HistoryEntry[]): Set<string> {
   const undone = new Set<string>();
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i]!;
@@ -183,106 +182,11 @@ export const stepPaths = (entry: HistoryEntry): string[] => [
 
 const WRITTEN_AS_TEXT = /\.(html|css|js|mjs|cjs|ts|tsx|jsx|json|jsonl|md|txt|srt|vtt)$/i;
 
-/** From outside and no text an agent writes: a person put it there, so no step adds it. */
-const isPutIn = (who: HistoryWho, file: HistoryFileChange): boolean =>
-  who.kind === "outside" && file.before === null && !WRITTEN_AS_TEXT.test(file.path);
-
-export type PutInEntry = Pick<HistoryEntry, "id" | "who" | "files" | "undoes" | "restoredTo">;
-
-/** Entries that only put in files under names no step in effect used before: nobody's step, so no undo takes them. */
-export function onlyPutIn(entries: readonly PutInEntry[]): Set<string> {
-  const undone = undoneIds(entries);
-  const used = new Set<string>();
-  const ids = new Set<string>();
-  for (const { id, who, files, undoes } of entries) {
-    if (files.length && files.every((file) => isPutIn(who, file) && !used.has(file.path)))
-      ids.add(id);
-    if (undoes || undone.has(id)) continue;
-    for (const { path } of files) used.add(path);
-  }
-  return ids;
-}
-
-export interface PutIn {
-  /** Which entry put it in or moved it here last. */
-  at: number;
-  movedFrom: readonly string[];
-}
-
-function putInBy(
-  { who, files }: HistoryEntry,
-  at: number,
-  file: HistoryFileChange,
-  known: ReadonlyMap<string, PutIn>,
-): PutIn | undefined {
-  const from = files.find((each) => each.after === null && each.before === file.after)?.path;
-  const source = from === undefined ? undefined : known.get(from);
-  if (!isPutIn(who, file) && !source) return undefined;
-  return { at, movedFrom: from === undefined ? [] : [from, ...(source?.movedFrom ?? [])] };
-}
-
-export function isNameUsedBefore(
-  entries: readonly HistoryEntry[],
-  at: number,
-  path: string,
-): boolean {
-  const undone = undoneIds(entries);
-  return entries
-    .slice(0, at)
-    .some(
-      ({ id, files, undoes }) => !undoes && !undone.has(id) && files.some((f) => f.path === path),
-    );
-}
-
-export function pathsPutIn(entries: readonly HistoryEntry[]): Map<string, PutIn> {
-  const paths = new Map<string, PutIn>();
-  const undone = undoneIds(entries);
-  const takenOut = new Set(
-    entries.flatMap(({ id, undoes, files }) =>
-      undoes && !undone.has(id) ? files.map(({ path }) => `${undoes} ${path}`) : [],
-    ),
-  );
-  for (const [at, entry] of entries.entries()) {
-    if (entry.undoes || entry.restoredTo) continue;
-    const isAdded = ({ path, before }: HistoryFileChange) =>
-      before === null && !takenOut.has(`${entry.id} ${path}`);
-    for (const file of entry.files.filter(isAdded)) {
-      const putIn = putInBy(entry, at, file, paths);
-      if (putIn) paths.set(file.path, putIn);
-      else paths.delete(file.path);
-    }
-  }
-  return paths;
-}
-
-export function isDeletedBetween(
-  entries: readonly HistoryEntry[],
-  path: string,
-  from: number,
-  to: number,
-): boolean {
-  const putIn = onlyPutIn(entries);
-  const steps = new Set(entries.map(({ id }) => id).filter((id) => !putIn.has(id)));
-  // Older versions' undo took out files that were nobody's step.
-  return entries
-    .slice(from + 1, to + 1)
-    .some(
-      ({ files, undoes, restoredTo }) =>
-        !restoredTo &&
-        (!undoes || steps.has(undoes)) &&
-        files.some((f) => f.path === path && f.after === null),
-    );
-}
-
 export function standingFiles(log: HistoryLog): Manifest {
   const manifest = new Map(log.baseline);
   for (const entry of log.entries) applyEntry(manifest, entry, "after");
   return manifest;
 }
-
-/** Whether `entry` undid `step`, and not an undo; a step no longer kept is told by the entry's label. */
-export const isUndo = (entry: HistoryEntry, step: HistoryEntry | undefined): boolean =>
-  entry.undoes !== undefined && (step ? !step.undoes : entry.label.startsWith("Undid: "));
 
 /** Whether an undo, redo or restore in effect took out a file the folder does not hold: its only copy is here. */
 export function tookOnlyCopy(log: HistoryLog, among: (entry: HistoryEntry) => boolean): boolean {
@@ -292,8 +196,7 @@ export function tookOnlyCopy(log: HistoryLog, among: (entry: HistoryEntry) => bo
   );
   if (!tookOut.length) return false;
   const inFolder = new Set(standingFiles(log).values());
-  // An undo that kept later edits brought back only the paths it wrote.
-  const isBack = (id: string, path: string, before: string) =>
+  const isWrittenBack = (id: string, path: string, before: string) =>
     log.entries.some(
       (entry) =>
         entry.undoes === id &&
@@ -306,21 +209,10 @@ export function tookOnlyCopy(log: HistoryLog, among: (entry: HistoryEntry) => bo
         before !== null &&
         !inFolder.has(before) &&
         (after === null || !WRITTEN_AS_TEXT.test(path)) &&
-        !(undone.has(id) && isBack(id, path, before)),
+        !(undone.has(id) && isWrittenBack(id, path, before)),
     ),
   );
 }
-
-export const isNameTakenSince = (
-  entries: readonly PutInEntry[],
-  entry: PutInEntry,
-  putIn: ReadonlySet<string>,
-): boolean => {
-  const names = new Set(entry.files.map(({ path }) => path));
-  return entries
-    .slice(entries.indexOf(entry) + 1)
-    .some(({ id, files }) => putIn.has(id) && files.some(({ path }) => names.has(path)));
-};
 
 /**
  * What Cmd+Z (back) or Cmd+Shift+Z (forward) reverts for `mine`. Back: the newest change `mine` owns that is still
@@ -334,16 +226,18 @@ export function stepTarget(
   const undone = undoneIds(entries);
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const owns = ownerOf(entries, byId, mine);
-  const putIn = onlyPutIn(entries);
-  const newestFirst = entries.filter((entry) => !putIn.has(entry.id)).reverse();
+  const newestFirst = [...entries].reverse();
   if (direction === "back")
     return newestFirst.find((entry) => !entry.undoes && !undone.has(entry.id) && owns(entry));
-  const newest = newestFirst.find((entry) =>
-    entry.undoes
-      ? mine(entry) && !undone.has(entry.id) && isUndo(entry, byId.get(entry.undoes))
-      : owns(entry),
-  );
-  return newest?.undoes && !isNameTakenSince(entries, newest, putIn) ? newest : undefined;
+  for (const entry of newestFirst) {
+    if (!entry.undoes) {
+      if (owns(entry)) return undefined;
+      continue;
+    }
+    const target = byId.get(entry.undoes);
+    if (mine(entry) && !undone.has(entry.id) && target && !target.undoes) return entry;
+  }
+  return undefined;
 }
 
 /** A change is yours to step over if you made it, or your redo is what brought it back. */

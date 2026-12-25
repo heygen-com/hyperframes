@@ -240,8 +240,7 @@ describe("openProjectHistory", () => {
       "b.png",
     ]);
     expect((await reopened.undo(outside!.id, { who: you })).ok).toBe(true);
-    // The picture was put in from outside, so no undo takes it out of the folder.
-    expect([has("b.png"), has(".media/manifest.jsonl")]).toEqual([true, false]);
+    expect([has("b.png"), has(".media/manifest.jsonl")]).toEqual([false, false]);
   });
 
   it("names media in adopting.json until its copy is recorded, so an exit mid-copy resumes it", async () => {

@@ -19,7 +19,6 @@ export { HistoryRefusedError, REFUSAL_REASONS, type RefusalReason } from "./hist
 export type { NamedUndoRefusal } from "./namedUndo.js";
 export { reclaimUncopiedBlobs, type ReclaimedHistory } from "./reclaimUncopied.js";
 export { isUncopiedMedia } from "./uncopied.js";
-export { isNameTakenSince, isUndo, onlyPutIn } from "./historyLog.js";
 export {
   HistoryBusyError,
   liveHolder,

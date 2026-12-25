@@ -33,8 +33,8 @@ const filesIn = (dir: string) =>
     .filter((file) => file.isFile())
     .map((file) => join(file.parentPath, file.name));
 
-/** One random order over a history that may keep a single byte. After every step: a file put in by hand that nobody
- * deleted is in the folder, and any other file nobody deleted is in the folder or in the history's store. */
+/** One random order over a history that may keep a single byte. After every step, any file nobody deleted is in the
+ * folder or in the history's store. */
 async function walkOrder(seed: number) {
   const random = numbers(seed);
   const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)]!;
@@ -51,28 +51,28 @@ async function walkOrder(seed: number) {
     });
   let history = await open();
   /** Every file nobody deleted, by its content. */
-  const owed = new Map<string, { name: string; byHand: boolean }>();
+  const owed = new Map<string, { name: string }>();
   const media = () => readdirSync(dir).filter((name) => name.endsWith(".mp4"));
-  const add = (step: number, byHand: boolean) => {
+  const add = (step: number) => {
     const name = `${step}.mp4`;
     const bytes = Buffer.from(`${seed} ${step} `.repeat(50));
     writeFileSync(join(dir, name), bytes);
-    owed.set(hashOf(bytes), { name, byHand });
+    owed.set(hashOf(bytes), { name });
     return name;
   };
   const ops: Record<(typeof OPS)[number], (step: number) => Promise<unknown>> = {
     async putIn(step) {
-      add(step, true);
+      add(step);
       await history.checkpoint();
     },
     async import(step) {
-      const name = add(step, false);
+      const name = add(step);
       await history.claim(PERSON, `Added ${name}`, [name]);
       await history.flush();
     },
     async agent(step) {
       const turn = await history.beginWindow(AGENT, "Turn");
-      add(step, false);
+      add(step);
       await turn.close();
     },
     async edit(step) {
@@ -113,11 +113,8 @@ async function walkOrder(seed: number) {
     const stored = new Set(
       gone.length ? filesIn(root).map((file) => hashOf(readFileSync(file))) : [],
     );
-    for (const [hash, { name, byHand }] of gone)
-      expect(
-        !byHand && stored.has(hash),
-        `seed ${seed}: ${name} is lost after ${said.join(" ")}`,
-      ).toBe(true);
+    for (const [hash, { name }] of gone)
+      expect(stored.has(hash), `seed ${seed}: ${name} is lost after ${said.join(" ")}`).toBe(true);
   }
   await history.close();
   for (const made of [dir, root]) rmSync(made, { recursive: true, force: true });
