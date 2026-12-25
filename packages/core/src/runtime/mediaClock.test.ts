@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mediaElementTime, seekMediaElement } from "./mediaClock";
 
 // Chrome stores currentTime as whole microseconds, truncated (WebMediaPlayerImpl::Seek -> base::Seconds), and its frame
@@ -62,6 +62,17 @@ describe("seekMediaElement", () => {
     };
     return { el, seeks, getsData };
   }
+
+  it("on iPhone makes a kept seek also when the page has redefined the video's readyState", () => {
+    const { el, seeks } = clip(IPHONE, 1);
+    const browsers = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
+    onTestFinished(() => browsers.mockRestore());
+    expect(seekMediaElement(el, 2)).toBe(false);
+    browsers.mockReturnValue(2);
+    el.dispatchEvent(new Event("loadeddata"));
+    expect(seeks).toEqual([mediaElementTime(2)]);
+    expect(seekMediaElement(el, 5)).toBe(true);
+  });
 
   it("on iPhone keeps only the latest seek until the video has a picture, then makes it once", () => {
     const { el, seeks, getsData } = clip(IPHONE, 1);
