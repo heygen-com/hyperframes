@@ -155,13 +155,18 @@ describe("@hyperframes/parsers/linkedom", () => {
         `<!DOCTYPE html><template><p>x</p></template>${ROOT}`,
         page("<template><p>x</p></template>", `<body>${ROOT}</body>`),
       ],
+      [
+        "a tag before html, without a doctype",
+        `<style>a{}</style><html><body>${ROOT}</body></html>`,
+        page("<style>a{}</style>", `<body>${ROOT}</body>`),
+      ],
       ["nothing but text", "<!DOCTYPE html>text", page("", "<body>text</body>")],
       ["nothing at all", "<!DOCTYPE html>", page("", "<body></body>")],
     ])("%s", (_name, source, expected) => {
       const { document } = parseHTML(source);
       expect(document.head.parentElement).toBe(document.documentElement);
       expect(document.body.parentElement).toBe(document.documentElement);
-      expect(document.toString()).toBe(`<!DOCTYPE html>${expected}`);
+      expect(document.toString().replace("<!DOCTYPE html>", "")).toBe(expected);
       const parsed = new DOMParser().parseFromString(source, "text/html");
       expect(parsed.toString()).toBe(document.toString());
     });

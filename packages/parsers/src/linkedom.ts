@@ -335,7 +335,6 @@ function moveInto(parent: Element, nodes: ChildNode[], before: ChildNode | null 
   for (const node of nodes) parent.insertBefore(node, before);
 }
 
-/** The page's <html>, with what stands before it at its start; without one, all but the doctype and first comments. */
 function pageElement(document: Document): Element {
   const [written] = childrenNamed(document, "html");
   const html = written ?? document.createElement("html");
@@ -348,7 +347,7 @@ function pageElement(document: Document): Element {
 }
 
 const isPage = (document: Document) =>
-  Boolean(document.doctype) || document.documentElement?.localName === "html";
+  Boolean(document.doctype) || childrenNamed(document, "html").length > 0;
 const isSettled = ({ children: [head, body] }: Element) =>
   head?.localName === "head" && body?.localName === "body";
 
