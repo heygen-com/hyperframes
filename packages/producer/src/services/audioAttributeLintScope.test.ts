@@ -168,6 +168,14 @@ describe("an unreadable audio attribute is an error wherever the export mixes it
       page(root(`${SOUND}<div data-composition-id="in" ${TIMED} ${BAD}></div>`)),
     ],
     [
+      "a parked scene with its hidden group",
+      page(
+        root(
+          `<template><hf-audio-group id="g" data-hidden></hf-audio-group><audio id="a" src="a.wav" data-audio-group="g" ${TIMED} ${BAD}></audio></template>`,
+        ),
+      ),
+    ],
+    [
       "a sound in a scene's hidden group",
       page(root(host())),
       scene(

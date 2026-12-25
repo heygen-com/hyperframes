@@ -113,7 +113,9 @@ function isInHiddenGroup(ctx: LintContext, tag: OpenTag): boolean {
       id &&
       at.name === "hf-audio-group" &&
       readDecodedAttr(at.raw, "id") === id &&
-      !ctx.tags.some((outer) => outer.name === "template" && holds(outer, at)),
+      !ctx.tags.some(
+        (outer) => outer.name === "template" && holds(outer, at) && !holds(outer, tag),
+      ),
   );
   return groups.length > 0 && groups.every((group) => hasAttrName(group.raw, "data-hidden"));
 }
