@@ -48,8 +48,8 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  *   | { status: "failed", reason: string, bytes?: number }} VersionOutcome */
 
 /** `onAdded`: a version went ready, with whether it carries files and whether it is the page's first from here.
- * `onAttempt`: the server is about to be asked for a version. `onOutcome`: how the run ended; also called for a failure
- * before any attempt, and not at all when the export is already up or still being checked.
+ * `onAttempt`: the server is about to be asked for a version, or about one it already has. `onOutcome`: how the run
+ * ended; also for a failure before any attempt, never when the export is already up or still being checked.
  * @typedef {{ onProgress?: (progress: ReviewExportProgress | null) => void, onUploaded?: () => Promise<void>,
  *   onAttempt?: () => void,
  *   onOutcome?: (outcome: VersionOutcome) => void,
@@ -698,7 +698,6 @@ async function run(r, report) {
     (await alreadyUploaded(r.client, id, state, source.body))
   )
     return null;
-  r.onAttempt();
   return sendVersion(r, report, source, id, state);
 }
 const noSource = async () => null;
@@ -779,6 +778,7 @@ async function sendVersion(r, report, source, id, state) {
     return local(sourceConflict);
   }
   if (pending.body === source.body) pending = await extendedPending(r, pending, id);
+  r.onAttempt();
   await writeState(r.projectPath, (state = { ...state, pending, failure: null }));
   try {
     const answer = await createdExport(r, id, pending, (next) =>
@@ -851,13 +851,36 @@ async function finishRun(r, state, pending, id, done, first) {
   const failed = await finish(r.projectPath, state, pending, id, done, r.fromReview);
   const bytes = pending.body.local_upload.size_bytes;
   if (failed) {
-    r.onOutcome({ status: "failed", reason: done.error?.reason ?? "other", bytes });
+    r.onOutcome({ status: "failed", reason: done.error?.reason || "other", bytes });
   } else {
     r.onOutcome({ status: "ready", first, bytes });
     const fromReview = pending.reviewSent?.value;
     r.onAdded({ files: Boolean(pending.body.snapshot), first, ...(fromReview && { fromReview }) });
   }
   return failed;
+}
+
+/** The host's `onAttempt` and `onOutcome`: each heard at most once a run; a throw in one never reaches the upload.
+ * @param {VersionHooks} hooks */
+function uploadReports({ onAttempt, onOutcome }) {
+  let ended = false;
+  /** @param {() => void} call */
+  const tell = (call) => {
+    try {
+      call();
+    } catch (error) {
+      console.error("[review] the host's upload report failed:", error);
+    }
+  };
+  return {
+    onAttempt: () => tell(() => onAttempt?.()),
+    /** @param {VersionOutcome} outcome */
+    onOutcome: (outcome) => {
+      if (ended) return;
+      ended = true;
+      tell(() => onOutcome?.(outcome));
+    },
+  };
 }
 
 /** Adds the newest export as a version and resolves once it is ready, failed, or out of watch, with the sentence when
@@ -880,11 +903,10 @@ export async function addVersion(request) {
     requireSource: false,
     omitSource: false,
     extendExportBody: null,
-    onAttempt: () => {},
-    onOutcome: () => {},
     onAdded: () => {},
     ...request,
     projectId: request.projectId ?? null,
+    ...uploadReports(request),
     onUploaded: async () => {
       uploaded = true;
       await request.onUploaded?.();

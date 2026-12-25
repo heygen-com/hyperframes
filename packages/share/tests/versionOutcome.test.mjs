@@ -113,17 +113,14 @@ test("a video the server rejects after the upload names that reason", async (t) 
   ]);
 });
 
-test("a kept upload with other source is a failed outcome", async (t) => {
+test("a kept upload with other source is a failed outcome without an attempt", async (t) => {
   const add = await project(t);
   await add({ client: refuses(new Error("socket closed")) });
   const { heard } = await add({
     requireSource: true,
     filesForExport: async () => ({ snapshot_id: "s1" }),
   });
-  assert.deepEqual(heard, [
-    "attempt",
-    { status: "failed", reason: "source_changed", bytes: BYTES },
-  ]);
+  assert.deepEqual(heard, [{ status: "failed", reason: "source_changed", bytes: BYTES }]);
 });
 
 test("a run that breaks before the upload is one failed outcome", async (t) => {
@@ -135,4 +132,39 @@ test("a run that breaks before the upload is one failed outcome", async (t) => {
     },
   });
   assert.deepEqual(heard, [{ status: "failed", reason: "other", bytes: undefined }]);
+});
+
+test("a video still being checked has no outcome, and the run that finds it ready has one", async (t) => {
+  const add = await project(t);
+  const checking = { ...READY, status: "processing", version_id: null };
+  const client = { createExport: async () => checking, readExport: async () => checking };
+  assert.deepEqual((await add({ client, open: () => false, allowPending: true })).heard, [
+    "attempt",
+  ]);
+  const { heard } = await add({ client: { readExport: async () => READY } });
+  assert.deepEqual(heard, ["attempt", { status: "ready", first: true, bytes: BYTES }]);
+});
+
+test("a later throw in the same run never adds a second outcome", async (t) => {
+  const { heard } = await (
+    await project(t)
+  )({
+    onAdded: () => {
+      throw new Error("host");
+    },
+  });
+  assert.deepEqual(heard, ["attempt", { status: "ready", first: true, bytes: BYTES }]);
+});
+
+test("a hook that throws or is undefined leaves the upload as it is", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const throws = () => {
+    throw new Error("host");
+  };
+  for (const hook of [throws, undefined]) {
+    const add = await project(t);
+    assert.equal((await add({ onAttempt: hook, onOutcome: hook })).sentence, null);
+    const failed = await (await project(t))({ onOutcome: hook, probe: async () => null });
+    assert.match(failed.sentence, /Couldn't read this video/);
+  }
 });
