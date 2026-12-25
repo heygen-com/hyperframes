@@ -50,30 +50,28 @@ function isCurrentRequest(
   );
 }
 
-/** What the person last put the focus on: a removed element loses it silently, and a blurred one stays the last. */
-function useLastFocused(): RefObject<Element | null> {
-  const lastFocusedRef = useRef<Element | null>(null);
-  useEffect(() => {
-    const onFocusIn = ({ target }: FocusEvent) => {
-      lastFocusedRef.current = target as Element;
-    };
-    document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
-  }, []);
-  return lastFocusedRef;
+const TIMELINE_BUTTON = "[data-timeline-controls] button";
+
+/** Whether the last thing focused was the timeline's own, decided as it is focused: it may be gone later. */
+let timelineHadFocus = true;
+let following = false;
+
+/** Goes on while no timeline is mounted: one that opens again must know what was focused since. */
+function followFocus(): void {
+  if (following) return;
+  following = true;
+  document.addEventListener("focusin", ({ target }) => {
+    const own = `[data-timeline-scroll-viewport], ${TIMELINE_BUTTON}`;
+    timelineHadFocus = target instanceof Element && target.closest(own) !== null;
+  });
 }
 
-const isTimelineButton = (element: Element) =>
-  element.closest("[data-timeline-controls] button") !== null;
-
-function focusIsElsewhere(container: HTMLElement, lastFocused: Element | null): boolean {
+function focusIsElsewhere(): boolean {
   const { activeElement, body } = document;
-  if (activeElement !== null && activeElement !== body) return !isTimelineButton(activeElement);
-  if (!lastFocused?.isConnected || container.contains(lastFocused)) return false;
-  return !isTimelineButton(lastFocused);
+  if (activeElement === null || activeElement === body) return !timelineHadFocus;
+  return activeElement.closest(TIMELINE_BUTTON) === null;
 }
 
-/** A row nobody moved to takes the keys without a ring around its whole width, until a key moves or opens it. */
 function hideRingUntilUsed(row: HTMLElement): void {
   row.style.outlineStyle = "none";
   const used = new AbortController();
@@ -195,7 +193,7 @@ export function useTimelineFocusCoordinator({
   const request = usePlayerStore((state) => state.timelineFocus);
   const previousRowsRef = useRef(logicalRows);
   const resolvedRef = useRef<{ nonce: number; id: string } | null>(null);
-  const lastFocusedRef = useLastFocused();
+  useEffect(followFocus, []);
   // A request older than this mount only gives the timeline back a focus nobody has moved since.
   const mountNonceRef = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -273,7 +271,7 @@ export function useTimelineFocusCoordinator({
     const standIn =
       appliedRef.current?.nonce === request.nonce || resolution.target.id !== request.id;
     const restored = appliedRef.current === null && request.nonce === mountNonceRef.current;
-    const yields = (standIn || restored) && focusIsElsewhere(container, lastFocusedRef.current);
+    const yields = (standIn || restored) && focusIsElsewhere();
     if (yields) appliedRef.current = { nonce: request.nonce, id: resolution.target.id };
     if (yields && !restored) return;
     if (
@@ -298,7 +296,6 @@ export function useTimelineFocusCoordinator({
     allowHorizontal,
     contentOrigin,
     elements,
-    lastFocusedRef,
     lastScrollLeftRef,
     pixelsPerSecond,
     projectId,

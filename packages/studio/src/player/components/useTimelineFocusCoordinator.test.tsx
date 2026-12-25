@@ -75,6 +75,7 @@ function Harness({
           Object.defineProperty(node, "clientHeight", { configurable: true, value: 100 });
         }
       }}
+      data-timeline-scroll-viewport
       data-focus={`${focus.focusedRowKey}:${focus.pinnedElementId}`}
     >
       {mountedId && <div key={mountedId} data-timeline-focus-id={mountedId} tabIndex={-1} />}
@@ -93,6 +94,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   usePlayerStore.getState().reset();
+  // The last focus back in a timeline, as before anything was focused.
+  document.body.innerHTML = '<div data-timeline-scroll-viewport tabindex="-1"></div>';
+  (document.body.firstElementChild as HTMLElement).focus();
   document.body.replaceChildren();
 });
 
@@ -231,17 +235,6 @@ describe("useTimelineFocusCoordinator", () => {
     expect(document.activeElement).toBe(box);
   });
 
-  it("takes it when the menu that deleted the clip goes with it", async () => {
-    await act(async () => root.render(<Harness mountedId={clipId} />));
-    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
-    const menu = document.body.appendChild(document.createElement("button"));
-    menu.focus();
-    menu.remove();
-    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
-    await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
-    expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(rowId);
-  });
-
   // fails without the fix: Delete in the toolbar, reached by Tab, left a person at the keys with the focus on nothing.
   it.each([
     ["still focused", false],
@@ -320,6 +313,74 @@ describe("useTimelineFocusCoordinator", () => {
       root.render(<Harness key="new" logicalRows={noClip} mountedId={rowId} />),
     );
     expect(document.activeElement).toBe(box);
+  });
+
+  const put = (markup: string) => {
+    const holder = document.body.appendChild(document.createElement("div"));
+    holder.innerHTML = markup;
+    holder.querySelector<HTMLElement>("button, textarea, [data-timeline-focus-id]")!.focus();
+    return holder;
+  };
+  const lastFocus = {
+    "in the timeline": { focus: () => {}, own: true },
+    "nothing yet": { focus: () => {}, own: true },
+    "in the clip's menu, gone with it": {
+      focus: () => put('<div role="menu" data-timeline-controls><button></button></div>').remove(),
+      own: true,
+    },
+    "in a field": { focus: () => void put("<textarea></textarea>"), own: false },
+    "in a card's field, gone with it": {
+      focus: () => put("<textarea></textarea>").remove(),
+      own: false,
+    },
+    "on a card's button, gone with it": {
+      focus: () => put("<button></button>").remove(),
+      own: false,
+    },
+  };
+  const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+  const mount = async () => {
+    root = createRoot(host);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+  };
+  // Each ends with the timeline asked to put the focus somewhere nobody chose just now.
+  const events = {
+    "the clip goes": async (focus: () => void) => {
+      focus();
+      await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    },
+    "the timeline folds and opens": async (focus: () => void) => {
+      focus();
+      act(() => root.unmount());
+      await mount();
+    },
+    "the timeline opens, focused while it was closed": async (focus: () => void) => {
+      act(() => root.unmount());
+      focus();
+      await mount();
+    },
+    "the clip goes while the timeline is closed": async (focus: () => void) => {
+      act(() => root.unmount());
+      focus();
+      root = createRoot(host);
+      await act(async () => root.render(<Harness logicalRows={rows} mountedId={undefined} />));
+      await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    },
+  };
+  it.each(
+    Object.keys(events).flatMap((event) =>
+      Object.keys(lastFocus).map(
+        (last) => [last, event] as [keyof typeof lastFocus, keyof typeof events],
+      ),
+    ),
+  )("last focus %s, %s: only the timeline's own focus comes back to it", async (last, event) => {
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    if (last === "nothing yet") usePlayerStore.getState().requestTimelineFocus(clipId);
+    else await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
+    const { focus, own } = lastFocus[last];
+    await events[event](focus);
+    const inTimeline = host.contains(document.activeElement);
+    expect(inTimeline).toBe(own);
   });
 
   it("takes no focus after the person left a field for nothing", async () => {
