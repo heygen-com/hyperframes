@@ -290,6 +290,38 @@ describe("useTimelineFocusCoordinator", () => {
     expect((document.activeElement as HTMLElement).dataset.timelineFocusId).toBe(mountedId);
   });
 
+  it("after a new mount, a clip that goes does not scroll the timeline while the person types", async () => {
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const scroll = host.firstElementChild as HTMLDivElement;
+    scroll.scrollLeft = 7;
+    scroll.scrollTop = 500;
+    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+    await act(async () => root.render(<Harness logicalRows={noClip} mountedId={rowId} />));
+    expect([scroll.scrollLeft, scroll.scrollTop]).toEqual([7, 500]);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("leaves the focus in a field when one timeline replaces another in one step", async () => {
+    await act(async () => root.render(<Harness key="old" mountedId={clipId} />));
+    await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
+    const box = document.body.appendChild(document.createElement("textarea"));
+    box.focus();
+    const noClip: readonly TimelineLogicalRow[] = [{ ...rows[0]!, items: [] }];
+    await act(async () =>
+      root.render(<Harness key="old" logicalRows={noClip} mountedId={rowId} />),
+    );
+    await act(async () =>
+      root.render(<Harness key="new" logicalRows={noClip} mountedId={rowId} />),
+    );
+    expect(document.activeElement).toBe(box);
+  });
+
   it("takes no focus after the person left a field for nothing", async () => {
     await act(async () => root.render(<Harness mountedId={clipId} />));
     await act(async () => usePlayerStore.getState().requestTimelineFocus(clipId));
