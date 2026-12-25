@@ -241,10 +241,16 @@ async function assertStillWritten(history: StepHost, written: readonly Written[]
   }
 }
 
-async function putBack(history: StepHost, written: readonly Written[]): Promise<void> {
+export async function putBack(
+  history: StepHost,
+  written: readonly Pick<Written, "change">[],
+): Promise<void> {
   for (const { change } of [...written].reverse()) {
     const { path, before, after } = change;
     try {
+      if (after === null) leaveReceipt(history, path, before);
+      if (after === null && before && (await history.blobs.moveBack(before, history.dir, path)))
+        continue;
       await writeChange(history, { path, before: after, after: before });
       if (before) await history.blobs.release([[before, path]]);
     } catch (error) {
