@@ -3339,6 +3339,8 @@ export function initSandboxRuntimeModular(): void {
   const NEXT_TAKE_SPAN_SECONDS = 0.5;
   const TAKES_AHEAD_SECONDS = 4;
   const RELEASE_TAKES_AHEAD_SECONDS = 6;
+  // On iPhone and iPad a film runs smoothly when its clips are loaded before Play.
+  const everyTakeIsDue = studioPreview || isIOS();
   let nextTakes: { key: string; clips: Set<HTMLMediaElement> } | null = null;
   const fileOf = (el: HTMLMediaElement) =>
     unproxiedSrc(el) ?? el.querySelector("source")?.getAttribute("src") ?? "";
@@ -3369,7 +3371,7 @@ export function initSandboxRuntimeModular(): void {
   const nextTakeClips = (time: number): Set<HTMLMediaElement> => {
     // Play goes back to the start from the end, so the start comes next there.
     const playStart = clock.getPlayStart();
-    const atEnd = !studioPreview && clock.getStopTime() > playStart && time >= clock.getStopTime();
+    const atEnd = !everyTakeIsDue && clock.getStopTime() > playStart && time >= clock.getStopTime();
     const t = atEnd ? playStart - 0.001 : time;
     const { playbackRate: rate } = state;
     const key = `${t}:${rate}:${metadataBoundMedia.size}:${compositionTimingRevision}`;
@@ -3401,7 +3403,9 @@ export function initSandboxRuntimeModular(): void {
         followsClipAt(el, t)
       );
     };
-    const clips = new Set(takes.filter((take) => studioPreview || isDue(take)).map(({ el }) => el));
+    const clips = new Set(
+      takes.filter((take) => everyTakeIsDue || isDue(take)).map(({ el }) => el),
+    );
     nextTakes = { key, clips };
     return clips;
   };

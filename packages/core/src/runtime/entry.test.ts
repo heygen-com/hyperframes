@@ -1717,6 +1717,16 @@ describe("runtime entry", () => {
       expect(armed(...clips.slice(1))).toEqual([true, true, true, true, false, false, false]);
     });
 
+    it("in the player on iPhone loads every clip that has a file of its own", async () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+      );
+      const clips = ownFiles(...everyClipItsOwn);
+      await evaluateRuntime();
+      for (const clip of clips) clip.dispatchEvent(new Event("error"));
+      expect(armed(...clips)).toEqual(clips.map(() => true));
+    });
+
     it("in the player loads the next video however far away it is, with what starts right after it", async () => {
       const clips = ownFiles("0", "30", "30.4", "31", "60");
       await evaluateRuntime();
