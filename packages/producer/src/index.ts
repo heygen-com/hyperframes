@@ -46,8 +46,8 @@ export {
   createOwnedRenderDir,
   listAbandonedRenderDirs,
   reclaimAbandonedRenderDirs,
+  removeTransactionDirectory,
 } from "./services/render/renderDirOwner.js";
-export { removeTransactionDirectory } from "./services/render/refusedRename.js";
 export type { MissingPathFacts } from "./services/render/missingPath.js";
 export {
   RENDER_REQUEST_VERSION,

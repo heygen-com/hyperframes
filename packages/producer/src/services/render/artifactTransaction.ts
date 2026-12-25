@@ -16,8 +16,12 @@ import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
-import { publishRefusedRename, removeTransactionDirectory } from "./refusedRename.js";
-import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
+import { publishRefusedRename } from "./refusedRename.js";
+import {
+  TRANSACTION_BACKUP,
+  createOwnedRenderDir,
+  removeTransactionDirectory,
+} from "./renderDirOwner.js";
 
 export type ArtifactKind = "file" | "directory";
 

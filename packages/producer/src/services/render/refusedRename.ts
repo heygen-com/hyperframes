@@ -4,7 +4,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -70,7 +69,7 @@ async function copyOut(
     try {
       removeHalfFilm(to, file, from);
     } catch {
-      // Refused for now: the note stays, and removeTransactionDirectory asks again.
+      // Refused for now: the note stays, and the clean-up of the directory asks again.
     }
     throw error;
   }
@@ -156,16 +155,10 @@ function readFull(fd: number, into: Buffer, position: number): number {
   return read;
 }
 
-/** Removes a render's private directory, its half film first: the proof that it is one lies in there. */
-export function removeTransactionDirectory(
-  directory: string,
-  remove: (path: string) => void = (path) =>
-    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
-): void {
+/** Removes the half film a stopped copy from `directory` left under its final name; throws when that is refused. */
+export function removeHalfFilmOf(directory: string): void {
   const note = readNote(directory);
-  if (note) {
-    const name = basename(note.name);
-    removeHalfFilm(join(dirname(directory), name), note.file, join(directory, name));
-  }
-  remove(directory);
+  if (!note) return;
+  const name = basename(note.name);
+  removeHalfFilm(join(dirname(directory), name), note.file, join(directory, name));
 }

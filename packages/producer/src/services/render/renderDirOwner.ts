@@ -8,6 +8,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
@@ -15,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 import { ownerRecordState, processOwnerRecord, type OwnerRecord } from "@hyperframes/engine";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
-import { removeTransactionDirectory } from "./refusedRename.js";
+import { removeHalfFilmOf } from "./refusedRename.js";
 
 const OWNER_FILE = "owner.json";
 const OWNER_RECORD_MAX_BYTES = 64 * 1024;
@@ -107,6 +108,22 @@ export function listAbandonedRenderDirs(
     .filter((name) => (options.names ?? RENDER_TEMP_DIR).test(name))
     .map((name) => join(parent, name))
     .filter((dir) => isAbandoned(dir, options.ownerlessIdleMs, now));
+}
+
+/**
+ * Removes a render's private directory: its half film outside first, since the proof that it is one lies in here, and
+ * the owner record last, since a directory without one is never reclaimed when Windows refuses the rest.
+ */
+export function removeTransactionDirectory(
+  directory: string,
+  remove: (path: string) => void = (path) =>
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
+): void {
+  removeHalfFilmOf(directory);
+  if (!existsSync(toWin32LongPath(directory))) return;
+  for (const entry of readdirSync(toWin32LongPath(directory)))
+    if (entry !== OWNER_FILE) remove(join(directory, entry));
+  remove(directory);
 }
 
 /** Removes the dirs under `parent` left by renders that were killed outright (no cleanup ran). */

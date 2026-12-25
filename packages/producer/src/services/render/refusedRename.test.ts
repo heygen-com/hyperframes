@@ -141,6 +141,27 @@ describe("a finished film whose last rename Windows refuses", () => {
     expect(readFileSync(final, "utf8")).toBe("another render's film");
   });
 
+  // fails without the fix: the owner record could go before the film Windows held, and nothing reclaimed the rest.
+  it("a drawn film that cannot be removed yet is reclaimed by a later render", () => {
+    let held = true;
+    const transaction = new ArtifactTransaction(final, "file", {
+      existsSync,
+      renameSync,
+      rmSync(path, options) {
+        const holds = held && existsSync(transaction.stagingPath);
+        if (holds && path === dirname(transaction.stagingPath)) rmSync(join(path, "owner.json"));
+        if (holds) throw failing("EBUSY");
+        rmSync(path, options);
+      },
+    });
+    writeFileSync(transaction.stagingPath, FILM);
+    transaction.rollback();
+    held = false;
+    endOwner(dirname(transaction.stagingPath));
+    reclaimAbandonedRenderDirs(dir);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   // fails without the fix: rollback deleted the drawn film first, and with it the proof that the other was its half.
   it("a half film that could be neither emptied nor removed at once goes with the rollback", async () => {
     const transaction = refused({
