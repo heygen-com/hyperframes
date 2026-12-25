@@ -871,6 +871,7 @@ describe("<hyperframes-slideshow> presenter mode", () => {
 
     setPaused(false);
     video.currentTime = 7.25;
+    video.playbackRate = 1.0001;
     video.dispatchEvent(new Event("play"));
     await tick();
 

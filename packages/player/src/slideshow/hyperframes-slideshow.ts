@@ -757,7 +757,7 @@ export class HyperframesSlideshow extends HTMLElement {
       ended: el.ended,
       muted: el.muted,
       volume: finiteMediaNumber(el.volume, 1),
-      playbackRate: finiteMediaNumber(el.playbackRate, 1),
+      playbackRate: Math.round(finiteMediaNumber(el.playbackRate, 1) * 1000) / 1000,
     });
   }
 

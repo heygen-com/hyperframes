@@ -622,22 +622,17 @@ describe("ParentMediaManager drift policy", () => {
     expect(el.playbackRate).toBe(1);
   });
 
-  it.each([
-    ["video", 1.0001],
-    ["audio", 1],
-  ])("on iPhone the proxy of a %s file that has caught up runs at %s", (tag, rate) => {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
-    const { mgr, el, setTime } = playingProxy(0.07);
-    Object.defineProperty(el, "tagName", { value: tag.toUpperCase() });
-    mgr.mirrorTime(5);
-    mgr.mirrorTime(5.08);
-    expect(el.playbackRate).toBeGreaterThan(1.01);
-    setTime(5.1);
-    mgr.mirrorTime(5.1);
-    expect(el.playbackRate).toBe(rate);
+  it("on iPhone runs a video's sound copy at exactly 1, since nothing steers it back there", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1",
+    );
+    const { mgr, el } = playingProxy(0.03, 5, "video");
     mgr.updatePlaybackRate(2);
     mgr.updatePlaybackRate(1);
-    expect(el.playbackRate).toBe(rate);
+    expect(el.playbackRate).toBe(1);
+    mgr.mirrorTime(5);
+    mgr.mirrorTime(5.1);
+    expect(el.playbackRate).toBe(1);
   });
 
   it("seeks a proxy that holds a lag past 100 ms, once", () => {
