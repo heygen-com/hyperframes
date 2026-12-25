@@ -22,7 +22,14 @@ describe.skipIf(!HAS_FFMPEG)("a clip that starts as the film ends", () => {
       ["clip.mp4", []],
       ["hdr.mp4", pq.split(" ")],
     ] as const) {
-      const made = spawnSync("ffmpeg", ["-v", "error", ...source, ...colours, join(dir, name)]);
+      const made = spawnSync("ffmpeg", [
+        "-y",
+        "-v",
+        "error",
+        ...source,
+        ...colours,
+        join(dir, name),
+      ]);
       if (made.status !== 0) throw new Error(String(made.stderr));
     }
   });
