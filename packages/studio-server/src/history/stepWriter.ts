@@ -280,9 +280,12 @@ async function takeOut(
   const ahead = await history.blobs
     .readAhead(path, join(folder, basename(path)), before, uncopied)
     .catch(missingAsUndefined);
-  history.assertWritable();
-  if (!ahead) throw new ChangedMeanwhileError(path);
+  if (!ahead) {
+    history.assertWritable();
+    throw new ChangedMeanwhileError(path);
+  }
   try {
+    history.assertWritable();
     await removeWithin(
       folder,
       path,

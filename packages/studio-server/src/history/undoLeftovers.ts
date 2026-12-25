@@ -1,10 +1,11 @@
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readdir, rename } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { hashFile, type BlobStore } from "./blobStore.js";
 import { folderWithin } from "./containedPath.js";
 import type { HistoryLog } from "./historyLog.js";
+import { ChangedMeanwhileError } from "./historyRefused.js";
 import { statOf, type Tracked } from "./trackedFiles.js";
 
 /** An app that ends in the middle of an undo leaves the file it was taking out under atomicTempPath's name. */
@@ -17,7 +18,7 @@ interface LeftHost {
   readonly blobs: BlobStore;
   readonly log: HistoryLog;
   readonly tracked: ReadonlyMap<string, Tracked>;
-  readonly options: { onError?: (error: unknown) => void };
+  readonly options: { onError?: (error: unknown) => void; readsAtMostBytes?: number };
   hasRoomFor(bytes: number): boolean;
   readJson<T>(name: string, missing: T): Promise<T>;
   saveJson(name: string, value: unknown): void;
@@ -70,13 +71,22 @@ function knownVersions({ log }: LeftHost): Map<string, Set<string>> {
   return known;
 }
 
+/** Null too where a link or a file now stands in the folder's place: no undo left anything there. */
+function folderAt(history: LeftHost, path: string): string | null {
+  try {
+    return folderWithin(history.dir, path, false) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** The left files in the folder of `path`, of names the log knows. */
 async function leftBeside(
   history: LeftHost,
   path: string,
   known: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<Left[]> {
-  const folder = folderWithin(history.dir, path, false);
+  const folder = folderAt(history, path);
   if (!folder) return [];
   const names = (await readdir(folder)).filter(isAtomicTempPath);
   return names.flatMap((name) => {
@@ -100,22 +110,30 @@ async function leftFiles(history: LeftHost): Promise<Left[]> {
  * deleted, and what no version knows stays as it is. */
 export async function takeInLeftovers(history: LeftHost): Promise<void> {
   const note = await history.readJson<{ name?: string } | null>(NOTE_FILE, null);
-  const read = (await history.readJson<Record<string, ReadLeft> | null>(READ_FILE, null)) ?? {};
-  const still: Record<string, ReadLeft> = {};
-  for (const left of await leftFiles(history)) {
-    if (basename(left.at) === note?.name && (await takesItsNameBack(history, left))) continue;
-    await reported(history, keepForUndo(history, left, read, still), undefined);
-  }
-  if (JSON.stringify(still) !== JSON.stringify(read)) saveQuietly(history, READ_FILE, still);
+  const left = await leftFiles(history);
+  const noted = left.find(({ at }) => basename(at) === note?.name);
+  const isBack = noted !== undefined && (await takesItsNameBack(history, noted));
   // Good for this one opening: later the name may be another file's.
   if (note) noteLeaving(history, null);
+  // A command's opening reads little: the next one without a limit takes in the rest.
+  if (history.options.readsAtMostBytes !== undefined) return;
+  const read = (await history.readJson<Record<string, ReadLeft> | null>(READ_FILE, null)) ?? {};
+  const still: Record<string, ReadLeft> = {};
+  for (const each of left)
+    if (!isBack || each !== noted)
+      await reported(history, keepForUndo(history, each, read, still), undefined);
+  if (JSON.stringify(still) !== JSON.stringify(read)) saveQuietly(history, READ_FILE, still);
 }
 
 const standingAt = (path: string) => lstat(path).catch(() => null);
 
 async function takesItsNameBack(history: LeftHost, { path, at, to }: Left): Promise<boolean> {
   if (!history.tracked.has(path) || (await standingAt(to))) return false;
-  return renameWithRetryAsync(at, to).then(
+  const renameIfFree = async (from: string, free: string) => {
+    if (await standingAt(free)) throw new ChangedMeanwhileError(path);
+    await rename(from, free);
+  };
+  return renameWithRetryAsync(at, to, { rename: renameIfFree }).then(
     () => true,
     () => false,
   );

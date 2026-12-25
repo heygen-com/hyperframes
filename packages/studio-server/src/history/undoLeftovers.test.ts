@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -57,6 +58,8 @@ const fail = (code: string) => () => {
   throw Object.assign(new Error(code), { code });
 };
 
+type Options = { budgetBytes?: number; readsAtMostBytes?: number };
+
 let dir: string;
 let root: string;
 let history: ProjectHistory;
@@ -67,19 +70,19 @@ const left = () => readdirSync(dir).filter((name) => name.endsWith(".tmp"));
 const back = () => history.step("back", you);
 const labels = () => history.list().map((entry) => entry.label);
 
-async function open(budgetBytes?: number) {
+async function open(options: Options = {}) {
   history = await openProjectHistory({
     projectDir: dir,
     historyRoot: root,
-    budgetBytes,
+    ...options,
     onError: (error) => errors.push(error),
   });
 }
 
-async function reopen(between: () => void, budgetBytes?: number) {
+async function reopen(between: () => void, options?: Options) {
   await history.close();
   between();
-  await open(budgetBytes);
+  await open(options);
   await history.flush();
 }
 
@@ -186,6 +189,54 @@ describe("opening after an app that ended in the middle of an undo", () => {
     expect(readFileSync(clip())).toEqual(TAKE);
     expect(errors).toEqual([]);
   });
+
+  it("overwrites no file that takes the name during the rename", async () => {
+    hooks.rename = (_from, to) => {
+      if (to !== clip()) return;
+      hooks.rename = undefined;
+      writeFileSync(clip(), "another take");
+      fail("EBUSY")();
+    };
+    // Only Windows tries a held rename again.
+    const { platform } = process;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      await reopen(killedInUndo);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+    expect(readFileSync(clip(), "utf8")).toBe("another take");
+    expect(readFileSync(at(LEFT))).toEqual(TAKE);
+  });
+
+  it("says nothing of a folder that a file has replaced", async () => {
+    mkdirSync(at("media"));
+    writeFileSync(at("media/a.mp4"), TAKE);
+    await history.claim(you, "Import", ["media/a.mp4"]);
+    await reopen(() => {
+      rmSync(at("media"), { recursive: true });
+      writeFileSync(at("media"), "a file");
+    });
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("a command's opening, which reads little", () => {
+  it("gives the noted clip its name back and reads nothing left; the next opening does", async () => {
+    const read: string[] = [];
+    const limited = { readsAtMostBytes: 0 };
+    await reopen(killedInUndo, limited);
+    expect(readFileSync(clip())).toEqual(TAKE);
+
+    await reopen(() => rmSync(clip()));
+    hooks.read = (path) => path.includes(LEFT) && read.push(path);
+    await reopen(() => writeFileSync(at(LEFT), TAKE), limited);
+    expect(read).toEqual([]);
+    await reopen(() => {});
+    expect(read).toHaveLength(1);
+    expect(await back()).toMatchObject({ ok: true });
+    expect(readFileSync(clip())).toEqual(TAKE);
+  });
 });
 
 describe("a clip left without a note, by an earlier version", () => {
@@ -217,11 +268,11 @@ describe("a clip left without a note, by an earlier version", () => {
   });
 
   it("costs no step beside the clip itself, nor when it does not fit", async () => {
-    await reopen(() => writeFileSync(at(LEFT), TAKE), 160_000);
+    await reopen(() => writeFileSync(at(LEFT), TAKE), { budgetBytes: 160_000 });
     for (const letter of "abc") await edit(letter.repeat(30_000));
     expect(labels()).toEqual(["Import", "Edit", "Edit", "Edit"]);
 
-    await reopen(() => rmSync(clip()), 95_000);
+    await reopen(() => rmSync(clip()), { budgetBytes: 95_000 });
     const steps = labels().length;
     await edit("small");
     expect(labels()).toHaveLength(steps + 1);
