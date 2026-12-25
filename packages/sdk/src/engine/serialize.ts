@@ -7,7 +7,7 @@
 
 import {
   findByExactScopedId,
-  getElementStyles,
+  removeUrlStyles,
   setElementStyles,
   type KeptDelete,
   type ParsedDocument,
@@ -27,8 +27,7 @@ function hiddenCopy(doc: Document, kept: KeptDelete): Element | null {
   for (const el of [node, ...Array.from(node.querySelectorAll("*"))]) {
     for (const name of CLIP_ATTRIBUTES) el.removeAttribute(name);
     for (const name of MEDIA_SOURCE_ATTRIBUTES) el.removeAttribute(name);
-    const remote = Object.entries(getElementStyles(el)).filter(([, v]) => v.includes("url("));
-    if (remote.length > 0) setElementStyles(el, Object.fromEntries(remote.map(([k]) => [k, null])));
+    removeUrlStyles(el);
   }
   setElementStyles(node, { display: "none" });
   node.setAttribute("data-hidden", "");
