@@ -3390,6 +3390,10 @@ export function initSandboxRuntimeModular(): void {
       const next = Math.min(...later.map((clip) => clip.start));
       return later.filter((clip) => clip.start <= next + NEXT_TAKE_SPAN_SECONDS);
     });
+    if (everyTakeIsDue) {
+      nextTakes = { key, clips: new Set(takes.map(({ el }) => el)) };
+      return nextTakes.clips;
+    }
     // Far takes wait: with a file per clip they would open the whole film. The next video and sound never do.
     const nextVideo = nextShownStart(takes, true);
     const nextSound = nextShownStart(takes, false);
@@ -3403,9 +3407,7 @@ export function initSandboxRuntimeModular(): void {
         followsClipAt(el, t)
       );
     };
-    const clips = new Set(
-      takes.filter((take) => everyTakeIsDue || isDue(take)).map(({ el }) => el),
-    );
+    const clips = new Set(takes.filter(isDue).map(({ el }) => el));
     nextTakes = { key, clips };
     return clips;
   };
@@ -3632,13 +3634,18 @@ export function initSandboxRuntimeModular(): void {
     // Captured: a failed <source> reports on itself, and that does not bubble. Real Safari gains nothing by this.
     for (const type of LINE_IS_FREE_EVENTS) el.addEventListener(type, lineMayBeFree, true);
   };
+  // Chrome stops fetching a playing clip about ten seconds ahead, on any line: from here on it leaves the line free.
+  const RESTS_FROM_SECONDS = 8;
   const isShownWithoutItsData = (el: HTMLMediaElement): boolean =>
     visibilityDecided.get(el) === true &&
     el.isConnected &&
     !el.error &&
     !getsNothing.has(el) &&
     !el.closest("[data-hidden]") &&
-    !isLoadedFor(el, Infinity);
+    !isLoadedFor(
+      el,
+      el.networkState === HTMLMediaElement.NETWORK_IDLE ? RESTS_FROM_SECONDS : Infinity,
+    );
   // A clip that is not due yet waits until the one on screen has its data up to its cut: on a line slower than the
   // film they would share it, and the one on screen runs dry.
   const waitsForTheCut = (el: HTMLMediaElement, start?: number): boolean =>

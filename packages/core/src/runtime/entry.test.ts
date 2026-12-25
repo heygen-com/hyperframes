@@ -961,8 +961,17 @@ describe("runtime entry", () => {
     it("a pause in the download does not let the later cut in", async () => {
       const { now, later, arrives } = await playingWithALaterCut();
       setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+      arrives(7);
+      expect(armed(later)).toEqual([false]);
+    });
+
+    it("a clip on screen that the browser stops fetching ten seconds ahead lets the later cut in", async () => {
+      const { now, later, arrives } = await playingWithALaterCut();
       arrives(10);
       expect(armed(later)).toEqual([false]);
+      setLoading(now, 4, HTMLMediaElement.NETWORK_IDLE);
+      arrives(10);
+      expect(armed(later)).toEqual([true]);
     });
 
     it("four seconds before its cut a later clip loads, whatever the one on screen still lacks", async () => {
@@ -1725,6 +1734,8 @@ describe("runtime entry", () => {
       await evaluateRuntime();
       for (const clip of clips) clip.dispatchEvent(new Event("error"));
       expect(armed(...clips)).toEqual(clips.map(() => true));
+      window.__player?.seek(12.5);
+      expect(armed(...clips)).toEqual(clips.map((_, index) => index === clips.length - 1));
     });
 
     it("in the player loads the next video however far away it is, with what starts right after it", async () => {
