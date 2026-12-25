@@ -197,7 +197,7 @@ export function createPreviewSeek(host: SeekHost) {
 
   const structurallyReady = ({ el, ...clip }: RuntimeMediaClip, time: number) =>
     !el.isConnected ||
-    (el.readyState >= 2 &&
+    (browserReadyState(el) >= 2 &&
       !el.seeking &&
       Math.abs(el.currentTime - host.pictureTimeAt({ el, ...clip }, time)) < 0.02);
   const nativeReady = (clip: RuntimeMediaClip, time: number, allowEmptyFrame = false) =>
