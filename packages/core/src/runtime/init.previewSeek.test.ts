@@ -1911,12 +1911,12 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     }
   });
 
-  const playOverCut = async (nextClip: "loaded" | "without data") => {
+  const IPHONE = "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile Safari/604.1";
+  const CHROME = "Mozilla/5.0 AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36";
+  const playOverCut = async (nextClip: "loaded" | "without data", userAgent = IPHONE) => {
     let nowMs = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => nowMs);
-    const { clips, rafs } = playerLoopFilm(
-      "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile Safari/604.1",
-    );
+    const { clips, rafs } = playerLoopFilm(userAgent);
     const [old, next] = [clips[0]!, clips[1]!];
     const painted: (() => void)[] = [];
     next.video.requestVideoFrameCallback = (report) =>
@@ -1933,7 +1933,7 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     };
     for (let i = 0; i < 8 && next.video.style.visibility !== "visible"; i++) step();
     expect(next.video.style.visibility).toBe("visible");
-    expect(pictureOf(old)).toBe(true);
+    expect(pictureOf(old)).toBe(userAgent === IPHONE || nextClip === "without data");
     return {
       old,
       next,
@@ -1950,18 +1950,29 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(pictureOf(old)).toBe(false);
   });
 
-  it("keeps the old picture while the new clip has no data, then 250 ms at most", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { old, next } = await playOverCut("without data");
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(pictureOf(old)).toBe(true);
-    next.presentAt(0);
-    next.video.dispatchEvent(new Event("loadeddata"));
-    await vi.advanceTimersByTimeAsync(249);
-    expect(pictureOf(old)).toBe(true);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(pictureOf(old)).toBe(false);
+  it("copies no picture in Chrome when the new clip has its own", async () => {
+    await playOverCut("loaded", CHROME);
   });
+
+  // fails without the fix in Chrome: the screen was black until the new clip had data.
+  it.each([
+    ["iPhone", IPHONE],
+    ["Chrome", CHROME],
+  ])(
+    "keeps the old picture while the new clip has no data, then 250 ms at most, on %s",
+    async (_name, userAgent) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { old, next } = await playOverCut("without data", userAgent);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(pictureOf(old)).toBe(true);
+      next.presentAt(0);
+      next.video.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(249);
+      expect(pictureOf(old)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pictureOf(old)).toBe(false);
+    },
+  );
 
   it("lets go of the old picture 250 ms after the new clip fails to load", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

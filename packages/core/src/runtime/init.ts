@@ -3971,7 +3971,8 @@ export function initSandboxRuntimeModular(): void {
       }
       if (!isVisibleNow && isVideoElement(rawNode) && visibilityDecided.get(rawNode)) {
         prepareOnceHidingIsPainted(rawNode);
-        if (coversCuts() && clock.isPlaying()) leftByPlayback.push(copyLeavingPicture(rawNode));
+        if (clock.isPlaying() && (coversCuts() || nextPictureIsLate(currentTime)))
+          leftByPlayback.push(copyLeavingPicture(rawNode));
       }
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
@@ -4073,12 +4074,17 @@ export function initSandboxRuntimeModular(): void {
   runtimeCleanupCallbacks.push(revealBacking.clear);
   let revealedByPlayback: HTMLVideoElement[] = [];
   let leftByPlayback: (ReleasePicture | null)[] = [];
-  const coversCuts = () =>
+  const playsInThePlayer = () =>
     playerFrame &&
     !studioPreview &&
-    reportsSeekedBeforePainting() &&
     !state.nativeMediaSyncDisabled &&
     !isExportRenderDrivingFrames();
+  const coversCuts = () => playsInThePlayer() && reportsSeekedBeforePainting();
+  const nextPictureIsLate = (time: number) =>
+    playsInThePlayer() &&
+    previewVideoClipsAt(time).some(
+      ({ el }) => el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA && !el.error,
+    );
 
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
   // visibility pass: every node costs 2 x (1 + ancestor depth) resolves, and
