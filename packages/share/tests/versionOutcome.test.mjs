@@ -161,10 +161,22 @@ test("a hook that throws or is undefined leaves the upload as it is", async (t) 
   const throws = () => {
     throw new Error("host");
   };
-  for (const hook of [throws, undefined]) {
+  const rejects = async () => throws();
+  for (const hook of [throws, rejects, undefined]) {
     const add = await project(t);
     assert.equal((await add({ onAttempt: hook, onOutcome: hook })).sentence, null);
     const failed = await (await project(t))({ onOutcome: hook, probe: async () => null });
     assert.match(failed.sentence, /Couldn't read this video/);
   }
+});
+
+test("a body the host cannot extend is a failed outcome without an attempt", async (t) => {
+  const { heard } = await (
+    await project(t)
+  )({
+    extendExportBody: () => {
+      throw new Error("host");
+    },
+  });
+  assert.deepEqual(heard, [{ status: "failed", reason: "other", bytes: undefined }]);
 });

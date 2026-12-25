@@ -43,13 +43,20 @@ function cssReferences(source, base, add, context) {
   const fonts = new WeakMap();
   walkCss(tree, function (node) {
     const rule = this.atrule?.name.toLowerCase();
-    if (rule === "font-face" && isSrc(node)) fonts.set(node, {});
-    const alternatives = this.declaration ? fonts.get(this.declaration) : undefined;
+    const alternatives = fontSources(fonts, this);
     if (alternatives && isLocalFont(node)) alternatives.satisfied = true;
     if (node.type === "Url")
       add(node.value, base, undefined, undefined, "rebase-parent", alternatives);
     if (node.type === "String" && namesFile(rule, this.function)) add(node.value, base);
   });
+}
+
+/** All `src` lines of one `@font-face` are alternatives of each other.
+ * @param {WeakMap<object, Alternatives>} fonts @param {import("css-tree").WalkContext} at */
+function fontSources(fonts, { atrule, declaration }) {
+  if (atrule?.name.toLowerCase() !== "font-face" || !declaration || !isSrc(declaration)) return;
+  if (!fonts.has(atrule)) fonts.set(atrule, {});
+  return fonts.get(atrule);
 }
 
 /** A bare string names a file in `@import` and in `image-set()`.

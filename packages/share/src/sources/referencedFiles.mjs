@@ -342,13 +342,19 @@ function sourceQueue(files, needed, options) {
   return { pending, enqueue };
 }
 
+/** @param {Pick<Walk, "files">} walk @param {DiscoveryOptions} options */
+function absentRoots({ files }, { roots }) {
+  const present = new Set(files.map(({ path }) => path));
+  return ["index.html", ...roots].filter((path) => !present.has(path));
+}
+
 /** @param {string} root @param {Pick<Walk, "files"|"directoryEntries">} walk
  * @param {typeof import("./capture.mjs").openListed} openListed @param {DiscoveryOptions} [options] */
 export async function compositionDependencies(root, walk, openListed, options) {
   /** @type {Map<string, string>} */
   const hashes = new Map();
   /** @type {Set<string>} */
-  const missing = new Set();
+  const missing = new Set(options && absentRoots(walk, options));
   /** @type {{path: string, problem: "changed"|"unreadable"}[]} */
   const problems = [];
   let opaque = false;

@@ -36,7 +36,7 @@ function sourceGraph(text) {
   const options = { roots: [], inspectSource: () => false, observe: () => {} };
   return {
     run: () => retainReferencedFiles("", walk, openListed),
-    deps: () => compositionDependencies("", walk, openListed, options),
+    deps: (more = {}) => compositionDependencies("", walk, openListed, { ...options, ...more }),
     walk,
     reads,
   };
@@ -214,4 +214,35 @@ test("a color-grading LUT is required and a variable LUT makes the graph opaque"
     "index.html": page(`<div data-color-grading='{"lut":"\${look.lut}"}'></div>`),
   }).deps();
   assert.equal(dynamic.opaque, true);
+});
+
+test("a host adds roots, more files to read, and sees each source read", async () => {
+  const seen = [];
+  const graph = sourceGraph({
+    "index.html": "<p>film</p>",
+    "extra.html": '<img src="a.png"><script src="notes.txt"></script>',
+    "notes.txt": 'fetch("b.json")',
+    "a.png": "a",
+    "b.json": "{}",
+  });
+  assert.deepEqual([...(await graph.deps()).needed], ["index.html"]);
+  const { needed, missing } = await graph.deps({
+    roots: ["extra.html", "gone.html"],
+    inspectSource: (path) => path === "notes.txt",
+    observe: (path) => seen.push(path),
+  });
+  assert.deepEqual([...needed].sort(), ["a.png", "extra.html", "index.html", "notes.txt"]);
+  assert.deepEqual([...missing], ["gone.html"]);
+  assert.deepEqual(seen.sort(), ["extra.html", "index.html", "notes.txt"]);
+});
+
+test("two src lines of one font are alternatives, as older pages write them", async () => {
+  const graph = sourceGraph({
+    "index.html":
+      '<style>@font-face{font-family:a;src:url(a.eot);src:url("a.eot?#iefix"),url(a.woff)}@font-face{font-family:b;src:url(b.woff)}</style>',
+    "a.woff": "a",
+  });
+  const { needed, missing } = await graph.deps();
+  assert.ok(needed.has("a.woff"));
+  assert.deepEqual([...missing], ["b.woff"]);
 });

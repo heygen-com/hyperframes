@@ -778,8 +778,8 @@ async function sendVersion(r, report, source, id, state) {
     return local(sourceConflict);
   }
   if (pending.body === source.body) pending = await extendedPending(r, pending, id);
-  r.onAttempt();
   await writeState(r.projectPath, (state = { ...state, pending, failure: null }));
+  r.onAttempt();
   try {
     const answer = await createdExport(r, id, pending, (next) =>
       writeState(r.projectPath, (state = { ...state, pending: next })),
@@ -864,21 +864,21 @@ async function finishRun(r, state, pending, id, done, first) {
  * @param {VersionHooks} hooks */
 function uploadReports({ onAttempt, onOutcome }) {
   let ended = false;
-  /** @param {() => void} call */
-  const tell = (call) => {
+  /** @param {() => unknown} call */
+  const tell = async (call) => {
     try {
-      call();
+      await call();
     } catch (error) {
       console.error("[review] the host's upload report failed:", error);
     }
   };
   return {
-    onAttempt: () => tell(() => onAttempt?.()),
+    onAttempt: () => void tell(() => onAttempt?.()),
     /** @param {VersionOutcome} outcome */
     onOutcome: (outcome) => {
       if (ended) return;
       ended = true;
-      tell(() => onOutcome?.(outcome));
+      void tell(() => onOutcome?.(outcome));
     },
   };
 }
