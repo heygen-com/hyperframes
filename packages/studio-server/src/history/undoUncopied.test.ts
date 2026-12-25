@@ -158,8 +158,7 @@ describe("undoing a change that made or replaced media", () => {
     expect(history.list().length).toBeGreaterThanOrEqual(2);
   });
 
-  // fails without the fix: asideSizes was excluded from blobs.bytes(), so set-aside undo copies grew past budgetBytes.
-  it("counts set-aside undo copies in the project budget and drops older ones while keeping the newest", async () => {
+  it("keeps every set-aside undo copy past the project budget, since it may be the file's only one", async () => {
     const projectDir = tempDir("hf-undo-budget-project-");
     const historyRoot = tempDir("hf-undo-budget-root-");
     writeFileSync(join(projectDir, "index.html"), "A");
@@ -176,7 +175,7 @@ describe("undoing a change that made or replaced media", () => {
     const secondBytes = Buffer.alloc(2 * MiB, 12);
 
     const madeFirst = await change(history, "Place first", () => writeFileSync(first, firstBytes));
-    await history.undo(madeFirst.id, { who: you });
+    const undoneFirst = await history.undo(madeFirst.id, { who: you });
     const madeSecond = await change(history, "Place second", () =>
       writeFileSync(second, secondBytes),
     );
@@ -186,13 +185,18 @@ describe("undoing a change that made or replaced media", () => {
     const asideFiles = readdirSync(asideDir, { recursive: true }).filter(
       (entry) => typeof entry === "string" && entry.includes("/"),
     );
-    expect(asideFiles).toHaveLength(1);
+    expect(asideFiles).toHaveLength(2);
 
     const redoneSecond = await history.undo(undoneSecond.ok ? undoneSecond.entry!.id : "", {
       who: you,
     });
     expect(redoneSecond).toMatchObject({ ok: true });
     expect(readFileSync(second).equals(secondBytes)).toBe(true);
+    const redoneFirst = await history.undo(undoneFirst.ok ? undoneFirst.entry!.id : "", {
+      who: you,
+    });
+    expect(redoneFirst).toMatchObject({ ok: true });
+    expect(readFileSync(first).equals(firstBytes)).toBe(true);
   });
 });
 

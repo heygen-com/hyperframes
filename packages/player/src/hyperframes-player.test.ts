@@ -3730,6 +3730,30 @@ describe("HyperframesPlayer video mode", () => {
     }
   });
 
+  it("in Safari seeks a loaded video to its own place once, so its picture never falls back", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Macintosh AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15",
+    );
+    const video = videoOf(player);
+    const seeks: number[] = [];
+    Object.defineProperty(video, "currentTime", {
+      get: () => 0,
+      set: (t: number) => seeks.push(t),
+      configurable: true,
+    });
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks).toHaveLength(1);
+    expect(seeks[0]).toBeGreaterThan(0);
+    expect(seeks[0]).toBeLessThan(0.001);
+
+    video.dispatchEvent(new Event("seeking"));
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks, "already sought as it loaded").toHaveLength(1);
+    video.dispatchEvent(new Event("emptied"));
+    video.dispatchEvent(new Event("loadeddata"));
+    expect(seeks, "loaded anew").toHaveLength(2);
+  });
+
   it("keeps the playback rate across a new src", () => {
     player.playbackRate = 2;
 

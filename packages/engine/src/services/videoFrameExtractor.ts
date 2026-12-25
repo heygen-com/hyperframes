@@ -46,6 +46,7 @@ import {
   type ToneMapFrameColour,
   hdrToSdrToneMapFilter,
   parseFirstFrameColour,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   terminalText,
 } from "@hyperframes/core";
@@ -501,7 +502,11 @@ export function videoExtractionSourceLabel(src: string, baseDir: string): string
   if (/^(data|blob):/i.test(src)) return "inline video";
   if (URL_SCHEME.test(src)) {
     try {
-      return basename(decodeURIComponent(new URL(src).pathname)) || "remote video";
+      // A link can sit encoded inside the path, once or twice, signature and all.
+      const [cut] = decodeURIComponent(new URL(src).pathname).split(/[?#;&%]/);
+      const path = cut!.replace(/\\/g, "/");
+      const endsWithoutFile = path.endsWith("/") || /:\/\/[^/]*$/.test(path);
+      return endsWithoutFile ? "remote video" : basename(path);
     } catch {
       return "remote video";
     }
@@ -877,6 +882,7 @@ export interface ExtractionResult {
   totalFramesExtracted: number;
   durationMs: number;
   phaseBreakdown: ExtractionPhaseBreakdown;
+  sourcesWithGuessedColours?: string[];
 }
 
 /** Minimal structural shape for resolving parent/`<source>` media `src`. */
@@ -2612,6 +2618,12 @@ export async function extractAllVideoFrames(
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
+  const guessedColours = new Map<string, string>();
+  const noteConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
+    const first = await readFirstFrameColour(videoPath, meta.videoCodec);
+    if (readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first))
+      guessedColours.set(videoPath, videoExtractionSourceLabel(src, baseDir));
+  };
   for (const video of videos) {
     if (signal?.aborted) break;
     if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
@@ -3281,6 +3293,8 @@ export async function extractAllVideoFrames(
           options.toneMapHdrToSdr === true && isHdrColorSpaceUtil(metadata.colorSpace)
             ? await hdrToSdrTransformKey()
             : undefined;
+        if (hdrToSdrTransform === HDR_TO_SDR_ZSCALE_TRANSFORM_KEY)
+          await noteConstantLuminance(video.src, videoPath, metadata);
         const finalFrameOnly = window.finalFrameOnly === true;
         const dedupeKey = `${videoPath}\0${extractionMediaStart}\0${videoDuration}\0${fpsKey}\0${format}\0${sdrToHdrTransfer ?? ""}\0${hdrToSdrTransform ?? ""}\0${finalFrameOnly ? "final" : "range"}`;
 
@@ -3421,6 +3435,7 @@ export async function extractAllVideoFrames(
     totalFramesExtracted,
     durationMs: Date.now() - startTime,
     phaseBreakdown: breakdown,
+    sourcesWithGuessedColours: [...guessedColours.values()],
   };
 }
 

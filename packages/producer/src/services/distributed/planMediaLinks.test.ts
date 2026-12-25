@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ownerFilesOf } from "@hyperframes/engine";
 import { buildLocalExecutionPlan, plan } from "./plan.js";
 import { LinkedMedia } from "./planMediaLinks.js";
 import {
@@ -130,13 +131,18 @@ describe("project media in a v2 plan", () => {
     const { root, projectDir } = project({ "clip.mp4": CLIP });
     await planV2(projectDir, CONFIG, join(root, "v2"));
     writeFileSync(join(projectDir, "clip.mp4"), Buffer.alloc(CLIP.length, 1));
-    expect(() =>
+    let refused: unknown;
+    try {
       materializePlanV2Target(
         join(root, "v2"),
         { role: "chunk", chunkIndex: 0 },
         join(root, "chunk"),
-      ),
-    ).toThrow("artifact hash mismatch");
+      );
+    } catch (error) {
+      refused = error;
+    }
+    expect(String(refused)).toContain("artifact hash mismatch");
+    expect(ownerFilesOf(refused)).toEqual(["clip.mp4"]);
   }, 30_000);
 
   // Guards against a plan whose parts come from two versions of one clip. fails without the check: the plan was committed.

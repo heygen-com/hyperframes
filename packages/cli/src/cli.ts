@@ -306,7 +306,7 @@ if (
     _trackCommandResult = mod.trackCommandResult;
     telemetryNoticeRun = mod.showTelemetryNotice() === true;
     mod.trackCommand(command, runId);
-    if (!mod.shouldTrack()) return;
+    if (!mod.shouldTrack()) return mod.dropUnsent();
     mod.incrementCommandCount();
     if (!telemetryNoticeRun) stopSending = mod.sendWhileRunning();
   });

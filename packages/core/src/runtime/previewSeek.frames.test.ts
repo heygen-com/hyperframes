@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createPreviewSeek } from "./previewSeek";
 import type { PreparedPausedVideoFrames } from "./pausedVideoFrames";
-import { isUnplayable, syncRuntimeMedia } from "./media";
+import { isUnplayable, pictureTimeAt, syncRuntimeMedia } from "./media";
 import type { RuntimeMediaClip } from "./types";
 
 const jobs: ReturnType<typeof createPreviewSeek>[] = [];
@@ -44,6 +44,7 @@ function fixture() {
   );
   const host = {
     clipsAt: () => [clip],
+    pictureTimeAt,
     videosToHold: (): HTMLVideoElement[] => [],
     scenesReadyAt: () => true,
     prepare: native,

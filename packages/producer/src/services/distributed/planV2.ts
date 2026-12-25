@@ -2,6 +2,7 @@ import {
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
   type ReferenceBackgroundResult,
+  shownFile,
 } from "@hyperframes/engine";
 /**
  * Content-addressed distributed plan transport.
@@ -61,7 +62,12 @@ import {
   type PlanV2ArtifactPublisher,
   type PlanV2PublishBlob,
 } from "./planV2Publisher.js";
-import { PLAN_V2_INTEGRITY_UNRECOVERABLE, PlanV2IntegrityError } from "./planV2Errors.js";
+import {
+  PLAN_V2_INTEGRITY_UNRECOVERABLE,
+  PlanV2IntegrityError,
+  isPlanProjectFile,
+  planProjectPath,
+} from "./planV2Errors.js";
 import { planV2BlobPath } from "./planV2Layout.js";
 import { isLinkedMediaPath, LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import { chunkAudioSliceTarget } from "./chunkAudio.js";
@@ -225,11 +231,12 @@ function assertSafeRelativePath(path: string): void {
     isAbsolute(path) ||
     normalized.some((part) => part === "" || part === "." || part === "..")
   ) {
-    throw new PlanV2IntegrityError(`unsafe artifact path: ${JSON.stringify(path)}`);
+    throw new PlanV2IntegrityError(`unsafe artifact path: ${JSON.stringify(shownFile(path))}`);
   }
 }
 
-function listFiles(root: string): Array<{ path: string; absolutePath: string }> {
+/** `within` is where `root` is in the plan, for an error to say. */
+function listFiles(root: string, within = ""): Array<{ path: string; absolutePath: string }> {
   const files: Array<{ path: string; absolutePath: string }> = [];
   const rootResolved = resolve(root);
   function walk(dir: string): void {
@@ -244,7 +251,8 @@ function listFiles(root: string): Array<{ path: string; absolutePath: string }> 
         });
       } else {
         throw new PlanV2IntegrityError(
-          `unsupported filesystem entry (symlinks and special files are not allowed): ${absolutePath}`,
+          `unsupported filesystem entry (symlinks and special files are not allowed): ${shownFile(absolutePath)}`,
+          within + relative(rootResolved, absolutePath).split(sep).join("/"),
         );
       }
     }
@@ -795,7 +803,7 @@ export async function planV2WithPublisher(
       whileAudioMixes: () =>
         putBlobs(
           publisher,
-          listFiles(join(stagingRoot, "compiled")).map((file) =>
+          listFiles(join(stagingRoot, "compiled"), "compiled/").map((file) =>
             publishBlobFor(file.absolutePath, digests),
           ),
         ),
@@ -977,7 +985,10 @@ function parsePlanV2Manifest(value: unknown): Readonly<PlanV2Manifest> {
   const paths = new Set<string>();
   for (const artifact of artifacts) {
     if (paths.has(artifact.path))
-      throw new PlanV2IntegrityError(`duplicate artifact path: ${artifact.path}`);
+      throw new PlanV2IntegrityError(
+        `duplicate artifact path: ${shownFile(artifact.path)}`,
+        artifact.path,
+      );
     paths.add(artifact.path);
   }
   if (!paths.has("plan.json"))
@@ -1059,10 +1070,16 @@ function verifyBlob(planV2Dir: string, artifact: Readonly<PlanV2Artifact>): stri
   }
   const stats = statSync(sourcePath);
   if (!stats.isFile() || stats.size !== artifact.sizeBytes) {
-    throw new PlanV2IntegrityError(`artifact size mismatch for ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `artifact size mismatch for ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
   }
   if (sha256File(sourcePath) !== artifact.sha256) {
-    throw new PlanV2IntegrityError(`artifact hash mismatch for ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `artifact hash mismatch for ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
   }
   return sourcePath;
 }
@@ -1150,12 +1167,19 @@ function assertRemoteSources(
     const { url, etag } = isRecord(source) ? source : { url: source };
     const artifact = artifacts.find((candidate) => candidate.path === path);
     if (!artifact || !isPlanV2DeferredSourceArtifact(artifact)) {
-      throw new PlanV2IntegrityError(`remote source is not a selected deferred video: ${path}`);
+      throw new PlanV2IntegrityError(
+        `remote source is not a selected deferred video: ${shownFile(path)}`,
+        path,
+      );
     }
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) {
-      throw new PlanV2IntegrityError(`remote source for ${path} must be an http(s) URL`);
+      throw new PlanV2IntegrityError(
+        `remote source for ${shownFile(path)} must be an http(s) URL`,
+        path,
+      );
     }
-    if (etag !== undefined) assertSourceEtag({ url, etag: etag as string, path });
+    if (etag !== undefined)
+      assertSourceEtag({ url, etag: etag as string, path: planProjectPath(path) });
   }
 }
 
@@ -1173,13 +1197,21 @@ function verifyMaterializedArtifact(
   linkedMedia: LinkedMedia,
 ): void {
   const path = join(planDir, ...artifact.path.split("/"));
-  if (isLinkedMediaPath(artifact.path))
-    linkedMedia.record(path, artifact.path.replace(/^compiled\//, ""));
+  if (isLinkedMediaPath(artifact.path)) {
+    const owned = isPlanProjectFile(artifact.path);
+    linkedMedia.record(path, planProjectPath(artifact.path), owned);
+  }
   if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
-    throw new PlanV2IntegrityError(`materialized artifact missing or truncated: ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `materialized artifact missing or truncated: ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
   }
   if (sha256File(path) !== artifact.sha256) {
-    throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
+    throw new PlanV2IntegrityError(
+      `materialized artifact hash mismatch: ${shownFile(artifact.path)}`,
+      artifact.path,
+    );
   }
 }
 

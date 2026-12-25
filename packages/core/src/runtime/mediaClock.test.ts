@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { mediaElementTime, seekMediaElement } from "./mediaClock";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mediaElementTime, seekMediaElement, seekOnceSoSafariKeepsThePicture } from "./mediaClock";
 
 // Chrome stores currentTime as whole microseconds, truncated (WebMediaPlayerImpl::Seek -> base::Seconds), and its frame
 // timestamps are off by up to 2 us (Chrome 152, every frame of 600 at 30 and 29.97 fps), so a seek to an exact frame
@@ -55,13 +55,58 @@ describe("seekMediaElement", () => {
     const state = { readyState };
     const seeks: number[] = [];
     Object.defineProperty(el, "readyState", { get: () => state.readyState, configurable: true });
-    Object.defineProperty(el, "currentTime", { set: (t: number) => seeks.push(t) });
+    Object.defineProperty(el, "currentTime", {
+      set: (t: number) => seeks.push(t),
+      configurable: true,
+    });
     const getsData = () => {
       state.readyState = 2;
       el.dispatchEvent(new Event("loadeddata"));
     };
     return { el, seeks, getsData };
   }
+
+  it("on iPhone makes a kept seek also when the page has redefined the video's readyState", () => {
+    const { el, seeks } = clip(IPHONE, 1);
+    const browsers = vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(1);
+    onTestFinished(() => browsers.mockRestore());
+    expect(seekMediaElement(el, 2)).toBe(false);
+    browsers.mockReturnValue(2);
+    el.dispatchEvent(new Event("loadeddata"));
+    expect(seeks).toEqual([mediaElementTime(2)]);
+    expect(seekMediaElement(el, 5)).toBe(true);
+  });
+
+  it.each([
+    ["Safari on a Mac", MAC_SAFARI, "video", [mediaElementTime(3)]],
+    ["an iPhone", IPHONE, "video", [mediaElementTime(3)]],
+    ["Chrome", "Chrome/156.0.0.0 AppleWebKit/537.36", "video", []],
+    ["Safari, for a sound", MAC_SAFARI, "audio", []],
+  ] as const)("in %s a loaded clip is sought to its own place", (_, userAgent, tag, sought) => {
+    const { el, seeks } = clip(userAgent, 2, tag);
+    Object.defineProperty(el, "currentTime", { get: () => 3, set: (t: number) => seeks.push(t) });
+    el.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture);
+    el.dispatchEvent(new Event("loadeddata"));
+    expect(seeks).toEqual(sought);
+  });
+
+  it.each([
+    ["is on its way to another place", 2, true],
+    ["has no picture yet, whatever the event says", 1, false],
+  ])("on iPhone a clip that %s is not sought", (_, readyState, seeking) => {
+    const { el, seeks } = clip(IPHONE, readyState);
+    Object.defineProperty(el, "seeking", { value: seeking });
+    seekOnceSoSafariKeepsThePicture({ target: el });
+    expect(seeks).toEqual([]);
+  });
+
+  it("on iPhone a kept seek is made as it is, not after one to the clip's old place", () => {
+    const { el, seeks, getsData } = clip(IPHONE, 1);
+    el.addEventListener("loadeddata", seekOnceSoSafariKeepsThePicture);
+    seekMediaElement(el, 3);
+    getsData();
+    expect(seeks).toEqual([mediaElementTime(3)]);
+  });
 
   it("on iPhone keeps only the latest seek until the video has a picture, then makes it once", () => {
     const { el, seeks, getsData } = clip(IPHONE, 1);

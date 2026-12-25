@@ -32,8 +32,14 @@ export function isWebKit(): boolean {
 
 const seeksKeptForFirstPicture = new WeakMap<HTMLMediaElement, number>();
 
+const browserReadyState = (el: HTMLMediaElement): number =>
+  Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "readyState")!.get!.call(el);
+
+const hasNoPictureYet = (el: HTMLMediaElement): boolean =>
+  el.readyState < 2 && browserReadyState(el) < 2;
+
 export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
-  return el.tagName === "VIDEO" && el.readyState < 2 && startsSoundOnlyInsideATap();
+  return el.tagName === "VIDEO" && startsSoundOnlyInsideATap() && hasNoPictureYet(el);
 }
 
 export const hasKeptSeek = (el: HTMLMediaElement): boolean => seeksKeptForFirstPicture.has(el);
@@ -47,6 +53,23 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
   seeksKeptForFirstPicture.delete(el);
   el.currentTime = mediaElementTime(sourceSeconds);
   return true;
+}
+
+const soughtSinceItsLoad = new WeakSet<EventTarget>();
+const forgetItsSeek = ({ target }: Event) => soughtSinceItsLoad.delete(target!);
+const noteItsSeek = ({ target }: Event) => {
+  soughtSinceItsLoad.add(target!);
+  target!.addEventListener("emptied", forgetItsSeek, { once: true });
+};
+
+export const noteVideosSoughtAsTheyLoadUntil = (signal: AbortSignal, videos: EventTarget): void =>
+  videos.addEventListener("seeking", noteItsSeek, { signal, capture: true });
+
+export function seekOnceSoSafariKeepsThePicture({ target }: Pick<Event, "target">): void {
+  const el = target as HTMLMediaElement;
+  if (el.tagName !== "VIDEO" || !isWebKit() || el.seeking || soughtSinceItsLoad.has(el)) return;
+  if (!hasKeptSeek(el) && !freezesIfSoughtBeforeFirstPicture(el))
+    el.currentTime = mediaElementTime(el.currentTime);
 }
 
 function makeKeptSeek({ currentTarget }: Event): void {

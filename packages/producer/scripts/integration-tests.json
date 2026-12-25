@@ -49,6 +49,7 @@
   "src/services/fileServer.unicode.test.ts",
   "src/services/outsideProjectAssets.test.ts",
   "src/services/compileInWorker.test.ts",
+  "src/services/fileNamesBeforePage.test.ts",
   "src/services/healthWorker.test.ts",
   "src/services/hyperframeLint.worker.test.ts",
   "src/server.lintWorker.test.ts",

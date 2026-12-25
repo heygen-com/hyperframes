@@ -1,5 +1,14 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,7 +20,10 @@ vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "");
 vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
-const configRead = vi.hoisted(() => ({ failOnce: false }));
+const configRead = vi.hoisted(() => ({
+  failOnce: false,
+  now: { telemetryEnabled: true } as Record<string, unknown> | undefined,
+}));
 const home = mkdtempSync(join(tmpdir(), "hf-telemetry-client-"));
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
@@ -28,6 +40,7 @@ vi.mock("./config.js", () => ({
     }
     return { anonymousId: "anon-test-123", telemetryEnabled: true };
   },
+  telemetryChoiceOnDisk: () => configRead.now,
   writeConfig: () => {},
   getIdentityPersistence: () => "durable",
   getIdentityWriteOutcome: () => undefined,
@@ -37,6 +50,7 @@ type Answer = (response: PassThrough) => void;
 const posts = vi.hoisted(() => ({
   bodies: [] as string[],
   answers: true,
+  status: 200,
   fail: () => {},
   agents: [] as unknown[],
 }));
@@ -54,7 +68,10 @@ vi.mock("node:https", () => ({
       end: (body: string) => {
         if (options.signal.aborted) return end();
         posts.bodies.push(body);
-        if (posts.answers) answer(new PassThrough().end() as unknown as PassThrough);
+        if (posts.answers)
+          answer(
+            Object.assign(new PassThrough().end(), { statusCode: posts.status }) as PassThrough,
+          );
         return end();
       },
     });
@@ -331,12 +348,17 @@ describe("telemetry queue delivery", () => {
     beforeEach(() => {
       onPlatform("win32");
       spawnMock.mockClear();
-      Object.assign(posts, { bodies: [], answers: true, agents: [] });
+      Object.assign(posts, { bodies: [], answers: true, status: 200, agents: [] });
+      configRead.now = { telemetryEnabled: true };
       proxy.set = false;
     });
+    const unsent = join(home, "unsent-events");
+    const today = Date.now();
+    const batch = (n: number) => `${today + n}-a.json`;
     afterEach(async () => {
       await stop();
       flushSync();
+      rmSync(unsent, { recursive: true, force: true });
     });
     const sentCommands = () =>
       posts.bodies.flatMap((body) =>
@@ -375,7 +397,7 @@ describe("telemetry queue delivery", () => {
       expect(sentCommands()).toEqual(["check", "result"]);
     });
 
-    it("starts no process at the end and drops what was not out in time", async () => {
+    it("starts no process at the end and lets the next command send what was not out in time", async () => {
       posts.answers = false;
       trackEvent("cli_command", { command: "check" });
       stop = sendWhileRunning();
@@ -385,12 +407,116 @@ describe("telemetry queue delivery", () => {
       expect(Date.now() - asked).toBeLessThan(1_500);
       flushSync();
       expect(spawnMock).not.toHaveBeenCalled();
-      expect(readdirSync(home)).toEqual([]);
+      expect(readdirSync(unsent)).toHaveLength(1);
 
       posts.answers = true;
+      trackEvent("cli_command", { command: "next" });
       stop = sendWhileRunning();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(posts.bodies).toHaveLength(1);
+      await vi.waitFor(() => expect(sentCommands()).toEqual(["check", "next", "check"]));
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([]));
+      const ids = posts.bodies.map((body) => JSON.parse(body).batch[0].uuid);
+      expect(ids[2]).toBe(ids[0]);
+    });
+
+    it("keeps the result of a command that ends at once, without its own end", async () => {
+      posts.answers = false;
+      trackEvent("cli_command", { command: "login" });
+      stop = sendWhileRunning();
+      trackEvent("cli_command_result", { command: "result" });
+      flushSync();
+      const [file] = readdirSync(unsent);
+      expect(readFileSync(join(unsent, file!), "utf8")).toContain("cli_command_result");
+    });
+
+    it.each([
+      ["turned off", { telemetryEnabled: false }],
+      ["refused", { telemetryEnabled: true, telemetryConsent: "no" }],
+      ["no longer readable", undefined],
+    ])(
+      "keeps nothing when telemetry was %s while the command ran",
+      (_, choice: Record<string, unknown> | undefined) => {
+        trackEvent("cli_command", { command: "preview" });
+        configRead.now = choice;
+        flushSync();
+        expect(existsSync(unsent)).toBe(false);
+      },
+    );
+
+    it("keeps nothing when telemetry is turned off while the file is being written", () => {
+      trackEvent("cli_command", { command: "preview" });
+      const answers = [{ telemetryEnabled: true }, { telemetryEnabled: false }];
+      Object.defineProperty(configRead, "now", { get: () => answers.shift(), configurable: true });
+      onTestFinished(() => {
+        Object.defineProperty(configRead, "now", {
+          value: undefined,
+          writable: true,
+          configurable: true,
+        });
+      });
+      flushSync();
+      expect(answers).toEqual([]);
+      expect(existsSync(unsent)).toBe(false);
+    });
+
+    it("keeps nothing behind a proxy, where no later command could send it", () => {
+      proxy.set = true;
+      trackEvent("cli_command", { command: "preview" });
+      flushSync();
+      expect(existsSync(unsent)).toBe(false);
+    });
+
+    it("deletes a batch older than a week instead of sending it", async () => {
+      const day = 24 * 60 * 60 * 1000;
+      const [old, recent, ahead] = [8, 6, -400].map((days) => `${Date.now() - days * day}-a.json`);
+      mkdirSync(unsent);
+      for (const name of [old!, `${old}.part`, ahead!])
+        writeFileSync(join(unsent, name), '{"batch":["old"]}');
+      writeFileSync(join(unsent, recent!), '{"batch":["recent"]}');
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([]));
+      expect(posts.bodies).toEqual(['{"batch":["recent"]}']);
+    });
+
+    it("sends the later batches when one cannot be read", async () => {
+      mkdirSync(join(unsent, batch(0)), { recursive: true });
+      writeFileSync(join(unsent, batch(1)), '{"batch":[]}');
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(readdirSync(unsent)).toEqual([batch(0)]));
+      expect(posts.bodies).toEqual(['{"batch":[]}']);
+    });
+
+    it("begins no earlier batch once the command has ended", async () => {
+      mkdirSync(unsent);
+      writeFileSync(join(unsent, batch(1)), '{"batch":[]}');
+      stop = sendWhileRunning();
+      await stop();
+      expect(posts.bodies).toEqual([]);
+      expect(readdirSync(unsent)).toEqual([batch(1)]);
+    });
+
+    it.each([
+      ["no answer", { answers: false }],
+      ["a server that is down", { status: 503 }],
+      ["a server that asks to wait", { status: 429 }],
+    ])("keeps a batch that met %s", async (_, server) => {
+      mkdirSync(unsent);
+      writeFileSync(join(unsent, batch(1)), '{"batch":[]}');
+      Object.assign(posts, server);
+      stop = sendWhileRunning();
+      await vi.waitFor(() => expect(posts.bodies).toHaveLength(1));
+      await stop();
+      expect(readdirSync(unsent)).toEqual([batch(1)]);
+    });
+
+    it("leaves the 20 newest batches on a machine that never gets through", () => {
+      mkdirSync(unsent);
+      for (let i = 10; i < 35; i++) writeFileSync(join(unsent, batch(i)), "{}");
+      trackEvent("cli_command", { command: "check" });
+      flushSync();
+      const left = readdirSync(unsent).sort();
+      expect(left).toHaveLength(20);
+      expect(left).toContain(batch(34));
+      expect(left).not.toContain(batch(14));
     });
 
     it("tries again with the next event after a failed request", async () => {
