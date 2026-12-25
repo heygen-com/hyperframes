@@ -440,8 +440,7 @@ const ADOPTION_SAVE_MS = 2000;
 
 const sameWho = (a: HistoryWho, b: HistoryWho) => a.kind === b.kind && a.name === b.name;
 
-/** A write the app's server made while a step is open. */
-type StepSave = { path: string; replaced: string; unclaimed: boolean };
+type SaveDuringStep = { path: string; replaced: string; unclaimed: boolean };
 
 /** Cuts a change at the overwritten `at`: [kept before it, claimed after]; `at` unknown or not kept claims all. */
 function splitAt(
@@ -576,7 +575,7 @@ class Engine {
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
-  step: { group: Group; key: string; saves: Map<string, StepSave> } | null = null;
+  step: { group: Group; key: string; saves: Map<string, SaveDuringStep> } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
   wentAhead = new Set<string>();
@@ -1748,7 +1747,7 @@ class Engine {
     coalesceKey: string | undefined,
     idleMs: number | undefined,
   ): Promise<{ id: string } | null> {
-    if (coalesceKey || this.waitsForClaim([...group.changes.values()]))
+    if (coalesceKey || this.nextClaimMayTellWhose([...group.changes.values()]))
       return this.holdClaim(group, coalesceKey ?? randomUUID(), idleMs);
     const entry = await this.commit(group);
     return entry && { id: entry.id };
@@ -1791,7 +1790,7 @@ class Engine {
     const own = claimed?.key === coalesceKey;
     const waits =
       paths.some((path) => claimed?.group.changes.has(this.logPath(path))) &&
-      this.waitsForClaim([...claimed!.group.changes.values()]);
+      this.nextClaimMayTellWhose([...claimed!.group.changes.values()]);
     if (!claimed || waits || (own && paths.length)) return null;
     await this.commitClaim();
     return own && claimed.group.changes.size ? { id: claimed.group.id } : null;
@@ -1976,7 +1975,7 @@ class Engine {
   }
 
   holdStep(group: Group, key: string): { id: string } {
-    const saves = this.isStep(key) ? this.step!.saves : new Map<string, StepSave>();
+    const saves = this.isStep(key) ? this.step!.saves : new Map<string, SaveDuringStep>();
     this.step = { group, key, saves };
     return { id: group.id };
   }
@@ -2017,12 +2016,11 @@ class Engine {
     }
   }
 
-  savesOf(path: string): StepSave[] {
+  savesOf(path: string): SaveDuringStep[] {
     return [...(this.step?.saves.values() ?? [])].filter((save) => save.path === path);
   }
 
-  /** Whether the next claim tells whose the last save in `changes` is: until then the step need not end. */
-  waitsForClaim(changes: readonly HistoryFileChange[]): boolean {
+  nextClaimMayTellWhose(changes: readonly HistoryFileChange[]): boolean {
     return (
       changes.some((change) => this.mayBeSteps(change)) &&
       !changes.some((change) => this.step!.group.changes.has(change.path))
@@ -2063,7 +2061,7 @@ class Engine {
     held: Group | null,
     ofStep: boolean,
   ): Promise<void> {
-    if (ofStep || !this.waitsForClaim(taken)) await this.endStepBefore(taken, held);
+    if (ofStep || !this.nextClaimMayTellWhose(taken)) await this.endStepBefore(taken, held);
   }
 
   outsideAfterStep(): Group | null {

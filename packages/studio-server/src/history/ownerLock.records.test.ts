@@ -127,6 +127,7 @@ describe("a release whose emptied folder another program holds", () => {
       });
       onTestFinished(() => void vi.mocked(rename).mockImplementation(realRename));
       await release();
+      vi.mocked(rename).mockImplementation(realRename);
       expect(leftovers(home)).toHaveLength(1);
       inside!.stdin!.end();
       await once(inside!, "exit");
