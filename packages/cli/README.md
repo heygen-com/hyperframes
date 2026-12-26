@@ -104,6 +104,7 @@ Version 1 has `operation: "render"`, a `code` naming the failure (for example
 `audioFailures`: allowlisted stage, reason, owner, retryable, and optional
 subprocess exit code, signal, termination reason and OS code. `CAPTURE_PAGE_BUSY`
 means the composition's own script kept a page busy and nothing else failed.
+`CAPTURE_PAGE_CRASHED` means the browser page process crashed or was killed.
 A slow machine may finish on retry. Mixed failures keep the usual render
 classification and never report `CAPTURE_PAGE_BUSY`. A `--docker` render prints the container's line
 as its own. The line omits messages, stderr, source paths/URLs, element IDs and

@@ -22,6 +22,7 @@
   "src/services/distributed/posterVideo.integration.test.ts",
   "src/services/exportMix.integration.test.ts",
   "src/services/renderOrchestrator.pageUnresponsive.integration.test.ts",
+  "src/services/renderOrchestrator.pageCrash.integration.test.ts",
   "src/services/distributed/blurChunks.heldCard.integration.test.ts",
   "src/services/distributed/blurChunks.heldCardFilter.integration.test.ts",
   "src/services/distributed/blurChunks.onceGuardLabel.integration.test.ts",

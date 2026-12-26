@@ -1,5 +1,5 @@
 import { hasFrameLocation } from "@hyperframes/core";
-import { PageScriptBusyError } from "./pageResponsiveness.js";
+import { isPageCrashedError, PageScriptBusyError } from "./pageResponsiveness.js";
 
 export type CaptureFailureKind =
   | "cancelled"
@@ -239,6 +239,7 @@ function classifyKind(
   if (causedByStop(error, signal) || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
     return "cancelled";
   }
+  if (isPageCrashedError(error)) return "transient_browser";
   const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));
   if (rule) return rule[0];
   return ioError(error, message) ? "io" : "unknown";

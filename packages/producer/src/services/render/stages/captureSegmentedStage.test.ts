@@ -159,6 +159,11 @@ mock.module("@hyperframes/engine", () => ({
     Boolean(parallel),
   spawnStreamingEncoder,
   writeCapturedFrame: async () => {},
+  isPageCrashedError: (error: unknown) =>
+    error instanceof Error && error.name === "PageCrashedError",
+  isTransientScreenshotRefusal: (error: unknown) =>
+    error instanceof Error &&
+    /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i.test(error.message),
 }));
 
 mock.module("@hyperframes/core", () => ({
@@ -931,6 +936,73 @@ describe("runCaptureSegmentedStage", () => {
     if (!result.success) throw new Error("unreachable");
     expect(result.segmentRetries).toBe(1);
     expect(captured).toEqual([0, 1, 2, 3]);
+    expect(next).toBe(2);
+  });
+
+  it("retries a segment once after a page crash or the Target closed that follows it", async () => {
+    for (const failure of [
+      new Error("Page crashed!"),
+      Object.assign(new Error("[Render] Page crashed: the browser page process crashed"), {
+        name: "PageCrashedError",
+      }),
+      new Error("Protocol error (Runtime.callFunctionOn): Target closed"),
+    ]) {
+      let next = 0;
+      const captured: number[] = [];
+      let failed = false;
+      const removed: string[] = [];
+      const segmentDir = join(fixtureRoot, `retry-crash-${failure.name}-${next}`);
+      const result = await runCaptureSegmentedStage({
+        ...fakeStageInput({ totalFrames: 4 }),
+        segmentFrames: 2,
+        segmentDir,
+        sessionFactory: { create: async () => fakeSession(next++) },
+        deps: {
+          spawnEncoder: mock(async () => okEncoder()),
+          captureFrame: mock(async (_s: unknown, i: number) => {
+            if (i === 2 && !failed) {
+              failed = true;
+              throw failure;
+            }
+            captured.push(i);
+            return { buffer: Buffer.alloc(1) };
+          }),
+          concat: mock(async () => ({ success: true as const })),
+          closeSession: mock(async () => {}),
+          removeFile: (p: string) => removed.push(p),
+        },
+      });
+      expect(result.success).toBe(true);
+      if (!result.success) throw new Error("unreachable");
+      expect(result.segmentRetries).toBe(1);
+      expect(captured).toEqual([0, 1, 2, 3]);
+      expect(removed).toEqual([segmentOutputPath(segmentDir, 1, ".mp4")]);
+      expect(next).toBe(2);
+    }
+  });
+
+  it("does not open a third session when the crash retry also fails", async () => {
+    let next = 0;
+    await expect(
+      runCaptureSegmentedStage({
+        ...fakeStageInput({ totalFrames: 4 }),
+        segmentFrames: 2,
+        segmentDir: join(fixtureRoot, "retry-crash-fail"),
+        sessionFactory: { create: async () => fakeSession(next++) },
+        deps: {
+          spawnEncoder: mock(async () => okEncoder()),
+          captureFrame: mock(async (_s: unknown, i: number) => {
+            if (i === 2) {
+              throw Object.assign(new Error("[Render] Page crashed"), { name: "PageCrashedError" });
+            }
+            return { buffer: Buffer.alloc(1) };
+          }),
+          concat: mock(async () => ({ success: true as const })),
+          closeSession: mock(async () => {}),
+          removeFile: () => {},
+        },
+      }),
+    ).rejects.toThrow(/Page crashed/);
     expect(next).toBe(2);
   });
 

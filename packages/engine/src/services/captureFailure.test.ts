@@ -5,7 +5,7 @@ import {
   isFatalCaptureFailure,
   isPageBusyOnly,
 } from "./captureFailure.js";
-import { PageScriptBusyError } from "./pageResponsiveness.js";
+import { PageCrashedError, PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("classifyCaptureFailure", () => {
   it.each([
@@ -161,6 +161,14 @@ describe("classifyCaptureFailure page errors", () => {
     });
     const failure = classifyCaptureFailure(original, { workerDiagnostics: [] });
     expect(failure.pageErrorLines).toEqual(["[Browser:PAGEERROR] script threw"]);
+  });
+});
+
+describe("a crashed capture page", () => {
+  it("is a transient browser failure, not a busy composition script", () => {
+    const crashed = new PageCrashedError(new Error("Page crashed!"));
+    expect(classifyCaptureFailure(crashed).kind).toBe("transient_browser");
+    expect(isPageBusyOnly(crashed)).toBe(false);
   });
 });
 

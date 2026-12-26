@@ -2718,6 +2718,12 @@ does not.
   injected and `page` is the composition's own code, whose file and function
   names are left out. Reading that line takes up to 2 s more before the page is
   closed.
+- **The browser page process crashed.** If Chrome's page process dies or is
+  killed, often from running out of memory, the render treats that as a browser
+  failure. Segmented capture retries the segment once on a fresh browser. After
+  that retry is exhausted, the error says the page crashed and suggests
+  `--workers 1` or `--low-memory-mode`. This is not the busy-script failure
+  above: the composition did not keep the page in a loop.
 
 #### Long renders and the capture path
 
