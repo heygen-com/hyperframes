@@ -34,10 +34,9 @@ import { serveWhileOpen } from "../helpers/servedFiles.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
 
 const CLAIM = /^\..+\.starting$/;
-// An id names the second it was made in, so nobody can ask for the same one much later.
 const CLAIM_MS = 10_000;
 
-/** False when another app on this folder took the id first: neither its job nor its film shows here yet. */
+/** False when another app here took the id first. An id names its second, so the claim need not outlive it long. */
 function claimId(rendersDir: string, id: string): boolean {
   const claim = join(rendersDir, `.${id}.starting`);
   try {
@@ -50,8 +49,7 @@ function claimId(rendersDir: string, id: string): boolean {
   return true;
 }
 
-/** The ones of an app that quit before it removed them. */
-function removeOldClaims(rendersDir: string): void {
+function removeClaimsOfQuitApps(rendersDir: string): void {
   for (const name of readdirSync(rendersDir)) {
     if (!CLAIM.test(name)) continue;
     const claim = join(rendersDir, name);
@@ -100,7 +98,7 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
   const CANCEL_SETTLE_MS = 45_000;
 
   const nextFreeRenderJobId = (baseId: string, ext: string, rendersDir: string): string => {
-    removeOldClaims(rendersDir);
+    removeClaimsOfQuitApps(rendersDir);
     const isTaken = (id: string) =>
       renderJobs.has(id) || existsSync(join(rendersDir, `${id}${ext}`)) || !claimId(rendersDir, id);
     let jobId = baseId;
