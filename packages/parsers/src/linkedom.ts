@@ -402,7 +402,9 @@ function settleHeadAndBody(document: Document): void {
 function readAsBrowser(document: Document, html: string): void {
   settleHeadAndBody(document);
   if (/<body[^<>]*><\/body/i.test(html))
-    for (const root of document.querySelectorAll("[data-composition-id]:not(html), template"))
+    for (const root of document.querySelectorAll(
+      "[data-composition-id]:not(html), head > template, body > template",
+    ))
       dropEmptyPairOfAnEarlierSave(root);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();

@@ -261,6 +261,10 @@ describe("@hyperframes/parsers/linkedom", () => {
       ["a body alone", root("<body></body>")],
       ["a pair deeper than the root", root("<div><head></head><body></body></div>")],
       ["a pair outside a composition", "<div><head></head><body></body></div>"],
+      [
+        "a pair in an iframe's text",
+        "<iframe><template><head></head><body></body></template></iframe>",
+      ],
       ["a pair written as text", root("<script>'<head></head><body></body>'</script>")],
     ])("%s stays", (_name, source) => {
       expect(parseHTML(whole(source)).document.toString()).toBe(whole(source));
