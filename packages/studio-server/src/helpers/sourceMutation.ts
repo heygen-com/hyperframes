@@ -72,8 +72,7 @@ function settleSourceDocument(document: Document): void {
   pinnedInSource.set(document, new Set(ids));
 }
 
-/** The removed element's id or data-hf-id, null when another element has it too. */
-function nameLeftBy(document: Document, element: Element, attribute: string): string | null {
+function nameNoOtherHas(document: Document, element: Element, attribute: string): string | null {
   const value = element.getAttribute(attribute);
   if (!value) return null;
   const others = querySelectorAllWithTemplates(document, `[${attribute}=${JSON.stringify(value)}]`);
@@ -86,11 +85,10 @@ function isInBrackets(node: selectorParser.Node): boolean {
   return false;
 }
 
-/** Drops the rules that style the removed `element` alone (every selector in the list names it by its id or its
- * data-hf-id), in each style sheet of the page. */
+/** Drops the rules whose every selector names the removed `element` by its id or data-hf-id. */
 function dropCssRulesFor(document: Document, element: Element): void {
-  const id = nameLeftBy(document, element, "id");
-  const hfId = nameLeftBy(document, element, "data-hf-id");
+  const id = nameNoOtherHas(document, element, "id");
+  const hfId = nameNoOtherHas(document, element, "data-hf-id");
   const isName = (node: selectorParser.Node): boolean => {
     if (node.type === "id") return node.value === id;
     if (node.type !== "attribute" || node.attribute.toLowerCase() !== "data-hf-id") return false;
