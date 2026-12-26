@@ -55,7 +55,6 @@ export function password(opts: PasswordOptions): Promise<string | symbol> {
 
 const PROGRESS_LINE_EVERY_MS = 30_000;
 
-/** Plain lines on stderr, so whoever watches a long command for silence hears it work. */
 export function lineSpinner(): SpinnerResult {
   let saidAt = -Infinity;
   const say = (message?: string) => {
