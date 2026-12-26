@@ -21,6 +21,7 @@ export interface HeldVideos {
   onLoaded(page: Page): Promise<void>;
   /** Takes `shot` with the frames of `time` on the page, then puts the page back as the audits know it. */
   shoot<T>(page: Page, time: number, shot: () => Promise<T>): Promise<T>;
+  missedAt(time: number): boolean;
   /** The first frame of each file that could not be drawn, and why. */
   unread(): { time: number; message: string }[];
   /** Drops what Chrome only says because a video is held, such as a texture upload that finds no frame. */
@@ -32,6 +33,7 @@ export const NO_HELD_VIDEOS: HeldVideos = {
   beforeNavigate: async () => {},
   onLoaded: async () => {},
   shoot: (_page, _time, shot) => shot(),
+  missedAt: () => false,
   unread: () => [],
   withoutEchoes: (drafts) => drafts,
 };
@@ -106,6 +108,7 @@ export async function holdUnplayableVideos(
   const videos = localVideos(html).filter(({ id }) => drawn.has(id));
   const hints = await heldVideoHints(projectDir, videos, probes);
   const sizes = Object.fromEntries(hints.map(({ id, width, height }) => [id, { width, height }]));
+  const missed = new Set<number>();
   const unread = new Map<string, { time: number; message: string }>();
   let source: ReturnType<typeof createVideoFrameSource> | undefined;
   const sourceFor = async (page: Page) =>
@@ -119,6 +122,7 @@ export async function holdUnplayableVideos(
       warnings: [],
       onFrame,
       onUnread: (path, time, why) => {
+        missed.add(time);
         const file = relative(projectDir, path);
         const message = `A frame of ${file} could not be read, so check did not see that video there: ${why.replaceAll(path, file)}`;
         if (!unread.has(path)) unread.set(path, { time, message });
@@ -140,6 +144,7 @@ export async function holdUnplayableVideos(
       const frames = await source;
       await page.evaluate(rememberVideoStyles, ids);
       try {
+        missed.delete(time);
         await frames.paint(page, time, [time]);
         return await shot();
       } finally {
@@ -147,6 +152,7 @@ export async function holdUnplayableVideos(
         await page.evaluate(removeDrawnFrames).catch(() => undefined);
       }
     },
+    missedAt: (time) => missed.has(time),
     unread: () => [...unread.values()],
     withoutEchoes: (drafts) => drafts.filter(({ message }) => !/Image2D: no video$/.test(message)),
   };

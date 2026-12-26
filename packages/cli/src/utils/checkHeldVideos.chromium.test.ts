@@ -15,7 +15,7 @@ import { inspectHdrAutoPromotion } from "./hdrPromotion.js";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
-import { createPageDriver } from "./checkBrowser.js";
+import { captureFindingFrames, createPageDriver } from "./checkBrowser.js";
 import { framePixels } from "./framePixels.js";
 import { holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
 import { checkExitCode, DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
@@ -43,7 +43,7 @@ const film = (video: string) => `<!doctype html><html><body style="margin:0;back
 
 /** Runs `use` on the film in `dir`, opened as check opens it, with its unplayable clip held. */
 async function onHeldPage(dir: string, use: (held: HeldVideos, page: Page) => Promise<void>) {
-  const html = film('id="clip"');
+  const html = readFileSync(join(dir, "index.html"), "utf8");
   const held = (await holdUnplayableVideos(dir, html, async () => 4))!;
   const server = await serveStaticProjectHtml(dir, html, undefined, [], false);
   const { browser, page } = await openSettledCompositionPage(html, server.url, {
@@ -107,6 +107,17 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     const project = { dir: own, name, indexPath: join(own, "index.html") };
     return runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, samples: 2 });
   };
+
+  it("starts the shared video wait before the page runs its first script", async () => {
+    const html = film('id="clip"').replace(
+      "<script>",
+      '<script>console.warn("video wait spent: " + window.__hfCheckVideoWait?.timedOut);',
+    );
+    const report = await checked("video-wait", html, { "clip.mp4": join(dir, "clip.mp4") });
+    expect(report.runtime.findings.map((finding) => finding.message)).toContainEqual(
+      expect.stringContaining("video wait spent: false"),
+    );
+  }, 120_000);
 
   // fails without the fix: with the film's other video drawn, the page had no way to ask for this one's copy.
   it("leaves a video only a script names to its browser copy", async () => {
@@ -267,12 +278,33 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       "+faststart",
     ];
     expect(spawnSync(ffmpeg!, [...copied, whole]).status).toBe(0);
+    writeFileSync(join(own, "index.html"), film('id="clip"').replace(/<h1.*<\/h1>/, ""));
     const bytes = readFileSync(whole);
     writeFileSync(join(own, "clip.mp4"), bytes.subarray(0, bytes.indexOf("mdat") + 4));
     await onHeldPage(own, async (held, page) => {
-      await held.shoot(page, 1, async () => undefined);
+      const driver = createPageDriver(page, undefined, undefined, own, true, held);
+      await driver.initialize(false);
+      await driver.seek(1, true);
+      await page.evaluate(() =>
+        Reflect.set(window, "__hyperframesEmptyStageColor", () => [0, 0, 0, 255]),
+      );
+      expect(await driver.stageLook?.(() => driver.captureFrame())).toBe("unavailable");
       expect(held.unread().map(({ time }) => time)).toEqual([1]);
     });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await captureFindingFrames(
+        { dir: own, name: "missing", indexPath: join(own, "index.html") },
+        DEFAULT_CHECK_OPTIONS,
+        [{ time: 1, filename: "missing.png" }],
+      );
+      expect(result.written).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("A frame of clip.mp4 could not be read"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   }, 120_000);
 
   it("keeps its browser copy when nothing names it for the drawing", async () => {

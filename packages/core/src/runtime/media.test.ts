@@ -893,6 +893,111 @@ describe("syncRuntimeMedia", () => {
       expect(await barrierSettled(barrier)).toBe(true);
     });
 
+    it.each(["seeked", "stalled", "still trickling after 30 seconds"])(
+      "keeps a slow video seek while frames advance, then releases when %s",
+      async (end) => {
+        vi.useFakeTimers();
+        try {
+          const clip = createMockClip({ start: 0, end: 10 });
+          const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+          onTestFinished(() => warn.mockRestore());
+          clip.el.id = "speaker";
+          let totalVideoFrames = 150;
+          Object.defineProperties(clip.el, {
+            seeking: { value: true, configurable: true },
+            getVideoPlaybackQuality: { value: () => ({ totalVideoFrames }) },
+          });
+          syncRuntimeMedia({ clips: [clip], timeSeconds: 6.1, playing: false, playbackRate: 1 });
+          let settled = false;
+          void waitForSeekCompletion().then(() => (settled = true));
+          totalVideoFrames += 100;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(settled).toBe(false);
+          if (end === "seeked") {
+            clip.el.dispatchEvent(new Event("seeked"));
+            await vi.advanceTimersByTimeAsync(0);
+          } else if (end === "stalled") {
+            await vi.advanceTimersByTimeAsync(5000);
+          } else {
+            for (let elapsed = 5000; elapsed < 30_000; elapsed += 5000) {
+              totalVideoFrames++;
+              await vi.advanceTimersByTimeAsync(4999);
+              expect(settled).toBe(false);
+              if (elapsed === 25_000) {
+                syncRuntimeMedia({
+                  clips: [clip],
+                  timeSeconds: 6.1,
+                  playing: false,
+                  playbackRate: 1,
+                });
+              }
+              await vi.advanceTimersByTimeAsync(1);
+            }
+          }
+          if (end === "seeked") expect(warn).not.toHaveBeenCalled();
+          else
+            expect(warn).toHaveBeenCalledWith(
+              "[hyperframes] video_frame_unread: Missing frame for video #speaker at 6.1 s.",
+            );
+          expect(settled).toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["check", "render"])("shares a full timeout only on check pages (%s)", async (mode) => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      if (mode === "check") vi.stubGlobal("__hfCheckVideoWait", { timedOut: false });
+      try {
+        let frames = 0;
+        const seek = (id: string) => {
+          const clip = seekColdVideo();
+          clip.el.id = id;
+          Object.defineProperty(clip.el, "getVideoPlaybackQuality", {
+            value: () => ({ totalVideoFrames: frames }),
+          });
+          return clip.el;
+        };
+        seek("stalled");
+        await vi.advanceTimersByTimeAsync(5000);
+        seek("slow");
+        for (let tick = 0; tick < 6; tick++) {
+          frames++;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(warn).toHaveBeenCalledTimes(tick === 5 ? 2 : 1);
+        }
+        const next = seek("next");
+        let landed = false;
+        void waitForSeekCompletion().then(() => (landed = true));
+        frames++;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(landed).toBe(mode === "check");
+        if (mode === "check")
+          expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("#next"));
+        else next.dispatchEvent(new Event("seeked"));
+        const quick = seek("quick");
+        quick.dispatchEvent(new Event("seeked"));
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(warn).toHaveBeenCalledTimes(mode === "check" ? 3 : 2);
+      } finally {
+        warn.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds a reused video again after the previous composition drops its waits", async () => {
+      const clip = seekColdVideo();
+      resetSeekDispatchState();
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 12, playing: false, playbackRate: 1 });
+      const barrier = waitForSeekCompletion();
+      expect(await barrierSettled(barrier)).toBe(false);
+      clip.el.dispatchEvent(new Event("seeked"));
+      expect(await barrierSettled(barrier)).toBe(true);
+    });
+
     it("does not hold a geometry read for a seeking video's frame", async () => {
       seekColdVideo();
       expect(await barrierSettled(waitForSeekCompletion({ videoFrames: false }))).toBe(true);
