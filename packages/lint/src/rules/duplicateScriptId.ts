@@ -30,7 +30,6 @@ function singleTargetId(node: CallExpression): string | undefined {
   if (method === "querySelector") return SIMPLE_ID.exec(arg.value.trim())?.[1];
 }
 
-// Match compositionAssembly's host selection and nesting limit on the flat tag stream.
 const MAX_SUB_COMPOSITION_DEPTH = 20;
 
 function mountSource(tag: LintContext["tags"][number], drawing: LintContext["tags"]) {
@@ -59,7 +58,6 @@ function* liveTags(tags: LintContext["tags"]) {
 function sceneTags(html: string) {
   const { tags, rootTag } = buildLintContext(html);
   if (!rootTag) return tags;
-  // Flattening moves the scene root's own id to data-hf-authored-id.
   return tags.filter(
     (tag) => tag.index > rootTag.index && tag.index < (rootTag.closeIndex ?? Infinity),
   );
@@ -81,7 +79,6 @@ function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, st
       const html = src && mountedHtml(src, ancestry, scenes);
       if (!html) continue;
       replacedEnd = tag.closeIndex ?? tag.index;
-      // A second mount can introduce duplicates. Further copies cannot add more.
       const count = visits.get(html) ?? 0;
       if (count >= 2) continue;
       visits.set(html, count + 1);
