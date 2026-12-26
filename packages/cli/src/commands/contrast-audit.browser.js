@@ -1,5 +1,6 @@
 // Browser-side WCAG contrast audit, injected as a raw string so esbuild can't mangle it.
-// __contrastAuditPrepare() hides each text element's own paint (layout-neutral) and returns candidates;
+// __contrastAuditPrepare(occludedSelectors?) hides each text element's own paint (layout-neutral) and returns candidates;
+// text the layout audit flagged text_occluded is left out: its box samples the cover, not anything a viewer sees;
 // the caller takes one screenshot, full frame or clipped to the candidates (collectContrast in checkBrowser.ts);
 // __contrastAuditRestoreIfPending() restores the paint, and contrast-measure.ts reads the shot in Node.
 
@@ -7,7 +8,15 @@
 // neighbouring panels, rounded pills, blurred glass and partial decorations.
 
 /* eslint-disable */
-window.__contrastAuditPrepare = function () {
+window.__contrastAuditPrepare = function (occludedSelectors) {
+  // Resolved once by element identity: the layout and contrast audits format selectors differently.
+  var layoutOccluded = [];
+  for (var o = 0; o < (occludedSelectors || []).length; o++) {
+    try {
+      var flagged = document.querySelector(occludedSelectors[o]);
+      if (flagged) layoutOccluded.push(flagged);
+    } catch (err) {}
+  }
   // SVG text (<text>, <tspan>, <textPath>) is painted via the `fill`
   // property, not `color` — the two are independent CSS properties in SVG.
   // A page can set `fill` (inline style, `fill` attribute, or a CSS rule)
@@ -589,6 +598,7 @@ window.__contrastAuditPrepare = function () {
     // is actually covered; the same copy is audited normally when visible.
     if (isIntentionallyOccluded(el, rect)) continue;
     if (isCoveredBySameTextCopy(el, rect)) continue;
+    if (layoutOccluded.indexOf(el) !== -1) continue;
 
     // SVG text paints `fill`, not `color`. A gradient fill is judged by its weakest stop; a pattern
     // or a missing reference has no colour to judge, so the text is skipped.
