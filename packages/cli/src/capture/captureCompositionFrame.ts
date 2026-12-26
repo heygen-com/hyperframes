@@ -420,6 +420,8 @@ async function launchCompositionBrowser(
   const viewport = resolveCompositionViewportFromHtml(html);
   const { ensureBrowser, findSystemBrowser } = await import("../browser/manager.js");
   const browser = await ensureBrowser({ signal: options.signal });
+  const { assertFontsInstalled } = await import("../browser/preflight.js");
+  await assertFontsInstalled(options.signal);
   const puppeteer = await import("puppeteer-core");
   const { buildChromeArgs } = await import("@hyperframes/engine");
   const requestedGpuMode = options.browserGpuMode ?? resolveCliChromeGpuMode();
