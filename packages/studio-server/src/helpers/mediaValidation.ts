@@ -44,7 +44,7 @@ export function validateUploadedMedia(
       "-v",
       "error",
       "-show_entries",
-      "stream=codec_type,codec_name,channels",
+      "stream=codec_type,codec_name",
       "-of",
       "json",
       ...mediaInputArgs(filePath),

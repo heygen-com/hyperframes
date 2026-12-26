@@ -8,6 +8,7 @@ import {
   extractMediaMetadata,
   isMediaInputRejected,
   probeMediaProfile,
+  runFfprobe,
   type AudioElement,
   type AudioMetadata,
 } from "@hyperframes/engine";
@@ -22,7 +23,7 @@ import { isRemoteMediaSrc, mediaPath, type ProjectMedia } from "./projectMedia.j
 export interface AudioCheckDependencies {
   /** Render's own media-type rule; "silent" for a video without a sound track, `null` when the file does not probe. */
   renderAccepts(path: string): Promise<boolean | "silent" | null>;
-  probeAudio(path: string): Promise<AudioMetadata>;
+  probeAudio(path: string): Promise<AudioMetadata | null>;
   videoHasAudio(path: string): Promise<boolean>;
   /** Whether `seconds` of the file from `from` are silent all through. */
   isSilent(path: string, from: number, seconds: number, probed: AudioMetadata): Promise<boolean>;
@@ -44,7 +45,22 @@ const DEFAULT_DEPENDENCIES: AudioCheckDependencies = {
     const { mediaProfileMatchesElementType, playsPictureOnly } = await loadProducer();
     return playsPictureOnly(profile) ? "silent" : mediaProfileMatchesElementType("audio", profile);
   },
-  probeAudio: (path) => extractAudioMetadata(path),
+  async probeAudio(path) {
+    const metadata = await extractAudioMetadata(path);
+    if (metadata.sampleRate !== 0) return metadata;
+    const stdout = await runFfprobe(path, [
+      "-select_streams",
+      `a:${metadata.audioStream}`,
+      "-read_intervals",
+      "%+#1",
+      "-show_entries",
+      "packet=size",
+      "-of",
+      "json",
+    ]);
+    const { packets } = JSON.parse(stdout);
+    return Array.isArray(packets) && packets.length === 0 ? null : metadata;
+  },
   videoHasAudio: async (path) => (await extractMediaMetadata(path)).hasAudio,
   async isSilent(path, from, seconds, probed) {
     if (seconds > SPOT_SECONDS * SPOTS) {
@@ -93,7 +109,7 @@ async function silentPart(
 
 function oncePerFile(dependencies: AudioCheckDependencies): AudioCheckDependencies {
   const accepted = new Map<string, ReturnType<AudioCheckDependencies["renderAccepts"]>>();
-  const probed = new Map<string, Promise<AudioMetadata>>();
+  const probed = new Map<string, ReturnType<AudioCheckDependencies["probeAudio"]>>();
   const once = <T>(cache: Map<string, Promise<T>>, path: string, ask: () => Promise<T>) => {
     const known = cache.get(path) ?? ask();
     cache.set(path, known);
@@ -202,12 +218,13 @@ async function clipProblem(
       fixHint: fixSource(clip),
     };
   }
-  let probed: AudioMetadata;
+  let probed: AudioMetadata | null;
   try {
     probed = await dependencies.probeAudio(path);
   } catch (error) {
     return unreadable(clip, error);
   }
+  if (!probed) return rejected(clip);
   const fileSeconds = probed.durationSeconds;
   if (clip.mediaStart >= fileSeconds) {
     return {

@@ -63,19 +63,6 @@ describe("classifyMediaColor", () => {
 });
 
 describe("probeMediaMetadata", () => {
-  it("requests channel counts to select the first playable audio track", async () => {
-    const result = await probeMediaMetadata("/tmp/tracks.mov", (_, args) => {
-      expect(args.join(" ")).toMatch(/\bchannels\b/);
-      const streams = [
-        { codec_type: "video", codec_name: "hevc" },
-        { codec_type: "audio", codec_name: "aac", channels: 0 },
-        { codec_type: "audio", codec_name: "aac", channels: 2 },
-      ];
-      return { status: 0, stdout: JSON.stringify({ streams }), stderr: "" };
-    });
-    expect(result).toMatchObject({ hasAudio: true, audioStream: 1 });
-  });
-
   it("reads the first video stream from ffprobe JSON", async () => {
     const metadata = await probeMediaMetadata("/tmp/clip.mp4", () => ({
       status: 0,

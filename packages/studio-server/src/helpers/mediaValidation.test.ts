@@ -51,15 +51,6 @@ describe("validateUploadedMedia", () => {
     },
   );
 
-  it("requests the channel count to reject an empty audio track", () => {
-    const result = validateUploadedMedia("/tmp/empty.aac", (_, args) => {
-      expect(args.join(" ")).toMatch(/\bchannels\b/);
-      const streams = [{ codec_type: "audio", codec_name: "aac", channels: 0 }];
-      return { status: 0, stdout: JSON.stringify({ streams }), stderr: "" };
-    });
-    expect(result).toMatchObject({ ok: false });
-  });
-
   it("accepts an audio file only with an audio track ffmpeg can decode", () => {
     const probed = (streams: object[]) => () => ({
       status: 0,

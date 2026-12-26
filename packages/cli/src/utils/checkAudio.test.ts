@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AudioElement } from "@hyperframes/engine";
+import { extractMediaMetadata, probeMediaProfile } from "@hyperframes/engine";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { inspectAudio, type AudioCheckDependencies } from "./checkAudio.js";
 import type { ProjectMedia } from "./projectMedia.js";
@@ -124,6 +125,27 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
     );
     expect(findings).toEqual([]);
     expect(probed).toEqual([join(dir, "talk.mp4")]);
+  });
+
+  it("keeps the audio track of a video whose sound starts eight seconds in", async () => {
+    const file = join(dir, "late.ts");
+    const video = ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=12"];
+    const audio = ["-itsoffset", "8", "-f", "lavfi", "-i", "sine=d=4"];
+    const encode = ["-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-b:v", "6M"];
+    execFileSync(findFfBinary("ffmpeg")!, [
+      "-v",
+      "error",
+      ...video,
+      ...audio,
+      ...encode,
+      "-c:a",
+      "aac",
+      file,
+    ]);
+    expect((await extractMediaMetadata(file)).hasAudio).toBe(true);
+    expect((await probeMediaProfile(file)).hasAudioStream).toBe(true);
+    const findings = await inspectAudio(dir, "index.html", media([clip("late.ts", { end: 12 })]));
+    expect(findings).toEqual([]);
   });
 
   it("rejects a covered MP3 mistaken for a channel-less AAC stream", async () => {

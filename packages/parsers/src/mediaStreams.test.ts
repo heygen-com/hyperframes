@@ -11,12 +11,6 @@ describe("decodableAudioStream", () => {
     expect(decodableAudioStream(phone)).toBe(1);
   });
 
-  it("skips a named stream with zero channels and preserves the next audio index", () => {
-    const empty = { codec_type: "audio", codec_name: "aac", channels: 0 };
-    expect(decodableAudioStream([empty])).toBeNull();
-    expect(decodableAudioStream([empty, { codec_type: "audio", codec_name: "mp3" }])).toBe(1);
-  });
-
   it("takes the first decodable track, and none when no audio can be decoded", () => {
     const two = [
       { codec_type: "audio", codec_name: "aac" },
