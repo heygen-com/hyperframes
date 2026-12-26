@@ -65,7 +65,7 @@ npx hyperframes doctor --json | jq -e \
   '[.checks[] | select(.name == "FFmpeg" or .name == "FFprobe")] | length == 2 and all(.ok)'
 ```
 
-The report's top-level `ok` also includes optional tools such as Docker and local voice providers; those failures do not require installing them for a local video render. Check Chrome separately with the browser commands below.
+The report's top-level `ok` covers required checks only; optional tools such as Docker and local voice providers are reported under `warnings` and do not flip `ok` to `false`. Check Chrome separately with the browser commands below.
 
 ## browser
 
