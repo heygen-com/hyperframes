@@ -263,7 +263,6 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
     project.dir,
     relative(project.dir, project.indexPath),
   );
-  // The drawn spinner takes Ctrl-C for itself and exits before the mix has stopped.
   const spin = lineSpinner();
   const cancellation = createRenderCancellationScope();
   spin.start("Mixing the sound...");
