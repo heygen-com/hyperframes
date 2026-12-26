@@ -67,12 +67,14 @@ export function userRecipesDir() {
   return join(globalMediaDir(), "recipes");
 }
 
+/** The folder a recipe lives in. Letters of every script stay, so "리뷰 v2" and "광고 v2" never share one. */
 export function slugifyRecipeName(name) {
   const slug = String(name ?? "")
+    .normalize("NFC")
     .trim()
     .toLowerCase()
     .replace(/[\s_]+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}-]/gu, "")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
   if (!slug) throw new Error(`recipe name "${name}" has no usable characters`);
