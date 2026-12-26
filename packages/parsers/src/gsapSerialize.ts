@@ -276,6 +276,11 @@ export interface SplitAnimationsResult {
 
 // ── Serialization ───────────────────────────────────────────────────────────
 
+interface MediaSyncOptions {
+  includeMediaSync?: boolean;
+  mediaElementLeadSeconds?: number;
+}
+
 /**
  * Construct executable JavaScript from trusted composition-author inputs.
  * __raw: values, preamble, postamble, and timelineVar are code-bearing inputs
@@ -285,12 +290,32 @@ export interface SplitAnimationsResult {
 export function serializeGsapAnimations(
   animations: GsapAnimation[],
   timelineVar = "tl",
-  options?: {
-    includeMediaSync?: boolean;
-    mediaElementLeadSeconds?: number;
-    preamble?: string;
-    postamble?: string;
-  },
+  options?: MediaSyncOptions & { preamble?: string; postamble?: string },
+): string {
+  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
+  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
+
+  return `
+    ${preamble}
+${serializeTimelineBody(animations, timelineVar, options)}${postamble}
+  `;
+}
+
+/** The same script on a plain `tl` timeline, with no way to pass in a preamble, a postamble or another name. */
+export function serializeTimelineScript(
+  animations: GsapAnimation[],
+  options?: MediaSyncOptions,
+): string {
+  return `
+    const tl = gsap.timeline({ paused: true });
+${serializeTimelineBody(animations, "tl", options)}
+  `;
+}
+
+function serializeTimelineBody(
+  animations: GsapAnimation[],
+  timelineVar: string,
+  options?: MediaSyncOptions,
 ): string {
   const sorted = [...animations].sort((a, b) => {
     const aNum =
@@ -356,13 +381,7 @@ export function serializeGsapAnimations(
     });`;
   }
 
-  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
-  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
-
-  return `
-    ${preamble}
-${lines.join("\n")}${mediaSync}${postamble}
-  `;
+  return `${lines.join("\n")}${mediaSync}`;
 }
 
 /** `JSON.stringify` whose output cannot end, or open a comment in, the inline script it lands in. */
