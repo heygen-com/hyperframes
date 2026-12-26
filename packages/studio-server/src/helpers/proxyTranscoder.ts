@@ -1959,15 +1959,17 @@ export async function resolveProxies(
   onProgress: (index: number, progress: ProxyProgress) => void = () => {},
   signal?: AbortSignal,
 ): Promise<PromiseSettledResult<string>[]> {
-  const first = sources[0];
-  if (first) {
-    maintainProxyCache(
-      dirname(await getProxyCachePath(projectDir, first.sourcePath, first.variant)),
-      Math.min(
-        Number(process.env.HYPERFRAMES_PROXY_CACHE_STALE_TEMP_MS) || UNTOUCHED_TEMP_IS_DEAD_MS,
-        UNTOUCHED_TEMP_IS_DEAD_MS,
-      ),
-    );
+  if (sources.length > 0) {
+    const realRoot = await realProjectRootAsync(projectDir).catch(() => null);
+    if (realRoot) {
+      maintainProxyCache(
+        join(realRoot, CACHE_DIR_NAME),
+        Math.min(
+          Number(process.env.HYPERFRAMES_PROXY_CACHE_STALE_TEMP_MS) || UNTOUCHED_TEMP_IS_DEAD_MS,
+          UNTOUCHED_TEMP_IS_DEAD_MS,
+        ),
+      );
+    }
   }
   const results: PromiseSettledResult<string>[] = [];
   let next = 0;
