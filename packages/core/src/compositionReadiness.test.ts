@@ -199,7 +199,8 @@ describe("mediaReadinessInput", () => {
     });
 
     describe("in Studio's preview, where Play waits for everything", () => {
-      function preview(body: string, time: number) {
+      function preview(body: string, startsAt: number) {
+        let time = startsAt;
         const doc = docWith(body);
         doc.head
           .appendChild(doc.createElement("meta"))
@@ -207,7 +208,7 @@ describe("mediaReadinessInput", () => {
         const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => time } };
         Object.defineProperty(doc, "defaultView", { value: defaultView });
         for (const el of doc.querySelectorAll("video"))
-          Object.defineProperty(el, "readyState", { value: 0 });
+          Object.defineProperty(el, "readyState", { value: 0, configurable: true });
         const abort = new AbortController();
         const done = vi.fn();
         void mediaReadinessInput(doc, abort.signal)!.then(done);
@@ -215,7 +216,9 @@ describe("mediaReadinessInput", () => {
           await new Promise((resolve) => setTimeout(resolve, 150));
           return done.mock.calls.length > 0;
         };
-        return { video: doc.querySelector("video")!, isDone, stop: () => abort.abort() };
+        const [video, later] = doc.querySelectorAll("video");
+        const seek = (to: number) => (time = to);
+        return { video: video!, later: later!, seek, isDone, stop: () => abort.abort() };
       }
       const opening = `<video data-start="0" data-duration="2" preload="auto"></video>`;
 
@@ -223,6 +226,31 @@ describe("mediaReadinessInput", () => {
         const { video, isDone, stop } = preview(opening, 6);
         expect(await isDone()).toBe(false);
         video.preload = "none";
+        expect(await isDone()).toBe(true);
+        stop();
+      });
+
+      const both = `${opening}<video data-start="30" data-duration="5" preload="none"></video>`;
+
+      it("waits for the clip at the place jumped to, which nobody waited for at first", async () => {
+        const { video, later, seek, isDone, stop } = preview(both, 0);
+        seek(31);
+        video.preload = "none";
+        later.preload = "auto";
+        expect(await isDone()).toBe(false);
+        Object.defineProperty(later, "readyState", { value: 4 });
+        expect(await isDone()).toBe(true);
+        stop();
+      });
+
+      it("lets a later clip go once the film is back at its start", async () => {
+        const due = both.replace('preload="none"', 'preload="auto"');
+        const { video, later, seek, isDone, stop } = preview(due, 31);
+        seek(0);
+        later.preload = "none";
+        expect(await isDone()).toBe(false);
+        Object.defineProperty(video, "readyState", { value: 4 });
+        video.dispatchEvent(new Event("canplay"));
         expect(await isDone()).toBe(true);
         stop();
       });

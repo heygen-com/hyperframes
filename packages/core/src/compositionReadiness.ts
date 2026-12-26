@@ -130,6 +130,11 @@ function scopeForAsset(doc: Document, scope: CompositionReadinessScope) {
   };
 }
 
+const pendingMediaIn = (doc: Document): HTMLMediaElement[] =>
+  Array.from(doc.querySelectorAll("video, audio"))
+    .filter(isRealmHtmlMediaElement)
+    .filter(isMediaPending);
+
 /** One DOM pass for every declared-media asset not yet ready. */
 export function scanPendingCompositionAssets(
   doc: Document,
@@ -142,10 +147,9 @@ export function scanPendingCompositionAssets(
     includeAuthoredTimingAttrs: true,
   });
   const scopeOf = scopeForAsset(doc, scope);
-  const pendingMedia = Array.from(doc.querySelectorAll("video, audio"))
-    .filter(isRealmHtmlMediaElement)
-    .filter((el) => shouldIncludeAsset(el, scopeOf(el), resolver, runtimeWindow?.__timelines ?? {}))
-    .filter(isMediaPending);
+  const pendingMedia = pendingMediaIn(doc).filter((el) =>
+    shouldIncludeAsset(el, scopeOf(el), resolver, runtimeWindow?.__timelines ?? {}),
+  );
   const pendingImages = Array.from(doc.querySelectorAll("img"))
     .filter((img) =>
       shouldIncludeAsset(img, scopeOf(img), resolver, runtimeWindow?.__timelines ?? {}),
@@ -194,6 +198,7 @@ function standsWithout(
     const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
     const isWantedAnyway = (el: Element) => scopeOf(el) === "all";
     if ([...waitingFor].some((el) => isWantedAnyway(el) || shown(el))) return true;
+    if (scope === "all" && pendingMediaIn(doc).some((el) => !el.error && shown(el))) return true;
     const pictures = [...doc.querySelectorAll("img, svg image")].filter((el) => !awaited.has(el));
     return pictures.some((el) => shown(el) && loads(el));
   };
@@ -202,11 +207,12 @@ function standsWithout(
   const awaited = new Set(waitingFor);
   let last = false;
   void Promise.resolve(after).then(() => (last = true));
+  const isOver = () => signal.aborted || waitingFor.size === 0;
+  const mayRestAt = (time: number) => last && (time > 0 || scope === "all");
   return new Promise((resolve) => {
     const poll = (before: number) => {
       const time = startOf(player()?.getTime?.() ?? 0);
-      const stands = last && time > 0 && time === before;
-      if (signal.aborted || (stands && !loadsAt(time))) resolve();
+      if (isOver() || (time === before && mayRestAt(time) && !loadsAt(time))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
