@@ -451,7 +451,6 @@ export function useClipboard({
       const pid = projectIdRef.current;
       const signal = duplicateView.current?.signal;
       if (!pid || !signal || signal.aborted) return false;
-      // Undo drains edits, so only register this edit once Undo has updated the selection.
       const waiting = waitToDuplicate(writeProjectFile, signal);
       if (waiting && !(await waiting)) return false;
       if (signal.aborted) return false;
