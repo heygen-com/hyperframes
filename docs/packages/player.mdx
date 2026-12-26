@@ -88,6 +88,13 @@ are composition-only, and `srcdoc` wins over a video `src`, as it does in an ifr
 
 Removing a video player's `src` attribute or setting it to an empty string unloads the film and resets playback to paused at 0:00. Set a new `src` to load another video.
 
+When switching between compositions, wait for `ready` before reading the new
+playback state. Changing `src` keeps the previous `paused` value while loading.
+For a same-origin GSAP timeline without the runtime, `paused`, `currentTime`
+and the controls reflect the new timeline at `ready`. A timeline paused at zero
+shows Play. To start it automatically, set `autoplay` or call `play()` after
+changing `src`.
+
 ## JavaScript API
 
 The main API follows familiar media-player behavior:
