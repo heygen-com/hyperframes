@@ -42,3 +42,38 @@ test("gives up at the deadline", async () => {
     /did not finish in 0 s/,
   );
 });
+
+test("asks again when GitHub does not give the list of jobs for a moment", async () => {
+  const reads = [
+    new Error("HTTP 404"),
+    job("in_progress"),
+    new Error("HTTP 502"),
+    job("completed", "success"),
+  ];
+  let calls = 0;
+  const read = () => {
+    const answer = reads[calls++];
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  await waitForJob(NAME, read, { intervalMs: 0 });
+  assert.equal(calls, 4);
+});
+
+test("still ends when the list never comes, and says why", async () => {
+  const read = () => {
+    throw new Error("HTTP 404");
+  };
+  await assert.rejects(waitForJob(NAME, read, { intervalMs: 0, timeoutMs: 0 }), (error) => {
+    assert.match(error.message, /did not finish/);
+    assert.equal(error.cause.message, "HTTP 404");
+    return true;
+  });
+});
+
+test("does not ask again about a job that failed", async () => {
+  let calls = 0;
+  const read = () => (calls++, job("completed", "failure"));
+  await assert.rejects(waitForJob(NAME, read, { intervalMs: 0 }), /ended failure/);
+  assert.equal(calls, 1);
+});

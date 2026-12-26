@@ -5,6 +5,10 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  resolveFinalFrameExtractionWindow,
+  resolveVideoExtractionWindow,
+} from "../services/videoFrameExtractor.js";
 import { getFfmpegBinary, getFfprobeBinary } from "./ffmpegBinaries.js";
 import {
   buildProbeFactsText,
@@ -40,9 +44,15 @@ describe.skipIf(!HAS_FFMPEG)("probing a file held at a URL", { timeout: 60_000 }
     server = createServer((req, res) => {
       requests++;
       if (req.url?.startsWith("/facts/")) return void res.writeHead(200).end(factsJson);
-      if (req.url?.startsWith("/facts-other-major/")) {
-        const other = { ...JSON.parse(factsJson), ffprobeMajor: 99 };
+      if (req.url?.startsWith("/facts-other-release/")) {
+        const other = { ...JSON.parse(factsJson), ffprobeRelease: "99.1" };
         return void res.writeHead(200).end(JSON.stringify(other));
+      }
+      if (req.url?.startsWith("/facts-webm/")) {
+        const webm = JSON.parse(factsJson);
+        webm.ffprobe.format.format_name = "matroska,webm";
+        webm.ffprobeRelease = req.url.split("/")[2] || undefined;
+        return void res.writeHead(200).end(JSON.stringify(webm));
       }
       if (req.url?.startsWith("/gone/")) return void res.writeHead(404).end("gone");
       const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
@@ -129,19 +139,53 @@ describe.skipIf(!HAS_FFMPEG)("probing a file held at a URL", { timeout: 60_000 }
     expect(stored?.lastPacketSeconds).toBeCloseTo(0.04, 3);
   });
 
-  it("ignores the stored final frame when another ffprobe major version stored it", async () => {
+  it("holds the stored final frame of a video whose sound starts before 0", async () => {
+    const url = `${base}/gone/held.mp4`;
+    declareProbeFactsUrl(url, `${base}/facts/held.json`);
+    const metadata = { ...(await extractMediaMetadata(url)), mediaTimeOffsetSeconds: -0.007 };
+    const video = { start: 0, end: 5, mediaStart: 3.5, loop: false };
+
+    const window = await resolveFinalFrameExtractionWindow(
+      url,
+      video,
+      metadata,
+      resolveVideoExtractionWindow(video, metadata, 5),
+    );
+
+    expect(window.finalFrameOnly).toBe(true);
+    expect(window.extractionMediaStart).toBeCloseTo(2.96 - 0.007, 3);
+  });
+
+  it("keeps an MP4's stored JSON but not its final frame when another ffprobe major version stored them", async () => {
     const url = `${base}/gone/major.mp4`;
-    declareProbeFactsUrl(url, `${base}/facts-other-major/major.json`);
+    declareProbeFactsUrl(url, `${base}/facts-other-release/major.json`);
     const metadata = await extractMediaMetadata(url);
 
+    expect(metadata.width).toBe(64);
     expect(await readStoredFinalFrame(url, metadata)).toBeUndefined();
   });
 
-  it("records the ffprobe major version beside the facts, when the build reports one", () => {
+  it("reuses a WebM's stored JSON only from an ffprobe that starts Opus sound where this one does", async () => {
+    const reusesFactsFrom = async (release: string) => {
+      const url = `${base}/content/webm-${release}.mp4`;
+      declareProbeFactsUrl(url, `${base}/facts-webm/${release}/stored.json`);
+      return JSON.parse(await readProbeJson(url)).format.format_name === "matroska,webm";
+    };
+    const running: string = JSON.parse(factsJson).ffprobeRelease;
+    const version = Number.parseFloat(running);
+
+    expect(await reusesFactsFrom(running)).toBe(true);
+    expect(await reusesFactsFrom("8.0")).toBe(version < 8.1);
+    expect(await reusesFactsFrom("8.1")).toBe(version >= 8.1);
+    expect(await reusesFactsFrom("")).toBe(false);
+  });
+
+  it("records which ffprobe release read the facts", () => {
     const binary = getFfprobeBinary();
     const banner = spawnSync(binary, ["-version"], { encoding: "utf-8" }).stdout;
-    const major = Number(/version n?(\d+)/.exec(banner)?.[1]) || undefined;
-    expect(JSON.parse(factsJson).ffprobeMajor).toBe(major);
+    const { ffprobeRelease } = JSON.parse(factsJson);
+    expect(ffprobeRelease).toBeTruthy();
+    expect(banner).toContain(ffprobeRelease);
   });
 
   it("probes the media itself when its stored JSON cannot be read", async () => {

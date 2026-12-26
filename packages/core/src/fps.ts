@@ -17,6 +17,16 @@ export function fpsToNumber(fps: Fps): number {
   return fps.num / fps.den;
 }
 
+const FRAME_BOUNDARY_EPSILON = 1e-3;
+
+export function durationToFrameCount(duration: number, fps: FpsInput): number {
+  const rawFrameCount = duration * fpsToNumber(toFps(fps));
+  const nearestFrame = Math.round(rawFrameCount);
+  return Math.abs(rawFrameCount - nearestFrame) <= FRAME_BOUNDARY_EPSILON
+    ? nearestFrame
+    : Math.ceil(rawFrameCount);
+}
+
 export function fpsToFfmpegArg(fps: Fps): string {
   return fps.den === 1 ? String(fps.num) : `${fps.num}/${fps.den}`;
 }

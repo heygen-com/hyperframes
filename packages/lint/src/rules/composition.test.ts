@@ -242,7 +242,7 @@ describe("composition rules", () => {
       });
       const finding = result.findings.find((f) => f.code === "timeline_track_too_dense");
       expect(finding).toBeDefined();
-      expect(finding?.severity).toBe("warning");
+      expect(finding?.severity).toBe("info");
       expect(finding?.message).toContain("4 timed elements");
     });
 

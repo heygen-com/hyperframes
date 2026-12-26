@@ -29,6 +29,7 @@ export {
   reviewDestination,
 } from "./reviewShare.mjs";
 export {
+  MAX_REVIEW_EXPORT_BYTES,
   factsOf,
   reviewVersion,
   addVersion,

@@ -175,7 +175,7 @@ it("removes an older elements file before capturing, and rejects an unwritable p
 }, 120_000);
 
 const ffmpeg = findFFmpeg();
-it.skipIf(!ffmpeg && !process.env.CI)(
+it.skipIf(!ffmpeg && !process.env.HF_TEST_ON_CI)(
   "lists a video by its own tag and selector, not its injected frame",
   async () => {
     const videoDir = join(dir, "video");

@@ -1,13 +1,17 @@
 ---
-title: Figma integration
-description: "Bring Figma designs into HyperFrames — frozen assets, brand tokens, editable components, storyboard reconstruction, and Figma Motion timelines translated to GSAP."
+title: "Turn Figma designs into an animated video"
+sidebarTitle: "Figma"
+description: "Turn Figma frames into an animated MP4: storyboard frames rebuilt as motion, Figma Motion timelines as editable GSAP, plus assets, brand tokens and editable components."
 ---
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
 
-Import the parts of a Figma design that should survive into the project: assets,
-brand values, editable components, motion, or storyboard states. HyperFrames
-stores the result locally so the render does not depend on Figma.
+To turn Figma designs into an animated video, give your AI agent the Figma frames with the HyperFrames
+`/figma` skill. Storyboard frames come back as scenes in motion, Figma Motion timelines as editable GSAP, and
+components as editable HTML; then you preview the video and render the MP4 on your computer.
+
+You choose which parts of the design survive into the project: assets, brand values, editable components, motion,
+or storyboard states. HyperFrames stores the result locally so the render does not depend on Figma.
 
 <DocsVideo
   title="A Figma frame beside the same design imported as working HTML"
@@ -18,6 +22,26 @@ stores the result locally so the render does not depend on Figma.
 The same cursor and the same clicks land on both panels. Only the imported side
 responds — the field takes text, the button runs its states. One side is pixels,
 the other is a component.
+
+## Animate a Figma design in three steps
+
+1. **Connect Figma once and install the skill.** A Figma token covers assets, brand tokens, components and
+   storyboard frames; a Figma connector adds motion and shaders. See [One-time setup](#one-time-setup). The `/figma`
+   skill is not in the core set, so with standalone skills install it by name:
+
+   ```bash
+   npx hyperframes skills update figma
+   ```
+
+   The Claude Code plugin already includes it, as `/hyperframes:figma`.
+2. **Ask your agent for the video.** For example:
+
+   ```text
+   Use /figma to turn these storyboard frames into a 15-second animated video: <Figma link>
+   ```
+
+   The agent reads the frames as states, not slides, and builds the motion between them.
+3. **Preview and render.** Watch it in the preview, ask for changes, then render the MP4.
 
 ## What you can import
 

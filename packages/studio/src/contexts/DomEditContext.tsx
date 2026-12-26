@@ -52,7 +52,7 @@ const SAVES_AN_EDIT = {
   setAgentModalOpen: false,
   setAgentPromptSelectionContext: false,
   setAgentModalAnchorPoint: false,
-  handleGsapUpdateProperty: true,
+  handleGsapUpdateProperty: false,
   handleGsapUpdateMeta: true,
   handleGsapDeleteAnimation: true,
   handleGsapDeleteAllForElement: true,

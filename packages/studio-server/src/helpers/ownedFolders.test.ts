@@ -112,12 +112,12 @@ describe.skipIf(process.platform === "win32")("the tool's own folders inside a p
     expect(listing(outside)).toEqual(["notes.txt"]);
   });
 
-  it("keep built preview documents from writing into or emptying a linked preview folder", () => {
+  it("keep built preview documents from writing into or emptying a linked preview folder", async () => {
     const { project, outside } = projectWithOutsideFolder();
     mkdirSync(join(project, ".hyperframes"));
     symlinkSync(outside, join(project, ".hyperframes", "preview"));
 
-    createPreviewDocumentStore(project, "salt", "secret").write("key", "<html></html>");
+    await createPreviewDocumentStore(project, "salt", "secret").write("key", "<html></html>");
 
     expect(listing(outside)).toEqual(["notes.txt"]);
   });

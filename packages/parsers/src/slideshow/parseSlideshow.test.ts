@@ -45,6 +45,26 @@ describe("parseSlideshowManifest", () => {
     expect((island + island).replace(slideshowIslandRegex("gi"), "")).toBe("");
   });
 
+  it.each([" ", "\t", "\n", "\r\n", "\f"])(
+    "reads and removes islands with HTML whitespace before the closing bracket %j",
+    (space) => {
+      const manifest = { slides: [{ sceneId: "a" }, { sceneId: "b" }] };
+      const json = JSON.stringify(manifest);
+      const island = `<script type="application/hyperframes-slideshow+json">${json}</script${space}>`;
+
+      expect(parseSlideshowManifest(island)).toEqual(manifest);
+      expect(slideshowIslandRegex("i").exec(island)?.[1]).toBe(json);
+      expect((island + island).replace(slideshowIslandRegex("gi"), "")).toBe("");
+    },
+  );
+
+  it("does not treat a longer closing tag name as the end of an island", () => {
+    const island =
+      '<script type="application/hyperframes-slideshow+json">{"slides":[]}</scripture>';
+    expect(parseSlideshowManifest(island)).toBeNull();
+    expect(slideshowIslandRegex("i").test(island)).toBe(false);
+  });
+
   it("finds the island in every page exactly where the island regex does", () => {
     const viaRegex = (html: string) => {
       const raw = slideshowIslandRegex("i").exec(html)?.[1]?.trim();

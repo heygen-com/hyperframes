@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 // Literal include/exclude arrays are required by scripts/check-test-reachability.mjs.
 export default defineConfig({
   test: {
+    globalSetup: ["../../scripts/vitest-run-tmp.mjs"],
     setupFiles: [
       "../../scripts/vitest-file-tmp.mjs",
       "./vitest.setup.ts",

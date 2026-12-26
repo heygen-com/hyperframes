@@ -5,6 +5,7 @@ import {
   PRIMED_TICKET_MS,
   fetchDocumentTicket,
   previewUnderFrameToken,
+  previewWithoutFrameToken,
   primeFrameToken,
 } from "./frameToken";
 import { setPreviewStageUnseen } from "./seenTimeout";
@@ -283,4 +284,10 @@ it("never hands out a ticket it already handed out, even when a host primes it a
   primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
   void fetchDocumentTicket("/api/projects/demo/preview");
   expect(fetch).toHaveBeenCalledWith("/api/projects/demo/preview-ticket", expect.anything());
+});
+
+it("keeps relative clip paths relative when removing a frame token", () => {
+  expect(previewWithoutFrameToken(`/api/projects/p/preview/~${PRIMED}/a.mp4?t=1#clip`)).toBe(
+    "/api/projects/p/preview/a.mp4?t=1#clip",
+  );
 });

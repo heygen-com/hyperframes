@@ -57,6 +57,20 @@ describe("the check cache", () => {
     expect(after).toBe(before);
   });
 
+  it("keeps the key when the check writes its own codec record, and changes it for a script put there", () => {
+    const project = temp("hf-check-cache-codec-");
+    mkdirSync(join(project, ".hyperframes"), { recursive: true });
+    writeFileSync(join(project, "index.html"), "<html></html>");
+    const key = () => checkCacheKey(project, BASE_OPTIONS, "0.10.32", "chrome-test");
+    const before = key();
+    writeFileSync(join(project, ".hyperframes", "media-codec-cache.json"), '{"v":2}');
+    writeFileSync(join(project, ".hyperframes", "media-codec-cache.json.hf1a2b3c.tmp"), "{");
+    expect(before).toBeDefined();
+    expect(key()).toBe(before);
+    writeFileSync(join(project, ".hyperframes", "page.js.hf1a2b3c.tmp"), "1");
+    expect(key()).not.toBe(before);
+  });
+
   // A received project can carry a link at the record or at a folder above it.
   it.skipIf(process.platform === "win32").each([
     ["check.json", [".hyperframes", "cache"], "check.json"],

@@ -14,6 +14,7 @@
  *   GET  /outputs/:token — download rendered MP4
  */
 
+import { answerFailedRoute, responseBody } from "@hyperframes/core/failed-response";
 import {
   isExpectedOutputDimensions,
   type ExpectedOutputDimensions,
@@ -38,13 +39,14 @@ import { basename, resolve, dirname, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { parseArgs } from "node:util";
 import { isIP } from "node:net";
-import { Readable } from "node:stream";
 import crypto from "node:crypto";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import {
   fetchPublicHttpsText,
+  ownerFilesOf,
+  redactCaptureWarnings,
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
 } from "@hyperframes/engine";
@@ -200,6 +202,11 @@ export function extractSafeRenderErrorMetadata(
     retryable: typeof retryable === "boolean" ? retryable : undefined,
     ...(isPlainObject(publicMetadata) ? { errorMetadata: publicMetadata } : {}),
   };
+}
+
+export function ownerFilesField(error: unknown): { ownerFiles?: string[] } {
+  const ownerFiles = ownerFilesOf(error);
+  return ownerFiles.length > 0 ? { ownerFiles } : {};
 }
 
 function strictVariablesResult(job: RenderJob): { strictVariablesChecked?: boolean } {
@@ -907,11 +914,12 @@ async function writeRenderStreamFailure(input: {
       errorOwner: safeError?.errorOwner,
       retryable: safeError?.retryable,
       errorMetadata: safeError?.errorMetadata,
+      ...ownerFilesField(error),
       stage: job.currentStage,
       elapsedMs,
       errorDetails: job.errorDetails ?? null,
       outcome: job.outcome ?? "failed",
-      warnings: job.warnings,
+      warnings: redactCaptureWarnings(job.warnings),
     }),
   });
 }
@@ -1067,7 +1075,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
         videoDurationSeconds: job.duration ?? null,
         outcome: job.outcome ?? "completed",
-        warnings: job.warnings,
+        warnings: redactCaptureWarnings(job.warnings),
         perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
         ...strictVariablesResult(job),
         ...(job.outputDimensionsChecked === undefined
@@ -1094,6 +1102,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
           errorOwner: safeError?.errorOwner,
           retryable: safeError?.retryable,
           errorMetadata: safeError?.errorMetadata,
+          ...ownerFilesField(error),
           stage: job.currentStage,
           durationMs,
           errorDetails: job.errorDetails ?? null,
@@ -1170,7 +1179,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
             ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
             videoDurationSeconds: job.duration ?? null,
             outcome: job.outcome ?? "completed",
-            warnings: job.warnings,
+            warnings: redactCaptureWarnings(job.warnings),
             perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
             producerVersion: readProducerVersion(),
             ...strictVariablesResult(job),
@@ -1211,7 +1220,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
     const body = createReadStream("", { fd });
     // Removed once read to the end; a read that stops early leaves it until the token expires.
     if (artifact.serverNamed) body.once("end", () => store.forget(token));
-    return new Response(Readable.toWeb(body) as unknown as ReadableStream, {
+    return new Response(responseBody(body), {
       headers: {
         "content-type": "video/mp4",
         "content-length": String(size),
@@ -1313,6 +1322,7 @@ function isDisallowedBrowserHost(c: Context, allowed: ReadonlySet<string>): bool
  */
 export function createProducerApp(options: HandlerOptions = {}): Hono {
   const app = new Hono();
+  app.onError(answerFailedRoute);
   const handlers = createRenderHandlers({
     ...options,
     confineRequests: options.confineRequests ?? true,
