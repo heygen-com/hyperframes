@@ -949,7 +949,7 @@ function removeCallFromMagicString(ms: MagicString, call: TweenCallInfo, script:
   const N = call.node;
   const exprStmt = findEnclosingExpressionStatement(call.ancestors);
   if (N.callee?.object?.type !== "CallExpression" && exprStmt?.expression === N) {
-    removeStatementFromMagicString(ms, exprStmt, call, script);
+    removeStatementFromMagicString(ms, exprStmt, call.ancestors, script);
   } else {
     // Chain link — splice out `.method(args)` from N.callee.object.end to N.end
     ms.remove(N.callee.object.end, N.end);
@@ -959,7 +959,7 @@ function removeCallFromMagicString(ms: MagicString, call: TweenCallInfo, script:
 function removeStatementFromMagicString(
   ms: MagicString,
   statement: ExpressionStatement,
-  { ancestors }: TweenCallInfo,
+  ancestors: Node[],
   script: string,
 ): void {
   const parent = ancestors[ancestors.indexOf(statement) - 1];
@@ -1027,7 +1027,7 @@ function removeCallsInMagicString(ms: MagicString, all: TweenCallInfo[], script:
     if (statement) statements.set(statement, call);
   }
   for (const [statement, call] of statements) {
-    removeStatementFromMagicString(ms, statement, call, script);
+    removeStatementFromMagicString(ms, statement, call.ancestors, script);
   }
   for (const call of calls) {
     if (statements.has(findEnclosingExpressionStatement(call.ancestors))) continue;
@@ -2480,16 +2480,17 @@ function isAddLabelCall(expr: Node, timelineVar: string, name: string, script: s
   );
 }
 
-/** Every `tl.addLabel("<name>", …)` ExpressionStatement in the script. */
+/** Every `tl.addLabel("<name>", …)` ExpressionStatement in the script, with its ancestors from the root. */
 function findLabelStatements(
   parsed: ParsedGsapAcornForWrite,
   name: string,
   script: string,
-): Node[] {
-  const targets: Node[] = [];
-  acornWalk.simple(parsed.ast, {
-    ExpressionStatement(node: Node) {
-      if (isAddLabelCall(node.expression, parsed.timelineVar, name, script)) targets.push(node);
+): { statement: Node; ancestors: Node[] }[] {
+  const targets: { statement: Node; ancestors: Node[] }[] = [];
+  acornWalk.ancestor(parsed.ast, {
+    ExpressionStatement(statement: Node, _state: unknown, ancestors: Node[]) {
+      if (isAddLabelCall(statement.expression, parsed.timelineVar, name, script))
+        targets.push({ statement, ancestors: [...ancestors] });
     },
   });
   return targets;
@@ -2503,7 +2504,7 @@ export function addLabelToScript(script: string, name: string, position: number)
   // appending a duplicate. Two same-named addLabel statements make removeLabel
   // over-remove — it deletes every match, including a pre-existing label the
   // user never touched.
-  const existing = findLabelStatements(parsed, name, script)[0];
+  const existing = findLabelStatements(parsed, name, script)[0]?.statement;
   if (existing) {
     const ms = new MagicString(script);
     const posArg = existing.expression.arguments?.[1];
@@ -2535,10 +2536,8 @@ export function removeLabelFromScript(script: string, name: string): string {
   if (!targets.length) return script;
 
   const ms = new MagicString(script);
-  for (const target of targets) {
-    const end =
-      target.end < script.length && script[target.end] === "\n" ? target.end + 1 : target.end;
-    ms.remove(target.start, end);
+  for (const { statement, ancestors } of targets) {
+    removeStatementFromMagicString(ms, statement, ancestors, script);
   }
   return ms.toString();
 }
