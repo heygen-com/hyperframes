@@ -1,7 +1,7 @@
 import { durationToFrameCount } from "../fps";
 import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
-import { wallClearInterval, wallSetInterval } from "./wallClock";
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipOnScreenAt, isInClipWindow } from "./clipWindow";
@@ -91,7 +91,7 @@ function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement): void {
     new Promise<void>((resolve) => {
       const done = (event?: Event) => {
         if (event?.type === "loadeddata" && el.seeking) return;
-        wallClearInterval(cap);
+        wallClearTimeout(cap);
         for (const type of HOLD_END_EVENTS) el.removeEventListener(type, done, true);
         if (releaseHeldVideo.get(el) === done) releaseHeldVideo.delete(el);
         resolve();
@@ -99,11 +99,13 @@ function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement): void {
       const frames = () =>
         (el as HTMLVideoElement).getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
       let previous = frames();
-      const cap = wallSetInterval(() => {
+      const checkProgress = () => {
         const current = frames();
-        if (!el.seeking || current <= previous) done();
+        if (!el.seeking || current <= previous) return done();
         previous = current;
-      }, HOLD_CAP_MS);
+        cap = wallSetTimeout(checkProgress, HOLD_CAP_MS);
+      };
+      let cap = wallSetTimeout(checkProgress, HOLD_CAP_MS);
       for (const type of HOLD_END_EVENTS) el.addEventListener(type, done, true);
       releaseHeldVideo.set(el, done);
     }),
