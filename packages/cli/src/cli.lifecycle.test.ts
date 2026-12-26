@@ -271,8 +271,8 @@ describe("CLI lifecycle", () => {
       let endedAtOnce: number | undefined;
       try {
         mockInitCommand(async () => {
-          const { noteStepLines } = await import("./utils/stepLines.js");
-          noteStepLines();
+          const { workOutlivesClosedStderr } = await import("./utils/stepLines.js");
+          workOutlivesClosedStderr();
           stream.emit("error", Object.assign(new Error("closed"), { code: "EPIPE" }));
           endedAtOnce = exitSpy.mock.calls.length;
         });

@@ -199,7 +199,6 @@ export default defineCommand({
     } catch (err) {
       const message = failureMessage(err);
       if (args.json) {
-        // One of two downloads can fail while the other goes on reporting.
         spin.stop();
         console.log(JSON.stringify(jsonFailure("runtime_error", message)));
       } else {

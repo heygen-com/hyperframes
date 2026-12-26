@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { saysSteps } from "../utils/stepLines.js";
+import { outlivesClosedStderr } from "../utils/stepLines.js";
 import { CliUsageError } from "../utils/commandResult.js";
 
 const state = vi.hoisted(() => ({ unattended: true }));
@@ -70,7 +70,7 @@ describe("prompt wrapper", () => {
     const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       const spin = prompts.lineSpinner();
-      expect(saysSteps()).toBe(true);
+      expect(outlivesClosedStderr()).toBe(true);
       spin.start("Working");
       spin.stop();
       vi.advanceTimersByTime(60_000);

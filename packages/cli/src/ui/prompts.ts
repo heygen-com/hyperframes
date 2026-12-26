@@ -1,4 +1,4 @@
-import { noteStepLines } from "../utils/stepLines.js";
+import { workOutlivesClosedStderr } from "../utils/stepLines.js";
 import { terminalLines } from "@hyperframes/core/terminal-text";
 import * as clack from "@clack/prompts";
 import type {
@@ -57,7 +57,7 @@ export function password(opts: PasswordOptions): Promise<string | symbol> {
 const PROGRESS_LINE_EVERY_MS = 30_000;
 
 export function lineSpinner(): SpinnerResult {
-  noteStepLines();
+  workOutlivesClosedStderr();
   let saidAt = -Infinity;
   let ended = false;
   const say = (message?: string) => {
