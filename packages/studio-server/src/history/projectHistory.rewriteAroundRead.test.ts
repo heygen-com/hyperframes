@@ -301,13 +301,12 @@ describe.each([
         : "is not made",
     async () => {
       const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+      await vi.waitFor(() => expect(first.history.releaseBlocker()).toBeNull(), { timeout: 5_000 });
       const video = join(first.projectDir, "take.mp4");
       writeFileSync(video, Buffer.alloc(SIZE, 4));
       await untilDriveIsPast(first.projectDir, "take.mp4");
-      await vi.waitFor(async () => {
-        await first.history.checkpoint();
-        expect(named(first.history, "take.mp4")).toBe(onDisk(video));
-      });
+      await first.history.checkpoint();
+      expect(named(first.history, "take.mp4")).toBe(onDisk(video));
       const handedOn = readOf(first.historyRoot, "take.mp4");
       if (mustBeMade) expect(handedOn).toBeDefined();
       if (as === "plain" && handedOn) expect(handedOn).toBe(statOf(statSync(video)));
