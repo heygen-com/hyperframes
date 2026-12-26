@@ -129,14 +129,20 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
 
   it("keeps the audio track of a video whose sound starts eight seconds in", async () => {
     const file = join(dir, "late.ts");
-    const video = ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=12"];
-    const audio = ["-itsoffset", "8", "-f", "lavfi", "-i", "sine=d=4"];
     const encode = ["-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-b:v", "6M"];
     execFileSync(findFfBinary("ffmpeg")!, [
       "-v",
       "error",
-      ...video,
-      ...audio,
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=640x360:r=30:d=12",
+      "-itsoffset",
+      "8",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=d=4",
       ...encode,
       "-c:a",
       "aac",
