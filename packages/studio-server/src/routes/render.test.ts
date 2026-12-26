@@ -72,6 +72,31 @@ describe("POST /projects/:id/render — job ids", () => {
       cleanup();
     }
   });
+
+  it("gives two apps that export the same project in the same second their own job", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { app, rendersDir, cleanup } = buildApp(vi.fn());
+    const other = new Hono();
+    registerRenderRoutes(other, createAdapter(vi.fn(), rendersDir).adapter);
+    try {
+      const ids = await Promise.all(
+        [app, other].map(async (on) => {
+          const answer = await on.request("http://localhost/projects/demo/render", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ format: "mp4" }),
+          });
+          return ((await answer.json()) as { jobId: string }).jobId;
+        }),
+      );
+      expect(ids[0]).toMatch(/^demo_/);
+      expect(ids[1]).toMatch(/^demo_/);
+      expect(ids[0]).not.toBe(ids[1]);
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+    }
+  });
 });
 
 describe("GET /projects/:id/renders — stale sidecar status", () => {

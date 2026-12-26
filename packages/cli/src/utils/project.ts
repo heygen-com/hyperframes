@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { errorBox } from "../ui/format.js";
 import { trackCommandFailure } from "../telemetry/events.js";
+import { pathArg } from "./shellArg.js";
 
 export interface ProjectDir {
   dir: string;
@@ -76,17 +77,25 @@ export function resolveProjectOrThrow(
       ? options.requireIndex !== false
       : resolve(dir, options.entry) === indexPath;
   if (readsIndex && !options.allowEmptyIndex && isEmptyFile(indexPath)) {
-    const at = dir === process.cwd() ? "" : ` --dir "${dir}"`;
     throw new InvalidProjectError(
       "index.html is empty: " + indexPath,
       "There is no composition in it to read.",
-      "Write the composition into it. If this project has a recorded history, " +
-        `npx hyperframes history${at} lists the change that emptied it, and ` +
-        `npx hyperframes history undo <its id>${at} takes it back.`,
+      emptyIndexHint(dir),
     );
   }
 
   return { dir, name, indexPath };
+}
+
+function emptyIndexHint(dir: string): string {
+  const shown = pathArg(dir);
+  const at = dir === process.cwd() || shown === null ? "" : ` --dir ${shown}`;
+  const from = shown === null ? "from the project folder, " : "";
+  return (
+    "Write the composition into it. If this project has a recorded history, " +
+    `${from}npx hyperframes history${at} lists the change that emptied it, and ` +
+    `npx hyperframes history undo <its id>${at} takes it back.`
+  );
 }
 
 function isEmptyFile(path: string): boolean {

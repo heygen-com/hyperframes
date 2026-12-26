@@ -9,6 +9,7 @@ import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import { requestedProjectPath } from "./requestSubPath.js";
 import { probeAudioTrack } from "./mediaMetadata.js";
 import { mediaInputArgs } from "./mediaExtensions.js";
+import { endOnAbort, readWhileOpen } from "./servedFiles.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -473,20 +474,23 @@ export function loudnessMeasureArgs(file: string, tag: MeasuredWindow, stream: n
 export type MeasuredWindow = Pick<AudioTag, "mediaStart" | "duration"> &
   Partial<Pick<AudioTag, "playbackRate">>;
 
-export async function measureAudio(
+export function measureAudio(
   ffmpegPath: string,
   file: string,
   tag: MeasuredWindow,
 ): Promise<LoudnessMeasurement> {
-  const track = await probeAudioTrack(file);
-  if (!track) throw new Error("no audio stream to measure");
-  const result = await execFileAsync(ffmpegPath, loudnessMeasureArgs(file, tag, track.stream), {
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-    timeout: FFMPEG_TIMEOUT_MS,
-    windowsHide: true,
+  return readWhileOpen(file, async (signal) => {
+    const track = await probeAudioTrack(file, undefined, signal);
+    if (!track) throw new Error("no audio stream to measure");
+    const measuring = execFileAsync(ffmpegPath, loudnessMeasureArgs(file, tag, track.stream), {
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: FFMPEG_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    endOnAbort(measuring.child, signal);
+    return parseEbur128Summary((await measuring).stderr);
   });
-  return parseEbur128Summary(result.stderr);
 }
 
 export function requiredFfmpeg(): string {

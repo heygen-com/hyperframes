@@ -1,12 +1,14 @@
 ---
-title: "Make videos with Claude Code"
+title: "Can Claude Code make videos? Yes: make videos with Claude Code"
 sidebarTitle: "Claude Code"
-description: "Install the HyperFrames plugin in Claude Code, ask for a video in plain words, then preview and render it to MP4 on your computer."
+description: "Yes. Install the free HyperFrames plugin and Claude Code builds the whole video, with animation, captions, voiceover and music, previews it, and renders the MP4 on your computer."
 ---
 
-Install the HyperFrames plugin, then ask Claude Code for a video. Claude Code
-writes an HTML project in your folder, opens a live preview, and renders the MP4
-on your computer.
+Yes. Claude Code writes code, not video files, so on its own it can't hand you
+an MP4. With the free HyperFrames plugin it can: ask for a video in plain words,
+and Claude Code builds it as an HTML project in your folder, with the animation,
+captions, voiceover and music. It opens a live preview and renders the MP4 on
+your computer.
 
 ```bash
 claude plugin marketplace add heygen-com/hyperframes
@@ -68,6 +70,9 @@ show.
    launch or an explainer, and builds the project in your folder. For a longer
    film that tells a story, it first offers three storylines to pick from.
 2. It checks the project and opens a local preview.
+3. When the video needs a voiceover or music, Claude Code gets them from HeyGen's
+   catalog after a free sign-in (`npx hyperframes auth login`), or from local
+   tools if you ask for them.
 
 Watch the first version and say what to change, in the same conversation.
 
@@ -88,11 +93,15 @@ npx hyperframes render --output final.mp4
 
 You can also ask Claude Code to render it.
 
-## Prefer an app?
+## Can Claude Code edit a video you filmed?
 
-The [HyperFrames Studio app](/studio-app) for Mac, Windows and Linux can use Claude Code
+Yes. With the plugin, Claude Code can caption your clip, put titles and graphics
+over it, and grade it, then render a new MP4.
+
+To cut and rearrange footage with a preview and a timeline, use the
+[HyperFrames Studio app](/studio-app) for Mac, Windows and Linux with Claude Code
 as its agent. It installs Claude Code for you and gives you a chat, a preview,
-and an editor in one window, where Claude Code can also edit footage you filmed: see
+and an editor in one window: see
 [Claude Code as a video editor in HyperFrames Studio](https://hyperframes.studio/tools/claude-video-editor). To create inside
 the Claude chat app instead, with nothing installed, use the [hosted connector](/guides/mcp).
 

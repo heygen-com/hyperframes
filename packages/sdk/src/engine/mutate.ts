@@ -32,6 +32,7 @@ import {
   escapeHfId,
   findRoot,
   declarationElement,
+  isStylePropertyName,
   variableCssValue,
   getElementStyles,
   isSingleStyleEntry,
@@ -65,7 +66,7 @@ import {
   patchRemove,
 } from "./patches.js";
 import { upsertCssRule } from "./cssWriter.js";
-import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
+import { hfIdsOf, mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import {
@@ -856,19 +857,6 @@ function handleRemoveElement(
 // ─── addElement handler ───────────────────────────────────────────────────────
 
 /**
- * Resolve all existing hf-ids in the document into `assigned` so that
- * mintHfId cannot issue an id that already exists in the composition.
- */
-function collectDocumentHfIds(document: Document): Set<string> {
-  const assigned = new Set<string>();
-  for (const el of querySelectorAllDeep(document, "[data-hf-id]")) {
-    const id = el.getAttribute("data-hf-id");
-    if (id) assigned.add(id);
-  }
-  return assigned;
-}
-
-/**
  * Stamp data-hf-id onto every un-stamped element in `root` and its
  * descendants, minting ids against `assigned` (the live document's id set).
  * Returns the minted id of `root` (or its existing id if already stamped).
@@ -957,7 +945,7 @@ function handleAddElement(
   // Mint ids against the LIVE doc's existing id set (the #1 landmine — a fresh
   // ensureHfIds(fragment) is blind to existing doc ids and can collide).
   // Order: mint → capture outerHTML → insert → build patch (id needed for path).
-  const assigned = collectDocumentHfIds(parsed.document);
+  const assigned = hfIdsOf(parsed.document);
   const newId = mintFragmentIds(node, assigned);
   const stampedHtml = node.outerHTML;
 
@@ -1064,6 +1052,13 @@ function isObjectVariableValue(
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A declared id is always settable; an undeclared one lives only as `--{id}`, so CSS must be able to name it. */
+function canSetVariable(parsed: ParsedDocument, id: string): boolean {
+  if (isStylePropertyName(id)) return true;
+  const declEl = declarationElement(parsed.document, parsed.wrapped, id);
+  return declEl !== null && findVariableDeclaration(declEl, id) !== undefined;
+}
+
 function handleSetVariableValue(
   parsed: ParsedDocument,
   id: string,
@@ -1071,6 +1066,7 @@ function handleSetVariableValue(
 ): MutationResult {
   const root = findRoot(parsed.document);
   if (!root) return EMPTY;
+  if (!canSetVariable(parsed, id)) return EMPTY;
   const declEl = declarationElement(parsed.document, parsed.wrapped, id);
 
   const modelPath = variablePath(id);
@@ -1110,7 +1106,7 @@ function cssCompatChange(
   const newVal = variableCssValue(value);
   const root = findRoot(parsed.document);
   const rootId = root?.getAttribute("data-hf-id");
-  if (!root || !rootId) return null;
+  if (!root || !rootId || !isStylePropertyName(id)) return null;
   const cssVar = `--${id}`;
   const oldCssValue = getElementStyles(root)[cssVar] ?? null;
   if (newVal !== null) {
@@ -1976,6 +1972,11 @@ export function validateOp(
     case "removeVariable":
       if (findRoot(parsed.document) === null)
         return canErr("E_NO_ROOT", "Composition root element not found.");
+      if (op.type === "setVariableValue" && !canSetVariable(parsed, op.id))
+        return canErr(
+          "E_INVALID_VARIABLE_ID",
+          `Variable id ${JSON.stringify(op.id)} is not declared and cannot name a CSS custom property.`,
+        );
       return CAN_OK;
     case "declareVariable": {
       const preErr = declarationPreconditionErr(parsed, op.declaration);

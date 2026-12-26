@@ -13,6 +13,7 @@ interface HarnessProps {
   isPlaying: boolean;
   isGestureRecording: boolean;
   domEditSelection: DomEditSelection | null;
+  designOpensOnClick: boolean;
 }
 
 function renderInspectorState(props: HarnessProps): InspectorState {
@@ -20,7 +21,7 @@ function renderInspectorState(props: HarnessProps): InspectorState {
 
   function Harness() {
     state = useInspectorState(
-      props.rightPanel,
+      { panel: props.rightPanel, designOpensOnClick: props.designOpensOnClick },
       props.isPlaying,
       props.domEditSelection,
       props.isGestureRecording,
@@ -42,6 +43,7 @@ function selectedProps(
     isPlaying: false,
     isGestureRecording: false,
     domEditSelection: makeSelection("Selected", element),
+    designOpensOnClick: true,
     ...overrides,
   };
 }
@@ -68,6 +70,17 @@ describe("useInspectorState", () => {
       renderInspectorState(selectedProps({ isGestureRecording: true })).shouldShowMotionPath,
     ).toBe(false);
   });
+
+  it.each(["renders", null] as const)(
+    "shows selected DOM bounds when a click leaves Design closed, over %s",
+    (rightPanel) => {
+      const props = selectedProps({ rightPanel, designOpensOnClick: false });
+      expect(renderInspectorState(props).shouldShowSelectedDomBounds).toBe(true);
+      expect(renderInspectorState({ ...props, isPlaying: true }).shouldShowSelectedDomBounds).toBe(
+        false,
+      );
+    },
+  );
 
   it("keeps selected DOM bounds coupled to the inspector or variables panel", () => {
     expect(renderInspectorState(selectedProps()).shouldShowSelectedDomBounds).toBe(false);

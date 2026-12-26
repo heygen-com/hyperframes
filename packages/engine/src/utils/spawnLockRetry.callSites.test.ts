@@ -177,7 +177,7 @@ describe("managed binary call sites retry a locked executable", { timeout: 30_00
 
     const facts = JSON.parse(await afterRetries(buildProbeFactsText("/tmp/locked-facts.mp4")));
 
-    expect(facts.ffprobeMajor).toBe(7);
+    expect(facts.ffprobeRelease).toBe("7.1");
     expect(versionCalls).toBe(2);
   });
 

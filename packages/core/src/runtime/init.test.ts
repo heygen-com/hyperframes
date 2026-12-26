@@ -1796,7 +1796,7 @@ describe("initSandboxRuntimeModular", () => {
       window.__player?.renderSeek(5);
 
       expect(video.style.visibility).toBe("visible");
-      expect(video.currentTime).toBe(mediaElementTime(2.5));
+      expect(video.currentTime).toBeCloseTo(mediaElementTime(2.5 - 1 / 30), 9);
       expect(video.paused).toBe(true);
       expect(video.play).not.toHaveBeenCalled();
     });
@@ -5588,6 +5588,42 @@ describe("initSandboxRuntimeModular", () => {
 
     expect(seekTimes.length).toBeGreaterThanOrEqual(2);
     expect(seekTimes[seekTimes.length - 1]).toBe(0);
+  });
+
+  it("posts assets-ready past a stalled opening picture, but not where a play range goes back to it", async () => {
+    document.body.innerHTML = `<div data-composition-id="root" data-root="true" data-duration="5" data-width="1920" data-height="1080">
+      <img data-start="0" data-duration="1"></div>`;
+    const img = document.querySelector("img")!;
+    Object.defineProperty(img, "complete", { value: false });
+    img.decode = () => new Promise<void>(() => {});
+    window.__timelines = { root: createMockTimeline(5) };
+    const types: unknown[] = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation((message: unknown) => {
+      types.push((message as { type?: unknown } | null)?.type);
+    });
+
+    initSandboxRuntimeModular();
+    const range = (startSeconds: number, endSeconds: number | null) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: "hf-parent",
+            type: "control",
+            action: "set-play-range",
+            startSeconds,
+            endSeconds,
+          },
+        }),
+      );
+    range(0, 2);
+    window.__player!.seek(3);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(types).not.toContain("assets-ready");
+
+    range(0, null);
+    window.__player!.seek(3);
+    await vi.waitFor(() => expect(types).toContain("assets-ready"), { timeout: 4000 });
   });
 
   it("posts assets-ready once, after the timeline, and only once a pending image settles", async () => {

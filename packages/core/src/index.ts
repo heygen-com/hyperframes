@@ -176,6 +176,7 @@ export {
   shouldClampResolvedMediaDuration,
   MEDIA_DURATION_CLAMP_EPSILON_SECONDS,
 } from "./compiler/timingCompiler";
+export { closeRoundedCuts } from "./compiler/roundedCuts";
 
 export {
   AUDIO_GROUP_RENDER_ID_ATTR,
@@ -305,6 +306,8 @@ export {
   hdrToSdrToneMapFilter,
   keyframeTransferArgs,
   parseKeyframeTransfers,
+  constantLuminanceNotice,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   toneMapReferenceNits,
   parseFirstFrameColour,

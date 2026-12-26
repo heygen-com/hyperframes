@@ -501,7 +501,7 @@ async function run() {
     if (similar > 0) {
       console.error(
         terminalText(
-          `media-use: ${similar} similar cached asset${similar === 1 ? "" : "s"} already ${similar === 1 ? "exists" : "exist"} — run \`resolve --candidates --type ${type} --intent "${intent}"\` to review and reuse instead of fetching.`,
+          `media-use: ${similar} similar cached asset${similar === 1 ? "" : "s"} for "${intent}" already ${similar === 1 ? "exists" : "exist"} — run the same resolve with --candidates to review and reuse instead of fetching.`,
         ),
       );
     }

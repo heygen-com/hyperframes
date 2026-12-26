@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { duplicateElementInHtml } from "./duplicateElement.js";
 import { parseSourceDocument } from "./sourceMutation.js";
 
@@ -101,5 +102,22 @@ describe("duplicateElementInHtml", () => {
     expect(() => duplicateElementInHtml(source, { id: "icon" }, "icon-copy", 1)).toThrow(
       READ_UNLIKE_BROWSER,
     );
+  });
+
+  const FILM = `<div data-composition-id="a"><p id="x" data-start="0" data-duration="4"><i>hi</i></p></div>`;
+  const OTHER = `<div data-composition-id="b"><i>hi</i></div>`;
+  it.each([
+    ["never closes its head", `<head><title>t</title>${FILM}${OTHER}`],
+    ["never closes its head and has a body", `<head><title>t</title>${FILM}<body>${OTHER}</body>`],
+    ["has a doctype and an open head", `<!doctype html><head>${OTHER}<body>${FILM}</body>`],
+    ["has no page tags, only two films", `${FILM}${OTHER}`],
+    ["is whole", `<!DOCTYPE html><html><head></head><body>${FILM}${OTHER}</body></html>`],
+    ["keeps the other film in a template", `${FILM}<template>${OTHER}</template>`],
+    ["keeps a plain template", `${FILM}<template><i data-hf-id="hf-9f5u">hi</i></template>`],
+  ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
+    const { html, matched } = duplicateElementInHtml(stampHfIdsInPlace(page), { id: "x" }, "y", 4);
+    expect(matched).toBe(true);
+    const ids = html.match(/data-hf-id="[^"]*"/g)!;
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });

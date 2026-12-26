@@ -16,6 +16,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "citty";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
 import { PreviewPortUnavailableError } from "./previewLifecycle.js";
+import * as portUtils from "../server/portUtils.js";
+import { createStudioServer } from "../server/studioServer.js";
 import * as browser from "../utils/openBrowser.js";
 import * as studioOpened from "../utils/studioOpened.js";
 import * as previewLifecycle from "./previewLifecycle.js";
@@ -24,6 +26,7 @@ import {
   backgroundStartFailureCode,
   foregroundPreviewReadyPayload,
   prebuildPreview,
+  openStudioBrowser,
   handlePreviewKillAll,
   handlePreviewList,
   localStudioDir,
@@ -650,6 +653,30 @@ describe("prebuildPreview", () => {
   });
 });
 
+describe("openStudioBrowser", () => {
+  it("opens a one-time address that is neither a key nor a link code", async () => {
+    const dir = tempProject();
+    const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
+    vi.spyOn(studioOpened, "recordStudioOpened").mockImplementation(() => {});
+    const server = createStudioServer({ projectDir: dir, studioKey: currentStudioKey() });
+    const status = async (url: string, headers = {}) =>
+      (await server.app.fetch(new Request(url, { headers }))).status;
+    try {
+      const origin = "http://127.0.0.1:3002";
+      expect(await openStudioBrowser(origin, "demo", dir, {}, server.app.fetch)).toBe(true);
+      const address = open.mock.calls[0]?.[0] ?? "";
+      const ticket = /^[^?]+\/\?hf_open=(\w+)#project\/demo$/.exec(address)?.[1] ?? "";
+      expect(await status(address)).toBe(200);
+      expect(await status(address)).toBe(401);
+      expect(await status(`${origin}/?hf_key=${ticket}`)).toBe(401);
+      expect(await status(origin, { "x-hyperframes-studio-key": ticket })).toBe(401);
+    } finally {
+      server.watcher.close();
+      await server.shutdown();
+    }
+  });
+});
+
 describe("startup lint", () => {
   const neverSettles = () => new Promise<never>(() => {});
 
@@ -717,10 +744,12 @@ describe("startup lint", () => {
     lint.worker.mockResolvedValueOnce({ totalErrors: 0, totalWarnings: 0 });
     const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async () => Response.json({ ticket: "a".repeat(64) }));
 
     try {
       await runCommand(previewCommand, { rawArgs: [dir, "--background", "--open"] });
     } finally {
+      vi.unstubAllGlobals();
       lint.worker.mockReset();
       killOrphanedProcesses.mockClear();
     }
@@ -730,7 +759,35 @@ describe("startup lint", () => {
     for (const label of ["Studio", "Server"]) {
       expect(summary.some((line) => line.includes(label) && line.includes(origin))).toBe(true);
     }
-    expect(open.mock.calls.map(([url]) => new URL(url).origin)).toEqual([origin]);
+    expect(open.mock.calls).toHaveLength(1);
+    expect(open.mock.calls[0]?.[0]).toContain(`${origin}/?hf_open=`);
+  });
+
+  it.each([
+    ["opens a Vite Studio at its plain address", true],
+    ["leaves the browser closed for a preview that issues no one-time address", false],
+  ])("--background --json %s", async (_, isViteStudio) => {
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    const started = { type: "reused" as const, port: 43127, pid: 4321, logPath: null };
+    vi.spyOn(previewLifecycle, "startBackgroundPreview").mockResolvedValue(started);
+    const server = { port: 43127, projectName: "demo", projectDir: dir, version: "0", pid: null };
+    vi.spyOn(portUtils, "activeServerOnPort").mockResolvedValue({ ...server, isViteStudio });
+    const record = vi.spyOn(studioOpened, "recordStudioOpened").mockImplementation(() => {});
+    const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async () => Response.json({ error: "Not found." }, { status: 404 }));
+    try {
+      await runCommand(previewCommand, { rawArgs: [dir, "--background", "--open", "--json"] });
+    } finally {
+      vi.unstubAllGlobals();
+      killOrphanedProcesses.mockClear();
+    }
+    const plain = `http://127.0.0.1:43127/#project/${basename(dir)}`;
+    expect(open.mock.calls.map(([url]) => url)).toEqual(isViteStudio ? [plain] : []);
+    expect(record).toHaveBeenCalledTimes(isViteStudio ? 1 : 0);
+    expect(log.mock.calls.join("")).toContain(`"browserOpened":${isViteStudio}`);
   });
 
   it("starts the background preview on the project's full path, however it was typed", async () => {

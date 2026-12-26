@@ -85,7 +85,7 @@ export function privateCacheRoot(root: string, uid = process.getuid?.()): string
  * Current schema version. Bump it whenever extraction writes different frames for the same key,
  * or warm entries keep serving the old frames across a deploy. Each bump's commit says why.
  */
-export const SCHEMA_PREFIX = "hfcache-v11-";
+export const SCHEMA_PREFIX = "hfcache-v12-";
 
 /** Truncated hex chars of SHA-256 used for the entry directory name. */
 const KEY_HEX_CHARS = 16;
@@ -571,7 +571,9 @@ export function gcSweepDue(rootDir: string, maxAgeMs: number): boolean {
 
 function markGcSweep(rootDir: string): void {
   try {
-    writeFileSync(join(rootDir, GC_MARKER), "", "utf-8");
+    const marker = join(rootDir, GC_MARKER);
+    rmSync(marker, { force: true });
+    writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
   } catch {
     // Unwritable root: the sweep below will no-op on the same root anyway.
   }

@@ -1,9 +1,10 @@
 import { existsSync, rmSync } from "node:fs";
-import { currentSourceEtags, type SourceEtag } from "@hyperframes/engine";
+import { currentSourceEtags, withOwnerPaths, type SourceEtag } from "@hyperframes/engine";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import {
   compileForRender,
   type CompiledComposition,
@@ -266,13 +267,23 @@ function resolveCompileWorkerEntry(
   return existsSync(sibling) ? sibling : undefined;
 }
 
-type SerializedError = { name: string; message: string; stack?: string; props: object };
+type SerializedError = {
+  name: string;
+  message: string;
+  stack?: string;
+  props: object;
+  mismatch?: Pick<AssetMediaTypeMismatchError, "mismatches" | "files">;
+  ownerFiles?: string[];
+};
 
-function rebuildError({ name, message, stack, props }: SerializedError): Error {
-  const error = Object.assign(new Error(message), props);
+function rebuildError(from: SerializedError): Error {
+  const { name, message, stack, props, mismatch, ownerFiles = [] } = from;
+  const error = mismatch
+    ? new AssetMediaTypeMismatchError(mismatch.mismatches, mismatch.files)
+    : Object.assign(new Error(message), props);
   error.name = name;
   if (stack) error.stack = stack;
-  return error;
+  return ownerFiles.length > 0 ? withOwnerPaths(error, ownerFiles) : error;
 }
 
 interface WorkerMessage {

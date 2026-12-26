@@ -36,7 +36,7 @@ export interface ChannelPromote {
   /** Declare a new variable (default = current value) and bind this channel to it. */
   promote: () => void;
   /** Update the bound variable's default value in place. */
-  setDefault: (value: string) => void;
+  setDefault: (value: string) => void | Promise<boolean>;
 }
 
 interface VariablePromoteContextValue {
@@ -137,9 +137,12 @@ export function useVariablePromoteChannel(channel: PromoteChannel): ChannelPromo
       setDefault: (raw: string) => {
         if (!boundId || !declaration) return;
         const next = declaration.type === "color" ? rgbToHex(raw) : raw;
-        void persist(`Set default for "${boundId}"`, (s) =>
+        return persist(`Set default for "${boundId}"`, (s) =>
           s.setVariableValue(boundId, next),
-        ).catch(onPersistError);
+        ).catch((error) => {
+          onPersistError(error);
+          return false;
+        });
       },
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

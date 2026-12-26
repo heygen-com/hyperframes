@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type DragEvent } from "react";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { StudioContextValue } from "../contexts/StudioContext";
-import type { PanelId } from "../components/dock/panelRegistry";
+import type { RightPanelIntent } from "./useRightPanelIntents";
 import type { TimelineFileDropHandler } from "./useTimelineEditingTypes";
 import { usePlayerStore } from "../player";
 
@@ -77,7 +77,7 @@ export interface InspectorState {
 }
 
 export function useInspectorState(
-  rightPanel: PanelId | null,
+  { panel: rightPanel, designOpensOnClick }: RightPanelIntent,
   isPlaying: boolean,
   domEditSelection: DomEditSelection | null,
   isGestureRecording?: boolean,
@@ -95,9 +95,11 @@ export function useInspectorState(
       // The Variables tab also works against the canvas selection (bind card),
       // so the selection outline stays visible there too.
       shouldShowSelectedDomBounds:
-        (inspectorPanelActive || rightPanel === "variables") && !isPlaying && !isGestureRecording,
+        (inspectorPanelActive || rightPanel === "variables" || !designOpensOnClick) &&
+        !isPlaying &&
+        !isGestureRecording,
     };
-  }, [rightPanel, isPlaying, isGestureRecording, domEditSelection]);
+  }, [rightPanel, isPlaying, isGestureRecording, domEditSelection, designOpensOnClick]);
 }
 
 /** Lets an OS file drop reach `onDrop` anywhere in the shell; the timeline shows its own landing preview. */

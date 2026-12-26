@@ -37,6 +37,8 @@ import {
   type VideoEncoderSettings,
   isPageBusyOnly,
 } from "@hyperframes/engine";
+import { RETRIED_REMOVAL } from "../cleanup.js";
+import type { UnjoinedVideo } from "./assembleStage.js";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -94,6 +96,7 @@ export interface CaptureSegmentedStageInput {
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   /** Windowed frames: extracted per segment, deleted when it closes; segment files are deleted once joined. */
   segmentVideoFrames?: SegmentVideoFrames;
+  joinInAssemble?: boolean;
   abortSignal: AbortSignal | undefined;
   assertNotAborted: () => void;
   onProgress?: ProgressCallback;
@@ -157,6 +160,7 @@ export type CaptureSegmentedStageResult =
       workerCount: number;
       segments: number;
       segmentPaths: string[];
+      unjoined?: UnjoinedVideo;
       /** Segments re-captured after a Chrome target loss. */
       segmentRetries: number;
       /** Cadence-driven browser restarts (retries are counted separately). */
@@ -294,7 +298,7 @@ async function captureSegmentToEncoder(
   segment: SegmentSlice,
 ): Promise<StreamingEncoderResult> {
   const segmentPath = segmentOutputPath(ctx.segmentDir, segment.index, ctx.segmentExtension);
-  rmSync(segmentPath, { force: true });
+  rmSync(segmentPath, RETRIED_REMOVAL);
   let encoder: StreamingEncoder;
   try {
     encoder = await ctx.spawnEncoder(
@@ -349,7 +353,7 @@ const DEFAULT_DEPS: SegmentedStageDeps = {
   // is invisible to a test that swaps the engine module after this file has
   // been evaluated (bun updates live bindings, not copies).
   closeSession: (session) => closeCaptureSession(session),
-  removeFile: (path) => rmSync(path, { force: true }),
+  removeFile: (path) => rmSync(path, RETRIED_REMOVAL),
 };
 
 /** Whether segmented capture can use the probe; a probe that leaves frames to screenshot is closed instead. */
@@ -453,6 +457,21 @@ function removeJoinedSegments(run: SegmentRun, segmentPaths: readonly string[]):
       });
     }
   }
+}
+
+async function joinOrDefer(
+  run: SegmentRun,
+  segmentPaths: readonly string[],
+): Promise<{ unjoined?: UnjoinedVideo }> {
+  const { input, deps } = run;
+  const { videoOnlyPath, abortSignal, cfg } = input;
+  const join = async () => {
+    await concatSegments(deps.concat, segmentPaths, videoOnlyPath, abortSignal, cfg);
+    removeJoinedSegments(run, segmentPaths);
+  };
+  if (input.joinInAssemble) return { unjoined: { segmentPaths, frames: input.totalFrames, join } };
+  await join();
+  return {};
 }
 
 /** Stream-copy the finished segments into the video-only file, or throw. */
@@ -708,15 +727,9 @@ async function concatResumedRun(
   const { input, deps } = run;
   input.log.info("[Render] every segment already complete (resume); concatenating without capture");
   if (input.probeSession) await deps.closeSession(input.probeSession);
-  await concatSegments(
-    deps.concat,
-    segmentPaths,
-    input.videoOnlyPath,
-    input.abortSignal,
-    input.cfg,
-  );
-  removeJoinedSegments(run, segmentPaths);
+  const joined = await joinOrDefer(run, segmentPaths);
   return {
+    ...joined,
     success: true,
     encodeMs: 0,
     videoEncoder: undefined,
@@ -812,16 +825,10 @@ export async function runCaptureSegmentedStage(
   if (fellBackToStreaming) return { success: false };
   assertOneCaptureMode(run);
 
-  await concatSegments(
-    deps.concat,
-    segmentPaths,
-    input.videoOnlyPath,
-    input.abortSignal,
-    input.cfg,
-  );
-  removeJoinedSegments(run, segmentPaths);
+  const joined = await joinOrDefer(run, segmentPaths);
 
   return {
+    ...joined,
     success: true,
     encodeMs: run.totals.encodeMs,
     encoderDrainWaitMs: run.totals.encoderDrainWaitMs,

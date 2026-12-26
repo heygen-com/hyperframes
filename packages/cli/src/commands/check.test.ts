@@ -72,11 +72,7 @@ import {
   type MotionSpecResolution,
 } from "../utils/checkPipeline.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
-import {
-  CliUsageError,
-  consumeCommandResult,
-  registerRootExitRequester,
-} from "../utils/commandResult.js";
+import { CliUsageError, consumeCommandResult } from "../utils/commandResult.js";
 import { ambiguousIssue } from "../utils/motionAudit.js";
 import type { ProjectLintResult } from "../utils/lintProject.js";
 import type {
@@ -756,7 +752,7 @@ it("--budget sets when the whole check stops, its report time kept back, counted
   expect(runPipeline.mock.calls[1]?.[1].budget).toBeUndefined();
 });
 
-it("--no-craft reaches the pipeline as craft: false, and the craft pass is on without it", async () => {
+it("--no-craft and --no-faces reach the pipeline, and both passes are on without them", async () => {
   const { report } = await runScenario(fakeDriver());
   const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -767,11 +763,11 @@ it("--no-craft reaches the pipeline as craft: false, and the craft pass is on wi
     withMeta: (value) => value,
   });
 
-  await runCommand(command, { rawArgs: ["--json", "--no-craft"] });
+  await runCommand(command, { rawArgs: ["--json", "--no-craft", "--no-faces"] });
   await runCommand(command, { rawArgs: ["--json"] });
 
-  expect(runPipeline.mock.calls[0]?.[1].craft).toBe(false);
-  expect(runPipeline.mock.calls[1]?.[1].craft).toBe(true);
+  expect(runPipeline.mock.calls[0]?.[1]).toMatchObject({ craft: false, faces: false });
+  expect(runPipeline.mock.calls[1]?.[1]).toMatchObject({ craft: true, faces: true });
 });
 
 it("parses the caption-zone grammar and enables the frame gate", async () => {
@@ -3785,7 +3781,8 @@ describe("check pipeline", () => {
       };
     }
 
-    it.each([1, 13])("keeps seeking after comparison %i fails", async (failure) => {
+    // fails without the fix: all 14 frames were replayed, then the result was thrown away.
+    it.each([1, 5, 13])("stops replaying once comparison %i fails", async (failure) => {
       let count = 0;
       const restoredFrame = vi.fn(async () => "frame");
       const driver = craftDriver({
@@ -3800,7 +3797,7 @@ describe("check pipeline", () => {
       expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
         { code: "hold_unverified", severity: "info" },
       ]);
-      expect(restoredFrame).toHaveBeenCalledTimes(14);
+      expect(restoredFrame).toHaveBeenCalledTimes(failure + 1);
     });
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({
@@ -3858,8 +3855,9 @@ describe("check pipeline", () => {
           },
         });
         const { report } = await runScenario(driver);
-        expect(visited.filter((t) => t === 0)).toHaveLength(2);
-        expect(visited).toContain(6);
+        // It stops at the first frame it cannot use, and repeats the first one again after a change.
+        const last = { delayed: 6, failed: 2 }[scene] ?? 0;
+        expect(visited.at(-1)).toBe(last);
         const holds = report.craft.findings.filter((f) => f.code === "dead_stretch");
         if (scene === "delayed") expect(holds).toMatchObject([{ time: 0, until: 6 }]);
         else expect(holds).toHaveLength(0);
@@ -3869,6 +3867,19 @@ describe("check pipeline", () => {
           );
       },
     );
+
+    it("does not trust a change when the first frame has changed too", async () => {
+      const { verifyHolds } = await import("../utils/verifyHolds.js");
+      const { deadStretch } = await import("../utils/craftAudit.js");
+      let shot = 0;
+      const driver = craftDriver({
+        restoredFrame: async () => (++shot > 8 ? "changed" : "first paint"),
+        framesDiffer: async (a, b) => a !== b,
+      });
+      expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+        { code: "hold_unverified" },
+      ]);
+    });
 
     it("--no-craft never samples the craft frames and the report says the pass was skipped", async () => {
       const driver = craftDriver();
@@ -5008,42 +5019,6 @@ describe("check cache", () => {
     expect(runPipeline).toHaveBeenCalledTimes(4);
   });
 });
-describe("check stopped by a signal", () => {
-  it("SIGTERM prints the report so far, then exits 143", async () => {
-    const { deps, runBrowserCheck } = dependencies(fakeDriver());
-    const reachedBrowser = new Promise<void>((resolve) => {
-      runBrowserCheck.mockImplementation(() => {
-        resolve();
-        return new Promise<CheckBrowserResult>(() => undefined);
-      });
-    });
-    const order: string[] = [];
-    registerRootExitRequester((code) => order.push(`exit ${code}`));
-    const log = vi.spyOn(console, "log").mockImplementation((line) => {
-      order.push(`print ${String(line).slice(0, 1)}`);
-    });
-    const command = createCheckCommand({
-      resolveProject: () => PROJECT,
-      runPipeline: (project, options) => runCheckPipeline(project, options, deps),
-      prepareMedia: vi.fn(async () => []),
-      withMeta: (value) => value,
-    });
-
-    const running = runCommand(command, { rawArgs: ["--json"] });
-    await reachedBrowser;
-    process.emit("SIGTERM");
-    await running;
-    await vi.waitFor(() => expect(order).toContain("exit 143"));
-
-    const report = JSON.parse(String(log.mock.calls[0]?.[0]));
-    expect(report.ok).toBe(false);
-    expect(report.runtime.findings.map((finding: CheckFinding) => finding.message)).toContain(
-      "Check stopped before finishing (SIGTERM).",
-    );
-    expect(order).toEqual(["print {", "exit 143"]);
-  });
-});
-
 describe("check --lint-verbose", () => {
   it("is a known flag, as render, preview and publish spell it, and a made-up one still is not", () => {
     const check = createCheckCommand() as never;

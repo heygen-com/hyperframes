@@ -9,6 +9,7 @@ import {
   holdRenderFrameVideos,
   isHdrColorSpace,
   sdrCanvasColourFilters,
+  videoExtractionSourceLabel,
 } from "@hyperframes/engine";
 import { ffmpegCwd, fromEmptyFolder, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { projectFolder } from "../utils/projectRecords.js";
@@ -78,6 +79,11 @@ import {
   type ZoomTarget,
 } from "../capture/captureCompositionFrame.js";
 import {
+  drawTransitionsAsRender,
+  seekTransitions,
+  onlyPreviewShowsTransitions,
+} from "../capture/renderTransitions.js";
+import {
   firstFrameColourArgs,
   exportClipWindow,
   hdrToSdrToneMapFilter,
@@ -89,6 +95,8 @@ import {
   parseFpsWithDefault,
   MEDIA_RENDER_ID_ATTR,
   parseFirstFrameColour,
+  constantLuminanceNotice,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   readElementRateSpec,
   sourceTimeAt,
@@ -152,6 +160,7 @@ import {
 } from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { pathArg } from "../utils/shellArg.js";
 
 const WALKED_BY_PROJECT_VIDEO_FILE = { playlists: true };
 
@@ -401,9 +410,11 @@ export async function recaptureSnapshotComposite(page: SnapshotCompositePage): P
     const runtimeWindow = window as Window & {
       __hf_page_composite_prepare?: () => Promise<boolean>;
       __hf_page_composite_resolve?: () => boolean;
+      __hfTransitionDue?: boolean;
     };
     if (typeof runtimeWindow.__hf_page_composite_resolve !== "function") return false;
-    await runtimeWindow.__hf_page_composite_prepare?.();
+    if (runtimeWindow.__hfTransitionDue !== false)
+      await runtimeWindow.__hf_page_composite_prepare?.();
     return true;
   });
   if (hasPageComposite) {
@@ -417,8 +428,10 @@ export async function recaptureSnapshotComposite(page: SnapshotCompositePage): P
     await page.evaluate(() => {
       const runtimeWindow = window as Window & {
         __hf_page_composite_resolve?: () => boolean;
+        __hfStageTransition?: (due: boolean) => void;
       };
       runtimeWindow.__hf_page_composite_resolve?.();
+      runtimeWindow.__hfStageTransition?.(false);
     });
   }
 }
@@ -468,6 +481,7 @@ export function privateMediaDir(parent: string): string {
 }
 
 let remoteVideoDir: string | undefined;
+const nameOfRemoteCopy = new Map<string, string>();
 
 /** A local copy of a remote clip, or null: FFmpeg never gets the URL, since it would follow redirects unchecked. */
 export async function remoteVideoInput(
@@ -481,7 +495,9 @@ export async function remoteVideoInput(
   }
   try {
     remoteVideoDir ??= privateMediaDir(tmpdir());
-    return await download(url, remoteVideoDir, FFMPEG_EXTRACT_TIMEOUT_MS);
+    const copy = await download(url, remoteVideoDir, FFMPEG_EXTRACT_TIMEOUT_MS);
+    nameOfRemoteCopy.set(copy, videoExtractionSourceLabel(url, ""));
+    return copy;
   } catch {
     return null;
   }
@@ -695,19 +711,24 @@ function warnNoHdrFiltersOnce(): void {
 type VideoMetadata = Awaited<ReturnType<typeof extractMediaMetadata>>;
 
 /** The source's colour metadata and, for HDR footage, the SDR export's tone map, so a still matches the render. */
-async function videoColour(ffmpegPath: string, videoPath: string) {
+async function videoColour(ffmpegPath: string, videoPath: string, warnings: string[]) {
   const metadata: VideoMetadata | null = findFFprobe()
     ? await extractMediaMetadata(videoPath)
     : null;
   if (!metadata) warnColourUnknownOnce();
-  const toneMap =
-    metadata && isHdrColorSpace(metadata.colorSpace)
-      ? hdrToSdrToneMapFilter(
-          metadata.colorSpace ?? {},
-          await frameColour(ffmpegPath, videoPath, metadata.videoCodec),
-        )
-      : null;
-  return { metadata, toneMap };
+  if (!metadata || !isHdrColorSpace(metadata.colorSpace)) return { metadata, toneMap: null };
+  const probed = metadata.colorSpace ?? {};
+  const first = await frameColour(ffmpegPath, videoPath, metadata.videoCodec);
+  if (readsConstantLuminanceAsMislabelled(probed, first))
+    warnOddColourLabelOnce(videoPath, warnings);
+  return { metadata, toneMap: hdrToSdrToneMapFilter(probed, first) };
+}
+
+function warnOddColourLabelOnce(videoPath: string, warnings: string[]): void {
+  const message = constantLuminanceNotice(nameOfRemoteCopy.get(videoPath) ?? videoPath);
+  if (warnings.includes(message)) return;
+  warnings.push(message);
+  console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
 }
 
 async function frameColour(
@@ -756,6 +777,7 @@ export async function extractVideoFrameToBuffer(
   useVp9AlphaDecoder = false,
   holdLastFrame = false,
   displayedPixels = 0,
+  warnings: string[] = [],
 ): Promise<Buffer | null> {
   const tmp = mkdtempSync(join(tmpdir(), "hf-snapshot-frame-"));
   const outPath = join(tmp, "frame.png");
@@ -767,7 +789,7 @@ export async function extractVideoFrameToBuffer(
       holdLastFrame,
     );
     if (seek === null) return null;
-    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
+    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath, warnings);
     const frameArgs = (toneMapFilter: string | null): string[] => {
       const args = ["-hide_banner", "-loglevel", "error"];
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
@@ -821,11 +843,12 @@ export async function decodeFramesInOnePass(
   videoPath: string,
   frames: PlannedFrame[],
   useVp9AlphaDecoder = false,
+  warnings: string[] = [],
 ): Promise<Buffer[]> {
   const tmp = mkdtempSync(join(tmpdir(), "hf-snapshot-frames-"));
   try {
     const ffmpegPath = requireSnapshotFfmpeg(findFFmpeg());
-    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
+    const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath, warnings);
     const seeks = frames.flatMap((frame) => frame.seek ?? []);
     const start = seeks.length > 0 ? Math.min(...seeks) : undefined;
     // Times inside one source frame share an offset, and so a frame.
@@ -898,9 +921,12 @@ export async function frameOrWarn(
 
 export function extractVideoFrameOrWarn(
   warnings: string[],
-  ...args: Parameters<typeof extractVideoFrameToBuffer>
+  videoPath: string,
+  timeSeconds: number,
 ): Promise<Buffer | null> {
-  return frameOrWarn(warnings, () => extractVideoFrameToBuffer(...args));
+  return frameOrWarn(warnings, () =>
+    extractVideoFrameToBuffer(videoPath, timeSeconds, false, false, 0, warnings),
+  );
 }
 
 /** Draws each on-screen video's frame from FFmpeg over its <video>; `onlyIds` leaves every other video as it is. */
@@ -1012,6 +1038,7 @@ export async function createVideoFrameSource(opts: {
         path,
         frames,
         /^https?:\/\//i.test(path) ? false : await shouldUseVp9AlphaDecoder(path),
+        warnings,
       ),
   });
   const plannedClips = new Set<string>();
@@ -1138,6 +1165,7 @@ export async function createVideoFrameSource(opts: {
               useVp9AlphaDecoder,
               want.holdLastFrame,
               want.displayedPixels,
+              warnings,
             ),
         );
         warnings.push(...said);
@@ -1416,31 +1444,38 @@ async function captureSnapshotsFrom(
       console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
     }
     server = await serveCapturePage(serveDir, html, opts.autoProxy);
+    const pageUrl = server.url;
     const fps = compositionFps(html);
     const heldVideoIds = localVideoRenderIds(html);
     const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
-    const {
-      browser: chromeBrowser,
-      page,
-      renderReadyTimedOut,
-    } = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
-      renderReadyWarningSuffix: "snapshots may be inaccurate",
-      browserGpuMode: opts.browserGpuMode,
-      prelaunched,
-      beforeNavigate: async (target) => {
-        if (heldVideoIds.length > 0)
-          await target.evaluateOnNewDocument(
-            holdRenderFrameVideos,
-            heldVideoIds,
-            MEDIA_RENDER_ID_ATTR,
-          );
-      },
-      onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
-    });
+    const openPage = (transitions: "as-render" | "as-preview") =>
+      openSettledCompositionPage(html, pageUrl, {
+        renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
+        renderReadyWarningSuffix: "snapshots may be inaccurate",
+        browserGpuMode: opts.browserGpuMode,
+        prelaunched,
+        beforeNavigate: async (target) => {
+          if (transitions === "as-render") await drawTransitionsAsRender(target);
+          if (heldVideoIds.length > 0)
+            await target.evaluateOnNewDocument(
+              holdRenderFrameVideos,
+              heldVideoIds,
+              MEDIA_RENDER_ID_ATTR,
+            );
+        },
+        onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
+      });
+    const stageIsTilted = opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0);
+    let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
+    const needsPreview = await onlyPreviewShowsTransitions(opened.page).catch(() => false);
+    if (needsPreview && !opened.renderReadyTimedOut) {
+      await opened.browser.close().catch(() => {});
+      opened = await openPage("as-preview");
+    }
+    const { browser: chromeBrowser, page, renderReadyTimedOut } = opened;
 
     try {
       if (renderReadyTimedOut)
@@ -1563,10 +1598,9 @@ async function captureSnapshotsFrom(
 
       // Orthogonal camera (FINDING [10]) — re-applied after each seek inside the
       // loop, since renderSeek may touch the stage's inline transform.
-      const cameraExpr =
-        opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0)
-          ? `(${orbitStageSource()})(${JSON.stringify(opts.angle)})`
-          : null;
+      const cameraExpr = stageIsTilted
+        ? `(${orbitStageSource()})(${JSON.stringify(opts.angle)})`
+        : null;
 
       const snapshotDir = opts.outputDir ?? artifactDirectory(projectDir, "snapshots");
       if (!projectFolder(projectDir, snapshotDir))
@@ -1610,6 +1644,7 @@ async function captureSnapshotsFrom(
         await atStep(`seeking to ${time}s, frame ${i + 1} of ${positions.length}`, () =>
           seekCompositionTimelineOnly(page, time, seekOptions),
         );
+        await seekTransitions(page, time);
         seekMs += performance.now() - seekStartedAt;
 
         if (cameraExpr) await page.evaluate(cameraExpr);
@@ -2169,15 +2204,19 @@ export default defineCommand({
       log(c.error("  Aborting snapshot because the default index.html entry is blank."));
       if (candidate && posix.basename(candidate) === "index.html") {
         const candidateDir = posix.dirname(candidate);
-        const target = terminalText(`<project>/${candidateDir}`);
+        const target = pathArg(`./${candidateDir}`) ?? "<its folder>";
         log(
           c.dim(
-            `  Move or mount the authored file, or snapshot its directory directly: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
+            `  Move or mount the authored file, or snapshot its directory directly, from the project folder: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
           ),
         );
       } else if (candidate) {
-        const target = terminalText(`<project>/${candidate}`);
-        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
+        const target = pathArg(`./${candidate}`) ?? "<the file>";
+        log(
+          c.dim(
+            `  Snapshot the authored file directly, from the project folder: hyperframes snapshot ${target}`,
+          ),
+        );
       }
       log("");
       if (asJson) {

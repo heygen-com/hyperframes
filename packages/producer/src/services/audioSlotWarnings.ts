@@ -1,4 +1,5 @@
 import { redactUrlQueryStrings } from "@hyperframes/core";
+import { shownFile } from "@hyperframes/engine";
 
 export interface ShortenedAudioSlot {
   id: string;
@@ -30,7 +31,7 @@ export function shortenedAudioSlotWarnings(slots: ShortenedAudioSlot[]): string[
         ? ["its data-duration is", "the slot is"]
         : [`the data-duration of all ${group.length} is`, "each slot is"];
     return (
-      `[compile] Audio ${named}${more} (${redactUrlQueryStrings(src)}) is ${maxDuration.toFixed(2)}s but ` +
+      `[compile] Audio ${named}${more} (${shownFile(redactUrlQueryStrings(src))}) is ${maxDuration.toFixed(2)}s but ` +
       `${slotDuration} ${duration.toFixed(2)}s, so ${shortened} shortened to the media ` +
       `length. Set data-duration to ~${maxDuration.toFixed(2)}s, trim data-media-start, ` +
       `or use a longer/looping source if that isn't intended.`

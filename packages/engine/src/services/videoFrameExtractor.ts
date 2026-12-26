@@ -46,11 +46,13 @@ import {
   type ToneMapFrameColour,
   hdrToSdrToneMapFilter,
   parseFirstFrameColour,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   terminalText,
 } from "@hyperframes/core";
 import { resolveReferencedStart, type RefResolverEl } from "./referenceResolver.js";
 import { isKnownInactiveTimelineWindow } from "./mediaTimelineWindow.js";
+import { FfprobeInterruptedError } from "../utils/ffprobeInterruption.js";
 import {
   extractFinalVideoFrameTimestamp,
   extractMediaMetadata,
@@ -87,6 +89,8 @@ import {
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
 import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
+import { SourceReadDroppedError } from "../utils/droppedSourceRead.js";
+import { sourceRetriesSpent } from "../utils/sourceEtags.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -288,6 +292,7 @@ export interface DeferredFrameRange {
   startTime: number;
   durationSeconds: number;
   format: "jpg" | "png";
+  toneMapFrom?: ToneMapFrameColour;
 }
 
 export interface ExtractionOptions {
@@ -298,6 +303,7 @@ export interface ExtractionOptions {
   format?: VideoFrameFormat;
   sdrToHdrTransfer?: HdrTransfer;
   toneMapHdrToSdr?: boolean;
+  toneMapFrom?: ToneMapFrameColour;
   /** Extract exactly one frame at `startTime`. Used only after ffprobe has
    *  resolved the actual final decoded-frame timestamp for a held tail. */
   finalFrameOnly?: boolean;
@@ -323,7 +329,7 @@ export interface ExtractionOptions {
   /** Extract only these runs of output frames, named as a full extraction names them. CFR only. */
   frameRanges?: readonly FrameRange[];
   onProgress?: (progress: { planned?: number; done?: number }) => void;
-  /** A short decode of a remote source, only to count its frames: it waits on the network, so it runs wider. */
+  /** A short decode, only to count its frames: a full read answers its failure. */
   tailProbe?: boolean;
   /**
    * Leave CFR windows longer than a second unextracted, returning `deferredRange` and an exact
@@ -496,7 +502,11 @@ export function videoExtractionSourceLabel(src: string, baseDir: string): string
   if (/^(data|blob):/i.test(src)) return "inline video";
   if (URL_SCHEME.test(src)) {
     try {
-      return basename(decodeURIComponent(new URL(src).pathname)) || "remote video";
+      // A link can sit encoded inside the path, once or twice, signature and all.
+      const [cut] = decodeURIComponent(new URL(src).pathname).split(/[?#;&%]/);
+      const path = cut!.replace(/\\/g, "/");
+      const endsWithoutFile = path.endsWith("/") || /:\/\/[^/]*$/.test(path);
+      return endsWithoutFile ? "remote video" : basename(path);
     } catch {
       return "remote video";
     }
@@ -698,6 +708,22 @@ export function classifyVideoExtractionError(error: unknown): VideoSourceExtract
       diagnostic,
     );
   }
+  if (error instanceof SourceReadDroppedError) {
+    return new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      diagnostic,
+    );
+  }
+  if (error instanceof FfprobeInterruptedError) {
+    return new VideoSourceExtractionError(
+      "external_interruption",
+      true,
+      "Video inspection was interrupted by the machine",
+      diagnostic,
+    );
+  }
   if (error instanceof NotMediaPayloadError) {
     return new VideoSourceExtractionError(
       "invalid_media",
@@ -838,7 +864,8 @@ export async function runVideoExtractionWithRetry<T>(
       if (
         classified.kind === "cancelled" ||
         !classified.retryable ||
-        retries >= maxTransientRetries
+        retries >= maxTransientRetries ||
+        sourceRetriesSpent()
       ) {
         throw classified;
       }
@@ -855,6 +882,7 @@ export interface ExtractionResult {
   totalFramesExtracted: number;
   durationMs: number;
   phaseBreakdown: ExtractionPhaseBreakdown;
+  sourcesWithGuessedColours?: string[];
 }
 
 /** Minimal structural shape for resolving parent/`<source>` media `src`. */
@@ -1131,10 +1159,69 @@ async function whileExtractionRunsArePlanned<T>(runs: number, task: () => Promis
     extractionRunsPlanned -= runs;
   }
 }
-function withThreadShareOfPlannedRuns(args: string[]): string[] {
+/** Runs `task` once every extraction slot is free, and holds them until it ends. Remote tail probes have their own. */
+const oneAloneAtATime = createConcurrencyLimit(1);
+function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return oneAloneAtATime(async () => {
+    let giveBack = () => {};
+    const ended = new Promise<void>((resolve) => (giveBack = resolve));
+    await new Promise<void>((allHeld) => {
+      let held = 0;
+      const hold = () => {
+        if (++held === EXTRACTION_SLOTS) allHeld();
+        return ended;
+      };
+      for (let slot = 0; slot < EXTRACTION_SLOTS; slot++) void inExtractionSlot(hold, signal);
+    });
+    try {
+      return await task();
+    } finally {
+      giveBack();
+    }
+  }, signal);
+}
+const exitedFailing = (result: RunFfmpegResult): boolean =>
+  result.terminationReason === "exit" &&
+  !result.success &&
+  !result.failureReason &&
+  !result.sourceReadDropped &&
+  !DISK_FULL.test(result.stderr);
+
+interface ExtractionRun {
+  gate: typeof inExtractionSlot;
+  readsAgain: boolean;
+  signal?: AbortSignal;
+  onProgress?: ExtractionOptions["onProgress"];
+}
+
+/** Short of memory, ffmpeg fails on a healthy file in many ways, so a failed run gets one try with the least of it. */
+async function runOnceMoreAlone(
+  { gate, readsAgain, signal, onProgress }: ExtractionRun,
+  run: (
+    alone: boolean,
+    onStderr: ReturnType<typeof framesWrittenReader>,
+  ) => Promise<RunFfmpegResult>,
+): Promise<RunFfmpegResult> {
+  let written = 0;
+  const counted: ExtractionOptions["onProgress"] =
+    onProgress &&
+    ((progress) => {
+      written += progress.done ?? 0;
+      onProgress(progress);
+    });
+  const first = await gate(() => run(false, framesWrittenReader(counted)), signal);
+  if (!readsAgain || !exitedFailing(first) || SEEK_INDEX_MISSING.test(first.stderr)) return first;
+  return aloneInExtraction(() => {
+    onProgress?.({ planned: written });
+    return run(true, framesWrittenReader(onProgress));
+  }, signal);
+}
+
+function withThreadShareOfPlannedRuns(alone: boolean, args: string[]): string[] {
   const runsSharingTheCpus = Math.min(EXTRACTION_SLOTS, Math.max(1, extractionRunsPlanned));
-  if (runsSharingTheCpus === 1) return args;
-  const threads = String(Math.floor(cpuBudget() / runsSharingTheCpus) + 1);
+  if (runsSharingTheCpus === 1 && !alone) return args;
+  // Each decoder thread holds frames of its own: 4K HEVC takes 1,002 MB on eight threads, 360 MB on one.
+  const threads = alone ? "1" : String(Math.floor(cpuBudget() / runsSharingTheCpus) + 1);
   return [
     ...["-filter_threads", threads, "-threads", threads],
     ...args.slice(0, -1),
@@ -1154,6 +1241,7 @@ interface SegmentedExtraction {
   sourceFps: number;
   segments: readonly FrameRange[];
   gate: typeof inExtractionSlot;
+  readsAgain: boolean;
   runOptions: { signal?: AbortSignal; timeout: number };
   onProgress?: ExtractionOptions["onProgress"];
 }
@@ -1189,8 +1277,7 @@ function splitFrameRanges(
 }
 
 async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmpegResult> {
-  const { decodeArgs, filterAndEncodeArgs, videoPath, startTime, fps, sourceFps, segments, gate } =
-    job;
+  const { decodeArgs, filterAndEncodeArgs, videoPath, startTime, fps, sourceFps, segments } = job;
   const segmentCount = segments.length;
   // One failed segment fails the range, so stop the others instead of finishing them.
   const failed = new AbortController();
@@ -1204,10 +1291,10 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       const index = next++;
       const { firstFrame, frames } = segments[index]!;
       const seek = startTime + firstFrame / fps;
-      const result = await gate(async () => {
+      const result = await runOnceMoreAlone({ ...job, signal }, async (alone, onStderr) => {
         const start = await decodableStartUnlessAborted(videoPath, seek, signal);
         return runFfmpeg(
-          withThreadShareOfPlannedRuns([
+          withThreadShareOfPlannedRuns(alone, [
             ...decodeArgs,
             "-noaccurate_seek",
             "-ss",
@@ -1226,11 +1313,11 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
           {
             ...job.runOptions,
             signal,
-            onStderr: framesWrittenReader(job.onProgress),
+            onStderr,
             timeout: stallTimeoutMs(job.runOptions.timeout, start.leadInSeconds, sourceFps),
           },
         );
-      }, signal);
+      });
       results[index] = result;
       if (!result.success) failed.abort();
     }
@@ -1257,7 +1344,7 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       terminationReason: "abort",
     };
   }
-  return ran[ran.length - 1]!;
+  return ran.find((r) => r.sourceReadDropped) ?? ran[ran.length - 1]!;
 }
 
 export async function extractVideoFramesRange(
@@ -1324,7 +1411,7 @@ function videoFilterChain(
     );
   }
   if (toneMapFrom) {
-    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
+    tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom, undefined, 1));
   }
   const halved =
     format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
@@ -1622,7 +1709,7 @@ async function extractVideoFramesRangeUnredacted(
         ];
 
   const frameColour = toneMappedToSdr
-    ? await readFirstFrameColour(videoPath, metadata.videoCodec)
+    ? (options.toneMapFrom ?? (await readFirstFrameColour(videoPath, metadata.videoCodec)))
     : undefined;
   const filtersFor = videoFilterChain({
     metadata,
@@ -1655,7 +1742,15 @@ async function extractVideoFramesRangeUnredacted(
   const totalFrames = metadata.isVFR ? windowFrames : Math.min(windowFrames, framesBeforeSourceEnd);
   // A `-t` window ends at the nearest slot; segments read a frame past and keep exactly their own.
   // A decimal rate counts zero frames here and keeps the `-t` window.
-  const extract = (hwaccel: string[]) =>
+  let framesReported = 0;
+  const onProgress: ExtractionOptions["onProgress"] =
+    options.onProgress &&
+    ((progress) => {
+      framesReported += progress.done ?? 0;
+      options.onProgress?.(progress);
+    });
+  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
+  const extract = (hwaccel: string[], readsAgain: boolean) =>
     sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
       ? runSegmentedExtraction({
           decodeArgs: [...hwaccel, ...decodeArgs],
@@ -1668,47 +1763,62 @@ async function extractVideoFramesRangeUnredacted(
           startTime,
           fps,
           sourceFps: metadata.fps,
-          gate: options.tailProbe ? inTailProbeSlot : inExtractionSlot,
+          gate: options.tailProbe && isHttpUrl(videoPath) ? inTailProbeSlot : inExtractionSlot,
+          readsAgain,
           segments: splitFrameRanges(
             options.frameRanges ?? [{ firstFrame: 0, frames: totalFrames }],
             segmentFrames,
             totalFrames > 0 ? totalFrames : Number.POSITIVE_INFINITY,
           ),
           runOptions,
-          onProgress: options.onProgress,
+          onProgress,
         })
-      : inExtractionSlot(async () => {
-          const start = options.finalFrameOnly
-            ? { from: startTime, leadInSeconds: startTime }
-            : await decodableStartUnlessAborted(videoPath, startTime, signal);
-          return runFfmpeg(
-            withThreadShareOfPlannedRuns([
-              ...hwaccel,
-              ...args,
-              ...inputFrom(start.from),
-              ...filterArgsFor(startTime, start.from),
-              ...encodeArgs,
-            ]),
-            {
-              ...runOptions,
-              onStderr: framesWrittenReader(options.onProgress),
-              timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
-            },
-          );
-        }, signal);
+      : runOnceMoreAlone(
+          { gate: inExtractionSlot, readsAgain, signal, onProgress },
+          async (alone, onStderr) => {
+            const start = options.finalFrameOnly
+              ? { from: startTime, leadInSeconds: startTime }
+              : await decodableStartUnlessAborted(videoPath, startTime, signal);
+            return runFfmpeg(
+              withThreadShareOfPlannedRuns(alone, [
+                ...hwaccel,
+                ...args,
+                ...inputFrom(start.from),
+                ...filterArgsFor(startTime, start.from),
+                ...encodeArgs,
+              ]),
+              {
+                ...runOptions,
+                onStderr,
+                timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
+              },
+            );
+          },
+        );
   options.onProgress?.({
     planned: options.frameRanges
       ? options.frameRanges.reduce((sum, range) => sum + range.frames, 0)
       : totalFrames,
   });
-  let processResult = await extract(optionalHwaccel ? ["-hwaccel", optionalHwaccel] : []);
-  const ffmpegExitedFailing =
-    processResult.terminationReason === "exit" &&
-    !processResult.success &&
-    !processResult.failureReason;
-  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
-  if (ffmpegExitedFailing && hwaccelWasOptional && !DISK_FULL.test(processResult.stderr))
-    processResult = await extract([]);
+  // A tail probe that fails is answered by a full read already.
+  const readsAgain = !options.tailProbe;
+  let processResult = await extract(
+    optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [],
+    readsAgain && !hwaccelWasOptional,
+  );
+  if (exitedFailing(processResult) && hwaccelWasOptional) {
+    options.onProgress?.({ planned: framesReported });
+    processResult = await extract([], readsAgain);
+  }
+  if (processResult.sourceReadDropped && processResult.terminationReason !== "abort") {
+    throw new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      `FFmpeg could not read the linked file: ${processResult.stderr.slice(-500)}`,
+      ffmpegReasonFrom(processResult.stderr, [videoPath, basename(videoPath), videoOutputDir]),
+    );
+  }
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
     processResult.terminationReason === "exit" &&
@@ -1978,19 +2088,32 @@ function canHoldFinalFramePastEof(video: TimelineWindowVideo): boolean {
 // one frame, while FFmpeg seeks to the separately probed real frame timestamp.
 const FINAL_FRAME_LOGICAL_DURATION_SECONDS = 1e-6;
 
-export function isVideoPastTimelineEnd(video: Pick<VideoElement, "start">, timelineEnd: number) {
-  return video.start >= timelineEnd;
+function firstOutputFrameTime(
+  { start, loop }: Pick<VideoElement, "start" | "loop">,
+  fps: number,
+): number | null {
+  if (loop || !Number.isFinite(start) || start < 0 || !(fps > 0)) return null;
+  const position = exportClipWindow(start, Infinity, fps).start * fps;
+  const whole = Math.round(position);
+  return (Math.abs(position - whole) < 1e-6 ? whole : Math.ceil(position)) / fps;
+}
+
+/** Whether a clip starts at or after the film's end or, given `fps`, after the film's last frame. */
+export function isVideoPastTimelineEnd(
+  video: Pick<VideoElement, "start" | "loop">,
+  timelineEnd: number,
+  fps = 0,
+): boolean {
+  return Math.max(video.start, firstOutputFrameTime(video, fps) ?? video.start) >= timelineEnd;
 }
 
 export function alignClipStartToFirstOutputFrame(video: VideoElement, fps: number): void {
-  if (video.loop || !Number.isFinite(video.start) || video.start < 0 || !(fps > 0)) return;
-  const position = exportClipWindow(video.start, Infinity, fps).start * fps;
-  const firstFrame =
-    Math.abs(position - Math.round(position)) < 1e-6 ? Math.round(position) : Math.ceil(position);
-  const shift = firstFrame / fps - video.start;
+  const firstFrameAt = firstOutputFrameTime(video, fps);
+  if (firstFrameAt === null) return;
+  const shift = firstFrameAt - video.start;
   // Float dust (a sum landing a hair off the grid) snaps the start; it never reaches mediaStart.
   if (Math.abs(shift) < 1e-9) {
-    video.start = firstFrame / fps;
+    video.start = firstFrameAt;
     return;
   }
   const playbackRate = normalizeRateSpec(video.playbackRate);
@@ -2150,19 +2273,11 @@ export async function resolveFinalFrameExtractionWindow(
 ): Promise<TimelineExtractionWindow> {
   if (!window.ensureFinalFrame) return window;
   const playableDuration = resolvePlayableVideoDuration(metadata);
-  const videoStreamLead = metadata.videoStreamLeadSeconds ?? 0;
   const lastInstantTheBrowserPlays = playableDuration - FINAL_FRAME_LOGICAL_DURATION_SECONDS;
   const finalFrameTimestamp = Math.min(
     lastInstantTheBrowserPlays,
     videoStartOnMediaTimeline(metadata) +
-      (await extractFinalVideoFrameTimestamp(
-        videoPath,
-        {
-          videoStreamDurationSeconds: playableDuration - videoStreamLead,
-          videoStreamStartSeconds: metadata.videoStreamStartSeconds,
-        },
-        signal,
-      )),
+      (await extractFinalVideoFrameTimestamp(videoPath, metadata, signal)),
   );
   if (window.mediaStart < finalFrameTimestamp - 1e-9) return window;
 
@@ -2516,9 +2631,18 @@ export async function extractAllVideoFrames(
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
+  const guessedColours = new Map<string, string>();
+  const noteConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
+    const first = await readFirstFrameColour(videoPath, meta.videoCodec);
+    if (readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first))
+      guessedColours.set(videoPath, videoExtractionSourceLabel(src, baseDir));
+  };
   for (const video of videos) {
     if (signal?.aborted) break;
-    if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
+    if (
+      options.timelineEnd !== undefined &&
+      isVideoPastTimelineEnd(video, options.timelineEnd, fps)
+    ) {
       continue;
     }
     try {
@@ -2952,7 +3076,7 @@ export async function extractAllVideoFrames(
     if (
       work.finalFrameOnly ||
       work.sdrToHdrTransfer !== undefined ||
-      work.hdrToSdrTransformKey !== undefined
+      work.hdrToSdrTransformKey === HDR_TO_SDR_VIDEOTOOLBOX_TRANSFORM_KEY
     ) {
       return null;
     }
@@ -2972,7 +3096,11 @@ export async function extractAllVideoFrames(
     const isTooShort = (totalFrames: number) =>
       totalFrames < Math.min(expectedFrames, framesToSourceEnd) - 1 ||
       totalFrames <= expectedFrames * 0.6;
-    const deferred = (totalFrames: number): ExtractedFrames => {
+    const deferred = async (totalFrames: number): Promise<ExtractedFrames> => {
+      const toneMapFrom =
+        work.hdrToSdrTransformKey === undefined
+          ? undefined
+          : await readFirstFrameColour(work.videoPath, work.metadata.videoCodec);
       const outputDir = join(options.outputDir, mediaIdPathSegment(work.video.id));
       mkdirSync(outputDir, { recursive: true });
       return {
@@ -2988,6 +3116,7 @@ export async function extractAllVideoFrames(
           startTime: work.extractionMediaStart,
           durationSeconds: work.videoDuration,
           format: work.format,
+          ...(toneMapFrom && { toneMapFrom }),
         },
       };
     };
@@ -3031,8 +3160,9 @@ export async function extractAllVideoFrames(
         work.videoDuration,
         {
           ...scopedExtractionOptions(work),
+          toneMapHdrToSdr: false,
           frameRanges: [{ firstFrame: firstTailFrame, frames: tailFrames }],
-          tailProbe: isHttpUrl(work.videoPath),
+          tailProbe: true,
         },
         signal,
         config,
@@ -3179,6 +3309,8 @@ export async function extractAllVideoFrames(
           options.toneMapHdrToSdr === true && isHdrColorSpaceUtil(metadata.colorSpace)
             ? await hdrToSdrTransformKey()
             : undefined;
+        if (hdrToSdrTransform === HDR_TO_SDR_ZSCALE_TRANSFORM_KEY)
+          await noteConstantLuminance(video.src, videoPath, metadata);
         const finalFrameOnly = window.finalFrameOnly === true;
         const dedupeKey = `${videoPath}\0${extractionMediaStart}\0${videoDuration}\0${fpsKey}\0${format}\0${sdrToHdrTransfer ?? ""}\0${hdrToSdrTransform ?? ""}\0${finalFrameOnly ? "final" : "range"}`;
 
@@ -3319,6 +3451,7 @@ export async function extractAllVideoFrames(
     totalFramesExtracted,
     durationMs: Date.now() - startTime,
     phaseBreakdown: breakdown,
+    sourcesWithGuessedColours: [...guessedColours.values()],
   };
 }
 
@@ -3564,12 +3697,14 @@ export class FrameLookupTable {
 
   cleanup(): void {
     for (const video of this.videos.values()) {
-      // Cache-hit / cache-write entries are owned by the extraction cache —
-      // a single render must not delete them, or the next render's lookup
-      // would miss and re-extract unnecessarily.
+      // Cache-hit / cache-write entries are owned by the extraction cache:
+      // deleting them would make the next render's lookup miss and re-extract.
       if (video.extracted.ownedByLookup) continue;
-      if (existsSync(video.extracted.outputDir)) {
-        rmSync(video.extracted.outputDir, { recursive: true, force: true });
+      try {
+        const options = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
+        rmSync(video.extracted.outputDir, options);
+      } catch {
+        // Only saves disk: a folder something else holds goes with the caller's work dir, never fails its render.
       }
     }
     this.videos.clear();

@@ -103,6 +103,8 @@ export const NLEPreview = memo(function NLEPreview({
     onStageRef?.(stageRef);
   }, [onStageRef]);
 
+  useEffect(() => () => usePlayerStore.getState().setPlayWhenReady(false), []);
+
   // Composition switch: drop any in-flight shadow reload (skipped on first mount).
   const previousActiveKeyRef = useRef(activeKey);
   useEffect(() => {
@@ -522,6 +524,7 @@ export const NLEPreview = memo(function NLEPreview({
                     applyInitialZoom();
                   }}
                   onCompositionLoadingChange={onCompositionLoadingChange}
+                  isPlayTarget
                   onReadyToShowChange={onLiveReadyToShowChange}
                   onPreviewError={onLivePreviewError}
                   onPainted={(details) => reportPreviewFirstFrame(slot, details)}

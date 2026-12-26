@@ -52,8 +52,8 @@ export type RuntimeState = {
   /**
    * Max interval (ms) between outbound timeline samples on the parent-frame
    * control bridge. The bridge posts on every changed frame, but also at
-   * least once per this interval so a paused/idle timeline still confirms
-   * its position to any listener.
+   * least once per this interval, so a timeline that has just come to rest
+   * confirms its position to any listener. A still one does so once a second.
    *
    * **Cross-reference (do not change in isolation)**: the parent-frame
    * audio-mirror loop in `<hyperframes-player>` waits for

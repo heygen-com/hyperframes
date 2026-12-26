@@ -28,22 +28,25 @@ export function isLinkedMediaPath(relativePath: string): boolean {
 
 /** Files a plan or chunk reads through a hard link, and what each looked like when it started to. */
 export class LinkedMedia {
-  readonly #files = new Map<string, { name: string; state: BigIntStats }>();
+  readonly #files = new Map<string, { name: string; owned: boolean; state: BigIntStats }>();
 
-  record(path: string, name: string): void {
+  record(path: string, name: string, owned: boolean): void {
     const state = fileState(path);
-    if (state) this.#files.set(path, { name, state });
+    if (state) this.#files.set(path, { name, owned, state });
   }
 
   /** The error for a file edited in place since `record`. One deleted or replaced is fine: the link keeps its bytes. */
   changeError(): SourceFileChangedError | undefined {
     const changed: string[] = [];
-    for (const [path, { name, state }] of this.#files) {
+    const ownersChanged: string[] = [];
+    for (const [path, { name, owned, state }] of this.#files) {
       const now = fileState(path);
       const edited = now?.size !== state.size || now.mtimeNs !== state.mtimeNs;
-      if (edited && now && compareFiles(now, state) !== "different") changed.push(name);
+      if (!edited || !now || compareFiles(now, state) === "different") continue;
+      changed.push(name);
+      if (owned) ownersChanged.push(name);
     }
-    return changed.length > 0 ? new SourceFileChangedError(changed) : undefined;
+    return changed.length > 0 ? new SourceFileChangedError(changed, ownersChanged) : undefined;
   }
 
   assertUnchanged(): void {
@@ -72,7 +75,7 @@ export function placePlanMedia(
   try {
     const realSource = realpathSync(source);
     linkSync(realSource, target);
-    linked?.record(realSource, relativePath);
+    linked?.record(realSource, relativePath, true);
   } catch {
     copyFileSync(source, target);
   }

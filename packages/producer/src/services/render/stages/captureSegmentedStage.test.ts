@@ -1907,4 +1907,33 @@ describe("runCaptureSegmentedStage with segmentVideoFrames", () => {
     expect(result.success).toBe(true);
     expect(removed).toEqual([]);
   });
+
+  it("with joinInAssemble, hands the segments on unjoined, and joins and removes them only when asked", async () => {
+    const events: string[] = [];
+    const segmentDir = join(fixtureRoot, "windowed-unjoined");
+
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 4 }),
+      segmentFrames: 2,
+      segmentDir,
+      joinInAssemble: true,
+      segmentVideoFrames: fakeVideoFrames([]).segmentVideoFrames,
+      deps: stageDeps({
+        spawnEncoder: loggingEncoder([]),
+        concat: mock(async () => {
+          events.push("concat");
+          return { success: true as const };
+        }),
+        removeFile: (path: string) => events.push(`remove ${path}`),
+      }),
+    });
+
+    const paths = [0, 1].map((i) => segmentOutputPath(segmentDir, i, ".mp4"));
+    if (!result.success) throw new Error("capture fell back");
+    expect(result.unjoined).toMatchObject({ segmentPaths: paths, frames: 4 });
+    expect(events).toEqual([]);
+
+    await result.unjoined?.join();
+    expect(events).toEqual(["concat", ...paths.map((path) => `remove ${path}`)]);
+  });
 });

@@ -7,6 +7,9 @@ const PAGE_BASE_WEIGHT = 0.7;
 /** png frames cost ~1.5x jpg per megapixel. */
 const PNG_WEIGHT_FACTOR = 1.5;
 
+/** Per source megapixel converted from HDR (measured: 1 to 12 clips of 4K at once). */
+const TONE_MAP_WEIGHT = 0.35;
+
 /** Costs whose max/min stay within 5% count as uniform. */
 function isUniformFrameCost(weights: Float64Array): boolean {
   let lightest = Infinity;
@@ -18,28 +21,50 @@ function isUniformFrameCost(weights: Float64Array): boolean {
   return heaviest <= lightest * 1.05;
 }
 
-/** Estimated capture cost of every frame: page base plus each active video's pixels. */
-export function planFrameWeights(input: {
+interface PlanVideoFrames {
   videos: PlanVideosJson["videos"];
   extracted: PlanVideosJson["extracted"];
   totalFrames: number;
   fps: number;
-  width: number;
-  height: number;
-}): Float64Array {
-  const { totalFrames, fps } = input;
-  const delta = new Float64Array(totalFrames + 1);
-  const outputPixels = input.width * input.height;
-  const extractedById = new Map(input.extracted.map((entry) => [entry.videoId, entry]));
-  for (const video of input.videos) {
+}
+
+type ExtractedVideo = PlanVideosJson["extracted"][number];
+
+function shownVideos({ videos, extracted, totalFrames, fps }: PlanVideoFrames) {
+  const extractedById = new Map(extracted.map((entry) => [entry.videoId, entry]));
+  return videos.flatMap((video) => {
     const entry = extractedById.get(video.id);
-    if (!entry || video.hidden) continue;
+    if (!entry || video.hidden) return [];
     const start = Math.max(0, Math.round(video.start * fps));
     const end = Math.min(totalFrames, Math.round(video.end * fps));
-    if (!(end > start)) continue;
+    return end > start ? [{ entry, start, end }] : [];
+  });
+}
+
+const toneMappedMegapixels = ({ deferredRange, metadata }: ExtractedVideo): number =>
+  deferredRange?.toneMapFrom ? (metadata.width * metadata.height) / 1e6 : 0;
+
+export function toneMappedMegapixelsPerFrame(input: PlanVideoFrames): number {
+  const total = shownVideos(input).reduce(
+    (sum, { entry, start, end }) => sum + (end - start) * toneMappedMegapixels(entry),
+    0,
+  );
+  return total / input.totalFrames;
+}
+
+/** Estimated capture cost of every frame: page base plus each active video's pixels. */
+export function planFrameWeights(
+  input: PlanVideoFrames & { width: number; height: number },
+): Float64Array {
+  const { totalFrames } = input;
+  const delta = new Float64Array(totalFrames + 1);
+  const outputPixels = input.width * input.height;
+  for (const { entry, start, end } of shownVideos(input)) {
     const { width, height } = entry.metadata;
     const factor = resolveFrameFormat(entry.metadata) === "png" ? PNG_WEIGHT_FACTOR : 1;
-    const weight = (Math.min(width * height, outputPixels) / 1e6) * factor;
+    const weight =
+      (Math.min(width * height, outputPixels) / 1e6) * factor +
+      toneMappedMegapixels(entry) * TONE_MAP_WEIGHT;
     delta[start] = delta[start]! + weight;
     delta[end] = delta[end]! - weight;
   }

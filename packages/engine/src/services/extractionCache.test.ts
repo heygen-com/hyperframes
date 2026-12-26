@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,12 +21,14 @@ import { tmpdir } from "node:os";
 import {
   COMPLETE_SENTINEL,
   FRAME_FILENAME_PREFIX,
+  GC_MARKER,
   SCHEMA_PREFIX,
   cacheEntryDirName,
   computeCacheKey,
   createCacheLease,
   ensureCacheEntryDir,
   gcExtractionCache,
+  gcSweepDue,
   lookupCacheEntry,
   markCacheEntryComplete,
   createPartialCacheEntryDir,
@@ -75,8 +78,8 @@ function seedPartialDir(entry: { dir: string; keyHash: string }, frameContent: s
 }
 
 describe("extractionCache constants", () => {
-  it("exposes the v11 schema prefix", () => {
-    expect(SCHEMA_PREFIX).toBe("hfcache-v11-");
+  it("exposes the v12 schema prefix", () => {
+    expect(SCHEMA_PREFIX).toBe("hfcache-v12-");
   });
 
   it("exposes the frame filename prefix shared with the extractor", () => {
@@ -514,6 +517,20 @@ describe("gcExtractionCache", () => {
     utimesSync(join(dir, COMPLETE_SENTINEL), when, when);
     return dir;
   }
+
+  it("notes its sweep without emptying a file that is linked under the note's name", () => {
+    const own = join(tmpRoot, "own.txt");
+    writeFileSync(own, "mine");
+    const longAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(own, longAgo, longAgo);
+    linkSync(own, join(tmpRoot, GC_MARKER));
+    expect(gcSweepDue(tmpRoot, 60_000)).toBe(true);
+
+    gcExtractionCache(tmpRoot, { maxBytes: 0, minAgeMs: 0 });
+
+    expect(readFileSync(own, "utf-8")).toBe("mine");
+    expect(gcSweepDue(tmpRoot, 60_000)).toBe(false);
+  });
 
   it("evicts superseded-generation entries (hfcache-v2-*) under the size cap", () => {
     const oldGen = join(tmpRoot, "hfcache-v2-0123456789abcdef");

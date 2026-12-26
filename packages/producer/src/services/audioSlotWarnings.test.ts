@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { shortenedAudioSlotWarnings } from "./audioSlotWarnings.js";
 
 const pop = (id: string) => ({
@@ -9,6 +9,8 @@ const pop = (id: string) => ({
 });
 
 describe("shortenedAudioSlotWarnings", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("keeps the one-clip warning as it was", () => {
     expect(shortenedAudioSlotWarnings([pop("fx0")])).toEqual([
       '[compile] Audio "fx0" (assets/audio/pop_a.wav) is 0.26s but its data-duration is 0.50s, ' +
@@ -48,5 +50,11 @@ describe("shortenedAudioSlotWarnings", () => {
     ]);
     expect(warning).toContain("https://cdn.example.com/pop.wav");
     expect(warning).not.toContain("secret");
+  });
+
+  it("leaves the file name out when the host turned file names off", () => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const [warning] = shortenedAudioSlotWarnings([pop("fx0"), pop("fx1")]);
+    expect(warning).toContain('Audio "fx0", "fx1" (….wav) is 0.26s');
   });
 });

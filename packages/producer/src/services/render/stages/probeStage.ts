@@ -49,6 +49,7 @@ import {
   isMemoryExhaustionError,
   isTransientBrowserError,
   PageNotReadyError,
+  pageText,
   probeBeginFrameLiveness,
   resolveProjectRelativeSrc,
   videoAudioId,
@@ -88,11 +89,12 @@ import {
   BROWSER_MEDIA_EPSILON,
   noteCaptureActivity,
   projectBrowserEndToCompositionTimeline,
+  reportFilmWalkProgress,
   resolveBrowserMediaEnd,
   writeCompiledArtifacts,
   type CompositionMetadata,
 } from "../shared.js";
-import type { RenderConfig, RenderJob } from "../../renderOrchestrator.js";
+import type { ProgressCallback, RenderConfig, RenderJob } from "../../renderOrchestrator.js";
 import { isActionableProbeFailure } from "./probeFailures.js";
 import {
   dropMediaOutsideProject,
@@ -122,6 +124,7 @@ export interface ProbeStageInput {
   abortSignal?: AbortSignal;
   /** From compileStage. May be replaced via `recompileWithResolutions`. */
   compiled: CompiledComposition;
+  urlByAbsentLocalPath?: ReadonlyMap<string, string>;
   /** From compileStage. Mutated in place (videos/audios pushed, duration set). */
   composition: CompositionMetadata;
   width: number;
@@ -130,6 +133,7 @@ export interface ProbeStageInput {
   deviceScaleFactor: number;
   subTimelineWaitMemo: SubTimelineWaitMemo;
   staticDedupMemo?: StaticDedupMemo;
+  onProgress?: ProgressCallback;
 }
 
 export interface ProbeStageResult {
@@ -630,6 +634,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
         captureOverrides: cfg.captureOverrides,
+        fileNamesInErrors: cfg.fileNamesInErrors,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
         onMissingFile: input.onMissingFile,
@@ -1029,6 +1034,10 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
             composition.audios.map((audio) => audio.id),
             composition.duration,
             fpsToNumber(job.config.fps),
+            (done, total) => {
+              assertNotAborted();
+              reportFilmWalkProgress(job, "volume", done, total, input.onProgress);
+            },
           ),
         );
         assertNotAborted();
@@ -1052,7 +1061,10 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
           videoCount: composition.videos.length,
         });
         const visibilityWindows = await probeStep("finding when each video is on screen", () =>
-          discoverVideoVisibilityFromTimeline(session.page, composition.duration),
+          discoverVideoVisibilityFromTimeline(session.page, composition.duration, (done, total) => {
+            assertNotAborted();
+            reportFilmWalkProgress(job, "videos", done, total, input.onProgress);
+          }),
         );
         assertNotAborted();
 
@@ -1087,6 +1099,8 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       projectDir,
       compiledDir: join(workDir, "compiled"),
       composition,
+      urlByAbsentLocalPath: input.urlByAbsentLocalPath,
+      scriptsHaveRun: { log },
       signal: abortSignal,
     });
     // Keep the final cancellation check inside the ownership guard: an abort
@@ -1148,7 +1162,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
         for (const line of probeSession.browserConsoleBuffer) {
           if (/\[Browser:ERROR\]|\[Browser:PAGEERROR\]|404|net::ERR_/i.test(line)) {
-            diagnostics.push(`Browser: ${line}`);
+            diagnostics.push(`Browser: ${pageText(cfg, line)}`);
           }
         }
       }

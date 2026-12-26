@@ -93,7 +93,7 @@ describe("cloud subcommands on a terminal", () => {
     expect(human).toContain(`r1${shown}`);
     expect(human).toContain("failed\\x1b[2J");
     expect(human).toContain(`Launch${shown}`);
-    expect(human).toContain(`next${shown}`);
+    expect(human).toContain("pass --token=<token> to continue");
     expect(json.renders).toEqual([render]);
     expect(json.next_token).toBe(`next${osc}`);
   });

@@ -84,7 +84,18 @@ npx hyperframes render -c ./my-composition.html -o output.mp4
 
 A render stops when the process that started it exits, and says so under
 `Render cancelled: render_cancelled_parent_exited`. To keep one running after
-its launcher exits, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
+its launcher exits, add `--background`: the command returns within a few seconds
+and prints the process id, the output path, the log file and the command that
+stops the render.
+An app that starts renders can set `HYPERFRAMES_RENDER_OWNER_PID` to its own
+process id, on the render command alone: the render then stops when the app
+exits, not when whatever started the app does. The id must be one the render can
+see, so not one from outside its container or sandbox. It has no effect with
+`--background` or `--docker`. A wrapper between the app and the render, such as
+`npx`, still stops the render when it exits. A closing terminal also signals its
+whole process group, so an app that outlives its terminal starts the render in a
+new process group.
+To detach it yourself, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 
 Piped, non-quiet renders that fail emit a single `@hf-diagnostic ` JSON line.

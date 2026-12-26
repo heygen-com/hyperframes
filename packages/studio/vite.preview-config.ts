@@ -21,6 +21,7 @@ export function previewConfigPayload(
   if (!projectDir || !projectName) return signed({ isStudio: true }, req);
 
   const browserGpuMode = env.HYPERFRAMES_PREVIEW_BROWSER_GPU_MODE;
+  const wrapperPid = Number(env.HYPERFRAMES_PREVIEW_WRAPPER_PID);
   const config = {
     isHyperframes: true,
     pid,
@@ -28,6 +29,7 @@ export function previewConfigPayload(
     projectDir,
     serverBuildSignature: null,
     ...(browserGpuMode ? { browserGpuMode } : {}),
+    ...(wrapperPid ? { wrapperPid } : {}),
     version,
   };
   return signed(config, req) ?? config;
