@@ -58,6 +58,14 @@ async function runBenchmark(json: boolean, runs = 1) {
   return consumeCommandResult();
 }
 
+it("says on stderr which configuration it renders, with --json too", async () => {
+  const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  await runBenchmark(true);
+  const said = write.mock.calls.map(([line]) => String(line));
+  expect(said.filter((line) => line.startsWith("Benchmarking "))).toHaveLength(5);
+  expect(console.log).toHaveBeenCalledTimes(1);
+});
+
 describe.each([true, false])("benchmark (json=%s)", (json) => {
   it.each([1, 2])("reports failure after all configs exhaust %i runs", async (runs) => {
     producer.executeRenderJob.mockRejectedValue(new Error("Audio decoding failed"));
