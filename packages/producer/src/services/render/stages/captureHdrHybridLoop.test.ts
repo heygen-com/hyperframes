@@ -1,6 +1,7 @@
 import { createCaptureSession, PageScriptBusyError } from "@hyperframes/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShaderBlendRequest } from "../../shaderTransitionWorkerPool.js";
+import { compositeHdrFrame } from "../../hdrCompositor.js";
 import { type HybridLoopInput, runHybridLayeredFrameLoop } from "./captureHdrHybridLoop.js";
 import {
   captureTransitionFrameOnWorker,
@@ -181,6 +182,33 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
     expect(transitions.map((t) => t.frameIdx).sort((a, b) => a - b)).toEqual(
       Array.from({ length: 12 }, (_, k) => 102 + k),
     );
+  });
+
+  it("pairs each worker's own beforeCaptureHook with its session on normal frames", async () => {
+    vi.mocked(compositeHdrFrame).mockClear();
+    const primaryHook = vi.fn(async () => {});
+    const workerHook = vi.fn(async () => {});
+    const workerSession = {
+      page: { worker: 1 },
+      onBeforeCapture: workerHook,
+    } as unknown as Awaited<ReturnType<typeof createCaptureSession>>;
+    vi.mocked(createCaptureSession).mockResolvedValueOnce(workerSession);
+    const input = loopInput({});
+    Object.assign(input.domSession, { page: { worker: 0 }, onBeforeCapture: primaryHook });
+    Object.assign(input.hdrCompositeCtx, {
+      domSession: input.domSession,
+      beforeCaptureHook: primaryHook,
+    });
+
+    await runHybridLayeredFrameLoop(input);
+
+    const calls = vi.mocked(compositeHdrFrame).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    const workerCalls = calls.filter(([ctx]) => ctx.domSession === workerSession);
+    expect(workerCalls.length).toBeGreaterThan(0);
+    for (const [ctx] of calls) {
+      expect(ctx.beforeCaptureHook).toBe(ctx.domSession.onBeforeCapture);
+    }
   });
 
   let aborts = 0;

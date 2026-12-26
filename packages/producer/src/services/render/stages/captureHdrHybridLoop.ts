@@ -310,8 +310,12 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
             })();
             ringInFlight[slot] = dispatch.then(() => undefined, fail);
           } else {
-            // Rebind ctx to this worker's session for per-layer captures
-            const wctx: HdrCompositeContext = { ...hdrCompositeCtx, domSession: session };
+            // Rebind ctx to this worker's session and hook for per-layer captures
+            const wctx: HdrCompositeContext = {
+              ...hdrCompositeCtx,
+              domSession: session,
+              beforeCaptureHook: session.onBeforeCapture,
+            };
             await drawNormalFrame(wctx, canvas, workerAlphas[w], { index: i, frame, time }, () =>
               seekInjectAndQueryStacking(
                 session.page,
