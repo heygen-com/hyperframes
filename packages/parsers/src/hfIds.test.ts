@@ -25,9 +25,9 @@ function idOf(html: string, selector: string): string | null {
 
 const doc = (body: string) => `<!doctype html><html><body>${body}</body></html>`;
 
-describe("an empty head and body an earlier save left inside the root", () => {
+describe("an empty head and body an earlier save left in a page", () => {
   const PAIR = "<head></head><body></body>";
-  const damaged = `<!doctype html>\n<div data-composition-id="main">${PAIR}<p>x</p></div>`;
+  const damaged = `<!doctype html>\n<div>${PAIR}<p>x</p></div>`;
 
   it.each([
     ["ensureHfIds", ensureHfIds],
@@ -36,6 +36,14 @@ describe("an empty head and body an earlier save left inside the root", () => {
     const out = stamp(damaged);
     expect(out).toContain(PAIR);
     expect(idOf(out, "p")).toMatch(/^hf-/);
+  });
+
+  it.each([
+    ["ensureHfIds", ensureHfIds],
+    ["stampHfIdsInPlace", stampHfIdsInPlace],
+  ])("%s drops them from the composition root", (_, stamp) => {
+    const root = (inside: string) => doc(`<div data-composition-id="main">${inside}<p>x</p></div>`);
+    expect(stamp(root(PAIR))).toBe(ensureHfIds(root("")));
   });
 
   it("a body with content or attributes keeps getting one", () => {

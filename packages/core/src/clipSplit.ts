@@ -849,7 +849,8 @@ function splitTweens(
 
 function idScopeOf(el: Element): Element {
   let outer = el;
-  while (outer.parentElement) outer = outer.parentElement;
+  while (outer.parentElement && !/^(?:html|head)$/.test(outer.parentElement.localName))
+    outer = outer.parentElement;
   return el.closest("body") ?? el.closest("template") ?? outer;
 }
 

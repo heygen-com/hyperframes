@@ -32,6 +32,17 @@ describe("splitting a clip", () => {
     expect(document.toString().match(/<p [^>]*data-hf-id=/g)).toHaveLength(2);
   });
 
+  it("gives a title no id when the page never closes its head", () => {
+    const { document } = parseHTML(
+      `<head><title>t</title><div data-composition-id="main"><p id="a" data-start="0" data-duration="4">x</p></div>`,
+    );
+    const plan = planSplit(document.getElementById("a")!, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    expect(document.toString()).toContain("<title>t</title>");
+    expect(document.querySelectorAll("p[data-hf-id]")).toHaveLength(2);
+  });
+
   const ROOT = `<div id="root" data-composition-id="main" data-duration="4"><p id="a" data-start="0" data-duration="4">x</p></div>`;
   it.each([
     ["no tags at all", ROOT],
