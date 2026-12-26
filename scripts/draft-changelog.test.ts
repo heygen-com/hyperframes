@@ -1,3 +1,4 @@
+import { registryEnv } from "./test-published-versions.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -5,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  baselineAfter,
   escapeForMdx,
   findSkippedReleaseTags,
   releaseVersionsInSubjects,
@@ -179,28 +179,6 @@ describe("releases found by their commit", () => {
   });
 });
 
-describe("the baseline after the last tag", () => {
-  it("is the newest release commit below the version, named by its version, when its tag is missing", () => {
-    const log = [
-      "c3\tfix(core): a later fix (#3)",
-      "c2\tchore: release v0.10.5 (#2)",
-      "c1\tchore: release v0.10.4",
-    ];
-    assert.deepEqual(baselineAfter("v0.10.3", log, "0.10.6"), { ref: "c2", label: "v0.10.5" });
-  });
-
-  it("is the tag when no release commit follows it, or only the version being drafted does", () => {
-    assert.deepEqual(baselineAfter("v0.10.4", ["c1\tfix: a fix (#1)"], "0.10.5"), {
-      ref: "v0.10.4",
-      label: "v0.10.4",
-    });
-    assert.deepEqual(baselineAfter("v0.10.4", ["c2\tchore: release v0.10.5 (#2)"], "0.10.5"), {
-      ref: "v0.10.4",
-      label: "v0.10.4",
-    });
-  });
-});
-
 describe("release tags", () => {
   it("names Release once, even when a commit is scoped to the release itself", () => {
     const commits = [
@@ -270,7 +248,12 @@ describe("drafting from a checkout that is behind", () => {
       const run = execFileSync(
         process.execPath,
         ["--import", import.meta.resolve("tsx"), "scripts/draft-changelog.ts", "0.0.2"],
-        { cwd: stale, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+        {
+          cwd: stale,
+          env: registryEnv(stale, ["0.0.1"]),
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
       assert.match(run, /merged after the pull/i);
       assert.match(run, /already pulled/i);
@@ -278,7 +261,7 @@ describe("drafting from a checkout that is behind", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("starts after a merged release whose tag is not published yet", () => {
+  it("starts after a published release whose tag is missing locally", () => {
     const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
     try {
       const repo = join(dir, "repo");
@@ -301,7 +284,12 @@ describe("drafting from a checkout that is behind", () => {
           "--to",
           "HEAD",
         ],
-        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+        {
+          cwd: repo,
+          env: registryEnv(repo, ["0.0.1", "0.0.2"]),
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
       assert.match(run, /merged after that release/i);
       assert.doesNotMatch(run, /shipped in the untagged release/i);
@@ -336,7 +324,12 @@ describe("drafting from a checkout that is behind", () => {
           "--to",
           "HEAD",
         ],
-        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+        {
+          cwd: repo,
+          env: registryEnv(repo, ["0.0.1", "0.0.2"]),
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
       assert.match(run, /merged before the cut/i);
       assert.match(run, /merged after the cut was dropped/i);
@@ -386,7 +379,12 @@ describe("drafting from a checkout that is behind", () => {
             "--date",
             "2026-12-08",
           ],
-          { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+          {
+            cwd: repo,
+            env: registryEnv(repo, ["0.0.1", "0.0.2"]),
+            encoding: "utf-8",
+            stdio: ["ignore", "pipe", "pipe"],
+          },
         );
 
       draft();
@@ -448,7 +446,12 @@ describe("drafting from a checkout that is behind", () => {
           "HEAD",
           "--write",
         ],
-        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+        {
+          cwd: repo,
+          env: registryEnv(repo, ["0.0.1", "0.0.2"]),
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "pipe"],
+        },
       );
       assert.match(
         readFileSync(join(repo, "releases", "v0.0.3.md"), "utf-8"),
