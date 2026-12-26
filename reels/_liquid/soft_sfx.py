@@ -61,14 +61,21 @@ def note(f0, length=1.7, tau=0.55, bright=0.22):
 CUE = 0.10
 def cue(t0, f, g, pan=0.0, **kw):
     S.place(t0, note(f, **kw), CUE * g, pan=pan, wet=0.35)
-# 1 opening: A4 + E5 (the pad's root and fifth)
-cue(0.00, 440.0, 1.0, -0.15); cue(0.14, 659.26, 0.8, 0.15)
-# 2 the key event on screen: one soft G5 over the A-minor pad
-cue(t_key, 783.99, 0.9, 0.1, tau=0.45)
-# 3 the answer: C major rolled upwards C5 E5 G5 (the pad turns to C major)
-cue(T["ans"], 523.25, 1.0, -0.2); cue(T["ans"] + 0.09, 659.26, 0.9, 0.0); cue(T["ans"] + 0.18, 783.99, 0.8, 0.2)
-# 4 the settle at the second text swap: one A4, back to the opening harmony
-cue(T["rule1"] + 0.05, 440.0, 0.8, -0.1, tau=0.5)
+custom = root / "scripts" / "cues.json"
+if custom.exists():                                                         # reel-specific cue list: {"t": seconds or a key of sched.T, "notes": [[Hz, gain, pan]...], "gap": s between rolled notes, "tau": decay}
+    for c in json.loads(custom.read_text())["cues"]:
+        t0 = T[c["t"]] if isinstance(c["t"], str) else c["t"]
+        for j, (f0, g0, pn) in enumerate(c["notes"]):
+            cue(t0 + j * c.get("gap", 0.14), f0, g0, pn, **({"tau": c["tau"]} if "tau" in c else {}))
+else:
+    # 1 opening: A4 + E5 (the pad's root and fifth)
+    cue(0.00, 440.0, 1.0, -0.15); cue(0.14, 659.26, 0.8, 0.15)
+    # 2 the key event on screen: one soft G5 over the A-minor pad
+    cue(t_key, 783.99, 0.9, 0.1, tau=0.45)
+    # 3 the answer: C major rolled upwards C5 E5 G5 (the pad turns to C major)
+    cue(T["ans"], 523.25, 1.0, -0.2); cue(T["ans"] + 0.09, 659.26, 0.9, 0.0); cue(T["ans"] + 0.18, 783.99, 0.8, 0.2)
+    # 4 the settle at the second text swap: one A4, back to the opening harmony
+    cue(T["rule1"] + 0.05, 440.0, 0.8, -0.1, tau=0.5)
 
 # ---- mix: room, zero-phase low-pass on the circle, level by gain only
 L = S.dry[0] + 0.35 * S.circ_conv(S.send, S.make_ir(1)); R = S.dry[1] + 0.35 * S.circ_conv(S.send, S.make_ir(2))
