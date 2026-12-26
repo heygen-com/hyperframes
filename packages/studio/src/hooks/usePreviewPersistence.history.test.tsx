@@ -210,25 +210,41 @@ describe("undo of an edit that added a clip", () => {
     const files = {
       "index.html": { previous: page(box("box"), box("box-2")), restored: page(box("box")) },
     };
-    const row = (id: string, hfId: string) => clip(id, { key: hfId, hfId });
-    const { shown } = await undo(files, [
-      row("box", "hf-box"),
-      row("title", "hf-box-title"),
-      row("box-2", "hf-box-2"),
-      row("title", "hf-box-2-title"),
-    ]);
+    const row = (id: string, hfId: string) => clip(id, { hfId });
+    const { shown } = await undo(
+      files,
+      [
+        row("box", "hf-box"),
+        row("title", "hf-box-title"),
+        row("box-2", "hf-box-2"),
+        row("title", "hf-box-2-title"),
+      ],
+      ["index.html#title"],
+    );
+    expect([...usePlayerStore.getState().selectedElementIds]).toEqual(["index.html#title"]);
     expect(shown).toEqual(["box", "title"]);
   });
 
-  it("never empties the selection when a clip selected with the copy stays", async () => {
+  it("deselects only the undone copy, in no step fewer than the clips that stay", async () => {
+    const other = '<p id="other" class="clip">Other</p>';
     const sizes: number[] = [];
     const stop = usePlayerStore.subscribe((now) => sizes.push(now.selectedElementIds.size));
-    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
-    const both = ["index.html#tag", "index.html#tag-2"];
-    const { selectedElementId } = await undo(files, [clip("tag"), clip("tag-2")], both);
+    const files = {
+      "index.html": { previous: page(tag, other, copy), restored: page(tag, other) },
+    };
+    const all = ["index.html#tag", "index.html#other", "index.html#tag-2"];
+    const { selectedElementId } = await undo(
+      files,
+      [clip("tag"), clip("other"), clip("tag-2")],
+      all,
+    );
     stop();
     expect(selectedElementId).toBe("index.html#tag");
-    expect(sizes.slice(sizes.indexOf(2))).not.toContain(0);
+    expect([...usePlayerStore.getState().selectedElementIds]).toEqual([
+      "index.html#tag",
+      "index.html#other",
+    ]);
+    expect(Math.min(...sizes.slice(sizes.indexOf(3)))).toBe(2);
   });
 
   it("takes out the pasted copy, not its original, on a page that was never saved with data-hf-ids", async () => {
@@ -260,6 +276,23 @@ describe("undo of an edit that added a clip", () => {
       null,
       false,
     ]);
+  });
+
+  it("keeps a never saved original whose id another clip repeats when its pasted copy is undone", async () => {
+    const [first, second] = ["A", "B"].map(
+      (text) => `<p id="tag" class="clip" data-start="2" data-duration="5"><b>${text}</b></p>`,
+    );
+    const restored = page(first!, second!);
+    const pasted = { html: first!, start: 2, duration: 5, track: 0 };
+    const { content: previous } = pasteTimelineClips(restored, [pasted], 7, [], true);
+    const servedClips = new DOMParser()
+      .parseFromString(ensureHfIds(previous), "text/html")
+      .querySelectorAll<HTMLElement>("p");
+    const rows = [...servedClips].map(({ id, dataset: { hfId } }) => clip(id, { key: hfId, hfId }));
+    const files = { "index.html": { previous, restored } };
+    const { shown } = await undo(files, rows);
+    expect(rows.map(({ id }) => id).sort()).toEqual(["tag", "tag", "tag-2"]);
+    expect(shown.filter((id) => id === "tag")).toHaveLength(2);
   });
 });
 

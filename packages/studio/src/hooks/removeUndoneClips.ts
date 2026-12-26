@@ -3,6 +3,7 @@ import type { TimelineElement } from "../player/store/timelineElement";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { parseRestoreSource, type RestoreFiles } from "../utils/gsapUndoRestore";
 
+const keyOf = (clip: TimelineElement) => clip.key ?? clip.id;
 const byHfId = (doc: Document, id: string | undefined) =>
   id ? doc.querySelector(`[data-hf-id="${CSS.escape(id)}"]`) : null;
 const byId = (doc: Document, id: string | undefined) =>
@@ -10,7 +11,7 @@ const byId = (doc: Document, id: string | undefined) =>
 
 function isGone(before: Document, after: Document, { domId, hfId }: TimelineElement): boolean {
   const named = byId(before, domId).length;
-  if (!named && !byHfId(before, hfId)) return false;
+  if (named !== 1 && !byHfId(before, hfId)) return false;
   if (named === 1 && byId(after, domId).length === 1) return false;
   const now = byHfId(after, hfId);
   // A copy can be saved with the data-hf-id its original gets again once the copy is undone.
@@ -46,10 +47,11 @@ export function removeUndoneClips(
   );
   if (gone.length === 0) return;
   // The selection first: its listeners look a deselected clip up in the timeline.
-  const keys = new Set(gone.map((clip) => clip.key ?? clip.id));
+  const left = elements.filter((clip) => !gone.includes(clip));
+  const keys = new Set(gone.map(keyOf)).difference(new Set(left.map(keyOf)));
   const kept = [...selectedElementIds].filter((key) => !keys.has(key));
   if (selectedElementId && keys.has(selectedElementId))
     store.setSelectedElementId(kept[0] ?? null, { preserveSet: true });
   if (kept.length < selectedElementIds.size) store.setSelectedElementIds(new Set(kept));
-  store.setElements(elements.filter((clip) => !gone.includes(clip)));
+  store.setElements(left);
 }
