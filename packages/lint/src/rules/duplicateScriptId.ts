@@ -88,14 +88,17 @@ function addReferences(raw: string, references: Set<string>) {
 function selectRoot(html: string) {
   const { tags, styles } = buildLintContext(html);
   const roots = new Map<string, LintContext["tags"][number]>();
+  const styleIndexes = new Set<number>();
   for (const { tag } of liveTags(tags)) {
+    if (tag.name === "style") {
+      const type = readDecodedAttr(tag.raw, "type");
+      if (!type || type.toLowerCase() === "text/css") styleIndexes.add(tag.index);
+    }
     const id = readDecodedAttr(tag.raw, "data-composition-id");
     if (id !== null && !roots.has(id)) roots.set(id, tag);
   }
-  const head = tags.find((tag) => tag.name === "head");
-  const headStyles = head
-    ? styles.filter((style) => style.index > head.index && style.index < (head.closeIndex ?? 0))
-    : [];
+  // Assembly collects styles from the entire selected content, including siblings of the root.
+  const sceneStyles = styles.filter((style) => styleIndexes.has(style.index));
   const visits = new Map<number, number>();
   return (hostId: string | null) => {
     const root = hostId ? roots.get(hostId) : roots.values().next().value;
@@ -103,11 +106,11 @@ function selectRoot(html: string) {
     const count = visits.get(key) ?? 0;
     if (count >= 2) return;
     visits.set(key, count + 1);
-    if (!root) return { group: tags, styles, headStyles };
+    if (!root) return { group: tags, styles: sceneStyles };
     const children = tags.filter(
       (tag) => tag.index > root.index && tag.index < (root.closeIndex ?? Infinity),
     );
-    return { group: children, styles, headStyles };
+    return { group: children, styles: sceneStyles };
   };
 }
 
@@ -137,18 +140,14 @@ function sceneReferences(
     mount?: { html: string; src: string };
   }[],
   styles: LintContext["styles"],
-  headStyles: LintContext["styles"],
 ) {
   const references = new Set<string>();
   if (!entries.some((entry) => entry.svg)) return references;
-  const active = new Set(headStyles.map((style) => style.index));
   for (const { tag, mount } of entries) {
     if (mount) continue;
-    if (tag.name === "style") active.add(tag.index);
     addReferences(tag.raw, references);
   }
   for (const style of styles) {
-    if (!active.has(style.index)) continue;
     for (const { parts } of urlHashRefMatches(style.content)) references.add(parts[3]);
   }
   return references;
@@ -156,12 +155,12 @@ function sceneReferences(
 
 function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, string>) {
   const empty: LintContext["styles"] = [];
-  const queue = [{ group: tags, styles: empty, headStyles: empty, ancestry: [] as string[] }];
+  const queue = [{ group: tags, styles: empty, ancestry: [] as string[] }];
   const contents = new Map<string, ReturnType<typeof sceneContent>>();
-  for (const { group, styles, headStyles, ancestry } of queue) {
+  for (const { group, styles, ancestry } of queue) {
     const entries = [...visibleGroup(group, ancestry, scenes)];
     const local = group === tags;
-    const references = local ? undefined : sceneReferences(entries, styles, headStyles);
+    const references = local ? undefined : sceneReferences(entries, styles);
     for (const { tag, svg, mount } of entries) {
       yield { tag, local, references: svg ? references : undefined };
       if (!mount) continue;
