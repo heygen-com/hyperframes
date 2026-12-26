@@ -185,20 +185,21 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
 /**
- * Remove a property from a properties array, handling its comma.
- * `editableProps` must be the isObjectProperty-filtered subset in source order.
+ * Remove a property from a properties/elements array, handling its comma.
+ * `allProps` must be the full list in source order (including SpreadElement)
+ * so splicing never deletes or leaves stray commas beside sibling spreads.
  */
-function removeProp(ms: MagicString, propNode: Node, editableProps: Node[]): void {
-  const idx = editableProps.indexOf(propNode);
+function removeProp(ms: MagicString, propNode: Node, allProps: Node[]): void {
+  const idx = allProps.indexOf(propNode);
   if (idx === -1) return;
-  if (editableProps.length === 1) {
+  if (allProps.length === 1) {
     ms.remove(propNode.start, propNode.end);
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
-    ms.remove(editableProps[0].start, editableProps[1].start);
+    ms.remove(allProps[0].start, allProps[1].start);
   } else {
     // Non-first: remove from prev prop end to this prop end (drops leading ", ")
-    ms.remove(editableProps[idx - 1].end, propNode.end);
+    ms.remove(allProps[idx - 1].end, propNode.end);
   }
 }
 
@@ -1838,7 +1839,7 @@ export function removeKeyframeFromScript(
     return ms.toString();
   }
 
-  const allProps = (kfNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = kfNode.properties ?? [];
   removeProp(ms, match.prop, allProps);
   return ms.toString();
 }
@@ -1965,7 +1966,7 @@ export function removePropertyFromAnimation(
   if (!objNode) return script;
   const propNode = findPropertyNode(objNode, property);
   if (!propNode) return script;
-  const allProps = (objNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = objNode.properties ?? [];
   const ms = new MagicString(script);
   removeProp(ms, propNode, allProps);
   return ms.toString();
@@ -2196,7 +2197,7 @@ export function materializeKeyframesFromScript(
 
   const eachProp = findPropertyNode(call.varsArg, "easeEach");
   if (eachProp) {
-    const allProps = (call.varsArg.properties ?? []).filter((p: Node) => isObjectProperty(p));
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, eachProp, allProps);
   }
 
@@ -2535,8 +2536,8 @@ export function removeLabelFromScript(script: string, name: string): string {
  */
 function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): void {
   if (objNode?.type !== "ObjectExpression") return;
-  const allProps = (objNode.properties ?? []).filter(isObjectProperty);
-  const marked = allProps.map((p: Node) => keys.has(propKeyName(p) ?? ""));
+  const allProps: Node[] = objNode.properties ?? [];
+  const marked = allProps.map((p: Node) => isObjectProperty(p) && keys.has(propKeyName(p) ?? ""));
   let i = 0;
   while (i < allProps.length) {
     if (!marked[i]) {
@@ -2597,7 +2598,7 @@ function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   if (!mpProp) return false;
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
-    const allProps = (call.varsArg.properties ?? []).filter(isObjectProperty);
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, mpProp, allProps);
     return true;
   }
@@ -2645,8 +2646,9 @@ function enableArcPath(
   // range. upsertProp would appendLeft at `end - 1`, which collides with a
   // remove-range that ends at the same offset when x/y are the only props —
   // MagicString then discards the append and the output loses everything.
-  const editable = (vars.properties ?? []).filter(isObjectProperty);
-  const survivesRemoval = editable.some((p: Node) => {
+  const allProps: Node[] = vars.properties ?? [];
+  const survivesRemoval = allProps.some((p: Node) => {
+    if (!isObjectProperty(p)) return true;
     const k = propKeyName(p);
     return k !== "x" && k !== "y";
   });
