@@ -396,7 +396,7 @@ describe("ArtifactTransaction", () => {
     }
   });
 
-  it("retains the one-frame tolerance for long video artifacts", async () => {
+  it("rejects a video frame count far short of the expected count", async () => {
     const dir = tempDir();
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 1000, frames: 9980 });
     const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file", undefined, probe);
@@ -501,7 +501,7 @@ describe("ArtifactTransaction", () => {
   });
 
   it.each([120, 119, 90])(
-    "checks a reported count of %s without an unavailable-count event",
+    "validates a reported video frame count of %s",
     async (frames) => {
       const dir = tempDir();
       const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 4, frames });
@@ -523,9 +523,8 @@ describe("ArtifactTransaction", () => {
           fps: 30,
           expectedFrames: 120,
         });
-        // The staged file is not a real video, so how the frame was lost cannot be told.
-        if (frames >= 119) expect(await validation).toBe(frames === 119 ? "unknown" : undefined);
-        else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
+        if (frames === 120) await expect(validation).resolves.toBeUndefined();
+        else await expect(validation).rejects.toThrow(/truncated.*120 frames/);
         expect(debug).not.toHaveBeenCalled();
       } finally {
         transaction.rollback();

@@ -339,7 +339,7 @@ export class ArtifactTransaction {
     this.durationProbe = durationProbe;
   }
 
-  /** Throws for an artifact that must not be published. A video one frame short passes: resolves to the lost frame. */
+  /** Throws for an artifact that must not be published. */
   async validate(
     expected?: ArtifactValidationExpectation,
     options?: { signal?: AbortSignal },
@@ -450,7 +450,7 @@ export class ArtifactTransaction {
           // A diagnostic sink failure must not change the validation result.
         }
       }
-      assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath);
+      assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath, 0);
     }
     assertSizeMatches(expected, probed, probePath);
     const { expectedFrames, fps } = expected;
