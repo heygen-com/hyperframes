@@ -377,7 +377,13 @@ describe("renderWorkRoot", () => {
     const chosen = join(local, "Chosen");
     expect(renderWorkRoot("win32", chosen, local)).toBe(chosen);
     expect(renderWorkRoot("win32", join(local, "gone"), local)).toBe(join(local, "gone"));
-    expect(renderWorkRoot("win32", join(local, "Temp"), undefined)).toBe(join(local, "Temp"));
+    expect(renderWorkRoot("win32", join(local, "Temp"), "")).toBe(join(local, "Temp"));
     expect(renderWorkRoot("darwin", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
+
+  it("keeps a temp folder it cannot tell from another", () => {
+    rmSync(join(local, "Temp"), { recursive: true });
+    symlinkSync(join(local, "Temp"), join(local, "Temp"));
+    expect(renderWorkRoot("win32", join(local, "Chosen"), local)).toBe(join(local, "Chosen"));
   });
 });

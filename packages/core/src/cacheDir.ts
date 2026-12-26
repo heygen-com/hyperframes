@@ -90,12 +90,13 @@ export function namedCacheDir(...parts: string[]): string | undefined {
   return process.env["HYPERFRAMES_CACHE_DIR"] ? hyperframesCacheDir(...parts) : undefined;
 }
 
-function isSameFolder(a: string, b: string): boolean {
-  const [one, other] = [a, b].map((path) =>
-    statSync(path, { bigint: true, throwIfNoEntry: false }),
-  );
-  return compareFiles(one, other) === "same";
-}
+const folderAt = (path: string) => {
+  try {
+    return statSync(path, { bigint: true });
+  } catch {
+    return undefined;
+  }
+};
 
 export function renderWorkRoot(
   platform: NodeJS.Platform = process.platform,
@@ -103,9 +104,11 @@ export function renderWorkRoot(
   localAppData: string | undefined = process.env["LOCALAPPDATA"],
 ): string {
   if (platform !== "win32" || !localAppData) return temp;
-  const folderOtherProgramsClear = join(localAppData, "Temp");
-  const besideItOnTheSameDrive = join(localAppData, "hyperframes", "work");
-  return isSameFolder(temp, folderOtherProgramsClear) ? besideItOnTheSameDrive : temp;
+  const used = folderAt(temp);
+  const clearedByOtherPrograms = folderAt(join(localAppData, "Temp"));
+  const isWindowsOwn = compareFiles(used, clearedByOtherPrograms) === "same";
+  const isOnThatDrive = used !== undefined && used.dev === folderAt(localAppData)?.dev;
+  return isWindowsOwn && isOnThatDrive ? join(localAppData, "hyperframes", "work") : temp;
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {

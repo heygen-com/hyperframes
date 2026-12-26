@@ -301,7 +301,9 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
   });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
   await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
-  await attempt(sweep, () => sweepExtractCache(sweep, earlierExtractCacheDir()));
+  await attempt(sweep, () =>
+    sweepExtractCache(sweep, earlierExtractCacheDir(resolveExtractCacheDir().dir)),
+  );
   return sweep.result;
 }
 

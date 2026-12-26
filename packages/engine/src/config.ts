@@ -6,8 +6,10 @@
  * fallbacks for backward compatibility during migration.
  */
 
+import { lstatSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { renderWorkRoot } from "@hyperframes/core/cache-dir";
+import { compareFiles } from "@hyperframes/core/file-id";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 import {
@@ -962,10 +964,14 @@ export function defaultExtractCacheDir(root: string = renderWorkRoot()): string 
   return join(root, `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
 }
 
-/** Where versions up to 0.10.74 kept it on Windows, for a sweep only; undefined where it has not moved. */
-export function earlierExtractCacheDir(): string | undefined {
+/** Where versions up to 0.10.74 kept it on Windows, for a sweep only: a real folder, and not the one in use. */
+export function earlierExtractCacheDir(inUse: string | undefined): string | undefined {
   const earlier = defaultExtractCacheDir(tmpdir());
-  return earlier === defaultExtractCacheDir() ? undefined : earlier;
+  if (earlier === defaultExtractCacheDir()) return undefined;
+  const found = lstatSync(earlier, { bigint: true, throwIfNoEntry: false });
+  if (!found?.isDirectory()) return undefined;
+  const used = inUse && statSync(inUse, { bigint: true, throwIfNoEntry: false });
+  return used && compareFiles(found, used) !== "different" ? undefined : earlier;
 }
 
 /**
