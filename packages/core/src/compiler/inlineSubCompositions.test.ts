@@ -40,6 +40,22 @@ function makeHostDocument(compId: string) {
   return document;
 }
 
+it("renders the named scene for each host sharing a template file", () => {
+  const document = makeHostDocument("intro");
+  const intro = document.querySelector("[data-composition-src]")!;
+  const credits = intro.cloneNode(true) as Element;
+  credits.setAttribute("data-composition-id", "credits");
+  intro.after(credits);
+  inlineSubCompositions(document, [intro, credits], {
+    resolveHtml:
+      () => `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><div data-composition-id="credits"><b>Credits</b></div></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(intro.textContent).toBe("Intro");
+  expect(credits.textContent).toBe("Credits");
+});
+
 describe("inlineSubCompositions – #ID selector scoping divergence", () => {
   it.each([
     { label: "empty", html: "" },

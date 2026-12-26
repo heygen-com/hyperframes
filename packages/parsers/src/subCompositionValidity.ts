@@ -93,7 +93,15 @@ export function firstTemplateContent(root: ParentNode): DocumentFragment | null 
 
 export function findSceneTemplate<T extends SceneTemplateLike>(
   templates: ArrayLike<T>,
+  hostId?: string | null,
 ): T | undefined {
+  if (hostId) {
+    const named = Array.from(templates).find(
+      (template) =>
+        isHtmlTemplate(template) && "id" in template && template.id === `${hostId}-template`,
+    );
+    if (named) return named;
+  }
   return Array.from(templates).find(
     (template) => templateContent(template)?.querySelector("[data-composition-id]") != null,
   );
@@ -332,9 +340,13 @@ export function holdsCompositionRoot(
 }
 
 /** Resolve authored content without invoking linkedom's synthetic body getter. */
-export function resolveSubCompositionContent(html: string, document: ParsableDocumentLike) {
+export function resolveSubCompositionContent(
+  html: string,
+  document: ParsableDocumentLike,
+  hostId?: string | null,
+) {
   const templates = Array.from(document.querySelectorAll("template"));
-  const template = findSceneTemplate(templates) ?? firstHtmlTemplate(templates);
+  const template = findSceneTemplate(templates, hostId) ?? firstHtmlTemplate(templates);
   if (template) return { contentHtml: template.innerHTML ?? "", hasTemplate: true };
 
   const body = document.querySelector("body");

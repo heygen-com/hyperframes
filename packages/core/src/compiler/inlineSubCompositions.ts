@@ -530,7 +530,7 @@ export function inlineSubCompositions(
       runtimeCompId = compId || "";
     }
 
-    const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc);
+    const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc, compId);
     if (!contentHtml.trim()) {
       onMissingComposition?.(src);
       continue;

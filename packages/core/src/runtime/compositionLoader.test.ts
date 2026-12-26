@@ -70,6 +70,18 @@ describe("loadCompositions external hosts", () => {
     delete (document as { fonts?: unknown }).fonts;
   });
 
+  it.each([
+    ["credits", "Credits"],
+    ["no-match", "Intro"],
+  ])("loads the scene for the external host %s", async (id, text) => {
+    const host = appendExternalHost("scenes.html", id);
+    const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><div data-composition-id="credits"><b>Credits</b></div></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.querySelector("b")?.textContent).toBe(text);
+  });
+
   it("does nothing when no composition-src elements exist", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     await loadFixture();

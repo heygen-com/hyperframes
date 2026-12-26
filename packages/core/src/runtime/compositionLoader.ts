@@ -205,9 +205,12 @@ function rewriteSubCompositionAssetPaths(root: ParentNode, compositionUrl: URL |
   }
 }
 
-function sceneOrFirstTemplateContent(doc: Document): DocumentFragment | null {
+function sceneOrFirstTemplateContent(
+  doc: Document,
+  hostId: string | null,
+): DocumentFragment | null {
   const templates = Array.from(doc.querySelectorAll("template"));
-  const template = findSceneTemplate(templates) ?? firstHtmlTemplate(templates);
+  const template = findSceneTemplate(templates, hostId) ?? firstHtmlTemplate(templates);
   return template ? templateContent(template) : null;
 }
 
@@ -841,9 +844,7 @@ async function mountExternalCompositions(
         dropAuthoredCompositionFiles(doc);
         // Resolve parent-relative assets against the fetched composition before mounting.
         rewriteSubCompositionAssetPaths(doc, compositionUrl);
-        const content =
-          (authoredCompositionId ? mountTemplateContent(doc, authoredCompositionId) : null) ??
-          sceneOrFirstTemplateContent(doc);
+        const content = sceneOrFirstTemplateContent(doc, authoredCompositionId);
         host.setAttribute("data-composition-file", src);
         const sourceNode = content ?? doc.body;
         return await mount({
