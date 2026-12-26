@@ -2,18 +2,22 @@ import {
   tagsOutsideCommentsAndRawText,
   type SourceTag,
 } from "@hyperframes/core/compiler/html-document";
+import { timeRangesOverlap } from "../player/components/timelineCollision";
 import { findTagByTarget, readTagAttribute, type PatchTarget } from "./sourcePatcher";
 
 const CLIPBOARD_MARKER = "hyperframes-clipboard:v1";
 
-/** One clip's copied markup plus the original placement needed to preserve
- *  relative offsets and tracks across a group paste. */
-export interface TimelineClipboardClip {
-  html: string;
-  readFrom?: string | null;
+export interface PlacedClip {
+  track: number;
   start: number;
   duration: number;
-  track: number;
+}
+
+/** One clip's copied markup plus the original placement needed to preserve
+ *  relative offsets and tracks across a group paste. */
+export interface TimelineClipboardClip extends PlacedClip {
+  html: string;
+  readFrom?: string | null;
 }
 
 export type ClipboardPayload =
@@ -151,6 +155,7 @@ export function insertAsSibling(source: string, newHtml: string, anchorHfId?: st
 }
 
 function childTrack(source: string, tag: SourceTag): number | undefined {
+  if (tag.lowercaseName === "audio") return undefined;
   const text = tagText(source, tag);
   const track = readTagAttribute(text, "data-track-index");
   if (track !== undefined) return Number(track);
@@ -158,9 +163,18 @@ function childTrack(source: string, tag: SourceTag): number | undefined {
   return undefined;
 }
 
+function overlapsPlacement(text: string, clip: PlacedClip): boolean {
+  const start = Number(readTagAttribute(text, "data-start") ?? 0);
+  const duration = Number(readTagAttribute(text, "data-duration"));
+  const end = duration > 0 ? start + duration : Infinity;
+  return (
+    !Number.isFinite(start) || timeRangesOverlap(start, end, clip.start, clip.start + clip.duration)
+  );
+}
+
 // A cut or a paste from another file has no sibling to anchor to. Only direct
 // children set the stack here, never the tracks inside a nested composition.
-function trackInsertion(source: string, tags: SourceTag[], track: number): number {
+function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip): number {
   const root = tags.findIndex(
     (tag) =>
       !tag.closing &&
@@ -176,11 +190,10 @@ function trackInsertion(source: string, tags: SourceTag[], track: number): numbe
     if (tag.closing) break;
     skipTo = elementEnd(source, tags, i);
     if (skipTo < 0) break;
-    if (tag.lowercaseName === "audio") continue;
     const lane = childTrack(source, tag);
     if (lane === undefined) continue;
-    if (lane > track) break;
-    insertAt = skipTo;
+    if (lane <= clip.track) insertAt = skipTo;
+    else if (overlapsPlacement(tagText(source, tag), clip)) break;
   }
   return insertAt;
 }
@@ -188,11 +201,11 @@ function trackInsertion(source: string, tags: SourceTag[], track: number): numbe
 export function insertTimelineClip(
   source: string,
   html: string,
-  track: number,
+  clip: PlacedClip,
   original?: PatchTarget,
 ): string {
   const tags = [...tagsOutsideCommentsAndRawText(source)];
   const end = original ? siblingEnd(source, tags, original) : -1;
-  const insertAt = end < 0 ? trackInsertion(source, tags, track) : end;
+  const insertAt = end < 0 ? trackInsertion(source, tags, clip) : end;
   return source.slice(0, insertAt) + "\n" + html + source.slice(insertAt);
 }

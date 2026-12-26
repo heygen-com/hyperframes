@@ -389,12 +389,14 @@ describe("the paint order of pasted clips", () => {
     const source = film(
       '<audio data-track-index="5"></audio>' +
         video +
-        top +
+        '<p id="badge" data-track-index="3" data-start="0" data-duration="6">Badge</p>' +
         '<audio id="music" data-track-index="0"></audio>' +
         '<video id="later" data-start="10" data-track-index="0"></video>',
     );
     const { content } = pasteTimelineClips(source, [title("a")], 4, []);
     expect(order(content)).toEqual(["film", "a", "badge", "music", "later"]);
+    const late = pasteTimelineClips(source, [title("a")], 11, []);
+    expect(order(late.content)).toEqual(["film", "badge", "music", "later", "a"]);
   });
 
   it("preserves a group that uses the default track", () => {

@@ -5,6 +5,7 @@ import { toAuthoredStart } from "../player/store/timelineElement";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import {
   type ClipboardPayload,
+  type PlacedClip,
   type TimelineClipboardClip,
   insertAsSibling,
   insertTimelineClip,
@@ -139,11 +140,7 @@ function copyFound<T>(
   return target === null ? null : copy(target);
 }
 
-export interface PlacedClip {
-  track: number;
-  start: number;
-  duration: number;
-}
+export type { PlacedClip } from "../utils/clipboardPayload";
 
 function tracksOverlap(a: PlacedClip, b: PlacedClip): boolean {
   return (
@@ -205,7 +202,8 @@ export function pasteTimelineClips(
       { track: writtenTrackIndex(clip.track), start: newStart, duration: clip.duration },
       taken,
     );
-    taken.push({ track: newTrack, start: newStart, duration: clip.duration });
+    const placement = { track: newTrack, start: newStart, duration: clip.duration };
+    taken.push(placement);
     requiredEnd = Math.max(requiredEnd, newStart + clip.duration);
     let authoredStart = clip.start;
     // Only the root moves: nested clips keep their own timing and track.
@@ -217,16 +215,16 @@ export function pasteTimelineClips(
       if (root.hasAttribute("data-track-index"))
         root.setAttribute("data-track-index", String(newTrack));
     });
-    return { copy, newTrack, readFrom: clip.readFrom, delta: newStart - authoredStart };
+    return { copy, placement, readFrom: clip.readFrom, delta: newStart - authoredStart };
   });
   const base = extendRootDurationInSource(content, requiredEnd);
   let result = base;
-  const written = placed.map(({ copy, newTrack, readFrom, delta }) => {
+  const written = placed.map(({ copy, placement, readFrom, delta }) => {
     const original =
       fromThisFile && readFrom && readFrom === writeTo
         ? { hfId: copy.originalHfId ?? undefined, id: copy.originalId }
         : undefined;
-    result = insertTimelineClip(result, copy.html, newTrack, original);
+    result = insertTimelineClip(result, copy.html, placement, original);
     if (fromThisFile) result = carryLook(result, copy.renames, delta);
     return { html: copy.html, readFrom };
   });
