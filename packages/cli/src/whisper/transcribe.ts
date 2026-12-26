@@ -28,6 +28,7 @@ import { emitWords } from "./progress.js";
 import { probeAudio } from "../audio/analysis/decode.js";
 import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { AUDIO_EXTS, VIDEO_EXTS } from "@hyperframes/studio-server/outside-file";
 
 export { initialModelForLanguage };
 
@@ -258,9 +259,6 @@ export function detectSpeechOnset(wavPath: string): number | null {
   return null;
 }
 
-const AUDIO_EXTENSIONS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"]);
-const VIDEO_EXTENSIONS = new Set([".mp4", ".webm", ".mov", ".mkv", ".avi"]);
-
 export type TranscribeProgress =
   | {
       type: "progress";
@@ -306,11 +304,11 @@ export interface RunnerResult {
 }
 
 function isAudioFile(filePath: string): boolean {
-  return AUDIO_EXTENSIONS.has(extname(filePath).toLowerCase());
+  return AUDIO_EXTS.has(extname(filePath).toLowerCase());
 }
 
 function isVideoFile(filePath: string): boolean {
-  return VIDEO_EXTENSIONS.has(extname(filePath).toLowerCase());
+  return VIDEO_EXTS.has(extname(filePath).toLowerCase());
 }
 
 const tempWavFolders = new Set<string>();

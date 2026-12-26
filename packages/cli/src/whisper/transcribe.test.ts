@@ -312,7 +312,7 @@ describe.skipIf(process.platform === "win32")("prepareWav", () => {
     }
   });
 
-  async function failWith(script: string): Promise<unknown> {
+  async function failWith(script: string, input = "talk.mp3"): Promise<unknown> {
     const dir = mkdtempSync(join(tmpdir(), "hf-prepare-wav-"));
     const ffmpeg = join(dir, "ffmpeg");
     writeFileSync(ffmpeg, `#!${process.execPath}\n${script}\n`);
@@ -320,7 +320,7 @@ describe.skipIf(process.platform === "win32")("prepareWav", () => {
     const saved = process.env.HYPERFRAMES_FFMPEG_PATH;
     process.env.HYPERFRAMES_FFMPEG_PATH = ffmpeg;
     try {
-      await prepareWav(join(dir, "talk.mp3"));
+      await prepareWav(join(dir, input));
     } catch (err) {
       return err;
     } finally {
@@ -330,6 +330,22 @@ describe.skipIf(process.platform === "win32")("prepareWav", () => {
     }
     throw new Error("prepareWav did not fail");
   }
+
+  it.each(["memo.aiff", "memo.aif", "voice-note.opus", "voice-note.oga", "memo.WMA"])(
+    "converts %s instead of refusing its type",
+    async (input) => {
+      const err = await failWith(`process.stderr.write("reached"); process.exit(1);`, input);
+      expect((err as Error).message).toBe("ffmpeg failed: reached");
+    },
+  );
+
+  it.each(["clip.m4v", "clip.3gp", "camera.mts"])(
+    "looks for the audio in %s instead of refusing its type",
+    async (input) => {
+      const err = await failWith("process.exit(1);", input);
+      expect((err as Error).message).toMatch(/Command failed/);
+    },
+  );
 
   it("keeps ffmpeg's stderr on the error, so the cause above its summary line is shown", async () => {
     const said =
