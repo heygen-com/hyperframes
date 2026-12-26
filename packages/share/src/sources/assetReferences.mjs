@@ -263,21 +263,24 @@ function closeLists(open, between) {
 const isBeside = (tag, list) =>
   tag === "source" ? !!list && list.tag !== "template" : tag === "img" && list?.tag === "picture";
 
-/** One place per element; until its closing tag a video, audio or picture shares it with each `<source>`, and a
- * picture with its img. @param {string} source */
-function placesInOrder(source) {
+/** Each opening tag with its attributes and one place; until its closing tag a video, audio or picture shares it with
+ * each `<source>`, and a picture with its img. With a src of its own a video or audio reads no `<source>`.
+ * @param {string} source */
+function tagsInPlace(source) {
   /** @type {List[]} */
   const open = [];
   let readTo = 0;
-  /** @param {import("@hyperframes/parsers/html-attribute-spans").HtmlOpeningTagSpan} tag */
-  return ({ name, start, end, rawTextEnd }) => {
-    closeLists(open, source.slice(readTo, start));
-    readTo = rawTextEnd ?? end;
+  return scanHtmlOpeningTags(source).map((tag) => {
+    closeLists(open, source.slice(readTo, tag.start));
+    readTo = tag.rawTextEnd ?? tag.end;
     const list = open.at(-1);
-    const place = (isBeside(name, list) && list?.place) || new Set();
-    if (LISTS.has(name)) open.push({ tag: name, place });
-    return place;
-  };
+    const place = (isBeside(tag.name, list) && list?.place) || new Set();
+    const attrs = attributes(tag);
+    const inTemplate = open.some((each) => each.tag === "template");
+    if (LISTS.has(tag.name))
+      open.push({ tag: tag.name, place: attrs.has("src") ? new Set() : place });
+    return { tag, attrs, place, inTemplate };
+  });
 }
 
 /** @param {string} tag @param {Map<string,string>} attrs @param {string} body @param {URL} base @param {Reference} add */
@@ -299,15 +302,15 @@ function gradingReference(raw, base, add) {
 
 /** @param {string} source @param {URL} url @param {Reference} add @param {boolean} complete */
 function htmlReferences(source, url, add, complete) {
-  const tags = scanHtmlOpeningTags(source);
-  const baseTag = tags.find((tag) => tag.name === "base" && attributes(tag).has("href"));
-  const base = baseTag ? new URL(attributes(baseTag).get("href") ?? "", url) : url;
+  const tags = tagsInPlace(source);
+  const baseTag = tags.find(
+    ({ tag, attrs, inTemplate }) => tag.name === "base" && attrs.has("href") && !inTemplate,
+  );
+  const base = baseTag ? new URL(baseTag.attrs.get("href") ?? "", url) : url;
   const mediaSlots = variableReferences(source, (value) => add(value, base));
-  const placeOf = placesInOrder(source);
-  for (const tag of tags) {
-    const attrs = attributes(tag);
+  for (const { tag, attrs, place } of tags) {
     if (complete) gradingReference(attrs.get("data-color-grading"), base, add);
-    attributeReferences(tag.name, attrs, base, add, placeOf(tag));
+    attributeReferences(tag.name, attrs, base, add, place);
     if (tag.rawTextEnd !== null)
       inlineReferences(tag.name, attrs, source.slice(tag.end, tag.rawTextEnd), base, add);
   }

@@ -134,8 +134,8 @@ for (const [markup, beside, alone] of [
   ],
   [
     '<video src="a.webm" poster="p.jpg"><source src="b.mp4"></video>',
-    ["a.webm", "b.mp4"],
-    ["p.jpg"],
+    [],
+    ["a.webm", "b.mp4", "p.jpg"],
   ],
   [
     '<video><source src="a.mov" type="video/quicktime"><source src="b.webm" media="(width>1px)"></video>',
@@ -187,6 +187,24 @@ for (const [markup, beside, alone] of [
     }
   });
 }
+
+for (const [name, base, folder] of [
+  ["leaves the page its own", "", ""],
+  ["leaves the page's own <base>", '<base href="real/">', "real/"],
+])
+  test(`a <base> inside a template ${name}`, async () => {
+    const files = {
+      "index.html": `<template><base href="other/"></template>${base}<img src=".a.png"><link rel="stylesheet" href="a.css">`,
+      [`${folder}.a.png`]: "picture",
+      [`${folder}a.css`]: 'a{background:url(".b.png")}',
+      [`${folder}.b.png`]: "picture",
+    };
+    const { needed, missing } = await sourceGraph(files).deps();
+    assert.deepEqual([sorted(needed), missing], [Object.keys(files).sort(), []]);
+    const shared = sourceGraph(files);
+    await shared.run();
+    assert.deepEqual(sorted(shared.walk.files.map(({ path }) => path)), Object.keys(files).sort());
+  });
 
 test("nested template media, a mounted picture and stylesheet fonts keep transitive files", async () => {
   const used = {
