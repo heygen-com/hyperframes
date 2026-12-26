@@ -10,6 +10,7 @@ import {
 } from "../components/editor/manualEdits";
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { usePreviewPersistence } from "./usePreviewPersistence";
+import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,8 +68,8 @@ describe("undo of an edit that added a clip", () => {
       ...given,
     }) as TimelineElement;
   const page = (...clips: string[]) => `<div data-composition-id="main">${clips.join("")}</div>`;
-  const tag = '<p id="tag" class="clip">Tag</p>';
-  const copy = '<p id="tag-2" class="clip">Tag</p>';
+  const tag = '<p id="tag" class="clip" data-start="2" data-duration="5">Tag</p>';
+  const copy = '<p id="tag-2" class="clip" data-start="7" data-duration="5">Tag</p>';
 
   async function undo(
     files: Record<string, { previous: string; restored: string }>,
@@ -140,6 +141,47 @@ describe("undo of an edit that added a clip", () => {
     const { shown, doc } = await undo(files, [clip("tag"), clip("tag-2")]);
     expect(shown).toEqual(["tag", "tag-2"]);
     expect(doc.getElementById("tag-2")).not.toBeNull();
+  });
+
+  it("takes out only the copy when Undo gives back a page that has no data-hf-id yet", async () => {
+    const [a, b] = ["A", "B"].map((text) => `<p class="clip">${text}</p>`);
+    const restored = page(a!, b!);
+    const saved = ensureHfIds(restored);
+    const previous = saved.replace("</div>", `${copy}</div>`);
+    const ids = [...saved.matchAll(/<p[^>]*data-hf-id="([^"]+)"/g)].map(([, id]) => id!);
+    const unnamed = ids.map((hfId) => clip(hfId, { domId: undefined, hfId }));
+    const files = { "index.html": { previous, restored } };
+    const { shown } = await undo(files, [...unnamed, clip("tag-2")]);
+    expect(ids).toHaveLength(2);
+    expect(shown).toEqual(ids);
+  });
+
+  it("keeps a clip whose replaced media renamed its id, in a step that also took a copy out", async () => {
+    const image = (name: string) =>
+      `<img id="${name}" data-hf-id="hf-i" class="clip" src="${name}.png">`;
+    const files = {
+      "index.html": { previous: page(tag, image("new"), copy), restored: page(tag, image("old")) },
+    };
+    const { shown } = await undo(files, [
+      clip("tag"),
+      clip("new", { hfId: "hf-i" }),
+      clip("tag-2"),
+    ]);
+    expect(shown).toEqual(["tag", "new"]);
+  });
+
+  it("deselects the clip while the timeline still has it, and leaves the film's length alone", async () => {
+    usePlayerStore.getState().setDuration(30);
+    const deselected: string[][] = [];
+    const stop = usePlayerStore.subscribe((now, was) => {
+      if (was.selectedElementId && !now.selectedElementId)
+        deselected.push(now.elements.map(({ id }) => id));
+    });
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    await undo(files, [clip("tag"), clip("tag-2")]);
+    stop();
+    expect(deselected).toEqual([["tag", "tag-2"]]);
+    expect(usePlayerStore.getState().duration).toBe(30);
   });
 });
 

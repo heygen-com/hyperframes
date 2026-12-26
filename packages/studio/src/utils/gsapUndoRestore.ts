@@ -375,7 +375,7 @@ const restoredAttributes = (el: Element): [string, string][] =>
   el.getAttributeNames().map((name) => [name, el.getAttribute(name) ?? ""]);
 
 // The preview server stamps data-hf-id on every page it serves.
-const stamped = (html: string) => (html.includes("data-hf-id") ? html : ensureHfIds(html));
+export const stamped = (html: string) => (html.includes("data-hf-id") ? html : ensureHfIds(html));
 
 type SealedFile = { scripted: boolean; elements: SealedRestore["scopes"][number]["elements"] };
 
