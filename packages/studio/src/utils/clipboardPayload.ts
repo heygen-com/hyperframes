@@ -2,6 +2,7 @@ import {
   tagsOutsideCommentsAndRawText,
   type SourceTag,
 } from "@hyperframes/core/compiler/html-document";
+import { laneIsAbove } from "../player/components/timelineStackingSync";
 import { timeRangesOverlap } from "../player/components/timelineCollision";
 import { findTagByTarget, readTagAttribute, type PatchTarget } from "./sourcePatcher";
 
@@ -130,10 +131,9 @@ function elementEnd(source: string, tags: SourceTag[], at: number): number {
   return -1;
 }
 
-function siblingEnd(source: string, tags: SourceTag[], original: PatchTarget): number {
+function originalIndex(source: string, tags: SourceTag[], original: PatchTarget): number {
   const anchor = findTagByTarget(source, original);
-  const at = anchor ? tags.findIndex((tag) => tag.start === anchor.start) : -1;
-  return at < 0 ? -1 : elementEnd(source, tags, at);
+  return anchor ? tags.findIndex((tag) => tag.start === anchor.start) : -1;
 }
 
 /**
@@ -143,7 +143,8 @@ function siblingEnd(source: string, tags: SourceTag[], original: PatchTarget): n
 export function insertAsSibling(source: string, newHtml: string, anchorHfId?: string): string {
   const tags = [...tagsOutsideCommentsAndRawText(source)];
   if (anchorHfId) {
-    const end = siblingEnd(source, tags, { hfId: anchorHfId });
+    const at = originalIndex(source, tags, { hfId: anchorHfId });
+    const end = at < 0 ? -1 : elementEnd(source, tags, at);
     if (end > 0) return source.slice(0, end) + "\n" + newHtml + source.slice(end);
   }
   const root = tags.find(
@@ -172,15 +173,25 @@ function overlapsPlacement(text: string, clip: PlacedClip): boolean {
   );
 }
 
-// A cut or a paste from another file has no sibling to anchor to. Only direct
-// children set the stack here, never the tracks inside a nested composition.
-function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip): number {
-  const root = tags.findIndex(
+// A move changes the lane, not the group that supplies layout and styles.
+function insertionParent(source: string, tags: SourceTag[], at: number): number {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const tag = tags[i]!;
+    if (VOID_TAGS.has(tag.lowercaseName) || selfClosing(source, tag)) continue;
+    if (tag.closing) depth++;
+    else if (depth === 0) return i;
+    else depth--;
+  }
+  return tags.findIndex(
     (tag) =>
       !tag.closing &&
       tag.lowercaseName !== "template" &&
       readTagAttribute(tagText(source, tag), "data-composition-id") !== undefined,
   );
+}
+
+function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip, root: number): number {
   if (root < 0) throw new Error("No composition root found in target source");
   let insertAt = tags[root]!.endAfterBracket;
   let skipTo = insertAt;
@@ -192,7 +203,7 @@ function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip): nu
     if (skipTo < 0) break;
     const lane = childTrack(source, tag);
     if (lane === undefined) continue;
-    if (lane <= clip.track) insertAt = skipTo;
+    if (!laneIsAbove({ track: lane }, clip)) insertAt = skipTo;
     else if (overlapsPlacement(tagText(source, tag), clip)) break;
   }
   return insertAt;
@@ -202,10 +213,12 @@ export function insertTimelineClip(
   source: string,
   html: string,
   clip: PlacedClip,
-  original?: PatchTarget,
+  original?: PatchTarget & { track: number },
 ): string {
   const tags = [...tagsOutsideCommentsAndRawText(source)];
-  const end = original ? siblingEnd(source, tags, original) : -1;
-  const insertAt = end < 0 ? trackInsertion(source, tags, clip) : end;
+  const at = original ? originalIndex(source, tags, original) : -1;
+  const end = at >= 0 && original?.track === clip.track ? elementEnd(source, tags, at) : -1;
+  const insertAt =
+    end < 0 ? trackInsertion(source, tags, clip, insertionParent(source, tags, at)) : end;
   return source.slice(0, insertAt) + "\n" + html + source.slice(insertAt);
 }

@@ -326,8 +326,8 @@ describe("pasteElementHtml", () => {
 });
 
 describe("the paint order of pasted clips", () => {
-  const video = '<video data-track-index="0" id="film"></video>';
-  const top = '<p data-track-index="3" id="badge">Badge</p>';
+  const video = '<video data-track-index="3" id="film"></video>';
+  const top = '<p data-track-index="0" id="badge">Badge</p>';
   const title = (id: string, track = 1) => ({
     html: `<h1 id="${id}" data-hf-id="hf-${id}" data-track-index="${track}" data-start="1" data-duration="2">Title</h1>`,
     start: 1,
@@ -341,6 +341,68 @@ describe("the paint order of pasted clips", () => {
       new DOMParser().parseFromString(html, "text/html").querySelectorAll("[id]"),
       (el) => el.id,
     ).slice(1);
+
+  it("pastes a cut title on track zero above a full-screen video on track one", () => {
+    const source = film('<video id="film" data-track-index="1" data-duration="8"></video>');
+    const { content } = pasteTimelineClips(
+      source,
+      [title("a", 0)],
+      4,
+      [liveElement(1, 0, 8)],
+      true,
+      "index.html",
+    );
+    expect(order(content)).toEqual(["film", "a"]);
+  });
+
+  it("pastes over the original on a free track below the other clips", () => {
+    const a = title("a");
+    const source = film(
+      '<video id="film" data-track-index="0"></video>' +
+        a.html +
+        '<p id="badge" data-track-index="3">Badge</p>',
+    );
+    const { content } = pasteTimelineClips(
+      source,
+      [a],
+      2,
+      [liveElement(0, 0, 8), liveElement(1, 1, 2), liveElement(3, 0, 8)],
+      true,
+      "index.html",
+    );
+    expect(order(content)).toEqual(["a-2", "film", "a", "badge"]);
+    expect(content).toMatch(/id="a-2"[^>]*data-track-index="4"/);
+  });
+
+  it("writes the new track when the original used the default track", () => {
+    const a = title("a", 0);
+    a.html = a.html.replace(' data-track-index="0"', "");
+    const { content } = pasteTimelineClips(
+      film(a.html),
+      [a],
+      2,
+      [liveElement(0, 1, 2)],
+      true,
+      "index.html",
+    );
+    expect(order(content)).toEqual(["a-2", "a"]);
+    expect(content).toMatch(/id="a-2"[^>]*data-track-index="1"/);
+  });
+
+  it("keeps a moved title inside its styled group, below its original", () => {
+    const a = title("a");
+    const source = film(video + '<section style="color:red">' + a.html + "</section>");
+    const { content } = pasteTimelineClips(
+      source,
+      [a],
+      2,
+      [liveElement(1, 1, 2), liveElement(3, 0, 8)],
+      true,
+      "index.html",
+    );
+    const group = new DOMParser().parseFromString(content, "text/html").querySelector("section")!;
+    expect(Array.from(group.children, (el) => el.id)).toEqual(["a-2", "a"]);
+  });
 
   it("duplicates a title beside its original inside the same group, above the video", () => {
     const a = title("title");
@@ -356,7 +418,7 @@ describe("the paint order of pasted clips", () => {
 
   it("keeps the source order of several copies in a template even when selected backwards", () => {
     const a = title("a");
-    const b = title("b");
+    const b = title("b", 0);
     const source = '<template id="scene">' + film(video + a.html + b.html + top) + "</template>";
     const { content } = pasteTimelineClips(source, [b, a], 4, [], true, "index.html");
     const doc = new DOMParser().parseFromString(content, "text/html");
@@ -372,14 +434,14 @@ describe("the paint order of pasted clips", () => {
   });
 
   it("ignores a matching id in another file and the tracks inside a nested scene", () => {
-    const source = film(video + '<section data-track-index="3">' + title("a").html + "</section>");
+    const source = film(video + '<section data-track-index="0">' + title("a").html + "</section>");
     const { content } = pasteTimelineClips(source, [title("a")], 4, [], false, "other.html");
     expect(order(content)).toEqual(["film", "a-2", "a"]);
   });
 
   it("places a title between a background video and a higher video overlay", () => {
     const source = film(
-      '<video id="background"></video><video id="overlay" data-track-index="3"></video>',
+      '<video id="background" data-track-index="2"></video><video id="overlay"></video>',
     );
     const { content } = pasteTimelineClips(source, [title("a")], 4, []);
     expect(order(content)).toEqual(["background", "a", "overlay"]);
@@ -389,9 +451,9 @@ describe("the paint order of pasted clips", () => {
     const source = film(
       '<audio data-track-index="5"></audio>' +
         video +
-        '<p id="badge" data-track-index="3" data-start="0" data-duration="6">Badge</p>' +
+        '<p id="badge" data-track-index="0" data-start="0" data-duration="6">Badge</p>' +
         '<audio id="music" data-track-index="0"></audio>' +
-        '<video id="later" data-start="10" data-track-index="0"></video>',
+        '<video id="later" data-start="10" data-track-index="3"></video>',
     );
     const { content } = pasteTimelineClips(source, [title("a")], 4, []);
     expect(order(content)).toEqual(["film", "a", "badge", "music", "later"]);
@@ -416,7 +478,7 @@ describe("the paint order of pasted clips", () => {
       const source = film(video + top);
       const { content } = pasteTimelineClips(
         source,
-        [title("a"), title("b")],
+        [title("a", 2), title("b")],
         4,
         [],
         cut,

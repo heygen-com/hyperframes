@@ -198,8 +198,9 @@ export function pasteTimelineClips(
   let requiredEnd = 0;
   const placed = clips.map((clip) => {
     const newStart = anchorTime + (clip.start - groupMinStart);
+    const sourceTrack = writtenTrackIndex(clip.track);
     const newTrack = resolveFreeTrack(
-      { track: writtenTrackIndex(clip.track), start: newStart, duration: clip.duration },
+      { track: sourceTrack, start: newStart, duration: clip.duration },
       taken,
     );
     const placement = { track: newTrack, start: newStart, duration: clip.duration };
@@ -212,18 +213,18 @@ export function pasteTimelineClips(
       if (root.hasAttribute("data-start") && Number.isFinite(authored)) authoredStart = authored;
       if (root.hasAttribute("data-start"))
         root.setAttribute("data-start", formatTimelineAttributeNumber(newStart));
-      if (root.hasAttribute("data-track-index"))
+      if (newTrack !== sourceTrack || root.hasAttribute("data-track-index"))
         root.setAttribute("data-track-index", String(newTrack));
     });
-    return { copy, placement, readFrom: clip.readFrom, delta: newStart - authoredStart };
+    const original =
+      fromThisFile && clip.readFrom && clip.readFrom === writeTo
+        ? { hfId: copy.originalHfId ?? undefined, id: copy.originalId, track: sourceTrack }
+        : undefined;
+    return { copy, placement, original, readFrom: clip.readFrom, delta: newStart - authoredStart };
   });
   const base = extendRootDurationInSource(content, requiredEnd);
   let result = base;
-  const written = placed.map(({ copy, placement, readFrom, delta }) => {
-    const original =
-      fromThisFile && readFrom && readFrom === writeTo
-        ? { hfId: copy.originalHfId ?? undefined, id: copy.originalId }
-        : undefined;
+  const written = placed.map(({ copy, placement, original, readFrom, delta }) => {
     result = insertTimelineClip(result, copy.html, placement, original);
     if (fromThisFile) result = carryLook(result, copy.renames, delta);
     return { html: copy.html, readFrom };
