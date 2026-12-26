@@ -63,7 +63,12 @@ describe.runIf(executablePath)("standalone HTML capture blocks", () => {
     try {
       await page.setRequestInterception(true);
       page.on("request", (request) => void request.abort());
-      await page.setContent(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ""));
+      await page.setContent("<!doctype html><html></html>");
+      await page.evaluate((markup) => {
+        const doc = new DOMParser().parseFromString(markup, "text/html");
+        doc.querySelectorAll("script").forEach((script) => script.remove());
+        document.replaceChild(doc.documentElement, document.documentElement);
+      }, html);
       const results = await page.evaluate(async () => {
         const sources = document.querySelectorAll<HTMLCanvasElement>(
           'canvas[layoutsubtree], canvas[content="drawable"]',
