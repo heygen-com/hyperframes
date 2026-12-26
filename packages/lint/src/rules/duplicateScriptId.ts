@@ -1,5 +1,7 @@
 import type { CallExpression } from "acorn";
 import { simple } from "acorn-walk";
+import { findSceneTemplate, isHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
+import { parseLintHtml } from "../readableHtml";
 import { buildLintContext, type HyperframeLintFinding, type LintContext } from "../context";
 import {
   blankInlinedLibraries,
@@ -56,6 +58,23 @@ function* liveTags(tags: LintContext["tags"]) {
 }
 
 function sceneContent(html: string) {
+  const { document } = parseLintHtml(html);
+  const templates = [...document.querySelectorAll("template")].filter(isHtmlTemplate);
+  const named = new Map<string, Element>();
+  for (const template of templates) {
+    if (template.id && !named.has(template.id)) named.set(template.id, template);
+  }
+  const fallback = findSceneTemplate(templates);
+  const selections = new Map<Element | undefined, ReturnType<typeof selectRoot>>();
+  return (hostId: string | null) => {
+    const template = (hostId ? named.get(`${hostId}-template`) : undefined) ?? fallback;
+    const select = selections.get(template) ?? selectRoot(template?.innerHTML ?? html);
+    selections.set(template, select);
+    return select(hostId);
+  };
+}
+
+function selectRoot(html: string) {
   const { tags } = buildLintContext(html);
   const roots = new Map<string, LintContext["tags"][number]>();
   for (const { tag } of liveTags(tags)) {

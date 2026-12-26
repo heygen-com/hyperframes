@@ -794,6 +794,27 @@ describe("local script files", () => {
     ).toHaveLength(count);
   });
 
+  it.each([
+    ["intro", 0],
+    ["credits", 1],
+  ] as const)("checks only the named template mounted by %s", async (name, count) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `<div data-composition-id="${name}" data-composition-src="compositions/scenes.html"></div>
+        <i id="b2"></i><script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "scenes.html": `<template id="intro-template"><div data-composition-id="intro"></div></template>
+          <template id="credits-template"><div data-composition-id="credits"><b id="b2"></b></div></template>`,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
   it("reads a root-relative import from the project even when a sibling shares its name", async () => {
     const project = makeProject(
       validHtml().replace(
