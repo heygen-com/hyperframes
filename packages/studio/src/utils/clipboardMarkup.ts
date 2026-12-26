@@ -37,6 +37,16 @@ function explicitHtml(el: ParsedElement) {
   return el.namespaceURI === HTML_NS && el.sourceCodeLocation?.endTag;
 }
 
+function staysInComposition(parent: ParsedElement, root: ParsedElement | undefined): boolean {
+  let node: ParsedElement = parent;
+  while (node !== root) {
+    if (node.attrs.some((a) => a.name === "data-start")) return false;
+    if (!node.parentNode || !("tagName" in node.parentNode)) return false;
+    node = node.parentNode;
+  }
+  return true;
+}
+
 export function siblingOffset(source: string, copy: PreparedCopy): number | undefined {
   if (copy.root.namespaceURI !== HTML_NS || (!copy.originalHfId && !copy.originalId))
     return undefined;
@@ -50,6 +60,10 @@ export function siblingOffset(source: string, copy: PreparedCopy): number | unde
   const original = matches[0]!;
   const parent = original.parentNode;
   if (!parent || !("tagName" in parent) || !explicitHtml(parent)) return undefined;
+  const root = nodes.find(
+    (el) => el.tagName !== "template" && el.attrs.some((a) => a.name === "data-composition-id"),
+  );
+  if (!staysInComposition(parent, root)) return undefined;
   const end = explicitHtml(original);
   return end && original.tagName === copy.root.localName ? end.endOffset : undefined;
 }

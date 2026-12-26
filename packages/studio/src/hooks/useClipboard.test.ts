@@ -432,6 +432,17 @@ describe("the paint order of pasted clips", () => {
     expect(directIds(content)).toEqual(["film", "a", "a-2", "badge"]);
   });
 
+  it.each([false, true])(
+    "keeps a later duplicate out of an expired section (nested: %s)",
+    (nested) => {
+      const a = title("a");
+      const inside = nested ? "<div>" + a.html + "</div>" : a.html;
+      const source = film('<section data-start="0" data-duration="3">' + inside + "</section>");
+      const { content } = pasteTimelineClips(source, [a], 3, [], true, "index.html");
+      expect(directIds(content)).toEqual(["a-2"]);
+    },
+  );
+
   it("duplicates a title beside its original inside the same group, above the video", () => {
     const a = title("title");
     const source = film(
