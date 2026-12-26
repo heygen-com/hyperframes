@@ -135,7 +135,7 @@ describe.runIf(runs)("videos drawn for check", () => {
       clip("left", "left", 0) +
         clip("right", "right", 320) +
         "<style>#hidden{visibility:hidden!important}</style>" +
-        clip("hidden", "right", 0),
+        clip("hidden", "right", 160),
     );
     const indexPath = join(own, "index.html");
     writeFileSync(indexPath, html);
@@ -154,6 +154,7 @@ describe.runIf(runs)("videos drawn for check", () => {
           return [...data.slice(offset, offset + 3)].map((value) => value > 128);
         };
         expect(pixel(30)).toEqual(i === 0 ? [true, true, true] : [true, false, false]);
+        expect(pixel(200)).toEqual(pixel(600));
         expect(pixel(600)).toEqual(i === 0 ? [false, false, true] : [false, true, false]);
       }
       expect(bank.mock.results[0]?.value.stats).toMatchObject({ passes: 2, sharedFrames: 4 });

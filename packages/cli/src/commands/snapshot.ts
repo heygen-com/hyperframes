@@ -1046,7 +1046,7 @@ export async function createVideoFrameSource(opts: {
 
   const paint = async (page: Page, time: number, upcoming: readonly number[]): Promise<void> => {
     if (!injectVideoFramesBatch || !syncVideoFrameVisibility) return;
-    const readVideos = (checkVisibility = false) => {
+    const pageVideos = await page.evaluate(() => {
       const runtimeWindow = window as Window & {
         __hfResolveMediaStartSeconds?: (element: Element) => number;
       };
@@ -1073,15 +1073,11 @@ export async function createVideoFrameSource(opts: {
           srcDuration: srcDur,
           mediaStart,
           loop: v.loop,
-          hidden: checkVisibility && getComputedStyle(v).visibility !== "visible",
           displayedSize: Math.max(box.width, box.height),
           devicePixelRatio: window.devicePixelRatio,
         };
       });
-    };
-    const pageVideos = onlyIds
-      ? await page.evaluate(readVideos, true)
-      : await page.evaluate(readVideos);
+    });
     const candidates = await Promise.all(
       pageVideos.map(async (video) => {
         const file = heldVideos.has(video.id) ? projectLocalFile(serveDir, video.src) : null;
@@ -1092,7 +1088,7 @@ export async function createVideoFrameSource(opts: {
     );
     let unreadable = 0;
     const active = candidates.flatMap((candidate) => {
-      if (onlyIds && (candidate.hidden || !onlyIds.has(candidate.id))) return [];
+      if (onlyIds && !onlyIds.has(candidate.id)) return [];
       const video = activeVideoAt(candidate, time, duration, fps);
       if (!video) return [];
       if (!candidate.id || !candidate.src) {
