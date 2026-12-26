@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// Edit accuracy gate against the base branch's baseline.json; smoothness is reported, never gated.
-// `flipped [--passing-on-base] <base> <results>` lists cases to run again; `gate [--shards n] [--base-run results]...
-// <base> <head> <out> <results...>` judges 2 of 3; a case the base build also misses must miss at least twice more.
-// A case whose runs disagree is listed as unstable. A newly passing case is reported, never gated.
+// New baseline passes require three successful runs. Known passes keep their majority rule.
+// Only known passes can be excused by a matching miss on the base build.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +45,10 @@ const summary = (e) =>
 
 const misses = (entries) => entries.filter((e) => !accurate(e)).length;
 const disagree = (entries) => new Set(entries.map(accurate)).size > 1;
-/** The gate's verdict on one case's runs: it passes when fewer than half fail. */
-const passes = (entries) => misses(entries) * 2 < entries.length;
+const passes = (entries, basePassed) =>
+  basePassed
+    ? misses(entries) * 2 < entries.length
+    : entries.length >= 3 && entries.every(accurate);
 /** A case the base build also misses, measured as often, fails only when the head misses it at least twice more. */
 const missedOnBase = (entries, baseEntries) =>
   Boolean(baseEntries) && misses(entries) - misses(baseEntries) < 2;
@@ -56,11 +56,13 @@ const missedOnBase = (entries, baseEntries) =>
 const mostlySmooth = (entries) => entries.filter((e) => e.smooth).length * 2 > entries.length;
 
 /** One run per case that agrees with the gate's verdict, so a banked baseline.json matches the gate. */
-export function bankable(runs) {
+export function bankable(runs, base) {
   const byId = Map.groupBy(runs, (r) => r.id);
-  return [...byId.values()].map((rs) => {
-    const verdict = passes(rs.map(entry));
-    return rs.find((r) => accurate(entry(r)) === verdict);
+  return [...byId].flatMap(([id, rs]) => {
+    const verdict = passes(rs.map(entry), accurate(base.cases[id]));
+    const representative = rs.find((r) => accurate(entry(r)) === verdict);
+    // Interrupted retries can leave only passes, too few to promote and no miss to record.
+    return representative ? [representative] : [];
   });
 }
 
@@ -80,16 +82,23 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null, b
   const counted = (id) => Object.hasOwn(head.cases, id) && (!scope || scope.has(id));
   const seen = new Map();
   for (const r of runs) seen.set(r.id, [...(seen.get(r.id) ?? []), entry(r)]);
+  for (const [id, claim] of Object.entries(head.cases)) {
+    if (counted(id) && !seen.has(id) && accurate(claim) && !accurate(base.cases[id])) {
+      seen.set(id, []);
+    }
+  }
   const onBase = new Map();
   for (const r of baseRuns) onBase.set(r.id, [...(onBase.get(r.id) ?? []), entry(r)]);
   const all = [...seen].map(([id, entries]) => {
-    const excused = !passes(entries) && missedOnBase(entries, onBase.get(id));
+    const basePassed = accurate(base.cases[id]);
+    const passed = passes(entries, basePassed);
+    const excused = basePassed && !passed && missedOnBase(entries, onBase.get(id));
     return {
       id,
       entries,
-      passed: passes(entries) || excused,
+      passed: passed || excused,
       excused,
-      basePassed: accurate(base.cases[id]),
+      basePassed,
     };
   });
   const cases = all.filter((c) => !Object.hasOwn(quarantine, c.id));
@@ -115,8 +124,12 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null, b
     bankedUnstable: cases
       .filter((c) => !c.basePassed && accurate(head.cases[c.id]) && disagree(c.entries))
       .map((c) => c.id),
-    overclaimed: cases.filter((c) => !c.passed && accurate(head.cases[c.id])).map((c) => c.id),
-    missing: Object.keys(base.cases).filter((id) => counted(id) && !seen.has(id)),
+    overclaimed: cases
+      .filter(
+        (c) => !c.passed && accurate(head.cases[c.id]) && (c.basePassed || !disagree(c.entries)),
+      )
+      .map((c) => c.id),
+    missing: Object.keys(base.cases).filter((id) => counted(id) && !seen.get(id)?.length),
     retired: Object.keys(base.cases).filter((id) => !Object.hasOwn(head.cases, id)),
   };
   const reasons = [
@@ -125,7 +138,7 @@ export function gate(base, head, runs, quarantine = QUARANTINED, scope = null, b
     result.headPassing < result.basePassing &&
       `the passing count fell from ${result.basePassing} to ${result.headPassing}`,
     result.overclaimed.length &&
-      `baseline.json marks ${result.overclaimed.length} failing case(s) as passing`,
+      `baseline.json marks ${result.overclaimed.length} case(s) as passing without enough successful runs`,
     result.bankedUnstable.length &&
       `baseline.json newly marks ${result.bankedUnstable.length} case(s) as passing whose runs disagree`,
   ].filter(Boolean);
@@ -148,7 +161,7 @@ export function comment(g) {
     `### Edit accuracy: accurate ${g.headPassing} (base branch ${g.basePassing}), smooth ${g.headSmooth} of those`,
     "",
     g.ok ? "The gate passes." : `The gate fails: ${g.reasons.join("; ")}.`,
-    "Smoothness is reported in the artifact, not gated. A case fails only if it fails 2 of 3 runs.",
+    "The artifact reports smoothness. Existing passes need 2 of 3 runs. A new baseline pass needs all 3 runs.",
     "",
     ...list("Regressed", g.regressed),
     ...list("Newly passing", g.newlyPassing),
@@ -156,7 +169,7 @@ export function comment(g) {
       "Not banked yet, reported and not gated (bank a full-grid run's baseline.json)",
       g.unbanked,
     ),
-    ...list("Marked passing in baseline.json but failing", g.overclaimed),
+    ...list("Marked passing in baseline.json without enough successful runs", g.overclaimed),
     ...list("Newly marked passing in baseline.json, but its runs disagree", g.bankedUnstable),
     ...list("In the base grid but not run", g.missing),
     ...list("Retired: removed from baseline.json with the grid, not counted", g.retired),
@@ -252,7 +265,7 @@ function main(argv) {
   g.verdict = code === 2 ? notRun(shortfall) : VERDICTS[code];
   report(out, comment(g), g);
   // A baseline.json to commit when cases newly pass; only a full grid holds every case.
-  if (full) writeReport(out, { ...runs[0].meta, grid: "full (CI)" }, bankable(cases), 0);
+  if (full) writeReport(out, { ...runs[0].meta, grid: "full (CI)" }, bankable(cases, base), 0);
   if (g.unbanked.length && process.env.GITHUB_ACTIONS)
     console.log(
       `::notice title=Edit accuracy::${g.unbanked.length} newly passing case(s) are not banked in baseline.json; not gated.`,
