@@ -1,0 +1,18 @@
+{
+  "name": "creatorsos-web",
+  "private": true,
+  "workspaces": [],
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build --webpack",
+    "start": "next start",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@clerk/nextjs": "^7",
+    "next": "^16",
+    "postgres": "^3.4.11",
+    "react": "^19",
+    "react-dom": "^19"
+  }
+}
