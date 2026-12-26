@@ -183,20 +183,6 @@ function compositionIndex(source: string, tags: SourceTag[]): number {
   );
 }
 
-// An inline copy before a heading would still be inside a paragraph whose
-// closing tag was omitted. Keep the paragraph and its contents together.
-function beforeLane(tags: SourceTag[], children: number[], index: number): number {
-  let boundary = index;
-  for (let i = children.indexOf(index) - 1; i >= 0; i--) {
-    const previous = children[i]!;
-    if (tags[previous]!.lowercaseName !== "p") break;
-    const between = tags.slice(previous + 1, boundary);
-    if (between.some((tag) => tag.closing && tag.lowercaseName === "p")) break;
-    boundary = previous;
-  }
-  return tags[boundary]!.start;
-}
-
 function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip, at: number): number {
   const root = compositionIndex(source, tags);
   if (at < 0 && root < 0) throw new Error("No composition root found in target source");
@@ -209,14 +195,14 @@ function placementBoundary(
   source: string,
   tags: SourceTag[],
   clip: PlacedClip,
-  children: number[],
+  children: ReturnType<typeof clipSiblings>,
 ) {
   let insertAt: number | undefined;
-  for (const index of children) {
+  for (const { index, before } of children) {
     const tag = tags[index]!;
     const track = childTrack(source, tag);
     if (track === undefined) continue;
-    insertAt ??= beforeLane(tags, children, index);
+    insertAt ??= before;
     if (laneIsAbove({ track }, clip)) {
       if (overlapsPlacement(tagText(source, tag), clip)) break;
     } else {

@@ -87,19 +87,15 @@ function eachElement(nodes: ParentNode, visit: (el: Element) => void): void {
   }
 }
 
-export function clipSiblings(
-  source: string,
-  tags: SourceTag[],
-  original: number,
-  root: number,
-): number[] {
+export function clipSiblings(source: string, tags: SourceTag[], original: number, root: number) {
   const marker = "data-clipboard-position";
   let marked = "";
   let cursor = 0;
   tags.forEach((tag, index) => {
     if (tag.closing) return;
     const offset = tag.start + 1 + tag.lowercaseName.length;
-    marked += source.slice(cursor, offset) + ` ${marker}="${index}"`;
+    marked += source.slice(cursor, tag.start) + `<!--${marker}:${index}-->`;
+    marked += source.slice(tag.start, offset) + ` ${marker}="${index}"`;
     cursor = offset;
   });
   const nodes = new Map<number, Element>();
@@ -108,9 +104,17 @@ export function clipSiblings(
   });
   const parent = original >= 0 ? nodes.get(original)?.parentNode : nodes.get(root);
   if (!parent) return [];
+  let before: number | undefined;
   return Array.from(parent.children)
     .filter((el) => el.hasAttribute(marker))
-    .map((el) => Number(el.getAttribute(marker)));
+    .map((el) => {
+      const index = Number(el.getAttribute(marker));
+      const boundary = el.previousSibling;
+      const sameParent =
+        boundary?.nodeType === Node.COMMENT_NODE && boundary.nodeValue === `${marker}:${index}`;
+      if (sameParent || before === undefined) before = tags[index]!.start;
+      return { index, before };
+    });
 }
 
 const signature = (el: Element) =>

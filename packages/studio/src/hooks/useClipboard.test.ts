@@ -460,8 +460,13 @@ describe("the paint order of pasted clips", () => {
     expect(order(content)).toEqual(["a-2", "a"]);
   });
 
-  it.each([1, 2])("keeps a cut image outside %i implicitly closed paragraphs", (count) => {
-    const source = film("<p hidden>Notes".repeat(count) + title("a", 0).html);
+  it.each([
+    "<p hidden>Notes",
+    "<p hidden>Notes<p hidden>Notes",
+    "<p hidden>Notes<template><p>inner</p></template>",
+    "<p hidden>Notes<span>",
+  ])("keeps a cut image outside the implicitly closed paragraph in %s", (notes) => {
+    const source = film(notes + title("a", 0).html);
     const image = {
       ...title("photo"),
       html: '<img id="photo" data-start="1" data-duration="2" data-track-index="1">',
