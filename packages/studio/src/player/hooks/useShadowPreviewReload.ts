@@ -42,7 +42,7 @@ import { saveHold } from "../../utils/studioPendingEdits";
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
-import { copyWaitNow, nextCopyWait, settleCopyWait, startCopyWait } from "./shadowCopyWait";
+import { copyWaitNow, nextCopyWait, startCopyWait, waitForCopyPaint } from "./shadowCopyWait";
 import type { CopyWait } from "./shadowCopyWait";
 import { stageUnseen } from "./stageUnseen";
 import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
@@ -197,6 +197,8 @@ export function useShadowPreviewReload({
 
   const stopPendingShadow = useCallback(() => {
     stopReadyTimerRef.current();
+    copyWaitRef.current?.stop?.();
+    copyWaitRef.current = null;
     budgetGenRef.current = null;
     shadowFrameLeftPageRef.current = false;
     cancelPendingLoadRef.current();
@@ -319,7 +321,8 @@ export function useShadowPreviewReload({
       const held = heldRef.current;
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
-      const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
+      const playingNow = () => heldRef.current?.playing ?? usePlayerStore.getState().isPlaying;
+      const playing = playingNow();
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
       const now = copyWaitNow(playing, liveTime ?? 0, getAdapter(shadow)?.getTime() ?? 0);
@@ -331,10 +334,9 @@ export function useShadowPreviewReload({
         const waiting = startCopyWait(gen, copies, waitFor, now);
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
-        void Promise.all([previewVideoStarts(shadow), painted]).then(([starts]) => {
-          settleCopyWait(waiting, starts);
-          promoteWhenReadyRef.current(gen);
-        });
+        waitForCopyPaint(waiting, painted, previewVideoStarts(shadow), playingNow, () =>
+          promoteWhenReadyRef.current(gen),
+        );
         return;
       }
       stopPendingShadow();
