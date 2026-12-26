@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -124,6 +124,28 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
     );
     expect(findings).toEqual([]);
     expect(probed).toEqual([join(dir, "talk.mp4")]);
+  });
+
+  it("rejects a covered MP3 mistaken for a channel-less AAC stream", async () => {
+    // The uncompressed cover fills the probe window before the first audio packet.
+    const track = join(dir, "covered.mp3");
+    const cover = ["-f", "lavfi", "-i", "color=s=1024x1024:d=0.04"];
+    const streams = ["-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "png"];
+    const picture = ["-threads", "1", "-compression_level", "0", "-disposition:v", "attached_pic"];
+    execFileSync(findFfBinary("ffmpeg")!, [
+      "-v",
+      "error",
+      "-i",
+      join(dir, "tone.wav"),
+      ...cover,
+      ...streams,
+      ...picture,
+      track,
+    ]);
+    copyFileSync(track, join(dir, "covered.aac"));
+    expect(await codes(media([clip("covered.mp3")]))).toEqual([]);
+    const findings = await inspectAudio(dir, "index.html", media([clip("covered.aac")]));
+    expect(findings).toMatchObject([{ code: "audio_source_rejected", severity: "error" }]);
   });
 
   it.each(["mp3", "aac", "ogg"])("rejects an error page saved as .%s", async (extension) => {
