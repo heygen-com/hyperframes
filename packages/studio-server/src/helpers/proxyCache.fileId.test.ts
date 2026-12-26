@@ -1,42 +1,34 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { cleanupProxyCache } from "./proxyCache.js";
 
-// The sweep lists a file through fs/promises and checks it again through fs: two ids that round to one number.
+// The sweep lists a file, then checks it again after staging it: two ids that round to one number.
 type Stats = { ino: number | bigint } | undefined;
-type Read = (path: unknown, options?: { bigint?: boolean }) => Stats;
-const replaced = vi.hoisted(() => ({ path: "" }));
-const withId = vi.hoisted(() => (stats: Stats, options: { bigint?: boolean } = {}, id: bigint) => {
-  if (stats) stats.ino = options.bigint ? id : Number(id);
-  return stats;
-});
+type Read = (path: unknown, options?: { bigint?: boolean }) => Promise<Stats>;
+const replaced = vi.hoisted(() => ({ path: "", reads: 0 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  type ReadLater = (...args: Parameters<Read>) => Promise<Stats>;
-  const listed =
-    (read: ReadLater): ReadLater =>
-    async (path, options) =>
-      withId(await read(path, options), options, 2n ** 60n);
-  const stat = listed(real.stat as unknown as ReadLater);
-  const lstat = listed(real.lstat as unknown as ReadLater);
-  return { ...real, stat, lstat, default: { ...real, stat, lstat } };
-});
-vi.mock("node:fs", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs")>();
-  const checked =
+  // The replaced path reads as another file once the sweep has listed it. A file is checked under its
+  // staged name, `.evict-<uuid>-<name>`, and the cache folder under its own path.
+  const isCheck = (path: string): boolean => {
+    if (!replaced.path) return false;
+    if (path === replaced.path) return replaced.reads++ > 0;
+    return basename(path).startsWith(".evict-") && path.endsWith(basename(replaced.path));
+  };
+  const faked =
     (read: Read): Read =>
-    (path, options) =>
-      withId(
-        read(path, options),
-        options,
-        String(path) === replaced.path ? 2n ** 60n + 1n : 2n ** 60n,
-      );
-  const statSync = checked(real.statSync as unknown as Read);
-  const lstatSync = checked(real.lstatSync as unknown as Read);
-  return { ...real, statSync, lstatSync, default: { ...real, statSync, lstatSync } };
+    async (path, options) => {
+      const stats = await read(path, options);
+      const id = isCheck(String(path)) ? 2n ** 60n + 1n : 2n ** 60n;
+      if (stats) stats.ino = options?.bigint ? id : Number(id);
+      return stats;
+    };
+  const stat = faked(real.stat as unknown as Read);
+  const lstat = faked(real.lstat as unknown as Read);
+  return { ...real, stat, lstat, default: { ...real, stat, lstat } };
 });
 
 const now = Date.now();
@@ -60,14 +52,14 @@ const sweep = (cache: string) =>
 
 it("keeps a file that replaced an expired one under an id that rounds to the same number", async () => {
   const { cache, files } = expiredCopies("replaced", "untouched");
-  replaced.path = files[0]!;
+  Object.assign(replaced, { path: files[0]!, reads: 0 });
   expect(await sweep(cache)).toMatchObject({ skipped: false, removed: [files[1]] });
   expect(existsSync(files[0]!)).toBe(true);
 });
 
 it("removes nothing once another folder took the cache's place", async () => {
   const { cache, files } = expiredCopies("a");
-  replaced.path = cache;
+  Object.assign(replaced, { path: cache, reads: 0 });
   expect(await sweep(cache)).toMatchObject({ removed: [] });
   expect(existsSync(files[0]!)).toBe(true);
 });
