@@ -263,9 +263,13 @@
         },
         set: function(target, prop, value) {
           if (prop === "__timelines") {
-            if (value === __hfTimelineRegistryProxy) return true;
-            target.__timelines = value || {};
-            __hfTimelineRegistryProxy = null;
+            var registry = __hfGetTimelineRegistry();
+            if (value === registry || value === target.__timelines) return true;
+            if (value && typeof value === "object") {
+              Object.keys(value).forEach(function(key) {
+                if (key !== "__proto__") registry[key] = value[key];
+              });
+            }
             return true;
           }
           return Reflect.set(target, prop, value, target);

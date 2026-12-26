@@ -1663,6 +1663,67 @@ describe("wrapScopedCompositionScript — authored source delimiters", () => {
   });
 });
 
+describe("wrapScopedCompositionScript — timeline registry assignment", () => {
+  it.each([
+    ["object literal", "window.__timelines = { card: window.__cardTl };"],
+    [
+      "empty reset then assign",
+      "window.__timelines = {}; window.__timelines.card = window.__cardTl;",
+    ],
+    ["object spread", "window.__timelines = { ...window.__timelines, card: window.__cardTl };"],
+  ])("keeps host and sibling timelines and remaps duplicate mounts on %s", (_, script) => {
+    const dom = new JSDOM(`<div data-composition-id="card__hf2"></div>`, {
+      runScripts: "outside-only",
+    });
+    const win = dom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    const mainTl = { id: "main" };
+    const firstCardTl = { id: "card-1" };
+    const secondCardTl = { id: "card-2" };
+    win.__timelines = { main: mainTl, card: firstCardTl };
+    win.__cardTl = secondCardTl;
+
+    win.eval(
+      wrapScopedCompositionScript(
+        script,
+        "card",
+        undefined,
+        '[data-composition-id="card__hf2"]',
+        "card__hf2",
+      ),
+    );
+
+    expect(win.__timelines).toEqual({
+      main: mainTl,
+      card: firstCardTl,
+      card__hf2: secondCardTl,
+    });
+  });
+
+  it("keeps host timelines when a single-mounted sub-composition assigns an object literal", () => {
+    const dom = new JSDOM(`<div data-composition-id="card"></div>`, {
+      runScripts: "outside-only",
+    });
+    const win = dom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    const mainTl = { id: "main" };
+    const cardTl = { id: "card-1" };
+    win.__timelines = { main: mainTl };
+    win.__cardTl = cardTl;
+
+    win.eval(
+      wrapScopedCompositionScript("window.__timelines = { card: window.__cardTl };", "card"),
+    );
+
+    expect(win.__timelines).toEqual({
+      main: mainTl,
+      card: cardTl,
+    });
+  });
+});
+
 // fails without the fix: the scope went to String.replace as the replacement, so $' and $` in an id expanded.
 it.each(["a$'b", "a$`b", "a$&b"])(
   "scopes the id %s exactly as a plain id, its $ kept as text",
