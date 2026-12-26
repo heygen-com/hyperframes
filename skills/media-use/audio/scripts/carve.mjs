@@ -258,7 +258,47 @@ function decode(path) {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 }
 
-const attrOf = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i"))?.[1] ?? null;
+const TAG_ATTR = /\s*([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
+
+function tagAttrs(tag) {
+  const open = /^<[a-z]+/i.exec(tag);
+  if (!open) return [];
+  const head = tag.slice(0, tag.endsWith("/>") ? tag.length - 2 : tag.length - 1);
+  const attrs = [];
+  let i = open[0].length;
+  while (i < head.length) {
+    TAG_ATTR.lastIndex = i;
+    const match = TAG_ATTR.exec(head);
+    if (!match) break;
+    attrs.push({
+      name: match[1].toLowerCase(),
+      value: match[2] ?? match[3] ?? match[4] ?? "",
+      start: match.index,
+      end: TAG_ATTR.lastIndex,
+    });
+    i = TAG_ATTR.lastIndex;
+  }
+  return attrs;
+}
+
+const attrOf = (tag, name) => {
+  const lower = name.toLowerCase();
+  return tagAttrs(tag).find((attr) => attr.name === lower)?.value ?? null;
+};
+
+function stripAttrs(tag, names) {
+  let out = tag;
+  for (const attr of tagAttrs(tag).reverse()) {
+    if (!names.has(attr.name)) continue;
+    const needsSpace =
+      attr.start > 0 &&
+      !/\s/.test(out[attr.start - 1]) &&
+      attr.end < out.length &&
+      !/[\s/>]/.test(out[attr.end]);
+    out = out.slice(0, attr.start) + (needsSpace ? " " : "") + out.slice(attr.end);
+  }
+  return out;
+}
 
 const unescapeAttr = (value) =>
   value
@@ -268,14 +308,94 @@ const unescapeAttr = (value) =>
 
 const escapeAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
-/** Every media element with a src, as {id, tag, kind}. */
+const RAW_TEXT_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "iframe",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
+]);
+const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
+const OPEN_TAG = /<([a-z][a-z0-9-]*)(?=[\s/>])/iy;
+const CLOSE_TAG = /<\/([a-z][a-z0-9-]*)(?=[\s>])/iy;
+
+function scanTagEnd(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** Every media element with a src, as {id, tag, kind, start, end}, skipping comments and raw text elements. */
 function mediaElements(html) {
   const found = [];
-  for (const match of html.matchAll(/<(audio|video)\b[^>]*>/gi)) {
-    const tag = match[0];
-    // `\sid=` and not `id=`: `data-hf-id` would match first.
-    const id = tag.match(/\sid="([^"]+)"/)?.[1];
-    if (id && attrOf(tag, "src")) found.push({ id, tag, kind: match[1].toLowerCase() });
+  let foreignDepth = 0;
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      i = close < 0 ? html.length : close + 3;
+      continue;
+    }
+    CLOSE_TAG.lastIndex = lt;
+    const close = CLOSE_TAG.exec(html);
+    if (close) {
+      if (FOREIGN_ROOT_TAGS.has(close[1].toLowerCase()) && foreignDepth > 0) foreignDepth -= 1;
+      const closeEnd = html.indexOf(">", CLOSE_TAG.lastIndex);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    OPEN_TAG.lastIndex = lt;
+    const open = OPEN_TAG.exec(html);
+    if (!open) {
+      i = lt + 1;
+      continue;
+    }
+    const name = open[1].toLowerCase();
+    const end = scanTagEnd(html, OPEN_TAG.lastIndex);
+    if (end < 0) break;
+    const selfClosing = html
+      .slice(lt, end - 1)
+      .trimEnd()
+      .endsWith("/");
+    if (FOREIGN_ROOT_TAGS.has(name)) {
+      if (!selfClosing) foreignDepth += 1;
+      i = end;
+      continue;
+    }
+    if (RAW_TEXT_TAGS.has(name)) {
+      if (foreignDepth > 0 && selfClosing) {
+        i = end;
+        continue;
+      }
+      const closeRe = new RegExp(`</${name}(?:[\\s/>]|$)`, "gi");
+      closeRe.lastIndex = end;
+      const closeMatch = closeRe.exec(html);
+      if (!closeMatch) break;
+      const closeEnd = html.indexOf(">", closeMatch.index + closeMatch[0].length - 1);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    if (name === "audio" || name === "video") {
+      const tag = html.slice(lt, end);
+      const id = attrOf(tag, "id");
+      if (id && attrOf(tag, "src")) found.push({ id, tag, kind: name, start: lt, end });
+    }
+    i = end;
   }
   return found;
 }
@@ -619,16 +739,16 @@ async function main() {
     return;
   }
 
-  let stripped = bedTag;
-  for (const attr of ["data-fx-carve", "data-fx-chain", "data-automation"]) {
-    stripped = stripped.replace(new RegExp(`\\s${attr}="[^"]*"`, "i"), "");
-  }
+  const stripped = stripAttrs(
+    bedTag,
+    new Set(["data-fx-carve", "data-fx-chain", "data-automation"]),
+  );
   // Inserted before the tag's own closing ">", which is the only place they can
   // go: `stripped` is the opening tag alone, so appending would land outside it.
   const nextTag = stripped.replace(/\/?>$/, (close) => `${written}${close}`);
   if (nextTag === stripped) fail("attribute write produced no change — refusing to save");
   try {
-    saveComposition(compPath, html.replace(bedTag, nextTag));
+    saveComposition(compPath, html.slice(0, bedEl.start) + nextTag + html.slice(bedEl.end));
   } catch (error) {
     fail(`could not save ${shown(args.comp)}: ${error.message}`);
   }
