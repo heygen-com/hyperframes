@@ -1,4 +1,4 @@
-/** Edits one top-level rule of a composition `<style>` block and leaves the other rules alone. */
+/** Edits top-level rules of a composition `<style>` block and leaves other rules alone. */
 
 import { splitStyleDeclarations, styleTokenEnd } from "./model.js";
 
@@ -53,8 +53,11 @@ function editDeclarations(body: string, styles: Record<string, string | null>): 
   const tail = last.slice(lastDeclaration.length);
   const indent = /^\s*/.exec(declarations[0] ?? " ")![0];
 
+  let changed = false;
   for (const [property, value] of Object.entries(styles)) {
     const found = declarations.map(propertyOf).lastIndexOf(property);
+    if (value === null && found === -1) continue;
+    changed = true;
     const at = found === -1 ? declarations.length : found;
     const lead = /^(?:\s|\/\*[\s\S]*?\*\/)*/.exec(declarations[at] ?? indent)![0];
     // One declaration per property: an earlier `!important` one would win over the edit.
@@ -62,15 +65,15 @@ function editDeclarations(body: string, styles: Record<string, string | null>): 
     const edited = value === null ? [] : [`${lead}${property}: ${value}`];
     declarations = [...before, ...edited, ...declarations.slice(at + 1)];
   }
-  return declarations.map((text) => `${text};`).join("") + tail;
+  return changed ? declarations.map((text) => `${text};`).join("") + tail : body;
 }
 
 /**
  * Update or insert a CSS rule.
  *
- * Finds the first top-level rule whose selector matches (after whitespace normalization)
- * and merges the given declarations into it. A null value removes the property.
- * If no matching rule exists, appends a new one.
+ * Writes non-null declarations into the last top-level rule whose selector matches
+ * (after whitespace normalization) and removes null declarations from every matching
+ * top-level rule. If no matching rule exists, appends a new one.
  *
  * Returns the modified CSS string. Returns `css` unchanged when nothing changed.
  */
@@ -80,10 +83,24 @@ export function upsertCssRule(
   styles: Record<string, string | null>,
 ): string {
   const wanted = normalizeSelector(selector);
-  const rule = parseCssRules(css).find((candidate) => candidate.selector === wanted);
-  if (rule) {
-    const body = editDeclarations(css.slice(rule.bodyStart, rule.bodyEnd), styles);
-    return css.slice(0, rule.bodyStart) + body + css.slice(rule.bodyEnd);
+  const matching = parseCssRules(css).filter((candidate) => candidate.selector === wanted);
+  const lastRule = matching.at(-1);
+  if (lastRule) {
+    const removals = Object.fromEntries(
+      Object.entries(styles).filter(([, value]) => value === null),
+    );
+    const hasRemovals = Object.keys(removals).length > 0;
+    let result = css;
+    for (let i = matching.length - 1; i >= 0; i--) {
+      const rule = matching[i]!;
+      if (rule !== lastRule && !hasRemovals) continue;
+      const body = editDeclarations(
+        result.slice(rule.bodyStart, rule.bodyEnd),
+        rule === lastRule ? styles : removals,
+      );
+      result = result.slice(0, rule.bodyStart) + body + result.slice(rule.bodyEnd);
+    }
+    return result;
   }
 
   // Append new rule — skip if all values are null (nothing to write).
