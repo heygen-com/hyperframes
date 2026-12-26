@@ -950,6 +950,76 @@ describe("<hyperframes-slideshow> presenter mode", () => {
     el.remove();
   });
 
+  describe("on iPhone, where a video without playsinline opens full screen", () => {
+    beforeEach(() => void vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone"));
+
+    it("plays the presenter's video inside the audience's page", () => {
+      const { el, video, play, key } = makeMediaSyncedEl("audience");
+      const inPage: boolean[] = [];
+      play.mockImplementation(() => {
+        inPage.push(video.hasAttribute("playsinline"));
+        return Promise.resolve();
+      });
+      el.playAudienceMediaMuted(video, { key, currentTime: 0, volume: 1, playbackRate: 1 });
+      expect(inPage).toEqual([true]);
+      el.remove();
+    });
+
+    it("autoplays a slide's video inside the page", () => {
+      const { el } = makeMediaSyncedEl("presenter");
+      const video = document.createElement("video");
+      const inPage: boolean[] = [];
+      video.play = () => {
+        inPage.push(video.hasAttribute("playsinline"));
+        return Promise.resolve();
+      };
+      vi.spyOn(el, "findSceneVideo").mockReturnValue(video);
+      el.stepAutoplay("intro", { started: false, lastTime: -1, advancingTicks: 0, warned: false });
+      expect(inPage).toEqual([true]);
+      el.remove();
+    });
+  });
+
+  it("finds a slide's video inside the film's frame, whose elements have their own classes", () => {
+    const { el, video } = makeMediaSyncedEl("presenter");
+    const scene = video.ownerDocument.createElement("div");
+    scene.setAttribute("data-composition-id", "intro");
+    video.replaceWith(scene);
+    scene.append(video);
+    vi.stubGlobal("HTMLVideoElement", class {});
+    try {
+      expect(el.findSceneVideo("intro")).toBe(video);
+    } finally {
+      vi.unstubAllGlobals();
+      el.remove();
+    }
+  });
+
+  it("autoplays a slide's video without a sound the player has muted, and without a warning", async () => {
+    const { el, video, play } = makeMediaSyncedEl("presenter");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(el, "findSceneVideo").mockReturnValue(video);
+    const errorOfTheFrame = { name: "AbortError" };
+    play.mockImplementation(() => Promise.reject(errorOfTheFrame));
+    video.muted = true;
+    el.stepAutoplay("intro", { started: false, lastTime: -1, advancingTicks: 0, warned: false });
+    await tick();
+    el.remove();
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(video.muted).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("autoplays a video without sound when its author muted it in a script", () => {
+    const { el, video } = makeMediaSyncedEl("presenter");
+    vi.spyOn(el, "findSceneVideo").mockReturnValue(video);
+    Object.defineProperty(video, "defaultMuted", { value: true });
+    video.muted = false;
+    el.stepAutoplay("intro", { started: false, lastTime: -1, advancingTicks: 0, warned: false });
+    el.remove();
+    expect(video.muted).toBe(true);
+  });
+
   it("audience mode: keeps remote media muted during subsequent time sync", async () => {
     const presenterChannel = new BroadcastChannel(slideshowChannelName());
     const { el, video, key } = makeMediaSyncedEl("audience");

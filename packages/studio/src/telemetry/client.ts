@@ -70,6 +70,13 @@ export function trackEvent(event: string, properties: EventProperties = {}): voi
 // would risk double-counting events on transient PostHog 5xx responses.
 function flush(): void {
   if (eventQueue.length === 0) return;
+  if (!shouldTrack()) {
+    // Sending was turned off after these were queued.
+    eventQueue = [];
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = null;
+    return;
+  }
   const distinctId = getAnonymousId();
   const batch = eventQueue.map((e) => ({
     event: e.event,

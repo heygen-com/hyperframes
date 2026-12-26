@@ -11,6 +11,7 @@ import {
 } from "./timelineEditingHelpers";
 import type { UseTimelineElementVisibilityEditingInput } from "./timelineTrackVisibility";
 import { projectForTimelineSave, type TimelineEditOutcome } from "./timelineEditPermission";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 
 type ElementAttributeEdits = Parameters<
   NonNullable<TimelineEditCallbacks["onSetElementsAttributeQuiet"]>
@@ -64,39 +65,41 @@ export function useSetElementsAttribute({
       edits: ElementAttributeEdits,
       attr: string,
       label: string,
-    ): Promise<TimelineEditOutcome> => {
-      const projectId = projectForTimelineSave(
-        isRecordingRef?.current,
-        projectIdRef.current,
-        showToast,
-      );
-      if (typeof projectId !== "string") return projectId;
-      if (edits.length === 0) return { status: "saved" };
-      try {
-        const byFile = editsByFile(edits, attr, activeCompPath);
-        const files = Object.fromEntries(
-          [...byFile].map(([path, changes]) => [
-            path,
-            (before: string) => patchTimelineChangesInSource(before, path, changes),
-          ]),
+    ): Promise<TimelineEditOutcome> =>
+      openStudioEdit(async (editIds) => {
+        const projectId = projectForTimelineSave(
+          isRecordingRef?.current,
+          projectIdRef.current,
+          showToast,
         );
-        for (const path of byFile.keys()) pendingTimelineEditPathRef.current.add(path);
-        await saveProjectFilesWithHistory({
-          projectId,
-          label,
-          files,
-          readFile: (path) => readFileContent(projectId, path),
-          writeFile: writeProjectFile,
-          recordEdit,
-        });
-        patchLive(previewIframeRef.current, edits, attr, activeCompPath);
-        return { status: "saved" };
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : "Could not save the clips";
-        showToast(reason, "error");
-        return { status: "failed", reason };
-      }
-    },
+        if (typeof projectId !== "string") return projectId;
+        if (edits.length === 0) return { status: "saved" };
+        try {
+          const byFile = editsByFile(edits, attr, activeCompPath);
+          const files = Object.fromEntries(
+            [...byFile].map(([path, changes]) => [
+              path,
+              (before: string) => patchTimelineChangesInSource(before, path, changes),
+            ]),
+          );
+          for (const path of byFile.keys()) pendingTimelineEditPathRef.current.add(path);
+          await saveProjectFilesWithHistory({
+            projectId,
+            label,
+            files,
+            readFile: (path) => readFileContent(projectId, path),
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          });
+          patchLive(previewIframeRef.current, edits, attr, activeCompPath);
+          return { status: "saved" };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "Could not save the clips";
+          showToast(reason, "error");
+          return { status: "failed", reason };
+        }
+      }),
     [
       projectIdRef,
       activeCompPath,

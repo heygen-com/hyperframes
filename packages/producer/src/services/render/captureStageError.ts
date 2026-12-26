@@ -1,6 +1,17 @@
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
-import { CaptureFailure, classifyCaptureFailure } from "@hyperframes/engine";
-import { EncoderInterruptedError } from "./encoderInterruption.js";
+import {
+  CaptureFailure,
+  classifyCaptureFailure,
+  sessionFailure,
+  isPageBusyOnly,
+  type CaptureSession,
+  type StreamingEncoder,
+} from "@hyperframes/engine";
+import {
+  EncoderInterruptedError,
+  EncoderFailure,
+  encoderFailureError,
+} from "./encoderInterruption.js";
 import { withWorkerPageErrors } from "./perfSummary.js";
 
 export class CaptureStageError extends CaptureFailure {
@@ -24,6 +35,20 @@ export class CaptureStageError extends CaptureFailure {
       this.stack = input.cause.stack;
     }
   }
+}
+
+export function captureFailureBeforeClose(
+  error: unknown,
+  encoder: StreamingEncoder | null,
+  session?: CaptureSession,
+): unknown {
+  if (error instanceof EncoderInterruptedError || error instanceof EncoderFailure) return error;
+  const cause = session ? sessionFailure(session, error) : error;
+  if (!isPageBusyOnly(cause) || encoder?.getExitStatus() !== "error") return cause;
+  return encoderFailureError("Streaming encode failed", {
+    error: encoder.getExitError() ?? "unknown encoder failure",
+    failureReason: encoder.getExitFailureReason?.(),
+  });
 }
 
 export function wrapCaptureStageError(

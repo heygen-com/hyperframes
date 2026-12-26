@@ -314,6 +314,44 @@ window.__contrastAuditPrepare = function () {
     return !paintsAnyProbePoint(el, rect, true);
   }
 
+  // Outline and shadow layers are often a second copy of the caption stacked
+  // under the fill copy (stroked, or offset by a few pixels). Measured alone,
+  // that copy reads as dark text on the backdrop, but what a viewer reads is the
+  // fill painted over it, which is measured against the outline. A copy counts
+  // as covering this text when it has the same text, sits above it at the
+  // text's centre, paints an opaque colour, and its glyphs cover at least 80%
+  // of the larger of the two (the bar the layout audit's content_overlap uses).
+  function ownOpacityBelow(el, ancestor) {
+    var opacity = 1;
+    for (var current = el; current && current !== ancestor; current = current.parentElement) {
+      var parsed = parseFloat(getComputedStyle(current).opacity);
+      if (isFinite(parsed)) opacity *= parsed;
+    }
+    return opacity;
+  }
+
+  function isCoveredBySameTextCopy(el, rect) {
+    if (typeof document.elementsFromPoint !== "function") return false;
+    var text = (el.textContent || "").trim();
+    var hits = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    for (var h = 0; h < hits.length; h++) {
+      var copy = hits[h];
+      if (copy === el || el.contains(copy)) return false;
+      if (copy.contains(el) || (copy.textContent || "").trim() !== text) continue;
+      var color = parseColor(getComputedStyle(copy).color);
+      if (!color || color[3] < 0.99) continue;
+      var common = copy.parentElement;
+      while (common && !common.contains(el)) common = common.parentElement;
+      if (ownOpacityBelow(copy, common) < 0.99) continue;
+      var copyRect = glyphRectOf(copy, isSvgTextElement(copy));
+      var width = Math.min(rect.right, copyRect.right) - Math.max(rect.left, copyRect.left);
+      var height = Math.min(rect.bottom, copyRect.bottom) - Math.max(rect.top, copyRect.top);
+      var larger = Math.max(rect.width * rect.height, copyRect.width * copyRect.height);
+      if (width > 0 && height > 0 && width * height >= larger * 0.8) return true;
+    }
+    return false;
+  }
+
   function hideOwnPaint(el, isSvgText, stroke) {
     // Hide this element's OWN text paint so the caller's next screenshot
     // reveals the true pixels behind the glyphs. Layout-neutral: color/fill
@@ -550,6 +588,7 @@ window.__contrastAuditPrepare = function () {
     // to sit behind another scene. Skip contrast only while every probe point
     // is actually covered; the same copy is audited normally when visible.
     if (isIntentionallyOccluded(el, rect)) continue;
+    if (isCoveredBySameTextCopy(el, rect)) continue;
 
     // SVG text paints `fill`, not `color`. A gradient fill is judged by its weakest stop; a pattern
     // or a missing reference has no colour to judge, so the text is skipped.

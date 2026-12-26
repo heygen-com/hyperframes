@@ -146,6 +146,7 @@ function scaleSamples(
 
   for (let frame = 0; frame < frameCount; frame += 1) {
     const gain = gainAt(frame / sampleRate);
+    if (gain === 1) continue;
     const base = dataOffset + frame * frameBytes;
     for (let channel = 0; channel < numChannels; channel += 1) {
       scaleOne(base + channel * bytesPerSample, gain);

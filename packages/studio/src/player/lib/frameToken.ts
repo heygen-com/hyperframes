@@ -1,3 +1,4 @@
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { studioApiFetch } from "../../utils/studioApiFetch";
@@ -102,8 +103,8 @@ export function underDocumentTicket(src: string, ticket: DocumentTicket | null):
 }
 
 export function previewWithoutFrameToken(href: string): string {
-  if (!URL.canParse(href)) return href.replace(PREVIEW_PATH, "$1/preview");
-  const url = new URL(href);
+  const url = parseUrl(href);
+  if (!url) return href.replace(PREVIEW_PATH, "$1/preview");
   if (url.origin !== window.location.origin) return href;
   url.pathname = url.pathname.replace(PREVIEW_PATH, "$1/preview");
   return url.href;

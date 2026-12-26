@@ -1,4 +1,5 @@
 import { hasFrameLocation } from "@hyperframes/core";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 export type CaptureFailureKind =
   | "cancelled"
@@ -26,6 +27,7 @@ export class CaptureFailure extends Error {
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
   readonly launchModes: readonly string[];
+  readonly pageBusy: boolean;
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -36,6 +38,7 @@ export class CaptureFailure extends Error {
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
     launchModes?: readonly string[];
+    pageBusy?: boolean;
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -50,6 +53,7 @@ export class CaptureFailure extends Error {
     this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
     this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
     this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
+    this.pageBusy = input.pageBusy ?? pageBusyOf(input.kind, input.cause);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
@@ -109,6 +113,8 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
 // parallel capture, so unrelated WebGL diagnostics are not misclassified.
 const BUN_MEMORY_EXHAUSTION_EXACT_MESSAGE = /^out of memory\.?$/i;
 const BUN_MEMORY_EXHAUSTION_WRAPPED_WORKER_MESSAGE = /\bworker \d+: out of memory\.?(?:;|$)/i;
+
+const WINDOWS_MEMORY_EXHAUSTION = /paging file is too small/i;
 
 const VERIFICATION_ERROR_PATTERNS = [
   /DrawElementVerificationError/i,
@@ -213,14 +219,24 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
       (message) =>
         matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
     ],
+    ["memory_exhaustion", (message) => WINDOWS_MEMORY_EXHAUSTION.test(message)],
   ];
+
+export function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  for (let at = error, depth = 0; at !== undefined && depth < 8; depth++) {
+    if (at === signal.reason) return true;
+    at = at instanceof Error ? at.cause : undefined;
+  }
+  return false;
+}
 
 function classifyKind(
   error: unknown,
   message: string,
   signal: AbortSignal | undefined,
 ): CaptureFailureKind {
-  if (signal?.aborted || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
+  if (causedByStop(error, signal) || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
     return "cancelled";
   }
   const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));
@@ -249,6 +265,17 @@ export function classifyCaptureFailure(
     workerDiagnostics: options.workerDiagnostics ?? prior?.workerDiagnostics,
     pageErrorLines: options.pageErrorLines ?? prior?.pageErrorLines,
   });
+}
+
+const pageBusyOf = (kind: CaptureFailureKind, cause: unknown) =>
+  kind !== "cancelled" && isPageBusyOnly(cause);
+
+export function isPageBusyOnly(error: unknown): boolean {
+  for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (at instanceof PageScriptBusyError) return true;
+    if (at instanceof CaptureFailure) return at.pageBusy;
+  }
+  return false;
 }
 
 export function isTransientBrowserError(error: unknown): boolean {

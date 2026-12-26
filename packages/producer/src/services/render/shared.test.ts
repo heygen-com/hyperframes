@@ -8,6 +8,8 @@ import {
   reportEncodeProgress,
   reportExtractProgress,
   reportFrameProgress,
+  reportFramesMoved,
+  reportStageFramesProgress,
   reportWorkerStartup,
   resolveBrowserMediaEnd,
   streamingCaptureProgress,
@@ -142,6 +144,25 @@ describe("stage progress for machines", () => {
     ]);
   });
 
+  it("reports frame staging copy progress under extract_video without moving the bar backward", () => {
+    setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    try {
+      const j = job();
+      const { seen, onProgress } = heard(j);
+      reportStageFramesProgress(j, 1, 3, onProgress);
+      setSystemTime(new Date("2026-01-01T00:00:00.300Z"));
+      reportStageFramesProgress(j, 2, 3, onProgress);
+      reportStageFramesProgress(j, 3, 3, onProgress);
+      expect(seen).toEqual([
+        { stage: "Copying extracted frames 1/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 2/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 3/3", progress: 20, code: "extract_video" },
+      ]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
   it("moves encode from where capture left the bar to 90, never back", () => {
     const j = job();
     j.progress = 80;
@@ -151,6 +172,17 @@ describe("stage progress for machines", () => {
     expect(seen).toEqual([
       { stage: "Encoding frame 0/600", progress: 80, code: "encode", done: 0, total: 600 },
       { stage: "Encoding frame 600/600", progress: 90, code: "encode", done: 600, total: 600 },
+    ]);
+  });
+
+  it("reports frames being collected as capture that is done, with their count in the words", () => {
+    const j = job();
+    const { seen, onProgress } = heard(j);
+    reportFramesMoved(j, 1, 600, onProgress);
+    reportFramesMoved(j, 600, 600, onProgress);
+    expect(seen).toEqual([
+      { stage: "Collecting frame 1/600", progress: 70, code: "capture", done: 600, total: 600 },
+      { stage: "Collecting frame 600/600", progress: 70, code: "capture", done: 600, total: 600 },
     ]);
   });
 

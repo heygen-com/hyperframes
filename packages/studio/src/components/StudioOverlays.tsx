@@ -83,6 +83,7 @@ export const StudioOverlays = memo(function StudioOverlays({
               key={toast.id}
               message={toast.message}
               tone={toast.tone}
+              persists={toast.persists}
               onDismiss={() => dismissToast(toast.id)}
             />
           ))}

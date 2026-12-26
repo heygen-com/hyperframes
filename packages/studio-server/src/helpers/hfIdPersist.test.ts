@@ -10,7 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isCompositionSource, stampFileHfIds } from "./hfIdPersist.js";
+import {
+  isCompositionSource,
+  stampFileHfIds,
+  stampProjectHfIds,
+  stampProjectHfIdsAsync,
+} from "./hfIdPersist.js";
 
 const hooks = vi.hoisted(() => ({ minting: undefined as (() => void) | undefined }));
 vi.mock("@hyperframes/parsers/hf-ids", async (importOriginal) => {
@@ -112,6 +117,59 @@ describe("stampFileHfIds", () => {
     const dir = mkdtempSync(join(tmpdir(), "hfid-stamp-test-"));
     tmpDirs.push(dir);
     expect(stampFileHfIds(dir)).toBeNull();
+  });
+});
+
+describe("stamping a page's encoding", () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+    tmpDirs.length = 0;
+  });
+
+  function project(bytes: Buffer): { dir: string; file: string } {
+    const dir = mkdtempSync(join(tmpdir(), "hfid-encoding-test-"));
+    tmpDirs.push(dir);
+    const file = join(dir, "index.html");
+    writeFileSync(file, bytes);
+    return { dir, file };
+  }
+
+  const page = `<div data-composition-id="main"><p>Caf\u00e9 d\u00e9j\u00e0 vu</p></div>`;
+  const latin1 = Buffer.from(page, "latin1");
+
+  it.each([
+    ["stampProjectHfIds", stampProjectHfIds],
+    ["stampProjectHfIdsAsync", stampProjectHfIdsAsync],
+  ])("%s keeps the bytes of a Latin-1 page", async (_, stamp) => {
+    const { dir, file } = project(latin1);
+
+    await stamp(dir);
+
+    expect(readFileSync(file)).toEqual(latin1);
+    expect(stampFileHfIds(file)).toContain('data-hf-id="hf-');
+    expect(readFileSync(file)).toEqual(latin1);
+  });
+
+  it("leaves a Latin-1 page alone on a second stamp", () => {
+    const { dir, file } = project(latin1);
+
+    stampProjectHfIds(dir);
+    stampProjectHfIds(dir);
+
+    expect(readFileSync(file)).toEqual(latin1);
+  });
+
+  it("stamps a UTF-8 page with accents and an emoji, keeping its text", () => {
+    const html = page.replace("vu", "vu \u{1F3AC}");
+    const { dir, file } = project(Buffer.from(html, "utf-8"));
+
+    stampProjectHfIds(dir);
+
+    const written = readFileSync(file, "utf-8");
+    expect(written).toContain('data-hf-id="hf-');
+    expect(written.replace(/ data-hf-id="hf-[a-z0-9]{4}"/g, "")).toBe(html);
   });
 });
 

@@ -23,6 +23,8 @@ interface Box {
 }
 
 interface TextOverVideo {
+  kind?: "graphic";
+  card?: string;
   selector: string;
   wordRects: Box[];
   video: { selector: string; src: string; mediaTime: number; box: Box; frame: Box };
@@ -32,6 +34,8 @@ declare global {
   interface Window {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): AuditIssue[];
     __hyperframesTextOverVideo(options: { time: number }): TextOverVideo[];
+    __hyperframesOverVideoNow(): TextOverVideo[];
+    __hyperframesGraphicsInFront(): Array<{ selector: string; middle: number }>;
   }
 }
 
@@ -358,6 +362,152 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
     expect(await textOverVideo(stage(take("transform:rotate(8deg)") + title()))).toEqual([]);
     const waived = stage(take() + title("data-layout-allow-on-face"));
     expect(await textOverVideo(waived)).toEqual([]);
+  });
+
+  describe("graphics in front of a take", () => {
+    const panel = (style: string, inside = "", extra = "") =>
+      `<div id="card" ${extra} style="position:absolute;left:160px;top:90px;width:320px;height:180px;z-index:2;background:#123;${style}">${inside}</div>`;
+    const graphics = async (body: string) =>
+      (await textOverVideo(stage(take() + body))).filter(({ kind }) => kind === "graphic");
+    const covered = ({ wordRects }: TextOverVideo) =>
+      wordRects.reduce((sum, { width, height }) => sum + width * height, 0) / (640 * 360);
+
+    it("reports a card with the part of the take it covers, and which card its words are on", async () => {
+      const words = `<p id="words" style="margin:0;font:700 24px/1 Arial;color:#fff">SHIP IT</p>`;
+      const found = await textOverVideo(stage(take() + panel("", words)));
+      expect(found.map(({ selector, card }) => [selector, card])).toEqual([
+        ["#words", "#card"],
+        ["#card", undefined],
+      ]);
+      expect(covered(found[1]!)).toBeCloseTo(0.25, 1);
+      expect(found[1]!.video.selector).toBe("#take");
+    });
+
+    it("takes a chip on a panel as part of the panel", async () => {
+      const chip = `<div id="chip" style="width:40px;height:40px;background:#f80"></div>`;
+      expect((await graphics(panel("", chip))).map(({ selector }) => selector)).toEqual(["#card"]);
+    });
+
+    it("leaves out a cutaway, a tint, a marked card, a cutout and the take's own copy", async () => {
+      const cutaway = panel("left:0;top:0;width:640px;height:360px");
+      const copy = `<video id="copy" src="/opaque.webm" muted playsinline style="position:absolute;left:160px;top:90px;width:320px;height:180px;z-index:2"></video>`;
+      for (const body of [
+        cutaway,
+        panel("background:rgba(0,0,0,.35)"),
+        panel("", "", "data-layout-allow-on-face"),
+        cutoutAt(2),
+        copy,
+      ])
+        expect(await graphics(body)).toEqual([]);
+    });
+
+    const cutaway = `<div id="broll" style="position:absolute;inset:0;width:640px;height:360px;z-index:1;background:#345"></div>`;
+    const ring = "url(/ring.svg)";
+    const unreadBroll = `<video src="/cutout.webm" muted playsinline style="position:absolute;inset:0;width:640px;height:360px;z-index:1;transform:rotate(1deg) scale(1.1)"></video>`;
+
+    it("leaves out a card on a cutaway, a blended panel and a CSS picture that may have clear parts", async () => {
+      for (const body of [
+        cutaway + panel(""),
+        unreadBroll + panel(""),
+        panel("background:#fff;mix-blend-mode:multiply"),
+        panel(`background:${ring}`),
+      ])
+        expect(await graphics(body)).toEqual([]);
+      expect(await graphics(panel(`background:${ring} #123`))).toHaveLength(1);
+    });
+
+    const full = (id: string, style: string) =>
+      `<div id="${id}" style="position:absolute;left:0;top:0;width:640px;height:360px;z-index:1;${style}"></div>`;
+
+    it("leaves out a scene that slides or wipes in", async () => {
+      expect(await graphics(full("next", "left:320px;background:#345"))).toEqual([]);
+      const wipe = "clip-path:inset(0 0 0 50%);background:#345";
+      expect(await graphics(full("next", wipe))).toEqual([]);
+      const onOwnBackground = `<div style="position:absolute;left:320px;top:0;z-index:2">${full("bg", "background:#345")}${panel("left:20px")}</div>`;
+      expect(await graphics(onOwnBackground)).toEqual([]);
+    });
+
+    it("says nothing of words on a scene of their own, sliding in or settled", async () => {
+      const scene = (left: number) =>
+        `<div style="position:absolute;left:${left}px;top:0;width:640px;height:360px;z-index:2;background:#345"><p id="words" style="margin:40px;font:700 24px/1 Arial;color:#fff">SHIP IT</p></div>`;
+      expect(await textOverVideo(stage(take() + scene(320)))).toEqual([]);
+      expect(await textOverVideo(stage(take() + scene(0)))).toEqual([]);
+    });
+
+    it("keeps words and cards on a take that still shows", async () => {
+      const words = `<p id="words" style="position:absolute;left:200px;top:100px;margin:0;font:700 40px/1 Arial;color:#fff;z-index:5">SHIP IT</p>`;
+      const shade = "background:linear-gradient(to top,rgba(0,0,0,.85),rgba(0,0,0,.25))";
+      const under = (style: string) =>
+        `<div style="position:absolute;inset:0;${style}">${words}</div>`;
+      const selectors = async (body: string) =>
+        (await textOverVideo(stage(take() + body))).map(({ selector }) => selector);
+      expect(await selectors(under(`z-index:2;${shade}`))).toEqual(["#words"]);
+      expect(await selectors(under("background:#345"))).toEqual(["#words"]);
+      expect(await selectors(full("shade", shade) + panel(""))).toEqual(["#card"]);
+      expect(await selectors(full("shade", shade).replace("</div>", `${panel("")}</div>`))).toEqual(
+        ["#card"],
+      );
+      expect(await selectors(cutoutAt(2) + panel("z-index:3"))).toEqual(["#card"]);
+    });
+
+    it("counts only the part of a card that a cutout above it leaves in view", async () => {
+      const [card] = await graphics(panel("") + cutoutAt(3));
+      expect(covered(card!)).toBeCloseTo(0.125, 2);
+    });
+
+    it("says nothing of words on a scene with a video of its own beside them", async () => {
+      const own = `<video src="/opaque.webm" muted playsinline style="position:absolute;left:400px;top:90px;width:200px;height:112px"></video>`;
+      const scene = `<div style="position:absolute;inset:0;z-index:2;background:#345">${own}<p style="margin:40px;font:700 24px/1 Arial">SHIP IT</p></div>`;
+      expect(await textOverVideo(stage(take() + scene))).toEqual([]);
+    });
+
+    it("keeps a large panel and a glass card", async () => {
+      const large = panel("left:360px;top:15px;width:560px;height:330px");
+      expect(await graphics(large)).toHaveLength(1);
+      const glass = "linear-gradient(135deg,rgba(15,23,42,.95),rgba(15,23,42,.6))";
+      expect(await graphics(panel(`background:${glass}`))).toHaveLength(1);
+    });
+
+    it("looks through a scrim and a vignette, to a card behind or in front", async () => {
+      const scrim = "linear-gradient(to top,rgba(0,0,0,.85),rgba(0,0,0,0))";
+      const vignette = "radial-gradient(circle,rgba(0,0,0,0) 40%,rgba(0,0,0,.8))";
+      expect(await graphics(panel(`background:${scrim}`))).toEqual([]);
+      expect(await graphics(full("vignette", `background:${vignette}`) + panel(""))).toHaveLength(
+        1,
+      );
+      expect(await graphics(panel("background:linear-gradient(#123,#456)"))).toHaveLength(1);
+    });
+
+    it("raises no unread-video issue on a page with no text", async () => {
+      const turned = `<video id="turned" src="/opaque.webm" muted playsinline style="position:absolute;left:433px;top:200px;width:160px;height:90px;z-index:2;transform:rotate(4deg)"></video>`;
+      const issues = await audit(stage(take() + turned), 0.25);
+      expect(issues.filter(({ code }) => code === "video_alpha_unread")).toEqual([]);
+    });
+
+    it("sees a card on a take painted behind its plain wrapper", async () => {
+      const behind = `<div style="isolation:isolate"><div style="position:absolute;inset:0">${take("z-index:-1")}</div></div>`;
+      const found = await textOverVideo(stage(behind + panel("")));
+      expect(found.map(({ selector }) => selector)).toEqual(["#card"]);
+    });
+
+    it("skips a blurred take, which shows no face", async () => {
+      expect(await textOverVideo(stage(take("filter:blur(20px)") + panel("")))).toEqual([]);
+    });
+
+    it("says whether a time is worth a full look", async () => {
+      const worth = (body: string) =>
+        audited(stage(take() + body), 0.25, () => window.__hyperframesGraphicsInFront());
+      expect(await worth(panel(""))).toEqual([{ selector: "#card", middle: 180 }]);
+      expect(await worth("")).toEqual([]);
+      expect(await worth(cutaway + panel(""))).toEqual([]);
+    });
+
+    it("answers the same at a time the audit did not visit", async () => {
+      const now = await audited(stage(take() + panel("")), 0.25, () =>
+        window.__hyperframesOverVideoNow(),
+      );
+      expect(now.map(({ selector }) => selector)).toEqual(["#card"]);
+    });
   });
 
   it("falls back to opaque with an info note when no frame has been decoded", async () => {

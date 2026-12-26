@@ -63,6 +63,29 @@ describe("joined script split by letter", () => {
     expect(performance.now() - started).toBeLessThan(200);
   });
 
+  it("warns when Bengali text is written one letter per element", async () => {
+    // Per-code-point splitting breaks conjuncts (ক্ষ) and detaches vowel
+    // signs (কি) from their consonant, like Arabic joining.
+    const [finding, ...rest] = await codes(page(`<h1>${perLetter("বাংলাদেশ")}</h1>`));
+    expect(rest).toEqual([]);
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.fixHint).toMatch(/by word/);
+  });
+
+  it("warns when a script splits Devanagari text into letters", async () => {
+    const split = `
+      var title = document.querySelector("h1");
+      var parts = title.textContent.split("");
+      tl.from(parts, { opacity: 0, stagger: 0.05 });`;
+    expect(await codes(page(`<h1>नमस्ते दुनिया</h1>`, split))).toHaveLength(1);
+  });
+
+  it("does not warn for Bengali split by word or left whole", async () => {
+    const byWord = `<h1><span>আমি</span> <span>বাংলাদেশ</span></h1>`;
+    const whole = `<h1>আমি বাংলাদেশ</h1>`;
+    for (const body of [byWord, whole]) expect(await codes(page(body))).toEqual([]);
+  });
+
   it("does not warn for Arabic split by word, Latin or Hebrew split by letter, or Arabic left whole", async () => {
     const byWord = `<h1 dir="rtl"><span>مرحبا</span> <span>بالعالم</span></h1>`;
     const latin = `<h1>${perLetter("Hello world")}</h1>`;
@@ -130,6 +153,15 @@ describe("rtl word row missing dir", () => {
       </body></html>`;
     for (const html of [containerDir, autoDir, cssDirection, htmlDir])
       expect(await rtlRowCodes(html)).toEqual([]);
+  });
+
+  it("does not warn for Bengali word rows, which are LTR", async () => {
+    // Bengali is in the split-by-letter check, but must not leak into the
+    // RTL word-row check: a flex row of Bengali words needs no dir="rtl".
+    const bengaliFlex = page(
+      `<div style="display: flex"><span>আমি</span><span>বাংলাদেশ</span></div>`,
+    );
+    expect(await rtlRowCodes(bengaliFlex)).toEqual([]);
   });
 
   it("does not warn for flex columns, row-reverse, plain inline spans, single child, or Latin rows", async () => {

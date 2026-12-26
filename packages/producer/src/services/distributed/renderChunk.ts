@@ -96,8 +96,10 @@ import { createCapturePlan } from "../render/capturePlan.js";
 import {
   type ChunkSliceJson,
   type LockedRenderConfig,
+  readPlanRemoteFiles,
   recomputePlanHashFromPlanDir,
 } from "../render/stages/freezePlan.js";
+import { MissingFileRequests, plannedLinkedUses } from "./linkedFiles.js";
 import { sha256File, sha256Hex } from "../render/stages/planHash.js";
 import { applyRuntimeEnvSnapshot } from "../render/runtimeEnvSnapshot.js";
 import {
@@ -253,6 +255,7 @@ export interface RenderChunkOptions {
    */
   maxCaptureWorkers?: number;
   interleaveCapture?: boolean;
+  signal?: AbortSignal;
   logger?: ProducerLogger;
 }
 
@@ -831,6 +834,9 @@ export async function renderChunk(
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
   let setupPassedEarlier = encoder.setupChecked === true;
+  const missingFiles = new MissingFileRequests();
+  const assertNoLinkedFileNeeded = () =>
+    missingFiles.throwIfNeeded(plannedLinkedUses(readPlanRemoteFiles(planDir)));
   const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
     const opened = await createVerifiedDistributedCaptureSession(...args);
     setupPassedEarlier = true;
@@ -888,6 +894,8 @@ export async function renderChunk(
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
       captureOverrides: cfg.captureOverrides,
+      fileNamesInErrors: cfg.fileNamesInErrors,
+      onMissingFile: missingFiles.note,
     });
 
     const captureOptions = buildChunkCaptureOptions({
@@ -901,6 +909,7 @@ export async function renderChunk(
       // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
       ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
+    captureOptions.visibilityChunkIndex = chunkIndex;
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
     // Resolve worker count up-front. Sequential capture reuses the initialized
@@ -1072,6 +1081,7 @@ export async function renderChunk(
               remoteSources,
               shownBoxes,
               onProgress: () => noteCaptureActivity(job),
+              ...(options?.signal && { signal: options.signal }),
             }).then((frames) => {
               videoExtractMs = Date.now() - extractStarted;
               return frames;
@@ -1412,6 +1422,7 @@ export async function renderChunk(
           chunkIndex: audioChunks.index,
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
+          ...(options?.signal && { signal: options.signal }),
         });
         removeWorkDir(videoOnlyPath, log);
         removeWorkDir(audioScratchPath, log);
@@ -1436,6 +1447,9 @@ export async function renderChunk(
       // Leave the temp work dir on failure (helps debugging); remove it on
       // success below.
     }
+
+    assertNoLinkedFileNeeded();
+    v2Materialization?.linkedMedia.assertUnchanged();
 
     // ── Hash the output + write the perf sidecar ──
     if (!captureMode) {
@@ -1504,7 +1518,11 @@ export async function renderChunk(
       perfPath,
     };
   } catch (error) {
-    throw settleSetupRejectedCode(error, setupPassedEarlier);
+    assertNoLinkedFileNeeded();
+    throw (
+      v2Materialization?.linkedMedia.changeError() ??
+      settleSetupRejectedCode(error, setupPassedEarlier)
+    );
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.
