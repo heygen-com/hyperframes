@@ -15,8 +15,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function start(tl: gsap.core.Timeline): void {
-  window.__timelines = { main: tl as unknown as RuntimeTimelineLike };
+function start(tl: gsap.core.Timeline, scenes: Record<string, RuntimeTimelineLike> = {}): void {
+  window.__timelines = { main: tl as unknown as RuntimeTimelineLike, ...scenes };
   const parent = window.parent;
   Object.defineProperty(window, "parent", { configurable: true, value: {} });
   try {
@@ -202,3 +202,27 @@ it.each(["immediate", "mounted child"])(
     }
   },
 );
+
+it("keeps a saved move when a later scene draws on its own clock", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("gsap", gsap);
+  document.body.innerHTML = ROOT;
+  document.getElementById("root")!.innerHTML = `
+    <div data-composition-id="scene" data-start="1" data-duration="1">
+      <div id="box" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
+    </div>`;
+  const box = document.getElementById("box")!;
+  const root = gsap.timeline({ paused: true }).to({}, { duration: 2 });
+  const scene = gsap.timeline({ paused: true }).from(box, { y: 300, duration: 1, ease: "none" });
+  try {
+    start(root, { scene: scene as unknown as RuntimeTimelineLike });
+    await vi.advanceTimersByTimeAsync(2_000);
+    window.__player!.renderSeek(1.5);
+    expect(gsap.getProperty(box, "y")).toBe(150);
+    expect(box.style.translate).toBe("50px -70px");
+  } finally {
+    vi.unstubAllGlobals();
+    scene.kill();
+    root.kill();
+  }
+});

@@ -250,6 +250,62 @@ async function main(): Promise<void> {
       assert(close(s.st.y, -70), `t=${s.t}: static element y should be -70, got ${s.st.y}`);
     }
 
+    // Each scene draws on its own clock. With a manifest the last scene only mounts on seek.
+    for (const parked of [false, true]) {
+      const manifest = parked
+        ? `<meta name="hf-scene-parts" content='{"shared":"s","scenes":{"a":"0","b":"1","c":"2"}}'>`
+        : "";
+      const scenes = `<!DOCTYPE html><html><head>${manifest}
+<style>body {margin:0} #box {position:absolute;left:0;top:0;width:40px;height:40px}</style></head><body>
+<div data-composition-id="main" data-root="true" data-start="0" data-duration="7" data-width="640" data-height="480">
+  <div data-composition-id="a" data-hf-scene="a" data-start="0" data-duration="1"></div>
+  <div data-composition-id="b" data-hf-scene="b" data-start="1" data-duration="2"></div>
+  <div data-composition-id="c" data-hf-scene="c" data-start="3" data-duration="4">
+    <div id="box" data-hf-id="hf-box" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
+  </div>
+</div>
+<script>${gsapSource}</script>
+<script>window.__timelines = {main: gsap.timeline({paused:true}).to({}, {duration:7})};</script>
+<script type="text/hf-after-fonts" data-hf-scene="c">
+  window.__timelines.c = gsap.timeline({paused:true}).from("#box", {y:300,duration:1,ease:"none"}, 0);
+</script>
+<script>${runtimeSource}</script></body></html>`;
+      for (const method of ["seek", "renderSeek"]) {
+        const scene = await browser.newPage();
+        await scene.setContent(scenes);
+        await scene.waitForFunction("window.__renderReady === true");
+        assert(((await scene.$("#box")) === null) === parked, "unexpected scene mount at boot");
+        if (parked && method === "renderSeek") {
+          // Seek again while the mounting scene waits for its fonts, before its script runs.
+          await scene.evaluate(`Object.defineProperty(document.fonts, "ready", {
+            configurable: true,
+            get() {
+              delete document.fonts.ready;
+              return Promise.resolve().then(() => {
+                window.seekDuringMount = true;
+                window.__player.renderSeek(3.5);
+              });
+            }
+          }) && true`);
+        }
+        for (const t of [0, 3.5, 4, 0, 3.5]) {
+          await scene.evaluate(
+            `window.__player.${method}(${t}); window.__hfWaitForSeekCompletion()`,
+          );
+          if (!t) continue;
+          const box = await (await scene.$("#box"))?.boundingBox();
+          assert(
+            box?.x === 50 && box.y === (t === 4 ? -70 : 80),
+            `${method} parked=${parked} t=${t}: scene lost the edit, got ${JSON.stringify(box)}`,
+          );
+        }
+        if (parked && method === "renderSeek") {
+          assert(await scene.evaluate("window.seekDuringMount"), "missed seek during scene load");
+        }
+        await scene.close();
+      }
+    }
+
     // A window listener runs after the runtime's document listener.
     const latePage = await browser.newPage();
     await latePage.setContent(html(true), { waitUntil: "networkidle0", timeout: 10000 });

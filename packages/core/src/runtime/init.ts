@@ -238,8 +238,10 @@ import {
   EDIT_BASE_X_ATTR,
   EDIT_BASE_Y_ATTR,
   EDIT_ORIGINAL_TRANSLATE_ATTR,
+  EDIT_SUSPENDED_ATTR,
   forgetPositionEdit,
   installPositionEditsSeekReapply,
+  suspendPositionEdits,
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
@@ -5107,8 +5109,14 @@ export function initSandboxRuntimeModular(): void {
   const runSceneScripts = async (hosts: Element[], scripts: Element[]) => {
     const putHidesBack = layOutHiddenHosts(hosts);
     try {
+      // A render seek can write moves while the scene loads. settleChangedScenes restores them.
+      for (const host of hosts) {
+        host.setAttribute(EDIT_SUSPENDED_ATTR, "");
+        suspendPositionEdits(host);
+      }
       await runSceneScriptsLaidOut(hosts, scripts);
     } finally {
+      for (const host of hosts) host.removeAttribute(EDIT_SUSPENDED_ATTR);
       putHidesBack();
     }
   };
@@ -6594,7 +6602,10 @@ export function initSandboxRuntimeModular(): void {
       // A scene before or after its clip rests where the last frame left it: no redraw.
       const redrawDue = takeSceneRedrawDue(timeline);
       if (!redrawDue && !renderCaptureSeekStarted && restsAt(timeline, localTime)) continue;
+      const host = sceneRestingAt(timeline) === undefined ? standaloneHostOf(compositionId) : null;
+      const restoreMoves = host && suspendPositionEdits(host);
       seekSceneTimeline(compositionId, timeline, localTime, options, redrawDue);
+      restoreMoves?.();
       restSceneAt(timeline, localTime);
     }
   };

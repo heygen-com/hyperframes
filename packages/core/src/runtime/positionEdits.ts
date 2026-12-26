@@ -29,6 +29,7 @@ import { isStylableElement, type StylableElement } from "./domRealm";
 
 export const EDIT_BASE_X_ATTR = "data-hf-edit-base-x";
 export const EDIT_BASE_Y_ATTR = "data-hf-edit-base-y";
+export const EDIT_SUSPENDED_ATTR = "data-hf-position-edits-suspended";
 export const EDIT_ORIGINAL_TRANSLATE_ATTR = "data-hf-edit-original-translate";
 
 const num = (value: string | null): number => {
@@ -115,6 +116,26 @@ export const readCurrentTranslate = (el: StylableElement): string => {
  */
 const lastAppliedTranslate = new WeakMap<StylableElement, string>();
 
+/** Keep an already applied move out of a scene's first transform parse and style reset. */
+export function suspendPositionEdits(host: Element): () => void {
+  const suspended: StylableElement[] = [];
+  const suspend = (el: Element) => {
+    if (
+      !isStylableElement(el) ||
+      lastAppliedTranslate.get(el) !== el.style.getPropertyValue("translate")
+    )
+      return;
+    el.style.translate = "none";
+    forgetPositionEdit(el);
+    suspended.push(el);
+  };
+  suspend(host);
+  host.querySelectorAll(`[${EDIT_ORIGINAL_TRANSLATE_ATTR}]`).forEach(suspend);
+  return () => {
+    for (const el of suspended) applyPositionEditToElement(el);
+  };
+}
+
 /** For an element whose inline style was reset: its next application runs as the first did. */
 export function forgetPositionEdit(el: StylableElement): void {
   lastAppliedTranslate.delete(el);
@@ -200,6 +221,8 @@ export function applyPositionEdits(doc: Document, opts?: { force?: boolean }): n
   for (let i = 0; i < marked.length; i++) {
     const el = marked[i];
     if (el === undefined || !isStylableElement(el)) continue;
+    // Both the runtime and the injected render script can seek while scene scripts await fonts.
+    if (el.closest(`[${EDIT_SUSPENDED_ATTR}]`)) continue;
     applyPositionEditToElement(el, opts);
     applied += 1;
   }
