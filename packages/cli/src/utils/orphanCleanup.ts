@@ -112,11 +112,15 @@ export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
       .split(/\r?\n/)
       .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/))
       .filter((match): match is RegExpMatchArray => match !== null)
-      .map(([, processId, parentProcessId, started]) => ({
-        pid: Number(processId),
-        parentPid: Number(parentProcessId),
-        identity: `posix:${started?.trim() ?? ""}`,
-      }));
+      .map(([, processId, parentProcessId, started]) => {
+        const startedAt = Date.parse(started?.trim() ?? "");
+        return {
+          pid: Number(processId),
+          parentPid: Number(parentProcessId),
+          identity: `posix:${started?.trim() ?? ""}`,
+          startedAt: Number.isFinite(startedAt) ? BigInt(startedAt) : undefined,
+        };
+      });
     return recordsToAncestors(pid, records);
   } catch {
     return [];
