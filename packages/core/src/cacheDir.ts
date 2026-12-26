@@ -1,5 +1,7 @@
 import {
+  accessSync,
   chmodSync,
+  constants,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -98,6 +100,16 @@ const folderAt = (path: string) => {
   }
 };
 
+const canWorkIn = (folder: string) => {
+  try {
+    mkdirSync(folder, { recursive: true });
+    accessSync(folder, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export function renderWorkRoot(
   platform: NodeJS.Platform = process.platform,
   temp: string = tmpdir(),
@@ -105,12 +117,9 @@ export function renderWorkRoot(
 ): string {
   if (platform !== "win32" || !localAppData) return temp;
   const used = folderAt(temp);
-  const clearedByOtherPrograms = folderAt(join(localAppData, "Temp"));
-  const isWindowsOwn = compareFiles(used, clearedByOtherPrograms) === "same";
+  const isWindowsOwn = compareFiles(used, folderAt(join(localAppData, "Temp"))) === "same";
   const work = join(localAppData, "hyperframes", "work");
-  const ours = folderAt(work) ?? folderAt(dirname(work)) ?? folderAt(localAppData);
-  const isOnThatDrive = used !== undefined && used.dev === ours?.dev;
-  return isWindowsOwn && isOnThatDrive ? work : temp;
+  return isWindowsOwn && canWorkIn(work) && folderAt(work)?.dev === used?.dev ? work : temp;
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {

@@ -388,14 +388,24 @@ describe("renderWorkRoot", () => {
   });
 
   it("stays in the temp folder when its own folder is on another drive", () => {
-    const ours = join(local, "hyperframes");
-    for (const folder of [ours, join(ours, "work")]) {
-      mkdirSync(folder);
-      onAnotherDrive.clear();
-      onAnotherDrive.add(folder);
-      expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
-    }
+    onAnotherDrive.add(join(local, "hyperframes", "work"));
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
   });
+
+  it("stays in the temp folder when its own cannot be made", () => {
+    writeFileSync(join(local, "hyperframes"), "a file of this name");
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "stays in the temp folder when its own cannot be written",
+    () => {
+      const work = join(local, "hyperframes", "work");
+      mkdirSync(work, { recursive: true });
+      chmodSync(work, 0o500);
+      expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+    },
+  );
 
   it("keeps a temp folder it cannot tell from another", () => {
     rmSync(join(local, "Temp"), { recursive: true });
