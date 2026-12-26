@@ -84,6 +84,14 @@ const added = addElementToHtml(html, newElement);
 const cleaned = removeElementFromHtml(html, 'el-1');
 ```
 
+## Slideshow manifests
+
+Read a deck's JSON island with `parseSlideshowManifest` from
+`@hyperframes/parsers/slideshow`. It returns `null` when no island is found
+and throws when the island contains invalid JSON or an invalid manifest.
+The island's closing tag accepts HTML whitespace before `>`, such as
+`</script >` or a line break before the bracket.
+
 ## GSAP Script Parsing
 
 The acorn parser/writer is the primary path (browser-safe). Parse a timeline script, mutate it, and serialize it back without losing surrounding code:
@@ -133,6 +141,15 @@ import {
   gsapAnimationsToKeyframes,
 } from '@hyperframes/parsers';
 ```
+
+A `motionPath.path` is read only when every point is a plain `{ x, y }` object
+with numbers the parser can resolve. A path holding any other point (an
+identifier such as `ending`, a spread, a computed key, a key other than `x`
+and `y`, or a runtime value) is reported with `hasUnresolvedKeyframes` and no
+`arcPath`, and the motion-path writers leave it as written: they rebuild the
+whole path, so a partial read would drop that point. That includes a path of
+`{ left, top }` points, so the tween's property and keyframe writers refuse it
+too.
 
 ### GSAP Constants
 

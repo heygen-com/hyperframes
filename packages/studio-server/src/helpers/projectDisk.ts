@@ -1,8 +1,14 @@
 import type { Stats } from "node:fs";
 import { stat } from "node:fs/promises";
-import { realpathOff, resolveExistingWithinProjectOff } from "@hyperframes/core/safe-path";
-import { basename, dirname, join, relative, sep } from "node:path";
+import {
+  isSafePathOff,
+  realpathOff,
+  resolveExistingWithinProjectOff,
+} from "@hyperframes/core/safe-path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isPrivateProjectPath } from "./safePath.js";
+
+export { isSafePathOff };
 
 // Null for any failure, as `existsSync` answers false: an unreadable folder stays "not found", never a refusal.
 export const statOrNull = (path: string): Promise<Stats | null> => stat(path).catch(() => null);
@@ -44,4 +50,13 @@ export async function resolveExistingProjectFileOff(
 ): Promise<string | null> {
   const file = await resolveExistingWithinProjectOff(base, relativePath);
   return file === null || (await isPrivateProjectFileOff(base, file)) ? null : file;
+}
+
+export async function resolveWithinProjectOff(
+  base: string,
+  relativePath: string,
+): Promise<string | null> {
+  const resolved = resolve(base, relativePath);
+  if (!(await isSafePathOff(base, resolved))) return null;
+  return (await isPrivateProjectFileOff(base, resolved)) ? null : resolved;
 }

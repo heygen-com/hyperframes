@@ -8,6 +8,7 @@ import {
   shouldClampResolvedMediaDuration,
   type ResolvedDuration,
 } from "./timingCompiler";
+import { closeRoundedCuts } from "./roundedCuts";
 
 /**
  * Callback to probe media duration. If not provided, media duration resolution is skipped.
@@ -70,7 +71,7 @@ export async function compileHtml(
   projectDir: string,
   probeMediaDuration?: MediaDurationProber,
 ): Promise<string> {
-  const { html: staticCompiled, unresolved } = compileTimingAttrs(rawHtml);
+  const { html: staticCompiled, unresolved } = compileTimingAttrs(closeRoundedCuts(rawHtml));
   let html = staticCompiled;
 
   if (!probeMediaDuration) return html;

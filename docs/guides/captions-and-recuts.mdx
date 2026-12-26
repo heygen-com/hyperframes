@@ -1,13 +1,14 @@
 ---
-title: "Add captions to a video with AI"
+title: "Add captions to a video with AI, or with code in a pipeline"
 sidebarTitle: "Captions"
-description: "Give it your talking-head clip and get captions, designed cards, or a tighter cut with the long pauses removed."
+description: "Add animated captions to a talking-head clip by asking, or make SRT and VTT caption files automatically in a script or CI pipeline with the free CLI."
 ---
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
 
 Give it your talking-head, interview or podcast clip. You get captions timed to the words, designed cards (titles,
-quotes, numbers, lower thirds), or a tighter cut with the long pauses removed. See the caption styles on real clips in
+quotes, numbers, lower thirds), or a tighter cut with the long pauses removed. In a script or pipeline, the free CLI
+also [makes caption files automatically](#add-captions-automatically-with-code). See the caption styles on real clips in
 [animated captions in HyperFrames Studio](https://hyperframes.studio/tools/animated-captions).
 
 <DocsVideo
@@ -29,6 +30,22 @@ Add clear animated captions to this interview. Keep the footage and its spoken e
 ```
 
 **Like the captions in someone else's video?** Paste its link too and say "captions like this". With your own agent instead of the app, start the message with `/hyperframes`.
+
+## Add captions automatically with code
+
+In a script or CI pipeline, the CLI makes caption files for you, with no agent and no chat: it transcribes the clip on
+your computer and writes word-timed captions as an SRT or VTT file.
+
+```bash
+npx hyperframes transcribe clip.mp4 --to srt -o clip.srt
+```
+
+Use `--to vtt` for WebVTT. Transcription runs locally with Whisper, or Parakeet when it is installed and covers the
+language; add `--language es` for other languages. In a pipeline that should carry on when Whisper isn't installed,
+add `--optional`. See the [`transcribe` reference](/packages/cli#transcribe) for every flag.
+
+To burn styled, animated captions into the video itself, ask for them as shown above, in HyperFrames Studio or with
+your own agent.
 
 ## Ask for one of three things
 

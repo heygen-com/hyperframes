@@ -10,6 +10,7 @@ import { useSetElementAttribute } from "./timelineElementFxAttribute";
 import { useSetElementsAttribute } from "./timelineElementsAttribute";
 import { useTimelineDeleteOps } from "./useTimelineDeleteOps";
 import { useTimelineEditGuard } from "./useTimelineEditGuard";
+import { hasPatchableTimelineTarget } from "../player/components/timelineEditCapabilities";
 import {
   linkEditTargets,
   useTimelineLinkEditing,
@@ -30,6 +31,9 @@ import { useTimelineEditGate, type TimelineEditOutcome } from "./timelineEditPer
 import type { UseTimelineEditingOptions } from "./useTimelineEditingTypes";
 
 export type { ApplyMarqueeSelection } from "./useTimelineEditingTypes";
+
+const clipAndPartnersTheRazorCuts = (element: TimelineElement) =>
+  withLinkPartners([element]).filter((m, i) => i === 0 || hasPatchableTimelineTarget(m));
 
 export function useTimelineEditing({
   projectId,
@@ -252,16 +256,27 @@ export function useTimelineEditing({
     // (timelineAudioGroupVolume.ts): a sub-composition's group members have
     // no flat twin, only a domClipChildren entry, so both are checked.
     setQuiet: track(
-      guard(audioGroupMembers, setAudioGroupAttribute.setQuiet, (reason, groupId, attr) => {
-        setAudioGroupAttribute.revertLive(groupId, attr);
-        return refused(reason);
-      }),
+      guard(
+        audioGroupMembers,
+        setAudioGroupAttribute.setQuiet,
+        (reason, groupId, attr) => {
+          setAudioGroupAttribute.revertLive(groupId, attr);
+          return refused(reason);
+        },
+        { writesTargets: false },
+      ),
     ),
   };
   const stableAudioGroupAttribute = useStableHandlers(audioGroupAttribute, projectId);
   const elementFxAttribute = {
     ...setElementFxAttribute,
-    setMany: track(guard((edits) => edits.map((edit) => edit.element), setElementsAttribute)),
+    setMany: track(
+      guard(
+        (edits) => edits.map((edit) => edit.element),
+        setElementsAttribute,
+        (reason) => refused(reason),
+      ),
+    ),
     setQuiet: track(
       guard(
         (element) => [element],
@@ -277,9 +292,7 @@ export function useTimelineEditing({
   // Every write-handler is tracked here, the one place all hand edits
   // converge, so undo never races a write; canEdit gates the same point.
   // Coverage boundary: see the PR body, not every kind resolves an element.
-  const trackedRazorSplit = track(
-    guard((element) => withLinkPartners([element]), handleRazorSplit),
-  );
+  const trackedRazorSplit = track(guard(clipAndPartnersTheRazorCuts, handleRazorSplit));
   const editing = {
     handleTimelineElementMove: track(guard((element) => [element], handleTimelineElementMove)),
     handleTimelineElementResize: track(guard((element) => [element], handleTrimElement)),

@@ -5,6 +5,7 @@ from collections import Counter,defaultdict
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from logs import select,records,summary
+from trusted_program import find_program
 # Windows sizes stdio to the ANSI code page; pin UTF-8 and keep each stream's errors handler.
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
@@ -57,7 +58,7 @@ def codex_tokens(root,report):
         if not path.is_file():report['missingRollouts']+=1;continue
         proc=None
         if path.suffix=='.zst':
-            proc=subprocess.Popen(['zstd','-qdc',str(path)],stdout=subprocess.PIPE)
+            proc=subprocess.Popen([find_program('zstd'),'-qdc',str(path)],stdout=subprocess.PIPE)
             f=proc.stdout
         else:f=path.open('rb')
         prev=0

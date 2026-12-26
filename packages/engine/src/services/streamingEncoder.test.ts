@@ -427,6 +427,15 @@ describe("buildStreamingArgs", () => {
       expect(presetArg(args)).toBe("medium");
     });
 
+    it.each([
+      ["nvenc", "-cq"],
+      ["qsv", "-global_quality"],
+      ["vaapi", "-qp"],
+    ] as const)("never sends %s a quality of 0, which it reads as unset", (encoder, flag) => {
+      const args = buildStreamingArgs({ ...baseGpu, quality: 0 }, "/tmp/out.mp4", encoder);
+      expect(args[args.indexOf(flag) + 1]).toBe("1");
+    });
+
     it("uses AMD AMF encoder names and quality flags when selected", () => {
       const h264Args = buildStreamingArgs(
         { ...baseGpu, preset: "medium", quality: 23 },

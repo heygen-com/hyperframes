@@ -8,7 +8,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { mkdir, realpath as realpathNative, stat as statAsync } from "node:fs/promises";
+import { lstat, mkdir, realpath as realpathNative, stat as statAsync } from "node:fs/promises";
 import { promisify } from "node:util";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import { projectPathSegments } from "@hyperframes/parsers/private-path";
@@ -45,17 +45,70 @@ export async function realpathOff(path: string): Promise<string> {
 
 // realpath also fails for dangling/cyclic symlinks. Existing entries must not
 // become missing segments: writes could follow them outside the project.
+const isMissingError = (error: unknown): boolean =>
+  Boolean(
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR"),
+  );
+
 function isMissingPath(path: string): boolean {
   try {
     lstatSync(path);
     return false;
   } catch (error) {
-    return Boolean(
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      (error.code === "ENOENT" || error.code === "ENOTDIR"),
-    );
+    return isMissingError(error);
+  }
+}
+
+async function isMissingPathOff(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error) {
+    return isMissingError(error);
+  }
+}
+
+function tryRealpath(path: string): string | null {
+  try {
+    return realpath(path);
+  } catch {
+    return null;
+  }
+}
+
+type SafePathStep = { op: "realpath"; path: string } | { op: "missing"; path: string };
+
+// Copy before reverse(): the array is only consumed once today, but a future
+// edit that loops would otherwise silently misorder the rebuilt segments.
+const reattachTrailing = (ancestorReal: string, trailing: readonly string[]): string =>
+  trailing.length ? join(ancestorReal, ...[...trailing].reverse()) : ancestorReal;
+
+const withinEitherRoot = (base: string, baseReal: string, target: string): boolean =>
+  isWithinProjectRoot(base, target) || isWithinProjectRoot(baseReal, target);
+
+function* safePathWalk(
+  base: string,
+  resolved: string,
+): Generator<SafePathStep, boolean, string | boolean | null> {
+  const target = resolve(resolved);
+  if (namesAnotherNetworkRoot(resolve(base), target)) return false;
+  const baseReal = yield { op: "realpath", path: resolve(base) };
+  if (typeof baseReal !== "string" || !withinEitherRoot(base, baseReal, target)) return false;
+
+  const trailing: string[] = [];
+  for (let probe = target; ; ) {
+    const ancestorReal = yield { op: "realpath", path: probe };
+    if (typeof ancestorReal === "string") {
+      return realPathWithin(baseReal, reattachTrailing(ancestorReal, trailing));
+    }
+    if (!(yield { op: "missing", path: probe })) return false;
+    const parent = dirname(probe);
+    if (parent === probe) return false; // walked past the filesystem root
+    trailing.push(basename(probe));
+    probe = parent;
   }
 }
 
@@ -83,40 +136,28 @@ function namesAnotherNetworkRoot(base: string, target: string): boolean {
  * does not, and cannot by itself, defend against.)
  */
 export function isSafePath(base: string, resolved: string): boolean {
-  const target = resolve(resolved);
-  if (namesAnotherNetworkRoot(resolve(base), target)) return false;
-  let baseReal: string;
-  try {
-    baseReal = realpath(resolve(base));
-  } catch {
-    // Base must exist and be resolvable; fail closed if not.
-    return false;
+  const walk = safePathWalk(base, resolved);
+  let step = walk.next();
+  while (!step.done) {
+    step = walk.next(
+      step.value.op === "realpath" ? tryRealpath(step.value.path) : isMissingPath(step.value.path),
+    );
   }
-  if (!isWithinProjectRoot(base, target) && !isWithinProjectRoot(baseReal, target)) return false;
+  return step.value;
+}
 
-  const trailing: string[] = [];
-  let probe = target;
-
-  for (;;) {
-    let ancestorReal: string;
-    try {
-      ancestorReal = realpath(probe);
-    } catch {
-      if (!isMissingPath(probe)) return false;
-      const parent = dirname(probe);
-      if (parent === probe) return false; // walked past the filesystem root
-      trailing.push(basename(probe));
-      probe = parent;
-      continue;
-    }
-
-    // Copy before reverse(): the array is only consumed once today, but a future
-    // edit that loops would otherwise silently misorder the rebuilt segments.
-    const targetReal = trailing.length
-      ? join(ancestorReal, ...[...trailing].reverse())
-      : ancestorReal;
-    return realPathWithin(baseReal, targetReal);
+/** Async twin of {@link isSafePath}: the same containment walk off the event loop. */
+export async function isSafePathOff(base: string, resolved: string): Promise<boolean> {
+  const walk = safePathWalk(base, resolved);
+  let step = walk.next();
+  while (!step.done) {
+    step = walk.next(
+      step.value.op === "realpath"
+        ? await realpathOff(step.value.path).catch(() => null)
+        : await isMissingPathOff(step.value.path),
+    );
   }
+  return step.value;
 }
 
 /** The containment rule once both sides are real paths. */
@@ -209,6 +250,7 @@ const TOOL_CONFIG_FAMILIES = [
   /^simple-git-hooks\.(?:json|[cm]?js)$/,
   /^[jt]sconfig\..+\.json$/,
   /\.gypi?$/,
+  /\.code-workspace$/,
 ];
 const RUN_BY_PACKAGE_MANAGER_DEFAULT = new Set(["server.js"]);
 // Tools load these on their own: vite.config.ts, jest.config.json, docker-compose.yml, gulpfile.js and the like.
@@ -229,8 +271,9 @@ const SHORT_NAME = /^([^.]{1,6}~\d{1,6})(?:\.([^.]{1,3}))?$/;
 const TRUSTED_EXTENSIONS = [
   ...PROGRAM_EXTENSIONS,
   ...["json", "jsonc", "json5", "yaml", "yml", "toml", "lock", "lockb", "md"],
-  ...["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"],
+  ...["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "code-workspace"],
 ];
+const FILE_THAT_MAKES_A_FOLDER_A_GIT_REPOSITORY = "head";
 
 function isShortName(segment: string): boolean {
   const match = SHORT_NAME.exec(segment);
@@ -252,7 +295,8 @@ export type ToolTrustedKind =
   | "lock-file"
   | "tool-config"
   | "agent-instructions"
-  | "program";
+  | "program"
+  | "git-directory";
 
 /**
  * Why another program runs or trusts the file at a project-relative path, or null for an ordinary project file. The
@@ -269,6 +313,7 @@ export function toolTrustedFileKind(relPath: string): ToolTrustedKind | null {
   if (isToolConfig(name, segments)) return "tool-config";
   if (AGENT_INSTRUCTIONS.test(name)) return "agent-instructions";
   if (PROGRAM.test(name) || RUN_BY_PACKAGE_MANAGER_DEFAULT.has(name)) return "program";
+  if (name === FILE_THAT_MAKES_A_FOLDER_A_GIT_REPOSITORY) return "git-directory";
   return null;
 }
 

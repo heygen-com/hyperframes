@@ -25,7 +25,12 @@ import {
   EXTRAS_KEYS,
   GSAP_DEFAULT_DURATION,
 } from "./gsapConstants.js";
-import { buildArcPath, distributeArrayKeyframes } from "./gsapSerialize.js";
+import {
+  buildArcPath,
+  distributeArrayKeyframes,
+  isPlainWaypointNode,
+  UNREADABLE_MOTION_PATH,
+} from "./gsapSerialize.js";
 import { inlineComputedTimelines, readProvenance } from "./gsapInline.js";
 import { getObjectArrayKeyframeTiming } from "./gsapObjectArrayTiming.js";
 
@@ -694,7 +699,7 @@ function propKeyName(prop: any): string | undefined {
   return prop?.key?.name ?? prop?.key?.value;
 }
 
-function findPropertyNode(varsArgNode: any, key: string): any | undefined {
+export function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   const properties = varsArgNode.properties ?? [];
   for (let index = properties.length - 1; index >= 0; index--) {
@@ -1018,6 +1023,7 @@ function findAllTweenCalls(
     // callee comes before arguments in acorn's CallExpression nodes.
     for (const key in node) {
       if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      if (key === "erased") continue;
       const child = (node as any)[key];
       if (Array.isArray(child)) {
         for (let i = 0; i < child.length; i++) {
@@ -1268,7 +1274,7 @@ function parseMotionPathNode(
   node: any,
   scope: ScopeBindings,
   source: string,
-): MotionPathParseResult | undefined {
+): MotionPathParseResult | typeof UNREADABLE_MOTION_PATH | undefined {
   if (!node) return undefined;
 
   let pathNode: any;
@@ -1301,11 +1307,10 @@ function parseMotionPathNode(
   const elements = pathNode.elements ?? [];
   const coords: Array<{ x: number; y: number }> = [];
   for (const elem of elements) {
-    if (!elem || elem.type !== "ObjectExpression") continue;
+    if (!isPlainWaypointNode(elem)) return UNREADABLE_MOTION_PATH;
     const rec = objectExpressionToRecord(elem, scope, source);
-    const x = typeof rec.x === "number" ? rec.x : undefined;
-    const y = typeof rec.y === "number" ? rec.y : undefined;
-    if (x !== undefined && y !== undefined) coords.push({ x, y });
+    if (typeof rec.x !== "number" || typeof rec.y !== "number") return UNREADABLE_MOTION_PATH;
+    coords.push({ x: rec.x, y: rec.y });
   }
 
   return buildArcPath(coords, curviness, autoRotate, isCubic);
@@ -1341,7 +1346,9 @@ function tweenCallToAnimation(
 
     if (key === "motionPath") {
       const mpNode = findPropertyNode(call.varsArg, "motionPath");
-      motionPathResult = parseMotionPathNode(mpNode, scope, source);
+      const parsedPath = parseMotionPathNode(mpNode, scope, source);
+      if (parsedPath === UNREADABLE_MOTION_PATH) hasUnresolvedKeyframes = true;
+      else motionPathResult = parsedPath;
       continue;
     }
 
@@ -1962,6 +1969,7 @@ function assignStableIds(anims: Omit<GsapAnimation, "id">[]): GsapAnimation[] {
 
 export interface ParsedGsapAcornForWrite {
   ast: any;
+  resolve: (node: any) => number | string | boolean | undefined;
   timelineVar: string;
   hasTimeline: boolean;
   timelineDeclaration?: TimelineDetection["declaration"];
@@ -1980,11 +1988,7 @@ export interface ParsedGsapAcornForWrite {
  */
 export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornForWrite | null {
   try {
-    const ast = acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
@@ -2011,6 +2015,7 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     );
     return {
       ast,
+      resolve: (node) => resolveNode(node, scope),
       timelineVar,
       hasTimeline: detection.ref !== null,
       timelineDeclaration: detection.declaration,
@@ -2106,6 +2111,83 @@ export function findTimelineScript<T extends { textContent: string | null }>(
   );
 }
 
+const isTimelineRegistry = (node: any): boolean =>
+  node?.type === "MemberExpression"
+    ? !node.computed && node.property.name === "__timelines"
+    : node?.type === "Identifier" && node.name === "__timelines";
+
+/** `registry = registry || {}`, `registry ??= {}` or `!registry`: uses that name no timeline. */
+function isRegistrySetup(parent: any, outer: any): boolean {
+  const isEmpty = (node: any) => node.type === "ObjectExpression" && node.properties.length === 0;
+  if (parent.type === "UnaryExpression") return true;
+  if (parent.type === "LogicalExpression")
+    return isEmpty(parent.right) && isTimelineRegistry(outer.left);
+  if (parent.type !== "AssignmentExpression" || outer.type !== "ExpressionStatement") return false;
+  const { right } = parent;
+  return isEmpty(right) || (right.type === "LogicalExpression" && isTimelineRegistry(right.left));
+}
+
+/** The registry reached or filled in a way that hides which timeline is registered. */
+function hidesRegistry(node: any): boolean {
+  if (node.type === "Literal") return node.value === "__timelines";
+  return (
+    node.type === "ObjectPattern" &&
+    node.properties.some((property: any) => property.key?.name === "__timelines")
+  );
+}
+
+/** Names bound exactly once in a script, to plain text no other script can change, with the scope they are seen in. */
+function collectFixedTexts(ast: any): Map<string, { text: string; scope: any }> {
+  const bound = new Map<string, number>();
+  const texts = new Map<string, { text: string; scope: any }>();
+  const bind = (name: string) => bound.set(name, (bound.get(name) ?? 0) + 1);
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[], type: string) => {
+    if (type === "VariablePattern") bind(node.name);
+    if (/^For(In|Of)Statement$/.test(node.type) && node.left.type === "Identifier")
+      bind(node.left.name);
+    if (node.type !== "VariableDeclarator" || typeof node.init?.value !== "string") return;
+    const { kind } = path.at(-2);
+    const scope = enclosingScopeNodeFromAncestors(path, kind !== "var");
+    if (kind === "const" || scope.type !== "Program")
+      texts.set(node.id.name, { text: node.init.value, scope });
+  });
+  for (const name of texts.keys()) if (bound.get(name) !== 1) texts.delete(name);
+  return texts;
+}
+
+function readSoleTimelineId(ast: any): string | null {
+  const texts = collectFixedTexts(ast);
+  const ids = new Set<unknown>();
+  const idOf = ({ computed, property }: any, path: any[]) => {
+    if (!computed) return property.name;
+    if (property.type !== "Identifier") return property.value;
+    const fixed = texts.get(property.name);
+    return fixed && path.includes(fixed.scope) ? fixed.text : undefined;
+  };
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[]) => {
+    if (hidesRegistry(node)) ids.add(undefined);
+    if (!isTimelineRegistry(node)) return;
+    const [outer, parent] = path.filter((entry, i) => entry !== path[i + 1]).slice(-3, -1);
+    const isKey = parent.type === "MemberExpression";
+    if (isKey && outer.type === "AssignmentExpression" && outer.left === parent)
+      ids.add(idOf(parent, path));
+    else if (isKey ? /Pattern|Property/.test(outer.type) : !isRegistrySetup(parent, outer))
+      ids.add(undefined);
+  });
+  const [id] = ids;
+  return ids.size === 1 && typeof id === "string" ? id : null;
+}
+
+/** The one id a script registers its timeline for, or null when any use of the registry leaves that in doubt. */
+export function soleTimelineId(script: string): string | null {
+  if (!script.includes("__timelines")) return null;
+  try {
+    return readSoleTimelineId(parseProgram(script));
+  } catch {
+    return null; // Not a script, or nested too deep to walk.
+  }
+}
+
 export function parseGsapScriptAcorn(script: string): ParsedGsap {
   const parsed = parseMemo.get(script) ?? parseGsapScriptAcornUncached(script);
   parseMemo.delete(script);
@@ -2115,9 +2197,13 @@ export function parseGsapScriptAcorn(script: string): ParsedGsap {
 }
 
 interface ReadModel {
+  /** The parsed script, helpers and bounded loops expanded. */
+  program: any;
   animations: GsapAnimation[];
   /** Source offset of the call each animation came from; an inlined helper's copies keep their call's offset. */
   sourceCalls: Array<number | undefined>;
+  calls: TweenCallInfo[];
+  scope: ScopeBindings;
   detection: TimelineDetection;
   ref: TimelineRef;
   timelineVar: string;
@@ -2145,7 +2231,28 @@ function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
     true,
   );
   const sourceCalls = calls.map((call) => call.node.callee?.property?.start);
-  return { animations: assignStableIds(anims), sourceCalls, detection, ref, timelineVar };
+  const animations = assignStableIds(anims);
+  return { program: ast, animations, sourceCalls, calls, scope, detection, ref, timelineVar };
+}
+
+export interface ExpandedRead {
+  program: any;
+  tweens: Array<{ animation: GsapAnimation; call: TweenCallInfo }>;
+  resolve: (node: any) => number | string | boolean | undefined;
+}
+
+/** The read path's tweens with their calls; a node put in for a parameter keeps its own source offsets. */
+export function readExpandedTweens(script: string): ExpandedRead | null {
+  try {
+    const { program, animations, calls, scope } = readModel(script);
+    return {
+      program,
+      tweens: animations.map((animation, i) => ({ animation, call: calls[i]! })),
+      resolve: (node) => resolveNode(node, scope),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {
@@ -2336,11 +2443,7 @@ export interface GsapLabelEntry {
 export function extractGsapLabels(script: string): GsapLabelEntry[] {
   if (!script.includes("addLabel")) return [];
   try {
-    const ast = acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
     const detection = findTimelineVar(ast, scope);
     const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };

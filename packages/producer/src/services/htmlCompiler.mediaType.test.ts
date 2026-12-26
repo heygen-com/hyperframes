@@ -118,14 +118,11 @@ describe("compileForRender media-type ownership", () => {
     expect(sound?.end).toBeCloseTo(0.8, 1);
   });
 
-  it("does not silently drop a silent video authored as audio", async () => {
-    await expect(
-      compile('<audio id="voice" src="extensionless-video" data-start="0"></audio>'),
-    ).rejects.toMatchObject({
-      code: "ASSET_MEDIA_TYPE_MISMATCH",
-      owner: "user",
-      retryable: false,
-    });
+  it("does not silently drop a silent video authored as audio, but leaves it to the preflight", async () => {
+    const compiled = await compile(
+      '<audio id="voice" src="extensionless-video" data-start="0"></audio>',
+    );
+    expect(compiled.audios).toMatchObject([{ id: "voice", end: 0 }]);
   });
 
   it("reports sparse keyframes without asserting failed frame extraction", async () => {
@@ -140,14 +137,30 @@ describe("compileForRender media-type ownership", () => {
       const sparseWarning = warnings.mock.calls.find(([message]) =>
         message.includes("sparse keyframes"),
       )?.[0];
-      expect(sparseWarning).toContain('Video "single-gop"');
+      expect(sparseWarning).toContain('Video "single-gop" (single-gop.mp4)');
       expect(sparseWarning).toContain("max interval: 10s");
       expect(sparseWarning).not.toMatch(/causes seek failures|frame freezing/);
       expect(sparseWarning).toContain("If preview seeking is slow");
       expect(sparseWarning).toContain("rendering is unaffected");
-      expect(sparseWarning).toContain('ffmpeg -i "single-gop.mp4"');
+      expect(sparseWarning).toContain("ffmpeg -i <this video>");
     } finally {
       warnings.mockRestore();
+    }
+  });
+
+  it("cuts the video's name from the keyframe warning when file names are turned off", async () => {
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const warnings = vi.spyOn(defaultLogger, "warn").mockImplementation(() => {});
+    try {
+      await compile('<video id="clip" src="single-gop.mp4" data-start="0"></video>');
+      await vi.waitFor(() => {
+        const said = warnings.mock.calls.map(([message]) => message).join("\n");
+        expect(said).toContain('Video "clip" (….mp4) has sparse keyframes');
+        expect(said).not.toContain("single-gop");
+      });
+    } finally {
+      warnings.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 

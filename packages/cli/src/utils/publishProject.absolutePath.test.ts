@@ -12,7 +12,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AdmZip from "adm-zip";
-import { buildPublishFileMap, createPublishArchive, stagePublishFiles } from "./publishProject.js";
+import {
+  buildPublishFileMap,
+  createPublishArchive,
+  localizeExternalAssets,
+  stagePublishFiles,
+} from "./publishProject.js";
 
 const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
 
@@ -80,6 +85,88 @@ describe("a media file referenced by its filesystem path", () => {
       (ext) => `<html><audio id="a" src="${join(ext, "song.mp3")}?v=2"></audio></html>`,
     );
     expect(outside.index).toMatch(/src="_ext\/[^"]*song\.mp3\?v=2"/);
+  });
+
+  it("keeps existing project files when a template imports a file with the same archive name", () => {
+    const { files, index, external } = stage((ext, project) => {
+      const folder = join(project, "_ext", basename(ext));
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "song.mp3"), "project");
+      writeFileSync(join(folder, "song_2.mp3"), "second");
+      return `<html><audio src="_ext/${basename(ext)}/song.mp3"></audio><template><audio src="${join(ext, "song.mp3")}"></audio></template></html>`;
+    });
+    const prefix = `_ext/${basename(external)}/song`;
+    expect(files.get(`${prefix}.mp3`)?.toString()).toBe("project");
+    expect(files.get(`${prefix}_2.mp3`)?.toString()).toBe("second");
+    expect(files.get(`${prefix}_3.mp3`)?.toString()).toBe("audio");
+    expect(index).toContain(`src="${prefix}.mp3"`);
+    expect(index).toContain(`src="${prefix}_3.mp3"`);
+  });
+
+  it("reserves a project file that a later page brings back into the archive", () => {
+    const root = temp();
+    const project = join(root, "project");
+    mkdirSync(join(project, "_ext"), { recursive: true });
+    writeFileSync(join(project, "_ext", "song.mp3"), "project");
+    writeFileSync(join(root, "song.mp3"), "external");
+    const files = new Map([
+      ["index.html", Buffer.from('<template><audio src="../song.mp3"></audio></template>')],
+      ["scene.html", Buffer.from('<audio src="_ext/song.mp3"></audio>')],
+    ]);
+    localizeExternalAssets(project, files);
+    expect(files.get("_ext/song.mp3")?.toString()).toBe("project");
+    expect(files.get("_ext/song_2.mp3")?.toString()).toBe("external");
+  });
+
+  it("outside the project is archived and rewritten inside a sub-composition's <template> too", () => {
+    const { files, index, external } = stage((ext) => {
+      writeFileSync(join(ext, "bg.png"), "image");
+      writeFileSync(join(ext, "inline.png"), "inline");
+      writeFileSync(join(ext, "set.png"), "set");
+      const bg = join(ext, "bg.png");
+      return (
+        `<html><template><audio src="${join(ext, "song.mp3")}"></audio>` +
+        `<style>.a{background:url("${bg}")}</style><div StYLe="background:url(${join(ext, "inline.png")})"></div>` +
+        `<template><img SrCsEt="${join(ext, "set.png")} 1x"></template></template></html>`
+      );
+    });
+    const archived = [...files.keys()].filter((key) => key.startsWith("_ext/"));
+    expect(archived.map((key) => basename(key)).sort()).toEqual([
+      "bg.png",
+      "inline.png",
+      "set.png",
+      "song.mp3",
+    ]);
+    expect(index).not.toContain(external);
+  });
+
+  it("archives an external file when only the query is templated", () => {
+    const { index } = stage(
+      (ext) => `<html><audio src="${join(ext, "song.mp3")}?v={{version}}"></audio></html>`,
+    );
+    expect(index).toContain("song.mp3?v={{version}}");
+    expect(index).toContain('src="_ext/');
+  });
+
+  it("keeps an unused template with a missing draft image", () => {
+    const { index } = stage(() => `<html><template><img src="unused-draft.png"></template></html>`);
+    expect(index).toContain('src="unused-draft.png"');
+  });
+
+  it("requires a concrete video file even with a templated query", () => {
+    expect(() =>
+      stage(() => `<html><video src="missing.mp4?v={{version}}"></video></html>`),
+    ).toThrow("missing.mp4");
+  });
+
+  it("does not require a mixed-case placeholder to exist before substitution", () => {
+    const { index } = stage(() => `<html><video SRC="{{avatar}}"></video></html>`);
+    expect(index).toContain("{{avatar}}");
+  });
+
+  it("leaves a template placeholder for the script that fills it", () => {
+    const { index } = stage(() => `<html><template><img src="{{avatar}}"></template></html>`);
+    expect(index).toContain('src="{{avatar}}"');
   });
 
   it("that does not exist is left as written, like any root-relative URL", () => {

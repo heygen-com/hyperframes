@@ -32,6 +32,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { managedChromeVersion } from "./manager.js";
 
 const CHROME_VERSION = managedChromeVersion();
@@ -1587,6 +1588,43 @@ describe("findBrowser — cache resolution", () => {
     }
   });
 
+  it("retryOnStall waits 5 s then 10 s after a 429 and gets through; any other failure is not retried", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { retryOnStall } = await import("./manager.js");
+      const limited = () =>
+        new Error(
+          "All providers failed for chrome-headless-shell 158.0.8127.107:\n - DefaultProvider: Download failed: server returned code 429. URL: https://storage.googleapis.com/x.zip",
+        );
+      const waits: number[] = [];
+      const wait = async (ms: number) => void waits.push(ms);
+      const clear = vi.fn();
+      let calls = 0;
+      const twiceLimited = async () => {
+        calls += 1;
+        if (calls < 3) throw limited();
+        return "installed";
+      };
+      await expect(retryOnStall(twiceLimited, clear, 3, wait)).resolves.toBe("installed");
+      expect(waits).toEqual([5_000, 10_000]);
+      expect(clear).toHaveBeenCalledTimes(2);
+
+      const always = vi.fn(async () => {
+        throw limited();
+      });
+      await expect(retryOnStall(always, () => {}, 3, wait)).rejects.toThrow("code 429");
+      expect(always).toHaveBeenCalledTimes(3);
+
+      const notFound = vi.fn(async () => {
+        throw new Error("Download failed: server returned code 404.");
+      });
+      await expect(retryOnStall(notFound, () => {}, 3, wait)).rejects.toThrow("code 404");
+      expect(notFound).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   describe("retryWhileLocked", () => {
     const lock = (code: string) =>
       Object.assign(new Error(`${code}: operation not permitted, rename 'a' -> 'b'`), { code });
@@ -1894,7 +1932,7 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
 
       const caught = await caughtFrom({ preferManagedChrome: true });
 
-      expect(caught.message).toContain(`export HYPERFRAMES_BROWSER_PATH="${installed}"`);
+      expect(caught.message).toContain(`export HYPERFRAMES_BROWSER_PATH=${pathArg(installed)}`);
       expect(caught.message).toContain(rawMsg);
       expect(caught.cause).toBe(originalError);
     },
@@ -1918,7 +1956,7 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
       expect(caught.message).toContain("HYPERFRAMES_BROWSER_PATH");
       expect(caught.message).toContain("No Chrome or Chromium was found on this machine");
       expect(caught.message).toContain("hyperframes doctor");
-      expect(caught.message).not.toContain('export HYPERFRAMES_BROWSER_PATH="');
+      expect(caught.message).not.toContain("export HYPERFRAMES_BROWSER_PATH=");
       expect(caught.message).not.toContain("set HYPERFRAMES_BROWSER_PATH=");
       expect(caught.cause).toBe(originalError);
     },
