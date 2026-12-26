@@ -1,3 +1,4 @@
+import { decodeUrlPathVariants } from "@hyperframes/parsers";
 import type { Page } from "puppeteer-core";
 import type { CheckBrowserResult } from "./checkTypes.js";
 import type { ProjectLintResult } from "./lintProject.js";
@@ -30,7 +31,7 @@ function watchFiles() {
     observer.disconnect();
     return [...files].flatMap((file) => {
       const url = new URL(file, document.baseURI);
-      return url.origin === location.origin ? [decodeURIComponent(url.pathname.slice(1))] : [];
+      return url.origin === location.origin ? [url.pathname.slice(1)] : [];
     });
   };
 }
@@ -48,9 +49,16 @@ export function unmountedFiles(lint: ProjectLintResult, browser?: CheckBrowserRe
   const fallback = lint.unmountedCompositions ?? [];
   if (!browser?.loadedCompositions || browser.skipped || browser.renderReadyTimedOut)
     return fallback;
-  const loaded = new Set(browser.loadedCompositions);
   const scanned = lint.results.slice(1).map((entry) => entry.file);
-  return [...scanned, ...fallback].filter((file) => !loaded.has(file)).sort();
+  const inventory = new Set([...scanned, ...fallback]);
+  const loaded = new Set(
+    browser.loadedCompositions.map((path) => {
+      const variants = decodeUrlPathVariants(path);
+      const file = variants.find((name) => inventory.has(name)) ?? variants[0] ?? path;
+      return file.normalize("NFC");
+    }),
+  );
+  return [...inventory].filter((file) => !loaded.has(file.normalize("NFC"))).sort();
 }
 
 type ReadLoads = Awaited<ReturnType<typeof observeCompositionLoads>>;

@@ -22,7 +22,7 @@ document.getElementById("root").append(scene);
 </script>`;
 }
 
-async function check(body: string, files: string, nested = "") {
+async function check(body: string, files: string | string[], nested = "") {
   const dir = mkdtempSync(join(tmpdir(), "hf-scenes-"));
   try {
     mkdirSync(join(dir, "compositions"));
@@ -174,4 +174,29 @@ console.debug = message => {
   );
   expect(result.other).toContain("console_error");
   expect(result.warnings).toEqual([]);
+}, 60000);
+
+it.each([
+  ["percent encoding", "two words", "two%20words.html"],
+  ["literal escape", "two%20words", "two%20words.html"],
+  ["relative path", "b", "./b.html"],
+  ["query string", "b", "b.html?v=2"],
+  ["fragment", "b", "b.html#scene"],
+])(
+  "matches a mounted file by %s",
+  async (_, file, src) => {
+    const body = second.replace("b.html", src);
+    expect((await check(body, ["a", file])).warnings).toEqual([]);
+  },
+  60000,
+);
+
+it("keeps other loads when a name contains a literal percent", async () => {
+  const body = host("discount", 0, "50%") + scriptHost();
+  expect((await check(body, ["a", "50%", "b"])).warnings).toEqual([]);
+}, 60000);
+
+it("preserves the spelling of an unmounted file on disk", async () => {
+  const file = "cafe\u0301";
+  expect((await check(second, ["a", "b", file])).warnings).toEqual([`compositions/${file}.html`]);
 }, 60000);

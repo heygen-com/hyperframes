@@ -110,6 +110,22 @@ const unmountedCodes = (findings: CheckFinding[]) =>
   findings.filter((finding) => finding.code === "composition_unmounted");
 
 describe("check on compositions index.html does not mount", () => {
+  it.each([
+    ["cafe\u0301", "café"],
+    ["café", "cafe\u0301"],
+  ])("matches %s on disk to a successful load of %s", async (file, reference) => {
+    const src = `compositions/${reference}.html`;
+    const target = project({
+      "index.html": scene("main", host("used", src)),
+      [`compositions/${file}.html`]: scene("used"),
+    });
+    const { printed } = await check(target, ["--json"], async (project, options, motion) => ({
+      ...(await dependencies.runBrowserCheck(project, options, motion)),
+      loadedCompositions: [src],
+    }));
+    expect(unmountedCodes(JSON.parse(printed).lint.findings)).toEqual([]);
+  });
+
   it.each(["timeout", "skipped", "partial"])(
     "keeps static warnings on a %s browser pass",
     async (state) => {
