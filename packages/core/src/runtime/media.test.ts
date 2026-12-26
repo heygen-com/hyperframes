@@ -2969,6 +2969,28 @@ describe("syncRuntimeMedia", () => {
         expect(el.pause).toHaveBeenCalledTimes(1);
       });
 
+      it("stops the picture at the out-point while currentTime stands far behind it", () => {
+        const { clip, el, present } = reportingVideo();
+        el.currentTime = 1;
+        tick(clip, 1);
+        for (const shown of [8.9, 8.99, 9.9167]) {
+          present(shown); // the long step at 8.99 is not the cadence at the end
+          el.currentTime = 1;
+        }
+        expect(el.pause).not.toHaveBeenCalled();
+        present(9.9583);
+        expect(el.pause).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not take a frame shown during a seek for the end", () => {
+        const { clip, el, present } = reportingVideo();
+        el.currentTime = 1;
+        tick(clip, 1);
+        Object.defineProperty(el, "seeking", { value: true, configurable: true });
+        present(9.99);
+        expect(el.pause).not.toHaveBeenCalled();
+      });
+
       it("plays a held video again once a seek takes the playhead back", () => {
         const { clip, el, present } = reportingVideo();
         el.currentTime = 9.6;
