@@ -47,8 +47,8 @@ const holderPid = (error: unknown): number | null => {
   const pid = named(error, "HistoryBusyError") ? (error as { pid?: unknown }).pid : null;
   return typeof pid === "number" ? pid : null;
 };
-const namesLockFile = (error: unknown) =>
-  String((error as { path?: unknown }).path ?? "").endsWith("owner.pid");
+const namesLockOrClaim = (error: unknown) =>
+  /(?:^|[\\/])owner\.(?:pid|claim)/.test(String((error as { path?: unknown }).path ?? ""));
 
 const logStamp = async (home: string | null) => {
   const log = home ? await stat(logFileIn(home)).catch(() => null) : null;
@@ -67,7 +67,7 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
   const stillReleasing = (error: unknown) =>
     heldElsewhere &&
     lockBusyOnWindows(error) &&
-    (namesLockFile(error) || performance.now() - lastHeldAt < RELEASING_MS);
+    (namesLockOrClaim(error) || performance.now() - lastHeldAt < RELEASING_MS);
 
   const reportFailedOpen = (error: unknown, busy: boolean, releasing: boolean) => {
     if (releasing)
@@ -148,7 +148,9 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     return (await noteHolderIn(home)) ? { state: "held" } : freeStateOf(home);
   };
   let closing = false;
-  const outsideChanges = new Set<Promise<void>>();
+  const pendingChanges = new Set<Promise<void>>();
+  const noteOpenedChange = async (path: string): Promise<void> =>
+    (await histories.get(projectDir))?.noteChange(path);
   const noteOutsideChange = async (path: string): Promise<void> => {
     const found = await stateNow();
     if (closing) return;
@@ -175,19 +177,15 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       return histories.get(projectDir);
     },
     noteChange: async (path) => {
-      const cached = histories.peek(projectDir);
-      if (cached)
-        return void (await cached
-          .then((history) => history?.noteChange(path))
-          .catch(() => undefined));
       if (closing) return;
-      const change = noteOutsideChange(path).finally(() => outsideChanges.delete(change));
-      outsideChanges.add(change);
+      const note = histories.peek(projectDir) ? noteOpenedChange : noteOutsideChange;
+      const change = note(path).finally(() => pendingChanges.delete(change));
+      pendingChanges.add(change);
       await change.catch(() => undefined);
     },
     close: async () => {
       closing = true;
-      await Promise.allSettled([...outsideChanges]);
+      await Promise.allSettled([...pendingChanges]);
       return histories.closeAll();
     },
   };

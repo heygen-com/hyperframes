@@ -10,6 +10,7 @@ export function clipTweenMatcher(
   clipSelectors: string | readonly string[],
   root?: ParentNode,
   queries: Map<string, Element[]> = new Map(),
+  aims: "every" | "some" = "every",
 ): (tween: TweenTarget) => boolean {
   const own = typeof clipSelectors === "string" ? [clipSelectors] : clipSelectors;
   if (!root)
@@ -24,7 +25,10 @@ export function clipTweenMatcher(
     if (!found) queries.set(selector, (found = queryRoot(root, selector)));
     return found;
   };
-  const clips = own.flatMap((selector) => queryAll(selector));
+  const clips = own.flatMap((selector) => {
+    const isCopyable = selector.startsWith("[data-hf-id=");
+    return isCopyable ? queryAll(selector).slice(0, 1) : queryAll(selector);
+  });
   return (tween) => {
     const { targetSelector, hasPartialSelector } = tween;
     if (hasPartialSelector) return false;
@@ -33,7 +37,7 @@ export function clipTweenMatcher(
     const targets = queryAll(targetSelector);
     return (
       targets.length > 0 &&
-      targets.every((target) => {
+      targets[aims]((target) => {
         const owner = target.closest("[data-start]");
         if (clips.includes(target) || (owner !== null && clips.includes(owner))) return true;
         if (owner !== null && !isCompositionRoot(owner)) return false;

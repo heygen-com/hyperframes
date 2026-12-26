@@ -1,6 +1,7 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { openComposition } from "@hyperframes/sdk";
-import { cutoverCommittedOrThrow, sdkTimingBatchPersist } from "./sdkCutover";
+import { cutoverCommittedOrThrow, sdkTimingBatchPersist, sdkTimingPersist } from "./sdkCutover";
 import { getStudioSaveErrorMessage } from "./studioSaveDiagnostics";
 
 vi.mock("../components/editor/manualEditingAvailability", () => ({
@@ -85,6 +86,47 @@ window.__timelines = { main: tl };
       expect(result.status).toBe("committed");
       expect(session.serialize()).toContain('tl.to("#outer", { x: 1 }, 5);');
       expect(session.serialize()).toContain('tl.to("#frame", { opacity: 0, duration: 0.5 }, 8.5);');
+    },
+  );
+});
+
+describe("a film with a timeline script of its own and one in a scene", () => {
+  const film = (scene: string) => `
+<div data-hf-id="hf-stage" data-hf-root data-composition-id="main" data-start="0" data-duration="20">
+  <b data-hf-id="hf-roll" id="roll" data-start="2" data-duration="5">a</b>${scene}
+</div>
+<script>const tl = gsap.timeline(); tl.to("#roll", { x: 1 }, 2);</script>`;
+  const SCENE = `<div data-hf-id="hf-in" data-composition-id="in" data-start="8"><script>const a = gsap.timeline(); a.to("#t", { x: 1 }, 0);</script></div>`;
+  const save = async (html: string, one: boolean) => {
+    const session = await openComposition(html);
+    const deps = {
+      editHistory: { recordEdit: vi.fn().mockResolvedValue(undefined) },
+      writeProjectFile: vi.fn().mockResolvedValue(undefined),
+      reloadPreview: vi.fn(),
+      publishSession: vi.fn(),
+      createCandidateSession: (source: string) => openComposition(source),
+    };
+    const result = one
+      ? await sdkTimingPersist("hf-roll", "index.html", { start: 4 }, session, deps)
+      : await sdkTimingBatchPersist(
+          [{ hfId: "hf-roll", timingUpdate: { start: 4 } }],
+          "index.html",
+          session,
+          deps,
+        );
+    return { result, writes: deps.writeProjectFile.mock.calls.length };
+  };
+
+  it.each([true, false])(
+    "goes to the server, which retimes every script (one clip: %s)",
+    async (one) => {
+      expect(await save(film(SCENE), one)).toEqual({
+        result: { status: "declined", reason: "several_timeline_scripts" },
+        writes: 0,
+      });
+      expect((await save(film("<script>window.ready = 1;</script>"), one)).result.status).toBe(
+        "committed",
+      );
     },
   );
 });

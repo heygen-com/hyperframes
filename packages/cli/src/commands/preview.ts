@@ -4,6 +4,15 @@ import { setCommandExitCode, requestCliExit } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  STUDIO_TICKET_PARAM,
+  STUDIO_TICKET_PATH,
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  withStudioKey,
+} from "@hyperframes/core/preview-proof";
 import type { Readable } from "node:stream";
 
 export const examples: Example[] = [
@@ -49,7 +58,7 @@ import { createRequire } from "node:module";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { desktopHint, insideHostApp } from "../utils/desktopApp.js";
-import { shellArg } from "../utils/shellArg.js";
+import { pathArg } from "../utils/shellArg.js";
 import { isDevMode } from "../utils/env.js";
 import { normalizeErrorMessage as errorMessage } from "../utils/errorMessage.js";
 import { buildNpxCommand } from "../utils/npxCommand.js";
@@ -354,7 +363,9 @@ export default defineCommand({
 
     if (args.status || args.stop) {
       try {
-        const project = args.json ? resolveProjectOrThrow(args.dir) : resolveProject(args.dir);
+        const project = args.json
+          ? resolveProjectOrThrow(args.dir, { allowEmptyIndex: true })
+          : resolveProject(args.dir, { allowEmptyIndex: true });
         if (args.stop) {
           const stopped = await stopBackgroundPreview(project.dir, startPort, {
             preferredPort: explicitPort,
@@ -444,7 +455,7 @@ export default defineCommand({
     }
 
     if (args.context) {
-      const project = resolveProject(args.dir);
+      const project = resolveProject(args.dir, { allowEmptyIndex: true });
       return printCurrentContext(project.dir, startPort, {
         json: Boolean(args.json),
         fields: args["context-fields"] as string | undefined,
@@ -454,7 +465,7 @@ export default defineCommand({
     }
 
     if (args.selection) {
-      const project = resolveProject(args.dir);
+      const project = resolveProject(args.dir, { allowEmptyIndex: true });
       return printCurrentSelection(project.dir, startPort, Boolean(args.json), explicitPort);
     }
 
@@ -462,7 +473,9 @@ export default defineCommand({
     const isImplicitCwd = !rawArg || rawArg === "." || rawArg === "./";
     let project;
     try {
-      project = args.json ? resolveProjectOrThrow(rawArg) : resolveProject(rawArg);
+      project = args.json
+        ? resolveProjectOrThrow(rawArg, { allowEmptyIndex: true })
+        : resolveProject(rawArg, { allowEmptyIndex: true });
     } catch (error) {
       reportPreviewFailure(
         Boolean(args.json),
@@ -584,13 +597,25 @@ export default defineCommand({
         );
         return;
       }
-      const url = `http://localhost:${background.port}`;
+      const url = previewBaseUrl(background.port);
       const opensBrowser = backgroundPreviewOpens({
         open: openFlag,
         browserPath,
         openedBefore: studioOpenedBefore(dir),
       });
+      const openBackgroundStudio = async () => {
+        if (!opensBrowser) return false;
+        const server = await activeServerOnPort(background.port);
+        return openStudioBrowser(
+          url,
+          projectName,
+          dir,
+          { browserPath, userDataDir, remoteDebuggingPort, browserNoGpu },
+          server?.isViteStudio ? null : fetch,
+        );
+      };
       if (args.json) {
+        const browserOpened = await openBackgroundStudio();
         writeLifecycleJson(
           lifecyclePayload(
             "start",
@@ -602,7 +627,7 @@ export default defineCommand({
               port: background.port,
               pid: background.pid,
               ...(background.logPath ? { logPath: background.logPath } : {}),
-              browserOpened: opensBrowser,
+              browserOpened,
             }),
           ),
         );
@@ -625,14 +650,8 @@ export default defineCommand({
           ],
           footer: `Stop with: ${stopBackgroundCommand(dir)}`,
         });
+        await openBackgroundStudio();
       }
-      openStudioBrowser(url, projectName, dir, {
-        noOpen: !opensBrowser,
-        browserPath,
-        userDataDir,
-        remoteDebuggingPort,
-        browserNoGpu,
-      });
       await startupLint;
       return;
     }
@@ -759,7 +778,7 @@ export function stopBackgroundCommand(
   dir: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const shown = shellArg(dir, platform);
+  const shown = pathArg(dir, platform);
   return shown === null
     ? "hyperframes preview --stop from the project folder"
     : `hyperframes preview ${shown} --stop`;
@@ -940,15 +959,14 @@ export function previewViteArgs(port: number | undefined): string[] {
   return ["--host", "127.0.0.1", ...(port === undefined ? [] : ["--port", String(port)])];
 }
 
-// All preview modes bind the same IPv4 loopback so lifecycle probes and handed
-// URLs agree on the reachable server.
 function previewBaseUrl(port: number, host = "127.0.0.1"): string {
   return `http://${host}:${port}`;
 }
 
 function absolutePreviewUrl(port: number, path: string, host = "127.0.0.1"): string {
   if (/^https?:\/\//.test(path)) return path;
-  return `${previewBaseUrl(port, host)}${path.startsWith("/") ? path : `/${path}`}`;
+  const url = `${previewBaseUrl(port, host)}${path.startsWith("/") ? path : `/${path}`}`;
+  return withStudioKey(url, currentStudioLinkCode());
 }
 
 function hasExplicitPreviewPort(argv: string[]): boolean {
@@ -1303,17 +1321,30 @@ function compactSelectionPayload(selection: StudioSelectionSnapshot): CompactSel
 
 // The full Studio URL to open or hand to the user. `url` never carries a
 // trailing slash (both the embedded server and the Vite `Local:` match strip it).
-export function studioDeepLink(url: string, projectName: string): string {
-  return `${url}/#project/${encodeURIComponent(projectName)}`;
+export function studioDeepLink(
+  url: string,
+  projectName: string,
+  code: string | null = currentStudioLinkCode(),
+): string {
+  return withStudioKey(`${url}/#project/${encodeURIComponent(projectName)}`, code);
 }
+
+let fallbackStudioKey: string | undefined;
+
+export function currentStudioKey(): string {
+  return studioClientKey() ?? (fallbackStudioKey ??= randomBytes(32).toString("hex"));
+}
+
+export const currentStudioLinkCode = () => studioLinkCode(currentStudioKey());
 
 export function studioSummaryUrls(
   projectName: string,
   serverUrl: string,
+  code: string | null = currentStudioLinkCode(),
 ): { serverUrl: string; studioUrl: string } {
   return {
     serverUrl,
-    studioUrl: studioDeepLink(serverUrl, projectName),
+    studioUrl: studioDeepLink(serverUrl, projectName, code),
   };
 }
 
@@ -1324,8 +1355,9 @@ export function prebuildPreview(
   projectName: string,
 ): Promise<unknown> {
   const previewUrl = `${serverUrl}/api/projects/${encodeURIComponent(projectName)}/preview`;
+  const headers = studioKeyHeaders(currentStudioKey());
   return Promise.resolve()
-    .then(() => fetchApp(new Request(previewUrl)))
+    .then(() => fetchApp(new Request(previewUrl, { headers })))
     .catch(() => undefined);
 }
 
@@ -1334,8 +1366,9 @@ export function foregroundPreviewReadyPayload(
   serverUrl: string,
   projectDir: string,
   pid: number | null,
+  linkCode?: string | null,
 ): PreviewLifecyclePayload {
-  const port = Number(new URL(serverUrl).port);
+  const { hostname, port } = new URL(serverUrl);
   return lifecyclePayload(
     "start",
     previewLifecycleSession({
@@ -1343,8 +1376,10 @@ export function foregroundPreviewReadyPayload(
       mode: "foreground",
       projectName,
       projectDir,
-      port,
+      host: hostname === "localhost" ? undefined : hostname,
+      port: Number(port),
       pid,
+      linkCode,
     }),
   );
 }
@@ -1359,6 +1394,7 @@ function previewLifecycleSession(options: {
   host?: string;
   logPath?: string;
   browserOpened?: boolean;
+  linkCode?: string | null;
 }): PreviewLifecycleSession {
   const host = options.host ?? "127.0.0.1";
   const serverUrl = previewBaseUrl(options.port, host);
@@ -1371,36 +1407,78 @@ function previewLifecycleSession(options: {
     port: options.port,
     pid: options.pid,
     serverUrl,
-    studioUrl: studioDeepLink(serverUrl, options.projectName),
+    studioUrl: studioDeepLink(serverUrl, options.projectName, options.linkCode),
     ready: true,
     ...(options.logPath ? { logPath: options.logPath } : {}),
     ...(options.browserOpened === undefined ? {} : { browserOpened: options.browserOpened }),
   };
 }
 
-function openStudioBrowser(
+type RequestTicket = (request: Request) => Response | Promise<Response>;
+
+const TICKET_SHAPE = /^[0-9a-f]{64}$/;
+
+/** Null when the preview issues no ticket, as one from an older CLI does. */
+async function oneTimeStudioUrl(
+  url: string,
+  projectName: string,
+  requestTicket: RequestTicket,
+): Promise<string | null> {
+  try {
+    const response = await requestTicket(
+      new Request(`${url}${STUDIO_TICKET_PATH}`, {
+        method: "POST",
+        headers: studioKeyHeaders(currentStudioLinkCode()),
+        signal: AbortSignal.timeout(5_000),
+      }),
+    );
+    const { ticket } = (await response.json()) as { ticket?: unknown };
+    if (typeof ticket !== "string" || !TICKET_SHAPE.test(ticket)) return null;
+    return `${url}/?${STUDIO_TICKET_PARAM}=${ticket}#project/${encodeURIComponent(projectName)}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function openStudioBrowser(
   url: string,
   projectName: string,
   projectDir: string,
-  options?: BrowserLaunchOptions,
-): void {
-  if (options?.noOpen) return;
-  openBrowser(studioDeepLink(url, projectName), {
+  options: BrowserLaunchOptions | undefined,
+  requestTicket: RequestTicket | null,
+): Promise<boolean> {
+  if (options?.noOpen) return false;
+  const address = requestTicket
+    ? await oneTimeStudioUrl(url, projectName, requestTicket)
+    : studioDeepLink(url, projectName, null);
+  if (!address) {
+    console.error(
+      c.dim("Could not open the browser for this preview. Open its Studio link instead."),
+    );
+    return false;
+  }
+  openBrowser(address, {
     browserPath: options?.browserPath,
     userDataDir: options?.userDataDir,
     remoteDebuggingPort: options?.remoteDebuggingPort,
     disableGpu: options?.browserNoGpu,
   });
   recordStudioOpened(projectDir);
+  return true;
 }
 
 function printStudioSummary(
   projectName: string,
   serverUrl: string,
   projectDir: string,
-  opts: { details?: string[]; footer?: string; preview?: "background" | "foreground" } = {},
+  opts: {
+    details?: string[];
+    footer?: string;
+    preview?: "background" | "foreground";
+    linkCode?: string | null;
+  } = {},
 ): void {
-  const urls = studioSummaryUrls(projectName, serverUrl);
+  const urls = studioSummaryUrls(projectName, serverUrl, opts.linkCode);
   console.log();
   console.log(`  ${c.dim("Project")}   ${c.accent(terminalText(projectName))}`);
   console.log(`  ${c.dim("Studio")}    ${c.accent(terminalText(urls.studioUrl))}`);
@@ -1486,6 +1564,8 @@ export function waitForStudioChildClose(
   });
 }
 
+const VITE_STUDIO_LINK_CODE = null;
+
 function attachStudioReadyHandler(
   child: StudioChildProcess,
   spinner: ReturnType<typeof clack.spinner>,
@@ -1509,6 +1589,7 @@ function attachStudioReadyHandler(
           url,
           projectDir,
           publicPreviewPid(server?.pid, child.pid ?? null),
+          VITE_STUDIO_LINK_CODE,
         ),
       );
     } else {
@@ -1516,9 +1597,10 @@ function attachStudioReadyHandler(
       printStudioSummary(projectName, url, projectDir, {
         preview: "foreground",
         footer: "Press Ctrl+C to stop",
+        linkCode: VITE_STUDIO_LINK_CODE,
       });
     }
-    openStudioBrowser(url, projectName, projectDir, options);
+    await openStudioBrowser(url, projectName, projectDir, options, null);
     child.stdout.removeListener("data", handleOutput);
     child.stderr.removeListener("data", handleOutput);
   }
@@ -1726,6 +1808,7 @@ export async function runEmbeddedMode(
     autoProxy: options?.autoProxy,
     browserGpuMode: options?.browserGpuMode,
     origin: () => listening,
+    studioKey: currentStudioKey(),
   });
   let result: FindPortResult;
   try {
@@ -1751,11 +1834,11 @@ export async function runEmbeddedMode(
   }
 
   if (result.type === "already-running") {
+    const url = previewBaseUrl(result.port);
     // createStudioServer acquires an fs.watch handle before port discovery.
     // Reuse owns no local server, so release that handle before returning or
     // the otherwise-finished CLI process remains alive indefinitely.
     watcher.close();
-    const url = `http://localhost:${result.port}`;
     if (options?.json) {
       const server = await activeServerOnPort(result.port);
       writeLifecycleJson(
@@ -1777,18 +1860,19 @@ export async function runEmbeddedMode(
         details: ["Reusing existing server. Use --force-new to start a fresh instance."],
       });
     }
-    openStudioBrowser(url, pName, dir, options);
+    await openStudioBrowser(url, pName, dir, options, fetch);
     return;
   }
 
-  const url = `http://localhost:${result.port}`;
   const clearPortRecord = recordPreviewPort(dir, result.port);
+  const bindHost = process.env.HYPERFRAMES_PREVIEW_HOST?.trim();
   listening =
     originForListeningAddress(
       result.server.address(),
       "http",
-      process.env.HYPERFRAMES_PREVIEW_HOST,
-    ) ?? `http://127.0.0.1:${result.port}`;
+      bindHost?.toLowerCase() === "localhost" ? undefined : bindHost,
+    ) ?? previewBaseUrl(result.port);
+  const url = listening;
   if (options?.json) {
     writeLifecycleJson(foregroundPreviewReadyPayload(pName, url, dir, process.pid));
   } else {
@@ -1807,7 +1891,7 @@ export async function runEmbeddedMode(
       footer: "Press Ctrl+C to stop",
     });
   }
-  openStudioBrowser(url, pName, dir, options);
+  await openStudioBrowser(url, pName, dir, options, app.fetch);
   void prebuildPreview(app.fetch, url, pName);
 
   // Block until Ctrl+C. Node would normally exit on SIGINT, but the listening

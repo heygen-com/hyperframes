@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   historyReleaseProof,
+  historyUndoProof,
   newPreviewNonce,
   previewProof,
   previewToken,
@@ -20,6 +21,13 @@ import {
   previewTokenPath,
   provesPreviewOwner,
   sameDigest,
+  STUDIO_KEY_HEADER,
+  STUDIO_LINK_LIFETIME_MS,
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  studioLinkCodeState,
+  withStudioKey,
 } from "./previewProof";
 
 const KNOWN = "a".repeat(64);
@@ -103,6 +111,51 @@ describe("preview proof", () => {
   });
 });
 
+describe("studio key", () => {
+  const token = "e".repeat(64);
+
+  it("is the same for one user's token and different for another's", () => {
+    expect(studioClientKey(token)).toMatch(/^[0-9a-f]{64}$/);
+    expect(studioClientKey(token)).toBe(studioClientKey(token));
+    expect(studioClientKey("f".repeat(64))).not.toBe(studioClientKey(token));
+    expect(studioClientKey(null)).toBeNull();
+    expect(studioKeyHeaders(null)).toEqual({});
+    expect(studioKeyHeaders("k")).toEqual({ [STUDIO_KEY_HEADER]: "k" });
+  });
+
+  it("goes into a link before its fragment", () => {
+    expect(withStudioKey("http://localhost:3002/#project/demo", "k")).toBe(
+      "http://localhost:3002/?hf_key=k#project/demo",
+    );
+    expect(withStudioKey("http://localhost:3002/thumb?t=2", "k")).toBe(
+      "http://localhost:3002/thumb?t=2&hf_key=k",
+    );
+    expect(withStudioKey("http://localhost:3002/", null)).toBe("http://localhost:3002/");
+  });
+});
+
+describe("studio link code", () => {
+  const key = "e".repeat(64);
+  const now = Date.UTC(2026, 11, 16, 12);
+
+  it("holds for an hour, for the key that made it", () => {
+    const code = studioLinkCode(key, now);
+    expect(code).toMatch(/^\d+\.[0-9a-f]{32}$/);
+    expect(code).not.toContain(key);
+    expect(studioLinkCodeState(code, key, now)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + STUDIO_LINK_LIFETIME_MS - 1000)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + STUDIO_LINK_LIFETIME_MS + 1000)).toBe("expired");
+    expect(studioLinkCodeState(code, "f".repeat(64), now)).toBe("invalid");
+  });
+
+  it("refuses a code whose time was moved or that is not one", () => {
+    const [expires, mac] = studioLinkCode(key, now).split(".");
+    expect(studioLinkCodeState(`${Number(expires) + 3600}.${mac}`, key, now)).toBe("invalid");
+    for (const code of [null, "", key, "123.abc", `${expires}.${mac}x`])
+      expect(studioLinkCodeState(code, key, now)).toBe("invalid");
+  });
+});
+
 describe("history release proof", () => {
   const request = { historyId: "h1", holderPid: 7, challenge: "c1" };
   const proof = historyReleaseProof(request, endpoint, KNOWN);
@@ -119,6 +172,10 @@ describe("history release proof", () => {
       expect(sameDigest(other, proof)).toBe(false);
   });
 
+  it("keeps the value the first release carried", () => {
+    expect(proof).toBe("c30a5678b3a4b32713e7373322cb4760bff7810178451dfa49ffd37f6f9b4d29");
+  });
+
   it("is made with a key of its own, not with the token the config proof uses", () => {
     const lines = ["release", "127.0.0.1:3002", 7, "h1", "c1"].join("\n");
     expect(proof).not.toBe(createHmac("sha256", KNOWN).update(lines).digest("hex"));
@@ -129,5 +186,31 @@ describe("history release proof", () => {
     expect(sameDigest(null, proof)).toBe(false);
     expect(sameDigest(proof, undefined)).toBe(false);
     expect(sameDigest(proof, "é".repeat(64))).toBe(false);
+  });
+});
+
+describe("history undo proof", () => {
+  const request = { historyId: "h1", holderPid: 7, entryId: "e1", challenge: "c1" };
+  const proof = historyUndoProof(request, endpoint, KNOWN);
+
+  it("holds for one named step, endpoint and token", () => {
+    expect(sameDigest(historyUndoProof({ ...request }, endpoint, KNOWN), proof)).toBe(true);
+    for (const other of [
+      historyUndoProof({ ...request, entryId: "e2" }, endpoint, KNOWN),
+      historyUndoProof({ ...request, historyId: "h2" }, endpoint, KNOWN),
+      historyUndoProof({ ...request, holderPid: 8 }, endpoint, KNOWN),
+      historyUndoProof({ ...request, challenge: "c2" }, endpoint, KNOWN),
+      historyUndoProof(request, { ...endpoint, port: 3003 }, KNOWN),
+      historyUndoProof(request, endpoint, "b".repeat(64)),
+    ])
+      expect(sameDigest(other, proof)).toBe(false);
+  });
+
+  it("has a value fixed for good", () => {
+    expect(proof).toBe("f5fe92b821794501b4f2720a1a216f7bf148755d23c7e7fcd0dae8d8006a2390");
+  });
+
+  it("never matches a release proof for the same history, holder and challenge", () => {
+    expect(sameDigest(historyReleaseProof(request, endpoint, KNOWN), proof)).toBe(false);
   });
 });

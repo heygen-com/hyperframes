@@ -8,6 +8,7 @@ import { markStudioWriteToken } from "./studioFileVersion";
 import { resolveElementTrack } from "./studioHelpers";
 import { studioApiFetch } from "./studioApiFetch";
 import { serverWhyOf, StudioSaveHttpError } from "./studioSaveDiagnostics";
+import { openStudioEdit } from "./studioPendingEdits";
 
 type ProjectFileWriter = (path: string, content: string, expectedContent?: string) => Promise<void>;
 
@@ -186,34 +187,36 @@ interface RunAtomicCutInput {
 
 /** One coordinator owns request, history registration, safe rollback, and resync. */
 export function runAtomicCutTransaction(input: RunAtomicCutInput): Promise<AtomicCutResult> {
-  const paths = input.intents.map((intent) => intent.path);
-  return serializeStudioFileMutations(input.writeProjectFile, paths, async () => {
-    const result = await requestAtomicCut(input.projectId, input.intents);
-    const snapshots = Object.fromEntries(
-      result.files.map((file) => [file.path, { before: file.before, after: file.after }]),
-    );
-    try {
-      await input.recordEdit({ label: input.label, files: snapshots });
-    } catch (error) {
+  return openStudioEdit((editIds) => {
+    const paths = input.intents.map((intent) => intent.path);
+    return serializeStudioFileMutations(input.writeProjectFile, paths, async () => {
+      const result = await requestAtomicCut(input.projectId, input.intents);
+      const snapshots = Object.fromEntries(
+        result.files.map((file) => [file.path, { before: file.before, after: file.after }]),
+      );
       try {
-        await rollbackUnrecordedCut(result.files, input.writeProjectFile);
-      } catch (rollbackError) {
-        throw new AggregateError([error, rollbackError], "Cut aborted with rollback conflicts");
+        await input.recordEdit({ label: input.label, files: snapshots, editIds });
+      } catch (error) {
+        try {
+          await rollbackUnrecordedCut(result.files, input.writeProjectFile);
+        } catch (rollbackError) {
+          throw new AggregateError([error, rollbackError], "Cut aborted with rollback conflicts");
+        }
+        throw error;
       }
-      throw error;
-    }
 
-    for (const file of result.files) input.observeProjectFileVersion?.(file.path, file.version);
-    let syncFailed = false;
-    try {
-      input.synchronize();
-    } catch {
-      syncFailed = true;
-    }
-    return {
-      splitCount: result.files.reduce((count, file) => count + file.splitCount, 0),
-      skippedSelectors: [...new Set(result.files.flatMap((file) => file.skippedSelectors))],
-      syncFailed,
-    };
+      for (const file of result.files) input.observeProjectFileVersion?.(file.path, file.version);
+      let syncFailed = false;
+      try {
+        input.synchronize();
+      } catch {
+        syncFailed = true;
+      }
+      return {
+        splitCount: result.files.reduce((count, file) => count + file.splitCount, 0),
+        skippedSelectors: [...new Set(result.files.flatMap((file) => file.skippedSelectors))],
+        syncFailed,
+      };
+    });
   });
 }

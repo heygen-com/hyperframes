@@ -35,6 +35,7 @@ import {
   convertTransfer,
   isVideoHiddenBeforeStreamStart,
 } from "@hyperframes/engine";
+import { mediaElementTime, sourceTimeAt, type RateSpec } from "@hyperframes/core";
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
@@ -237,8 +238,10 @@ export interface HdrVideoFrameSource {
   scratch: Buffer;
   /** Set for a video with alpha: its frames are rgba64le, split into this colour and alpha before the blit. */
   alpha?: { colour: Buffer; plane: AlphaPlane };
-  /** The playable range is one source cycle and must wrap at its end. */
-  loop?: boolean;
+  /** A looping clip's source cycle: playback wraps after this many source seconds. */
+  loopSeconds?: number;
+  /** The clip's speed from its extraction start; a clip at normal speed may leave it out. */
+  playbackRate?: RateSpec;
   mediaStart?: number;
   videoStartSeconds?: number;
 }
@@ -259,11 +262,22 @@ export function resolveHdrVideoFrameIndex(
   startTime: number,
   fps: number,
   frameCount: number,
-  loop = false,
+  loopSeconds = 0,
+  playbackRate: RateSpec = 1,
 ): number | null {
-  const frameIndex = Math.round((time - startTime) * fps);
+  const localTime = time - startTime;
+  if (localTime < 0 || (playbackRate === 1 && !loopSeconds)) {
+    return clampFrameIndex(Math.round(localTime * fps), frameCount);
+  }
+  // Wrapped in source time and floored, as the SDR frame lookup does, so both exports show the same frame.
+  const sourceTime = sourceTimeAt(playbackRate, localTime);
+  const shownTime = loopSeconds ? sourceTime % loopSeconds : sourceTime;
+  return clampFrameIndex(Math.floor(mediaElementTime(shownTime) * fps), frameCount);
+}
+
+function clampFrameIndex(frameIndex: number, frameCount: number): number | null {
   if (frameIndex < 0 || frameCount < 1) return null;
-  return loop ? frameIndex % frameCount : Math.min(frameIndex, frameCount - 1);
+  return Math.min(frameIndex, frameCount - 1);
 }
 
 export async function blitHdrVideoLayer(
@@ -296,7 +310,8 @@ export async function blitHdrVideoLayer(
     startTime,
     fps,
     frameSource.frameCount,
-    frameSource.loop,
+    frameSource.loopSeconds,
+    frameSource.playbackRate,
   );
   if (effectiveIndex === null) return;
   const mediaTime = (frameSource.mediaStart ?? 0) + effectiveIndex / fps;
@@ -840,7 +855,16 @@ export async function compositeHdrFrame(
           const frameSource = hdrVideoFrameSources.get(layer.element.id);
           const startTime = hdrVideoStartTimes.get(layer.element.id) ?? 0;
           const localTime = time - startTime;
-          const frameNum = Math.floor(localTime * fps) + 1;
+          const frameIndex =
+            frameSource &&
+            resolveHdrVideoFrameIndex(
+              time,
+              startTime,
+              fps,
+              frameSource.frameCount,
+              frameSource.loopSeconds,
+              frameSource.playbackRate,
+            );
           log.info("[diag] hdr layer blit", {
             frame: debugFrameIndex,
             layerIdx,
@@ -850,7 +874,7 @@ export async function compositeHdrFrame(
             totalNonZero: after,
             startTime,
             localTime: localTime.toFixed(3),
-            hdrFrameNum: frameNum,
+            hdrFrameNum: frameIndex == null ? null : frameIndex + 1,
             dir: frameSource?.dir ?? null,
             frameCount: frameSource?.frameCount ?? null,
           });

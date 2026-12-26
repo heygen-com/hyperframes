@@ -1,4 +1,5 @@
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+import { killWithThisProcess } from "../utils/childReaper.js";
 import { oneProcessOverPipe, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "./captureTimeout.js";
@@ -25,6 +26,7 @@ import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "./navigateForCapture.js";
+import { executableIdentity } from "../utils/executableIdentity.js";
 
 const SHADER_TRANSITIONS_TIMEOUT_MS = 90_000;
 const CAPTURE_SETTLE_MS = 1500;
@@ -140,6 +142,7 @@ export interface OpenSettledCompositionPageOptions {
 interface LaunchedBrowser {
   browser: Browser;
   softwareWebGpu: boolean;
+  chromeBeforeLaunch?: { path: string; identity?: string };
 }
 
 export interface PrelaunchedBrowser {
@@ -357,6 +360,26 @@ export function reportPlayerThatNeverRan(playerScriptAttribute: string): void {
   });
 }
 
+export async function prepareCompositionPage(
+  page: Page,
+  url: string,
+  viewport: NonNullable<ReturnType<Page["viewport"]>>,
+  answer: Parameters<typeof answerPageInProcess>[2] | undefined,
+  options: Pick<OpenSettledCompositionPageOptions, "requestAllowed" | "beforeNavigate"> = {},
+) {
+  await installPageFunctionGuard(page);
+  await page.evaluateOnNewDocument(reportPlayerThatNeverRan, RUNTIME_BOOTSTRAP_ATTR);
+  const { installMediaRenderIdBridge, forcePreservedDrawingBuffer } =
+    await import("@hyperframes/engine");
+  await installMediaRenderIdBridge(page);
+  await page.evaluateOnNewDocument(forcePreservedDrawingBuffer);
+  await page.evaluateOnNewDocument("window.__HF_REPLAY_SKIPPED_FRAMES = true");
+  await page.setViewport(viewport);
+  if (options.requestAllowed) await guardRequests(page, options.requestAllowed, !answer);
+  if (answer) await answerPageInProcess(page, url, answer);
+  await options.beforeNavigate?.(page);
+}
+
 export async function openSettledCompositionPage(
   html: string,
   url: string,
@@ -377,17 +400,7 @@ export async function openSettledCompositionPage(
     options.onBrowser?.(chromeBrowser);
     options.onBrowserReady?.();
     const page = await chromeBrowser.newPage();
-    await installPageFunctionGuard(page);
-    await page.evaluateOnNewDocument(reportPlayerThatNeverRan, RUNTIME_BOOTSTRAP_ATTR);
-    const { installMediaRenderIdBridge, forcePreservedDrawingBuffer } =
-      await import("@hyperframes/engine");
-    await installMediaRenderIdBridge(page);
-    await page.evaluateOnNewDocument(forcePreservedDrawingBuffer);
-    await page.evaluateOnNewDocument("window.__HF_REPLAY_SKIPPED_FRAMES = true");
-    await page.setViewport(viewport);
-    if (options.requestAllowed) await guardRequests(page, options.requestAllowed, !answer);
-    if (answer) await answerPageInProcess(page, url, answer);
-    await options.beforeNavigate?.(page);
+    await prepareCompositionPage(page, url, viewport, answer, options);
     await gotoWhenSent(page, url, pageNavigationTimeoutMs(options.navigationTimeoutMs));
     await assertWebGpuAdapterAvailable(page, requiresWebGpu, softwareWebGpu);
     await options.onLoaded?.(page);
@@ -412,8 +425,10 @@ async function launchCompositionBrowser(
   const requestedGpuMode = options.browserGpuMode ?? resolveCliChromeGpuMode();
   const requiresWebGpu = compositionRequiresWebGpu(html);
   let softwareWebGpu = false;
+  let chromeBeforeLaunch: LaunchedBrowser["chromeBeforeLaunch"];
   const launch = async (executablePath: string): Promise<Browser> => {
     options.signal?.throwIfAborted();
+    chromeBeforeLaunch = { path: executablePath, identity: executableIdentity(executablePath) };
     const resolvedGpuMode = await resolveManagedGpuMode(requestedGpuMode, executablePath, {
       signal: options.signal,
       onBrowser: options.onBrowser,
@@ -464,7 +479,7 @@ async function launchCompositionBrowser(
       );
     }
   }
-  return { browser: chromeBrowser, softwareWebGpu };
+  return { browser: chromeBrowser, softwareWebGpu, chromeBeforeLaunch };
 }
 
 // Serialized into the page; the seek-target cascade must stay one function.
@@ -916,6 +931,7 @@ export async function runFfmpegOnce(
 ): Promise<FfmpegRunResult> {
   return await new Promise((resolvePromise) => {
     const ff = spawn(ffmpegPath, args, { windowsHide: true, cwd: ffmpegCwd() });
+    const release = ff.pid ? killWithThisProcess(ff.pid, false) : undefined;
     let stderr = "";
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -927,6 +943,7 @@ export async function runFfmpegOnce(
       stderr += data.toString();
     });
     ff.on("close", (code) => {
+      release?.();
       clearTimeout(timer);
       resolvePromise({ code, stderr, timedOut });
     });

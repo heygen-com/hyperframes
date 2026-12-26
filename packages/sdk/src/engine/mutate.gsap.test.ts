@@ -1341,3 +1341,16 @@ describe("addWithKeyframes / replaceWithKeyframes — handler self-guards", () =
     expect(right.forward.length).toBeGreaterThan(0);
   });
 });
+
+it("removes tweens targeting nested template content with its wrapper", () => {
+  const parsed = parseMutable(`<div data-composition-id="main" data-hf-id="stage">
+    <div data-hf-id="wrapper">
+      <div data-composition-id="scene"></div>
+      <template id="scene-template"><div data-composition-id="scene" data-hf-id="hf-box"></div></template>
+    </div>
+    <script>${GSAP_SCRIPT}</script>
+  </div>`);
+  const { forward } = applyOp(parsed, { type: "removeElement", target: "wrapper" });
+  expect(forward[0]?.op).toBe("remove");
+  expect(getScript(parsed)).not.toContain("hf-box");
+});

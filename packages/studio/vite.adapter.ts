@@ -117,10 +117,12 @@ export function createViteAdapter(
     historyRoot = DEFAULT_HISTORY_ROOT,
     openHistory = openProjectHistory,
     onResolveProject,
+    followChanges,
   }: {
     historyRoot?: string;
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
+    followChanges?: (onChange: (changedPath: string) => void) => void;
   } = {},
 ) {
   const histories = new Map<string, HeldHistory>();
@@ -133,6 +135,10 @@ export function createViteAdapter(
       );
     return held;
   };
+  followChanges?.((changedPath) => {
+    for (const [projectDir, held] of histories)
+      if (isPathWithin(projectDir, changedPath)) void held.noteChange(changedPath);
+  });
   // Commits any open edit when the dev server stops, so it keeps its label.
   server.httpServer?.on(
     "close",

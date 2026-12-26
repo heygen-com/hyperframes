@@ -12,7 +12,7 @@
 import { HF_AUDIO_FX_ATTR } from "./audioFx.js";
 import { AUDIO_GROUP_RENDER_ID_ATTR, MEDIA_RENDER_ID_ATTR } from "./compiler/mediaRenderIds.js";
 import { HF_AUDIO_AUTOMATION_ATTR } from "./audioAutomation.js";
-import { isAudibleVideoElement } from "./audibleVideo.js";
+import { isAudibleVideoElement } from "./audibleMediaSelector.js";
 
 export const HF_AUDIO_GROUP_TAG = "hf-audio-group";
 export const HF_AUDIO_GROUP_ATTR = "data-audio-group";
@@ -120,6 +120,10 @@ export function isMemberGroupHidden(
   el: Element | null | undefined,
 ): boolean {
   return resolveMemberGroupElement(doc, el)?.hasAttribute("data-hidden") ?? false;
+}
+
+export function isSilencedByHidden(el: Element): boolean {
+  return el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
 }
 
 export function resolveMemberGroupElement(

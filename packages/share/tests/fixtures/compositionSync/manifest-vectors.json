@@ -1,5 +1,5 @@
 {
-  "policy_version": "portable-source-v13",
+  "policy_version": "portable-source-v14",
   "about": "Golden vectors for the composition sync manifest. valid: build the canonical bytes from `manifest`; UTF-8 encoding `canonical` gives those bytes and `manifest_sha256` is their SHA-256. invalid: validating `manifest` fails with `error.code` (and `error.rule` for path-policy rules). limits: with `limits`, the first exceeded limit in the order file_count, file_size, project_size, manifest_size is `limit` (null: admitted). stored: base64 `body` is stored manifest bytes; reading them requires they are already canonical.",
   "valid": [
     {
@@ -731,6 +731,30 @@
       "manifest_sha256": "13e0f81bcb059bbdcf47e6df09e664f3a0aa41403107d3706287892502e58276",
       "file_count": 5,
       "project_bytes": 18
+    },
+    {
+      "name": "render-receipt",
+      "description": "The render receipt travels, with the files it names.",
+      "manifest": {
+        "format_version": 1,
+        "entrypoint": "index.html",
+        "files": [
+          {
+            "path": "index.html",
+            "sha256": "0eb547304658805aad788d320f10bf1f292797b5e6d745a3bf617584da017051",
+            "size": 10
+          },
+          {
+            "path": ".hyperframes/render-receipt.json",
+            "sha256": "7862062df5e6b4385d3b72bc2129e4285125d2f95470d4d96e3d1ffdbb8acd61",
+            "size": 22
+          }
+        ]
+      },
+      "canonical": "{\"entrypoint\":\"index.html\",\"files\":[{\"path\":\".hyperframes/render-receipt.json\",\"sha256\":\"7862062df5e6b4385d3b72bc2129e4285125d2f95470d4d96e3d1ffdbb8acd61\",\"size\":22},{\"path\":\"index.html\",\"sha256\":\"0eb547304658805aad788d320f10bf1f292797b5e6d745a3bf617584da017051\",\"size\":10}],\"format_version\":1}",
+      "manifest_sha256": "d02783bc0f6a9dc16ea33c2313bc6863b4148ed25ccb12fb6da5fd55a638c8fd",
+      "file_count": 2,
+      "project_bytes": 32
     }
   ],
   "invalid": [
@@ -2787,6 +2811,29 @@
       "error": {
         "code": "excluded_path",
         "rule": "known-hyperframes-state"
+      }
+    },
+    {
+      "name": "render-receipt-look-alike",
+      "manifest": {
+        "format_version": 1,
+        "entrypoint": "index.html",
+        "files": [
+          {
+            "path": "index.html",
+            "sha256": "0eb547304658805aad788d320f10bf1f292797b5e6d745a3bf617584da017051",
+            "size": 10
+          },
+          {
+            "path": ".hyperframes/render-receipt.json.bak",
+            "sha256": "7862062df5e6b4385d3b72bc2129e4285125d2f95470d4d96e3d1ffdbb8acd61",
+            "size": 22
+          }
+        ]
+      },
+      "error": {
+        "code": "excluded_path",
+        "rule": "unknown-hyperframes-state"
       }
     },
     {
