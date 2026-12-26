@@ -66,6 +66,8 @@ export type HyperframeLinterOptions = {
    */
   distributed?: boolean;
   projectFontFamilies?: string[];
+  /** Only page scripts see the combined document. Scene scripts use a scoped document. */
+  sceneHtml?: ReadonlyMap<string, string>;
   /** Who is running the lint: Studio raises the structure rules to errors, the CLI keeps them warnings. */
   host?: "studio" | "cli";
 };

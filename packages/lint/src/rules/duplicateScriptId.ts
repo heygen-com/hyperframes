@@ -1,6 +1,6 @@
 import type { CallExpression } from "acorn";
 import { simple } from "acorn-walk";
-import type { HyperframeLintFinding, LintContext } from "../context";
+import { buildLintContext, type HyperframeLintFinding, type LintContext } from "../context";
 import {
   blankInlinedLibraries,
   executableScriptType,
@@ -30,16 +30,72 @@ function singleTargetId(node: CallExpression): string | undefined {
   if (method === "querySelector") return SIMPLE_ID.exec(arg.value.trim())?.[1];
 }
 
-function documentIds(tags: LintContext["tags"]) {
+// Match compositionAssembly's host selection and nesting limit on the flat tag stream.
+const MAX_SUB_COMPOSITION_DEPTH = 20;
+
+function mountSource(tag: LintContext["tags"][number], drawing: LintContext["tags"]) {
+  while ((drawing.at(-1)?.endIndex ?? Infinity) <= tag.index) drawing.pop();
+  if (["svg", "foreignobject"].includes(tag.name)) drawing.push(tag);
+  const metadata =
+    tag.name !== "div" && (tag.name === "foreignobject" || drawing.at(-1)?.name === "svg");
+  return metadata ? undefined : readDecodedAttr(tag.raw, "data-composition-src")?.trim();
+}
+
+function* liveTags(tags: LintContext["tags"]) {
+  let inertEnd = -1;
+  const drawing: LintContext["tags"] = [];
+  for (const tag of tags) {
+    if (tag.index < inertEnd) continue;
+    if (["template", "noscript", "iframe"].includes(tag.name)) {
+      inertEnd = tag.closeIndex ?? Infinity;
+      yield { tag };
+      continue;
+    }
+    const src = mountSource(tag, drawing);
+    yield { tag, src };
+  }
+}
+
+function sceneTags(html: string) {
+  const { tags, rootTag } = buildLintContext(html);
+  if (!rootTag) return tags;
+  // Flattening moves the scene root's own id to data-hf-authored-id.
+  return tags.filter(
+    (tag) => tag.index > rootTag.index && tag.index < (rootTag.closeIndex ?? Infinity),
+  );
+}
+
+function mountedHtml(src: string, ancestry: string[], scenes?: ReadonlyMap<string, string>) {
+  if (ancestry.length >= MAX_SUB_COMPOSITION_DEPTH || ancestry.includes(src)) return;
+  return scenes?.get(src);
+}
+
+function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, string>) {
+  const queue = [{ group: tags, ancestry: [] as string[] }];
+  const visits = new Map<string, number>();
+  for (const { group, ancestry } of queue) {
+    let replacedEnd = -1;
+    for (const { tag, src } of liveTags(group)) {
+      if (tag.index < replacedEnd) continue;
+      yield { tag, local: group === tags };
+      const html = src && mountedHtml(src, ancestry, scenes);
+      if (!html) continue;
+      replacedEnd = tag.closeIndex ?? tag.index;
+      // A second mount can introduce duplicates. Further copies cannot add more.
+      const count = visits.get(html) ?? 0;
+      if (count >= 2) continue;
+      visits.set(html, count + 1);
+      queue.push({ group: sceneTags(html), ancestry: [...ancestry, src] });
+    }
+  }
+}
+
+function documentIds(tags: LintContext["tags"], scenes?: ReadonlyMap<string, string>) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   const liveScripts = new Set<number>();
-  let inertEnd = -1;
-  for (const tag of tags) {
-    if (tag.index < inertEnd) continue;
-    if (["template", "noscript", "iframe"].includes(tag.name))
-      inertEnd = tag.closeIndex ?? Infinity;
-    if (tag.name === "script" && executableScriptType(readDecodedAttr(tag.raw, "type"))) {
+  for (const { tag, local } of mountedTags(tags, scenes)) {
+    if (local && tag.name === "script" && executableScriptType(readDecodedAttr(tag.raw, "type"))) {
       liveScripts.add(tag.index);
     }
     const id = readDecodedAttr(tag.raw, "id");
@@ -51,10 +107,15 @@ function documentIds(tags: LintContext["tags"]) {
   return { duplicates, liveScripts };
 }
 
-export function duplicateScriptId({ tags, scripts, locate }: LintContext): HyperframeLintFinding[] {
+export function duplicateScriptId({
+  tags,
+  scripts,
+  locate,
+  options,
+}: LintContext): HyperframeLintFinding[] {
   const candidates = scripts.filter(({ content }) => /getElementById|querySelector/.test(content));
   if (!candidates.length) return [];
-  const { duplicates, liveScripts } = documentIds(tags);
+  const { duplicates, liveScripts } = documentIds(tags, options.sceneHtml);
   const findings: HyperframeLintFinding[] = [];
   for (const script of candidates) {
     if (!duplicates.size) break;
