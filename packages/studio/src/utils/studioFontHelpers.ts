@@ -1,5 +1,9 @@
 import { googleFontStylesheetUrl } from "../components/editor/fontCatalog";
-import { importedFontFaceCss, type ImportedFontAsset } from "../components/editor/fontAssets";
+import {
+  importedFontFaceCss,
+  primaryFontFamilyValue,
+  type ImportedFontAsset,
+} from "../components/editor/fontAssets";
 import { toRelativeProjectAssetPath } from "./studioHelpers";
 
 const GENERIC_FONT_FAMILIES = new Set([
@@ -22,23 +26,8 @@ const GENERIC_FONT_FAMILIES = new Set([
   "fangsong",
 ]);
 
-function primaryFontFamilyFromCss(value: string): string {
-  const first = value.split(",")[0] ?? "";
-  return first.trim().replace(/^["']|["']$/g, "");
-}
-
-export function primaryFontFamilyValue(value: string): string {
-  return (
-    value
-      .split(",")[0]
-      ?.trim()
-      .replace(/^["']|["']$/g, "")
-      .trim() ?? ""
-  );
-}
-
 export function injectPreviewGoogleFont(doc: Document, fontFamilyValue: string): void {
-  const family = primaryFontFamilyFromCss(fontFamilyValue);
+  const family = primaryFontFamilyValue(fontFamilyValue);
   if (!family || GENERIC_FONT_FAMILIES.has(family.toLowerCase())) return;
 
   const id = `studio-preview-google-font-${family.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;

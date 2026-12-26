@@ -4,7 +4,12 @@ import {
   POPULAR_GOOGLE_FONT_FAMILIES,
   renderAliasFor,
 } from "./fontCatalog";
-import { fontFamilyFromAssetPath, importedFontFaceCss, type ImportedFontAsset } from "./fontAssets";
+import {
+  fontFamilyFromAssetPath,
+  importedFontFaceCss,
+  primaryFontFamilyValue,
+  type ImportedFontAsset,
+} from "./fontAssets";
 import {
   DEFAULT_FONT_FAMILIES,
   FIELD,
@@ -26,34 +31,6 @@ import { isImeComposing } from "../../utils/imeComposition";
 /* ------------------------------------------------------------------ */
 /*  Font helper functions                                              */
 /* ------------------------------------------------------------------ */
-
-function splitFontFamilies(value: string): string[] {
-  const families: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  for (const char of value) {
-    if ((char === '"' || char === "'") && !quote) {
-      quote = char;
-      continue;
-    }
-    if (char === quote) {
-      quote = null;
-      continue;
-    }
-    if (char === "," && !quote) {
-      if (current.trim()) families.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-  if (current.trim()) families.push(current.trim());
-  return families.map((f) => f.replace(/^["']|["']$/g, "").trim()).filter(Boolean);
-}
-
-function primaryFontFamily(value: string): string {
-  return splitFontFamilies(value)[0] ?? "inherit";
-}
 
 function quoteFontFamily(family: string): string {
   const trimmed = family.trim();
@@ -196,7 +173,7 @@ export function FontFamilyField({
   onCommit: (nextValue: string) => void;
 }) {
   const track = useTrackDesignInput();
-  const currentFamily = primaryFontFamily(value);
+  const currentFamily = primaryFontFamilyValue(value) || "inherit";
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const fontInputRef = useRef<HTMLInputElement | null>(null);
