@@ -63,8 +63,20 @@ describe("inspectHdrAutoPromotion", () => {
       const dir = mkdtempSync(join(tmpdir(), "hf-graded-video-"));
       try {
         writeFileSync(join(dir, "bad.mp4"), "incomplete");
+        writeFileSync(join(dir, "notes.asc"), "This is text.\n");
+        // PNG signature and 1x1 IHDR only.
+        writeFileSync(
+          join(dir, "cut.png"),
+          Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex"),
+        );
         const media = bundledMedia(
-          ["bad.mp4?first", "./bad.mp4#again", "https://example.com/movie.mp4"],
+          [
+            "bad.mp4?first",
+            "./bad.mp4#again",
+            "notes.asc",
+            "cut.png",
+            "https://example.com/movie.mp4",
+          ],
           [],
         );
         const unreadable: string[] = [];
@@ -73,9 +85,9 @@ describe("inspectHdrAutoPromotion", () => {
           { ...PROJECT, dir },
           { ...media, images: [{ src: "look.png", graded: true }] },
           extract,
-          unreadable,
+          { unreadable, unchecked: [] },
         );
-        expect(unreadable).toEqual(["bad.mp4"]);
+        expect(unreadable).toEqual(["bad.mp4", "notes.asc", "cut.png"]);
         expect(promotion).toBeNull();
         expect(extract).not.toHaveBeenCalled();
       } finally {
@@ -104,7 +116,7 @@ describe("inspectHdrAutoPromotion", () => {
           { ...PROJECT, dir },
           bundledMedia(["text.srt", "tone.wav"], []),
           undefined,
-          unreadable,
+          { unreadable, unchecked: [] },
         );
         expect(unreadable).toEqual(["text.srt"]);
       } finally {

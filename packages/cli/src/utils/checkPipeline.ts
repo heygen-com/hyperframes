@@ -2845,12 +2845,12 @@ async function inspectProjectMediaIn(
 ): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   const media = (dependencies.collectMedia ?? collectMedia)(project);
   let hdr: CheckReport["hdr"];
-  const unreadable: string[] = [];
+  const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
   try {
     const found = await media;
     const promotion = dependencies.inspectHdrAutoPromotion
       ? dependencies.inspectHdrAutoPromotion(project, found)
-      : inspectHdrAutoPromotion(project, found, undefined, unreadable);
+      : inspectHdrAutoPromotion(project, found, undefined, inspection);
     const remote = remoteMediaNotInspected(found);
     hdr = {
       autoPromotion: await promotion,
@@ -2863,7 +2863,7 @@ async function inspectProjectMediaIn(
   const audio = media
     .then((found) => (dependencies.inspectAudio ?? inspectAudio)(project, found))
     .catch((error: unknown) => audioCheckFailure(project, error));
-  const videos = unreadable.map((file) =>
+  const videos = inspection.unreadable.map((file) =>
     findingAtRoot(
       "video_source_unreadable",
       "error",
@@ -2871,6 +2871,16 @@ async function inspectProjectMediaIn(
       relative(project.dir, project.indexPath),
     ),
   );
+  for (const file of inspection.unchecked) {
+    videos.push(
+      findingAtRoot(
+        "video_source_unchecked",
+        "info",
+        `Could not check the video file ${file} with ffprobe.`,
+        relative(project.dir, project.indexPath),
+      ),
+    );
+  }
   return { hdr, audio, videos };
 }
 

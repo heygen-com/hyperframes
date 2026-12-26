@@ -18,7 +18,7 @@ import { openSettledCompositionPage } from "../capture/captureCompositionFrame.j
 import { createPageDriver } from "./checkBrowser.js";
 import { framePixels } from "./framePixels.js";
 import { holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
-import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
+import { checkExitCode, DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 
 const ffmpeg = findFFmpeg();
@@ -134,17 +134,17 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", probe);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
-        const unreadable: string[] = [];
+        const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
         const pending = inspectHdrAutoPromotion(
           { dir, name: "valid", indexPath: join(dir, "index.html") },
           { videos: [{ src: video, hasAudio: false }], images: [] },
           undefined,
-          unreadable,
+          inspection,
         );
         await vi.waitFor(() => expect(existsSync(probe + ".started")).toBe(true));
         await vi.advanceTimersByTimeAsync(30_000);
         await pending;
-        expect(unreadable).toEqual([]);
+        expect(inspection).toEqual({ unreadable: [], unchecked: [video] });
       } finally {
         vi.useRealTimers();
         vi.unstubAllEnvs();
@@ -161,18 +161,49 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       try {
         const video = "valid-copy.mp4";
         copyFileSync(join(dir, "clip.mp4"), join(dir, video));
-        const unreadable: string[] = [];
+        const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
         await inspectHdrAutoPromotion(
           { dir, name: "valid", indexPath: join(dir, "index.html") },
           { videos: [{ src: video, hasAudio: false }], images: [] },
           undefined,
-          unreadable,
+          inspection,
         );
-        expect(unreadable).toEqual([]);
+        expect(inspection).toEqual({ unreadable: [], unchecked: [video] });
       } finally {
         vi.unstubAllEnvs();
       }
     },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    ["abort", "ulimit -c 0; kill -ABRT $$"],
+    ["missing", "echo 'dyld: Library not loaded' >&2; exit 127"],
+    ["loader", "echo 'error while loading shared libraries' >&2; exit 1"],
+  ])(
+    "keeps a complete clip inconclusive on ffprobe launch failure (%s)",
+    async (name, command) => {
+      const probe = join(dir, name);
+      writeFileSync(probe, `#!/bin/sh\n${command}\n`, { mode: 0o700 });
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", probe);
+      try {
+        const html = film('id="clip"').replace(/<h1.*<\/h1>/, "");
+        const report = await checked(name, html, { "clip.mp4": join(dir, "clip.mp4") });
+        expect(report.runtime.findings).not.toContainEqual(
+          expect.objectContaining({ code: "video_source_unreadable" }),
+        );
+        expect(report.runtime.findings).toContainEqual(
+          expect.objectContaining({
+            code: "video_source_unchecked",
+            severity: "info",
+            message: expect.stringContaining("clip.mp4"),
+          }),
+        );
+        expect(checkExitCode(report)).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+    120_000,
   );
 
   it("fails check and names a video missing its MP4 index", async () => {
@@ -189,7 +220,7 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       message: expect.stringContaining("clip.mp4"),
     });
     expect(unread[0]!.message).not.toContain(dir);
-    expect(report.ok).toBe(false);
+    expect(checkExitCode(report)).toBe(1);
   }, 120_000);
 
   // fails without the fix: each look at the file added two warnings, all at 0 s, naming this computer's folders.

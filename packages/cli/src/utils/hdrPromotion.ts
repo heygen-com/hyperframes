@@ -2,41 +2,46 @@ import { existsSync } from "node:fs";
 import { relative } from "node:path";
 import {
   extractMediaMetadata,
-  FfprobeDeadlineError,
-  FfprobeInterruptedError,
+  FfprobeInvalidDataError,
+  isStructurallyIncompletePngError,
+  NotMediaPayloadError,
   probeMediaProfile,
   findHdrAutoPromotion,
   gradingKeepsSdr,
   sanitizeHdrAutoPromotionAsset,
   type HdrAutoPromotion,
 } from "@hyperframes/engine";
-import { findFFprobe } from "../browser/ffmpeg.js";
 import { loadProducer } from "./producer.js";
 import type { ProjectDir } from "./project.js";
 import { isRemoteMediaSrc, mediaPath, type ProjectMedia } from "./projectMedia.js";
 
 type ExtractMetadata = typeof extractMediaMetadata;
 
-function failedToProbe(error: unknown): boolean {
-  return (
-    error instanceof FfprobeDeadlineError ||
-    error instanceof FfprobeInterruptedError ||
-    (error instanceof Error && "syscall" in error && String(error.syscall).startsWith("spawn")) ||
-    !findFFprobe()
-  );
-}
+type VideoInspection = { unreadable: string[]; unchecked: string[] };
 
-async function movingVideo(path: string, dir: string, unreadable: string[]): Promise<boolean> {
+async function movingVideo(
+  path: string,
+  dir: string,
+  inspection: VideoInspection,
+): Promise<boolean> {
   let profile;
   try {
     profile = await probeMediaProfile(path);
   } catch (error) {
-    if (!failedToProbe(error) && existsSync(path)) unreadable.push(relative(dir, path));
+    if (existsSync(path)) {
+      const rejected =
+        error instanceof FfprobeInvalidDataError ||
+        error instanceof NotMediaPayloadError ||
+        isStructurallyIncompletePngError(error);
+      const files = rejected ? inspection.unreadable : inspection.unchecked;
+      files.push(relative(dir, path));
+    }
     return false;
   }
   if (profile.visualKind === "moving") return true;
   const { mediaProfileMatchesElementType } = await loadProducer();
-  if (!mediaProfileMatchesElementType("video", profile)) unreadable.push(relative(dir, path));
+  if (!mediaProfileMatchesElementType("video", profile))
+    inspection.unreadable.push(relative(dir, path));
   return false;
 }
 
@@ -44,10 +49,10 @@ export async function inspectHdrAutoPromotion(
   project: ProjectDir,
   media: Pick<ProjectMedia, "videos" | "images">,
   extractMetadata: ExtractMetadata = extractMediaMetadata,
-  unreadableVideos?: string[],
+  inspection?: VideoInspection,
 ): Promise<HdrAutoPromotion | null> {
   const graded = gradingKeepsSdr("auto", media);
-  if (graded && !unreadableVideos) return null;
+  if (graded && !inspection) return null;
   const seen = new Set<string>();
   const assets: Array<{
     asset: string;
@@ -58,11 +63,7 @@ export async function inspectHdrAutoPromotion(
     const path = mediaPath(src, project.dir);
     if (path === null || seen.has(path)) continue;
     seen.add(path);
-    if (
-      unreadableVideos &&
-      "hasAudio" in source &&
-      !(await movingVideo(path, project.dir, unreadableVideos))
-    )
+    if (inspection && "hasAudio" in source && !(await movingVideo(path, project.dir, inspection)))
       continue;
     if (graded) continue;
     try {

@@ -52,7 +52,16 @@ import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
-export class FfprobeDeadlineError extends Error {}
+export class FfprobeInvalidDataError extends Error {}
+
+// FFmpeg's AVERROR_INVALIDDATA. Other -show_error codes include machine errors such as EACCES.
+function rejectedInput(stdout: string): boolean {
+  try {
+    return JSON.parse(stdout)?.error?.code === -1094995529;
+  } catch {
+    return false;
+  }
+}
 
 const FFPROBE_DEADLINE_MS = 30_000;
 /** For a linked file once others failed for as long as they may, so many silent ones do not add up. */
@@ -309,7 +318,8 @@ async function spawnFfprobe(
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
     const message = `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`;
-    if (outcome.reason === "deadline") throw new FfprobeDeadlineError(message);
+    if (outcome.reason === "exit" && outcome.exitCode === 1 && rejectedInput(stdout))
+      throw new FfprobeInvalidDataError(message);
     throw new Error(message);
   }
   return stdout;
@@ -685,7 +695,7 @@ function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | u
 /** The ffprobe JSON `probeMediaOutput` works from; a declared URL's stored copy is read in place of probing it. */
 export function readProbeJson(filePath: string, signal?: AbortSignal): Promise<string> {
   const pending = readStoredFacts(filePath);
-  if (!pending) return runFfprobe(filePath, PROBE_JSON_ARGS, signal);
+  if (!pending) return runFfprobe(filePath, [...PROBE_JSON_ARGS, "-show_error"], signal);
   return pending.then((stored) =>
     stored ? JSON.stringify(stored.ffprobe) : runFfprobe(filePath, PROBE_JSON_ARGS, signal),
   );
