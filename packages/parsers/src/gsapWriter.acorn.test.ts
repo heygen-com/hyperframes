@@ -921,4 +921,42 @@ window.__timelines["t"] = tl;`;
     expect(vars.easeEach).toBeUndefined();
     expect((vars.keyframes as Record<string, unknown>).easeEach).toBe("power2.out");
   });
+
+  it("preserves motionPath in compact objects and drops trailing commas when emptying an object", () => {
+    const compact = `const base = { duration: 1 };
+var tl = gsap.timeline({ paused: true });
+tl.fromTo("#a",{x:0,y:0},{x:100,...base,y:50},0);
+window.__timelines["t"] = tl;`;
+    const compactId = parseGsapScriptAcorn(compact).animations[0]!.id;
+    const compactOut = setArcPathInScript(compact, compactId, {
+      enabled: true,
+      segments: [{ curviness: 1 }],
+      autoRotate: false,
+    });
+    const compactVars = runSpreadScript(compactOut).fromToCalls[0]![2] as Record<string, unknown>;
+    expect(compactVars.duration).toBe(1);
+    expect(compactVars.motionPath).toBeDefined();
+    expect(compactVars.x).toBeUndefined();
+    expect(compactVars.y).toBeUndefined();
+
+    const soleTrailing = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", {x:10,}, 0);
+window.__timelines["t"] = tl;`;
+    const soleId = parseGsapScriptAcorn(soleTrailing).animations[0]!.id;
+    const soleOut = removePropertyFromAnimation(soleTrailing, soleId, "x");
+    expect(runSpreadScript(soleOut).toCalls[0]![1]).toEqual({});
+
+    const kfTrailing = `var tl = gsap.timeline({ paused: true });
+tl.to("#a", { keyframes: { "0%": { x: 0, y: 0, }, "100%": { x: 100, y: 50, } } }, 0);
+window.__timelines["t"] = tl;`;
+    const kfId = parseGsapScriptAcorn(kfTrailing).animations[0]!.id;
+    const kfOut = setArcPathInScript(kfTrailing, kfId, {
+      enabled: true,
+      segments: [{ curviness: 1 }],
+      autoRotate: false,
+    });
+    const kfVars = runSpreadScript(kfOut).toCalls[0]![1] as Record<string, unknown>;
+    expect(kfVars.motionPath).toBeDefined();
+    expect(kfVars.keyframes).toEqual({ "0%": {}, "100%": {} });
+  });
 });

@@ -184,6 +184,16 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
+function trailingCommaEnd(source: string, from: number): number {
+  for (const tok of tokenizer(source.slice(from), {
+    ecmaVersion: "latest",
+    sourceType: "script",
+  })) {
+    return tok.type === tokTypes.comma ? from + tok.end : from;
+  }
+  return from;
+}
+
 /**
  * Remove a property from a properties/elements array, handling its comma.
  * `allProps` must be the full list in source order (including SpreadElement)
@@ -193,7 +203,7 @@ function removeProp(ms: MagicString, propNode: Node, allProps: Node[]): void {
   const idx = allProps.indexOf(propNode);
   if (idx === -1) return;
   if (allProps.length === 1) {
-    ms.remove(propNode.start, propNode.end);
+    ms.remove(propNode.start, trailingCommaEnd(ms.original, propNode.end));
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
     ms.remove(allProps[0].start, allProps[1].start);
@@ -2546,17 +2556,18 @@ function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): vo
     }
     const blockStart = i;
     while (i < allProps.length && marked[i]) i++;
-    ms.remove(...blockRemoveRange(allProps, blockStart, i));
+    ms.remove(...blockRemoveRange(ms.original, allProps, blockStart, i));
   }
 }
 
 function blockRemoveRange(
+  source: string,
   allProps: Node[],
   blockStart: number,
   blockEnd: number,
 ): [number, number] {
   if (blockStart === 0 && blockEnd === allProps.length)
-    return [allProps[0].start, allProps[allProps.length - 1].end];
+    return [allProps[0].start, trailingCommaEnd(source, allProps[allProps.length - 1].end)];
   if (blockStart === 0) return [allProps[0].start, allProps[blockEnd].start];
   return [allProps[blockStart - 1].end, allProps[blockEnd - 1].end];
 }
@@ -2641,11 +2652,8 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Insert motionPath right after the opening `{` (appendRight at start+1) so the
-  // insertion point can never coincide with the end boundary of the x/y removal
-  // range. upsertProp would appendLeft at `end - 1`, which collides with a
-  // remove-range that ends at the same offset when x/y are the only props —
-  // MagicString then discards the append and the output loses everything.
+  // Attach motionPath to the opening `{` (appendLeft at start+1) so it stays
+  // outside any removal range starting right after `{` in compact objects like `{x:100,...}`.
   const allProps: Node[] = vars.properties ?? [];
   const survivesRemoval = allProps.some((p: Node) => {
     if (!isObjectProperty(p)) return true;
@@ -2653,7 +2661,7 @@ function enableArcPath(
     return k !== "x" && k !== "y";
   });
   const sep = survivesRemoval ? ", " : "";
-  ms.appendRight(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
+  ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
   removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
   return true;
