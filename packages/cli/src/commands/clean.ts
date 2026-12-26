@@ -1,5 +1,5 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { renderWorkRoot } from "@hyperframes/core/cache-dir";
@@ -242,6 +242,12 @@ function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void
   });
 }
 
+function sweepExtractCacheWindowsKeptUpTo01074(sweep: Sweep, temp: string): void {
+  const dir = defaultExtractCacheDir(temp);
+  const isRealFolder = lstatSync(dir, { throwIfNoEntry: false })?.isDirectory();
+  if (process.platform === "win32" && isRealFolder) sweepExtractCache(sweep, dir);
+}
+
 /** What HyperFrames left in the project, or machine-wide with `global`, that nothing running uses. */
 export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult> {
   const historyRoot = options.historyRoot ?? DEFAULT_HISTORY_ROOT;
@@ -301,9 +307,7 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
   });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
   await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
-  const whereWindowsRendersKeptItUpTo01074 =
-    process.platform === "win32" ? defaultExtractCacheDir(temp) : undefined;
-  await attempt(sweep, () => sweepExtractCache(sweep, whereWindowsRendersKeptItUpTo01074));
+  await attempt(sweep, () => sweepExtractCacheWindowsKeptUpTo01074(sweep, temp));
   return sweep.result;
 }
 
