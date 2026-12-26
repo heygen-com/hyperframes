@@ -454,8 +454,7 @@ async function keepsDest(
   return false;
 }
 
-/** A report that throws says nothing about the line: the file is fetched whole, then the caller hears of it. */
-function withSafeReports(options: DownloadOptions) {
+function finishDespiteFailedReports(options: DownloadOptions) {
   const { onProgress } = options;
   const failures: unknown[] = [];
   const report: DownloadOptions["onProgress"] = (received, total) => {
@@ -478,7 +477,7 @@ export async function downloadFile(
   dest: string,
   requested: DownloadOptions = {},
 ): Promise<void> {
-  const { failures, options } = withSafeReports(requested);
+  const { failures, options } = finishDespiteFailedReports(requested);
   const lock = `${dest}.lock`;
   const { owner, waited } = await acquireLock(lock, options.signal);
   try {
