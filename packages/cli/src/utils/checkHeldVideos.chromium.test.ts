@@ -121,6 +121,38 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
   }, 120_000);
 
   it.skipIf(process.platform === "win32")(
+    "does not blame a complete clip when ffprobe reaches its deadline",
+    async () => {
+      const probe = join(dir, "slow-probe");
+      writeFileSync(
+        probe,
+        '#!/bin/sh\n[ "$1" = "-v" ] || exit 1\nmkfifo "$0.started" && exec cat "$0.started"\n',
+        { mode: 0o700 },
+      );
+      const video = "slow-copy.mp4";
+      copyFileSync(join(dir, "clip.mp4"), join(dir, video));
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", probe);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const unreadable: string[] = [];
+        const pending = inspectHdrAutoPromotion(
+          { dir, name: "valid", indexPath: join(dir, "index.html") },
+          { videos: [{ src: video, hasAudio: false }], images: [] },
+          undefined,
+          unreadable,
+        );
+        await vi.waitFor(() => expect(existsSync(probe + ".started")).toBe(true));
+        await vi.advanceTimersByTimeAsync(30_000);
+        await pending;
+        expect(unreadable).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "does not blame the clip when ffprobe cannot start",
     async () => {
       const nonExecutable = join(dir, "unavailable");

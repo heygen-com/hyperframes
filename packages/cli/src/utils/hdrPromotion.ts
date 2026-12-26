@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { relative } from "node:path";
 import {
   extractMediaMetadata,
+  FfprobeDeadlineError,
   FfprobeInterruptedError,
   probeMediaProfile,
   findHdrAutoPromotion,
@@ -18,6 +19,7 @@ type ExtractMetadata = typeof extractMediaMetadata;
 
 function failedToProbe(error: unknown): boolean {
   return (
+    error instanceof FfprobeDeadlineError ||
     error instanceof FfprobeInterruptedError ||
     (error instanceof Error && "syscall" in error && String(error.syscall).startsWith("spawn")) ||
     !findFFprobe()

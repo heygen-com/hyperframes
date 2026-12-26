@@ -52,6 +52,8 @@ import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
+export class FfprobeDeadlineError extends Error {}
+
 const FFPROBE_DEADLINE_MS = 30_000;
 /** For a linked file once others failed for as long as they may, so many silent ones do not add up. */
 const LAST_TRY_DEADLINE_MS = 1_000;
@@ -306,9 +308,9 @@ async function spawnFfprobe(
   if (!succeeded) {
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
-    throw new Error(
-      `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`,
-    );
+    const message = `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`;
+    if (outcome.reason === "deadline") throw new FfprobeDeadlineError(message);
+    throw new Error(message);
   }
   return stdout;
 }

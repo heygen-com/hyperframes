@@ -477,6 +477,7 @@ export {
   PROBE_FACTS_VERSION,
   buildProbeFactsText,
   probeMediaProfile,
+  FfprobeDeadlineError,
   isStructurallyIncompletePngError,
   runFfprobe,
   analyzeKeyframeIntervals,
