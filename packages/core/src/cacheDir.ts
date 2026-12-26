@@ -99,8 +99,7 @@ const folderAt = (path: string) => {
   }
 };
 
-/** Tried, not asked: on Windows accessSync says nothing about who may write there. */
-const canWorkIn = (folder: string) => {
+const canWriteByTrying = (folder: string) => {
   const trial = join(folder, `trial-${process.pid}`);
   try {
     mkdirSync(trial, { recursive: true });
@@ -120,7 +119,7 @@ export function renderWorkRoot(
   const used = folderAt(temp);
   const isWindowsOwn = compareFiles(used, folderAt(join(localAppData, "Temp"))) === "same";
   const work = join(localAppData, "hyperframes", "work");
-  return isWindowsOwn && canWorkIn(work) && folderAt(work)?.dev === used?.dev ? work : temp;
+  return isWindowsOwn && canWriteByTrying(work) && folderAt(work)?.dev === used?.dev ? work : temp;
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {
