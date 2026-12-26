@@ -874,7 +874,7 @@ export function applySplit(
   const timed = plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy;
   retime(plan, timed);
   el.after(copy);
-  assignHfIds(idScopeOf(el));
+  assignHfIds(idScopeOf(el), document);
   const names = { ids, hfIds: hfIdNames(pairs) };
   const startsAt = roundMs(plan.splitTime - plan.start);
   copyRules(document, names, { copy, timed, startsAt }, rewritten);

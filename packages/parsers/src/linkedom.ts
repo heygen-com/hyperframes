@@ -363,6 +363,20 @@ function addMissingTags(html: Element, head: Element, body: Element): void {
   if (!body.parentNode) head.after(body);
 }
 
+export const isEmptyTag = (element: Element | null, name: string): element is Element =>
+  element?.localName === name &&
+  !element.firstChild &&
+  element.getAttributeNames().every((attribute) => attribute === "data-hf-id");
+
+function dropEmptyPairOfAnEarlierSave(root: Element): void {
+  for (const body of childrenNamed(root, "body")) {
+    const head = body.previousElementSibling;
+    if (!isEmptyTag(body, "body") || !isEmptyTag(head, "head")) continue;
+    head.remove();
+    body.remove();
+  }
+}
+
 /** linkedom takes <head> only as the page's first element and <body> only right after it. Otherwise reading
  * document.body puts an empty pair inside whatever stands first, often the composition root, and a save keeps it. */
 function settleHeadAndBody(document: Document): void {
@@ -387,6 +401,11 @@ function settleHeadAndBody(document: Document): void {
 
 function readAsBrowser(document: Document, html: string): void {
   settleHeadAndBody(document);
+  if (/<body[^<>]*><\/body/i.test(html))
+    for (const root of document.querySelectorAll(
+      "[data-composition-id]:not(html), html:root > head > template, html:root > body > template",
+    ))
+      dropEmptyPairOfAnEarlierSave(root);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();
   readForeignText(document, html);

@@ -126,10 +126,22 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
     expect(probed).toEqual([join(dir, "talk.mp4")]);
   });
 
+  it.each(["mp3", "aac", "ogg"])("rejects an error page saved as .%s", async (extension) => {
+    const src = `music.${extension}`;
+    writeFileSync(join(dir, src), "<html>404</html>");
+    const findings = await inspectAudio(dir, "index.html", media([clip(src)]));
+    expect(findings).toMatchObject([{ code: "audio_source_unreadable", severity: "error" }]);
+  });
+
   it("errors on a source the render cannot read as audio", async () => {
-    const [finding] = await inspectAudio(dir, "index.html", media([clip("notes.wav")]));
+    const [finding] = await inspectAudio(
+      dir,
+      "index.html",
+      media([clip("notes.wav?take=2#cut", { id: "notes-wav" })]),
+    );
     expect(finding).toMatchObject({
       code: "audio_source_unreadable",
+      message: expect.stringContaining("notes.wav cannot be read"),
       severity: "error",
       selector: "#notes-wav",
       time: 0,

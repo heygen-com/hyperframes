@@ -197,4 +197,77 @@ describe("@hyperframes/parsers/linkedom", () => {
       expect(parseHTML(source).document.toString()).toBe(source);
     });
   });
+
+  describe("an empty head and body an earlier version saved into the composition root", () => {
+    const root = (inside: string) => `<div data-composition-id="main">${inside}</div>`;
+    const clips = '\n  <video id="a"></video>\n  <p>x</p>\n';
+    const whole = (body: string) =>
+      `<!DOCTYPE html>\n<html>\n<head>\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
+
+    it.each([
+      ["one pair", "<head></head><body></body>"],
+      ["the pairs of two edits", "<head></head><body></body><head></head><body></body>"],
+      ["a pair given ids", '<head data-hf-id="hf-1"></head><body data-hf-id="hf-2"></body>'],
+    ])("%s goes, and nothing else changes", (_name, pairs) => {
+      const saved = parseHTML(whole(root(pairs + clips))).document.toString();
+      expect(saved).toBe(whole(root(clips)));
+      expect(parseHTML(`<!DOCTYPE html>\n${root(pairs + clips)}`).document.toString()).toBe(
+        parseHTML(`<!DOCTYPE html>\n${root(clips)}`).document.toString(),
+      );
+    });
+
+    it("a blank page whose html is the composition keeps its own head and body", () => {
+      const blank =
+        '<!DOCTYPE html><html data-composition-id="main"><head></head><body></body></html>';
+      expect(parseHTML(blank).document.querySelector("body")).not.toBeNull();
+    });
+
+    it("a script full of unfinished body tags is read quickly", () => {
+      const page = whole(root(`<script>"${"<body ".repeat(80_000)}"</script>`));
+      const started = performance.now();
+      parseHTML(page);
+      expect(performance.now() - started).toBeLessThan(3_000);
+    });
+
+    it("goes from a duplicated composition too", () => {
+      const pair = "<head></head><body></body>";
+      const source = root(`${pair}<div data-composition-id="copy">${pair}${clips}</div>`);
+      expect(parseHTML(whole(source)).document.toString()).toBe(
+        whole(root(`<div data-composition-id="copy">${clips}</div>`)),
+      );
+    });
+
+    it("goes from the template a film starts with", () => {
+      const film = (pair: string) =>
+        `<!doctype html><template id="x-template">${pair}<div data-composition-id="x"><p>hi</p></div></template>`;
+      const read = (html: string) => parseHTML(html).document.toString();
+      expect(read(film("<head></head><body></body>"))).toBe(read(film("")));
+    });
+
+    it.each(["<head><title>t</title></head><body></body>", "<head></head><body><i>1</i></body>"])(
+      "a template with %s stays byte for byte",
+      (filled) => {
+        const source = whole(`<template id="x-template">${filled}<p>hi</p></template>`);
+        expect(parseHTML(source).document.toString()).toBe(source);
+      },
+    );
+
+    it.each([
+      ["a filled body", root("<head></head><body><i>1</i></body>")],
+      ["a body with a comment", root("<head></head><body><!-- mine --></body>")],
+      ["a body with a space", root("<head></head><body> </body>")],
+      ["a filled head", root("<head><title>t</title></head><body></body>")],
+      ["a body with a class", root('<head></head><body class="b"></body>')],
+      ["a body alone", root("<body></body>")],
+      ["a pair deeper than the root", root("<div><head></head><body></body></div>")],
+      ["a pair outside a composition", "<div><head></head><body></body></div>"],
+      [
+        "a pair in an iframe's text",
+        "<iframe><html><body><template><head></head><body></body></template></body></html></iframe>",
+      ],
+      ["a pair written as text", root("<script>'<head></head><body></body>'</script>")],
+    ])("%s stays", (_name, source) => {
+      expect(parseHTML(whole(source)).document.toString()).toBe(whole(source));
+    });
+  });
 });

@@ -22,6 +22,7 @@ import {
   withPublicOnlyProxy,
 } from "./urlInput.js";
 import {
+  NotMediaPayloadError,
   PlaylistLeavesFolderError,
   TextArtMediaError,
   playlistLeavesItsFolder,
@@ -51,6 +52,17 @@ import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
+
+class FfprobeInvalidDataError extends Error {}
+
+// Besides INVALIDDATA, extension-selected demuxers return EINVAL (MP3) or EOF (AAC, Ogg).
+function rejectedInput(stdout: string): boolean {
+  try {
+    return [-1094995529, -22, -541478725].includes(JSON.parse(stdout)?.error?.code);
+  } catch {
+    return false;
+  }
+}
 
 const FFPROBE_DEADLINE_MS = 30_000;
 /** For a linked file once others failed for as long as they may, so many silent ones do not add up. */
@@ -306,9 +318,10 @@ async function spawnFfprobe(
   if (!succeeded) {
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
-    throw new Error(
-      `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`,
-    );
+    const message = `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`;
+    if (outcome.reason === "exit" && outcome.exitCode === 1 && rejectedInput(stdout))
+      throw new FfprobeInvalidDataError(message);
+    throw new Error(message);
   }
   return stdout;
 }
@@ -683,7 +696,7 @@ function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | u
 /** The ffprobe JSON `probeMediaOutput` works from; a declared URL's stored copy is read in place of probing it. */
 export function readProbeJson(filePath: string, signal?: AbortSignal): Promise<string> {
   const pending = readStoredFacts(filePath);
-  if (!pending) return runFfprobe(filePath, PROBE_JSON_ARGS, signal);
+  if (!pending) return runFfprobe(filePath, [...PROBE_JSON_ARGS, "-show_error"], signal);
   return pending.then((stored) =>
     stored ? JSON.stringify(stored.ffprobe) : runFfprobe(filePath, PROBE_JSON_ARGS, signal),
   );
@@ -819,6 +832,15 @@ async function probeMediaOutput(filePath: string, signal?: AbortSignal): Promise
 }
 
 class StructurallyIncompletePngError extends Error {}
+
+/** A file verdict, as opposed to a probe that could not run or finish. */
+export function isMediaInputRejected(error: unknown): boolean {
+  return (
+    error instanceof FfprobeInvalidDataError ||
+    error instanceof NotMediaPayloadError ||
+    isStructurallyIncompletePngError(error)
+  );
+}
 
 export function isStructurallyIncompletePngError(error: unknown): boolean {
   return error instanceof StructurallyIncompletePngError;
