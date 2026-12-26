@@ -110,7 +110,6 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
   return hash.digest("hex");
 }
 
-/** Bound the read even when the import is still growing. */
 export async function hashPrefix(path: string, size: bigint): Promise<string | null> {
   if (size === 0n) return null;
   const hash = createHash("sha256");
