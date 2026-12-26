@@ -609,6 +609,29 @@ describe("removeElementFromHtml, rules that name the element by data-hf-id", () 
     const left = removeElementsFromHtml(page(css), [{ hfId: "hf-a" }, { hfId: "hf-b" }]);
     expect(left).toContain("<style></style>");
   });
+  it.each([
+    ["a nested rule that reaches others", ":is(&,.keep){color:red}", '<b class="keep">x</b>'],
+    ["an id that differs only in its case", "color:red", '<b id="A">x</b>'],
+  ])("leaves %s", (_why, body, other) => {
+    const html = `<html><body><style>#a{${body}}</style><i id="a">x</i>${other}</body></html>`;
+    expect(removeElementsFromHtml(html, [{ id: "a" }])).toContain("#a{");
+  });
+
+  it("goes from a style sheet inside a template", () => {
+    const html = `<template><style>[data-hf-id=hf-a]{color:red}.b{color:blue}</style><i data-hf-id="hf-a">x</i><b class="b">y</b></template>`;
+    const after = removeElementsFromHtml(html, [{ hfId: "hf-a" }]);
+    expect(after).not.toContain("hf-a");
+    expect(after).toContain(".b{color:blue}");
+  });
+
+  it("takes the elements that were meant when several are named by their place", () => {
+    const html = `<i>one</i><i>two</i><i>three</i>`;
+    const targets = [0, 1].map((selectorIndex) => ({ selector: "i", selectorIndex }));
+    const after = removeElementsFromHtml(html, targets);
+    expect(after).toContain("three");
+    expect(after).not.toMatch(/one|two/);
+  });
+
   it("leaves a rule that a second element of the same name still has", () => {
     const css = '[data-hf-id="hf-a"]{opacity:1}';
     expect(styleAfter(page(css, '<b data-hf-id="hf-a"></b>'))).toBe(css);

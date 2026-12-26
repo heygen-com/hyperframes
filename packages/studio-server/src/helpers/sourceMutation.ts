@@ -77,18 +77,22 @@ interface Names {
   hfIds: Set<string>;
 }
 
-/** The ids and data-hf-ids of everything in `root`, in templates too. */
-function addNamesIn(root: Document | Element, names: Names): Names {
-  for (const el of root.querySelectorAll("*")) {
-    names.ids.add(el.getAttribute("id") ?? "");
-    names.hfIds.add(el.getAttribute("data-hf-id") ?? "");
-    if (el.localName === "template") addNamesIn(el, names);
-  }
-  return names;
-}
+/** Every element in `root`, in templates too: linkedom's own search stops at them. */
+const elementsIn = (root: Document | Element): Element[] =>
+  Array.from(root.querySelectorAll("*")).flatMap((el) =>
+    el.localName === "template" ? [el, ...elementsIn(el)] : [el],
+  );
 
-const without = (names: Set<string>, others: Set<string>): Set<string> =>
-  new Set([...names].filter((name) => name && !others.has(name)));
+const namesOf = (elements: Element[]): Names => ({
+  ids: new Set(elements.map((el) => el.getAttribute("id") ?? "")),
+  hfIds: new Set(elements.map((el) => el.getAttribute("data-hf-id") ?? "")),
+});
+
+/** Case does not count: a page without a doctype matches `#a` with `id="A"`. */
+function without(names: Set<string>, others: Set<string>): Set<string> {
+  const kept = new Set([...others].map((name) => name.toLowerCase()));
+  return new Set([...names].filter((name) => name && !kept.has(name.toLowerCase())));
+}
 
 /** Inside brackets such as `:not()` or `:is()` a name does not say whom the rule styles: it may style others too. */
 function isInBrackets(node: selectorParser.Node): boolean {
@@ -96,9 +100,19 @@ function isInBrackets(node: selectorParser.Node): boolean {
   return false;
 }
 
+/** `:is(&, .keep)` in a nested rule styles others too. */
+function nestsForOthers(rule: postcss.Rule): boolean {
+  let nests = false;
+  rule.walkRules(({ selector }) => {
+    if (/\(.*&/s.test(selector)) nests = true;
+  });
+  return nests;
+}
+
 /** Drops the rules whose every selector names a removed element, by an id or data-hf-id no other element has. */
 function dropCssRulesFor(document: Document, removed: Names): void {
-  const left = addNamesIn(document, { ids: new Set(), hfIds: new Set() });
+  const elements = elementsIn(document);
+  const left = namesOf(elements);
   const ids = without(removed.ids, left.ids);
   const hfIds = without(removed.hfIds, left.hfIds);
   const written = [...[...ids].map((id) => `#${id}`), ...hfIds];
@@ -114,14 +128,15 @@ function dropCssRulesFor(document: Document, removed: Names): void {
     });
     return found;
   };
-  const stylesItAlone = ({ selector }: postcss.Rule): boolean => {
+  const stylesItAlone = (rule: postcss.Rule): boolean => {
+    if (nestsForOthers(rule)) return false;
     try {
-      return selectorParser().astSync(selector).nodes.every(namesElement);
+      return selectorParser().astSync(rule.selector).nodes.every(namesElement);
     } catch {
       return false; // a selector the parser cannot read may style others
     }
   };
-  for (const styleEl of document.querySelectorAll("style")) {
+  for (const styleEl of elements.filter((el) => el.localName === "style")) {
     const css = styleEl.textContent ?? "";
     if (!written.some((name) => css.includes(name))) continue;
     let root: postcss.Root;
@@ -235,19 +250,16 @@ export function removeElementsFromDocument(
   targets: readonly SourceMutationTarget[],
   options?: HoldsCompositionRootOptions,
 ): boolean {
-  const names: Names = { ids: new Set(), hfIds: new Set() };
-  let removed = false;
-  for (const target of targets) {
-    const element = findTargetElement(document, target);
+  // Found before any goes: a selectorIndex counts in the page as it was.
+  const found = new Set(targets.map((target) => findTargetElement(document, target)));
+  const removed: Element[] = [];
+  for (const element of found) {
     if (!element || isNotALayerToRestructure(document, element, options)) continue;
-    names.ids.add(element.getAttribute("id") ?? "");
-    names.hfIds.add(element.getAttribute("data-hf-id") ?? "");
-    addNamesIn(element, names);
+    removed.push(element, ...elementsIn(element));
     removeElementWithGsapCascade(document, element);
-    removed = true;
   }
-  if (!removed) return false;
-  dropCssRulesFor(document, names);
+  if (removed.length === 0) return false;
+  dropCssRulesFor(document, namesOf(removed));
   settleSourceDocument(document);
   return true;
 }
