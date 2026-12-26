@@ -22,6 +22,7 @@ import {
   withPublicOnlyProxy,
 } from "./urlInput.js";
 import {
+  NotMediaPayloadError,
   PlaylistLeavesFolderError,
   TextArtMediaError,
   playlistLeavesItsFolder,
@@ -52,7 +53,7 @@ import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
-export class FfprobeInvalidDataError extends Error {}
+class FfprobeInvalidDataError extends Error {}
 
 // FFmpeg's AVERROR_INVALIDDATA. Other -show_error codes include machine errors such as EACCES.
 function rejectedInput(stdout: string): boolean {
@@ -831,6 +832,15 @@ async function probeMediaOutput(filePath: string, signal?: AbortSignal): Promise
 }
 
 class StructurallyIncompletePngError extends Error {}
+
+/** A file verdict, as opposed to a probe that could not run or finish. */
+export function isMediaInputRejected(error: unknown): boolean {
+  return (
+    error instanceof FfprobeInvalidDataError ||
+    error instanceof NotMediaPayloadError ||
+    isStructurallyIncompletePngError(error)
+  );
+}
 
 export function isStructurallyIncompletePngError(error: unknown): boolean {
   return error instanceof StructurallyIncompletePngError;

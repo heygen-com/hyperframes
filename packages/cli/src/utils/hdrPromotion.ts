@@ -2,9 +2,7 @@ import { existsSync } from "node:fs";
 import { relative } from "node:path";
 import {
   extractMediaMetadata,
-  FfprobeInvalidDataError,
-  isStructurallyIncompletePngError,
-  NotMediaPayloadError,
+  isMediaInputRejected,
   probeMediaProfile,
   findHdrAutoPromotion,
   gradingKeepsSdr,
@@ -29,11 +27,7 @@ async function movingVideo(
     profile = await probeMediaProfile(path);
   } catch (error) {
     if (existsSync(path)) {
-      const rejected =
-        error instanceof FfprobeInvalidDataError ||
-        error instanceof NotMediaPayloadError ||
-        isStructurallyIncompletePngError(error);
-      const files = rejected ? inspection.unreadable : inspection.unchecked;
+      const files = isMediaInputRejected(error) ? inspection.unreadable : inspection.unchecked;
       files.push(relative(dir, path));
     }
     return false;

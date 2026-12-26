@@ -127,9 +127,14 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
   });
 
   it("errors on a source the render cannot read as audio", async () => {
-    const [finding] = await inspectAudio(dir, "index.html", media([clip("notes.wav")]));
+    const [finding] = await inspectAudio(
+      dir,
+      "index.html",
+      media([clip("notes.wav?take=2#cut", { id: "notes-wav" })]),
+    );
     expect(finding).toMatchObject({
       code: "audio_source_unreadable",
+      message: expect.stringContaining("notes.wav cannot be read"),
       severity: "error",
       selector: "#notes-wav",
       time: 0,

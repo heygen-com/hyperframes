@@ -176,6 +176,7 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
+    ["muted", "ulimit -c 0; kill -ABRT $$"],
     ["abort", "ulimit -c 0; kill -ABRT $$"],
     ["missing", "echo 'dyld: Library not loaded' >&2; exit 127"],
     ["loader", "echo 'error while loading shared libraries' >&2; exit 1"],
@@ -186,7 +187,13 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       writeFileSync(probe, `#!/bin/sh\n${command}\n`, { mode: 0o700 });
       vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", probe);
       try {
-        const html = film('id="clip"').replace(/<h1.*<\/h1>/, "");
+        const base = film('id="clip"').replace(/<h1.*<\/h1>/, "");
+        const html =
+          name === "muted"
+            ? base
+            : base
+                .replace(" muted", ' data-has-audio="true"')
+                .replace("clip.mp4", "clip.mp4?take=2#cut");
         const report = await checked(name, html, { "clip.mp4": join(dir, "clip.mp4") });
         expect(report.runtime.findings).not.toContainEqual(
           expect.objectContaining({ code: "video_source_unreadable" }),
@@ -198,6 +205,15 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
             message: expect.stringContaining("clip.mp4"),
           }),
         );
+        if (name !== "muted") {
+          expect(report.audio.findings).toContainEqual(
+            expect.objectContaining({
+              code: "audio_source_unchecked",
+              severity: "info",
+              message: "Could not check the audio in clip.mp4 with ffprobe.",
+            }),
+          );
+        }
         expect(checkExitCode(report)).toBe(0);
       } finally {
         vi.unstubAllEnvs();
