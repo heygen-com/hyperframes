@@ -22,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/caption-neon-glow.html"
   title="Neon Glow"
   variables={[]}
-  meta={{"category":"Captions","badge":"Stable","codeLines":216}}
+  meta={{"category":"Captions","badge":"Stable","codeLines":259}}
   attribution={{"path":"registry/components/caption-neon-glow","tags":["captions","caption-style","neon","glow","gaming"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/caption-neon-glow/caption-neon-glow.html"
@@ -168,7 +168,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           { text: "cinema.", start: 7.3, end: 7.7 },
         ];
 
-        var GROUPS = [
+        // Hand-tuned for the demo WORDS; a replaced transcript is grouped by buildGroups instead.
+        var DEMO_GROUPS = [
           { wordStart: 0, wordEnd: 3, start: 0.0, end: 1.05 },
           { wordStart: 4, wordEnd: 7, start: 1.1, end: 2.05 },
           { wordStart: 8, wordEnd: 8, start: 2.1, end: 2.6 },
@@ -180,6 +181,48 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           { wordStart: 23, wordEnd: 24, start: 6.35, end: 6.75 },
           { wordStart: 25, wordEnd: 27, start: 6.8, end: 7.8 },
         ];
+
+        function buildGroups(words) {
+          var groups = [];
+          var start = 0;
+          var chars = 0;
+          for (var i = 0; i < words.length; i++) {
+            chars += words[i].text.length + 1;
+            var endsSentence = /[.!?]$/.test(words[i].text);
+            var nextGap = i + 1 < words.length ? words[i + 1].start - words[i].end : 0;
+            var full = i - start >= 3 || chars >= 21;
+            if (endsSentence || nextGap > 0.28 || full || i === words.length - 1) {
+              groups.push([start, i]);
+              start = i + 1;
+              chars = 0;
+            }
+          }
+          return groups;
+        }
+
+        function fitsWords(groups, words) {
+          var next = 0;
+          for (var i = 0; i < groups.length; i++) {
+            var g = groups[i];
+            if (g.wordStart !== next || g.wordEnd < next || !words[g.wordStart]) return false;
+            if (Math.abs(words[g.wordStart].start - g.start) > 0.6) return false;
+            next = g.wordEnd + 1;
+          }
+          return next === words.length;
+        }
+
+        var GROUPS = fitsWords(DEMO_GROUPS, WORDS)
+          ? DEMO_GROUPS
+          : buildGroups(WORDS).map(function (pair, gi, all) {
+              var nextStart = gi + 1 < all.length ? WORDS[all[gi + 1][0]].start : Infinity;
+              var gEnd = Math.min(WORDS[pair[1]].end + 0.5, nextStart - 0.05);
+              return {
+                wordStart: pair[0],
+                wordEnd: pair[1],
+                start: WORDS[pair[0]].start,
+                end: gEnd,
+              };
+            });
 
         // Keywords get pink glow; others get cyan glow
         var KEYWORDS = new Set([8, 12, 15, 24, 27]); // HyperFrames, HTML, professional, code, cinema.
