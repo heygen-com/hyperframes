@@ -82,6 +82,15 @@ describe("loadCompositions external hosts", () => {
     expect(host.querySelector("b")?.textContent).toBe(text);
   });
 
+  it("keeps the named credits markup when only the intro has a scene root", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><b>Credits</b></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.querySelector("b")?.textContent).toBe("Credits");
+  });
+
   it("does nothing when no composition-src elements exist", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     await loadFixture();

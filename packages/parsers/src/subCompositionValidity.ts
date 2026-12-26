@@ -98,8 +98,7 @@ export function findSceneTemplate<T extends SceneTemplateLike>(
   hostId?: string | null,
 ): T | undefined {
   const candidates = Array.from(templates);
-  const hasScene = (template: T) =>
-    templateContent(template)?.querySelector("[data-composition-id]") != null;
+  const selector = "[data-composition-id]";
   if (hostId) {
     const named = candidates.find(
       (template) =>
@@ -107,16 +106,23 @@ export function findSceneTemplate<T extends SceneTemplateLike>(
     );
     if (named) {
       const content = templateContent(named);
-      if (!content || content.querySelector("[data-composition-id]")) return named;
+      if (!content || content.querySelector(selector)) return named;
       const hasContent = Array.from(content.childNodes).some(
         (node) => node.nodeType === 1 || (node.nodeType === 3 && node.textContent?.trim()),
       );
       if (!hasContent) return named;
-      const scenes = candidates.filter(hasScene);
+      const scenes = candidates.filter((candidate) => {
+        const roots = Array.from(templateContent(candidate)?.querySelectorAll(selector) ?? []);
+        const root = roots[0];
+        return (
+          root?.getAttribute("data-composition-id")?.trim() === hostId &&
+          roots.every((element) => root.contains(element))
+        );
+      });
       return scenes.length === 1 ? scenes[0] : named;
     }
   }
-  return candidates.find(hasScene);
+  return candidates.find((template) => templateContent(template)?.querySelector(selector));
 }
 
 function isInsideTemplate(template: Element, node: Element): boolean {

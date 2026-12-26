@@ -46,6 +46,34 @@ describe("checkSubCompositionUsability", () => {
     expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-content");
   });
 
+  it.each([
+    "<div></div>",
+    '<div class="credits">Credits</div>',
+    "<style>div { color: red }</style>",
+  ])("refuses credits without a root instead of rendering the intro: %s", (body) => {
+    const html = VALID_HTML + `<template id="credits-template">${body}</template>`;
+    expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-composition-root");
+  });
+
+  it("selects only the scene rooted at the host when its name is taken by a helper", () => {
+    const html =
+      VALID_HTML +
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card">Scene</div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
+  });
+
+  it("refuses a helper fallback that would mount two top-level scenes", () => {
+    const html =
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card">One</div><div data-composition-id="card">Two</div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").reason).toBe("no-composition-root");
+  });
+
+  it("allows nested compositions inside the matching scene", () => {
+    const html =
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card"><div data-composition-id="part"></div></div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
+  });
+
   it("does not substitute an arbitrary scene for a named helper", () => {
     const html =
       VALID_HTML +
