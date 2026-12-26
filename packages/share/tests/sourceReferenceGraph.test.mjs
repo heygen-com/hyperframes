@@ -188,13 +188,29 @@ for (const [markup, beside, alone] of [
   });
 }
 
-for (const [name, base, folder] of [
-  ["leaves the page its own", "", ""],
-  ["leaves the page's own <base>", '<base href="real/">', "real/"],
+const strayBase = '<template><base href="other/"></template>';
+for (const [name, before, base, folder] of [
+  ["a template", strayBase, "", ""],
+  ["a template, before the page's own", strayBase, '<base href="real/">', "real/"],
+  ["an SVG", '<svg><base href="other/"></svg>', '<base href="real/">', "real/"],
+  [
+    "a template in a video",
+    "<video><template></video><base href=other/></template></video>",
+    "",
+    "",
+  ],
+  [
+    "a template in a foreignObject",
+    `<svg><foreignObject>${strayBase}</foreignObject></svg>`,
+    "",
+    "",
+  ],
+  ["nothing: an SVG has no templates", "<svg><template/></svg>", '<base href="real/">', "real/"],
+  ["nothing: an SVG in an SVG", "<svg><svg></svg><g/></svg>", '<base href="real/">', "real/"],
 ])
-  test(`a <base> inside a template ${name}`, async () => {
+  test(`the page keeps its address with a <base> in ${name}`, async () => {
     const files = {
-      "index.html": `<template><base href="other/"></template>${base}<img src=".a.png"><link rel="stylesheet" href="a.css">`,
+      "index.html": `${before}${base}<img src=".a.png"><link rel="stylesheet" href="a.css">`,
       [`${folder}.a.png`]: "picture",
       [`${folder}a.css`]: 'a{background:url(".b.png")}',
       [`${folder}.b.png`]: "picture",
@@ -267,6 +283,11 @@ for (const [name, html, alternative] of [
   [
     "a comment that names a closing tag",
     "<video><source src=a><!--</video>--><source src=b></video>",
+    ["a", "b"],
+  ],
+  [
+    "a closing tag in a template between two sources",
+    "<video><source src=a><template></video></template><source src=b></video>",
     ["a", "b"],
   ],
   [

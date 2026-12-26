@@ -245,41 +245,98 @@ function attributeReferences(tag, attrs, base, add, place) {
   if (style) cssReferences(style, base, add, "declarationList");
 }
 
-const LISTS = new Set(["video", "audio", "picture", "template"]);
-const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)(?=[ \t\n\f\r/>])/gi;
+const LISTS = new Set(["video", "audio", "picture"]);
+const SCOPES = new Set(["template", "svg", "foreignobject"]);
+const ENDS =
+  /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template|svg|foreignobject)(?=[ \t\n\f\r/>])/gi;
 
 /** @typedef {{ tag: string, place: Place }} List */
+/** A page, a template or an SVG: a list's closing tag closes nothing outside its own. `count`: its open lists by tag;
+ * `ends`: the closing tags that end it or a scope around it.
+ * @typedef {{ tag: string, html: boolean, inTemplate: boolean, lists: List[], count: Map<string, number>,
+ *   ends: Set<string>, outer?: Scope }} Scope */
 
-/** Closes the lists that end in `between`, the source from one tag to the next.
- * @param {List[]} open @param {string} between */
-function closeLists(open, between) {
-  for (const [, ended] of between.matchAll(LIST_END)) {
-    const tag = ended?.toLowerCase();
-    if (open.some((list) => list.tag === tag)) while (open.pop()?.tag !== tag);
+/** @returns {Scope} */
+const pageScope = () => ({
+  tag: "",
+  html: true,
+  inTemplate: false,
+  lists: [],
+  count: new Map(),
+  ends: new Set(),
+});
+
+/** Inside an SVG only a foreignObject is HTML again. @param {string} tag @param {Scope} outer @returns {Scope} */
+function scopeIn(tag, outer) {
+  const html = tag === "foreignobject" || (tag === "template" && outer.html);
+  const isPage = tag === "template" && html;
+  const ends = new Set(isPage ? [tag] : [...outer.ends, tag]);
+  return { ...pageScope(), tag, html, inTemplate: isPage || outer.inTemplate, ends, outer };
+}
+
+/** @param {Scope} scope @param {string} tag @param {number} by */
+const tally = ({ count }, tag, by) => count.set(tag, (count.get(tag) ?? 0) + by);
+
+/** @param {Scope} scope @param {string} tag @param {Place} place */
+function openList(scope, tag, place) {
+  scope.lists.push({ tag, place });
+  tally(scope, tag, 1);
+}
+
+/** @param {Scope} scope @param {string} tag */
+function closeList(scope, tag) {
+  if (!scope.count.get(tag)) return;
+  for (let list = scope.lists.pop(); list; list = scope.lists.pop()) {
+    tally(scope, list.tag, -1);
+    if (list.tag === tag) return;
   }
 }
 
-/** A template's content is a page of its own. @param {string} tag @param {List | undefined} list */
-const isBeside = (tag, list) =>
-  tag === "source" ? !!list && list.tag !== "template" : tag === "img" && list?.tag === "picture";
+/** The scope once `tag` is closed. @param {Scope} scope @param {string} tag */
+function closeScope(scope, tag) {
+  if (!scope.ends.has(tag)) return scope;
+  while (scope.outer && scope.tag !== tag) scope = scope.outer;
+  return scope.outer ?? scope;
+}
+
+/** The scope after `between`, the source from one tag to the next. @param {Scope} scope @param {string} between */
+function closeEnded(scope, between) {
+  for (const [, ended] of between.matchAll(ENDS)) {
+    const tag = ended?.toLowerCase() ?? "";
+    if (SCOPES.has(tag)) scope = closeScope(scope, tag);
+    else closeList(scope, tag);
+  }
+  return scope;
+}
+
+/** @param {string} tag @param {List | undefined} list @returns {Place} */
+function placeBeside(tag, list) {
+  const isBeside = tag === "source" || (tag === "img" && list?.tag === "picture");
+  return (isBeside && list?.place) || new Set();
+}
+
+/** HTML itself does not know `/>`.
+ * @param {string} source @param {{ name: string, end: number }} tag @param {Scope} scope */
+const isClosedAtOnce = (source, { name, end }, { html }) =>
+  (name === "svg" || !html) && source.slice(end - 2, end) === "/>";
 
 /** Each opening tag with its attributes and one place; until its closing tag a video, audio or picture shares it with
  * each `<source>`, and a picture with its img. With a src of its own a video or audio reads no `<source>`.
  * @param {string} source */
 function tagsInPlace(source) {
-  /** @type {List[]} */
-  const open = [];
+  let scope = pageScope();
   let readTo = 0;
   return scanHtmlOpeningTags(source).map((tag) => {
-    closeLists(open, source.slice(readTo, tag.start));
+    scope = closeEnded(scope, source.slice(readTo, tag.start));
     readTo = tag.rawTextEnd ?? tag.end;
-    const list = open.at(-1);
-    const place = (isBeside(tag.name, list) && list?.place) || new Set();
+    const { html, inTemplate, lists } = scope;
+    const place = placeBeside(tag.name, lists.at(-1));
     const attrs = attributes(tag);
-    const inTemplate = open.some((each) => each.tag === "template");
-    if (LISTS.has(tag.name))
-      open.push({ tag: tag.name, place: attrs.has("src") ? new Set() : place });
-    return { tag, attrs, place, inTemplate };
+    if (html && LISTS.has(tag.name))
+      openList(scope, tag.name, attrs.has("src") ? new Set() : place);
+    if (SCOPES.has(tag.name) && !isClosedAtOnce(source, tag, scope))
+      scope = scopeIn(tag.name, scope);
+    return { tag, attrs, place, onPage: html && !inTemplate };
   });
 }
 
@@ -304,7 +361,7 @@ function gradingReference(raw, base, add) {
 function htmlReferences(source, url, add, complete) {
   const tags = tagsInPlace(source);
   const baseTag = tags.find(
-    ({ tag, attrs, inTemplate }) => tag.name === "base" && attrs.has("href") && !inTemplate,
+    ({ tag, attrs, onPage }) => tag.name === "base" && attrs.has("href") && onPage,
   );
   const base = baseTag ? new URL(baseTag.attrs.get("href") ?? "", url) : url;
   const mediaSlots = variableReferences(source, (value) => add(value, base));
