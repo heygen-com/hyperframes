@@ -76,7 +76,7 @@ export function outsideTextChange(element: HTMLElement) {
   const opened = fileAtOpen.get(element);
   let replaced: string | null = null;
   return {
-    onRead: (file: string) => void (replaced = file),
+    onReplaced: (file: string) => void (replaced = file),
     found: async (selection: DomEditSelection): Promise<boolean> => {
       const before = await opened;
       if (before == null || replaced === null || before === replaced) return false;

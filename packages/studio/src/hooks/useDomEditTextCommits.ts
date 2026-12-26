@@ -343,7 +343,7 @@ export function useDomEditTextCommits({
               label: "Edit text",
               skipRefresh: true,
               shouldSave: claim.shouldSave,
-              onRead: outside.onRead,
+              onReplaced: outside.onReplaced,
               onWritten: (file) => (landed = sameTextAsWritten(file, selection, html)),
             });
             if (landed !== html && claim()) {
