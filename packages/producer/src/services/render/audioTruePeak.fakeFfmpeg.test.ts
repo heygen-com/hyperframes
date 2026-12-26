@@ -3,12 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FfprobeInterruptedError,
   encodeAac,
   extractAudioMetadata,
   runFfmpeg,
   type RunFfmpegResult,
 } from "@hyperframes/engine";
-import { constrainAacTruePeak, padOrTrimAudioToVideoFrameCount } from "./audioPadTrim.js";
+import {
+  constrainAacTruePeak,
+  padOrTrimAudioToVideoFrameCount,
+  type PadTrimAudioInput,
+} from "./audioPadTrim.js";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -160,5 +165,41 @@ describe("the true-peak correction", () => {
     const { audioPath, call } = await correctHotAudio();
     expect(call[0]).toBe(audioPath);
     expect(call[3]).toMatchObject({ segments: 1 });
+  });
+});
+
+describe("the sound step when its process is ended from outside", () => {
+  const soundStep = (probes: Partial<PadTrimAudioInput> = {}) =>
+    padOrTrimAudioToVideoFrameCount({
+      videoPath: "video.mp4",
+      audioPath: join(tmpdir(), "in.m4a"),
+      outputPath: join(tmpdir(), "out.m4a"),
+      probeVideoFrameInfo: async () => ({ frameCount: 900, fpsNum: 30, fpsDen: 1 }),
+      ...probes,
+    });
+
+  it.each([
+    ["external_interruption" as const, "external_interruption"],
+    [undefined, undefined],
+  ])("a peak pass that ends with %s says so", async (failureReason, said) => {
+    probed(30, 48_000);
+    vi.mocked(runFfmpeg).mockImplementation(async (args) =>
+      args.some((arg) => arg.includes("ebur128"))
+        ? { ...ran(false, "ended"), failureReason }
+        : ran(true, ""),
+    );
+    const result = await soundStep();
+    expect(result.success).toBe(false);
+    expect(result.failureReason).toBe(said);
+  });
+
+  it("a probe says so", async () => {
+    const probeAudioInfo = async () => {
+      throw new FfprobeInterruptedError("SIGTERM");
+    };
+    expect(await soundStep({ probeAudioInfo })).toMatchObject({
+      success: false,
+      failureReason: "external_interruption",
+    });
   });
 });

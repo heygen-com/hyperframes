@@ -22,6 +22,12 @@ describe("nameChromeExit", () => {
     expect(nameChromeExit(3221225495, "win32")).toContain("out of memory");
   });
 
+  // fails without the fix: the code Chrome's own failed checks end with had no name, so the error said only the number.
+  it("names the exit Chrome raises on itself when an internal check fails", () => {
+    expect(nameChromeExit(2147483651, "win32")).toContain("0x80000003");
+    expect(nameChromeExit(-2147483645, "win32")).toContain("internal check");
+  });
+
   it("names nothing off Windows or for an unknown code", () => {
     expect(nameChromeExit(0xc0000135, "linux")).toBeUndefined();
     expect(nameChromeExit(1, "win32")).toBeUndefined();
@@ -119,5 +125,24 @@ describe("explainChromeLaunchFailure for a browser Windows refuses to run", () =
     expect(explained.message).toContain("HYPERFRAMES_BROWSER_PATH");
     expect(explained.cause).toBe(refused);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it("says Windows refused the browser for EPERM too, without starting it again", async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "hf-refused-")), "launched");
+    const executablePath = fakeBrowser(
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");`,
+    );
+    const refused = Object.assign(new Error("spawn EPERM"), {
+      code: "EPERM",
+      errno: -4048,
+      syscall: "spawn",
+    });
+    const explain = (platform: NodeJS.Platform) =>
+      explainChromeLaunchFailure(refused, executablePath, [], { platform }) as Promise<Error>;
+    expect((await explain("win32")).message).toContain(
+      `Windows refused to start the browser at ${executablePath} (error -4048, spawn EPERM).`,
+    );
+    expect(existsSync(marker)).toBe(false);
+    expect((await explain("darwin")).message).not.toContain("Windows");
   });
 });

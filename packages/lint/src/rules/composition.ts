@@ -1049,7 +1049,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     return [
       {
         code: "timeline_track_too_dense",
-        severity: "warning",
+        severity: "info",
         message: `This HTML file has ${count} timed elements. Smaller sub-compositions keep timelines easier to read, iterate on, and diff.`,
         fixHint: `${splitTarget} and mount them from the parent with data-composition-src so the timeline stays easier to inspect, revise, and validate.`,
       },

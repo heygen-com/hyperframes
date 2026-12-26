@@ -58,6 +58,8 @@ export type PersistDomEditOperations = (
     importedFont?: ImportedFontAsset;
     prepareContent?: (html: string, sourceFile: string) => string;
     shouldSave?: () => boolean;
+    onRead?: (file: string) => void;
+    onWritten?: (file: string) => void;
   },
 ) => Promise<DomEditPersistOutcome | undefined>;
 

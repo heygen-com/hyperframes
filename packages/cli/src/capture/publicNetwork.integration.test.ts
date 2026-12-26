@@ -78,6 +78,9 @@ let httpPort: number;
 let httpsPort: number;
 let malformedPort: number;
 
+const ONE_MIB = Buffer.alloc(1024 * 1024);
+let slowTransferMidpoint: (() => void) | undefined;
+
 function handleRequest(request: IncomingMessage, response: ServerResponse) {
   const servername = (request.socket as TLSSocket).servername;
   receipts.push({
@@ -87,17 +90,38 @@ function handleRequest(request: IncomingMessage, response: ServerResponse) {
   });
   if (request.url === "/slow-transfer") {
     streams.add(response);
-    response.writeHead(200, { "content-type": "video/mp4", "content-length": 35 * 1024 * 1024 });
+    response.writeHead(200, {
+      "content-type": "video/mp4",
+      "content-length": 35 * ONE_MIB.byteLength,
+    });
     response.flushHeaders();
-    let remaining = 35;
-    const interval = setInterval(() => {
-      response.write(Buffer.alloc(1024 * 1024));
-      if (--remaining === 0) response.end();
-    }, 1000);
+    let sent = 0;
+    let closed = false;
+    const sendNext = () => {
+      if (closed) return;
+      while (sent < 35) {
+        sent += 1;
+        if (sent === 18) slowTransferMidpoint?.();
+        const ok = response.write(ONE_MIB);
+        if (sent === 35) {
+          response.end();
+          return;
+        }
+        if (!ok) {
+          response.once("drain", sendNext);
+          return;
+        }
+        if (sent === 18) {
+          setImmediate(sendNext);
+          return;
+        }
+      }
+    };
     response.once("close", () => {
-      clearInterval(interval);
+      closed = true;
       streams.delete(response);
     });
+    setImmediate(sendNext);
     return;
   }
   if (request.url === "/stream") {
@@ -157,6 +181,7 @@ describe("publicRequest controlled socket integration", () => {
     receipts.length = 0;
     transport.dials.length = 0;
     transport.trustCertificate = true;
+    slowTransferMidpoint = undefined;
     transport.resolve4.mockReset();
     transport.resolve4.mockResolvedValue(["127.0.0.1"]);
     transport.resolve4.mockResolvedValueOnce(["93.184.216.34"]);
@@ -253,14 +278,25 @@ describe("publicRequest controlled socket integration", () => {
     expect(receipts).toHaveLength(1);
   });
 
-  it("finishes a 35-second HTTPS body within the caller's 120-second deadline", async () => {
-    const response = await publicRequest(
-      `https://assets.capture-fixture.com:${httpsPort}/slow-transfer`,
-      { signal: AbortSignal.timeout(120_000) },
-    );
-    expect((await response.arrayBuffer()).byteLength).toBe(35 * 1024 * 1024);
-    await waitForStreamClose();
-  }, 60_000);
+  it("finishes a 35 MiB multi-chunk HTTPS body past the default deadline when the caller supplies a longer one", async () => {
+    const callerSignal = AbortSignal.timeout(120_000);
+    const defaultDeadline = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(defaultDeadline.signal);
+    slowTransferMidpoint = () => defaultDeadline.abort(new Error("default 30s deadline reached"));
+    try {
+      const response = await publicRequest(
+        `https://assets.capture-fixture.com:${httpsPort}/slow-transfer`,
+        { signal: callerSignal },
+      );
+      expect((await response.arrayBuffer()).byteLength).toBe(35 * 1024 * 1024);
+      expect(defaultDeadline.signal.aborted).toBe(true);
+      expect(timeoutSpy).not.toHaveBeenCalled();
+      expect(transport.dials[0]?.timeout).toBeUndefined();
+      await waitForStreamClose();
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  }, 30_000);
 
   it.each([true, false])(
     "uses the caller deadline when supplied, otherwise the default (%s)",

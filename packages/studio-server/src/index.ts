@@ -8,6 +8,7 @@ export {
   previewAllowedHostsFromEnv,
 } from "./helpers/requestIdentity.js";
 export { carriesOAuthReturn, inertRefusal, refuseOAuthReturn } from "./helpers/inertRefusal.js";
+export { refusedFramePage } from "./helpers/previewErrorPage.js";
 export { MAX_UPLOAD_BYTES } from "./routes/files.js";
 export {
   createProjectSignature,
@@ -39,6 +40,7 @@ export {
   patchElementInHtml,
   splitElementInHtml,
   splitElementInDocument,
+  trimElementInHtml,
   removeElementFromHtml,
   removeElementsFromDocument,
   findTargetElement,

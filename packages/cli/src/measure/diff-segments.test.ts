@@ -31,7 +31,8 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
   const rebuiltMd = "## S01 · 0–3 s · Board over a presenter\nPixels: rebuilt\n";
   const rebuiltRegenMd = `${rebuiltMd}Regenerated: 0, 0.5, 1, 0.5\n`;
 
-  it("judges a rebuilt segment's regenerated region by motion and look, the rest by SSIM", async () => {
+  // One segment comparison a test, so none nears the per-test limit on a busy runner.
+  it("fails a rebuilt segment whose region differs and is not named as regenerated", async () => {
     const plain = await diffVerdicts({
       reference: ref,
       yours: mixed,
@@ -39,6 +40,9 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
       outDir: join(dir, "mixed-plain"),
     });
     expect(plain.segments?.[0]?.pass).toBe(false);
+  });
+
+  it("judges a rebuilt segment's regenerated region by motion and look, the rest by SSIM", async () => {
     const r = await diffVerdicts({
       reference: ref,
       yours: mixed,
@@ -63,7 +67,7 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
   });
 
   // A label (three white strokes) over a soft bottom half, a regenerated person (here 5 frames late); yours
-  // draws it 24 px off. Two tests of two comparisons each, so neither nears the per-test limit on a busy runner.
+  // draws it 24 px off.
   const strokes = (x0: number) =>
     [0, 14, 28].map((x) => `drawbox=x=${x0 + x}:y=110:w=6:h=24:color=white:t=fill`).join(",");
   const soft = (delay: number) =>
@@ -83,19 +87,25 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
       outDir: join(dir, name),
     });
 
-  it("hides a drawn element in a regenerated region without a Drawn line, and flags a box over the whole frame", async () => {
+  it("hides a drawn element in a regenerated region without a Drawn line", async () => {
     expect((await judge(off, md, "drawn-hidden")).segments?.[0]?.pass).toBe(true);
+  });
+
+  it("warns when a regenerated region covers the whole frame", async () => {
     const whole = await judge(right, md.replace("0, 90, 320, 90", "0, 0, 320, 180"), "drawn-whole");
     expect(whole.warnings.some((w) => w.includes("covers the whole frame"))).toBe(true);
   });
 
-  it("judges each drawn element inside a regenerated region by itself, not by what is behind it", async () => {
+  it("passes a drawn element inside a regenerated region by itself, not by what is behind it", async () => {
     const drawn = `${md}Drawn: 118, 108, 42, 28\n`;
     const good = (await judge(right, drawn, "drawn-right")).segments![0]!;
     expect(good.pass).toBe(true);
     expect(good.drawn?.[0]).toMatchObject({ id: "S01.D1", box: [118, 108, 42, 28], pass: true });
     expect(good.scored).toContain("1 drawn elements, each scored by itself");
-    const bad = await judge(off, drawn, "drawn-off");
+  });
+
+  it("fails a drawn element that is out of place inside a regenerated region", async () => {
+    const bad = await judge(off, `${md}Drawn: 118, 108, 42, 28\n`, "drawn-off");
     expect(bad.segments?.[0]?.pass).toBe(false);
     expect(bad.segments?.[0]?.drawn?.[0]?.pass).toBe(false);
   });

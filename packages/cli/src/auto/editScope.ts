@@ -280,3 +280,15 @@ export function effectiveCall(node: Ast): Call {
   const spread = call.args.some((one) => isAst(one) && one.type === "SpreadElement");
   return spread ? { ...call, unknown: true } : call;
 }
+
+const DURATION_FIRST = new Set(["to", "from", "fromTo"]);
+
+const numberLiteral = (node: unknown) => isAst(node) && typeof node.value === "number";
+
+export function settingsAt(name: string, args: unknown[], at: number[]): number[] {
+  const second = args[1];
+  const settled = isAst(second) && (second.type === "ObjectExpression" || isFunctionNode(second));
+  if (!DURATION_FIRST.has(name) || settled) return at;
+  const after = at.map((k) => k + 1);
+  return numberLiteral(args[1]) ? after : [...new Set([...at, ...after])];
+}

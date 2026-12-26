@@ -355,7 +355,7 @@ function readSignalStats(
 
 export function analyzeMediaGrade(
   mediaPath: string,
-  options: { ffmpegPath?: string; ffprobePath?: string } = {},
+  options: { ffmpegPath?: string; ffprobePath?: string; onSample?: () => void } = {},
 ): MediaTreatmentAnalysis {
   const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
   const ffprobePath = options.ffprobePath ?? "ffprobe";
@@ -365,7 +365,11 @@ export function analyzeMediaGrade(
     const raw =
       !isImage && probe.duration
         ? gradeSampleTimes(probe.duration)
-            .map((time) => readSignalStats(ffmpegPath, mediaPath, time, 1))
+            .map((time) => {
+              const stats = readSignalStats(ffmpegPath, mediaPath, time, 1);
+              options.onSample?.();
+              return stats;
+            })
             .join("\n")
         : readSignalStats(ffmpegPath, mediaPath, null, SAMPLE_FRAMES);
     return summarizeMediaTreatmentAnalysis(probe, parseMediaTreatmentSignalStats(raw));

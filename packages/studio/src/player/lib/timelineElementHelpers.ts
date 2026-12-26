@@ -9,6 +9,7 @@
 
 import type { TimelineElement } from "../store/playerStore";
 import { readTimelineText } from "./timelineText";
+import { indexTimelineNodes, matchTimelineNode, nodeMatchesClipTag } from "./timelineNodeIndex";
 import type { ClipManifestClip } from "./playbackTypes";
 import {
   previewElementFinder,
@@ -457,30 +458,6 @@ function getTimelineDomNodes(doc: Document): Element[] {
   );
 }
 
-function numbersNearlyEqual(a: number, b: number): boolean {
-  return Math.abs(a - b) < 0.001;
-}
-
-const MANIFEST_CLIP_ATTRS: ReadonlyArray<[string, (clip: ClipManifestClip) => number]> = [
-  ["data-start", (clip) => clip.start],
-  ["data-duration", (clip) => clip.duration],
-  ["data-track-index", (clip) => clip.track],
-];
-
-function nodeMatchesClipTag(node: Element, clip: ClipManifestClip): boolean {
-  return !clip.tagName || node.tagName.toLowerCase() === clip.tagName.toLowerCase();
-}
-
-function nodeMatchesManifestClip(node: Element, clip: ClipManifestClip): boolean {
-  if (!nodeMatchesClipTag(node, clip)) return false;
-  // An attribute only constrains the match when it parses to a finite number:
-  // missing or garbled reads as "unknown", not "mismatch".
-  return MANIFEST_CLIP_ATTRS.every(([attr, expected]) => {
-    const actual = Number.parseFloat(node.getAttribute(attr) ?? "");
-    return !Number.isFinite(actual) || numbersNearlyEqual(actual, expected(clip));
-  });
-}
-
 /** Whether `node` sits in the composition the clip was read from, the chain the runtime records outermost first
  * (`resolveNearestCompositionContext` in core's runtime/timeline.ts). A clip without that scope accepts any node. */
 function nodeInClipScope(node: Element, clip: ClipManifestClip): boolean {
@@ -532,25 +509,20 @@ export function findTimelineDomNodeForClip(
   clip: ClipManifestClip,
   fallbackIndex: number,
   usedNodes = new Set<Element>(),
-  getCandidates = () => getTimelineDomNodes(doc),
+  getCandidates = () => indexTimelineNodes(getTimelineDomNodes(doc)),
 ): Element | null {
   const byIdentity = findTimelineDomNode(doc, clip);
   if (byIdentity && !usedNodes.has(byIdentity) && nodeMatchesClipTag(byIdentity, clip))
     return byIdentity;
 
-  const candidates = getCandidates().filter((node) => !usedNodes.has(node));
-  const exact = candidates.find((node) => nodeMatchesManifestClip(node, clip));
-  if (exact) return exact;
-
-  const positional = candidates[fallbackIndex];
-  return positional && nodeMatchesClipTag(positional, clip) ? positional : null;
+  return matchTimelineNode(getCandidates(), clip, usedNodes, fallbackIndex);
 }
 
 /** One synchronous hydration pass: snapshot only on a miss, never across reloads. */
 export function createTimelineDomNodeResolver(doc: Document) {
-  let candidates: Element[] | undefined;
+  let candidates: ReturnType<typeof indexTimelineNodes> | undefined;
   const usedNodes = new Set<Element>();
-  const getCandidates = () => (candidates ??= getTimelineDomNodes(doc));
+  const getCandidates = () => (candidates ??= indexTimelineNodes(getTimelineDomNodes(doc)));
   return (clip: ClipManifestClip, index: number): Element | null => {
     const node = findTimelineDomNodeForClip(doc, clip, index, usedNodes, getCandidates);
     if (node) usedNodes.add(node);

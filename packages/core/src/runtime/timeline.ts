@@ -220,8 +220,11 @@ function filenameFromAssetUrl(url: string | null): string | null {
 function textPreview(node: Element): string | null {
   const text = node.textContent?.replace(/\s+/g, " ").trim();
   if (!text) return null;
-  return text.length > 32 ? `${text.slice(0, 31)}...` : text;
+  const graphemes = [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+  return graphemes.length > 32 ? `${graphemes.slice(0, 31).join("")}...` : text;
 }
+
+const UNICODE_WORD_START_LETTER = /(?<![\p{L}\p{M}\p{N}])\p{L}/gu;
 
 function humanizeTimelineToken(value: string): string {
   const normalized = value
@@ -230,7 +233,7 @@ function humanizeTimelineToken(value: string): string {
     .replace(/\s+/g, " ")
     .trim();
   if (!normalized) return value;
-  return normalized.replace(/\b\w/g, (char) => char.toUpperCase());
+  return normalized.replace(UNICODE_WORD_START_LETTER, (char) => char.toUpperCase());
 }
 
 function authoredCompositionId(node: Element): string | null {
@@ -603,6 +606,8 @@ export function collectRuntimeTimelinePayload(params: {
   const masterTimeline = rootCompositionIdForGsap
     ? (timelineRegistry[rootCompositionIdForGsap] ?? null)
     : null;
+  const realMasterTimeline =
+    (masterTimeline as { __hfReal?: object } | null)?.__hfReal ?? masterTimeline;
   if (masterTimeline && root) {
     type GsapTween = {
       targets?: () => Element[];
@@ -644,7 +649,12 @@ export function collectRuntimeTimelinePayload(params: {
             continue;
           let tweenStart = tween.startTime();
           let parent = tween.parent;
-          while (parent && parent !== masterTimeline && typeof parent.startTime === "function") {
+          while (
+            parent &&
+            parent !== masterTimeline &&
+            parent !== realMasterTimeline &&
+            typeof parent.startTime === "function"
+          ) {
             tweenStart += parent.startTime();
             parent = parent.parent;
           }

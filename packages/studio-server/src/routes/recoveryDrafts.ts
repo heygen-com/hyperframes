@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { readOnlyRoute } from "../helpers/readOnlyRoute.js";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -82,13 +83,13 @@ export function registerRecoveryDraftRoutes(api: Hono, adapter: StudioApiAdapter
     const target = await draftTarget(c, adapter);
     return target instanceof Response ? target : c.json({ draft: storedDraft(target) });
   });
-  api.delete(path, async (c) => {
+  readOnlyRoute(api, "delete", path, async (c) => {
     const target = await draftTarget(c, adapter);
     if (target instanceof Response) return target;
     rmSync(target.file, { force: true });
     return c.json({ ok: true });
   });
-  api.put(path, async (c) => {
+  readOnlyRoute(api, "put", path, async (c) => {
     const target = await draftTarget(c, adapter);
     if (target instanceof Response) return target;
     const fields = draftFields(await c.req.json().catch(() => null));

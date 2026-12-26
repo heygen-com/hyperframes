@@ -76,7 +76,7 @@ export interface GsapAnimation {
   keyframes?: GsapKeyframesData;
   /** Arc motion path config — present when the tween uses motionPath for curved position interpolation. */
   arcPath?: ArcPathConfig;
-  /** True when the tween has a `keyframes` property that couldn't be statically resolved (dynamic). */
+  /** True when the tween's `keyframes`, or a point of its `motionPath.path`, couldn't be statically resolved. */
   hasUnresolvedKeyframes?: boolean;
   hasUnresolvedVars?: boolean;
   /** True when the tween's target selector couldn't be statically resolved (dynamic). */
@@ -188,6 +188,31 @@ export interface MotionPathShape {
   waypoints: Array<{ x: number; y: number }>;
 }
 
+/** A path point that is not a plain `{ x, y }`: writers rebuild the whole path, so a partial read would drop it. */
+export const UNREADABLE_MOTION_PATH = "unreadable" as const;
+
+interface WaypointMember {
+  type?: string;
+  computed?: boolean;
+  method?: boolean;
+  key?: { name?: string; value?: unknown };
+}
+
+export function isPlainWaypointNode(
+  node: { type?: string; properties?: WaypointMember[] } | null,
+): boolean {
+  if (node?.type !== "ObjectExpression") return false;
+  return (node.properties ?? []).every((p) => {
+    const key = p.key?.name ?? p.key?.value;
+    return (
+      (p.type === "Property" || p.type === "ObjectProperty") &&
+      !p.computed &&
+      !p.method &&
+      (key === "x" || key === "y")
+    );
+  });
+}
+
 /**
  * Build arcPath segments + waypoints from resolved path coordinates. Shared by
  * the AST parser (coords from literal nodes) and the runtime scanner (coords
@@ -251,6 +276,11 @@ export interface SplitAnimationsResult {
 
 // ── Serialization ───────────────────────────────────────────────────────────
 
+interface MediaSyncOptions {
+  includeMediaSync?: boolean;
+  mediaElementLeadSeconds?: number;
+}
+
 /**
  * Construct executable JavaScript from trusted composition-author inputs.
  * __raw: values, preamble, postamble, and timelineVar are code-bearing inputs
@@ -260,12 +290,32 @@ export interface SplitAnimationsResult {
 export function serializeGsapAnimations(
   animations: GsapAnimation[],
   timelineVar = "tl",
-  options?: {
-    includeMediaSync?: boolean;
-    mediaElementLeadSeconds?: number;
-    preamble?: string;
-    postamble?: string;
-  },
+  options?: MediaSyncOptions & { preamble?: string; postamble?: string },
+): string {
+  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
+  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
+
+  return `
+    ${preamble}
+${serializeTimelineBody(animations, timelineVar, options)}${postamble}
+  `;
+}
+
+/** The same script on a plain `tl` timeline, with no way to pass in a preamble, a postamble or another name. */
+export function serializeTimelineScript(
+  animations: GsapAnimation[],
+  options?: MediaSyncOptions,
+): string {
+  return `
+    const tl = gsap.timeline({ paused: true });
+${serializeTimelineBody(animations, "tl", options)}
+  `;
+}
+
+function serializeTimelineBody(
+  animations: GsapAnimation[],
+  timelineVar: string,
+  options?: MediaSyncOptions,
 ): string {
   const sorted = [...animations].sort((a, b) => {
     const aNum =
@@ -337,13 +387,7 @@ export function serializeGsapAnimations(
     });`;
   }
 
-  const preamble = options?.preamble || `const ${timelineVar} = gsap.timeline({ paused: true });`;
-  const postamble = options?.postamble ? `\n    ${options.postamble}` : "";
-
-  return `
-    ${preamble}
-${lines.join("\n")}${mediaSync}${postamble}
-  `;
+  return `${lines.join("\n")}${mediaSync}`;
 }
 
 /** `JSON.stringify` whose output cannot end, or open a comment in, the inline script it lands in. */

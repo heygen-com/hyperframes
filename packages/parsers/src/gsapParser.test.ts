@@ -28,6 +28,7 @@ import {
   shiftPositionsInScript,
   scalePositionsInScript,
 } from "./gsapParser.js";
+import { serializeTimelineScript } from "./gsapSerialize.js";
 import type { GsapAnimation } from "./gsapParser.js";
 import { syncPositionHoldsBeforeKeyframes as syncPositionHoldsBeforeKeyframesAcorn } from "./gsapWriterAcorn.js";
 import { classifyPropertyGroup, classifyTweenPropertyGroup } from "./gsapConstants.js";
@@ -885,6 +886,21 @@ describe("keyframesToGsapAnimations", () => {
 });
 
 describe("serializeGsapAnimations", () => {
+  it.each([undefined, { includeMediaSync: true, mediaElementLeadSeconds: 0.05 }])(
+    "writes the same script through serializeTimelineScript (media sync: %o)",
+    (options) => {
+      const { animations } = parseGsapScript(`
+        const tl = gsap.timeline({ paused: true });
+        tl.set("#a", { opacity: 0 }, 0);
+        tl.fromTo("#b", { x: 0 }, { x: 10, duration: 1, stagger: 0.1 }, 0.5);
+      `);
+      expect(animations).toHaveLength(2);
+      expect(serializeTimelineScript(animations, options)).toBe(
+        serializeGsapAnimations(animations, "tl", options),
+      );
+    },
+  );
+
   it("serializes animations into a GSAP timeline script", () => {
     const animations: GsapAnimation[] = [
       {

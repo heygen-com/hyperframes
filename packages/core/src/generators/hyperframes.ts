@@ -8,7 +8,7 @@ import {
   isCompositionElement,
 } from "../core.types";
 import type { GsapAnimation } from "@hyperframes/parsers";
-import { serializeGsapAnimations, keyframesToGsapAnimations } from "@hyperframes/parsers";
+import { serializeTimelineScript, keyframesToGsapAnimations } from "@hyperframes/parsers";
 import { GSAP_CDN, BASE_STYLES, ZOOM_CONTAINER_STYLES } from "../templates/constants";
 import { COMPOSITION_ATTRIBUTES } from "../compositionContract.js";
 import { MEDIA_ELEMENT_LEAD_SECONDS } from "../runtime/mediaClock";
@@ -280,7 +280,7 @@ export function generateGsapTimelineScript(
   if (animations && animations.length > 0) {
     // Merge provided animations with keyframe animations
     const allAnimations = [...animations, ...keyframeAnimations];
-    gsapScript = serializeGsapAnimations(allAnimations, "tl", {
+    gsapScript = serializeTimelineScript(allAnimations, {
       includeMediaSync: hasMedia,
       mediaElementLeadSeconds: MEDIA_ELEMENT_LEAD_SECONDS,
     });
@@ -299,7 +299,7 @@ export function generateGsapTimelineScript(
     }
   } else if (keyframeAnimations.length > 0) {
     // Use only keyframe animations
-    gsapScript = serializeGsapAnimations(keyframeAnimations, "tl", {
+    gsapScript = serializeTimelineScript(keyframeAnimations, {
       includeMediaSync: hasMedia,
       mediaElementLeadSeconds: MEDIA_ELEMENT_LEAD_SECONDS,
     });

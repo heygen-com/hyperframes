@@ -26,14 +26,21 @@ export function frameToSeconds(frame: number, fps: number): number {
   return frame / fps;
 }
 
+const SEVEN_DIGIT_SLACK = 1e-4;
+
+function frameOnScreen(time: number, fps: number): number {
+  if (!Number.isFinite(time) || time <= 0) return 0;
+  if (!Number.isFinite(fps) || fps <= 0) return 0;
+  return Math.floor(time * fps + SEVEN_DIGIT_SLACK);
+}
+
 export function stepFrameTime(time: number, deltaFrames: number, fps: number): number {
-  const currentFrame = secondsToFrame(time, fps);
-  const nextFrame = Math.max(0, currentFrame + deltaFrames);
+  const nextFrame = Math.max(0, frameOnScreen(time, fps) + deltaFrames);
   return frameToSeconds(nextFrame, fps);
 }
 
 export function formatFrameTime(time: number, duration: number, fps: number): string {
-  const currentFrame = secondsToFrame(time, fps);
-  const totalFrames = secondsToFrame(duration, fps);
+  const currentFrame = frameOnScreen(time, fps);
+  const totalFrames = frameOnScreen(duration, fps);
   return `${currentFrame}f / ${totalFrames}f`;
 }

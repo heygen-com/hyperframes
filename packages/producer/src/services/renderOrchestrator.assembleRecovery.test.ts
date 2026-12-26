@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { resolveConfig } from "@hyperframes/engine";
+import { DrawElementVerificationError, resolveConfig } from "@hyperframes/engine";
 import { RenderCancelledError, createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 import { EncoderInterruptedError } from "./render/encoderInterruption.js";
 import { createRenderWorkDir, listAbandonedRenderDirs } from "./render/renderDirOwner.js";
@@ -25,6 +25,12 @@ const harness = vi.hoisted(() => ({
   capturedVideoOnlyPath: "",
   hasAudio: false,
   encodedBytes: "encoded-video-only-bytes",
+  held: undefined as ((path: string) => boolean) | undefined,
+  warnings: [] as string[],
+  removalOptions: undefined as object | undefined,
+  captureFailures: [] as unknown[],
+  captureDirs: [] as Array<{ dir: string; before: string[] }>,
+  encodedFrom: "",
   onAfterEncode: undefined as
     | ((ctx: { workDir: string; videoOnlyPath: string }) => void)
     | undefined,
@@ -63,6 +69,21 @@ const harness = vi.hoisted(() => ({
       }>)
     | undefined,
 }));
+
+// A folder a sync client still holds: its removal fails however often it is retried.
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const rmSync: typeof real.rmSync = (path, options) => {
+    if (harness.held?.(String(path))) {
+      harness.removalOptions = options;
+      throw Object.assign(new Error(`ENOTEMPTY, Directory not empty: '${String(path)}'`), {
+        code: "ENOTEMPTY",
+      });
+    }
+    real.rmSync(path, options);
+  };
+  return { ...real, rmSync, default: { ...real, rmSync } };
+});
 
 vi.mock("@hyperframes/engine", async (importOriginal) => {
   const real = await importOriginal<typeof import("@hyperframes/engine")>();
@@ -229,17 +250,26 @@ vi.mock("./render/audioPadTrim.js", () => ({
 }));
 
 vi.mock("./render/stages/captureStage.js", () => ({
-  runCaptureStage: async () => ({
-    workerCount: 1,
-    probeSession: null,
-    lastBrowserConsole: [],
-  }),
+  runCaptureStage: async ({ framesDir }: { framesDir: string }) => {
+    harness.captureDirs.push({ dir: framesDir, before: readdirSync(framesDir) });
+    writeFileSync(join(framesDir, "frame_000000.jpg"), `attempt ${harness.captureDirs.length}`);
+    const failure = harness.captureFailures.shift();
+    if (failure) throw failure;
+    return { workerCount: 1, probeSession: null, lastBrowserConsole: [] };
+  },
 }));
 
 vi.mock("./render/stages/encodeStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/stages/encodeStage.js")>()),
   canEncodeWhileCapturing: () => false,
-  runEncodeStage: async ({ videoOnlyPath }: { videoOnlyPath: string }) => {
+  runEncodeStage: async ({
+    videoOnlyPath,
+    framesDir,
+  }: {
+    videoOnlyPath: string;
+    framesDir: string;
+  }) => {
+    harness.encodedFrom = readFileSync(join(framesDir, "frame_000000.jpg"), "utf8");
     const workDir = dirname(videoOnlyPath);
     harness.capturedVideoOnlyPath = videoOnlyPath;
     writeFileSync(videoOnlyPath, harness.encodedBytes);
@@ -267,6 +297,12 @@ beforeEach(() => {
   harness.capturedVideoOnlyPath = "";
   harness.hasAudio = false;
   harness.encodedBytes = "encoded-video-only-bytes";
+  harness.held = undefined;
+  harness.warnings = [];
+  harness.removalOptions = undefined;
+  harness.captureFailures = [];
+  harness.captureDirs = [];
+  harness.encodedFrom = "";
   harness.onAfterEncode = undefined;
   harness.applyFaststartImpl = undefined;
   harness.muxVideoWithAudioImpl = undefined;
@@ -274,6 +310,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  harness.held = undefined;
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -303,7 +340,12 @@ function setupRender(options: { format?: "mp4" | "hls"; abortSignal?: AbortSigna
       useDrawElement: false,
       enableChunkedEncode: false,
     }),
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    logger: {
+      info() {},
+      warn: (message: string) => void harness.warnings.push(message),
+      error() {},
+      debug() {},
+    },
   });
 
   return {
@@ -328,6 +370,34 @@ describe("executeRenderJob assemble recovery", () => {
     expect(existsSync(outputPath)).toBe(true);
     expect(readFileSync(outputPath, "utf8")).toBe(harness.encodedBytes);
     expect(existsSync(harness.capturedWorkDir)).toBe(false);
+  });
+
+  it("delivers the film when its captured frames can't be removed after the encode", async () => {
+    const { job, outputPath, run } = setupRender();
+    harness.held = (path) => path.endsWith("captured-frames");
+
+    await run();
+
+    expect(readFileSync(outputPath, "utf8")).toBe(harness.encodedBytes);
+    expect(harness.removalOptions).toMatchObject({ maxRetries: 3 });
+    expect(job.status).toBe("complete");
+    expect(harness.warnings).toContain(
+      "[Render] could not remove an intermediate path; continuing",
+    );
+  });
+
+  it("a retry never reads the failed attempt's frames, even when they can't be removed", async () => {
+    const { outputPath, run } = setupRender();
+    harness.held = (path) => path.endsWith("captured-frames");
+    harness.captureFailures = [
+      new DrawElementVerificationError("drawElement PSNR too low", { kind: "psnr" }),
+    ];
+
+    await run();
+
+    expect(harness.captureDirs.map(({ before }) => before)).toEqual([[], []]);
+    expect(harness.encodedFrom).toBe("attempt 2");
+    expect(existsSync(outputPath)).toBe(true);
   });
 
   it("keeps the encoded video-only file and names its path when faststart fails", async () => {

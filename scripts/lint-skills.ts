@@ -510,21 +510,51 @@ function checkTargetPath(
   return anchoredTargetViolation(ref, anchor, resolved, label);
 }
 
-function checkDocRef(ref: DocRef, filePath: string, content: string): LineViolation | null {
+// A community skill installs beside the others, so its links resolve from where it lands
+// (`<SKILLS>/<name>/`), not from `skills/community/<name>/` in this checkout.
+const SKILLS_DIR = join(REPO_ROOT, "skills");
+
+function installedPath(path: string, skillsDir = SKILLS_DIR): string {
+  const community = join(skillsDir, "community");
+  return isWithin(community, path) && path !== community
+    ? join(skillsDir, relative(community, path))
+    : path;
+}
+
+function checkoutPath(path: string, skillsDir = SKILLS_DIR): string {
+  if (!isWithin(skillsDir, path) || path === skillsDir) return path;
+  const [name = "", ...inner] = relative(skillsDir, path).split(sep);
+  const community = join(skillsDir, "community", name);
+  return statSync(join(community, "SKILL.md"), { throwIfNoEntry: false })
+    ? join(community, ...inner)
+    : path;
+}
+
+function checkDocRef(
+  ref: DocRef,
+  filePath: string,
+  content: string,
+  skillsDir: string,
+): LineViolation | null {
   const { path, anchor } = splitAnchor(ref.target);
   if (path.length === 0) {
     return anchor === null ? null : anchorViolation(ref, anchor, "this file", content);
   }
-  return checkTargetPath(ref, resolve(dirname(filePath), decodeTarget(path)), anchor);
+  const target = resolve(dirname(installedPath(filePath, skillsDir)), decodeTarget(path));
+  return checkTargetPath(ref, checkoutPath(target, skillsDir), anchor);
 }
 
 /** Violations for relative cross-references in `content` (located at `filePath`) that do not resolve. */
-export function lintDocRefs(filePath: string, content: string): LineViolation[] {
+export function lintDocRefs(
+  filePath: string,
+  content: string,
+  skillsDir = SKILLS_DIR,
+): LineViolation[] {
   return stripFencedBlocks(content)
     .split("\n")
     .flatMap((line, index) => docRefsInLine(line, index + 1))
     .filter((ref) => isCheckableTarget(ref.target))
-    .flatMap((ref) => checkDocRef(ref, filePath, content) ?? []);
+    .flatMap((ref) => checkDocRef(ref, filePath, content, skillsDir) ?? []);
 }
 
 // ---------------------------------------------------------------------------
@@ -694,9 +724,12 @@ export function buildSkillIndex(
   const contentDirs = new Set<string>();
   for (const file of skillFiles) {
     const root = dirname(file);
-    const tree = trees.get(dirname(root)) ?? new Map<string, string>();
+    // Community skills install into the same flat set as the distributed ones.
+    const parent =
+      dirname(root) === join(distributedDir, "community") ? distributedDir : dirname(root);
+    const tree = trees.get(parent) ?? new Map<string, string>();
     tree.set(basename(root), root);
-    trees.set(dirname(root), tree);
+    trees.set(parent, tree);
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (entry.isDirectory()) contentDirs.add(entry.name);
     }

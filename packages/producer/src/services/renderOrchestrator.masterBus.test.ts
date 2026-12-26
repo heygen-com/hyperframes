@@ -72,7 +72,7 @@ vi.mock("./render/stages/audioStage.js", () => ({
     throw new Error("audio stage reached");
   },
 }));
-// The mix runs while capture sets up, so the render stops at setup's first step instead.
+// The mix runs while capture sets up, so setup stops at its first step; the failed mix is still the render's error.
 vi.mock("./fileServer.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./fileServer.js")>()),
   createFileServer: async () => {
@@ -96,7 +96,7 @@ it("the local renderer gives the shared audio stage its master chain and video c
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
   await expect(executeRenderJob(job, root, join(root, "output.mp4"))).rejects.toThrow(
-    "capture setup reached",
+    "audio stage reached",
   );
   expect(seen.audioInput?.masterFxChain).toBe(MASTER_CHAIN);
   expect(seen.audioInput?.totalFrames).toBe(30);

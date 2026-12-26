@@ -3,7 +3,12 @@ import { resolveConfig } from "@hyperframes/engine";
 import { measurePlanSecondsPerFrame } from "./planFrameCost.js";
 
 const { state } = vi.hoisted(() => ({
-  state: { frames: [] as number[], captured: [] as number[], prepared: [] as number[] },
+  state: {
+    frames: [] as number[],
+    captured: [] as number[],
+    prepared: [] as number[],
+    signals: [] as Array<AbortSignal | undefined>,
+  },
 }));
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/engine")>()),
@@ -25,8 +30,9 @@ vi.mock("./chunkFrames.js", () => ({
   buildChunkCaptureOptions: () => ({}),
   createChunkVideoFrameInjectorFactory: () => () => null,
   rebuildExtractedFramesFromPlanDir: () => [],
-  extractDeferredVideoFramesForChunk: async (input: { frames: number[] }) => {
+  extractDeferredVideoFramesForChunk: async (input: { frames: number[]; signal?: AbortSignal }) => {
     state.prepared = [...input.frames];
+    state.signals.push(input.signal);
     return [];
   },
 }));
@@ -54,5 +60,30 @@ describe("a plan's frame cost", () => {
     });
     expect(state.captured).toContain(901);
     for (const frame of state.captured) expect(state.prepared).toContain(frame);
+  });
+
+  // fails without the fix: measurePlanSecondsPerFrame drops signal before deferred video extraction.
+  it("forwards signal into extractDeferredVideoFramesForChunk", async () => {
+    state.frames = [300, 300, 300, 300, 300, 300];
+    state.captured = [];
+    state.signals = [];
+    const cancel = new AbortController();
+    await measurePlanSecondsPerFrame({
+      planDir: "/tmp/unused",
+      workDir: "/tmp/unused",
+      html: "",
+      planVideos: { videos: [], extracted: [] } as never,
+      totalFrames: 1800,
+      fps: 30,
+      width: 1920,
+      height: 1080,
+      format: "mp4",
+      quality: "standard",
+      deviceScaleFactor: 1,
+      cfg: resolveConfig({}),
+      log: silent,
+      signal: cancel.signal,
+    });
+    expect(state.signals).toEqual([cancel.signal]);
   });
 });

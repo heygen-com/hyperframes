@@ -121,7 +121,7 @@ function ensureOpenCv(onStatus?: (message: string) => void, signal?: AbortSignal
 
 let loaded: Promise<Cv> | null = null;
 
-/** opencv.js, ready to call, with the face models in its file system. Loaded once per process. */
+/** opencv.js, ready to call, with the face models in its file system. Tried once per process: a failure is kept too. */
 export function loadOpenCv(
   onStatus?: (message: string) => void,
   signal?: AbortSignal,

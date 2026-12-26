@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { hyperframesConfigDir } from "./configDir.js";
+import { seedOwnProjects } from "./ownProjects.js";
 import { readRecordFile, writeRecordFile } from "./recordFile.js";
 
 // A background preview opens Studio once per folder so the person finds it, then only hands over
@@ -22,6 +23,7 @@ export function studioOpenedBefore(projectDir: string): boolean {
 }
 
 export function recordStudioOpened(projectDir: string, at = new Date()): void {
+  seedOwnProjects();
   const opened = readRecordFile(openedFile(), isTimestamp);
   writeRecordFile(openedFile(), { ...opened, [folderKey(projectDir)]: at.toISOString() });
 }

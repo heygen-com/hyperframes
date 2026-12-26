@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { requireFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { probeAudioTrack } from "./mediaMetadata.js";
 import { mediaInputArgs } from "./mediaExtensions.js";
+import { endOnAbort } from "./servedFiles.js";
 
 export const PEAK_BIN_SECONDS = 0.05;
 const PEAK_SAMPLE_RATE = 48_000;
@@ -34,10 +35,10 @@ export function createPeakAccumulator(
   };
 }
 
-function framePeak(data: Buffer, offset: number, channels: number): number {
+function framePeak(data: DataView, offset: number, channels: number): number {
   let peak = 0;
   for (let ch = 0; ch < channels; ch++) {
-    peak = Math.max(peak, Math.abs(data.readFloatLE(offset + ch * 4)));
+    peak = Math.max(peak, Math.abs(data.getFloat32(offset + ch * 4, true)));
   }
   return peak;
 }
@@ -46,12 +47,19 @@ export function accumulatePeaks(acc: PeakAccumulator, chunk: Buffer): void {
   const data = acc.carry.length > 0 ? Buffer.concat([acc.carry, chunk]) : chunk;
   const frameBytes = 4 * acc.channels;
   const whole = data.length - (data.length % frameBytes);
-  for (let offset = 0; offset < whole; offset += frameBytes) {
-    const peak = framePeak(data, offset, acc.channels);
+  const view = new DataView(data.buffer, data.byteOffset, whole);
+  let offset = 0;
+  while (offset < whole) {
     const bin = Math.floor(acc.frame / acc.framesPerBin);
-    if (acc.bins.length <= bin) acc.bins.push(0);
-    if (peak > (acc.bins[bin] ?? 0)) acc.bins[bin] = peak;
-    acc.frame += 1;
+    const remaining = acc.framesPerBin - (acc.frame % acc.framesPerBin);
+    const end = Math.min(whole, offset + remaining * frameBytes);
+    let peak = acc.bins[bin] ?? 0;
+    acc.frame += (end - offset) / frameBytes;
+    for (; offset < end; offset += frameBytes) {
+      const value = framePeak(view, offset, acc.channels);
+      if (value > peak) peak = value;
+    }
+    acc.bins[bin] = peak;
   }
   acc.carry = Buffer.from(data.subarray(whole));
 }
@@ -62,9 +70,8 @@ export function finishPeaks(acc: PeakAccumulator): number[] {
 }
 
 export async function decodePeakMap(mediaPath: string, signal?: AbortSignal): Promise<number[]> {
-  const track = await probeAudioTrack(mediaPath);
+  const track = await probeAudioTrack(mediaPath, undefined, signal);
   if (!track || track.channels < 1) throw new Error("no audio stream");
-  signal?.throwIfAborted();
   const { stream, channels } = track;
   const ffmpeg = requireFfBinary("ffmpeg");
   return new Promise((resolvePromise, reject) => {
@@ -85,11 +92,13 @@ export async function decodePeakMap(mediaPath: string, signal?: AbortSignal): Pr
         "f32le",
         "pipe:1",
       ],
-      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, signal },
+      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
     );
+    endOnAbort(proc, signal);
     const acc = createPeakAccumulator(PEAK_SAMPLE_RATE, PEAK_BIN_SECONDS, channels);
     proc.stdout?.on("data", (chunk: Buffer) => accumulatePeaks(acc, chunk));
     proc.on("close", (code) => {
+      if (signal?.aborted) return reject(signal.reason);
       if (code !== 0) {
         reject(new Error(`ffmpeg failed decoding audio (exit ${code})`));
         return;

@@ -128,7 +128,10 @@ describe("captionImagesWithGemini — OpenRouter provider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     expect(capturedUrl).toBe("https://openrouter.ai/api/v1/chat/completions");
-    expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer or-test-key");
+    const headers = new Headers(capturedInit?.headers);
+    expect(headers.get("authorization")).toBe("Bearer or-test-key");
+    expect(headers.get("http-referer")).toBe("https://hyperframes.heygen.com");
+    expect(headers.get("x-title")).toBe("HyperFrames");
     const body = JSON.parse(typeof capturedInit?.body === "string" ? capturedInit.body : "{}");
     expect(body.model).toBe("google/gemini-3.1-flash-lite");
     const image = body.messages[0].content.find((p: { type: string }) => p.type === "image_url");

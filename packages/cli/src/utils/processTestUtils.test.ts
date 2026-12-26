@@ -1,10 +1,14 @@
 import type { ChildProcess } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { expect, it } from "vitest";
 import {
   liveOwnedPids,
   ownedDescendants,
   parseProcessListing,
   stopTestProcesses,
+  testOwnedDescendants,
 } from "./processTestUtils.js";
 
 const entry = (parent: number, started: bigint) => ({ parent, name: "node.exe", started });
@@ -91,7 +95,7 @@ it("stopTestProcesses does not kill a recorded pid that now belongs to a differe
       { pid: 201, started: 60n },
     ],
     {
-      readTable: () => table,
+      readTable: async () => table,
       isAlive: (pid) => alive.has(pid),
       kill: (pid) => {
         killed.push(pid);
@@ -112,7 +116,7 @@ it("stopTestProcesses retries when the process table read transiently fails", as
   let reads = 0;
   const table = new Map([[200, entry(100, 60n)]]);
   await stopTestProcesses(exitedRoot, [{ pid: 200, started: 60n }], {
-    readTable: () => (++reads === 1 ? null : table),
+    readTable: async () => (++reads === 1 ? null : table),
     isAlive: (pid) => alive.has(pid),
     kill: (pid) => {
       killed.push(pid);
@@ -124,3 +128,29 @@ it("stopTestProcesses retries when the process table read transiently fails", as
   expect(reads).toBeGreaterThanOrEqual(2);
   expect(killed).toEqual([200]);
 });
+
+// Windows lists processes through PowerShell, which takes seconds on a busy runner; a concurrent test's server
+// sharing this event loop must keep answering meanwhile.
+it.skipIf(process.platform === "win32")(
+  "lets the event loop run while a slow process listing is read",
+  async () => {
+    const bin = mkdtempSync(join(tmpdir(), "hf-slow-ps-"));
+    writeFileSync(join(bin, "ps"), '#!/bin/sh\nsleep 0.5\necho "$$ 1 sh"\n');
+    chmodSync(join(bin, "ps"), 0o755);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const path = process.env.PATH;
+    Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+    process.env.PATH = `${bin}${delimiter}${path}`;
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 20);
+    try {
+      await testOwnedDescendants(process.pid);
+    } finally {
+      clearInterval(timer);
+      Object.defineProperty(process, "platform", platform);
+      process.env.PATH = path;
+      rmSync(bin, { recursive: true, force: true });
+    }
+    expect(ticks).toBeGreaterThan(5);
+  },
+);
