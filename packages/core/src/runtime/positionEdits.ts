@@ -11,17 +11,9 @@
  * independent CSS `translate` longhand, so it composes additively with any
  * position the composition itself produces (GSAP tweens, `tl.set`, CSS).
  *
- * Why `translate` and why after timeline bind: GSAP folds a `translate` that
- * is present when it FIRST parses an element into its cached transform (and
- * an absolute tween then discards it on the animated axis — the per-axis loss
- * bug). A `translate` set AFTER that parse is never read, cleared, or baked
- * by GSAP 3.x on subsequent seeks, so a single application at bind time holds
- * for the whole timeline. Before the first apply, the element's transform
- * parse is primed (gsap.getProperty) so tweens and positioned set()s that
- * first RENDER later reuse the cache instead of folding the edit. Known
- * limitation: if GSAP itself loads only after the apply ran, a later tween's
- * first parse still folds the edit (the fold guard then skips re-apply and
- * emits position_edit_fold_skipped instead of double-applying).
+ * GSAP can fold a move into its transform cache or clear it when a tween
+ * first draws. Prime the cache before applying a move, and keep that move
+ * out of the first draw of each tween that targets the element.
  */
 
 import { emitAnalyticsEvent } from "./analytics";
@@ -117,20 +109,19 @@ export const readCurrentTranslate = (el: StylableElement): string => {
 const lastAppliedTranslate = new WeakMap<StylableElement, string>();
 
 /** Keep an already applied move out of a scene's first transform parse and style reset. */
-export function suspendPositionEdits(host: Element): () => void {
+export function suspendPositionEdits(targets: Iterable<Element>): () => void {
   const suspended: StylableElement[] = [];
-  const suspend = (el: Element) => {
+  for (const el of targets) {
     if (
       !isStylableElement(el) ||
+      !lastAppliedTranslate.has(el) ||
       lastAppliedTranslate.get(el) !== el.style.getPropertyValue("translate")
     )
-      return;
+      continue;
     el.style.translate = "none";
     forgetPositionEdit(el);
     suspended.push(el);
-  };
-  suspend(host);
-  host.querySelectorAll(`[${EDIT_ORIGINAL_TRANSLATE_ATTR}]`).forEach(suspend);
+  }
   return () => {
     for (const el of suspended) applyPositionEditToElement(el);
   };

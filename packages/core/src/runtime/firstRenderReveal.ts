@@ -15,8 +15,12 @@ type Child = RuntimeTimelineChildLike & {
 };
 
 const plain = (child: Child) => (child.timeScale?.() ?? 1) === 1 && (child.repeat?.() ?? 0) === 0;
-const startOf = (child: Child, offset: number) => offset + (child.startTime?.() ?? 0);
-const endOf = (child: Child, start: number) => start + (child.totalDuration?.() ?? Infinity);
+// Match GSAP at both ends of a seek and when nested offsets add up to 0.1 + 0.2.
+export const roundGsapTime = (time: number) => Math.round(time * 1e7) / 1e7;
+const startOf = (child: Child, offset: number) =>
+  roundGsapTime(offset + (child.startTime?.() ?? 0));
+const endOf = (child: Child, start: number) =>
+  roundGsapTime(start + (child.totalDuration?.() ?? Infinity));
 const targetsOf = (child: Child) => child.targets?.() ?? [];
 
 function addHiddenClipsHolding(target: unknown, clips: Set<Element>): void {
@@ -33,6 +37,7 @@ export function clipsFirstRenderedIn(
   from: number,
   to: number,
   hasOwnClock: (nested: object) => boolean = () => false,
+  targets?: Set<Element>,
 ): Set<Element> | null {
   const clips = new Set<Element>();
   const overlaps = (start: number, end: number) => end > from && start <= to;
@@ -40,11 +45,14 @@ export function clipsFirstRenderedIn(
     (parent.getChildren?.(false, false, true) ?? []).filter((nested) => !hasOwnClock(nested));
   // ignoreBeforeTime leaves out tweens that started before the span, which were drawn already.
   const tweensIn = (parent: Child, offset: number) =>
-    parent.getChildren?.(false, true, false, from - offset) ?? [];
+    parent.getChildren?.(false, true, false, roundGsapTime(from - offset)) ?? [];
   const addTargets = (tween: Child, offset: number) => {
     const start = startOf(tween, offset);
-    if (start > from && start <= to)
-      for (const target of targetsOf(tween)) addHiddenClipsHolding(target, clips);
+    if (start <= from || start > to) return;
+    for (const target of targetsOf(tween)) {
+      if (isElementNode(target)) targets?.add(target);
+      addHiddenClipsHolding(target, clips);
+    }
   };
   // Timelines wholly before the span were drawn already and ones after it are not reached, so neither is opened.
   const visit = (parent: Child, offset: number): boolean => {

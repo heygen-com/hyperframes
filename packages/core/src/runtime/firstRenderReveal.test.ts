@@ -26,6 +26,15 @@ describe("clipsFirstRenderedIn", () => {
     expect(ids(clipsFirstRenderedIn(tl, 5, 11.5, (nested) => nested === scene))).toEqual([]);
   });
 
+  it("includes a nested target at the exact fractional start of its tween", () => {
+    const parent = gsap.timeline({ paused: true });
+    parent.add(gsap.timeline().from("#free", { y: 300, duration: 1 }, 0.2), 0.1);
+    const targets = new Set<Element>();
+    clipsFirstRenderedIn(parent as unknown as RuntimeTimelineChildLike, 0, 0.3, undefined, targets);
+    expect([...targets]).toEqual([document.getElementById("free")]);
+    parent.kill();
+  });
+
   it("cannot tell for a nested timeline that repeats", () => {
     const looped = gsap.timeline({ paused: true });
     looped.add(gsap.timeline({ repeat: 2 }).to("#text", { x: 1, duration: 1 }), 0);

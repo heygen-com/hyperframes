@@ -203,21 +203,25 @@ it.each(["immediate", "mounted child"])(
   },
 );
 
-it("keeps a saved move when a later scene draws on its own clock", async () => {
+it.each([0, 1, 3])("keeps a saved move at second %i of a later scene", async (delay) => {
   vi.useFakeTimers();
   vi.stubGlobal("gsap", gsap);
-  document.body.innerHTML = ROOT;
+  document.body.innerHTML = ROOT.replace('data-duration="2"', 'data-duration="5"');
   document.getElementById("root")!.innerHTML = `
-    <div data-composition-id="scene" data-start="1" data-duration="1">
+    <div data-composition-id="scene" data-start="1" data-duration="4">
+      <div id="first" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
       <div id="box" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
     </div>`;
   const box = document.getElementById("box")!;
-  const root = gsap.timeline({ paused: true }).to({}, { duration: 2 });
-  const scene = gsap.timeline({ paused: true }).from(box, { y: 300, duration: 1, ease: "none" });
+  const root = gsap.timeline({ paused: true }).to({}, { duration: 5 });
+  const scene = gsap
+    .timeline({ paused: true })
+    .from("#first", { y: 300, duration: 1, ease: "none" }, 0)
+    .from(box, { y: 300, duration: 1, ease: "none" }, delay);
   try {
     start(root, { scene: scene as unknown as RuntimeTimelineLike });
     await vi.advanceTimersByTimeAsync(2_000);
-    window.__player!.renderSeek(1.5);
+    window.__player!.renderSeek(1.5 + delay);
     expect(gsap.getProperty(box, "y")).toBe(150);
     expect(box.style.translate).toBe("50px -70px");
   } finally {
