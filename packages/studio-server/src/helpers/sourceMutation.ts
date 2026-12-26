@@ -11,8 +11,8 @@ import {
   assignHfIds,
   ensureHfIds,
   isNonContentElement,
+  hfIdsOf,
   mintHfId,
-  walkCompositionDescendants,
 } from "@hyperframes/parsers/hf-ids";
 import { writeClipTiming } from "@hyperframes/core/composition-contract";
 import { relinkSplitHalves } from "@hyperframes/core/media-link";
@@ -66,10 +66,7 @@ export function serializeSourceDocument(page: {
 /** New elements get their data-hf-id, and the page's ids count as in its source, as if parsed again. */
 function settleSourceDocument(document: Document): void {
   if (document.body) assignHfIds(document.body);
-  const ids = querySelectorAllWithTemplates(document, "[data-hf-id]").map(
-    (el) => el.getAttribute("data-hf-id") ?? "",
-  );
-  pinnedInSource.set(document, new Set(ids));
+  pinnedInSource.set(document, hfIdsOf(document));
 }
 
 /** Drops the rules that style `id` alone (every selector in the list names it), in each style sheet of the page. */
@@ -298,12 +295,7 @@ function resolveOperationTarget(parent: HTMLElement, op: PatchOperation): HTMLEl
  * put the markup back as one.
  */
 function stampNewChildIds(parent: Element): void {
-  const assigned = new Set<string>();
-  const root = parent.ownerDocument?.body ?? parent;
-  walkCompositionDescendants(root, (el) => {
-    const id = el.getAttribute("data-hf-id");
-    if (id) assigned.add(id);
-  });
+  const assigned = hfIdsOf(parent.ownerDocument);
   for (const el of parent.querySelectorAll("*")) {
     if (el.getAttribute("data-hf-id")) continue;
     if (isNonContentElement(el)) continue;

@@ -168,19 +168,26 @@ export function walkCompositionDescendants(
   walk(rootElement);
 }
 
+/** Every data-hf-id in the file: under each top element of an unfinished page, and in every template. */
+export function hfIdsOf(document: Document): Set<string> {
+  const ids = new Set<string>();
+  const waiting = Array.from(document.children);
+  for (let el = waiting.pop(); el; el = waiting.pop()) {
+    const id = getContractAttribute(el, "data-hf-id");
+    if (id) ids.add(id);
+    for (const child of getChildElements(el)) waiting.push(child);
+  }
+  return ids;
+}
+
 // Internal DOM-only assignment: callers retain their parser and document identity.
-// No new id repeats one that is anywhere in `page`, also outside the part that is stamped.
-export function assignHfIds(body: Element, page: Element = body): void {
-  const assigned = new Set<string>();
+export function assignHfIds(scope: Element, document: Document = scope.ownerDocument): void {
+  const assigned = hfIdsOf(document);
   const missing: Element[] = [];
-  const note = (el: Element) => {
+  walkCompositionDescendants(scope, (el) => {
     const existing = getContractAttribute(el, "data-hf-id");
     if (existing) assigned.add(existing);
-    return existing;
-  };
-  if (page !== body) walkCompositionDescendants(page, note);
-  walkCompositionDescendants(body, (el) => {
-    if (!note(el) && !isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el)) missing.push(el);
+    else if (!isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el)) missing.push(el);
   });
   for (let i = 0; i < missing.length; i++) {
     const el = missing[i]!;

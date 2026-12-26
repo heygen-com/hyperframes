@@ -14,6 +14,7 @@ export {
   EXCLUDED_TAGS,
   assignHfIds,
   isNonContentElement,
+  hfIdsOf,
   mintHfId,
   isCompositionTemplate,
   walkCompositionDescendants,

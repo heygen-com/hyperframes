@@ -44,17 +44,19 @@ describe("splitting a clip", () => {
     expect(document.querySelectorAll("p[data-hf-id]")).toHaveLength(2);
   });
 
+  const FILM = `<div data-composition-id="a"><p id="x" data-start="0" data-duration="4"><i>hi</i></p></div>`;
+  const OTHER = `<div data-composition-id="b"><i>hi</i></div>`;
   it.each([
-    ["never closes its head", (rest: string) => `<head><title>t</title>${rest}`],
-    ["is whole", (rest: string) => `<!DOCTYPE html><html><head></head><body>${rest}</body></html>`],
-    ["keeps the film in a template", (rest: string) => `<template>${rest}</template>`],
+    ["never closes its head", `<head><title>t</title>${FILM}${OTHER}`],
+    ["never closes its head and has a body", `<head><title>t</title>${FILM}<body>${OTHER}</body>`],
+    ["has no page tags, only two films", `${FILM}${OTHER}`],
+    ["is whole", `<!DOCTYPE html><html><head></head><body>${FILM}${OTHER}</body></html>`],
+    ["keeps its films in a template", `<template>${FILM}${OTHER}</template>`],
+    ["keeps one film in a template", `<template>${FILM}</template>${OTHER}`],
+    ["keeps the other film in a template", `${FILM}<template>${OTHER}</template>`],
+    ["keeps a plain template", `${FILM}<template><i data-hf-id="hf-9f5u">hi</i></template>`],
   ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
-    const opened = stampHfIdsInPlace(
-      page(
-        `<div data-composition-id="a"><p id="x" data-start="0" data-duration="4"><i>hi</i></p></div><div data-composition-id="b"><i>hi</i></div>`,
-      ),
-    );
-    const { document } = parseHTML(opened);
+    const { document } = parseHTML(stampHfIdsInPlace(page));
     const x =
       document.getElementById("x") ??
       document.querySelector("template")!.content.getElementById("x")!;
