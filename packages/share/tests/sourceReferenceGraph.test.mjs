@@ -122,99 +122,71 @@ test("an encoded separator cannot select a hidden folder", async () => {
 const page = (body) => '<main data-composition-id="film">' + body + "</main>";
 const sorted = (paths) => [...paths].sort();
 
-for (const [name, markup, first, second] of [
+const byPath = (missing) => [...missing].sort((a, b) => (a.path < b.path ? -1 : 1));
+const face = (src) => `<style>@font-face{font-family:A;${src}}</style>`;
+// [markup, files named beside others for the same place, files named alone]
+for (const [markup, beside, alone] of [
+  ['<video><source src="a.webm"><source src="b.mp4"></video>', ["a.webm", "b.mp4"], []],
   [
-    "font",
-    "<style>@font-face{font-family:D;src:url(a.woff2),url(b.woff)}</style>",
-    "a.woff2",
-    "b.woff",
+    '<audio><source src="a.ogg"><track src="t.vtt"><source src="b.mp3"></audio>',
+    ["a.ogg", "b.mp3"],
+    ["t.vtt"],
+  ],
+  [
+    '<video src="a.webm" poster="p.jpg"><source src="b.mp4"></video>',
+    ["a.webm", "b.mp4"],
+    ["p.jpg"],
+  ],
+  [
+    '<video><source src="a.mov" type="video/quicktime"><source src="b.webm" media="(width>1px)"></video>',
+    ["a.mov", "b.webm"],
+    [],
+  ],
+  ['<video><source src="https://cdn.example/a.mp4"><source src="b.mp4"></video>', ["b.mp4"], []],
+  [
+    '<video><source src="a.mp4"></video><video><source src="b.mp4"></video>',
+    [],
+    ["a.mp4", "b.mp4"],
+  ],
+  ['<video><source src="a.mp4"><source src="a.mp4"></video>', [], ["a.mp4"]],
+  [
+    '<template><audio><source src="a.ogg"><source src="b.mp3"></audio></template>',
+    ["a.ogg", "b.mp3"],
+    [],
+  ],
+  ['<img src="a.png" srcset="b.png 2x">', ["a.png", "b.png"], []],
+  ['<img srcset="a.png 1x, b.png 2x">', ["a.png", "b.png"], []],
+  [
+    '<picture><source srcset="a.avif"><img src="b.png"></picture><img src="c.png">',
+    ["a.avif", "b.png"],
+    ["c.png"],
+  ],
+  ['<video><source src="a.mp4"></video><img src="b.png">', [], ["a.mp4", "b.png"]],
+  [face("src:url(a.woff2),url(b.woff)"), ["a.woff2", "b.woff"], []],
+  [face('src:url(a.eot);src:url(b.woff2) format("woff2")'), ["a.eot", "b.woff2"], []],
+  [face("src:local(Arial),url(a.woff)"), [], ["a.woff"]],
+  [face('src:url(a.eot);src:url("a.eot?#iefix")'), [], ["a.eot"]],
+  [face("src:url(a.woff)") + face("src:url(b.woff)"), [], ["a.woff", "b.woff"]],
+  [
+    '<video><source src="a.mp4"><source src="b.mp4"></video><video src="a.mp4"></video>',
+    ["b.mp4"],
+    ["a.mp4"],
   ],
 ]) {
-  test(`dependencies keep each present ${name} alternative and list all only when none is present`, async () => {
+  test(`every file that is not there is reported, and whether others are named beside it: ${markup}`, async () => {
     const index = page(markup);
-    const both = await sourceGraph({
-      "index.html": index,
-      [first]: "1",
-      [second]: "2",
-      "x.mov": "x",
-    }).deps();
-    assert.deepEqual(sorted(both.needed), sorted(["index.html", first, second]));
-    assert.deepEqual(sorted(both.missing), []);
-    const one = await sourceGraph({ "index.html": index, [second]: "2" }).deps();
-    assert.deepEqual(sorted(one.needed), sorted(["index.html", second]));
-    assert.deepEqual(sorted(one.missing), []);
-    const none = await sourceGraph({ "index.html": index }).deps();
-    assert.deepEqual(sorted(none.missing), sorted([first, second]));
-  });
-}
-
-test("of a media element's sources only the one an export reads is required", async () => {
-  const remote = '<source src="https://cdn.example/a.mp4">';
-  const list = '<source><source src="b.webm"><source src="c.mp4">';
-  const missing = async (markup, there = {}) =>
-    sorted((await sourceGraph({ "index.html": page(markup), ...there }).deps()).missing);
-  for (const tag of ["video", "audio"]) {
-    const markup = `<${tag}>${list}</${tag}>`;
-    assert.deepEqual(await missing(markup, { "c.mp4": "1" }), ["b.webm"]);
-    assert.deepEqual(await missing(markup, { "b.webm": "1" }), []);
-    assert.deepEqual(await missing(`<${tag}>${remote}${list}</${tag}>`), []);
-    assert.deepEqual(await missing(`<${tag} src="own.mp4">${list}</${tag}>`), ["own.mp4"]);
-    const all = { "b.webm": "1", "c.mp4": "1" };
-    const { needed } = await sourceGraph({ "index.html": page(markup), ...all }).deps();
-    assert.deepEqual(sorted(needed), ["b.webm", "c.mp4", "index.html"]);
-  }
-});
-
-// A browser picks one of these and shows a broken image when that file is not there.
-for (const markup of [
-  '<img src="a.png" srcset="b.png 2x">',
-  '<img srcset="a.png 1x, b.png 2x">',
-  '<picture><source srcset="a.png"><img src="b.png"></picture>',
-  '<picture><source srcset="a.png 1x, b.png 2x"></picture>',
-]) {
-  test(`each missing candidate of an image is reported: ${markup}`, async () => {
-    const index = page(markup);
-    for (const [there, gone] of [
-      ["a.png", "b.png"],
-      ["b.png", "a.png"],
-    ]) {
-      const deps = await sourceGraph({ "index.html": index, [there]: "1" }).deps();
-      assert.deepEqual(sorted(deps.needed), sorted(["index.html", there]));
-      assert.deepEqual(sorted(deps.missing), [gone]);
+    const all = [...beside, ...alone];
+    const report = (gone) =>
+      sorted(gone).map((path) => ({ path, alternative: beside.includes(path) }));
+    for (const there of [[], ...all.map((path) => [path]), all]) {
+      const files = Object.fromEntries(there.map((path) => [path, "1"]));
+      const deps = await sourceGraph({ "index.html": index, ...files }).deps();
+      assert.deepEqual(sorted(deps.needed), sorted(["index.html", ...there]));
+      assert.deepEqual(byPath(deps.missing), report(all.filter((path) => !there.includes(path))));
+      assert.equal(deps.opaque, false);
     }
   });
 }
-
-test("one satisfied group never covers another element, a poster or a second font", async () => {
-  const markup =
-    '<video poster="still.jpg"><source src="gone.webm"><source src="used.mp4"></video>' +
-    '<img src="lone.png">' +
-    "<style>@font-face{font-family:A;src:url(a.woff),url(used.woff)}" +
-    "@font-face{font-family:B;src:url(b.woff),url(b.woff2)}</style>";
-  const deps = await sourceGraph({
-    "index.html": page(markup),
-    "used.mp4": "video",
-    "used.woff": "font",
-  }).deps();
-  assert.deepEqual(sorted(deps.missing), [
-    "b.woff",
-    "b.woff2",
-    "gone.webm",
-    "lone.png",
-    "still.jpg",
-  ]);
-  assert.equal(deps.opaque, false);
-});
-
-test("a local() font or an external source satisfies its list", async () => {
-  const deps = await sourceGraph({
-    "index.html": page(
-      "<style>@font-face{font-family:A;src:local(Arial),url(a.woff)}</style>" +
-        '<video><source src="https://cdn.example/clip.mp4"></video>',
-    ),
-  }).deps();
-  assert.deepEqual(sorted(deps.missing), []);
-});
 
 test("nested template media, a mounted picture and stylesheet fonts keep transitive files", async () => {
   const used = {
@@ -231,7 +203,11 @@ test("nested template media, a mounted picture and stylesheet fonts keep transit
   };
   const deps = await sourceGraph({ ...used, "unused.wav": "unused" }).deps();
   assert.deepEqual(sorted(deps.needed), Object.keys(used).sort());
-  assert.deepEqual(sorted(deps.missing), ["scenes/missing.avif", "scenes/missing.ogg"]);
+  assert.deepEqual(byPath(deps.missing), [
+    { path: "missing.woff2", alternative: true },
+    { path: "scenes/missing.avif", alternative: true },
+    { path: "scenes/missing.ogg", alternative: true },
+  ]);
 });
 
 test("a static import is required and a dynamic import is optional", async () => {
@@ -239,14 +215,14 @@ test("a static import is required and a dynamic import is optional", async () =>
     "index.html": '<script type="module" src="main.js"></script>',
     "main.js": 'import "./gone-static.js"; import("./gone-dynamic.js");',
   }).deps();
-  assert.deepEqual(sorted(deps.missing), ["gone-static.js"]);
+  assert.deepEqual(deps.missing, [{ path: "gone-static.js", alternative: false }]);
 });
 
 test("a color-grading LUT is required and a variable LUT makes the graph opaque", async () => {
   const lut = await sourceGraph({
     "index.html": page(`<div data-color-grading='{"lut":{"src":"looks/warm.cube"}}'></div>`),
   }).deps();
-  assert.deepEqual(sorted(lut.missing), ["looks/warm.cube"]);
+  assert.deepEqual(lut.missing, [{ path: "looks/warm.cube", alternative: false }]);
   const dynamic = await sourceGraph({
     "index.html": page(`<div data-color-grading='{"lut":"\${look.lut}"}'></div>`),
   }).deps();
@@ -269,11 +245,11 @@ test("a host adds roots, more files to read, and sees each source read", async (
     observe: (path) => seen.push(path),
   });
   assert.deepEqual([...needed].sort(), ["a.png", "extra.html", "index.html", "notes.txt"]);
-  assert.deepEqual([...missing], ["gone.html"]);
+  assert.deepEqual(missing, [{ path: "gone.html", alternative: false }]);
   assert.deepEqual(seen.sort(), ["extra.html", "index.html", "notes.txt"]);
 });
 
-test("only the last src line of a font can miss a file", async () => {
+test("a file of any src line of a font is reported when it is not there", async () => {
   const graph = sourceGraph({
     "index.html":
       '<style>@font-face{font-family:a;src:url(a.eot);src:url("a.eot?#iefix"),url(a.woff)}@font-face{font-family:b;src:url(a.woff);src:url(b.woff)}</style>',
@@ -281,5 +257,8 @@ test("only the last src line of a font can miss a file", async () => {
   });
   const { needed, missing } = await graph.deps();
   assert.ok(needed.has("a.woff"));
-  assert.deepEqual([...missing], ["b.woff"]);
+  assert.deepEqual(byPath(missing), [
+    { path: "a.eot", alternative: true },
+    { path: "b.woff", alternative: true },
+  ]);
 });

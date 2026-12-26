@@ -27,7 +27,8 @@ const urlOf = (path) => new URL(path.split("/").map(encodeURIComponent).join("/"
 
 /** What every lookup shares. `missing` is there only for a host that selects files.
  * @typedef {{ files: ReadonlyMap<string, Found>, directories: Walk["directoryEntries"], budget: Budget,
- *   previewBase: URL, missing: Set<string> | undefined }} Graph */
+ *   previewBase: URL, missing: Missing | undefined }} Graph
+ * @typedef {Map<string, (Place | undefined)[]>} Missing A file that is not there, with each place it is named for */
 
 /** The project path a reference names, or null for anything outside the project.
  * @param {string} value @param {URL} base */
@@ -100,10 +101,10 @@ async function readSource(root, file, openListed) {
 
 /** @typedef {import("./assetReferences.mjs").Host & { ordinal: number, source: URL }} Mount
  * @typedef {import("./assetReferences.mjs").Placement} Placement
- * @typedef {import("./alternativeSources.mjs").Alternatives} Alternatives */
+ * @typedef {import("./assetReferences.mjs").Place} Place */
 
 /** @typedef {{ value: string, base: URL, optional?: boolean, mount?: Mount, placement?: Placement,
- *   alternatives?: Alternatives }} AssetReference
+ *   place?: Place }} AssetReference
  * @typedef {{ references: AssetReference[], html: ReturnType<typeof collectAssetReferences> }} Scanned */
 
 /** @param {string} root @param {typeof import("./capture.mjs").openListed} openListed
@@ -129,7 +130,7 @@ function referenceReader(root, openListed, hashes, options) {
     options?.observe(file.path, source);
     const fileUrl = urlOf(file.path);
     /** @type {import("./assetReferences.mjs").Reference} */
-    const add = (value, base, host, optional, placement, alternatives) => {
+    const add = (value, base, host, optional, placement, place) => {
       if (--referencesRemaining < 0)
         throw new GraphIncomplete("Project dependency references exceed the scan limit");
       references.push({
@@ -137,7 +138,7 @@ function referenceReader(root, openListed, hashes, options) {
         base,
         optional,
         placement,
-        alternatives,
+        place,
         ...(host && { mount: { ...host, ordinal: referencesRemaining, source: fileUrl } }),
       });
     };
@@ -171,10 +172,15 @@ function spend(budget, characters = 0) {
     throw new GraphIncomplete("Project dependency graph exceeds the scan limit");
 }
 
-/** Each renderer may resolve this input differently. A present alternative satisfies the reference.
+/** @param {string} path @param {Missing | undefined} missing @param {Place} [place] */
+function noteMissing(path, missing, place) {
+  missing?.set(path, [...(missing.get(path) ?? []), place]);
+}
+
+/** Each renderer may resolve this input differently: the file is missing when none of them finds it.
  * @param {string} value @param {URL[]} bases @param {Graph} graph @param {boolean} fallback
- * @param {Set<string>} [missing] */
-function* resolvedTargets(value, bases, graph, fallback, missing) {
+ * @param {Missing} [missing] @param {Place} [place] */
+function* resolvedTargets(value, bases, graph, fallback, missing, place) {
   /** @type {Set<string>} */
   const absent = new Set();
   const found = new Set();
@@ -184,7 +190,8 @@ function* resolvedTargets(value, bases, graph, fallback, missing) {
     if (path) found.add(path);
   }
   const [first] = absent;
-  if (first && !found.size && bases.every((base) => base.origin === PROJECT)) missing?.add(first);
+  if (first && !found.size && bases.every((base) => base.origin === PROJECT))
+    noteMissing(first, missing, place);
   yield* found;
 }
 
@@ -210,72 +217,35 @@ function resourceBases(ref, context, file, previewBase) {
   return [context, scene, mountedInputBase(ref, scene, previewBase)];
 }
 
-/** @param {string} value @param {URL[]} bases */
-function externalCandidate(value, bases) {
-  if (isUnresolvedAssetPlaceholder(value)) return false;
-  return bases.some((base) => {
-    try {
-      const url = new URL(value, base);
-      return (
-        (url.protocol === "data:" && url.pathname.includes(",")) ||
-        (/^https?:$/.test(url.protocol) && url.origin !== PROJECT)
-      );
-    } catch {
-      return false;
-    }
-  });
-}
-
 /** @typedef {{ file: Found, documentUrl: URL, mount?: Mount, pageBase?: URL, required: boolean }} Visit
- * @typedef {{ path: string, documentUrl: URL, mount?: Mount, pageBase?: URL, required: boolean }} Target
- * @typedef {{ satisfied: boolean, absent: Set<string> | undefined }} Choice */
+ * @typedef {{ path: string, documentUrl: URL, mount?: Mount, pageBase?: URL, required: boolean }} Target */
 
-/** Where a reference's absent file is noted: with its alternatives, on its own, or nowhere.
- * @param {AssetReference} ref @param {URL[]} bases @param {Set<string> | undefined} missing
- * @param {Map<Alternatives, Choice>} choices @returns {Choice} */
-function choiceOf(ref, bases, missing, choices) {
-  const { alternatives } = ref;
-  if (!missing || !alternatives) return { satisfied: false, absent: missing };
-  const known = choices.get(alternatives);
-  const choice = known ?? { satisfied: !!alternatives.satisfied, absent: new Set() };
-  choices.set(alternatives, choice);
-  choice.satisfied ||= externalCandidate(ref.value, bases);
-  return choice;
-}
-
-/** @param {AssetReference} ref @param {Visit} visit @param {Graph} graph
- * @param {Map<Alternatives, Choice>} choices @returns {Generator<Target>} */
-function* referenceTargets(ref, { file, documentUrl, required }, graph, choices) {
+/** @param {AssetReference} ref @param {Visit} visit @param {Graph} graph @returns {Generator<Target>} */
+function* referenceTargets(ref, { file, documentUrl, required }, graph) {
   const { missing, previewBase } = graph;
   const context = ref.base === importingDocument ? documentUrl : ref.base;
   const bases = missing ? resourceBases(ref, context, file, previewBase) : [context];
   const mustFind = required && !ref.optional;
-  const choice = choiceOf(ref, bases, mustFind ? missing : undefined, choices);
+  const absent = mustFind ? missing : undefined;
   for (const path of resolvedTargets(
     ref.value,
     bases,
     graph,
     !missing || !ref.mount,
-    choice.absent,
-  )) {
-    choice.satisfied = true;
+    absent,
+    ref.place,
+  ))
     yield {
       path,
       mount: ref.mount,
       required: mustFind,
       documentUrl: /\.html?$/i.test(file.path) ? context : documentUrl,
     };
-  }
 }
 
 /** @param {AssetReference[]} references @param {Visit} visit @param {Graph} graph */
 function* targets(references, visit, graph) {
-  /** @type {Map<Alternatives, Choice>} */
-  const choices = new Map();
-  for (const ref of references) yield* referenceTargets(ref, visit, graph, choices);
-  for (const { satisfied, absent = [] } of choices.values()) {
-    if (!satisfied) for (const path of absent) graph.missing?.add(path);
-  }
+  for (const ref of references) yield* referenceTargets(ref, visit, graph);
 }
 
 /** @param {Scanned} scanned @param {Visit} visit @param {URL} base @param {Graph} graph */
@@ -339,20 +309,28 @@ function sourceQueue({ files, missing }, needed, options) {
   roots.delete("index.html");
   roots.add("index.html");
   for (const path of roots) {
-    if (!files.has(path)) missing?.add(path);
+    if (!files.has(path)) noteMissing(path, missing);
     const documentUrl = path === "index.html" ? entryUrl : urlOf(path);
     enqueue({ path, documentUrl, required: true });
   }
   return { pending, enqueue };
 }
 
+/** `alternative`: wherever the file is named, others are named for the same place. Whether one of those will do is
+ * for the host to judge. @param {Missing} missing */
+const namedButAbsent = (missing) =>
+  Array.from(missing, ([path, places]) => ({
+    path,
+    alternative: places.every((place) => !!place && place.size > 1),
+  }));
+
 /** @param {string} root @param {Pick<Walk, "files"|"directoryEntries">} walk
  * @param {typeof import("./capture.mjs").openListed} openListed @param {DiscoveryOptions} [options] */
 export async function compositionDependencies(root, walk, openListed, options) {
   /** @type {Map<string, string>} */
   const hashes = new Map();
-  /** @type {Set<string>} */
-  const missing = new Set();
+  /** @type {Missing} */
+  const missing = new Map();
   /** @type {{path: string, problem: "changed"|"unreadable"}[]} */
   const problems = [];
   let opaque = false;
@@ -384,7 +362,7 @@ export async function compositionDependencies(root, walk, openListed, options) {
       break;
     }
   }
-  return { needed, hashes, missing, problems, opaque };
+  return { needed, hashes, missing: namedButAbsent(missing), problems, opaque };
 }
 
 /** Keep reachable hidden dependencies and the hashes of the exact bytes used for discovery.

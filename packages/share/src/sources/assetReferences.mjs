@@ -1,6 +1,5 @@
 // @ts-check
 import { parse as parseScript } from "acorn";
-import { mediaSourceGroups } from "./alternativeSources.mjs";
 import { overrides, variableReferences } from "./variableAssets.mjs";
 import { isColorGradingVariableRef } from "@hyperframes/parsers/color-grading-contract";
 import { simple } from "acorn-walk";
@@ -13,53 +12,44 @@ import {
 
 /** @typedef {"host" | "scene" | "script" | "rebase-parent"} Placement
  * @typedef {{ id: string, values: Record<string,unknown> }} Host
- * @typedef {import("./alternativeSources.mjs").Alternatives} Alternatives */
+ * @typedef {Set<string>} Place All that is named for one place: a font, or an element with its sources */
 
 /** @typedef {(value: string, base: URL, host?: Host, optional?: boolean, placement?: Placement,
- *   alternatives?: Alternatives) => void} Reference */
+ *   place?: Place) => void} Reference */
 
 /** @param {Reference} add @param {Placement} placement @returns {Reference} */
 const placed = (add, placement) => (value, base, host, optional) =>
   add(value, base, host, optional, placement);
 
+/** `a.eot` and `a.eot?#iefix` are one file. @template {Place | undefined} P @param {string} value @param {P} place */
+function noteAt(value, place) {
+  place?.add(value.trim().replace(/[?#].*$/s, ""));
+  return place;
+}
+
 /** @param {import("css-tree").CssNode} node */
 const isSrc = (node) => node.type === "Declaration" && node.property.toLowerCase() === "src";
-
-/** `local("Name")`: a font the machine has, so none of the declaration's files is needed.
- * @param {import("css-tree").CssNode} node */
-function isLocalFont(node) {
-  if (node.type !== "Function" || node.name.toLowerCase() !== "local") return false;
-  return node.children.some(
-    (child) =>
-      (child.type === "String" && !!child.value.trim()) ||
-      (child.type === "Identifier" && !!child.name),
-  );
-}
 
 /** @param {string} source @param {URL} base @param {Reference} add @param {"stylesheet"|"declarationList"|"value"} context */
 function cssReferences(source, base, add, context) {
   const tree = parseCss(source, { context, parseCustomProperty: true });
-  /** @type {WeakMap<object, Alternatives>} */
+  /** @type {WeakMap<object, Place>} */
   const fonts = new WeakMap();
   walkCss(tree, function (node) {
     const rule = this.atrule?.name.toLowerCase();
-    const alternatives = fontSources(fonts, this);
-    if (alternatives && isLocalFont(node)) alternatives.satisfied = true;
-    if (node.type === "Url")
-      add(node.value, base, undefined, undefined, "rebase-parent", alternatives);
+    if (node.type === "Url") {
+      const place = noteAt(node.value, fontOf(fonts, this));
+      add(node.value, base, undefined, undefined, "rebase-parent", place);
+    }
     if (node.type === "String" && namesFile(rule, this.function)) add(node.value, base);
   });
 }
 
-/** A browser takes the last `src` line of a font, so no file of an earlier one is missed.
- * @param {WeakMap<object, Alternatives>} fonts @param {import("css-tree").WalkContext} at */
-function fontSources(fonts, { atrule, declaration }) {
+/** @param {WeakMap<object, Place>} fonts @param {import("css-tree").WalkContext} at */
+function fontOf(fonts, { atrule, declaration }) {
   if (atrule?.name.toLowerCase() !== "font-face" || !declaration || !isSrc(declaration)) return;
-  if (!fonts.has(declaration)) {
-    const last = atrule.block?.children.toArray().filter(isSrc).at(-1);
-    fonts.set(declaration, { satisfied: declaration !== last });
-  }
-  return fonts.get(declaration);
+  if (!fonts.has(atrule)) fonts.set(atrule, new Set());
+  return fonts.get(atrule);
 }
 
 /** A bare string names a file in `@import` and in `image-set()`.
@@ -217,30 +207,44 @@ function placementOf(tag, name) {
   return name === "src" || name === "href" ? "rebase-parent" : "host";
 }
 
-/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add */
-function srcsetReferences(tag, attrs, base, add) {
+/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
+ * @param {Place} place */
+function srcsetReferences(tag, attrs, base, add, place) {
   if (!["img", "source", "link"].includes(tag)) return;
   const srcset = attrs.get(tag === "link" ? "imagesrcset" : "srcset");
   if (!srcset) return;
   rewriteSrcsetUrls(srcset, (value) => {
-    add(value, base);
+    add(value, base, undefined, undefined, undefined, noteAt(value, place));
     return value;
   });
 }
 
-/** Posters, styles and composition mounts are required independently of a media source list.
- * @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
- * @param {Alternatives} [alternatives] */
-function attributeReferences(tag, attrs, base, add, alternatives) {
+/** @param {string} tag @param {Map<string,string>} attrs @param {URL} base @param {Reference} add
+ * @param {Place} place */
+function attributeReferences(tag, attrs, base, add, place) {
   compositionReference(attrs, base, add);
   for (const name of resourceAttributes(tag, attrs)) {
     const value = attrs.get(name);
-    const list = name === "src" ? alternatives : undefined;
-    if (value) add(value, base, undefined, undefined, placementOf(tag, name), list);
+    const own = name === "src" || (tag === "link" && name === "href") ? place : undefined;
+    if (value) add(value, base, undefined, undefined, placementOf(tag, name), noteAt(value, own));
   }
-  srcsetReferences(tag, attrs, base, add);
+  srcsetReferences(tag, attrs, base, add, place);
   const style = attrs.get("style");
   if (style) cssReferences(style, base, add, "declarationList");
+}
+
+/** One place per element; a `<source>` shares that of the video, audio or picture it follows, as does a picture's img.
+ * @returns {(tag: string) => Place} */
+function placesInOrder() {
+  /** @type {{ tag: string, place: Place } | undefined} */
+  let list;
+  return (tag) => {
+    if (list && (tag === "source" || tag === "track"))
+      return tag === "source" ? list.place : new Set();
+    const place = list?.tag === "picture" && tag === "img" ? list.place : new Set();
+    list = ["video", "audio", "picture"].includes(tag) ? { tag, place } : undefined;
+    return place;
+  };
 }
 
 /** @param {string} tag @param {Map<string,string>} attrs @param {string} body @param {URL} base @param {Reference} add */
@@ -266,11 +270,11 @@ function htmlReferences(source, url, add, complete) {
   const baseTag = tags.find((tag) => tag.name === "base" && attributes(tag).has("href"));
   const base = baseTag ? new URL(attributes(baseTag).get("href") ?? "", url) : url;
   const mediaSlots = variableReferences(source, (value) => add(value, base));
-  const groups = complete && mediaSourceGroups(source, tags);
+  const placeOf = placesInOrder();
   for (const tag of tags) {
     const attrs = attributes(tag);
     if (complete) gradingReference(attrs.get("data-color-grading"), base, add);
-    attributeReferences(tag.name, attrs, base, add, groups ? groups.get(tag) : undefined);
+    attributeReferences(tag.name, attrs, base, add, placeOf(tag.name));
     if (tag.rawTextEnd !== null)
       inlineReferences(tag.name, attrs, source.slice(tag.end, tag.rawTextEnd), base, add);
   }
