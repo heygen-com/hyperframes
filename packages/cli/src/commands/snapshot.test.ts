@@ -88,6 +88,7 @@ import snapshotCommand, {
   createSourceProbeCache,
   containingSourceFrameIndex,
   computeSnapshotTimes,
+  envelopeFrames,
   formatSnapshotTimestamp,
   parseZoomScale,
   recaptureSnapshotComposite,
@@ -100,6 +101,20 @@ import snapshotCommand, {
 } from "./snapshot.js";
 import type { PlannedFrame } from "./snapshotFrameBank.js";
 import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
+
+describe("envelopeFrames", () => {
+  it("reports exact capture times instead of rounded filename times (#10512)", () => {
+    const frames = envelopeFrames("/project", {
+      paths: ["frame-00-at-1.333s.png", "frame-01-at-1.333s.png"],
+      times: [1.333, 1.3333333333333333],
+      cleared: [],
+      warnings: [],
+      unreadVideoFrames: 0,
+      pairSheetsSkipped: false,
+    });
+    expect(frames.map((frame) => frame.time)).toEqual([1.333, 1.3333333333333333]);
+  });
+});
 
 describe("formatSnapshotTimestamp", () => {
   it.each([

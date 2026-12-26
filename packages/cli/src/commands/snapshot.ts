@@ -1417,6 +1417,7 @@ async function captureSnapshotsFrom(
   let reviewList: ReviewFrame[] | undefined;
   const reviewPaths = new Map<ReviewFrame, string>();
   const savedPaths: string[] = [];
+  const savedTimes: number[] = [];
   let pairSheetFailure: string | null = null;
   const elementsByPath = opts.elements ? new Map<string, SnapshotFrameElements>() : undefined;
 
@@ -1535,7 +1536,7 @@ async function captureSnapshotsFrom(
       if (stillAt) {
         log(`   ${c.dim("The page has no duration, so one frame is captured at 0s.")}`);
       } else if (duration <= 0 && !opts.at?.length) {
-        return { paths: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
+        return { paths: [], times: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
       }
 
       const readTiming = () =>
@@ -1762,6 +1763,7 @@ async function captureSnapshotsFrom(
         // out of savedPaths (count, listing, and --describe all read it).
         const rel = relative(projectDir, framePath);
         savedPaths.push(rel.startsWith("..") || isAbsolute(rel) ? framePath : rel);
+        savedTimes.push(time);
       }
       const loopMs = performance.now() - loopStartedAt;
       const stageMs = {
@@ -1809,6 +1811,7 @@ async function captureSnapshotsFrom(
 
   return {
     paths: savedPaths,
+    times: savedTimes,
     cleared: replaced,
     warnings,
     unreadVideoFrames,
@@ -1831,6 +1834,7 @@ async function captureSnapshotsFrom(
 interface CapturedSnapshots {
   /** Project-relative where possible, as printed. */
   paths: string[];
+  times: number[];
   /** Stills of an earlier run this one removed from the folder before capturing. */
   cleared: string[];
   /** Why a frame may differ from the composition: shown on the console and in `--json`. */
@@ -1961,7 +1965,7 @@ function snapshotEnvelope(
   };
 }
 
-function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
+export function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
   return captured.review
     ? captured.review.frames.map((frame) => ({
         path: frame.path,
@@ -1969,7 +1973,10 @@ function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
         role: frame.role,
         label: frame.label,
       }))
-    : captured.paths.map((path) => ({ path: resolve(projectDir, path), time: timeFromName(path) }));
+    : captured.paths.map((path, index) => ({
+        path: resolve(projectDir, path),
+        time: captured.times[index] ?? timeFromName(path),
+      }));
 }
 
 function timeFromName(path: string): number | null {
