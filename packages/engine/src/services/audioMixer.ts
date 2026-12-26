@@ -808,9 +808,7 @@ async function extractAudioSegment(
     metadata?.audioCodec === "opus" &&
     ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
   const transportClockPeriodSeconds = 2 ** 33 / 90_000;
-  const followTransportClock =
-    metadata?.hasTransportVideo &&
-    (metadata.sampleRate === 0 || (metadata.audioStreamLeadSeconds ?? 0) > 0);
+  const followTransportClock = metadata?.hasTransportVideo === true;
   const inputSeek =
     !followTransportClock &&
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&

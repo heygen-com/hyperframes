@@ -122,33 +122,36 @@ describe.skipIf(!HAS_FFMPEG)(
       async ({ lead, duration, tone, trim }) => {
         const dir = mkdtempSync(join(tmpdir(), "hf-late-"));
         tempDirs.push(dir);
-        const setup = spawnSync(getFfmpegBinary(), [
-          "-v",
-          "error",
-          "-f",
-          "lavfi",
-          "-i",
-          `testsrc2=s=640x360:r=30:d=${duration}`,
-          "-itsoffset",
-          String(lead),
-          "-f",
-          "lavfi",
-          "-i",
-          `sine=d=${tone}`,
-          "-c:v",
-          "libx264",
-          "-threads",
-          "2",
-          "-preset",
-          "ultrafast",
-          "-b:v",
-          "6M",
-          "-c:a",
-          "aac",
-          join(dir, "late.ts"),
-        ]);
-        expect(setup.status, setup.stderr.toString()).toBe(0);
-        const segment = readFileSync(join(dir, "late.ts"));
+        function makeSegment(name: string, delay: number) {
+          const setup = spawnSync(getFfmpegBinary(), [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            `testsrc2=s=640x360:r=30:d=${duration}`,
+            "-itsoffset",
+            String(delay),
+            "-f",
+            "lavfi",
+            "-i",
+            `sine=d=${tone}`,
+            "-c:v",
+            "libx264",
+            "-threads",
+            "2",
+            "-preset",
+            "ultrafast",
+            "-b:v",
+            "6M",
+            "-c:a",
+            "aac",
+            join(dir, name),
+          ]);
+          expect(setup.status, setup.stderr.toString()).toBe(0);
+          return readFileSync(join(dir, name));
+        }
+        const segment = makeSegment("late.ts", lead);
         writeFileSync(join(dir, "joined.ts"), Buffer.concat([segment, segment]));
         async function mix(src: string, mediaStart: number, end: number, automation = "") {
           const work = mkdtempSync(join(dir, "mix-"));
@@ -172,6 +175,13 @@ describe.skipIf(!HAS_FFMPEG)(
           const gap = await mix("joined.ts", lead + tone + 1, 3);
           expect(meanVolumeDb(gap)).toBeLessThan(-80);
         }
+        const immediate = makeSegment("immediate.ts", 0);
+        writeFileSync(join(dir, "mixed.ts"), Buffer.concat([immediate, segment]));
+        const mixed = await mix("mixed.ts", 0, 2 * duration);
+        expect(firstAudibleSeconds(mixed)).toBeCloseTo(0, 1);
+        expect.soft(firstAudibleSeconds(mixed, tone + 0.1)).toBeCloseTo(duration + lead, 1);
+        const second = await mix("mixed.ts", duration + 1, 10);
+        expect(firstAudibleSeconds(second)).toBeCloseTo(lead - 1, 1);
         const ramp = JSON.stringify({
           version: 1,
           lanes: [
