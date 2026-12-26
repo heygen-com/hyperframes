@@ -26,11 +26,14 @@ import {
   STUDIO_HOLD_MARKER,
   isStudioHoldSet,
 } from "./gsapSerialize.js";
+import { fixedValueTest } from "./gsapFixedValues.js";
+import { retimeExpandedTweens } from "./gsapRetimeExpanded.js";
 import {
   locateTween,
   parseGsapScriptAcornForWrite,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
+  readExpandedTweens,
 } from "./gsapParserAcorn.js";
 import {
   classifyPropertyGroup,
@@ -118,6 +121,20 @@ function propKeyName(prop: Node): string | undefined {
   return prop?.key?.name ?? prop?.key?.value;
 }
 
+function spreadEntry(prop: Node, source: string): string | null {
+  return prop?.type === "SpreadElement" ? source.slice(prop.start, prop.end) : null;
+}
+
+function isMethodLike(prop: Node): boolean {
+  return Boolean(prop.method || prop.kind === "get" || prop.kind === "set");
+}
+
+function keptPropKey(prop: Node, drop: (key: string) => boolean): string | null {
+  if (!isObjectProperty(prop)) return null;
+  const key = propKeyName(prop);
+  return typeof key === "string" && !drop(key) ? key : null;
+}
+
 function findPropertyNode(varsArgNode: Node, key: string): Node | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   const properties = varsArgNode.properties ?? [];
@@ -200,7 +217,7 @@ function overwriteVarsArg(ms: MagicString, call: TweenCallInfo, objCode: string)
 const appendedEmptyObjects = new WeakMap<MagicString, WeakSet<Node>>();
 
 function overwritePropValue(ms: MagicString, prop: Node, code: string): void {
-  if (prop.shorthand) {
+  if (prop.shorthand || isMethodLike(prop)) {
     const key = propKeyName(prop);
     if (typeof key === "string") {
       ms.overwrite(prop.start, prop.end, `${safeKey(key)}: ${code}`);
@@ -279,10 +296,18 @@ function preservedEntries(
   const entries: string[] = [];
   const keys = new Set<string>();
   for (const prop of objNode.properties ?? []) {
-    if (!isObjectProperty(prop)) continue;
-    const key = propKeyName(prop);
-    if (typeof key !== "string" || drop(key)) continue;
+    const spread = spreadEntry(prop, source);
+    if (spread !== null) {
+      entries.push(spread);
+      continue;
+    }
+    const key = keptPropKey(prop, drop);
+    if (key === null) continue;
     keys.add(key);
+    if (!(key in overrides) && isMethodLike(prop)) {
+      entries.push(source.slice(prop.start, prop.end));
+      continue;
+    }
     const code =
       key in overrides
         ? valueToCode(overrides[key])
@@ -445,27 +470,31 @@ export function updateAnimationInScript(
     overwritePosition(ms, call, updates.position);
   }
 
-  // Heal legacy scripts: a global `gsap.set` sitting after the timeline
-  // declaration is subject to the from()-init revert wipe (see
-  // findGlobalSetInsertionPoint) — relocate it above the declaration whenever
-  // it's touched, so the next nudge fixes files written before the reorder.
-  if (target.animation.method === "set" && target.animation.global) {
-    const globalSetPoint = findGlobalSetInsertionPoint(parsed, script);
-    const exprStmt = findEnclosingExpressionStatement(call.ancestors);
-    if (globalSetPoint !== null && exprStmt && exprStmt.start > globalSetPoint) {
-      const lineStart = script.lastIndexOf("\n", exprStmt.start) + 1;
-      const moveStart = /^\s*$/.test(script.slice(lineStart, exprStmt.start))
-        ? lineStart
-        : exprStmt.start;
-      const moveEnd =
-        exprStmt.end < script.length && script[exprStmt.end] === "\n"
-          ? exprStmt.end + 1
-          : exprStmt.end;
-      ms.move(moveStart, moveEnd, globalSetPoint);
-    }
-  }
-
+  relocateGlobalSet(ms, parsed, target, script);
   return ms.toString();
+}
+
+// Heal legacy scripts: a global `gsap.set` sitting after the timeline
+// declaration is subject to the from()-init revert wipe (see
+// findGlobalSetInsertionPoint) — relocate it above the declaration whenever
+// it's touched, so the next nudge fixes files written before the reorder.
+function relocateGlobalSet(
+  ms: MagicString,
+  parsed: ParsedGsapAcornForWrite,
+  { animation, call }: ParsedGsapAcornForWrite["located"][number],
+  script: string,
+): void {
+  if (animation.method !== "set" || !animation.global) return;
+  const globalSetPoint = findGlobalSetInsertionPoint(parsed, script);
+  const exprStmt = findEnclosingExpressionStatement(call.ancestors);
+  if (globalSetPoint === null || !exprStmt || exprStmt.start <= globalSetPoint) return;
+  const lineStart = script.lastIndexOf("\n", exprStmt.start) + 1;
+  const moveStart = /^\s*$/.test(script.slice(lineStart, exprStmt.start))
+    ? lineStart
+    : exprStmt.start;
+  const moveEnd =
+    exprStmt.end < script.length && script[exprStmt.end] === "\n" ? exprStmt.end + 1 : exprStmt.end;
+  ms.move(moveStart, moveEnd, globalSetPoint);
 }
 
 /**
@@ -498,10 +527,10 @@ export function shiftPositionsInScript(
 }
 
 export type ClipTweenRetime =
-  | { kind: "shift"; targetSelector: string; delta: number }
+  | { kind: "shift"; targetSelector: string | readonly string[]; delta: number }
   | {
       kind: "scale";
-      targetSelector: string;
+      targetSelector: string | readonly string[];
       oldStart: number;
       oldDuration: number;
       newStart: number;
@@ -551,6 +580,7 @@ export function retimeClipTweensInScript(
   const parsed = retimes.some(isLiveRetime) ? parseGsapScriptAcornForWrite(script) : null;
   if (!parsed) return { script, changed };
   const labels = labelDefinitions(parsed.ast);
+  const isFixed = fixedValueTest(parsed.ast, parsed.resolve);
   // Matchers share one query cache: each selector is looked up in the DOM once, not once per clip.
   const queries = new Map<string, Element[]>();
   const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries));
@@ -558,10 +588,13 @@ export function retimeClipTweensInScript(
   let wrote = false;
   for (const entry of parsed.located) {
     const animation = { ...entry.animation };
+    const { positionArg, varsArg } = entry.call;
     let position = false;
     let duration = false;
+    const staysAsWritten = (time: Node | undefined) => time && !isFixed(time);
     retimes.forEach((retime, i) => {
-      if (!matchers[i]!(animation)) return;
+      if (!matchers[i]!(animation) || staysAsWritten(positionArg)) return;
+      if (staysAsWritten(findPropertyNode(varsArg, "duration")?.value)) delete animation.duration;
       const before = [animation.position, animation.duration];
       const touched = applyRetime(
         animation,
@@ -576,7 +609,80 @@ export function retimeClipTweensInScript(
     if (duration) upsertProp(ms, entry.call.varsArg, "duration", animation.duration);
     wrote ||= position || duration;
   }
+  const expanded = retimeExpandedTweens(
+    script,
+    (tween) => {
+      const own = retimes.filter((_, i) => matchers[i]!(tween));
+      if (own.length === 0) return null;
+      const { position, duration } = own.reduce(
+        (timing, retime) => (applyRetime(timing, retime, null), timing),
+        { ...tween },
+      );
+      return { position, duration };
+    },
+    isFixed,
+  );
+  for (const { start, end, value } of expanded.edits) ms.overwrite(start, end, valueToCode(value));
+  for (const tween of expanded.moved) {
+    const timing = { ...tween };
+    retimes.forEach((retime, i) => {
+      if (!matchers[i]!(tween)) return;
+      const { position, duration } = timing;
+      applyRetime(timing, retime, null);
+      changed[i] ||= position !== timing.position || duration !== timing.duration;
+    });
+  }
+  wrote ||= expanded.edits.length > 0;
   return { script: wrote ? ms.toString() : script, changed };
+}
+
+/** Whether a tween that `want` retimes kept both its start and its length. */
+function isLeft(
+  was: GsapAnimation,
+  now: GsapAnimation,
+  want: { start: number; duration?: number },
+) {
+  const differs = (a = 0, b = 0) => Math.abs(a - b) > 0.001;
+  return (
+    was.resolvedStart === now.resolvedStart &&
+    was.duration === now.duration &&
+    (differs(was.resolvedStart, want.start) || differs(was.duration, want.duration))
+  );
+}
+
+/** Where `r` wants a tween that plays from `start` for `duration`. */
+function wantedPlay({ start, duration }: { start: number; duration?: number }, r: ClipTweenRetime) {
+  if (r.kind === "shift") return { start: Math.max(0, start + r.delta), duration };
+  if (!isLiveRetime(r)) return { start, duration };
+  const ratio = r.newDuration / r.oldDuration;
+  const scaled = Math.max(0, r.newStart + (start - r.oldStart) * ratio);
+  return { start: scaled, duration: duration && duration * ratio };
+}
+
+/**
+ * The ids of the tweens on the retimed clips that play in `retimed` as they did in `script`, though a retime would
+ * change them: written once for several tweens or targets, or set by something outside the clip.
+ */
+export function tweensLeftBehind(
+  script: string,
+  retimed: string,
+  retimes: readonly ClipTweenRetime[],
+  root?: ParentNode,
+): string[] {
+  const before = readExpandedTweens(script)?.tweens ?? [];
+  const after = readExpandedTweens(retimed)?.tweens ?? [];
+  if (before.length !== after.length) return [];
+  const queries = new Map<string, Element[]>();
+  const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries, "some"));
+  const left = before.filter(({ animation: was }, i) => {
+    // A `set` at 0 that several clips share is how they all begin.
+    const opens = was.method === "set" && was.resolvedStart === 0;
+    if (was.global || opens || was.resolvedStart === undefined) return false;
+    const play = { start: was.resolvedStart, duration: was.duration };
+    const now = after[i]!.animation;
+    return retimes.some((r, at) => matchers[at]!(was) && isLeft(was, now, wantedPlay(play, r)));
+  });
+  return left.map(({ animation }) => animation.id);
 }
 
 /** Copies each tween on `fromSelector` for `toSelector`, `delta` seconds later, in its own argument text. Exact or
@@ -892,17 +998,55 @@ export function removeAnimationsForSelectors(
 }
 
 function removeCallsFromScript(script: string, calls: TweenCallInfo[]): string {
+  const ms = new MagicString(script);
+  removeCallsInMagicString(ms, calls, script);
+  return ms.toString();
+}
+
+function removeCallsInMagicString(ms: MagicString, calls: TweenCallInfo[], script: string): void {
   const removedNodes = new Set(calls.map(({ node }) => node));
   const statements = new Set<ExpressionStatement>();
   for (const call of calls) {
     const statement = fullyRemovedStatement(call, removedNodes);
     if (statement) statements.add(statement);
   }
-  const ms = new MagicString(script);
   for (const statement of statements) removeStatementFromMagicString(ms, statement, script);
   for (const call of calls) {
     if (statements.has(findEnclosingExpressionStatement(call.ancestors))) continue;
     removeCallFromMagicString(ms, call, script);
+  }
+}
+
+/** Removes `remove` and writes `positions` with one parse: the bytes of removeAnimationFromScript per removed id,
+ * then updateAnimationInScript({ position }) per moved id, ids as this script's parse gives them; unknown ids stay. */
+export function editAnimationsInScript(
+  script: string,
+  {
+    remove = [],
+    positions = new Map(),
+  }: {
+    remove?: readonly string[];
+    positions?: ReadonlyMap<string, number>;
+  },
+): string {
+  const both = remove.find((id) => positions.has(id));
+  if (both !== undefined) throw new Error(`Tween ${both} is both removed and moved`);
+  const parsed = remove.length || positions.size ? parseGsapScriptAcornForWrite(script) : null;
+  if (!parsed) return script;
+  const removed = remove.flatMap((id) => locateTween(parsed, id) ?? []);
+  const moved = [...positions].flatMap(([id, position]) => {
+    const target = locateTween(parsed, id);
+    return target ? [{ target, position }] : [];
+  });
+  const ms = new MagicString(script);
+  removeCallsInMagicString(
+    ms,
+    removed.map(({ call }) => call),
+    script,
+  );
+  for (const { target, position } of moved) {
+    overwritePosition(ms, target.call, position);
+    relocateGlobalSet(ms, parsed, target, script);
   }
   return ms.toString();
 }
@@ -1038,9 +1182,17 @@ function preservedVarsEntries(varsNode: Node, source: string): string[] {
   const entries: string[] = [];
   if (varsNode?.type !== "ObjectExpression") return entries;
   for (const prop of varsNode.properties ?? []) {
-    if (!isObjectProperty(prop)) continue;
-    const key = propKeyName(prop);
-    if (typeof key !== "string" || !NON_EDITABLE_VAR_KEYS.has(key)) continue;
+    const spread = spreadEntry(prop, source);
+    if (spread !== null) {
+      entries.push(spread);
+      continue;
+    }
+    const key = keptPropKey(prop, (k) => !NON_EDITABLE_VAR_KEYS.has(k));
+    if (key === null) continue;
+    if (isMethodLike(prop)) {
+      entries.push(source.slice(prop.start, prop.end));
+      continue;
+    }
     entries.push(`${safeKey(key)}: ${source.slice(prop.value.start, prop.value.end)}`);
   }
   return entries;
@@ -2513,7 +2665,7 @@ export function setArcPathInScript(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = locateTween(parsed, animationId);
-  if (!target) return script;
+  if (!target || target.animation.hasUnresolvedKeyframes) return script;
   const ms = new MagicString(script);
   const handled = config.enabled
     ? enableArcPath(ms, target.call, target.animation, config)

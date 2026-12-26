@@ -10,6 +10,7 @@ import {
   finishTimelineTimingFallback,
   foldGsapMutationIntoHistory,
   readFileContent,
+  shiftGsapMutation,
   shiftGsapPositions,
 } from "./timelineTimingSync";
 
@@ -69,7 +70,7 @@ function clipFallbackInput(overrides: {
     reloadPreview: overrides.reloadPreview,
     projectId: "p1",
     targetPath: "index.html",
-    domId: "clip",
+    clip: { domId: "clip" },
     label: "Move timeline clip",
     recordEdit: overrides.recordEdit as never,
     writeProjectFile,
@@ -272,10 +273,66 @@ describe("fetch URL encoding (user-influenced segments)", () => {
       before: "<html>",
       after: "<html>",
     });
-    await shiftGsapPositions("p one", "scenes/intro.html", "clip", 1);
+    await shiftGsapPositions("p one", "scenes/intro.html", { domId: "clip" }, 1);
     expect(requestUrl(fetchMock.mock.calls[0]![0])).toBe(
       "/api/projects/p%20one/gsap-mutations/scenes%2Fintro.html",
     );
+  });
+});
+
+describe("a clip without an id attribute", () => {
+  const clip = { hfId: 'hf-"x' };
+  const targetSelector = '[data-hf-id="hf-\\"x"]';
+
+  it.each([
+    [{ kind: "shift", delta: 1 } as const, { type: "shift-positions", targetSelector, delta: 1 }],
+    [
+      {
+        kind: "scale",
+        from: { start: 1, duration: 4 },
+        to: { start: 1, duration: 2 },
+      } as const,
+      {
+        type: "scale-positions",
+        targetSelector,
+        oldStart: 1,
+        oldDuration: 4,
+        newStart: 1,
+        newDuration: 2,
+      },
+    ],
+  ])("has its animations retimed by its data-hf-id: $kind", async (edit, mutation) => {
+    const fetchMock = stubFetch(["<before>"], {
+      mutated: false,
+      scriptText: null,
+      before: "<before>",
+      after: "<before>",
+    });
+    await finishClipTimingFallback({
+      editIds: ["edit-id"],
+      ...clipFallbackInput({ reloadPreview: vi.fn(), recordEdit: vi.fn(async () => {}) }),
+      clip,
+      edit,
+    });
+    const sent = fetchMock.mock.calls.filter(([url]) =>
+      requestUrl(url).includes("/gsap-mutations/"),
+    ) as unknown as Array<[string, RequestInit]>;
+    expect(sent.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      expect.objectContaining(mutation),
+    ]);
+  });
+
+  it.each(["card.b", "1 card", "a:b"])("is also named by it when its id is %s", (domId) => {
+    expect(shiftGsapMutation({ domId, hfId: "hf-x" }, 1)?.targetSelector).toBe(
+      '[data-hf-id="hf-x"]',
+    );
+  });
+
+  it("keeps its id attribute as the address when it has both", () => {
+    expect(shiftGsapMutation({ domId: "card", hfId: "hf-x" }, 1)).toMatchObject({
+      targetSelector: "#card",
+      hfId: "hf-x",
+    });
   });
 });
 
@@ -332,8 +389,8 @@ function buildLivePreviewIframe(liveScripts: string[] = [LIVE_SCRIPT]) {
 }
 
 describe("nothing-to-rewrite timing edits rebind in place (no script re-execution)", () => {
-  it("single clip without a domId: rebinds + seeks, executes NO script, no full reload", async () => {
-    // A selector-addressed clip (e.g. a .sub caption) has no domId, so there is
+  it("single clip without any id: rebinds + seeks, executes NO script, no full reload", async () => {
+    // A clip with no id of either kind can't be named to the server, so there is
     // no GSAP mutation to run — the timing attributes are already live-patched
     // and __timelines is still valid, so the runtime only needs to re-derive
     // the clip windows (rebind) and re-seek. Re-running init-style scripts
@@ -343,9 +400,10 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
-      domId: undefined,
+      clip: {},
     });
 
     expect(reloadPreview).not.toHaveBeenCalled();
@@ -371,9 +429,10 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
-      domId: undefined,
+      clip: {},
     });
 
     expect(reloadPreview).not.toHaveBeenCalled();
@@ -403,6 +462,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
     });
@@ -420,9 +480,10 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
-      domId: undefined,
+      clip: {},
     });
 
     expect(reloadPreview).not.toHaveBeenCalled();
@@ -437,9 +498,10 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
-      domId: undefined,
+      clip: {},
     });
 
     expect(reloadPreview).toHaveBeenCalledTimes(1);
@@ -460,6 +522,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
     });
@@ -482,6 +545,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
     });
@@ -500,6 +564,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const element = { sourceFile: "index.html" } as TimelineElement;
 
     await finishGroupTimingGsapFallback({
+      editIds: ["edit-id"],
       writeProjectFile,
       projectId: "p1",
       iframe,
@@ -528,6 +593,7 @@ describe("nothing-to-rewrite timing edits rebind in place (no script re-executio
     const reloadPreview = vi.fn();
 
     await finishGroupTimingGsapFallback({
+      editIds: ["edit-id"],
       writeProjectFile,
       projectId: "p1",
       iframe,
@@ -583,6 +649,7 @@ describe("a timing edit's soft reload restores what GSAP wrote from the files", 
     const reloadPreview = vi.fn();
 
     await finishClipTimingFallback({
+      editIds: ["edit-id"],
       ...clipFallbackInput({ reloadPreview, recordEdit: vi.fn(async () => {}) }),
       iframe,
       sdkGsap: { mutated: true, scriptText: script(1), after },
@@ -678,6 +745,7 @@ function runOwnedChain(
     reloadPreview: options.reloadPreview ?? vi.fn(),
     gsapMutation: () =>
       foldGsapMutationIntoHistory({
+        editIds: ["edit-id"],
         writeFile: writeProjectFile,
         paths: ["index.html"],
         projectId: "p1",

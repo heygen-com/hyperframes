@@ -7,12 +7,17 @@ import {
   findPreviewElementForSelection,
   standInFor,
 } from "../../components/editor/previewSelection";
-import type { SelectionLookupTarget } from "../../components/editor/domEditSelectionRules";
+import { isHtmlElement } from "../../components/editor/domEditingDom";
+import { findSealedTimelineElement } from "../../hooks/previewTimingPatch";
+import { findTimelineElementInDocument } from "../../hooks/timelineEditingHelpers";
 import { previewComputedStyles, previewFrameOpaque } from "../lib/previewChannel";
 import { parseZIndex, readEffectiveZIndex } from "../../components/editor/canvasContextMenuZOrder";
 import { readLayerRevealPriorZ } from "../lib/timelineElementHelpers";
 import type { StackingPatch } from "./timelineStackingSync";
 import type { TimelineZIndexReorderCommit } from "../../hooks/useTimelineEditingTypes";
+
+const isScene = (el: TimelineElement) =>
+  el.kind === "composition" && Boolean(el.compositionSrc) && Boolean(el.domId);
 
 /** With both set, a lane move restacks the preview's z-index to match the rows; each overrides Studio's own. */
 export interface TimelineStackingSyncProps {
@@ -50,13 +55,23 @@ export function useTimelineStackingSync({
     }),
     [zSyncActiveCompPath],
   );
+  // A scene's host is in its parent file but the preview reports its own: the timeline's resolver finds it.
   const resolveIframeElement = useCallback(
     (el: TimelineElement): HTMLElement | null => {
       const doc = zSyncPreviewIframeRef?.current?.contentDocument ?? null;
       if (!doc) return null;
-      return findElementForSelection(doc, lookupOf(el), zSyncActiveCompPath);
+      if (!isScene(el)) return findElementForSelection(doc, lookupOf(el), zSyncActiveCompPath);
+      const found = findTimelineElementInDocument(doc, el, zSyncActiveCompPath);
+      return isHtmlElement(found) ? found : null;
     },
     [zSyncPreviewIframeRef, zSyncActiveCompPath, lookupOf],
+  );
+  const findSealed = useCallback(
+    (iframe: HTMLIFrameElement, el: TimelineElement) =>
+      isScene(el)
+        ? findSealedTimelineElement(iframe, el, zSyncActiveCompPath)
+        : findPreviewElementForSelection(iframe, lookupOf(el), zSyncActiveCompPath),
+    [lookupOf, zSyncActiveCompPath],
   );
   const sealedFrame = useCallback(() => {
     const iframe = zSyncPreviewIframeRef?.current;
@@ -72,11 +87,11 @@ export function useTimelineStackingSync({
   const readClipZIndex = useCallback(
     (el: TimelineElement): number | Promise<number> => {
       const iframe = sealedFrame();
-      if (iframe) return readSealedZIndex(iframe, lookupOf(el), zSyncActiveCompPath);
+      if (iframe) return readSealedZIndex(iframe, findSealed(iframe, el));
       const node = resolveIframeElement(el);
       return node ? readEffectiveZIndex(node) : Number.NaN;
     },
-    [resolveIframeElement, sealedFrame, lookupOf, zSyncActiveCompPath],
+    [resolveIframeElement, sealedFrame, findSealed],
   );
 
   const applyStackingPatches = useCallback(
@@ -113,9 +128,7 @@ export function useTimelineStackingSync({
       const iframe = sealedFrame();
       if (!iframe) return commit(moves.map(({ el }) => resolveIframeElement(el)));
       const found = moves.map(({ el }) =>
-        findPreviewElementForSelection(iframe, lookupOf(el), zSyncActiveCompPath).then((element) =>
-          element ? standInFor(iframe, element) : null,
-        ),
+        findSealed(iframe, el).then((element) => (element ? standInFor(iframe, element) : null)),
       );
       return Promise.all(found).then(commit);
     },
@@ -123,7 +136,7 @@ export function useTimelineStackingSync({
       handleDomZIndexReorderCommit,
       resolveIframeElement,
       sealedFrame,
-      lookupOf,
+      findSealed,
       zSyncActiveCompPath,
       expandedElementsRef,
     ],
@@ -138,10 +151,9 @@ export function useTimelineStackingSync({
 /** The frame's effective z-index when the gesture runs: a stylesheet's value, or one an earlier gesture saved. */
 async function readSealedZIndex(
   iframe: HTMLIFrameElement,
-  lookup: SelectionLookupTarget,
-  activeCompPath: string | null,
+  finding: ReturnType<typeof findPreviewElementForSelection>,
 ): Promise<number> {
-  const found = await findPreviewElementForSelection(iframe, lookup, activeCompPath);
+  const found = await finding;
   if (!found) return Number.NaN;
   const prior = readLayerRevealPriorZ(standInFor(iframe, found));
   if (prior != null) return prior;

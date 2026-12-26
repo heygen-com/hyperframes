@@ -1,3 +1,5 @@
+import type { RightPanelTab } from "../utils/studioHelpers";
+import { clickOpensDesign, useDockLayoutStore } from "../components/dock/dockLayoutStore";
 import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { TimelineElement } from "../player";
 import {
@@ -46,6 +48,18 @@ function groupStillLive(
   next: DomEditSelection[],
 ): boolean {
   return next.length > 0 && live.current === refreshed;
+}
+
+function showDesignFor(
+  tab: RightPanelTab,
+  setRightCollapsed: UseDomSelectionParams["setRightCollapsed"],
+  setRightPanelTab: UseDomSelectionParams["setRightPanelTab"],
+) {
+  if (!clickOpensDesign(useDockLayoutStore.getState())) return;
+  setRightCollapsed(false);
+  // Keep the Variables tab in place — selecting elements is part of the bind
+  // flow there; yanking to Design would lose the context.
+  if (tab !== "variables") setRightPanelTab("design");
 }
 
 // ── Hook ──
@@ -149,8 +163,7 @@ export function useDomSelection({
       if (isUnchangedRefresh) return;
       if (isRepeatedSingleSelection) {
         if (options?.revealPanel !== false) {
-          setRightCollapsed(false);
-          if (rightPanelTabRef.current !== "variables") setRightPanelTab("design");
+          showDesignFor(rightPanelTabRef.current, setRightCollapsed, setRightPanelTab);
         }
         return;
       }
@@ -195,12 +208,7 @@ export function useDomSelection({
 
       if (nextSelection) {
         if (options?.revealPanel !== false) {
-          setRightCollapsed(false);
-          // Keep the Variables tab in place — selecting elements is part of the bind
-          // flow there; yanking to Design would lose the context.
-          if (rightPanelTabRef.current !== "variables") {
-            setRightPanelTab("design");
-          }
+          showDesignFor(rightPanelTabRef.current, setRightCollapsed, setRightPanelTab);
         }
         if (options?.announce !== false) {
           announceTimelineSelection(nextGroup, nextSelection, isAdditiveSelection);

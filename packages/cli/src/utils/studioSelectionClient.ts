@@ -1,6 +1,7 @@
 import {
   newPreviewNonce,
   PREVIEW_NONCE_HEADER,
+  studioKeyHeaders,
   provesPreviewOwner,
 } from "@hyperframes/core/preview-proof";
 import { existsSync, realpathSync } from "node:fs";
@@ -172,7 +173,7 @@ export function studioApiUrl(server: ActiveServer, route: string): string {
 // is exactly why `--selection`/`--context` failed against a local-studio preview.
 const LOOPBACK_HOSTS = ["127.0.0.1", "[::1]"] as const;
 
-async function provesOwnerAt(
+export async function provesOwnerAt(
   host: string,
   port: number,
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
@@ -223,7 +224,7 @@ export async function fetchStudioSelection(
   fetchImpl: typeof fetch = fetch,
 ): Promise<StudioSelectionResponse> {
   const url = studioSelectionUrl(server);
-  const response = await fetchImpl(url);
+  const response = await fetchImpl(url, { headers: studioKeyHeaders() });
   if (!response.ok) {
     throw new Error(`selection endpoint returned ${response.status}`);
   }
@@ -235,7 +236,7 @@ export async function fetchStudioLint(
   fetchImpl: typeof fetch = fetch,
 ): Promise<StudioLintResponse> {
   const url = studioApiUrl(server, "lint");
-  const response = await fetchImpl(url);
+  const response = await fetchImpl(url, { headers: studioKeyHeaders() });
   if (!response.ok) {
     throw new Error(`lint endpoint returned ${response.status}`);
   }

@@ -1,3 +1,4 @@
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { useRef, useState, useCallback, useEffect } from "react";
 import { onSealedCanvasCancel } from "../lib/sealedFrameKeyboard";
 import { matchesKey } from "./studioShortcuts";
@@ -495,7 +496,7 @@ export function useTimelineRangeSelection({
       cancelActiveGesture(true, true);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!matchesKey(e, "cancel")) return;
+      if (!matchesKey(e, "cancel") || isModalDialogOpen()) return;
       const store = usePlayerStore.getState();
       if (isDragging.current) {
         cancelActiveGesture(true, true);

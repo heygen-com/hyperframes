@@ -104,6 +104,11 @@ export function lookOf(effect: Effect): string | null {
   return existsSync(file) ? file : null;
 }
 
+export const fitPicturesOf = (work: Work, { id }: Placed): [stills: string, besideLook: string] => [
+  work.file(`${id}.jpg`),
+  work.file(`${id}-look.jpg`),
+];
+
 async function besideLook(stills: string, look: string, file: string): Promise<string> {
   await exec("ffmpeg", [
     ...["-v", "error", "-y", ...pictureInput(stills), ...pictureInput(look)],
@@ -151,7 +156,7 @@ export async function fitBookOf(
       : "";
   return async (p) => {
     const inside = words.filter((w) => w.end > p.start && w.start < p.end);
-    const image = work.file(`${p.id}.jpg`);
+    const [image, both] = fitPicturesOf(work, p);
     const [stills, hands, light, room] = await Promise.all([
       sheet(clip.path, between(p.start, p.end, STILLS), image, STILLS).catch(() => null),
       wantsHands(p.effect.meta, needsOf(p.effect))
@@ -162,7 +167,6 @@ export async function fitBookOf(
     ]);
     const box = faceIn(motion, clip, p.start, p.end);
     const look = lookOf(p.effect);
-    const both = work.file(`${p.id}-look.jpg`);
     const shown = await pictureOf(stills ? image : null, look, both);
     const text = [
       `== ${p.id}: ${p.effect.id}, ${number(p.end - p.start)} s long (clip seconds ${p.start} to ${p.end}). Every time in its params and its file counts from 0 at its own start, never from the clip's. ==`,

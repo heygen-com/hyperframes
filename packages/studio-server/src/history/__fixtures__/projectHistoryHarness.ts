@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { fileContentVersion } from "../../helpers/fileVersion";
 import { openProjectHistory, type ProjectHistory } from "../projectHistory";
 import { type RefusalReason } from "../historyRefused";
@@ -17,6 +26,26 @@ export const refused = (reason: RefusalReason, text: string) => ({
   reason,
   message: expect.stringContaining(text),
 });
+
+export function statCacheOf(historyRoot: string): string {
+  const home = readdirSync(historyRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(historyRoot, entry.name))
+    .find((dir) => readdirSync(dir).includes("stat.json"))!;
+  return join(home, "stat.json");
+}
+
+export async function untilDriveIsPast(projectDir: string, path: string) {
+  const clock = join(projectDir, ".hyperframes", "test-clock");
+  const { mtimeMs, ctimeMs } = statSync(join(projectDir, path));
+  await vi.waitFor(
+    () => {
+      writeFileSync(clock, String(Math.random()));
+      expect(statSync(clock).ctimeMs - Math.max(mtimeMs, ctimeMs)).toBeGreaterThanOrEqual(50);
+    },
+    { timeout: 5_000, interval: 10 },
+  );
+}
 
 export function caseInsensitive(): boolean {
   const dir = mkdtempSync(join(tmpdir(), "hf-history-case-"));

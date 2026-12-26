@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CaptureFailure, classifyCaptureFailure, isFatalCaptureFailure } from "./captureFailure.js";
+import {
+  CaptureFailure,
+  classifyCaptureFailure,
+  isFatalCaptureFailure,
+  isPageBusyOnly,
+} from "./captureFailure.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("classifyCaptureFailure", () => {
@@ -16,6 +21,15 @@ describe("classifyCaptureFailure", () => {
     ["drawElement worker encode timed out (frame 42)", "protocol_timeout"],
     ["Waiting failed: 30000ms exceeded", "protocol_timeout"],
     ["JavaScript heap out of memory", "memory_exhaustion"],
+    [
+      "[audioTruePeak] FFmpeg exited with code 3762504530\nffmpeg stderr (tail):\nThe paging file is too small for this operation to complete.",
+      "memory_exhaustion",
+    ],
+    // A browser that could not start may start on the next try, once other programs have ended.
+    [
+      "Failed to launch the browser process!\nThe paging file is too small for this operation to complete.",
+      "transient_browser",
+    ],
     ["drawElement self-verify failed", "verification"],
     ["Composition has zero duration. Runtime ready: true", "authoring"],
     ["[FrameCapture] Composition setup did not finish within 45000ms.", "transient_browser"],
@@ -41,30 +55,42 @@ describe("classifyCaptureFailure", () => {
     expect(classifyCaptureFailure(new Error(message)).kind).toBe(kind);
   });
 
-  it("lets the composed signal authoritatively classify cancellation", () => {
+  it("calls a failure cancelled only when it carries the stop's own reason", () => {
     const controller = new AbortController();
-    controller.abort();
-    expect(
-      classifyCaptureFailure(new Error("Target closed"), { signal: controller.signal }).kind,
-    ).toBe("cancelled");
+    controller.abort(new Error("stalled"));
+    const { signal } = controller;
+    expect(classifyCaptureFailure(new Error("Target closed"), { signal }).kind).toBe(
+      "transient_browser",
+    );
+    const fromStop = new Error("Target closed", { cause: signal.reason });
+    expect(classifyCaptureFailure(fromStop, { signal }).kind).toBe("cancelled");
   });
 
-  it("lets a later cancellation override an already typed transient failure", () => {
+  it("keeps an already typed failure a later stop did not cause, and reclassifies one it did", () => {
     const controller = new AbortController();
-    const transient = new CaptureFailure({
+    const diagnostics = [
+      { workerId: 1, framesCaptured: 2, startFrame: 0, endFrame: 4, lines: ["Target closed"] },
+    ];
+    controller.abort(new Error("stalled"));
+    const independent = new CaptureFailure({
       kind: "transient_browser",
       message: "Target closed",
-      workerDiagnostics: [
-        { workerId: 1, framesCaptured: 2, startFrame: 0, endFrame: 4, lines: ["Target closed"] },
-      ],
+      workerDiagnostics: diagnostics,
     });
-    controller.abort();
+    expect(classifyCaptureFailure(independent, { signal: controller.signal }).kind).toBe(
+      "transient_browser",
+    );
 
-    const cancelled = classifyCaptureFailure(transient, { signal: controller.signal });
-
+    const caused = new CaptureFailure({
+      kind: "transient_browser",
+      message: "Target closed",
+      cause: controller.signal.reason,
+      workerDiagnostics: diagnostics,
+    });
+    const cancelled = classifyCaptureFailure(caused, { signal: controller.signal });
     expect(cancelled.kind).toBe("cancelled");
-    expect(cancelled.cause).toBe(transient);
-    expect(cancelled.workerDiagnostics).toEqual(transient.workerDiagnostics);
+    expect(cancelled.cause).toBe(caused);
+    expect(cancelled.workerDiagnostics).toEqual(diagnostics);
   });
 
   it("preserves cause and immutable worker diagnostics", () => {
@@ -141,6 +167,35 @@ describe("classifyCaptureFailure page errors", () => {
 describe("a page whose script never returns", () => {
   it("is the composition's failure, not the browser's", () => {
     expect(classifyCaptureFailure(new PageScriptBusyError(45_000)).kind).toBe("authoring");
+  });
+
+  it("is the whole failure only when no other failure stands beside it", () => {
+    const busy = new PageScriptBusyError(45_000);
+    expect(isPageBusyOnly(busy)).toBe(true);
+    expect(isPageBusyOnly(classifyCaptureFailure(busy))).toBe(true);
+    expect(isPageBusyOnly(new Error("Target closed"))).toBe(false);
+    const mixed = new CaptureFailure({
+      kind: "authoring",
+      message: `[Parallel] Capture failed: Worker 0: ${busy.message}; Worker 1: Target closed`,
+      cause: busy,
+      pageBusy: false,
+    });
+    expect(isPageBusyOnly(mixed)).toBe(false);
+    expect(isPageBusyOnly(classifyCaptureFailure(mixed, { workerDiagnostics: [] }))).toBe(false);
+    expect(isPageBusyOnly(new Error("render failed", { cause: mixed }))).toBe(false);
+  });
+
+  it("is not a copy of its sentence, nor a worker stopped after it", () => {
+    const busy = classifyCaptureFailure(new PageScriptBusyError(45_000));
+    expect(isPageBusyOnly(new Error(busy.message))).toBe(false);
+    const stop = new AbortController();
+    stop.abort(busy);
+    const stopped = classifyCaptureFailure(
+      new Error("Parallel worker cancelled", { cause: stop.signal.reason }),
+      { signal: stop.signal },
+    );
+    expect(stopped.kind).toBe("cancelled");
+    expect(isPageBusyOnly(stopped)).toBe(false);
   });
 });
 

@@ -1,3 +1,4 @@
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { trackPreviewFeatureUsed } from "../../utils/previewFeatureUsage";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { MagnetStraight, GridFour, Path, Ruler, FrameCorners } from "@phosphor-icons/react";
@@ -51,7 +52,7 @@ export const SnapToolbar = memo(function SnapToolbar() {
     // fallow-ignore-next-line complexity
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (ownsPlainKeys(e.target)) return;
+      if (ownsPlainKeys(e.target) || isModalDialogOpen()) return;
       if (e.target instanceof HTMLIFrameElement) return;
       if (matchesKey(e, "snap")) {
         e.preventDefault();

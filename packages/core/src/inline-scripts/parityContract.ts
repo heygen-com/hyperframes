@@ -18,6 +18,12 @@ export const MEDIA_VISUAL_STYLE_PROPERTIES = [
   "border-style",
   "border-color",
   "border-radius",
+  "background-color",
+  "box-shadow",
+  "outline-width",
+  "outline-style",
+  "outline-color",
+  "outline-offset",
   "overflow",
   "clip-path",
   "mask",
@@ -35,9 +41,9 @@ export const MEDIA_VISUAL_STYLE_PROPERTIES = [
 
 export type MediaVisualStyleProperty = (typeof MEDIA_VISUAL_STYLE_PROPERTIES)[number];
 
-const FRAME_BOUNDARY_EPSILON = 1e-3;
+export const FRAME_BOUNDARY_EPSILON = 1e-3;
 
-function safeFps(fps: number): number {
+export function safeFps(fps: number): number {
   return Number.isFinite(fps) && fps > 0 ? fps : 30;
 }
 
@@ -97,6 +103,13 @@ export function exportClipWindow(
   };
 }
 
+const ZERO_LENGTH = /^0(?:\.0+)?[a-z%]*$/i;
+
+function sameStyleValue(target: string, source: string): boolean {
+  // Computed "0" vs inline "0px" for a zero length must not re-set every redraw.
+  return target === source || (ZERO_LENGTH.test(target) && ZERO_LENGTH.test(source));
+}
+
 export function copyMediaVisualStyles(
   targetStyle: CSSStyleDeclaration,
   sourceStyle: CSSStyleDeclaration,
@@ -104,7 +117,7 @@ export function copyMediaVisualStyles(
 ): void {
   for (const property of properties) {
     const value = sourceStyle.getPropertyValue(property);
-    if (value && targetStyle.getPropertyValue(property) !== value) {
+    if (value && !sameStyleValue(targetStyle.getPropertyValue(property), value)) {
       targetStyle.setProperty(property, value);
     }
   }

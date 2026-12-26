@@ -1062,6 +1062,7 @@ export const gravitationalLens: TransitionFn = (from, to, out, w, h, p) => {
   const pull03 = pull * 0.3;
   const pull002 = pull * 0.02;
   const horizonDenom = 1 - p * 0.85 + 0.001;
+  const horizonStrength = smoothstep(0, 0.3, p);
   const blend = smoothstep(0.3, 0.9, p);
   const row: RowSampleCtx = { r0: 0, r1: 0, fy: 0, ify: 0 };
   const sTo = new Int32Array(3);
@@ -1105,7 +1106,8 @@ export const gravitationalLens: TransitionFn = (from, to, out, w, h, p) => {
           2,
         );
 
-        const horizon = smoothstep(0, 0.3, dist / horizonDenom);
+        const horizon =
+          1 - horizonStrength + smoothstep(0, 0.3, dist / horizonDenom) * horizonStrength;
         sampleU16RgbRow(toU16, ux, w, row, sTo);
 
         const o = (y * w + x) * 3;
