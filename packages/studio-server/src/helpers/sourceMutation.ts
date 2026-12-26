@@ -72,12 +72,23 @@ function settleSourceDocument(document: Document): void {
   pinnedInSource.set(document, new Set(ids));
 }
 
-function nameNoOtherHas(document: Document, element: Element, attribute: string): string | null {
-  const value = element.getAttribute(attribute);
-  if (!value) return null;
-  const others = querySelectorAllWithTemplates(document, `[${attribute}=${JSON.stringify(value)}]`);
-  return others.length ? null : value;
+interface Names {
+  ids: Set<string>;
+  hfIds: Set<string>;
 }
+
+/** The ids and data-hf-ids of everything in `root`, in templates too. */
+function addNamesIn(root: Document | Element, names: Names): Names {
+  for (const el of root.querySelectorAll("*")) {
+    names.ids.add(el.getAttribute("id") ?? "");
+    names.hfIds.add(el.getAttribute("data-hf-id") ?? "");
+    if (el.localName === "template") addNamesIn(el, names);
+  }
+  return names;
+}
+
+const without = (names: Set<string>, others: Set<string>): Set<string> =>
+  new Set([...names].filter((name) => name && !others.has(name)));
 
 /** Inside brackets such as `:not()` or `:is()` a name does not say whom the rule styles: it may style others too. */
 function isInBrackets(node: selectorParser.Node): boolean {
@@ -85,14 +96,16 @@ function isInBrackets(node: selectorParser.Node): boolean {
   return false;
 }
 
-/** Drops the rules whose every selector names the removed `element` by its id or data-hf-id. */
-function dropCssRulesFor(document: Document, element: Element): void {
-  const id = nameNoOtherHas(document, element, "id");
-  const hfId = nameNoOtherHas(document, element, "data-hf-id");
+/** Drops the rules whose every selector names a removed element, by an id or data-hf-id no other element has. */
+function dropCssRulesFor(document: Document, removed: Names): void {
+  const left = addNamesIn(document, { ids: new Set(), hfIds: new Set() });
+  const ids = without(removed.ids, left.ids);
+  const hfIds = without(removed.hfIds, left.hfIds);
+  const written = [...[...ids].map((id) => `#${id}`), ...hfIds];
   const isName = (node: selectorParser.Node): boolean => {
-    if (node.type === "id") return node.value === id;
+    if (node.type === "id") return ids.has(node.value);
     if (node.type !== "attribute" || node.attribute.toLowerCase() !== "data-hf-id") return false;
-    return node.operator === "=" && !node.insensitive && node.value === hfId;
+    return node.operator === "=" && !node.insensitive && hfIds.has(node.value ?? "");
   };
   const namesElement = (selector: selectorParser.Selector) => {
     let found = false;
@@ -110,7 +123,7 @@ function dropCssRulesFor(document: Document, element: Element): void {
   };
   for (const styleEl of document.querySelectorAll("style")) {
     const css = styleEl.textContent ?? "";
-    if (![id, hfId].some((name) => name && css.includes(name))) continue;
+    if (!written.some((name) => css.includes(name))) continue;
     let root: postcss.Root;
     try {
       root = parseCss(css);
@@ -222,16 +235,21 @@ export function removeElementsFromDocument(
   targets: readonly SourceMutationTarget[],
   options?: HoldsCompositionRootOptions,
 ): boolean {
+  const names: Names = { ids: new Set(), hfIds: new Set() };
   let removed = false;
   for (const target of targets) {
     const element = findTargetElement(document, target);
     if (!element || isNotALayerToRestructure(document, element, options)) continue;
+    names.ids.add(element.getAttribute("id") ?? "");
+    names.hfIds.add(element.getAttribute("data-hf-id") ?? "");
+    addNamesIn(element, names);
     removeElementWithGsapCascade(document, element);
-    dropCssRulesFor(document, element);
     removed = true;
   }
-  if (removed) settleSourceDocument(document);
-  return removed;
+  if (!removed) return false;
+  dropCssRulesFor(document, names);
+  settleSourceDocument(document);
+  return true;
 }
 
 export function removeElementFromHtml(

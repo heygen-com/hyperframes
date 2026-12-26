@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import {
   removeElementFromHtml,
+  removeElementsFromHtml,
   splitElementInHtml,
   relinkSplitHalvesInHtml,
   unwrapElementsFromHtml,
@@ -586,6 +587,28 @@ describe("removeElementFromHtml, rules that name the element by data-hf-id", () 
     '[data-hf-id^="hf-a"]{opacity:1}',
     '[title="hf-a"]{opacity:1}',
   ])("leaves %s, which styles others too", (css) => expect(styleAfter(page(css))).toBe(css));
+  it("goes with the elements inside it, cut again and again", () => {
+    let html =
+      '<!doctype html><html><head><style>#title{color:red}[data-hf-id="hf-kid"]{opacity:1}</style></head><body><div data-composition-id="m">' +
+      '<div id="a" data-hf-id="hf-a" data-start="0" data-duration="60"><h1 id="title" data-hf-id="hf-kid">x</h1></div></div></body></html>';
+    for (let i = 0; i < 3; i++) {
+      const tail = splitElementInHtml(html, { id: "a" }, 20 + i, `a-${i + 2}`);
+      const middle = splitElementInHtml(tail.html, { id: "a" }, 10 + i, "a-cut");
+      html = removeElementFromHtml(middle.html, { id: "a-cut" });
+    }
+    const [body, css] = [
+      html.replace(/<style>.*<\/style>/s, ""),
+      /<style>(.*)<\/style>/s.exec(html)![1]!,
+    ];
+    const named = [...css.matchAll(/#([\w-]+)|data-hf-id="([\w-]+)"/g)].map((m) => m[1] ?? m[2]!);
+    expect(named.length).toBeGreaterThan(3);
+    for (const name of named) expect(body).toContain(`"${name}"`);
+  });
+  it("goes with a rule for several elements when one delete takes them all", () => {
+    const css = '[data-hf-id="hf-a"],[data-hf-id="hf-b"]{opacity:1}';
+    const left = removeElementsFromHtml(page(css), [{ hfId: "hf-a" }, { hfId: "hf-b" }]);
+    expect(left).toContain("<style></style>");
+  });
   it("leaves a rule that a second element of the same name still has", () => {
     const css = '[data-hf-id="hf-a"]{opacity:1}';
     expect(styleAfter(page(css, '<b data-hf-id="hf-a"></b>'))).toBe(css);
