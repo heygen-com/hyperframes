@@ -404,6 +404,21 @@ describe("the paint order of pasted clips", () => {
     expect(Array.from(group.children, (el) => el.id)).toEqual(["a-2", "a"]);
   });
 
+  it("does not split text in a paragraph implicitly closed by the title", () => {
+    const a = title("a");
+    const source = film("<section><p hidden>Notes" + a.html + "</section>");
+    const { content } = pasteTimelineClips(
+      source,
+      [a],
+      2,
+      [liveElement(1, 1, 2)],
+      true,
+      "index.html",
+    );
+    expect(content).toContain("<p hidden>Notes");
+    expect(order(content)).toEqual(["a-2", "a"]);
+  });
+
   it("duplicates a title beside its original inside the same group, above the video", () => {
     const a = title("title");
     const source = film(

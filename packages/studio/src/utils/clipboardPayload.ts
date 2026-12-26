@@ -204,7 +204,7 @@ function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip, roo
     const lane = childTrack(source, tag);
     if (lane === undefined) continue;
     if (!laneIsAbove({ track: lane }, clip)) insertAt = skipTo;
-    else if (overlapsPlacement(tagText(source, tag), clip)) break;
+    else if (overlapsPlacement(tagText(source, tag), clip)) return tag.start;
   }
   return insertAt;
 }
