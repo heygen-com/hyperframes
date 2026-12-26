@@ -218,6 +218,53 @@ test("a static import is required and a dynamic import is optional", async () =>
   assert.deepEqual(deps.missing, [{ path: "gone-static.js", alternative: false }]);
 });
 
+test("a file that is there reports its own missing files, also when only a dynamic import leads to it", async () => {
+  const deps = await sourceGraph({
+    "index.html": '<script type="module" src="main.js"></script>',
+    "main.js": 'import("./there.js");',
+    "there.js": 'import "./gone.js";',
+  }).deps();
+  assert.deepEqual(deps.missing, [{ path: "gone.js", alternative: false }]);
+});
+
+test("a page in an iframe finds nothing beside the host page", async () => {
+  const files = { "d/p.html": '<img src="./a.png">', "a.png": "x" };
+  const framed = await sourceGraph({
+    ...files,
+    "index.html": page('<iframe src="d/p.html">'),
+  }).deps();
+  assert.deepEqual(framed.missing, [{ path: "d/a.png", alternative: false }]);
+});
+
+for (const [name, html, alternative] of [
+  ["one file written three ways has none beside it", '<img srcset="./a 1x, a?x 2x, %61#y 3x">', []],
+  ["a font's file written two ways", "<style>@font-face{src:url(a),url('./a?#iefix')}</style>", []],
+  ["a picture's sources end with it", "<picture><source srcset=b></picture><img src=a>", []],
+  [
+    "a script between two sources",
+    "<video><source src=a><script></script><source src=b></video>",
+    ["a", "b"],
+  ],
+  [
+    "a comment that names a closing tag",
+    "<video><source src=a><!--</video>--><source src=b></video>",
+    ["a", "b"],
+  ],
+  [
+    "a template between two sources",
+    "<picture><source srcset=a><template><img src=c></template><source srcset=b></picture>",
+    ["a", "b"],
+  ],
+])
+  test(`beside a missing file: ${name}`, async () => {
+    const { missing } = await sourceGraph({ "index.html": page(html) }).deps();
+    assert.ok(missing.some(({ path }) => path === "a"));
+    assert.deepEqual(
+      sorted(missing.filter((file) => file.alternative).map(({ path }) => path)),
+      alternative,
+    );
+  });
+
 test("a color-grading LUT is required and a variable LUT makes the graph opaque", async () => {
   const lut = await sourceGraph({
     "index.html": page(`<div data-color-grading='{"lut":{"src":"looks/warm.cube"}}'></div>`),

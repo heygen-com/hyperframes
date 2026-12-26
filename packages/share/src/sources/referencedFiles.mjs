@@ -126,7 +126,6 @@ function referenceReader(root, openListed, hashes, options) {
     /** @type {AssetReference[]} */
     const references = [];
     const source = decodeTextHonoringBom(bytes);
-    hashes.set(file.path, createHash("sha256").update(bytes).digest("hex"));
     options?.observe(file.path, source);
     const fileUrl = urlOf(file.path);
     /** @type {import("./assetReferences.mjs").Reference} */
@@ -157,6 +156,7 @@ function referenceReader(root, openListed, hashes, options) {
     } catch (cause) {
       throw new GraphIncomplete("Cannot resolve authored references", { cause });
     }
+    hashes.set(file.path, createHash("sha256").update(bytes).digest("hex"));
     const scanned = { references, html };
     cache.set(file.path, scanned);
     return scanned;
@@ -174,7 +174,9 @@ function spend(budget, characters = 0) {
 
 /** @param {string} path @param {Missing | undefined} missing @param {Place} [place] */
 function noteMissing(path, missing, place) {
-  missing?.set(path, [...(missing.get(path) ?? []), place]);
+  const places = missing?.get(path);
+  if (places) places.push(place);
+  else missing?.set(path, [place]);
 }
 
 /** Each renderer may resolve this input differently: the file is missing when none of them finds it.
@@ -206,27 +208,28 @@ function mountedInputBase(ref, scene, host) {
   return host;
 }
 
-/** @param {AssetReference} ref @param {URL} context @param {Found} file @param {URL} previewBase */
-function resourceBases(ref, context, file, previewBase) {
+/** @param {AssetReference} ref @param {URL} context @param {Visit} visit @param {URL} previewBase */
+function resourceBases(ref, context, { file, framed }, previewBase) {
   // The compiler always loads mounts from the project root; the live runtime fetches from the host.
   if (ref.mount) return [previewBase, entryUrl];
   if (ref.base === importingDocument) return [context, previewBase];
-  if (file.path === "index.html" || !/\.html?$/i.test(file.path)) return [context];
+  if (framed || file.path === "index.html" || !/\.html?$/i.test(file.path)) return [context];
   const scene = urlOf(file.path);
   // A scene's own <base> applies to its standalone document, then disappears when its nodes are mounted.
   return [context, scene, mountedInputBase(ref, scene, previewBase)];
 }
 
-/** @typedef {{ file: Found, documentUrl: URL, mount?: Mount, pageBase?: URL, required: boolean }} Visit
- * @typedef {{ path: string, documentUrl: URL, mount?: Mount, pageBase?: URL, required: boolean }} Target */
+/** `framed`: a page of its own in an iframe, so nothing in it resolves against the host document.
+ * @typedef {{ documentUrl: URL, mount?: Mount, pageBase?: URL, framed?: boolean }} Reached
+ * @typedef {Reached & { file: Found }} Visit @typedef {Reached & { path: string }} Target */
 
 /** @param {AssetReference} ref @param {Visit} visit @param {Graph} graph @returns {Generator<Target>} */
-function* referenceTargets(ref, { file, documentUrl, required }, graph) {
+function* referenceTargets(ref, visit, graph) {
+  const { file, documentUrl } = visit;
   const { missing, previewBase } = graph;
   const context = ref.base === importingDocument ? documentUrl : ref.base;
-  const bases = missing ? resourceBases(ref, context, file, previewBase) : [context];
-  const mustFind = required && !ref.optional;
-  const absent = mustFind ? missing : undefined;
+  const bases = missing ? resourceBases(ref, context, visit, previewBase) : [context];
+  const absent = ref.optional ? undefined : missing;
   for (const path of resolvedTargets(
     ref.value,
     bases,
@@ -238,7 +241,7 @@ function* referenceTargets(ref, { file, documentUrl, required }, graph) {
     yield {
       path,
       mount: ref.mount,
-      required: mustFind,
+      framed: !!missing && ref.placement === "frame",
       documentUrl: /\.html?$/i.test(file.path) ? context : documentUrl,
     };
 }
@@ -249,13 +252,13 @@ function* targets(references, visit, graph) {
 }
 
 /** @param {Scanned} scanned @param {Visit} visit @param {URL} base @param {Graph} graph */
-function* mountedTargets({ html }, { mount, required }, base, graph) {
+function* mountedTargets({ html }, { mount }, base, graph) {
   if (!mount || !html?.mediaSlots) return;
   const { missing, previewBase } = graph;
   const bases = missing ? [base, mount.source, previewBase] : [base];
   for (const [id, value] of Object.entries(mount.values)) {
     const raw = mountedAsset(html.mediaSlots, mount.id, id, value);
-    if (raw) yield* resolvedTargets(raw, bases, graph, false, required ? missing : undefined);
+    if (raw) yield* resolvedTargets(raw, bases, graph, false, missing);
     else spend(graph.budget);
   }
 }
@@ -272,36 +275,37 @@ function* sourceTargets(scanned, visit, graph) {
   followHostBase(scanned, visit, graph);
   const pageBase = visit.pageBase ?? scanned.html?.base ?? visit.documentUrl;
   for (const path of mountedTargets(scanned, visit, pageBase, graph))
-    yield { path, documentUrl: pageBase, required: visit.required };
+    yield { path, documentUrl: pageBase };
   for (const target of targets(scanned.references, visit, graph))
-    yield graph.missing
-      ? { ...target, pageBase: target.mount && target.documentUrl }
-      : { ...target, pageBase: target.mount && pageBase, required: true };
+    yield {
+      ...target,
+      pageBase: target.mount && (graph.missing ? target.documentUrl : pageBase),
+    };
 }
 
 /** One visit per way a source can resolve its own references. @param {Target} target */
-function visitKey({ path, documentUrl, mount, pageBase }) {
+function visitKey({ path, documentUrl, mount, pageBase, framed }) {
   if (mount) return JSON.stringify([path, mount.ordinal, pageBase?.href]);
-  return scriptPath.test(path) ? JSON.stringify([path, documentUrl.href]) : path;
+  if (scriptPath.test(path)) return JSON.stringify([path, documentUrl.href]);
+  return framed ? JSON.stringify([path, "framed"]) : path;
 }
 
 /** The sources still to read; every file reached lands in `needed`, a root that is not there in `missing`.
  * @param {Pick<Graph, "files"|"missing">} graph @param {Set<string>} needed @param {DiscoveryOptions} [options] */
 function sourceQueue({ files, missing }, needed, options) {
-  const requiredSources = new Set();
-  const optionalSources = new Set();
+  const queued = new Set();
   /** @type {Visit[]} */
   const pending = [];
   /** @param {Target} target */
   const enqueue = (target) => {
-    const { path, required } = target;
+    const { path } = target;
     const file = files.get(path);
     if (!file) return;
     needed.add(path);
     if (!sourcePath.test(path) && !options?.inspectSource(path)) return;
     const key = visitKey(target);
-    if (requiredSources.has(key) || (!required && optionalSources.has(key))) return;
-    (required ? requiredSources : optionalSources).add(key);
+    if (queued.has(key)) return;
+    queued.add(key);
     pending.push({ ...target, file });
   };
   const roots = new Set(options?.roots);
@@ -311,7 +315,7 @@ function sourceQueue({ files, missing }, needed, options) {
   for (const path of roots) {
     if (!files.has(path)) noteMissing(path, missing);
     const documentUrl = path === "index.html" ? entryUrl : urlOf(path);
-    enqueue({ path, documentUrl, required: true });
+    enqueue({ path, documentUrl });
   }
   return { pending, enqueue };
 }

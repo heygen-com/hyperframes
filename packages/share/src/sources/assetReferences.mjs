@@ -10,7 +10,7 @@ import {
   decodeAuthoredAttribute,
 } from "@hyperframes/parsers/html-attribute-spans";
 
-/** @typedef {"host" | "scene" | "script" | "rebase-parent"} Placement
+/** @typedef {"host" | "scene" | "script" | "rebase-parent" | "frame"} Placement
  * @typedef {{ id: string, values: Record<string,unknown> }} Host
  * @typedef {Set<string>} Place All that is named for one place: a font, or an element with its sources */
 
@@ -21,9 +21,19 @@ import {
 const placed = (add, placement) => (value, base, host, optional) =>
   add(value, base, host, optional, placement);
 
-/** `a.eot` and `a.eot?#iefix` are one file. @template {Place | undefined} P @param {string} value @param {P} place */
-function noteAt(value, place) {
-  place?.add(value.trim().replace(/[?#].*$/s, ""));
+/** One file however it is written: `a.eot`, `./a.eot?#iefix`. @param {string} value @param {URL} base */
+function fileOf(value, base) {
+  try {
+    const { protocol, host, pathname } = new URL(value.trim(), base);
+    return `${protocol}//${host}${decodeURIComponent(pathname)}`;
+  } catch {
+    return value; // A malformed URL is only ever itself.
+  }
+}
+
+/** @template {Place | undefined} P @param {string} value @param {URL} base @param {P} place */
+function noteAt(value, base, place) {
+  place?.add(fileOf(value, base));
   return place;
 }
 
@@ -38,7 +48,7 @@ function cssReferences(source, base, add, context) {
   walkCss(tree, function (node) {
     const rule = this.atrule?.name.toLowerCase();
     if (node.type === "Url") {
-      const place = noteAt(node.value, fontOf(fonts, this));
+      const place = noteAt(node.value, base, fontOf(fonts, this));
       add(node.value, base, undefined, undefined, "rebase-parent", place);
     }
     if (node.type === "String" && namesFile(rule, this.function)) add(node.value, base);
@@ -204,6 +214,7 @@ function compositionReference(attrs, base, add) {
 function placementOf(tag, name) {
   if (tag === "link") return "scene";
   if (tag === "script") return "script";
+  if (tag === "iframe" || tag === "embed" || tag === "object") return "frame";
   return name === "src" || name === "href" ? "rebase-parent" : "host";
 }
 
@@ -214,7 +225,7 @@ function srcsetReferences(tag, attrs, base, add, place) {
   const srcset = attrs.get(tag === "link" ? "imagesrcset" : "srcset");
   if (!srcset) return;
   rewriteSrcsetUrls(srcset, (value) => {
-    add(value, base, undefined, undefined, undefined, noteAt(value, place));
+    add(value, base, undefined, undefined, undefined, noteAt(value, base, place));
     return value;
   });
 }
@@ -226,23 +237,45 @@ function attributeReferences(tag, attrs, base, add, place) {
   for (const name of resourceAttributes(tag, attrs)) {
     const value = attrs.get(name);
     const own = name === "src" || (tag === "link" && name === "href") ? place : undefined;
-    if (value) add(value, base, undefined, undefined, placementOf(tag, name), noteAt(value, own));
+    if (value)
+      add(value, base, undefined, undefined, placementOf(tag, name), noteAt(value, base, own));
   }
   srcsetReferences(tag, attrs, base, add, place);
   const style = attrs.get("style");
   if (style) cssReferences(style, base, add, "declarationList");
 }
 
-/** One place per element; a `<source>` shares that of the video, audio or picture it follows, as does a picture's img.
- * @returns {(tag: string) => Place} */
-function placesInOrder() {
-  /** @type {{ tag: string, place: Place } | undefined} */
-  let list;
-  return (tag) => {
-    if (list && (tag === "source" || tag === "track"))
-      return tag === "source" ? list.place : new Set();
-    const place = list?.tag === "picture" && tag === "img" ? list.place : new Set();
-    list = ["video", "audio", "picture"].includes(tag) ? { tag, place } : undefined;
+const LISTS = new Set(["video", "audio", "picture", "template"]);
+const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)\b/gi;
+
+/** @typedef {{ tag: string, place: Place }} List */
+
+/** Closes the lists that end in `between`, the source from one tag to the next.
+ * @param {List[]} open @param {string} between */
+function closeLists(open, between) {
+  for (const [, ended] of between.matchAll(LIST_END)) {
+    const at = open.map((list) => list.tag).lastIndexOf(ended?.toLowerCase());
+    if (at >= 0) open.length = at;
+  }
+}
+
+/** A template's content is a page of its own. @param {string} tag @param {List | undefined} list */
+const isBeside = (tag, list) =>
+  tag === "source" ? !!list && list.tag !== "template" : tag === "img" && list?.tag === "picture";
+
+/** One place per element; until its closing tag a video, audio or picture shares it with each `<source>`, and a
+ * picture with its img. @param {string} source */
+function placesInOrder(source) {
+  /** @type {List[]} */
+  const open = [];
+  let readTo = 0;
+  /** @param {import("@hyperframes/parsers/html-attribute-spans").HtmlOpeningTagSpan} tag */
+  return ({ name, start, end, rawTextEnd }) => {
+    closeLists(open, source.slice(readTo, start));
+    readTo = rawTextEnd ?? end;
+    const list = open.at(-1);
+    const place = (isBeside(name, list) && list?.place) || new Set();
+    if (LISTS.has(name)) open.push({ tag: name, place });
     return place;
   };
 }
@@ -270,11 +303,11 @@ function htmlReferences(source, url, add, complete) {
   const baseTag = tags.find((tag) => tag.name === "base" && attributes(tag).has("href"));
   const base = baseTag ? new URL(attributes(baseTag).get("href") ?? "", url) : url;
   const mediaSlots = variableReferences(source, (value) => add(value, base));
-  const placeOf = placesInOrder();
+  const placeOf = placesInOrder(source);
   for (const tag of tags) {
     const attrs = attributes(tag);
     if (complete) gradingReference(attrs.get("data-color-grading"), base, add);
-    attributeReferences(tag.name, attrs, base, add, placeOf(tag.name));
+    attributeReferences(tag.name, attrs, base, add, placeOf(tag));
     if (tag.rawTextEnd !== null)
       inlineReferences(tag.name, attrs, source.slice(tag.end, tag.rawTextEnd), base, add);
   }
