@@ -269,6 +269,7 @@ export function createControls(
   };
   document.addEventListener("touchmove", onVolumeTouchMove, { passive: true });
   document.addEventListener("touchend", onVolumeTouchEnd);
+  document.addEventListener("touchcancel", onVolumeTouchEnd);
 
   const VOLUME_STEP = 0.05;
   volumeSlider.addEventListener("keydown", (e) => {
@@ -380,6 +381,7 @@ export function createControls(
   };
   document.addEventListener("touchmove", onTouchMove, { passive: true });
   document.addEventListener("touchend", onTouchEnd);
+  document.addEventListener("touchcancel", onTouchEnd);
 
   const canHide = () =>
     isPlaying && !scrubbing && !volumeScrubbing && !controls.querySelector(":focus-visible");
@@ -455,10 +457,12 @@ export function createControls(
       document.removeEventListener("mouseup", onMouseUp);
       document.removeEventListener("touchmove", onTouchMove);
       document.removeEventListener("touchend", onTouchEnd);
+      document.removeEventListener("touchcancel", onTouchEnd);
       document.removeEventListener("mousemove", onVolumeMouseMove);
       document.removeEventListener("mouseup", onVolumeMouseUp);
       document.removeEventListener("touchmove", onVolumeTouchMove);
       document.removeEventListener("touchend", onVolumeTouchEnd);
+      document.removeEventListener("touchcancel", onVolumeTouchEnd);
       document.removeEventListener("click", onDocClick);
       host.removeEventListener("mousemove", onHostActivity);
       host.removeEventListener("keydown", onHostActivity);
