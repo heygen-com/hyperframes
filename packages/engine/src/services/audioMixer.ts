@@ -841,7 +841,6 @@ async function extractAudioSegment(
     }
   }
   const fromSidecar = audioSidecarUrl !== undefined && inputSeek && normalizedPlaybackRate === 1;
-  // Discarding video can reset a transport stream to its first audio packet, even after a seek.
   const copyTimestamps =
     !inputSeek || (!fromSidecar && (metadata?.audioStreamLeadSeconds ?? 0) > 0);
   const trimStart = ffmpegStart + (metadata?.formatStartSeconds ?? 0);
