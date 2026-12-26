@@ -36,7 +36,7 @@ import {
   padOrTrimAudioToVideoFrameCount,
   type ProbeVideoFrameInfo,
 } from "../audioPadTrim.js";
-import { encoderFailureError } from "../encoderInterruption.js";
+import { EncoderInterruptedError, encoderFailureError } from "../encoderInterruption.js";
 import { removeIntermediate } from "../cleanup.js";
 import { ensureFolder } from "../renderDirOwner.js";
 import { DEFAULT_HLS_SEGMENT_SECONDS } from "../hlsConfig.js";
@@ -126,6 +126,8 @@ async function assembleOnceOrJoinFirst(
     return await assembleOutput(input, onSecondsWritten, oneWriteFrom(unjoined, input));
   } catch (error) {
     input.assertNotAborted();
+    // Whoever stopped ffmpeg may be ending this process too: no second try, and the segments stay for a resume.
+    if (error instanceof EncoderInterruptedError) throw error;
     (job.config.logger ?? defaultLogger).warn(
       "[Render] Could not write the film straight from its segments; joining them first",
       { error: error instanceof Error ? error.message : String(error) },

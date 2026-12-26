@@ -529,7 +529,13 @@ it("keeps the joined video, as before, when both writes fail", async () => {
   const shared = freshDirs();
   state.succeeds = true;
   state.writeFails = () => true;
-  await expect(render(false, shared)).rejects.toThrow(/the write failed[\s\S]*video-only\.mp4/);
+  const error = await render(false, shared).then(
+    () => new Error("rendered"),
+    (reason: Error) => reason,
+  );
+  expect(error.message).toContain("the write failed");
+  const kept = /\S*video-only\.mp4/.exec(error.message)?.[0] ?? "no path";
+  expect(readFileSync(kept, "utf8")).toBe("the segments");
   expect(existsSync(join(shared.root, "output.mp4"))).toBe(false);
 });
 
