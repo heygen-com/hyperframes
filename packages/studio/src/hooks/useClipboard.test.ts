@@ -385,6 +385,18 @@ describe("the paint order of pasted clips", () => {
     expect(order(content)).toEqual(["background", "a", "overlay"]);
   });
 
+  it("ignores audio and stops at a higher overlay even with later low tracks", () => {
+    const source = film(
+      '<audio data-track-index="5"></audio>' +
+        video +
+        top +
+        '<audio id="music" data-track-index="0"></audio>' +
+        '<video id="later" data-start="10" data-track-index="0"></video>',
+    );
+    const { content } = pasteTimelineClips(source, [title("a")], 4, []);
+    expect(order(content)).toEqual(["film", "a", "badge", "music", "later"]);
+  });
+
   it("preserves a group that uses the default track", () => {
     const clips = ["a", "b"].map((id, start) => ({
       html: `<p id="${id}" data-start="${start}" data-duration="1">Title</p>`,

@@ -176,8 +176,11 @@ function trackInsertion(source: string, tags: SourceTag[], track: number): numbe
     if (tag.closing) break;
     skipTo = elementEnd(source, tags, i);
     if (skipTo < 0) break;
+    if (tag.lowercaseName === "audio") continue;
     const lane = childTrack(source, tag);
-    if (lane !== undefined && lane <= track) insertAt = skipTo;
+    if (lane === undefined) continue;
+    if (lane > track) break;
+    insertAt = skipTo;
   }
   return insertAt;
 }
