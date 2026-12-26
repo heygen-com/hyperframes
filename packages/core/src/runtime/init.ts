@@ -3341,24 +3341,72 @@ export function initSandboxRuntimeModular(): void {
   // The player keeps a connection per file for the clips on screen and the next take only (see inPlayerFrame).
   const playerFrame = inPlayerFrame(document);
   const NEXT_TAKE_SPAN_SECONDS = 0.5;
-  let nextTakes: { t: number; bound: number; clips: Set<HTMLMediaElement> } | null = null;
+  const TAKES_AHEAD_SECONDS = 4;
+  const RELEASE_TAKES_AHEAD_SECONDS = 6;
+  let nextTakes: { key: string; clips: Set<HTMLMediaElement> } | null = null;
   const fileOf = (el: HTMLMediaElement) =>
     unproxiedSrc(el) ?? el.querySelector("source")?.getAttribute("src") ?? "";
-  const nextTakeClips = (t: number): Set<HTMLMediaElement> => {
-    if (nextTakes?.t === t && nextTakes.bound === metadataBoundMedia.size) return nextTakes.clips;
-    const byFile = new Map<string, { el: HTMLMediaElement; start: number }[]>();
+  type Take = { el: HTMLMediaElement; start: number };
+  // The next one that will show: a hidden clip, or one its scene cuts off, holds no place.
+  const nextShownStart = (takes: Take[], video: boolean): number => {
+    const visibleAt = timedVisibilityAt();
+    const root = resolveRootCompositionElement();
+    return (
+      takes
+        .filter(({ el }) => isVideoElement(el) === video)
+        .sort((a, b) => a.start - b.start)
+        .find(
+          ({ el, start }) =>
+            !isSilencedByHidden(el) &&
+            visibleForLoad(el, start, visibleAt) &&
+            clipChainVisibleAt(el.parentElement, start, visibleAt, root),
+        )?.start ?? Infinity
+    );
+  };
+  // Armed by the clip on screen (armNextOnTrack): a pause there keeps it.
+  const followsClipAt = (el: HTMLMediaElement, t: number): boolean => {
+    const before = armedBy.get(el);
+    if (!before || mediaNearPlayhead.get(el) !== true) return false;
+    const start = preloadStart(before);
+    return start <= t && t < start + (resolveDurationForElement(before) ?? 0);
+  };
+  const nextTakeClips = (time: number): Set<HTMLMediaElement> => {
+    // Play goes back to the start from the end, so the start comes next there.
+    const playStart = clock.getPlayStart();
+    const atEnd = !studioPreview && clock.getStopTime() > playStart && time >= clock.getStopTime();
+    const t = atEnd ? playStart - 0.001 : time;
+    const { playbackRate: rate } = state;
+    const key = `${t}:${rate}:${metadataBoundMedia.size}:${compositionTimingRevision}`;
+    if (nextTakes?.key === key) return nextTakes.clips;
+    const byFile = new Map<string, Take[]>();
     for (const el of metadataBoundMedia) {
       const file = fileOf(el);
-      const start = preloadStart(el);
+      const from = preloadStart(el);
+      const runsAtPlayStart =
+        atEnd && from <= t && playStart < from + (resolveDurationForElement(el) ?? 0);
+      const start = runsAtPlayStart ? playStart : from;
       if (!el.isConnected || !file || !(start > t)) continue;
       byFile.set(file, [...(byFile.get(file) ?? []), { el, start }]);
     }
-    const clips = new Set<HTMLMediaElement>();
-    for (const later of byFile.values()) {
+    const takes = [...byFile.values()].flatMap((later) => {
       const next = Math.min(...later.map((clip) => clip.start));
-      for (const clip of later) if (clip.start <= next + NEXT_TAKE_SPAN_SECONDS) clips.add(clip.el);
-    }
-    nextTakes = { t, bound: metadataBoundMedia.size, clips };
+      return later.filter((clip) => clip.start <= next + NEXT_TAKE_SPAN_SECONDS);
+    });
+    // Far takes wait: with a file per clip they would open the whole film. The next video and sound never do.
+    const nextVideo = nextShownStart(takes, true);
+    const nextSound = nextShownStart(takes, false);
+    const isDue = ({ el, start }: Take) => {
+      const ahead =
+        mediaNearPlayhead.get(el) === true ? RELEASE_TAKES_AHEAD_SECONDS : TAKES_AHEAD_SECONDS;
+      const next = isVideoElement(el) ? nextVideo : nextSound;
+      return (
+        start <= t + ahead * rate ||
+        (start >= next && start <= next + NEXT_TAKE_SPAN_SECONDS) ||
+        followsClipAt(el, t)
+      );
+    };
+    const clips = new Set(takes.filter((take) => studioPreview || isDue(take)).map(({ el }) => el));
+    nextTakes = { key, clips };
     return clips;
   };
   // An edit can land a paused playhead on the clip before the one it shows (Delete, Undo), and a clip freed there is
