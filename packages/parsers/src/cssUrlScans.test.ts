@@ -54,13 +54,15 @@ const SCANS: Array<[Scan, RegExp]> = [
 ];
 const LINEAR_SIZE = 250_000;
 
-/** Fastest of three runs, so a runner busy during one run does not count. */
+const cpuUsage = process.threadCpuUsage ?? process.cpuUsage;
+
 function fastestMs(run: () => void): number {
   let best = Infinity;
   for (let i = 0; i < 3; i++) {
-    const started = performance.now();
+    const started = cpuUsage();
     run();
-    best = Math.min(best, performance.now() - started);
+    const { user, system } = cpuUsage(started);
+    best = Math.min(best, (user + system) / 1000);
   }
   return best;
 }
@@ -214,8 +216,7 @@ describe("CSS url scans", () => {
   });
 
   // At 1 MB each regex above runs for minutes or more on these pages; the scans take milliseconds.
-  // Judged by growth, not a time budget: a busy runner slows both sizes alike, a quadratic scan does not.
-  it.each([
+  const unclosed = [
     "url(",
     "url( ",
     "url(a ",
@@ -237,13 +238,19 @@ describe("CSS url scans", () => {
     "<link ",
     "a",
     "{a",
-  ])("scan a page of unclosed %j in time linear in its length", (unit) => {
-    expectLinear((size) => {
-      const page = unit.repeat(Math.floor(size / unit.length));
-      for (const [scan] of SCANS) Array.from(scan(page));
-      hasBackgroundImageDeclaration(page);
-    });
-  });
+  ];
+  const readers = [
+    ...SCANS.map(([scan]) => ({ name: scan.name, read: (page: string) => Array.from(scan(page)) })),
+    { name: hasBackgroundImageDeclaration.name, read: hasBackgroundImageDeclaration },
+  ];
+  for (const { name, read } of readers) {
+    it.each(unclosed)(
+      `${name} scans a page of unclosed %j in time linear in its length`,
+      (unit) => {
+        expectLinear((size) => read(unit.repeat(Math.floor(size / unit.length))));
+      },
+    );
+  }
 
   it("let rewriteCssAssetUrls rewrite a page of unclosed url( in time linear in its length", () => {
     expectLinear((size) => {
