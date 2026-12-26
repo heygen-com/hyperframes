@@ -560,6 +560,31 @@ describe("relinkSplitHalvesInHtml", () => {
   });
 });
 
+describe("removeElementFromHtml, rules that name the element by data-hf-id", () => {
+  const page = (css: string, body = "") =>
+    `<!doctype html><html><head><style>${css}</style></head><body><i data-hf-id="hf-a"></i><i data-hf-id="hf-b"></i>${body}</body></html>`;
+  const styleAfter = (html: string) =>
+    /<style>(.*?)<\/style>/s.exec(removeElementFromHtml(html, { hfId: "hf-a" }))?.[1];
+  it.each([
+    [
+      "its own rule",
+      '[data-hf-id="hf-a"]{opacity:1}[data-hf-id="hf-b"]{opacity:0}',
+      '[data-hf-id="hf-b"]{opacity:0}',
+    ],
+    ["a rule for something inside it", "[data-hf-id=hf-a] b{opacity:1}", ""],
+  ])("goes with %s", (_, css, left) => expect(styleAfter(page(css))).toBe(left));
+  it.each([
+    '[data-hf-id="hf-a"],[data-hf-id="hf-b"]{opacity:1}',
+    'i:not([data-hf-id="hf-a"]){opacity:1}',
+    '[data-hf-id^="hf-a"]{opacity:1}',
+    '[title="hf-a"]{opacity:1}',
+  ])("leaves %s, which styles others too", (css) => expect(styleAfter(page(css))).toBe(css));
+  it("leaves a rule that a second element of the same name still has", () => {
+    const css = '[data-hf-id="hf-a"]{opacity:1}';
+    expect(styleAfter(page(css, '<b data-hf-id="hf-a"></b>'))).toBe(css);
+  });
+});
+
 describe("splitElementInHtml — id CSS rules across repeated cuts", () => {
   it("keeps one rule set per live id when a clip is cut again and again", () => {
     let html =

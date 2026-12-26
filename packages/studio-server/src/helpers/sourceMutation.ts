@@ -72,24 +72,43 @@ function settleSourceDocument(document: Document): void {
   pinnedInSource.set(document, new Set(ids));
 }
 
-/** Drops the rules that style `id` alone (every selector in the list names it), in each style sheet of the page. */
-function dropCssRulesForId(document: Document, id: string): void {
-  const idToken = `#${id}`;
-  const namesId = (selector: string) => {
+/** The removed element's id or data-hf-id, null when another element has it too. */
+function nameLeftBy(document: Document, element: Element, attribute: string): string | null {
+  const value = element.getAttribute(attribute);
+  if (!value) return null;
+  const others = querySelectorAllWithTemplates(document, `[${attribute}=${JSON.stringify(value)}]`);
+  return others.length ? null : value;
+}
+
+/** An id inside :not() excludes the element, so the rule styles the others. */
+function isInNot(node: selectorParser.Node): boolean {
+  for (let up = node.parent; up; up = up.parent as typeof up)
+    if (up.type === "pseudo" && up.value === ":not") return true;
+  return false;
+}
+
+/** Drops the rules that style the removed `element` alone (every selector in the list names it by its id or its
+ * data-hf-id), in each style sheet of the page. */
+function dropCssRulesFor(document: Document, element: Element): void {
+  const id = nameLeftBy(document, element, "id");
+  const hfId = nameLeftBy(document, element, "data-hf-id");
+  const isName = (node: selectorParser.Node): boolean => {
+    if (node.type === "id") return node.value === id;
+    if (node.type !== "attribute" || node.attribute !== "data-hf-id") return false;
+    return node.operator === "=" && node.value === hfId;
+  };
+  const namesElement = (selector: string) => {
     let found = false;
     selectorParser((selectors) => {
-      selectors.walkIds((node) => {
-        // an id inside :not() excludes the element, so the rule styles the others
-        let up = node.parent;
-        while (up && !(up.type === "pseudo" && up.value === ":not")) up = up.parent as typeof up;
-        if (node.value === id && !up) found = true;
+      selectors.walk((node) => {
+        if (isName(node) && !isInNot(node)) found = true;
       });
     }).processSync(selector);
     return found;
   };
   for (const styleEl of document.querySelectorAll("style")) {
     const css = styleEl.textContent ?? "";
-    if (!css.includes(idToken)) continue;
+    if (![id, hfId].some((name) => name && css.includes(name))) continue;
     let root: postcss.Root;
     try {
       root = parseCss(css);
@@ -98,7 +117,7 @@ function dropCssRulesForId(document: Document, id: string): void {
     }
     let dropped = false;
     root.walkRules((rule) => {
-      if (rule.selectors.length > 0 && rule.selectors.every(namesId)) {
+      if (rule.selectors.length > 0 && rule.selectors.every(namesElement)) {
         rule.remove();
         dropped = true;
       }
@@ -205,9 +224,8 @@ export function removeElementsFromDocument(
   for (const target of targets) {
     const element = findTargetElement(document, target);
     if (!element || isNotALayerToRestructure(document, element, options)) continue;
-    const id = element.getAttribute("id");
     removeElementWithGsapCascade(document, element);
-    if (id && !document.getElementById(id)) dropCssRulesForId(document, id);
+    dropCssRulesFor(document, element);
     removed = true;
   }
   if (removed) settleSourceDocument(document);
