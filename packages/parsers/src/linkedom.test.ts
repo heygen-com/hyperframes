@@ -237,14 +237,20 @@ describe("@hyperframes/parsers/linkedom", () => {
       );
     });
 
-    it("goes from the template a film starts with, a filled one stays", () => {
+    it("goes from the template a film starts with", () => {
       const film = (pair: string) =>
         `<!doctype html><template id="x-template">${pair}<div data-composition-id="x"><p>hi</p></div></template>`;
       const read = (html: string) => parseHTML(html).document.toString();
       expect(read(film("<head></head><body></body>"))).toBe(read(film("")));
-      const filled = "<head></head><body><i>1</i></body>";
-      expect(read(film(filled))).toContain(filled);
     });
+
+    it.each(["<head><title>t</title></head><body></body>", "<head></head><body><i>1</i></body>"])(
+      "a template with %s stays byte for byte",
+      (filled) => {
+        const source = whole(`<template id="x-template">${filled}<p>hi</p></template>`);
+        expect(parseHTML(source).document.toString()).toBe(source);
+      },
+    );
 
     it.each([
       ["a filled body", root("<head></head><body><i>1</i></body>")],
