@@ -49,7 +49,7 @@ import {
   type FramePixels,
 } from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
-import { NO_HELD_VIDEOS, holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
+import { NO_HELD_VIDEOS, holdCheckVideos, type HeldVideos } from "./checkHeldVideos.js";
 import {
   isRecord,
   numberValue,
@@ -488,7 +488,7 @@ async function heldVideosFor(
 ): Promise<HeldVideos & { copiesFirst: boolean | undefined }> {
   const held =
     resolveAutoProxy(projectDir, options.autoProxy) &&
-    (await holdUnplayableVideos(projectDir, html, getCompositionDuration, deadline?.progress));
+    (await holdCheckVideos(projectDir, html, getCompositionDuration, deadline?.progress));
   return held
     ? { ...held, copiesFirst: false }
     : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
@@ -1460,6 +1460,7 @@ export function createPageDriver(
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
       return injectAuditScripts(page, contrast);
     },
+    planPictures: (times) => held.planPictures?.(times),
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;

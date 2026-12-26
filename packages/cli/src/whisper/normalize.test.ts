@@ -17,7 +17,7 @@ import {
 } from "./normalize.js";
 import { detectSpeechOnset } from "./transcribe.js";
 
-function tmpFile(name: string, content: string): string {
+function tmpFile(name: string, content: string | Uint8Array): string {
   const dir = mkdtempSync(join(tmpdir(), "hf-normalize-test-"));
   dirs.push(dir);
   const path = join(dir, name);
@@ -95,6 +95,8 @@ describe("detectFormat", () => {
   });
 });
 
+const KOREAN_SRT = "1\n00:00:00,500 --> 00:00:02,000\n안녕하세요, 여러분.\n";
+
 describe("loadTranscript", () => {
   it.each([
     ["00:00:01.000", "00:00:03.500", "align:start"],
@@ -119,6 +121,35 @@ describe("loadTranscript", () => {
       words: [],
       format: "words-json",
     });
+  });
+
+  it.each([".srt", ".vtt"])("refuses a %s file that is not UTF-8 instead of garbling it", (ext) => {
+    const header = ext === ".vtt" ? "WEBVTT\n\n" : "1\n";
+    const time = ext === ".vtt" ? "00:00.500 --> 00:02.000" : "00:00:00,500 --> 00:00:02,000";
+    // "안녕하세요" in CP949, the encoding of most Korean subtitles from older tools
+    const korean = Buffer.from("bec8b3e7c7cfbcbcbfe4", "hex");
+    const path = tmpFile(
+      `subtitles.utf8${ext}`,
+      Buffer.concat([Buffer.from(`${header}${time}\n`), korean, Buffer.from("\n")]),
+    );
+    expect(() => loadTranscript(path)).toThrow(/is not UTF-8 text.*CP949.*iconv -f CP949/s);
+    // The suggested command must not redirect onto a fixed name: the shell would truncate
+    // an input already called subtitles.utf8.srt before iconv reads it.
+    expect(() => loadTranscript(path)).toThrow(
+      `iconv -f CP949 -t UTF-8 "${path}" > <new-file>${ext}`,
+    );
+  });
+
+  it.each([
+    ["UTF-8 with a BOM", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(KOREAN_SRT)])],
+    [
+      "UTF-16LE with a BOM",
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(KOREAN_SRT, "utf16le")]),
+    ],
+  ])("reads a Korean SRT saved as %s", (_, bytes) => {
+    expect(loadTranscript(tmpFile("korean.srt", bytes)).words).toEqual([
+      { text: "안녕하세요, 여러분.", start: 0.5, end: 2, id: "w0" },
+    ]);
   });
 
   it("still rejects a JSON array that is not a word list", () => {
@@ -302,6 +333,25 @@ describe("loadTranscript", () => {
   ])("keeps braces that only read as an override without their HTML: %j", (payload, expected) => {
     const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
     expect(loadTranscript(tmpFile("inside.srt", source)).words[0]?.text).toBe(expected);
+  });
+
+  it.each([
+    ["srt", "00:00:01,125000", "00:00:02,875750"],
+    ["vtt", "00:00:01.125000", "00:00:02.875750 align:start"],
+    ["vtt", "00:01.125000", "00:02.875750"],
+  ])("keeps extra fractional digits in %s timestamps below one second (%s)", (ext, start, end) => {
+    const header = ext === "srt" ? "1" : "WEBVTT\n";
+    const source = [header, start + " --> " + end, "First cue"].join("\n");
+    const { words } = loadTranscript(tmpFile("precision." + ext, source));
+    expect(words[0]?.start).toBeCloseTo(1.125, 6);
+    expect(words[0]?.end).toBeCloseTo(2.87575, 6);
+    expect(formatSrt(words)).toContain("00:00:01,125 --> 00:00:02,876");
+  });
+
+  it("reads short decimal fractions in SRT cues", () => {
+    const source = "1\n00:00:01,5 --> 00:00:02,05\nFirst cue";
+    const { words } = loadTranscript(tmpFile("short.srt", source));
+    expect(words[0]).toMatchObject({ start: 1.5, end: 2.05 });
   });
 
   it("parses SRT files", () => {
@@ -832,6 +882,29 @@ describe("whisper-cpp fragment merging", () => {
     const { words } = loadTranscript(path);
     expect(words).toHaveLength(1);
     expect(words[0]?.text).toBe("shinin'");
+  });
+
+  it.each([
+    [[" 17", " M", " figures"], "17 M figures"],
+    [[" Plan", " B", " was", " better"], "Plan B was better"],
+    [[" Vitamin", " C", " is", " good"], "Vitamin C is good"],
+    [[" '", "Let", " him", " in", "'"], "'Let him in'"],
+  ])("keeps spaced tokens as separate words: %j", (tokens, expected) => {
+    const path = tmpFile(
+      "spaced.json",
+      JSON.stringify({
+        transcription: [
+          {
+            tokens: tokens.map((text, i) => ({
+              text,
+              offsets: { from: i * 100, to: i * 100 + 100 },
+            })),
+          },
+        ],
+      }),
+    );
+    const { words } = loadTranscript(path);
+    expect(words.map((word) => word.text).join(" ")).toBe(expected);
   });
 });
 

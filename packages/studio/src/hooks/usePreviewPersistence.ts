@@ -133,6 +133,25 @@ const projectFileReader = (projectId: string | null) => (path: string) =>
     ? readProjectFileContent(projectId, path)
     : Promise.reject(new Error("No project is open to read nested files from."));
 
+// Undo never repaints under a live gesture; the preview reloads once the last one ends.
+function heldPreviewDoc(iframe: HTMLIFrameElement | null) {
+  const doc = gestureDocumentOf(iframe);
+  return doc && isStudioManualEditGestureLiveIn(doc) ? doc : null;
+}
+
+function beginHistoryRestore(
+  restore: HistoryPreviewRestore,
+  iframe: HTMLIFrameElement | null,
+  activeCompPath: string | null,
+) {
+  // Else a page that was already loading would still land, with what the step took out.
+  const revision = restore.revision ?? studioFileRevision();
+  if (restore.files) noteHostFileWrite();
+  // A gesture holds the picture, but the selection must already reflect the restored file.
+  removeUndoneClips(heldPreviewDoc(iframe) ? null : iframe, activeCompPath, restore.files);
+  return revision;
+}
+
 export function usePreviewPersistence({
   showToast,
   readOptionalProjectFile: _readOptionalProjectFile,
@@ -221,19 +240,13 @@ export function usePreviewPersistence({
 
   // ── Sync preview after undo/redo ──
 
-  // Undo never repaints under a live gesture; the preview reloads once the last one ends.
-  const heldPreviewDoc = useCallback(() => {
-    const doc = gestureDocumentOf(previewIframeRef.current);
-    return doc && isStudioManualEditGestureLiveIn(doc) ? doc : null;
-  }, [previewIframeRef]);
-
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
-      // Else a page that was already loading would still land, with what the step took out.
-      const revision = restore.revision ?? studioFileRevision();
-      if (restore.files) noteHostFileWrite();
-      if (!heldPreviewDoc())
-        removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
+      const revision = beginHistoryRestore(
+        restore,
+        previewIframeRef.current,
+        activeCompPathRef.current,
+      );
       // Prefer an in-place soft reload when only the active comp's element attributes,
       // inline style or GSAP script changed: a full iframe remount blanks the frame and
       // re-flashes the WebGL context. applyUndoRestoreToPreview syncs the reverted
@@ -248,7 +261,7 @@ export function usePreviewPersistence({
           projectFileReader(usePlayerStore.getState().timelineProjectId),
         ),
       );
-      const held = heldPreviewDoc();
+      const held = heldPreviewDoc(previewIframeRef.current);
       if (held) {
         const paths = restore.paths ?? Object.keys(restore.files ?? {});
         afterStudioManualEditGestures(held, () => {
@@ -273,26 +286,30 @@ export function usePreviewPersistence({
       // reload. The full path above waits for the reloaded preview to report instead.
       syncStoredAutomationFromFrame(previewIframeRef.current);
     },
-    [previewIframeRef, activeCompPathRef, reloadPreview, heldPreviewDoc],
+    [previewIframeRef, activeCompPathRef, reloadPreview],
   );
 
   // A restore the server has not confirmed yet: in place now, or not at all. A GSAP script re-run is not
   // synchronous, and a pending save would land under it.
   const showHistoryRestoreNow = useCallback(
     (files: RestoreFiles): (() => void) | null => {
-      if (!domEditSaveQueueRef.current?.isIdle() || hasStudioPendingEdits() || heldPreviewDoc())
+      if (
+        !domEditSaveQueueRef.current?.isIdle() ||
+        hasStudioPendingEdits() ||
+        heldPreviewDoc(previewIframeRef.current)
+      )
         return null;
       const iframe = previewIframeRef.current;
       const now = () => usePlayerStore.getState().currentTime;
       const putBack = showRestoreInPlace(iframe, activeCompPathRef.current, files, now());
       if (!putBack) return null;
       return () => {
-        if (!heldPreviewDoc() && putBack(now()))
+        if (!heldPreviewDoc(previewIframeRef.current) && putBack(now()))
           syncStoredAutomationFromPreview(iframe?.contentDocument ?? null);
         else void syncHistoryPreviewAfterApply({ paths: Object.keys(files) });
       };
     },
-    [previewIframeRef, activeCompPathRef, syncHistoryPreviewAfterApply, heldPreviewDoc],
+    [previewIframeRef, activeCompPathRef, syncHistoryPreviewAfterApply],
   );
 
   // ── Migrate legacy studio-motion.json ──

@@ -48,6 +48,7 @@ export type HyperframeLinterOptions = {
     rootRelativePath?: string;
   }>;
   externalScripts?: Array<{
+    inactive?: boolean;
     src: string;
     attrs: string;
     content: string;

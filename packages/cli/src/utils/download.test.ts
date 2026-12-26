@@ -133,6 +133,27 @@ describe("downloadFile", () => {
     expect(readFileSync(join(dir, "model"), "utf8")).toBe("hello");
   });
 
+  it.each([0, 5])(
+    "a report that throws at %d bytes costs one request, not the file",
+    async (at) => {
+      mockGet.mockImplementation(
+        httpsResponse(200, { "content-length": "5", etag: '"a"' }, "hello"),
+      );
+      const dir = mkdtempSync(join(tmpdir(), "hyperframes-download-"));
+      tempDirs.push(dir);
+      const onProgress = vi.fn((received: number) => {
+        if (received === at) throw new Error("no screen");
+      });
+      await expect(
+        downloadFile("https://example.test/model", join(dir, "model"), { onProgress }),
+      ).rejects.toThrow("no screen");
+      expect(onProgress.mock.calls.map(([received]) => received)).toEqual(at === 0 ? [0] : [0, 5]);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(readdirSync(dir)).toEqual(["model"]);
+      expect(readFileSync(join(dir, "model"), "utf8")).toBe("hello");
+    },
+  );
+
   it("keeps concurrent partial downloads separate", async () => {
     mockGet.mockImplementation(httpsResponse(200, {}, (url) => url));
 

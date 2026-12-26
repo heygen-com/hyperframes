@@ -198,6 +198,49 @@ describe("setClassStyle — CSS values with semicolons (data URIs)", () => {
   });
 });
 
+// ─── comments and at-rules ───────────────────────────────────────────────────
+
+describe("setClassStyle — authored CSS", () => {
+  function edit(css: string, styles: Record<string, string | null>) {
+    const parsed = fresh(css);
+    applyOp(parsed, { type: "setClassStyle", selector: ".title", styles });
+    return getStyleText(parsed);
+  }
+
+  it.each([
+    ["an apostrophe", "/* don't wrap */"],
+    ["a semicolon and a colon", "/* big; weight: bold */"],
+    ["braces", "/* {name} */"],
+  ])("keeps the rest of the sheet when a comment in the rule holds %s", (_, comment) => {
+    const css = (color: string) =>
+      `.title { ${comment} font-size: 64px; color: ${color}; }\n.sub { color: blue; }\n`;
+    expect(edit(css("red"), { color: "white" })).toBe(css("white"));
+  });
+
+  it("edits the rule under a comment instead of adding a second one", () => {
+    const css = (color: string) => `/* heading */\n.title {\n  color: ${color};\n}\n`;
+    expect(edit(css("red"), { color: "white" })).toBe(css("white"));
+  });
+
+  it("edits the rule itself, not its variant inside @media", () => {
+    const css = (color: string) =>
+      `@media print { .sub { top: 0; } .title { color: black; } }\n.title { color: ${color}; }\n`;
+    expect(edit(css("red"), { color: "white" })).toBe(css("white"));
+  });
+
+  it.each(["color: red;", "color: red"])("adds a property on its own line after %s", (last) => {
+    expect(edit(`.title {\n  ${last}\n}\n`, { "font-size": "64px" })).toBe(
+      ".title {\n  color: red;\n  font-size: 64px;\n}\n",
+    );
+  });
+
+  it("replaces an !important declaration that would win over the edit", () => {
+    expect(edit(".title { color: red !important; color: blue; }", { color: "white" })).toBe(
+      ".title { color: white; }",
+    );
+  });
+});
+
 // ─── DOM side-effect ─────────────────────────────────────────────────────────
 
 describe("setClassStyle — DOM mutation", () => {
@@ -278,7 +321,7 @@ describe("setClassStyle — repeated rules with the same selector", () => {
       selector: ".title",
       styles: { "font-size": null },
     });
-    expect(getStyleText(parsed)).toBe(".title {}\n.title { background: #fff; }\n");
+    expect(getStyleText(parsed)).toBe(".title { }\n.title { background: #fff; }\n");
   });
 
   it("handles mixed property set and removal across repeated rules in one op", () => {
@@ -358,13 +401,50 @@ describe("setClassStyle — repeated rules with the same selector", () => {
     });
     expect(getStyleText(removeParsed)).toBe(
       [
-        ".title {}",
+        ".title { }",
         "@media (prefers-reduced-motion: reduce) {",
         "  .box { transition: none; }",
         "  .title { color: blue; }",
         "}",
         "",
       ].join("\n"),
+    );
+  });
+
+  it("handles an apostrophe or braces in a leading comment when setting or removing", () => {
+    const withComment = ["/* Don't move */", ".box { top: 0; }", ".title { color: red; }", ""].join(
+      "\n",
+    );
+
+    const setParsed = fresh(withComment);
+    applyOp(setParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(setParsed)).toBe(
+      ["/* Don't move */", ".box { top: 0; }", ".title { color: green; }", ""].join("\n"),
+    );
+
+    const removeParsed = fresh(withComment);
+    applyOp(removeParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: null },
+    });
+    expect(getStyleText(removeParsed)).toBe(
+      ["/* Don't move */", ".box { top: 0; }", ".title { }", ""].join("\n"),
+    );
+
+    const withBraceComment = ["/* { keep } */", ".title { color: red; }", ""].join("\n");
+    const braceParsed = fresh(withBraceComment);
+    applyOp(braceParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(braceParsed)).toBe(
+      ["/* { keep } */", ".title { color: green; }", ""].join("\n"),
     );
   });
 });

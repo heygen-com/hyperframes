@@ -662,6 +662,68 @@ describe("local script files", () => {
     expect(codes).not.toContain("missing_timeline_registry");
   });
 
+  it.each([
+    ['<script type="module" src="main.js"></script>', 1],
+    ['<script type="module">import "./lookup.js"</script>', 1],
+    ['<template><script type="module" src="main.js"></script></template>', 0],
+    [
+      '<template><script src="lookup.js"></script></template><script type="module" src="main.js"></script>',
+      1,
+    ],
+    ['<noscript><script src="lookup.js"></script></noscript>', 0],
+    ['<iframe><script src="lookup.js"></script></iframe>', 0],
+    ['<template><script src="lookup.js"></script></template>', 0],
+    ['<template><script src="lookup.js"></script></template><script src="lookup.js"></script>', 1],
+    [
+      '<script type="text/plain" src="lookup.js"></script><script src="./lookup.js?v=2"></script>',
+      1,
+    ],
+  ])("checks a linked script only when live: %s", async (scripts, count) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</body>",
+        `<div id="b2"></div><svg><path id="b2"/></svg>${scripts}</body>`,
+      ),
+    );
+    writeFileSync(join(project, "main.js"), 'import "./lookup.js";');
+    writeFileSync(join(project, "lookup.js"), 'document.getElementById("b2");');
+    const findings = (await lintProject(project)).results
+      .flatMap((entry) => entry.result.findings)
+      .filter((finding) => finding.code === "duplicate_script_id");
+    expect(findings).toHaveLength(count);
+  });
+
+  it("reads a root-relative import from the project even when a sibling shares its name", async () => {
+    const project = makeProject(
+      validHtml().replace(
+        "</body>",
+        '<div id="b2"></div><div id="b2"></div><script type="module" src="scripts/main.js"></script></body>',
+      ),
+    );
+    mkdirSync(join(project, "scripts"), { recursive: true });
+    writeFileSync(join(project, "scripts/main.js"), 'import "/lookup.js";');
+    writeFileSync(join(project, "scripts/lookup.js"), 'document.querySelector("#other");');
+    writeFileSync(join(project, "lookup.js"), 'document.querySelector("#b2");');
+    const result = await lintProject(project);
+    expect(result.results.flatMap((entry) => entry.result.findings.map((f) => f.code))).toContain(
+      "duplicate_script_id",
+    );
+  });
+
+  it("follows imports in a composition whose root is inside a template", async () => {
+    const html = validHtml().replace(
+      "</body>",
+      '<div id="b2"></div><div id="b2"></div><script type="module" src="main.js"></script></body>',
+    );
+    const project = makeProject(`<template>${html}</template>`);
+    writeFileSync(join(project, "main.js"), 'import "./lookup.js";');
+    writeFileSync(join(project, "lookup.js"), 'document.querySelector("#b2");');
+    const result = await lintProject(project);
+    expect(result.results.flatMap((entry) => entry.result.findings.map((f) => f.code))).toContain(
+      "duplicate_script_id",
+    );
+  });
+
   it("reads a module script file as a module", async () => {
     const project = projectWithScript(
       'import { gsap } from "gsap";\nwindow.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',

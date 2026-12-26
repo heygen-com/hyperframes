@@ -319,9 +319,9 @@ describe("renderLocal browser GPU config", () => {
     __resetDeParallelRouterTrialStateForTests: resetTrialState,
   } = renderModule;
 
-  it("points strict warning-only renders to --strict-all", () => {
-    expect(renderLintContinuationHint(true)).toContain("--strict-all");
-    expect(renderLintContinuationHint(true)).not.toContain("Use --strict to block");
+  it("points warning-only renders to --strict-all", () => {
+    expect(renderLintContinuationHint(0)).toContain("--strict-all");
+    expect(renderLintContinuationHint(0)).not.toContain("Use --strict to block");
   });
 
   // fails without the fix: a failure reported as progress was written as it arrived, over several lines.
@@ -403,8 +403,45 @@ describe("renderLocal browser GPU config", () => {
     expect(said).not.toContain(esc);
   });
 
-  it("points non-strict renders to --strict for lint errors", () => {
-    expect(renderLintContinuationHint(false)).toContain("Use --strict to block errors");
+  it("points renders that continue past lint errors to --strict", () => {
+    expect(renderLintContinuationHint(2)).toContain("Use --strict to block errors");
+  });
+
+  // fails without the fix: a render with warnings and no error was told --strict blocks errors
+  it("names --strict-all after a preflight that found warnings and no error", async () => {
+    const warning = { code: "duplicate_audio_track", severity: "warning" as const, message: "x" };
+    const lintResult = {
+      results: [
+        {
+          file: "index.html",
+          contentHash: "abc",
+          result: { ok: true, errorCount: 0, warningCount: 1, infoCount: 0, findings: [warning] },
+        },
+      ],
+      totalErrors: 0,
+      totalWarnings: 1,
+      totalInfos: 0,
+    };
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runRenderLint(
+        {
+          project: { dir: PROJECT_DIR },
+          entryFile: undefined,
+          renderTarget: join(PROJECT_DIR, "index.html"),
+          strictErrors: false,
+          strictAll: false,
+          effectiveQuiet: false,
+        } as never,
+        async () => lintResult,
+      );
+      const said = log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(said).toContain("0 error(s), 1 warning(s)");
+      expect(said).toContain("Use --strict-all to block warnings");
+      expect(said).not.toContain("Use --strict to block errors");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("aborts the real render lint preflight on a default-entry mismatch without --strict", async () => {

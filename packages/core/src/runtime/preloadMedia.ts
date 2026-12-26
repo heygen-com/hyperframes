@@ -3,6 +3,7 @@ import {
   authoredSrcOf,
   holdsWhenIdle,
   isHeldUntilDue,
+  noteNewAddress,
   recordOpenedAtInPoint,
   unproxiedSrc,
   heldForCopy,
@@ -237,12 +238,16 @@ function holdUntilDue(el: HTMLMediaElement): void {
   stopMediaDownload(el);
 }
 
+export const comesBackWhenDue = (el: HTMLMediaElement): boolean =>
+  isHeldUntilDue(el) && !heldForCopy.has(el);
+
 export function giveBackWhenDue(el: HTMLMediaElement): void {
-  if (!isHeldUntilDue(el) || heldForCopy.has(el)) return;
+  if (!comesBackWhenDue(el)) return;
   const authored = authoredSrcOf(el)!;
   const start = readMediaStart(el);
   const written = start > 0 ? `${authored}#t=${start}` : authored;
   recordOpenedAtInPoint(el, authored, written);
+  noteNewAddress(el);
   el.setAttribute("src", written);
 }
 

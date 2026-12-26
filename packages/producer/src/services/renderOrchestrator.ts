@@ -1499,6 +1499,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
+  onFrameMoveActivity?: () => void;
   /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
   /** Workers take frames round-robin so an in-order consumer (the overlapped encoder) is never starved. */
@@ -1640,6 +1641,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           const allDrawn = inPlace + recorded.size >= options.totalFrames;
           const countMoved = () => {
             inPlace = Math.min(inPlace + 1, options.totalFrames);
+            options.onFrameMoveActivity?.();
             if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));
@@ -3374,6 +3376,7 @@ export async function exportAudioMix(
     signal?: AbortSignal;
     allowOutsideProjectAssets?: boolean;
     logger?: ProducerLogger;
+    onProgress?: ProgressCallback;
   } = {},
 ): Promise<void> {
   if (extname(outputPath).toLowerCase() !== ".m4a")
@@ -3390,7 +3393,7 @@ export async function exportAudioMix(
       job,
       resolve(projectDir),
       resolve(outputPath),
-      undefined,
+      options.onProgress,
       options.signal,
       undefined,
       true,
@@ -4007,7 +4010,8 @@ async function executeRenderPipeline(input: {
       });
       assertNotAborted();
       if (!composition.audios.length) throw new Error("No audio tracks in this composition");
-      const result = await mix();
+      const audioWait = audioWaitReporter(job, onProgress);
+      const result = await audioWait.wait(mix(audioWait.progressed));
       if (!result.hasAudio || result.audioFailures?.length)
         throw new Error(
           result.audioFailures?.[0]?.detail ?? result.audioError ?? "Audio mix failed",

@@ -118,6 +118,32 @@ describe("the loading panel", () => {
   });
 });
 
+describe("the page's transition list", () => {
+  it("keeps the transitions of every part, once each", async () => {
+    stubGsap();
+    stubWebGl();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mountScenes(["a1", "a2", "b1", "b2"]);
+    const hf: { transitions?: Array<{ fromScene: string; time: number }> } = {};
+    vi.stubGlobal("__hf", hf);
+    const part = async (scenes: string[], time: number) => {
+      init({ bgColor: "#000", scenes, transitions: [{ time, duration: 0.5, shader: "glitch" }] });
+      await prewarmDone();
+    };
+
+    await part(["a1", "a2"], 1);
+    await part(["b1", "b2"], 2);
+    await part(["b1", "b2"], 3);
+    await part(["a2", "a1"], 4);
+
+    expect(hf.transitions?.map((t) => [t.fromScene, t.time])).toEqual([
+      ["a1", 1],
+      ["b1", 3],
+      ["a2", 4],
+    ]);
+  });
+});
+
 describe("preview outside a transition", () => {
   it("leaves the runtime's hide on shader scenes after the prewarm on a paused page", async () => {
     stubGsap();

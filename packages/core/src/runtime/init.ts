@@ -26,6 +26,7 @@ import { clipsFirstRenderedIn, roundGsapTime } from "./firstRenderReveal";
 import { refreshSvgSelectorAliases } from "../compiler/svgSelectorAliases";
 import { RUNTIME_FILLER } from "./protocol";
 import {
+  comesBackWhenDue,
   giveBackWhenDue,
   preloadMedia,
   prefetchMedia,
@@ -95,6 +96,7 @@ import {
   defersMedia,
   skipsHiddenImages,
 } from "./timedClipHide";
+import { markHiddenByDisplay } from "./clipReveal";
 import {
   capturePageIn,
   inPlayerFrame,
@@ -3238,6 +3240,29 @@ export function initSandboxRuntimeModular(): void {
     return true;
   };
 
+  /** Whether a clip hidden inside a hidden clip is due on that clip's frame nearest to `time`, the one a copy shows. */
+  const dueInHiddenAncestor = (
+    el: Element,
+    time: number,
+    visibleAt: ReturnType<typeof timedVisibilityAt>,
+    rootComp: HTMLElement | null,
+  ): boolean => {
+    let hidden: Element | null = null;
+    for (let up = el.parentElement; up && up !== rootComp; up = up.parentElement)
+      if (up.hasAttribute("data-start") && !isDiscoveryStamped(up) && !visibleAt(up, time))
+        hidden = up;
+    const span =
+      hidden &&
+      runtimeElementWindow(hidden, {
+        timelineRegistry: window.__timelines ?? {},
+        resolver: timingResolverFor(true),
+      });
+    if (!span) return true;
+    const lastFrame = Math.max(span.start, span.end - 1 / state.canonicalFps);
+    const nearest = time < span.start ? span.start : lastFrame;
+    return clipChainVisibleAt(el, nearest, visibleAt, rootComp);
+  };
+
   // A parked scene's clips stay on the timeline, read from its markup.
   const timelinePayloadParams = () => ({
     canonicalFps: state.canonicalFps,
@@ -3802,8 +3827,10 @@ export function initSandboxRuntimeModular(): void {
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
-      for (const { el } of clips)
+      for (const { el } of clips) {
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
+        giveBackWhenDue(el);
+      }
     });
   // Held past the look-ahead so a scrub across its edge does not refetch, and while playing when
   // due at the loop start.
@@ -4039,6 +4066,9 @@ export function initSandboxRuntimeModular(): void {
         restoreDisplay(rawNode);
       } else if (isTimedClipInFlow(rawNode) && isTimedClipLeaf(rawNode)) {
         hideByDisplay(rawNode, true);
+        const due = dueInHiddenAncestor(rawNode, currentTime, visibleAt, rootComp);
+        if (!isRuntimeStamped)
+          markHiddenByDisplay(rawNode, due ? displayBeforeHide.get(rawNode)! : null);
       }
     }
     for (const decide of decideAfterThoseOnScreen) decide();
@@ -5812,7 +5842,9 @@ export function initSandboxRuntimeModular(): void {
           onScreen(clip) &&
           !(browserReadyState(clip.el) >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
-          (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
+          (clip.el.hasAttribute("src") ||
+            clip.el.querySelector("source[src]") !== null ||
+            comesBackWhenDue(clip.el)) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );
       return buildRuntimeMediaCache(shown.map(({ el }) => el)).mediaClips.filter(onScreen);

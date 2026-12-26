@@ -916,6 +916,49 @@ async function hasCompletePngStructure(filePath: string, signal?: AbortSignal): 
   }
 }
 
+// The stream list belongs to the cached probe output, so replacing a file also retires its packet result.
+const audioPacketPresence = new WeakMap<FFProbeStream[], boolean>();
+
+async function hasReadableAudio(
+  filePath: string,
+  streams: FFProbeStream[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const index = decodableAudioStream(streams);
+  if (index === null) return false;
+  // An in-place URL can drop mid-read and yield an empty list even on a successful exit.
+  if (/^https?:\/\//i.test(filePath)) return true;
+  // Even an empty track can report a positive sample rate, duration and frame count.
+  const known = audioPacketPresence.get(streams);
+  if (known !== undefined) return known;
+  let packets: unknown;
+  try {
+    const stdout = await runFfprobe(
+      filePath,
+      [
+        "-select_streams",
+        `a:${index}`,
+        "-read_intervals",
+        "%+#1",
+        "-show_entries",
+        "packet=size",
+        "-of",
+        "json",
+      ],
+      signal,
+    );
+    packets = JSON.parse(stdout).packets;
+    if (!Array.isArray(packets)) return true;
+  } catch {
+    signal?.throwIfAborted();
+    // Only a confirmed empty list overrides the stream metadata. Leave uncertain reads uncached.
+    return true;
+  }
+  const present = packets.length > 0;
+  audioPacketPresence.set(streams, present);
+  return present;
+}
+
 /**
  * Probe stream capabilities without assuming the caller's element type.
  * File extensions and HTTP MIME are deliberately ignored: extensionless
@@ -941,7 +984,8 @@ export async function probeMediaProfile(
     ) {
       throw new StructurallyIncompletePngError("[FFmpeg] PNG input is structurally incomplete");
     }
-    const hasAudioStream = decodableAudioStream(output.streams) !== null;
+    const hasAudioStream = await hasReadableAudio(filePath, output.streams, options?.signal);
+    options?.signal?.throwIfAborted();
     return {
       hasVideoStream: videoStreams.length > 0,
       hasAudioStream,
