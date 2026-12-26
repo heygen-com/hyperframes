@@ -1,6 +1,6 @@
 /** Edits top-level rules of a composition `<style>` block and leaves other rules alone. */
 
-import { splitStyleDeclarations, styleTokenEnd } from "./model.js";
+import { splitStyleDeclarations, styleTokenEnd, toKebab } from "./model.js";
 
 interface CssRule {
   selector: string;
@@ -44,6 +44,13 @@ function parseCssRules(css: string): CssRule[] {
 }
 
 const propertyOf = (declaration: string) => withoutComments(declaration).split(":")[0]!.trim();
+const propertyKey = (name: string) => (name.startsWith("--") ? name : name.toLowerCase());
+
+function resolveProperty(raw: string, existingKeys: readonly string[]): string {
+  if (raw.startsWith("--")) return raw;
+  const lower = raw.toLowerCase();
+  return existingKeys.includes(lower) ? lower : toKebab(raw);
+}
 
 function editDeclarations(body: string, styles: Record<string, string | null>): string {
   let declarations = splitStyleDeclarations(body);
@@ -54,14 +61,19 @@ function editDeclarations(body: string, styles: Record<string, string | null>): 
   const indent = /^\s*/.exec(declarations[0] ?? " ")![0];
 
   let changed = false;
-  for (const [property, value] of Object.entries(styles)) {
-    const found = declarations.map(propertyOf).lastIndexOf(property);
+  for (const [rawProperty, value] of Object.entries(styles)) {
+    const keys = declarations.map((text) => propertyKey(propertyOf(text)));
+    const property = resolveProperty(rawProperty, keys);
+    const target = propertyKey(property);
+    const found = keys.lastIndexOf(target);
     if (value === null && found === -1) continue;
     changed = true;
     const at = found === -1 ? declarations.length : found;
     const lead = /^(?:\s|\/\*[\s\S]*?\*\/)*/.exec(declarations[at] ?? indent)![0];
     // One declaration per property: an earlier `!important` one would win over the edit.
-    const before = declarations.slice(0, at).filter((text) => propertyOf(text) !== property);
+    const before = declarations
+      .slice(0, at)
+      .filter((text) => propertyKey(propertyOf(text)) !== target);
     const edited = value === null ? [] : [`${lead}${property}: ${value}`];
     declarations = [...before, ...edited, ...declarations.slice(at + 1)];
   }
@@ -104,9 +116,14 @@ export function upsertCssRule(
   }
 
   // Append new rule — skip if all values are null (nothing to write).
-  const added = Object.entries(styles).filter(([, value]) => value !== null);
-  if (added.length === 0) return css;
+  const added = new Map<string, string>();
+  for (const [rawProperty, value] of Object.entries(styles)) {
+    const property = toKebab(rawProperty);
+    if (value === null) added.delete(property);
+    else added.set(property, value);
+  }
+  if (added.size === 0) return css;
   const separator = css.length > 0 && !css.endsWith("\n") ? "\n" : "";
-  const declarations = added.map(([property, value]) => `${property}: ${value};`).join(" ");
+  const declarations = [...added].map(([property, value]) => `${property}: ${value};`).join(" ");
   return `${css}${separator}${selector} { ${declarations} }\n`;
 }
