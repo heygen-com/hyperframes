@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { observeRenderStage, RenderObservabilityRecorder } from "./render/observability.js";
-import { reportFramesMoved } from "./render/shared.js";
+import { frameMoveCallbacks } from "./render/shared.js";
 import { createRenderJob, frameStallRule } from "./renderOrchestrator.js";
 
 afterEach(() => {
@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 // The workers finished drawing. Only completed file moves can advance the capture clock now.
-function collectingFrames() {
+function collectingFrames(drawn = 100) {
   vi.useFakeTimers();
   vi.stubEnv("HF_DE_STALL_MS", "60000");
   const job = createRenderJob({ fps: 30, quality: "draft", format: "mp4" });
@@ -27,7 +27,7 @@ function collectingFrames() {
     undefined,
     (openAttempt) => {
       signal = openAttempt();
-      job.framesRendered = total;
+      job.framesRendered = drawn;
       return new Promise<void>((resolve) => {
         finish = resolve;
       });
@@ -35,9 +35,11 @@ function collectingFrames() {
     { stall: frameStallRule(job, total, undefined) },
   );
   const outcome = stage.catch((error: unknown) => error);
+  const callbacks = frameMoveCallbacks(job, undefined);
   const move = (done: number) => {
     vi.advanceTimersByTime(5_000);
-    reportFramesMoved(job, done, total, undefined);
+    callbacks.onFrameMoveActivity();
+    if (drawn === total) callbacks.onFramesMoved(done, total);
   };
   return { move, signal, finish, outcome };
 }
@@ -46,6 +48,14 @@ function collectingFrames() {
 it("finishes collecting 100 slow frames after the final draw", async () => {
   const { move, signal, finish, outcome } = collectingFrames();
   for (let i = 1; i <= 100; i++) move(i);
+  finish();
+  expect(await outcome).toBeUndefined();
+  expect(signal.aborted).toBe(false);
+});
+
+it("keeps collecting a partial batch without reaching the last frame", async () => {
+  const { move, signal, finish, outcome } = collectingFrames(90);
+  for (let i = 1; i <= 90; i++) move(i);
   finish();
   expect(await outcome).toBeUndefined();
   expect(signal.aborted).toBe(false);

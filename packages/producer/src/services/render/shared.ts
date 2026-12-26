@@ -432,6 +432,14 @@ export function reportStageFramesProgress(
 
 const lastMoveReportAt = new WeakMap<RenderJob, number>();
 
+/** A partial batch counts as work without telling the user all frames have been drawn. */
+export function frameMoveCallbacks(job: RenderJob, onProgress: ProgressCallback | undefined) {
+  return {
+    onFrameMoveActivity: () => noteCaptureActivity(job),
+    onFramesMoved: (done: number, total: number) => reportFramesMoved(job, done, total, onProgress),
+  };
+}
+
 /** After capture: the workers' frames brought into one folder. */
 export function reportFramesMoved(
   job: RenderJob,
@@ -439,7 +447,6 @@ export function reportFramesMoved(
   total: number,
   onProgress: ProgressCallback | undefined,
 ): void {
-  noteCaptureActivity(job);
   reportThrottled(
     lastMoveReportAt,
     job,
