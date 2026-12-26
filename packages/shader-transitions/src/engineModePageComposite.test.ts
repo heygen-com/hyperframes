@@ -285,8 +285,8 @@ describe("page-side compositor scene copies", () => {
     const calls: Array<{ canvas: number; op: string; args: unknown[] }> = [];
     const gl = new Proxy(fakeWebGl(), {
       get: (target, key) => {
-        if (key === "texImage2D") {
-          return (...args: unknown[]) => calls.push({ canvas: -1, op: "texImage2D", args });
+        if (key === "texImage2D" || key === "uniform1f") {
+          return (...args: unknown[]) => calls.push({ canvas: -1, op: key, args });
         }
         return Reflect.get(target, key);
       },
@@ -310,6 +310,7 @@ describe("page-side compositor scene copies", () => {
         fillRect: record("fillRect"),
         clearRect: record("clearRect"),
         drawElementImage: record("drawElementImage"),
+        drawImage: record("drawImage"),
       };
       const attrs: Record<string, string> = {};
       const canvas: {
@@ -492,6 +493,19 @@ describe("page-side compositor scene copies", () => {
     expect(await composite(6.2)).toBe(true);
     expect(overlay().style.display).toBe("block");
     expect(canvases.filter((c) => c.id === PAGE_COMPOSITOR_CANVAS_ID)).toHaveLength(1);
+  });
+
+  it("draws both parts through an overlap, including after a backward seek", async () => {
+    const { calls, composite, canvases } = installTransparentInsetFilm({ laterPartAt: 0.5 });
+    for (const time of [1.42, 1.76, 1.42]) {
+      calls.length = 0;
+      expect(await composite(time)).toBe(true);
+      const progress = calls.filter((c) => c.op === "uniform1f").map((c) => c.args[1]);
+      const starts = time < 1.6 ? [0.75, 1.25] : [1.25];
+      expect(progress).toHaveLength(starts.length);
+      starts.forEach((start, i) => expect(progress[i]).toBeCloseTo((time - start) / 0.85));
+      expect(canvases.filter((c) => c.style.display === "block")).toHaveLength(starts.length);
+    }
   });
 
   it("does not draw a finished transition again when another effect asks for a composite", async () => {

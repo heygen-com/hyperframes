@@ -289,9 +289,9 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     return onlyRoundedDifferently ? filmTime : own;
   }
 
-  function findActive(
-    filmTime: number,
-  ): { transition: ResolvedTransition; progress: number } | null {
+  type Active = { transition: ResolvedTransition; progress: number };
+  function findActive(filmTime: number): Active[] {
+    const matches: Active[] = [];
     for (const t of resolved) {
       const holder = document.getElementById(t.fromSceneId)?.parentElement;
       // A sub-composition's time rests at its start or end while it is off screen.
@@ -299,26 +299,36 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
       const since = ownTimeOf(t.part, filmTime) - t.time;
       // GSAP rounds times to 1e-7, so they can fall just short of the start or the end.
       if (since >= -1e-6 && since < t.duration - 1e-6) {
-        return { transition: t, progress: Math.max(0, since / t.duration) };
+        matches.push({ transition: t, progress: Math.max(0, since / t.duration) });
       }
     }
-    return null;
+    return matches;
   }
 
   /** Keeps the full-frame overlay inside the sub-composition whose scenes it shows. */
-  function clipToPart(scene: Element): void {
+  function clipToPart(canvas: HTMLCanvasElement, scene: Element): void {
     const part = scene.parentElement?.closest<HTMLElement>("[data-composition-id]");
     const nested = part?.parentElement?.closest("[data-composition-id]");
     if (!part || !nested) {
-      glCanvas.style.clipPath = "none";
+      canvas.style.clipPath = "none";
       return;
     }
     const { left, top, right, bottom } = part.getBoundingClientRect();
-    glCanvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px round ${cornersOnScreen(part)})`;
+    canvas.style.clipPath = `inset(${top}px ${width - right}px ${height - bottom}px ${left}px round ${cornersOnScreen(part)})`;
   }
 
-  let currentActive: ResolvedTransition | null = null;
-  let currentProgress = 0;
+  let currentActive: Active[] = [];
+  const overlays: HTMLCanvasElement[] = [];
+  function overlayAt(index: number): HTMLCanvasElement {
+    if (overlays[index]) return overlays[index];
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.style.cssText = glCanvas.style.cssText;
+    document.body.appendChild(canvas);
+    overlays.push(canvas);
+    return canvas;
+  }
 
   type PendingWindow = Window & {
     __hf_page_composite_pending?: boolean;
@@ -330,48 +340,54 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
   // injection so cloneNode picks up <img> replacements for <video> elements.
   // Awaits decode on cloned data-URI images so drawElementImage reads
   // the current frame, not a stale paint cache entry.
-  // fallow-ignore-next-line complexity
-  async function prepareComposite(): Promise<boolean> {
-    const active = currentActive;
-    if (!active) {
-      pWin.__hf_page_composite_pending = false;
-      return false;
-    }
-
-    const fromEl = document.getElementById(active.fromSceneId);
-    const toEl = document.getElementById(active.toSceneId);
-    if (!(fromEl instanceof HTMLElement) || !(toEl instanceof HTMLElement)) {
-      pWin.__hf_page_composite_pending = false;
-      return false;
-    }
-    while (fromStaging.firstChild) fromStaging.removeChild(fromStaging.firstChild);
-    while (toStaging.firstChild) toStaging.removeChild(toStaging.firstChild);
-
+  function stageScene(live: HTMLElement, staging: HTMLCanvasElement) {
     // cloneNode copies the GSAP opacity-fade (opacity:0 / hidden data-start), and
     // Chrome won't paint hidden elements — drawElementImage then throws "No cached
     // paint record" and the shader degrades to a hard cut. The shader blends from
     // full-opacity textures via u_progress, so force the clones visible. Cf.
     // forceSceneVisibleInClone (html2canvas path).
-    for (const [live, staging] of [
-      [fromEl, fromStaging],
-      [toEl, toStaging],
-    ] as const) {
-      const clone = live.cloneNode(true) as HTMLElement;
-      clone.style.opacity = "1";
-      revealClip(clone);
-      clone.querySelectorAll<HTMLElement>("[data-start]").forEach((el) => {
-        el.style.opacity = "1";
-        revealClip(el);
+    const clone = live.cloneNode(true) as HTMLElement;
+    clone.style.opacity = "1";
+    revealClip(clone);
+    clone.querySelectorAll<HTMLElement>("[data-start]").forEach((el) => {
+      el.style.opacity = "1";
+      revealClip(el);
+    });
+    const { root, liveRoot, pairs } = stageWithAncestors(live, clone);
+    // A full-frame box gives the copies a sized containing block to lay out against.
+    const frame = document.createElement("div");
+    frame.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px;margin:0;`;
+    frame.appendChild(root);
+    stageCopy(staging, frame);
+    holdAnimations(liveRoot, root, pairs);
+    return frame;
+  }
+
+  const stagedParts: (Active & { fromChild: HTMLElement; toChild: HTMLElement })[] = [];
+  async function prepareComposite(): Promise<boolean> {
+    while (fromStaging.firstChild) fromStaging.removeChild(fromStaging.firstChild);
+    while (toStaging.firstChild) toStaging.removeChild(toStaging.firstChild);
+    stagedParts.length = 0;
+    for (const active of currentActive) {
+      const from = document.getElementById(active.transition.fromSceneId);
+      const to = document.getElementById(active.transition.toSceneId);
+      if (!from || !to) continue;
+      stagedParts.push({
+        ...active,
+        fromChild: stageScene(from, fromStaging),
+        toChild: stageScene(to, toStaging),
       });
-      const { root, liveRoot, pairs } = stageWithAncestors(live, clone);
-      // A full-frame box gives the copies a sized containing block to lay out against.
-      const frame = document.createElement("div");
-      frame.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px;margin:0;`;
-      frame.appendChild(root);
-      stageCopy(staging, frame);
-      holdAnimations(liveRoot, root, pairs);
+    }
+    if (!stagedParts.length) {
+      pWin.__hf_page_composite_pending = false;
+      return false;
     }
 
+    await decodeStagedImages();
+    return true;
+  }
+
+  async function decodeStagedImages(): Promise<void> {
     // Decode any data-URI images in clones so the browser has current
     // bitmaps before the micro-screenshot forces a paint pass.
     const decodes: Promise<void>[] = [];
@@ -383,31 +399,17 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
       }
     }
     if (decodes.length > 0) await Promise.all(decodes);
-
-    return true;
   }
 
   // Phase 2b: drawElementImage from painted clones + shader composite.
   // Called after micro-screenshot forces the browser to paint the clones.
-  // fallow-ignore-next-line complexity
-  function resolveComposite(): boolean {
-    const active = currentActive;
-    if (!active) {
-      pWin.__hf_page_composite_pending = false;
-      return false;
-    }
-
-    const fromChild = fromStaging.firstElementChild;
-    const toChild = toStaging.firstElementChild;
-    if (!fromChild || !toChild) {
-      pWin.__hf_page_composite_pending = false;
-      return false;
-    }
-
+  function drawPart(
+    { transition: active, progress, fromChild, toChild }: (typeof stagedParts)[number],
+    canvas: HTMLCanvasElement,
+  ): boolean {
     const fromCtx = fromStaging.getContext("2d") as DrawElementImageCtx | null;
     const toCtx = toStaging.getContext("2d") as DrawElementImageCtx | null;
     if (!fromCtx?.drawElementImage || !toCtx?.drawElementImage) {
-      pWin.__hf_page_composite_pending = false;
       return false;
     }
 
@@ -426,8 +428,6 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[HyperShader] page-side compositor: scene capture failed:", err);
-      glCanvas.style.display = "none";
-      pWin.__hf_page_composite_pending = false;
       return false;
     } finally {
       // The staging canvases sit behind the page, so a bitmap left on them would show
@@ -442,21 +442,41 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
         active.prog,
         fromTex,
         toTex,
-        currentProgress,
+        progress,
         active.part.accentColors,
         width,
         height,
       );
       const scene = document.getElementById(active.fromSceneId);
-      if (scene) clipToPart(scene);
-      glCanvas.style.display = "block";
+      return showPart(canvas, scene);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn("[HyperShader] page-side compositor: renderShader failed:", err);
-      glCanvas.style.display = "none";
+      return false;
     }
-    pWin.__hf_page_composite_pending = false;
+  }
+
+  function showPart(canvas: HTMLCanvasElement, scene: HTMLElement | null): boolean {
+    if (canvas !== glCanvas) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(glCanvas, 0, 0);
+    }
+    if (scene) clipToPart(canvas, scene);
+    canvas.style.display = "block";
     return true;
+  }
+
+  function resolveComposite(): boolean {
+    pWin.__hf_page_composite_pending = false;
+    let drawn = false;
+    // Copy overlapping parts before the next draw overwrites the shared WebGL buffer.
+    for (const [index, part] of stagedParts.entries()) {
+      const canvas = index === stagedParts.length - 1 ? glCanvas : overlayAt(index);
+      if (drawPart(part, canvas)) drawn = true;
+    }
+    return drawn;
   }
 
   pWin.__hf_page_composite_resolve = resolveComposite;
@@ -475,15 +495,15 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     const wrapped = (time: number): unknown => {
       pWin.__hf_page_composite_pending = false;
       const result = originalSeek.call(hfWin.__hf, time);
-      const active = findActive(time);
-      currentActive = active?.transition ?? null;
-      if (!active) {
-        glCanvas.style.display = "none";
+      stagedParts.length = 0;
+      currentActive = findActive(time);
+      glCanvas.style.display = "none";
+      for (const canvas of overlays) canvas.style.display = "none";
+      if (!currentActive.length) {
         while (fromStaging.firstChild) fromStaging.removeChild(fromStaging.firstChild);
         while (toStaging.firstChild) toStaging.removeChild(toStaging.firstChild);
         return result;
       }
-      currentProgress = active.progress;
       pWin.__hf_page_composite_pending = true;
 
       return result;
