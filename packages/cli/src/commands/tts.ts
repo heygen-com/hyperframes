@@ -158,15 +158,15 @@ export default defineCommand({
 
     // ── Synthesize ────────────────────────────────────────────────────
     const { synthesize } = await import("../tts/synthesize.js");
-    const spin = args.json ? null : clack.spinner();
-    spin?.start(`Generating speech with ${c.accent(terminalText(voice))} (${lang})...`);
+    const spin = args.json ? clack.lineSpinner() : clack.spinner();
+    spin.start(`Generating speech with ${c.accent(terminalText(voice))} (${lang})...`);
 
     try {
       const result = await synthesize(text, output, {
         voice,
         speed,
         lang,
-        onProgress: spin ? (msg) => spin.message(terminalText(msg)) : undefined,
+        onProgress: (msg) => spin.message(terminalText(msg)),
       });
 
       if (args.json) {
@@ -182,7 +182,7 @@ export default defineCommand({
           }),
         );
       } else {
-        spin?.stop(
+        spin.stop(
           c.success(
             `Generated ${c.accent(result.durationSeconds.toFixed(1) + "s")} of speech → ${c.accent(terminalText(result.outputPath))}`,
           ),
@@ -200,7 +200,7 @@ export default defineCommand({
       if (args.json) {
         console.log(JSON.stringify(jsonFailure("runtime_error", message)));
       } else {
-        spin?.stop(c.error(`Speech synthesis failed: ${terminalLines(message)}`));
+        spin.stop(c.error(`Speech synthesis failed: ${terminalLines(message)}`));
       }
       failCommand(1, err);
     }

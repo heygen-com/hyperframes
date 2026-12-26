@@ -264,7 +264,7 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
     relative(project.dir, project.indexPath),
   );
   const spin = lineSpinner();
-  const cancellation = createRenderCancellationScope();
+  const cancellation = createRenderCancellationScope({ detached: true });
   spin.start("Mixing the sound...");
   try {
     await exportAudioMix(project.dir, path, {

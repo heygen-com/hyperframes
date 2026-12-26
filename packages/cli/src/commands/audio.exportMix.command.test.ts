@@ -1,4 +1,6 @@
 import { runCommand } from "citty";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +80,25 @@ describe("audio --export-mix and files outside the project", () => {
       expect(write.mock.calls.flat()).toEqual(["Mixing the sound...\n", "Processing audio\n"]);
     },
   );
+
+  it.skipIf(process.platform === "win32")("goes on when its launcher has exited", async () => {
+    const launcher = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    await once(launcher, "spawn");
+    vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", `${launcher.pid}`);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    exportAudioMix.mockImplementation(async (_project, _output, { signal }) => {
+      launcher.kill();
+      await once(launcher, "exit");
+      vi.advanceTimersByTime(5_000);
+      signal.throwIfAborted();
+    });
+    try {
+      await expect(exportMix()).resolves.toBe(false);
+    } finally {
+      vi.useRealTimers();
+      launcher.kill();
+    }
+  });
 
   it("stops the mix at Ctrl-C", async () => {
     exportAudioMix.mockImplementation(async (_project, _output, { signal }) => {
