@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/share",
-  "version": "0.10.68",
+  "version": "0.10.74",
   "description": "Shared review identity, version upload and sharing state for HyperFrames hosts",
   "license": "Apache-2.0",
   "repository": {
@@ -27,6 +27,11 @@
       "import": "./src/appOwnedPaths.mjs",
       "types": "./dist/appOwnedPaths.d.mts",
       "default": "./src/appOwnedPaths.mjs"
+    },
+    "./compositionDependencies.mjs": {
+      "import": "./src/compositionDependencies.mjs",
+      "types": "./dist/compositionDependencies.d.mts",
+      "default": "./src/compositionDependencies.mjs"
     },
     "./grantRefusal.mjs": {
       "import": "./src/grantRefusal.mjs",
@@ -150,7 +155,8 @@
     "acorn-walk": "^8.3.5",
     "css-tree": "^3.2.1",
     "ignore": "^5.3.2",
-    "linkedom": "0.18.12"
+    "linkedom": "0.18.12",
+    "parse5": "8.1.1"
   },
   "devDependencies": {
     "@types/css-tree": "^3.2.0",

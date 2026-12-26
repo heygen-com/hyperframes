@@ -91,7 +91,7 @@ export {
   SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
 } from "./utils/sdrCaptureColor.js";
-export { SourceFileChangedError } from "./utils/sourceFileChanged.js";
+export { SourceFileChangedError, SourceFilesError } from "./utils/sourceFileChanged.js";
 export { beginFrameRunsOn } from "./services/beginFramePlatform.js";
 export {
   DEFAULT_VP9_CPU_USED,
@@ -192,6 +192,13 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export {
+  ownerFilesOf,
+  RENDER_FOLDERS,
+  withOwnerFiles,
+  withOwnerPaths,
+} from "./services/ownerFiles.js";
+export { pageText, shownFile, shownText, urlsIn } from "./utils/withoutFileNames.js";
 export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
@@ -250,6 +257,7 @@ export {
   encodeFramesChunkedConcat,
   muxVideoWithAudio,
   applyFaststart,
+  mp4IndexRoom,
   packageHls,
   detectGpuEncoder,
   getCachedGpuEncoder,
@@ -319,6 +327,7 @@ export {
   FrameLookupTable,
   analyzeClipMediaFit,
   classifyVideoExtractionError,
+  videoExtractionSourceLabel,
   isVideoSourceExtractionError,
   runVideoExtractionWithRetry,
   safeVideoExtractionSourceIdentity,
@@ -469,6 +478,7 @@ export {
   PROBE_FACTS_VERSION,
   buildProbeFactsText,
   probeMediaProfile,
+  isMediaInputRejected,
   isStructurallyIncompletePngError,
   runFfprobe,
   analyzeKeyframeIntervals,
@@ -478,6 +488,7 @@ export {
   type KeyframeAnalysis,
 } from "./utils/ffprobe.js";
 
+export { FfprobeInterruptedError } from "./utils/ffprobeInterruption.js";
 export { urlInputArgs, withPublicOnlyProxy } from "./utils/urlInput.js";
 export {
   assertSourceEtag,

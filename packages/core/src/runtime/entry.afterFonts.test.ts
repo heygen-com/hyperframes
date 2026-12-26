@@ -81,12 +81,13 @@ describe("runtime entry: composition scripts after web fonts", () => {
   });
 
   it("runs deferred scripts once fonts are ready, in order and in place, then boots and fires their DOMContentLoaded", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Chrome/156.0.0.0 AppleWebKit/537.36");
     let fontsLoaded = () => {};
     serveFonts(new Promise<void>((resolve) => (fontsLoaded = resolve)), []);
     mountDeferredScripts();
 
     await parseThenLoad();
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve));
     expect(log()).toBe("");
     expect(window.__player).toBeUndefined();
 
@@ -296,6 +297,184 @@ describe("runtime entry: composition scripts after web fonts", () => {
       }),
       "*",
     );
+  });
+
+  describe("where the browser says fonts are ready only after the page's load event", () => {
+    const SAFARI = "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+    const settledFace = (family: string, status: FontFaceLoadStatus): Face => ({
+      family,
+      status,
+      load: () => (status === "error" ? Promise.reject(new Error("404")) : Promise.resolve()),
+    });
+    const loadingFace = () => {
+      let end = (_status: FontFaceLoadStatus) => {};
+      const loaded = new Promise<void>((resolve, reject) => {
+        end = (status) => {
+          face.status = status;
+          if (status === "error") reject(new Error("404"));
+          else resolve();
+        };
+      });
+      const face: Face = { family: "Late", status: "loading", load: () => loaded };
+      return { face, end: (status: FontFaceLoadStatus) => end(status) };
+    };
+    const open = async (faces: Face[], userAgent = SAFARI) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+      serveFonts(new Promise(() => {}), faces);
+      mountDeferredScripts();
+      await parseThenLoad();
+      await vi.advanceTimersByTimeAsync(100);
+    };
+
+    it.each([
+      ["no font at all", []],
+      ["a loaded and a failed font", ["loaded", "error"]],
+    ] as [string, FontFaceLoadStatus[]][])("runs the scripts at once with %s", async (_, faces) => {
+      await open(faces.map((status) => settledFace("Inter", status)));
+      expect(log()).toMatch(/^a .*b /);
+    });
+
+    it.each(["loaded", "error"] as const)(
+      "waits for a font on its way until it is %s",
+      async (end) => {
+        const late = loadingFace();
+        await open([settledFace("Inter", "loaded"), late.face]);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(log()).toBe("");
+        late.end(end);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(log()).toMatch(/^a .*b /);
+      },
+    );
+
+    it("waits for a font that a style sheet brings while another loads", async () => {
+      const [first, second] = [loadingFace(), loadingFace()];
+      const faces = [first.face];
+      await open(faces);
+      const unused: Face = {
+        family: "Unused",
+        status: "unloaded",
+        load: vi.fn(() => Promise.resolve()),
+      };
+      faces.push(second.face, unused);
+      first.end("loaded");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(log()).toBe("");
+      second.end("loaded");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(log()).toMatch(/^a .*b /);
+      expect(unused.load, "fetches no more than before").not.toHaveBeenCalled();
+    });
+
+    it("waits for a style sheet on its way, which may bring fonts", async () => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "fonts.css";
+      Object.defineProperty(link, "sheet", { value: null });
+      document.head.append(link);
+      try {
+        await open([]);
+        expect(log()).toBe("");
+        link.dispatchEvent(new Event("load"));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(log()).toMatch(/^a .*b /);
+      } finally {
+        link.remove();
+      }
+    });
+
+    const styleWith = (rules: () => unknown) => {
+      const style = document.createElement("style");
+      Object.defineProperty(style, "sheet", {
+        value: Object.defineProperty({}, "cssRules", { get: rules }),
+      });
+      document.head.append(style);
+      return style;
+    };
+
+    it.each(["load", "error"])(
+      "waits for a font sheet that a style imports until its %s",
+      async (end) => {
+        const style = styleWith(() => [
+          { type: 3, styleSheet: { cssRules: [{ type: 3, styleSheet: null }] } },
+        ]);
+        try {
+          await open([]);
+          expect(log()).toBe("");
+          style.dispatchEvent(new Event(end));
+          await vi.advanceTimersByTimeAsync(1);
+          expect(log()).toMatch(/^a .*b /);
+        } finally {
+          style.remove();
+        }
+      },
+    );
+
+    it.each([
+      [
+        "a sheet it may not read",
+        () =>
+          styleWith(() => {
+            throw new Error("SecurityError");
+          }),
+      ],
+      ...[
+        [AFTER_FONTS_SCRIPT_TYPE, "document.fonts.ready.then(() => {})"],
+        [`${AFTER_FONTS_SCRIPT_TYPE}+module`, "await document.fonts?.ready"],
+        [AFTER_FONTS_SCRIPT_TYPE, "const f = document.fonts; f.ready.then(() => {})"],
+      ].map(([type, text]): [string, () => HTMLElement] => [
+        `a ${type} script with ${text}`,
+        () => {
+          const script = document.createElement("script");
+          script.type = type!;
+          script.textContent = text!;
+          document.head.append(script);
+          return script;
+        },
+      ]),
+    ])("leaves it to the browser's word with %s", async (_, add) => {
+      const added = add();
+      try {
+        await open([]);
+        expect(log()).toBe("");
+        await vi.advanceTimersByTimeAsync(FONT_WAIT_TIMEOUT_MS);
+        expect(log()).toMatch(/a .*b /);
+      } finally {
+        added.remove();
+      }
+    });
+
+    it("loads no unused font that a late style sheet brings", async () => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "late.css";
+      Object.defineProperty(link, "sheet", { value: null });
+      document.head.append(link);
+      const unused: Face = {
+        family: "Unused",
+        status: "unloaded",
+        load: vi.fn(() => Promise.resolve()),
+      };
+      const faces: Face[] = [];
+      try {
+        await open(faces);
+        faces.push(unused);
+        link.dispatchEvent(new Event("load"));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(log()).toMatch(/^a .*b /);
+        expect(unused.load).not.toHaveBeenCalled();
+      } finally {
+        link.remove();
+      }
+    });
+
+    it("in Chrome, which renders, waits for the browser's word as before", async () => {
+      await open([], "Chrome/156.0.0.0 AppleWebKit/537.36");
+      await vi.advanceTimersByTimeAsync(FONT_WAIT_TIMEOUT_MS - 200);
+      expect(log()).toBe("");
+    });
   });
 
   it("runs the scripts at the font timeout and reports the families still loading", async () => {

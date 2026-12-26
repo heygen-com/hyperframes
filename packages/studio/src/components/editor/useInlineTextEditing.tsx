@@ -63,7 +63,7 @@ export function useInlineTextEditing(
   const inlineText = useInlineTextEdit({
     onCommit: (commit) => actions?.handleDomRichTextCommit(commit),
     onLost: (reason) => actions?.handleDomTextEditLost(reason),
-    onPause: () => usePlayerStore.getState().setIsPlaying(false),
+    onPause: () => usePlayerStore.getState().requestPlayback(false),
   });
   const lastPressRef = useRef<PressMark | null>(null);
   /** The press the host-mode record already took, and the one before it: the box never pairs a press with itself. */

@@ -44,10 +44,6 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  *     snapshot?: ExportRequest["snapshot"], checksum?: string }
  *   | null, failure?: (Failure & { projectId: string }) | null }} VersionRecord */
 
-/** `onAdded`: a version went ready, with whether it carries files and whether it is the page's first from here.
- * @typedef {{ onProgress?: (progress: ReviewExportProgress | null) => void, onUploaded?: () => Promise<void>,
- *   open?: () => boolean, onAdded?: (added: Added) => void }} VersionHooks */
-
 /** `projectId` overrides the recorded review project; `open`: a held video is watched only while the project is open.
  * `filesForExport`: the synced snapshot a new version carries, null for
  * none. `allowPending` lets a host treat accepted processing or screening as a successful return.
@@ -321,14 +317,30 @@ export async function reviewVersion(projectPath, server = {}) {
 async function exportSource(dir, title, probe, filesForExport, requireSource) {
   const latest = await latestExportFile(dir);
   if (!latest || (await sourceOf(dir, await projectFingerprint(dir))) !== "ready")
-    return { failure: local("Export an MP4 of the project as it is now first.") };
+    return {
+      reason: "export_required",
+      failure: local("Export an MP4 of the project as it is now first."),
+    };
   const { size } = await stat(latest.path);
   if (size > MAX_REVIEW_EXPORT_BYTES)
-    return { failure: said(new ReviewFailed(400, "export_too_large")) };
+    return {
+      size,
+      reason: "export_too_large",
+      failure: said(new ReviewFailed(400, "export_too_large")),
+    };
   const facts = await probe(latest.path);
-  if (!facts) return { failure: local("Couldn't read this video. Export it again.") };
+  if (!facts)
+    return {
+      size,
+      reason: "unreadable",
+      failure: local("Couldn't read this video. Export it again."),
+    };
   if (facts.duration > MAX_SECONDS)
-    return { failure: said(new ReviewFailed(400, "export_too_long")) };
+    return {
+      size,
+      reason: "export_too_long",
+      failure: said(new ReviewFailed(400, "export_too_long")),
+    };
   /** @type {ExportRequest} */
   const body = {
     client_operation_id: `export-${randomUUID()}`,
@@ -354,6 +366,8 @@ async function exportSource(dir, title, probe, filesForExport, requireSource) {
   );
   if (missingRequiredSource(requireSource, snapshot))
     return {
+      size,
+      reason: "source_changed",
       failure: local(
         "Source changed after preparation. Retry sharing, or choose video-only explicitly.",
       ),
@@ -655,9 +669,19 @@ async function run(r, report) {
     r.omitSource ? noSource : r.filesForExport,
     r.requireSource,
   );
-  if ("failure" in source) return source.failure ?? null;
+  if (source.failure) {
+    r.onOutcome({ status: "failed", reason: source.reason, bytes: source.size });
+    return source.failure;
+  }
   const id = r.projectId ?? (await reviewProjectId(r.projectPath));
-  if (!id) return local("Share the project first, then add a version.");
+  if (!id) {
+    r.onOutcome({
+      status: "failed",
+      reason: "no_link",
+      bytes: source.body.local_upload.size_bytes,
+    });
+    return local("Share the project first, then add a version.");
+  }
   if (
     sameSourceMode(r, state.last, source.body.snapshot) &&
     (await alreadyUploaded(r.client, id, state, source.body))
@@ -734,9 +758,17 @@ async function sendVersion(r, report, source, id, state) {
   const first = state.last?.projectId !== id;
   let pending = await bindRenderKey(bodyToSend(state, source.body, id), r.projectPath);
   const sourceConflict = pendingSourceConflict(r, pending, source.body);
-  if (sourceConflict) return local(sourceConflict);
+  if (sourceConflict) {
+    r.onOutcome({
+      status: "failed",
+      reason: "source_changed",
+      bytes: source.body.local_upload.size_bytes,
+    });
+    return local(sourceConflict);
+  }
   if (pending.body === source.body) pending = await extendedPending(r, pending, id);
   await writeState(r.projectPath, (state = { ...state, pending, failure: null }));
+  r.onAttempt();
   try {
     const answer = await createdExport(r, id, pending, (next) =>
       writeState(r.projectPath, (state = { ...state, pending: next })),
@@ -762,9 +794,18 @@ async function sendVersion(r, report, source, id, state) {
     const done = await watch(r, id, uploaded, size, report, clock);
     return finishRun(r, state, pending, id, done, first);
   } catch (error) {
-    return failedSend(r.projectPath, state, pending, id, error);
+    const failure = await failedSend(r.projectPath, state, pending, id, error);
+    r.onOutcome(brokenOff(error, pending.body.local_upload.size_bytes));
+    return failure;
   }
 }
+
+/** @param {unknown} error @param {number} [bytes] @returns {VersionOutcome} */
+const brokenOff = (error, bytes) => ({
+  status: "failed",
+  reason: error instanceof ReviewFailed ? error.reason : "other",
+  bytes,
+});
 
 /** @param {string} dir @param {VersionRecord} state
  * @param {NonNullable<VersionRecord["pending"]>} pending @param {string} id @param {unknown} error */
@@ -797,11 +838,50 @@ function pendingSourceConflict(r, pending, fresh) {
 async function finishRun(r, state, pending, id, done, first) {
   if (going(done)) return r.allowPending ? null : stillGoing(done);
   const failed = await finish(r.projectPath, state, pending, id, done, r.fromReview);
-  if (!failed) {
+  const bytes = pending.body.local_upload.size_bytes;
+  if (failed) {
+    r.onOutcome({ status: "failed", reason: done.error?.reason || "other", bytes });
+  } else {
+    r.onOutcome({ status: "ready", first, bytes });
     const fromReview = pending.reviewSent?.value;
     r.onAdded({ files: Boolean(pending.body.snapshot), first, ...(fromReview && { fromReview }) });
   }
   return failed;
+}
+
+/** @typedef {{ status: "ready", bytes: number, first: boolean }
+ *   | { status: "failed", reason: string, bytes?: number }} VersionOutcome */
+
+/** `onAdded`: a version went ready, with whether it carries files and whether it is the page's first from here.
+ * `onAttempt`: the server is about to be asked for a version, or about one it already has. `onOutcome`: how the run
+ * ended; also for a failure before any attempt, never when the export is already up or still being checked. */
+
+/** @typedef {{ onProgress?: (progress: ReviewExportProgress | null) => void, onUploaded?: () => Promise<void>,
+ *   onAttempt?: () => void,
+ *   onOutcome?: (outcome: VersionOutcome) => void,
+ *   open?: () => boolean, onAdded?: (added: Added) => void }} VersionHooks */
+
+/** The host's `onAttempt` and `onOutcome`: each heard at most once a run; a throw in one never reaches the upload.
+ * @param {VersionHooks} hooks */
+function uploadReports({ onAttempt, onOutcome }) {
+  let ended = false;
+  /** @param {() => unknown} call */
+  const tell = async (call) => {
+    try {
+      await call();
+    } catch (error) {
+      console.error("[review] the host's upload report failed:", error);
+    }
+  };
+  return {
+    onAttempt: () => void tell(() => onAttempt?.()),
+    /** @param {VersionOutcome} outcome */
+    onOutcome: (outcome) => {
+      if (ended) return;
+      ended = true;
+      void tell(() => onOutcome?.(outcome));
+    },
+  };
 }
 
 /** Adds the newest export as a version and resolves once it is ready, failed, or out of watch, with the sentence when
@@ -827,6 +907,7 @@ export async function addVersion(request) {
     onAdded: () => {},
     ...request,
     projectId: request.projectId ?? null,
+    ...uploadReports(request),
     onUploaded: async () => {
       uploaded = true;
       await request.onUploaded?.();
@@ -844,6 +925,7 @@ export async function addVersion(request) {
     if (kept) failures.set(key, { ...failure, exportKey: await exportKeyOf(r.projectPath) });
     return failure?.sentence ?? null;
   } catch (error) {
+    r.onOutcome(brokenOff(error));
     const sentence =
       error instanceof SharingStateError ? error.message : "Couldn't add this version. Try again.";
     failures.set(key, {

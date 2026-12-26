@@ -28,6 +28,10 @@ the reference lists).
 ## Where it goes
 
 - Usage events go to PostHog's US cloud. IP addresses are not stored with them.
+- On Windows, events a command could not send before it ended wait in
+  `~/.hyperframes/unsent-events` for the next command. Events older than a week
+  are deleted by the next command that sends usage events. `telemetry disable` deletes
+  them all, and so do most commands run while usage data is off.
 - Feedback rides the usage events. Comments and catalog search misses from
   `hyperframes feedback` also go to HeyGen's feedback endpoints.
 - Update and skills checks read the npm registry and GitHub. They send no usage

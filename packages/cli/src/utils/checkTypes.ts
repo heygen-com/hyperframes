@@ -365,7 +365,7 @@ export interface CheckAuditDriver {
   ): Promise<StageLook>;
 }
 
-export type StageLook = "stage" | "plain" | "content";
+export type StageLook = "stage" | "plain" | "content" | "unavailable";
 
 export interface CheckScreenshot {
   time: number;

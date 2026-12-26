@@ -90,6 +90,39 @@ describe("FlatRow", () => {
     act(() => root.unmount());
   });
 
+  // fails without the fix: the unit the save adds took the caret to the end, so "215" was typed as "21px5".
+  it("keeps the caret where it was when the saved value comes back with its unit", () => {
+    const row = (value: string) => (
+      <FlatRow label="Size" value={value} tier="explicitDefault" onCommit={vi.fn()} />
+    );
+    const { host, root } = renderInto(row("110px"));
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    const type = (text: string, caret: number) =>
+      act(() => {
+        const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+        set!.call(input, text);
+        input.setSelectionRange(caret, caret);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    act(() => input.focus());
+    type("21", 2);
+    act(() => input.blur());
+    act(() => input.focus());
+    input.setSelectionRange(2, 2);
+    act(() => root.render(row("21")));
+    act(() => root.render(row("21px")));
+    expect([input.value, input.selectionStart]).toEqual(["21px", 2]);
+    type("215px", 3);
+    expect([input.value, input.selectionStart]).toEqual(["215px", 3]);
+    act(() => input.blur());
+    act(() => input.focus());
+    input.setSelectionRange(5, 5);
+    act(() => root.render(row("215px")));
+    type("25px", 1);
+    expect([input.value, input.selectionStart]).toEqual(["25px", 1]);
+    act(() => root.unmount());
+  });
+
   it("restores its durable value when an async commit rejects", async () => {
     let rejectCommit: ((error: Error) => void) | null = null;
     const onCommit = vi.fn(

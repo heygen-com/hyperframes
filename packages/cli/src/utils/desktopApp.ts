@@ -78,18 +78,20 @@ export type DesktopOpenResult =
       downloadUrl: string;
     };
 
-const openWithBundle = (bundleId: string, dir: string): boolean =>
-  spawnSync("open", ["-b", bundleId, dir], { stdio: "ignore" }).status === 0;
+const appEnv = (): NodeJS.ProcessEnv => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !projectEnvDir(name))),
+  HYPERFRAMES_RENDER_OWNER_PID: undefined,
+});
 
-const withoutProjectEnv = (): NodeJS.ProcessEnv =>
-  Object.fromEntries(Object.entries(process.env).filter(([name]) => !projectEnvDir(name)));
+const openWithBundle = (bundleId: string, dir: string): boolean =>
+  spawnSync("open", ["-b", bundleId, dir], { env: appEnv(), stdio: "ignore" }).status === 0;
 
 /** Starts in home, not the caller's folder; a running copy gets the folder. Only a refused spawn counts as failed. */
 function launchApp(executable: string, dir: string): boolean {
   try {
     const child = spawn(executable, [dir], {
       cwd: homedir(),
-      env: withoutProjectEnv(),
+      env: appEnv(),
       detached: true,
       stdio: "ignore",
       windowsHide: false,

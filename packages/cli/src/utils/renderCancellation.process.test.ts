@@ -114,6 +114,76 @@ describe.skipIf(!IS_POSIX)("render cancellation process lifecycle", () => {
   );
 });
 
+describe.skipIf(!IS_POSIX)("a render that names the process it belongs to", () => {
+  const renderMs = 3_000;
+  const appSource = [
+    'import { spawn } from "node:child_process";',
+    "const args = process.argv.slice(1);",
+    "const env = { ...process.env, HYPERFRAMES_RENDER_OWNER_PID: String(process.pid) };",
+    'spawn(process.execPath, ["--import", "tsx", ...args], { stdio: "ignore", env });',
+    "setTimeout(() => process.exit(), 30_000);",
+  ].join("\n");
+  const launcherSource = [
+    'import { spawn } from "node:child_process";',
+    'spawn(process.execPath, ["--input-type=module", "--eval", ...process.argv.slice(1)], { stdio: "ignore" });',
+    "setInterval(() => undefined, 1000);",
+  ].join("\n");
+
+  it.each([
+    { exits: "launcher", output: "stale render output" },
+    { exits: "app", output: "existing render sentinel" },
+  ])(
+    "leaves $output when the $exits exits",
+    async ({ exits, output }) => {
+      const testDir = mkdtempSync(join(tmpdir(), "hyperframes-render-owner-"));
+      const outputPath = join(testDir, "output.mp4");
+      const readyPath = join(testDir, "ready.json");
+      writeFileSync(outputPath, "existing render sentinel");
+      const launcher = spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          launcherSource,
+          appSource,
+          fixturePath,
+          outputPath,
+          readyPath,
+          String(renderMs),
+        ],
+        { cwd: process.cwd(), stdio: "ignore" },
+      );
+      children.add(launcher);
+      let ready: { pid: number; parentPid: number; setupPid: number } | undefined;
+      try {
+        await waitForTestCondition(() => {
+          try {
+            ready = JSON.parse(readFileSync(readyPath, "utf8"));
+            return true;
+          } catch {
+            return false;
+          }
+        }, 10_000);
+        const { pid, parentPid: appPid, setupPid } = ready!;
+
+        process.kill(exits === "app" ? appPid : launcher.pid!, "SIGKILL");
+        await waitForTestCondition(
+          () => !testProcessIsAlive(pid) && !testProcessIsAlive(setupPid),
+          renderMs + 5_000,
+        );
+
+        expect(readFileSync(outputPath, "utf8")).toBe(output);
+        if (exits === "launcher") expect(testProcessIsAlive(appPid)).toBe(true);
+      } finally {
+        for (const left of ready ? [ready.pid, ready.setupPid, ready.parentPid] : [])
+          if (testProcessIsAlive(left)) process.kill(left, "SIGKILL");
+        rmSync(testDir, { recursive: true, force: true });
+      }
+    },
+    25_000,
+  );
+});
+
 describe("render cancellation process keepalive", () => {
   it("keeps detached renders alive while their awaited work only uses unrefed handles", async () => {
     const testDir = mkdtempSync(join(tmpdir(), "hyperframes-render-keepalive-"));

@@ -125,7 +125,35 @@ export const studioEditPutBack = (error: unknown): boolean =>
 
 function focusedField(): HTMLElement | null {
   const active = document.activeElement;
-  return active instanceof HTMLElement && isTypingTarget(active) ? active : null;
+  if (!(active instanceof HTMLElement) || !isTypingTarget(active)) return null;
+  return active === settledField || active.closest("[data-holds-no-edit]") ? null : active;
+}
+
+let settledField: HTMLElement | null = null;
+
+function settleUntilTouched(field: HTMLElement): void {
+  settledField = field;
+  const listening = new AbortController();
+  const touched = () => {
+    settledField = null;
+    listening.abort();
+  };
+  for (const type of ["input", "keydown", "wheel", "blur"])
+    field.addEventListener(type, touched, { passive: true, signal: listening.signal });
+}
+
+const hostHasFocus = () => window.parent !== window && !document.hasFocus();
+
+function focusKeeper(field: HTMLElement): () => void {
+  const text = "selectionStart" in field ? (field as HTMLInputElement) : null;
+  const [start, end] = [text?.selectionStart ?? null, text?.selectionEnd ?? null];
+  return () => {
+    const { activeElement, body } = document;
+    if ((activeElement !== null && activeElement !== body) || hostHasFocus()) return;
+    field.focus({ preventScroll: true });
+    if (start !== null) text?.setSelectionRange(start, end);
+    if (document.activeElement === field) settleUntilTouched(field);
+  };
 }
 
 export function hasStudioPendingEdits(): boolean {
@@ -188,6 +216,54 @@ export function afterStudioPendingEdits(run: () => void): () => void {
   check();
   return () => {
     waiting = false;
+  };
+}
+
+export const SAVE_HOLD_MAX_MS = 5_000;
+const uploadingEdits = new Set<string>();
+
+export async function whileUploading<T>(upload: () => Promise<T>): Promise<T> {
+  const editId = editing;
+  if (!editId) return upload();
+  uploadingEdits.add(editId);
+  try {
+    return await upload();
+  } finally {
+    uploadingEdits.delete(editId);
+  }
+}
+
+function filmSavesUnderWay(withRestores: boolean): Promise<unknown>[] {
+  const saves = [...pendingEdits].filter(([, { editId }]) => !uploadingEdits.has(editId));
+  return [...saves.map(([save]) => save), ...(withRestores ? shownRestores : [])];
+}
+
+export function saveHold(
+  spent: { current: number | null },
+  gen: number,
+  fileWritten: boolean,
+): ((retry: () => void) => () => void) | null {
+  if (spent.current === gen || filmSavesUnderWay(fileWritten).length === 0) return null;
+  return (retry) => {
+    let waiting = true;
+    const stop = () => {
+      waiting = false;
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => {
+      stop();
+      spent.current = gen;
+      retry();
+    }, SAVE_HOLD_MAX_MS);
+    const check = () => {
+      if (!waiting) return;
+      const saves = filmSavesUnderWay(fileWritten);
+      if (saves.length > 0) return void Promise.allSettled(saves).then(check);
+      stop();
+      retry();
+    };
+    check();
+    return stop;
   };
 }
 
@@ -451,10 +527,12 @@ export async function flushStudioPendingEdits({
   const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
   const active = focusedField();
   if (active) {
+    const giveBackFocus = onlyCurrent ? null : focusKeeper(active);
     startEdit(() => void active.blur());
     // ponytail: keep blur commits, then cross one task so effects the blur runs can add their listener.
     await Promise.resolve();
     await waitForPostBlurEffects();
+    giveBackFocus?.();
     if (!insideEdit) {
       for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
     }

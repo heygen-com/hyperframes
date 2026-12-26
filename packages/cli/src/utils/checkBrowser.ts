@@ -494,6 +494,13 @@ async function heldVideosFor(
     : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
 }
 
+async function prepareCheckPage(page: Page, deadline?: CheckDeadline): Promise<void> {
+  await page.evaluateOnNewDocument(() => {
+    Reflect.set(window, "__hfCheckVideoWait", { timedOut: false });
+  });
+  await deadline?.preparePage(page);
+}
+
 export async function runBrowserCheck(
   project: ProjectDir,
   options: CheckOptions,
@@ -533,17 +540,8 @@ export async function runBrowserCheck(
   const clock = createRuntimeClock();
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
-  const helperSession =
-    samplingBrowserCount(options) > 1
-      ? startHelperSession(html, server.url, options, deadline, project.dir, held)
-      : undefined;
-  let openedHelper: HelperSession | undefined;
-  const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
-  const helpers = helperOpen?.then(
-    (helper) => [helper.driver],
-    () => [],
-  );
-
+  let helperSession: ReturnType<typeof startHelperSession> | undefined;
+  let helperOpen: Promise<HelperSession> | undefined;
   try {
     const launchSettleStart = Date.now();
     const session = await openSettledCompositionPage(html, server.url, {
@@ -558,7 +556,7 @@ export async function runBrowserCheck(
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
         await held.beforeNavigate(page);
       },
       onLoaded: async (page) => {
@@ -569,6 +567,20 @@ export async function runBrowserCheck(
     chromeBrowser = session.browser;
     const page = session.page;
     await waitForPreferredSeekTarget(page);
+
+    // Two browsers decoding the same videos can both miss the frame deadline.
+    let openedHelper: HelperSession | undefined;
+    if (
+      samplingBrowserCount(options) > 1 &&
+      !(await page.evaluate(() => !!document.querySelector("video")))
+    ) {
+      helperSession = startHelperSession(html, server.url, options, deadline, project.dir, held);
+      helperOpen = helperSession.opened.then((helper) => (openedHelper = helper));
+    }
+    const helpers = helperOpen?.then(
+      (helper) => [helper.driver],
+      () => [],
+    );
 
     const rootAnchor = await resolveRootAnchor(page);
     deadline?.keepPartial(() => ({
@@ -765,7 +777,7 @@ async function openHelperSession(
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
       await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-      await deadline?.preparePage(page);
+      await prepareCheckPage(page, deadline);
       await owner.held.beforeNavigate(page);
     },
     onLoaded: owner.held.onLoaded,
@@ -834,8 +846,9 @@ export async function captureFindingCrops(
     "crops",
     async (page, snapshotDir, _server, held) => {
       const written: string[] = [];
+      const seek = findingSeeker(page);
       for (const request of seeking) {
-        await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
+        if (!(await seek(request.time))) continue;
         const canvas = await page.evaluate(() => ({
           width: window.innerWidth,
           height: window.innerHeight,
@@ -844,6 +857,7 @@ export async function captureFindingCrops(
         const buffer = await held.shoot(page, request.time, () =>
           captureRegionCrop(page, region, DEFAULT_ZOOM_SCALE),
         );
+        if (held.missedAt(request.time)) continue;
         writeFileSync(join(snapshotDir, request.filename), buffer);
         written.push(join(snapshotDir, request.filename));
       }
@@ -878,12 +892,14 @@ export async function captureFindingFrames(
       deadline?.signal.throwIfAborted();
       const written: string[] = [];
       const inspected: CheckFindingInspection[] = [];
+      const seek = findingSeeker(page);
       for (const request of requests) {
         deadline?.enter("frames");
-        await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
+        if (!(await seek(request.time))) continue;
         const buffer = await held.shoot(page, request.time, () =>
           page.screenshot({ type: "png", optimizeForSpeed: true }),
         );
+        if (held.missedAt(request.time)) continue;
         if (!request.unused) {
           writeFileSync(join(snapshotDir, request.filename), buffer);
           written.push(join(snapshotDir, request.filename));
@@ -900,6 +916,22 @@ export async function captureFindingFrames(
     },
     inspector?.html,
   );
+}
+
+const MISSING_FRAME_MARKER = "[hyperframes] video_frame_unread:";
+
+function findingSeeker(page: Page) {
+  let missing = false;
+  page.on("console", (message) => {
+    if (message.type() !== "warn" || !message.text().startsWith(MISSING_FRAME_MARKER)) return;
+    missing = true;
+    console.warn(terminalText(message.text()));
+  });
+  return async (time: number) => {
+    missing = false;
+    await seekCompositionTimeline(page, time, SCREENSHOT_SEEK_OPTIONS);
+    return !missing;
+  };
 }
 
 async function withFindingCapturePage<T>(
@@ -937,7 +969,7 @@ async function withFindingCapturePage<T>(
       onBrowser: deadline?.ownBrowser,
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
         await held.beforeNavigate(page);
       },
       onLoaded: held.onLoaded,
@@ -951,6 +983,7 @@ async function withFindingCapturePage<T>(
     failure = { kind: "failed", error };
     throw error;
   } finally {
+    for (const { message } of held.unread()) console.warn(terminalText(message));
     await closeCheckResources([chromeBrowser], server, failure);
   }
 }
@@ -1028,6 +1061,13 @@ function runtimeInfoFindingCode(text: string): string | null {
 const READ_PIXELS_STALL =
   /^\[\.WebGL-[^\]]*\]GL Driver Message \([^)]*\): GPU stall due to ReadPixels/;
 
+function warningKind(text: string): Pick<RuntimeDraft, "code" | "severity"> {
+  if (text.startsWith(MISSING_FRAME_MARKER))
+    return { code: "video_frame_unread", severity: "warning" };
+  if (isWebGpuRuntimeFailure(text)) return { code: "webgpu_runtime_error", severity: "error" };
+  return { code: "console_warning", severity: "warning" };
+}
+
 function wireRuntimeListeners(page: Page, drafts: RuntimeDraft[], clock: RuntimeClock): void {
   followSampleTimeMarkers(page, clock.at);
   page.on("console", (message) => {
@@ -1046,10 +1086,8 @@ function wireRuntimeListeners(page: Page, drafts: RuntimeDraft[], clock: Runtime
     } else if (type === "warn") {
       if (READ_PIXELS_STALL.test(text)) return;
       const location = message.location();
-      const webGpuFailure = isWebGpuRuntimeFailure(text);
       pushRuntimeDraft(drafts, {
-        code: webGpuFailure ? "webgpu_runtime_error" : "console_warning",
-        severity: webGpuFailure ? "error" : "warning",
+        ...warningKind(text),
         message: text,
         ...clock.now(),
         url: location.url,
@@ -1338,7 +1376,7 @@ async function readSceneStartsAlone(
       },
       beforeNavigate: async (page) => {
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
       },
     });
     if (session.renderReadyTimedOut) return undefined;
@@ -1416,6 +1454,7 @@ export function createPageDriver(
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   let at = 0;
+  let missingFrame = false;
   return failWhenPageDies(page, {
     initialize: async (contrast) => {
       if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
@@ -1438,11 +1477,15 @@ export function createPageDriver(
     seek: async (time, screenshotFollows) => {
       at = time;
       clock.at(time);
+      const before = sampleLog?.drafts.length ?? 0;
       await seekCompositionTimeline(
         page,
         time,
         screenshotFollows ? SCREENSHOT_SEEK_OPTIONS : AUDIT_SEEK_OPTIONS,
       );
+      missingFrame =
+        sampleLog?.drafts.slice(before).some((draft) => draft.code === "video_frame_unread") ??
+        false;
     },
     seekGeometry: async (time, { draws = false } = {}) => {
       clock.at(time);
@@ -1485,8 +1528,11 @@ export function createPageDriver(
     collectMotionFrame: (time, selectors, scopes) =>
       collectMotionFrame(page, time, selectors, scopes),
     anchorMotionIssues: (issues) => anchorLayoutIssues(page, issues),
-    collectContrast: (time, annotations, skipInMotion) =>
-      collectContrast(page, time, annotations, skipInMotion, held),
+    collectContrast: async (time, annotations, skipInMotion) => {
+      if (missingFrame) return { entries: [] };
+      const result = await collectContrast(page, time, annotations, skipInMotion, held);
+      return held.missedAt(time) ? { entries: [] } : result;
+    },
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectLeadingCraftFrames: async (times) => {
       const frames = await collectLeadingCraftFrames(page, times);
@@ -1495,13 +1541,16 @@ export function createPageDriver(
     },
     collectCraftFilm: () => collectCraftFilm(page),
     stageLook: async (capture, onlyStage) => {
+      if (missingFrame) return "unavailable";
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
       if (color === null && onlyStage) return "content";
-      const pixels = framePixels(await capture());
+      const frame = await capture();
+      if (held.missedAt(at)) return "unavailable";
+      const pixels = framePixels(frame);
       if (color !== null && isOneColor(pixels, color)) return "stage";
       return hasEdges(pixels) ? "content" : "plain";
     },

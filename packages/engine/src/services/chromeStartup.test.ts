@@ -126,4 +126,23 @@ describe("explainChromeLaunchFailure for a browser Windows refuses to run", () =
     expect(explained.cause).toBe(refused);
     expect(existsSync(marker)).toBe(false);
   });
+
+  it("says Windows refused the browser for EPERM too, without starting it again", async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "hf-refused-")), "launched");
+    const executablePath = fakeBrowser(
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");`,
+    );
+    const refused = Object.assign(new Error("spawn EPERM"), {
+      code: "EPERM",
+      errno: -4048,
+      syscall: "spawn",
+    });
+    const explain = (platform: NodeJS.Platform) =>
+      explainChromeLaunchFailure(refused, executablePath, [], { platform }) as Promise<Error>;
+    expect((await explain("win32")).message).toContain(
+      `Windows refused to start the browser at ${executablePath} (error -4048, spawn EPERM).`,
+    );
+    expect(existsSync(marker)).toBe(false);
+    expect((await explain("darwin")).message).not.toContain("Windows");
+  });
 });
