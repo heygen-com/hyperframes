@@ -185,9 +185,11 @@ function standsWithout(
 ): Promise<void> {
   const player = () => (doc.defaultView as ReadinessWindow | null)?.__player;
   const filmLength = () => player()?.getDuration?.() || Number.POSITIVE_INFINITY;
-  // A full wait asks about where the film stands: only there does the player load what it let go of.
-  const isAtItsEnd = (time: number) => scope !== "all" && time >= filmLength();
-  const startOf = playsFrom ?? ((time: number) => (isAtItsEnd(time) ? 0 : time));
+  const now = () => player()?.getTime?.() ?? 0;
+  const startOf = playsFrom ?? ((time: number) => (time < filmLength() ? time : 0));
+  // Before a Play that starts the film over, nobody loads the clips there that the player let go of.
+  const isLetGo = (el: Element) =>
+    scope === "all" && now() >= filmLength() && isRealmHtmlMediaElement(el);
   const loadsAt = (currentTime: number) => {
     if (doc.fonts?.status === "loading") return true;
     const moment = { currentTime, compositionDuration: filmLength() };
@@ -197,7 +199,8 @@ function standsWithout(
       timelineRegistry,
       includeAuthoredTimingAttrs: true,
     });
-    const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
+    const shown = (el: Element) =>
+      !isLetGo(el) && isActiveAt(moment, el, resolver, timelineRegistry);
     const isWantedAnyway = (el: Element) => scopeOf(el) === "all";
     if ([...waitingFor].some((el) => isWantedAnyway(el) || shown(el))) return true;
     const isNew = (el: HTMLMediaElement) => !awaited.has(el) && !el.error;
@@ -212,7 +215,7 @@ function standsWithout(
   void Promise.resolve(after).then(() => (last = true));
   const isStill = (time: number, before: number) =>
     time === before && (time > 0 || scope === "all");
-  const startsAt = () => startOf(player()?.getTime?.() ?? 0);
+  const startsAt = () => startOf(now());
   return new Promise((resolve) => {
     void loaded.then(async () => {
       if (scope === "all") await after;

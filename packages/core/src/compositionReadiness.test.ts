@@ -222,7 +222,7 @@ describe("mediaReadinessInput", () => {
         };
         const [video, later] = doc.querySelectorAll("video");
         const seek = (to: number) => (time = to);
-        return { video: video!, later: later!, seek, isDone, stop: () => abort.abort() };
+        return { doc, video: video!, later: later!, seek, isDone, stop: () => abort.abort() };
       }
       const opening = `<video data-start="0" data-duration="2" preload="auto"></video>`;
 
@@ -240,6 +240,22 @@ describe("mediaReadinessInput", () => {
         video.preload = "none";
         expect(await isDone()).toBe(true);
         stop();
+      });
+
+      it("at the film's end waits for a picture of its start, not for one of its end", async () => {
+        const picture = (start: number) =>
+          `<img data-start="${start}" data-duration="5" src="a.png">`;
+        for (const [start, isFree] of [
+          [0, false],
+          [55, true],
+        ] as const) {
+          const { doc, video, isDone, stop } = preview(opening, 60);
+          video.preload = "none";
+          doc.body.insertAdjacentHTML("beforeend", picture(start));
+          Object.defineProperty(doc.querySelector("img"), "complete", { value: false });
+          expect(await isDone()).toBe(isFree);
+          stop();
+        }
       });
 
       const both = `${opening}<video data-start="30" data-duration="5" preload="none"></video>`;
