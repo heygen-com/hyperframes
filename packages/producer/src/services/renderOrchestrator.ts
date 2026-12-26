@@ -1499,7 +1499,6 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
-  /** Each file collected, including a partial batch before a retry. */
   onFrameMoveActivity?: () => void;
   /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
