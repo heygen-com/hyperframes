@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { transitionLabelsForDocument } from "./transitionLabels";
 
 const LABEL = "hf:transition:a:b:fade";
@@ -48,5 +48,13 @@ describe("transitionLabelsForDocument", () => {
     expect(transitionLabelsForDocument(document, { main: { labels: { [LABEL]: 2 } } }).size).toBe(
       2,
     );
+  });
+
+  it("does not search the page for a timeline without a transition label", () => {
+    document.body.innerHTML = `<div data-composition-id="one"></div>`;
+    const search = vi.spyOn(document, "querySelectorAll");
+    transitionLabelsForDocument(document, { one: { labels: { intro: 0 } }, two: {} });
+    expect(search).not.toHaveBeenCalled();
+    search.mockRestore();
   });
 });

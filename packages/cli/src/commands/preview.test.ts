@@ -1,3 +1,4 @@
+import { spawn as spawnProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,12 +18,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "citty";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
 import { PreviewPortUnavailableError } from "./previewLifecycle.js";
+import * as portUtils from "../server/portUtils.js";
+import { createStudioServer } from "../server/studioServer.js";
+import * as browser from "../utils/openBrowser.js";
+import * as studioOpened from "../utils/studioOpened.js";
 import * as previewLifecycle from "./previewLifecycle.js";
 import {
   default as previewCommand,
   backgroundStartFailureCode,
   foregroundPreviewReadyPayload,
   prebuildPreview,
+  openStudioBrowser,
   handlePreviewKillAll,
   handlePreviewList,
   localStudioDir,
@@ -35,7 +42,9 @@ import {
   reportPreviewShutdown,
   studioReadyUrl,
   studioDeepLink,
+  currentStudioKey,
   studioSummaryUrls,
+  removeSymlinkOnExit,
   waitForStudioChildClose,
 } from "./preview.js";
 
@@ -214,20 +223,31 @@ describe("preview --status reporting", () => {
 });
 
 describe("Studio handoff URLs", () => {
-  it("hands off the exact timeline project route", () => {
-    expect(studioDeepLink("http://127.0.0.1:3002", "demo")).toBe(
+  const KEY = "c".repeat(64);
+
+  it("hands off the exact timeline project route with the Studio key", () => {
+    expect(studioDeepLink("http://127.0.0.1:3002", "demo", KEY)).toBe(
+      `http://127.0.0.1:3002/?hf_key=${KEY}#project/demo`,
+    );
+    expect(studioSummaryUrls("demo", "http://127.0.0.1:3002", KEY)).toEqual({
+      serverUrl: "http://127.0.0.1:3002",
+      studioUrl: `http://127.0.0.1:3002/?hf_key=${KEY}#project/demo`,
+    });
+    expect(studioDeepLink("http://127.0.0.1:3002", "demo", null)).toBe(
       "http://127.0.0.1:3002/#project/demo",
     );
-    expect(studioSummaryUrls("demo", "http://127.0.0.1:3002")).toEqual({
-      serverUrl: "http://127.0.0.1:3002",
-      studioUrl: "http://127.0.0.1:3002/#project/demo",
-    });
   });
 
   it("URL-encodes project names that have hash-route metacharacters", () => {
-    expect(studioDeepLink("http://127.0.0.1:3002", "Launch #1? 50%")).toBe(
+    expect(studioDeepLink("http://127.0.0.1:3002", "Launch #1? 50%", null)).toBe(
       "http://127.0.0.1:3002/#project/Launch%20%231%3F%2050%25",
     );
+  });
+
+  it("puts a code that expires in the link, never the user's key", () => {
+    const link = studioDeepLink("http://127.0.0.1:3002", "demo");
+    expect(link).toMatch(/^http:\/\/127\.0\.0\.1:3002\/\?hf_key=\d+\.[0-9a-f]{32}#project\/demo$/);
+    expect(link).not.toContain(currentStudioKey());
   });
 });
 
@@ -422,6 +442,11 @@ describe("previewLaunchMode", () => {
       "\u001b[32m  Local:\u001b[0m   \u001b[36mhttp://127.0.0.1:43127/\u001b[0m",
       "http://127.0.0.1:43127",
     ],
+    [
+      "  \u001b[32m➜\u001b[39m  \u001b[1mLocal\u001b[22m:   \u001b[36mhttp://localhost:\u001b[1m5173\u001b[22m/\u001b[39m",
+      "http://localhost:5173",
+    ],
+    ["  Local:   http://localhost:51", null],
   ])("extracts the ready URL from Vite output %j", (output, expected) => {
     expect(studioReadyUrl(output)).toBe(expected);
   });
@@ -636,6 +661,30 @@ describe("prebuildPreview", () => {
   });
 });
 
+describe("openStudioBrowser", () => {
+  it("opens a one-time address that is neither a key nor a link code", async () => {
+    const dir = tempProject();
+    const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
+    vi.spyOn(studioOpened, "recordStudioOpened").mockImplementation(() => {});
+    const server = createStudioServer({ projectDir: dir, studioKey: currentStudioKey() });
+    const status = async (url: string, headers = {}) =>
+      (await server.app.fetch(new Request(url, { headers }))).status;
+    try {
+      const origin = "http://127.0.0.1:3002";
+      expect(await openStudioBrowser(origin, "demo", dir, {}, server.app.fetch)).toBe(true);
+      const address = open.mock.calls[0]?.[0] ?? "";
+      const ticket = /^[^?]+\/\?hf_open=(\w+)#project\/demo$/.exec(address)?.[1] ?? "";
+      expect(await status(address)).toBe(200);
+      expect(await status(address)).toBe(401);
+      expect(await status(`${origin}/?hf_key=${ticket}`)).toBe(401);
+      expect(await status(origin, { "x-hyperframes-studio-key": ticket })).toBe(401);
+    } finally {
+      server.watcher.close();
+      await server.shutdown();
+    }
+  });
+});
+
 describe("startup lint", () => {
   const neverSettles = () => new Promise<never>(() => {});
 
@@ -687,6 +736,66 @@ describe("startup lint", () => {
       lint.worker.mockReset();
       killOrphanedProcesses.mockClear();
     }
+  });
+
+  it("prints and opens Studio on the background preview's IPv4 address", async () => {
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    vi.spyOn(previewLifecycle, "startBackgroundPreview").mockResolvedValue({
+      type: "reused",
+      port: 43127,
+      pid: 4321,
+      logPath: null,
+    });
+    vi.spyOn(studioOpened, "studioOpenedBefore").mockReturnValue(false);
+    vi.spyOn(studioOpened, "recordStudioOpened").mockImplementation(() => {});
+    lint.worker.mockResolvedValueOnce({ totalErrors: 0, totalWarnings: 0 });
+    const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async () => Response.json({ ticket: "a".repeat(64) }));
+
+    try {
+      await runCommand(previewCommand, { rawArgs: [dir, "--background", "--open"] });
+    } finally {
+      vi.unstubAllGlobals();
+      lint.worker.mockReset();
+      killOrphanedProcesses.mockClear();
+    }
+
+    const origin = "http://127.0.0.1:43127";
+    const summary = log.mock.calls.map(([line]) => String(line));
+    for (const label of ["Studio", "Server"]) {
+      expect(summary.some((line) => line.includes(label) && line.includes(origin))).toBe(true);
+    }
+    expect(open.mock.calls).toHaveLength(1);
+    expect(open.mock.calls[0]?.[0]).toContain(`${origin}/?hf_open=`);
+  });
+
+  it.each([
+    ["opens a Vite Studio at its plain address", true],
+    ["leaves the browser closed for a preview that issues no one-time address", false],
+  ])("--background --json %s", async (_, isViteStudio) => {
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    const started = { type: "reused" as const, port: 43127, pid: 4321, logPath: null };
+    vi.spyOn(previewLifecycle, "startBackgroundPreview").mockResolvedValue(started);
+    const server = { port: 43127, projectName: "demo", projectDir: dir, version: "0", pid: null };
+    vi.spyOn(portUtils, "activeServerOnPort").mockResolvedValue({ ...server, isViteStudio });
+    const record = vi.spyOn(studioOpened, "recordStudioOpened").mockImplementation(() => {});
+    const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async () => Response.json({ error: "Not found." }, { status: 404 }));
+    try {
+      await runCommand(previewCommand, { rawArgs: [dir, "--background", "--open", "--json"] });
+    } finally {
+      vi.unstubAllGlobals();
+      killOrphanedProcesses.mockClear();
+    }
+    const plain = `http://127.0.0.1:43127/#project/${basename(dir)}`;
+    expect(open.mock.calls.map(([url]) => url)).toEqual(isViteStudio ? [plain] : []);
+    expect(record).toHaveBeenCalledTimes(isViteStudio ? 1 : 0);
+    expect(log.mock.calls.join("")).toContain(`"browserOpened":${isViteStudio}`);
   });
 
   it("starts the background preview on the project's full path, however it was typed", async () => {
@@ -829,9 +938,18 @@ describe("foreground preview JSON", () => {
         port: 4567,
         pid: 4321,
         serverUrl: "http://127.0.0.1:4567",
-        studioUrl: "http://127.0.0.1:4567/#project/Launch%20%231",
+        studioUrl: expect.stringMatching(
+          /^http:\/\/127\.0\.0\.1:4567\/\?hf_key=\d+\.[0-9a-f]{32}#project\/Launch%20%231$/,
+        ),
         ready: true,
       },
+    });
+  });
+
+  it("keeps the bound IPv6 address in the foreground session", () => {
+    const origin = "http://[::1]:4567";
+    expect(foregroundPreviewReadyPayload("demo", origin, tempProject(), 4321)).toMatchObject({
+      result: { host: "[::1]", serverUrl: origin, studioUrl: expect.stringContaining(origin) },
     });
   });
 
@@ -855,8 +973,8 @@ describe("waitForStudioChildClose", () => {
 
     await expect(waitForStudioChildClose(child, signalTarget)).resolves.toBeUndefined();
     expect(child.once).not.toHaveBeenCalled();
-    expect(signalTarget.once).toHaveBeenCalledTimes(3);
-    expect(signalTarget.off).toHaveBeenCalledTimes(3);
+    expect(signalTarget.once).toHaveBeenCalledTimes(4);
+    expect(signalTarget.off).toHaveBeenCalledTimes(4);
   });
 
   it("reaps the dev server when the terminal closes (SIGHUP)", async () => {
@@ -870,6 +988,54 @@ describe("waitForStudioChildClose", () => {
     const hupListener = signalTarget.once.mock.calls.find(([event]) => event === "SIGHUP")?.[1];
     expect(hupListener).toBeTypeOf("function");
     expect(signalTarget.off).toHaveBeenCalledWith("SIGHUP", hupListener);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "takes the dev server along when the command itself exits, with nothing left to wait for",
+    async () => {
+      const signalTarget = { once: vi.fn(), off: vi.fn() };
+      const child = spawnProcess(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const waiting = waitForStudioChildClose(child, signalTarget);
+      const kill = vi.spyOn(process, "kill");
+      try {
+        signalTarget.once.mock.calls.find(([event]) => event === "exit")?.[1]();
+        expect(kill).toHaveBeenCalledWith(child.pid, "SIGTERM");
+        await waiting;
+      } finally {
+        kill.mockRestore();
+        child.kill("SIGKILL");
+      }
+    },
+  );
+
+  it.each([
+    ["removes its own link to the project", undefined],
+    [
+      "leaves a file that has taken the place of the link",
+      (link: string) => writeFileSync(link, "mine"),
+    ],
+    [
+      "leaves the link of another preview",
+      (link: string) => symlinkSync(tempProject(), link, "junction"),
+    ],
+  ])("on exit %s", (_, replaceWith) => {
+    const project = tempProject();
+    const link = join(tempProject(), "link");
+    symlinkSync(project, link, "junction");
+    const on = vi.spyOn(process, "on").mockReturnValue(process);
+    try {
+      removeSymlinkOnExit(true, link, project);
+      if (replaceWith) {
+        unlinkSync(link);
+        replaceWith(link);
+      }
+      on.mock.calls.find(([event]) => event === "exit")?.[1]();
+      expect(existsSync(link)).toBe(replaceWith !== undefined);
+    } finally {
+      on.mockRestore();
+    }
   });
 
   it("reaps on process exit even when stdio never emits close", async () => {
@@ -895,7 +1061,7 @@ describe("waitForStudioChildClose", () => {
     exit?.();
     await waiting;
     expect(resolved).toBe(true);
-    expect(signalTarget.off).toHaveBeenCalledTimes(3);
+    expect(signalTarget.off).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -958,6 +1124,45 @@ describe("studio dev-server spawns", () => {
 
     expect(spawn).toHaveBeenCalledOnce();
     expect(spawn.mock.calls[0]?.[2]).toMatchObject({ windowsHide: true });
+  });
+
+  it("prints the Vite Studio link without a link code, since that server checks none", async () => {
+    const spawn = mockStudioSpawn();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { runDevMode } = await import("./preview.js");
+      await runDevMode("/tmp/hf-preview-devmode-test", { noOpen: true });
+      const child = spawn.mock.results[0]?.value as ReturnType<typeof fakeStudioChild>;
+      const listenerOf = (stream: typeof child.stdout) =>
+        stream.on.mock.calls.find(([event]) => event === "data")?.[1];
+      const onData = listenerOf(child.stdout);
+      const { outlivesClosedStderr, workOutlivesClosedStderr } =
+        await import("../utils/stepLines.js");
+      workOutlivesClosedStderr();
+      onData?.(Buffer.from("  Local:   http://localhost:51"));
+      expect(outlivesClosedStderr()).toBe(true);
+      listenerOf(child.stderr)?.(Buffer.from("a warning\n"));
+      onData?.(Buffer.from("73/\n"));
+      expect(outlivesClosedStderr()).toBe(false);
+      const printed = () => log.mock.calls.flat().join("\n");
+      await vi.waitFor(() => expect(printed()).toContain("http://localhost:5173/#project/"));
+      expect(printed()).not.toContain("hf_key");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("gives the Vite ready JSON a Studio link without a link code", () => {
+    const payload = foregroundPreviewReadyPayload(
+      "demo",
+      "http://localhost:5173",
+      tempProject(),
+      1,
+      null,
+    );
+    expect(payload).toMatchObject({
+      result: { studioUrl: "http://127.0.0.1:5173/#project/demo" },
+    });
   });
 
   it("runLocalStudioMode spawns nothing from a Studio the project brings", async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createRenderCancellationScope,
   renderCancellationAdvice,
@@ -35,6 +35,37 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
     cancellation.dispose();
   });
 
+  it("ends a Windows render whose parent ended, though a process it started got the parent's number", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const platform = process.platform;
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    onTestFinished(() => {
+      Object.defineProperty(process, "platform", { value: platform });
+      kill.mockRestore();
+    });
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const { startingParentAlive } = await import("./startingParent.js");
+    const { createRenderCancellationScope: open } = await import("./renderCancellation.js");
+    const cancellation = open({ signalTarget: { on: vi.fn(), off: vi.fn() }, detached: false });
+    const unread = vi.spyOn(process, "ppid", "get").mockReturnValue(-1);
+    kill.mockImplementation((pid) => {
+      if (pid === -1) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      return true;
+    });
+    vi.advanceTimersByTime(2_000);
+    expect(cancellation.signal.aborted).toBe(false);
+    unread.mockRestore();
+
+    kill.mockImplementationOnce(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    startingParentAlive();
+    vi.advanceTimersByTime(2_000);
+    expect(cancellation.signal.aborted).toBe(true);
+    cancellation.dispose();
+  });
+
   it("owns Ctrl+C for the engine's browsers while the scope is open", () => {
     const cancellation = createRenderCancellationScope({
       signalTarget: { on: vi.fn(), off: vi.fn() },
@@ -65,6 +96,119 @@ describe("createRenderCancellationScope ancestor monitoring", () => {
     expect(handlers.has("SIGTERM")).toBe(true);
     cancellation.dispose();
     expect(handlers.size).toBe(0);
+  });
+
+  describe("with the process the render belongs to named", () => {
+    // render 100 <- app 50 <- terminal 40 <- login shell 30
+    const parents = new Map([
+      [100, 50],
+      [50, 40],
+      [40, 30],
+      [30, 1],
+    ]);
+    const open = (ownerPid: number | undefined, gone: Set<number>) =>
+      createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        platform: "linux",
+        detached: false,
+        pid: 100,
+        parentPid: (pid) => parents.get(pid) ?? null,
+        identity: (pid) => `birth-${pid}`,
+        isAlive: (pid) => !gone.has(pid),
+        ownerPid,
+      });
+
+    it.each([
+      { ends: "what started it", owner: 50, pid: 40, stops: false },
+      { ends: "the named process", owner: 50, pid: 50, stops: true },
+      { ends: "a process between the render and it", owner: 40, pid: 50, stops: true },
+      { ends: "a launcher, with nothing named", owner: undefined, pid: 40, stops: true },
+      { ends: "a launcher, with one named that is not above it", owner: 77, pid: 40, stops: true },
+      { ends: "the named process, not seen above it", owner: 77, pid: 77, stops: true },
+    ])("$ends exits: stops $stops", ({ owner, pid, stops }) => {
+      const gone = new Set<number>();
+      const cancellation = open(owner, gone);
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      gone.add(pid);
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(stops);
+      cancellation.dispose();
+    });
+
+    it("watches the named process on Windows past a wrapper between them", () => {
+      const gone = new Set<number>();
+      const cancellation = createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        platform: "win32",
+        detached: false,
+        pid: 100,
+        ancestorSnapshot: () => [{ pid: 60, identity: "" }],
+        isAlive: (pid) => !gone.has(pid),
+        ownerPid: 50,
+      });
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      gone.add(50);
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(true);
+      cancellation.dispose();
+    });
+
+    it("does not take a named process first readable later for another one", () => {
+      let identity: string | null = null;
+      const cancellation = createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        platform: "linux",
+        detached: false,
+        parentPid: () => 1,
+        identity: () => identity,
+        isAlive: () => true,
+        ownerPid: 50,
+      });
+      identity = "birth";
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      cancellation.dispose();
+    });
+
+    it("keeps a detached render running when the named process exits", () => {
+      const cancellation = createRenderCancellationScope({
+        signalTarget: { on: vi.fn(), off: vi.fn() },
+        detached: true,
+        isAlive: () => false,
+        ownerPid: 50,
+      });
+      cancellation.checkAncestors();
+      expect(cancellation.signal.aborted).toBe(false);
+      cancellation.dispose();
+    });
+
+    it("stops a render whose named process was gone before it started", () => {
+      const cancellation = open(77, new Set([77]));
+      cancellation.checkAncestors();
+      expect(cancellation.signal.reason).toMatchObject({
+        message: "render_cancelled_parent_exited",
+      });
+      cancellation.dispose();
+    });
+
+    it("reads the name from HYPERFRAMES_RENDER_OWNER_PID and ignores one that is no process id", () => {
+      onTestFinished(() => void vi.unstubAllEnvs());
+      for (const [named, stops] of [
+        ["50", false],
+        ["app", true],
+        ["", true],
+      ] as const) {
+        vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", named);
+        const gone = new Set<number>();
+        const cancellation = open(undefined, gone);
+        gone.add(40);
+        cancellation.checkAncestors();
+        expect(cancellation.signal.aborted, `named "${named}"`).toBe(stops);
+        cancellation.dispose();
+      }
+    });
   });
 
   it("does not treat repeated identity lookup failures as proof an ancestor exited", () => {
@@ -198,6 +342,7 @@ describe("renderCancellationAdvice", () => {
   it("says a launcher exited and names the switch that lets a render outlive it", () => {
     const advice = renderCancellationAdvice("render_cancelled_parent_exited");
     expect(advice).toContain("exited, so the render stopped with it");
+    expect(advice).toContain("start it with --background");
     expect(advice).toContain("HYPERFRAMES_RENDER_DETACHED=1");
   });
 

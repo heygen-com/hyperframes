@@ -1,6 +1,7 @@
+import { registryEnv } from "./test-published-versions.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -31,7 +32,7 @@ function repo(between: (git: (...args: string[]) => string) => void, notes = () 
 
 const bundle = (root: string) => {
   const out = join(root, "notes.md");
-  execFileSync("bun", [SCRIPT, "0.8.2", out], { cwd: root });
+  execFileSync("bun", [SCRIPT, "0.8.2", out], { cwd: root, env: registryEnv(root, ["0.8.1"]) });
   return readFileSync(out, "utf8");
 };
 
@@ -86,4 +87,67 @@ test("the pack job publishes the completed notes, and the credentialed publish j
   );
   const publishRuns = workflow.jobs.publish.steps.map((step: { run?: string }) => step.run ?? "");
   assert.ok(publishRuns.every((run: string) => !run.includes("release-notes-bundle")));
+});
+
+test("draft, verification and bundle cover both tagged but unpublished releases", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "failed-releases-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "t@example.com");
+  git("config", "user.name", "t");
+  mkdirSync(join(root, "releases"));
+  mkdirSync(join(root, "docs"));
+  const release = (version: string) => {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+    writeFileSync(
+      join(root, "releases", "v" + version + ".md"),
+      "# HyperFrames v" + version + "\n\nFaster renders.\n",
+    );
+    writeFileSync(
+      join(root, "docs/changelog.mdx"),
+      '<Update label="HyperFrames v' + version + '">Faster renders.</Update>',
+    );
+    git("add", "-A");
+    git("commit", "-qm", "chore: release v" + version);
+    git("-c", "tag.gpgSign=false", "tag", "v" + version);
+  };
+  release("0.10.46");
+  for (const patch of [47, 48, 49]) {
+    git("commit", "-q", "--allow-empty", "-m", "fix: change " + patch);
+    release("0.10." + patch);
+  }
+  const env = registryEnv(root, ["0.10.46", "0.10.48-beta.1", "0.10.49"]);
+  const check = spawnSync(
+    "node",
+    [join(import.meta.dirname, "ci/release-only-diff.mjs"), "--verify"],
+    { cwd: root, env, encoding: "utf8" },
+  );
+  const out = join(root, "notes.md");
+  execFileSync("bun", [SCRIPT, "0.10.49", out], { cwd: root, env });
+  const notes = readFileSync(out, "utf8");
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /misses 3 commit/);
+  assert.deepEqual(notes.match(/Change \d+/g), ["Change 49", "Change 48", "Change 47"]);
+
+  cpSync(import.meta.dirname, join(root, "scripts"), { recursive: true });
+  const draft = (version: string) =>
+    spawnSync("bun", ["scripts/draft-changelog.ts", version, "--to", "HEAD"], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+    });
+  const stable = draft("0.10.49");
+  assert.ok(stable.stdout.includes("compare/v0.10.46...v0.10.49"));
+  for (const patch of [47, 48, 49]) assert.ok(stable.stdout.includes("Change " + patch));
+  assert.match(stable.stderr, /v0.10.47, v0.10.48.*still publishing/);
+  assert.ok(draft("0.10.49-beta.1").stdout.includes("compare/v0.10.46...v0.10.49-beta.1"));
+
+  const unavailable = spawnSync(
+    "node",
+    [join(import.meta.dirname, "ci/release-only-diff.mjs"), "--verify", "--queue"],
+    { cwd: root, env: registryEnv(root, []), encoding: "utf8" },
+  );
+  assert.equal(unavailable.status, 1);
+  assert.match(unavailable.stderr, /No published stable versions/);
 });

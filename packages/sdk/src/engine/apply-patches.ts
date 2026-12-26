@@ -15,6 +15,7 @@ import {
   findRoot,
   scopedIdForElement,
   declarationElement,
+  isStylePropertyName,
   variableCssValue,
   keepsVariableStyleBoundary,
   setElementStyles,
@@ -30,6 +31,7 @@ import {
   writeVariableDeclaration,
   removeVariableDeclarationEntry,
 } from "./variableModel.js";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 function isRawDeclarationEntry(value: unknown): value is { id: string } & Record<string, unknown> {
   return (
@@ -173,7 +175,9 @@ function variableMirrorPatch(
 ): JsonPatchOp | null {
   if (!rootId || !key.startsWith("var.") || (value !== null && typeof value === "object"))
     return null;
-  const path = stylePath(rootId, `--${key.slice("var.".length)}`);
+  const id = key.slice("var.".length);
+  if (!isStylePropertyName(id)) return null;
+  const path = stylePath(rootId, `--${id}`);
   const css = variableCssValue(value);
   return css === null ? { op: "remove", path } : { op: "replace", path, value: css };
 }
@@ -369,7 +373,7 @@ function applyOne(
           : ((parsed.document as unknown as { body: Element }).body as unknown as Element);
         if (!parent) return;
         // Parse within the target document to avoid cross-document node issues.
-        const tmp = parsed.document.createElement("div");
+        const tmp = holderUnder(parent);
         tmp.innerHTML = v.html;
         const node = tmp.firstElementChild;
         if (!node) return;

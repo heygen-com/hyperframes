@@ -12,6 +12,7 @@ import { mediaInputArgs } from "../helpers/mediaExtensions.js";
 import { inAudioDecodeSlot } from "../helpers/audioDecodes.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import { servesProjectMedia } from "../helpers/outsideFile.js";
+import { endOnAbort, readWhileOpen } from "../helpers/servedFiles.js";
 
 const RATES = new Set([48_000, 24_000]);
 
@@ -31,11 +32,47 @@ async function projectFile(
 function endsWithFfmpeg(proc: ChildProcess, stdout: Readable): PassThrough {
   const body = new PassThrough();
   stdout.pipe(body, { end: false });
+  const letFfmpegCloseWithUnreadOutput = () => stdout.destroy();
+  body.once("close", letFfmpegCloseWithUnreadOutput);
   proc.once("close", (code) =>
     code === 0 ? body.end() : body.destroy(new Error(`ffmpeg exited ${code}`)),
   );
   proc.once("error", (error) => body.destroy(error));
   return body;
+}
+
+function startDecode(
+  audioPath: string,
+  { rate, all }: { rate: number; all: boolean },
+  asked: AbortSignal,
+): Promise<{ body: PassThrough; channels: number } | "no audio" | "ended"> {
+  return new Promise((answer, fail) => {
+    const decode = async (signal: AbortSignal): Promise<void> => {
+      const track = await probeAudioTrack(audioPath, undefined, signal).catch((error: unknown) => {
+        if (signal.aborted) return "ended" as const;
+        throw error;
+      });
+      if (track === "ended") return answer("ended");
+      if (!track) return answer("no audio");
+      const args = [...mediaInputArgs(audioPath), "-i", audioPath, "-map", `0:a:${track.stream}`];
+      const out = [...(all ? [] : ["-af", "pan=mono|c0=c0"]), "-ar", String(rate), "-f", "f32le"];
+      const run = async () => {
+        const ffmpeg = spawn(requireFfBinary("ffmpeg"), [...args, ...out, "-vn", "pipe:1"], {
+          stdio: ["ignore", "pipe", "ignore"],
+          windowsHide: true,
+        });
+        endOnAbort(ffmpeg, signal);
+        const body = endsWithFfmpeg(ffmpeg, ffmpeg.stdout);
+        // A full body holds ffmpeg's last samples back, and ffmpeg does not close while they are unread.
+        const stopBody = () => body.destroy(new Error("the read was ended"));
+        signal.addEventListener("abort", stopBody, { once: true });
+        answer({ body, channels: track.channels });
+        await new Promise((closed) => ffmpeg.once("close", closed));
+      };
+      await inAudioDecodeSlot(run, signal).catch(() => answer("ended"));
+    };
+    readWhileOpen(audioPath, decode, asked).catch(fail);
+  });
 }
 
 /** A project file's audio for analysis as float32 PCM, streamed, so no page decodes it whole: its first channel (what
@@ -53,27 +90,14 @@ export function registerPcmRoutes(api: Hono, adapter: StudioApiAdapter): void {
       requestSubPath(c.req.url, "projects/:id/pcm"),
     );
     if (!audioPath) return c.json({ error: "file not found" }, 404);
-    const track = await probeAudioTrack(audioPath);
-    if (!track) return c.json({ error: "no audio stream" }, 422);
-    const args = [...mediaInputArgs(audioPath), "-i", audioPath, "-map", `0:a:${track.stream}`];
-    const out = [...(all ? [] : ["-af", "pan=mono|c0=c0"]), "-ar", String(rate), "-f", "f32le"];
-    const proc = await new Promise<ChildProcess>((started, gone) => {
-      inAudioDecodeSlot(() => {
-        const ffmpeg = spawn(requireFfBinary("ffmpeg"), [...args, ...out, "-vn", "pipe:1"], {
-          stdio: ["ignore", "pipe", "ignore"],
-          windowsHide: true,
-          signal: c.req.raw.signal,
-        });
-        started(ffmpeg);
-        return new Promise((ended) => ffmpeg.once("close", ended));
-      }, c.req.raw.signal).catch(gone);
-    }).catch(() => null);
-    if (!proc?.stdout) return new Response(null, { status: 499 });
-    return new Response(responseBody(endsWithFfmpeg(proc, proc.stdout)), {
+    const sound = await startDecode(audioPath, { rate, all }, c.req.raw.signal);
+    if (sound === "no audio") return c.json({ error: "no audio stream" }, 422);
+    if (sound === "ended") return new Response(null, { status: 499 });
+    return new Response(responseBody(sound.body), {
       headers: {
         "content-type": "application/octet-stream",
         "x-sample-rate": String(rate),
-        "x-channels": String(all ? track.channels : 1),
+        "x-channels": String(all ? sound.channels : 1),
       },
     });
   });

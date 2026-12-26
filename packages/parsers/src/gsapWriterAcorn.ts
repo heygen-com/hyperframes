@@ -33,6 +33,7 @@ import {
   parseGsapScriptAcornForWrite,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
+  readExpandedTweens,
 } from "./gsapParserAcorn.js";
 import {
   classifyPropertyGroup,
@@ -633,6 +634,55 @@ export function retimeClipTweensInScript(
   }
   wrote ||= expanded.edits.length > 0;
   return { script: wrote ? ms.toString() : script, changed };
+}
+
+/** Whether a tween that `want` retimes kept both its start and its length. */
+function isLeft(
+  was: GsapAnimation,
+  now: GsapAnimation,
+  want: { start: number; duration?: number },
+) {
+  const differs = (a = 0, b = 0) => Math.abs(a - b) > 0.001;
+  return (
+    was.resolvedStart === now.resolvedStart &&
+    was.duration === now.duration &&
+    (differs(was.resolvedStart, want.start) || differs(was.duration, want.duration))
+  );
+}
+
+/** Where `r` wants a tween that plays from `start` for `duration`. */
+function wantedPlay({ start, duration }: { start: number; duration?: number }, r: ClipTweenRetime) {
+  if (r.kind === "shift") return { start: Math.max(0, start + r.delta), duration };
+  if (!isLiveRetime(r)) return { start, duration };
+  const ratio = r.newDuration / r.oldDuration;
+  const scaled = Math.max(0, r.newStart + (start - r.oldStart) * ratio);
+  return { start: scaled, duration: duration && duration * ratio };
+}
+
+/**
+ * The ids of the tweens on the retimed clips that play in `retimed` as they did in `script`, though a retime would
+ * change them: written once for several tweens or targets, or set by something outside the clip.
+ */
+export function tweensLeftBehind(
+  script: string,
+  retimed: string,
+  retimes: readonly ClipTweenRetime[],
+  root?: ParentNode,
+): string[] {
+  const before = readExpandedTweens(script)?.tweens ?? [];
+  const after = readExpandedTweens(retimed)?.tweens ?? [];
+  if (before.length !== after.length) return [];
+  const queries = new Map<string, Element[]>();
+  const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries, "some"));
+  const left = before.filter(({ animation: was }, i) => {
+    // A `set` at 0 that several clips share is how they all begin.
+    const opens = was.method === "set" && was.resolvedStart === 0;
+    if (was.global || opens || was.resolvedStart === undefined) return false;
+    const play = { start: was.resolvedStart, duration: was.duration };
+    const now = after[i]!.animation;
+    return retimes.some((r, at) => matchers[at]!(was) && isLeft(was, now, wantedPlay(play, r)));
+  });
+  return left.map(({ animation }) => animation.id);
 }
 
 /** Copies each tween on `fromSelector` for `toSelector`, `delta` seconds later, in its own argument text. Exact or

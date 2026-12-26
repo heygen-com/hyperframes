@@ -24,6 +24,22 @@ describe("parseSlideshowManifest", () => {
     expect(parseSlideshowManifest("<html></html>")).toBeNull();
   });
 
+  it.each(["data-type", "prototype", "notype"])(
+    "ignores a script whose %s attribute is not its MIME type",
+    (attribute) => {
+      const other = `<script ${attribute}="application/hyperframes-slideshow+json">window.ready = true;</script>`;
+      expect(parseSlideshowManifest(other)).toBeNull();
+      expect(slideshowIslandRegex("i").test(other)).toBe(false);
+      expect(parseSlideshowManifest(other + ISLAND)?.slides).toHaveLength(2);
+    },
+  );
+
+  it.each(["scripture", "script-widget"])("ignores a <%s> custom element", (tag) => {
+    const other = `<${tag} type="application/hyperframes-slideshow+json">not a deck</${tag}>`;
+    expect(parseSlideshowManifest(other + ISLAND)?.slides).toHaveLength(2);
+    expect(slideshowIslandRegex("i").exec(other + ISLAND)?.[1]).toContain('"slides"');
+  });
+
   it("parses the island JSON", () => {
     const m = parseSlideshowManifest(ISLAND);
     expect(m?.slides.length).toBe(2);

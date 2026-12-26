@@ -8,7 +8,7 @@ import { createProjectConfig } from "./projectConfig.js";
 import { isCI } from "./attendedTerminal.js";
 import { isAgentDriven } from "../telemetry/agent_runtime.js";
 import { readRecord, removeRecord, writeRecord } from "./projectRecords.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 import { projectEnvDir } from "./dotEnv.js";
 import { detectLinuxDistro } from "../browser/linuxDeps.js";
 
@@ -78,18 +78,20 @@ export type DesktopOpenResult =
       downloadUrl: string;
     };
 
-const openWithBundle = (bundleId: string, dir: string): boolean =>
-  spawnSync("open", ["-b", bundleId, dir], { stdio: "ignore" }).status === 0;
+const appEnv = (): NodeJS.ProcessEnv => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !projectEnvDir(name))),
+  HYPERFRAMES_RENDER_OWNER_PID: undefined,
+});
 
-const withoutProjectEnv = (): NodeJS.ProcessEnv =>
-  Object.fromEntries(Object.entries(process.env).filter(([name]) => !projectEnvDir(name)));
+const openWithBundle = (bundleId: string, dir: string): boolean =>
+  spawnSync("open", ["-b", bundleId, dir], { env: appEnv(), stdio: "ignore" }).status === 0;
 
 /** Starts in home, not the caller's folder; a running copy gets the folder. Only a refused spawn counts as failed. */
 function launchApp(executable: string, dir: string): boolean {
   try {
     const child = spawn(executable, [dir], {
       cwd: homedir(),
-      env: withoutProjectEnv(),
+      env: appEnv(),
       detached: true,
       stdio: "ignore",
       windowsHide: false,
@@ -262,17 +264,13 @@ function leaveIntent(dir: string, cta?: string, doc?: "storyboard"): () => void 
   };
 }
 
-function shownDir(dir: string, cwd: string, platform: NodeJS.Platform): string | null {
-  return shellArg(relative(cwd, dir) || ".", platform);
-}
-
 /** The `hyperframes open` line for a project, relative to where the person is. */
 export function openCommandFor(
   dir: string,
   cwd = process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const shown = shownDir(dir, cwd, platform);
+  const shown = pathArg(relative(cwd, dir) || ".", platform);
   return shown === null ? "hyperframes open from the project folder" : `hyperframes open ${shown}`;
 }
 
@@ -282,7 +280,7 @@ export function previewStopCommandFor(
   cwd = process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const shown = shownDir(dir, cwd, platform);
+  const shown = pathArg(relative(cwd, dir) || ".", platform);
   return shown === null ? null : `hyperframes preview ${shown} --stop --port ${port}`;
 }
 

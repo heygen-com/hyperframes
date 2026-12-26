@@ -1,16 +1,23 @@
 ---
-title: "Turn data into an animated video"
+title: "Turn a chart or data visualization into an animated video"
 sidebarTitle: "Data and maps"
-description: "Prompt animated charts, count-up stats, and maps — highlight regions, draw flows, size bubbles — or hand-draw a chart for full control."
+description: "Turn charts, D3 visualizations, count-up stats and maps into an animated MP4: name a ready-made data block, or have your agent draw the chart and animate it."
 ---
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
+
+To turn a chart or data visualization into an animated video, give your AI agent the data and say how it should
+move. Name a ready-made data block, such as [`data-chart`](/catalog/blocks/data-chart) or a map, or ask it to draw
+the chart itself, with SVG or with D3 for scales and map projections, and animate it on the HyperFrames timeline.
+Then render the MP4. No code? Ask for one in HyperFrames Studio with the
+[animated chart maker](https://hyperframes.studio/tools/animated-chart-maker) or the
+[animated map maker](https://hyperframes.studio/tools/animated-map-maker).
 
 A transition can point at a number, but an animated chart or count-up shows the number itself. This page covers charts, counters and maps.
 
 Numbers and geography are the two subjects where "what data" and "how it moves" are separate decisions. The [Data](/catalog/blocks/data-chart) blocks give you a polished chart or map you feed values into; the count-up [showcase](/catalog/blocks/apple-money-count) blocks handle the odometer-and-flourish moment. Everything here plugs into the [one-shot skeleton](/prompting/overview#the-shape-of-a-strong-prompt) — the data goes in the "copy" slot, the block name in "technique."
 
-### Charts: name the block, or hand-draw
+## Charts: name the block, or hand-draw
 
 There are two ways to get a chart, and the choice is about control:
 
@@ -49,7 +56,16 @@ Feed data inline or as a file. Small series go straight in the prompt; a CSV get
 - **Avoid:** `counts from $0 to $4.2M`
 - **Instead:** `counts up to $4.2M`
 
-### Count-up stats
+## Animate a D3 chart
+
+Already have a D3 chart? Keep D3 for the drawing (scales, axes, paths and map projections) and let the HyperFrames
+timeline move it. The catalog's map blocks work this way: [`us-map-bubble`](/catalog/blocks/us-map-bubble) draws
+with a D3 projection and animates the bubbles on the timeline. Hand your agent the chart code or its data:
+
+> 10-second 1920x1080 video from my D3 bar chart in `chart.js` and `data.csv`. Keep the D3 scales and axes, grow the
+> bars in one by one, then count the top value up. No audio.
+
+## Count-up stats
 
 For a single hero number, [`apple-money-count`](/catalog/blocks/apple-money-count) is the Apple-style finance counter — it rolls from $0, flashes green, and bursts money icons with sound. Name it when you want that exact flourish; hand-draw when you want a bare number in your own type.
 
@@ -62,7 +78,7 @@ For a single hero number, [`apple-money-count`](/catalog/blocks/apple-money-coun
 />
 *Rendered from the prompt above, unedited.*
 
-### Maps: match the ask to the map
+## Maps: match the ask to the map
 
 Each map block answers a different geographic question. Say what the map is *for* and name the matching block:
 
@@ -98,7 +114,7 @@ The US map encodings combine — asking to "shade states *and* draw flows betwee
 - **Avoid:** `a map of Spain's regions` (leaves the projection and geography to chance)
 - **Instead:** `use the spain-map registry block`
 
-### Routes and flights
+## Routes and flights
 
 For a point-to-point journey — a route drawing across a map with a landing beat — [`nyc-paris-flight`](/catalog/blocks/nyc-paris-flight) is the Apple-style flight animation: a plane flies New York → Paris with a marker circle, landing pop, and sound effects. Use it as the base and re-point the endpoints in your prompt.
 
@@ -115,7 +131,7 @@ For a point-to-point journey — a route drawing across a map with a landing bea
 - **Avoid:** `draw a line from NYC to Paris` (ambiguous between arc-only and full flight)
 - **Instead:** `a plane flies the route with a landing pop` → `nyc-paris-flight`
 
-### Where to go next
+## Where to go next
 
 - [Anatomy of a one-shot prompt](/prompting/overview#the-shape-of-a-strong-prompt) — the skeleton, and why odometers need fixed digit columns.
 - [Copy-paste examples](/prompting/examples) — bar-chart race and stat-tile prompts to adapt.

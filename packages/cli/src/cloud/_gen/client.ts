@@ -511,12 +511,14 @@ export class HyperframesCloudClient {
 
   async createSpeechV3(args: {
     body: CreateSpeechV3Request;
+    idempotencyKey?: string;
     signal?: AbortSignal;
   }): Promise<CreateSpeechV3ResponseData> {
     return await this.request<CreateSpeechV3ResponseData>({
       method: "POST",
       path: "/v3/voices/speech",
       body: args.body,
+      idempotencyKey: args.idempotencyKey,
       signal: args.signal,
     });
   }

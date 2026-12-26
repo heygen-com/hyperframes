@@ -10,6 +10,7 @@ import {
   readdirSync,
   statSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { StudioApiAdapter, RenderJobState } from "../types.js";
 import { VALID_CANVAS_RESOLUTIONS, type CanvasResolution } from "@hyperframes/parsers";
@@ -28,7 +29,10 @@ import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variable
 import { parseEncoderOptions, type EncoderOptionsBody } from "../helpers/encoderOptions.js";
 import { parseRenderRange } from "../helpers/renderRange.js";
 import { parseSingleByteRange } from "../helpers/mediaRange.js";
+import { serveWhileOpen } from "../helpers/servedFiles.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
+
+const unseenByOtherApps = () => randomBytes(3).toString("hex");
 
 const VALID_RESOLUTIONS = new Set<string>(VALID_CANVAS_RESOLUTIONS);
 const RENDER_MIME: Record<string, string> = {
@@ -52,7 +56,7 @@ function resolveRenderArtifacts(directories: readonly string[], jobId: string): 
 }
 
 function fileWebStream(filePath: string, range?: { start: number; end: number }): ReadableStream {
-  return responseBody(createReadStream(filePath, range));
+  return responseBody(serveWhileOpen(filePath, createReadStream(filePath, range)));
 }
 
 function contentDispositionHeader(disposition: "inline" | "attachment", filename: string): string {
@@ -200,7 +204,7 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     mkdirWithinProject(project.dir, rendersDir);
     const ext = FORMAT_EXT[format] ?? ".mp4";
     const jobId = nextFreeRenderJobId(
-      `${project.id}_${formatRenderOutputTimestamp(new Date())}`,
+      `${project.id}_${formatRenderOutputTimestamp(new Date())}-${unseenByOtherApps()}`,
       ext,
       rendersDir,
     );

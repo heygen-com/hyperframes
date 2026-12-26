@@ -450,45 +450,43 @@ const VOID_ELEMENTS = new Set([
   "wbr",
 ]);
 
-const literalCloseTag = (name: string) => new RegExp(`</${escapeRegExp(name)}>`, "gi");
+type TimedWrapper = { name: string; id?: string; start: string; duration: string | null };
 
-function innermostTimedWrapper(
-  source: string,
-  tags: OpenTag[],
-  media: OpenTag,
-): { name: string; id?: string; start: string; duration: string | null } | null {
-  let found: ReturnType<typeof innermostTimedWrapper> = null;
-  for (const parent of tags) {
-    if (parent.index >= media.index) break;
-    if (parent.name === "video" || parent.name === "audio" || VOID_ELEMENTS.has(parent.name))
-      continue;
-    // The composition root uses data-start as a playback anchor, not as a clip timer
-    if (readDecodedAttr(parent.raw, "data-composition-id")) continue;
-    const start = readAttr(parent.raw, "data-start");
-    if (!start) continue;
-    const events: Array<[at: number, delta: 1 | -1]> = [
-      ...tags
-        .filter((t) => t.name === parent.name && t.index > parent.index && t.index < media.index)
-        .map((t): [number, 1] => [t.index, 1]),
-      ...[
-        ...source.substring(parent.index, media.index).matchAll(literalCloseTag(parent.name)),
-      ].map((m): [number, -1] => [parent.index + m.index, -1]),
-    ];
-    let depth = 1;
-    for (const [, delta] of events.sort((x, y) => x[0] - y[0])) {
-      depth += delta;
-      if (depth === 0) break;
+function timedWrapper(tag: OpenTag): TimedWrapper | null {
+  if (tag.name === "video" || tag.name === "audio" || VOID_ELEMENTS.has(tag.name)) return null;
+  // The composition root uses data-start as a playback anchor, not as a clip timer
+  if (readDecodedAttr(tag.raw, "data-composition-id")) return null;
+  const start = readAttr(tag.raw, "data-start");
+  if (!start) return null;
+  return {
+    name: tag.name,
+    id: readAttr(tag.raw, "id") || undefined,
+    start,
+    duration: readAttr(tag.raw, "data-duration"),
+  };
+}
+
+function timedWrappersOfVideos(source: string, tags: OpenTag[]): Map<OpenTag, TimedWrapper> {
+  const wrappers = new Map<OpenTag, TimedWrapper>();
+  if (!tags.some((tag) => tag.name === "video")) return wrappers;
+  const openByName = new Map<string, OpenTag[]>();
+  const openTimed = new Map<OpenTag, TimedWrapper>();
+  const closes = [...source.matchAll(/<\/([^\t\n\f\r />]+)>/g)];
+  let nextClose = 0;
+  for (const tag of tags) {
+    for (; nextClose < closes.length && closes[nextClose]!.index < tag.index; nextClose += 1) {
+      const closed = openByName.get(closes[nextClose]![1]!.toLowerCase())?.pop();
+      if (closed) openTimed.delete(closed);
     }
-    if (depth > 0) {
-      found = {
-        name: parent.name,
-        id: readAttr(parent.raw, "id") || undefined,
-        start,
-        duration: readAttr(parent.raw, "data-duration"),
-      };
-    }
+    const innermost = tag.name === "video" ? [...openTimed.values()].at(-1) : undefined;
+    if (innermost) wrappers.set(tag, innermost);
+    const open = openByName.get(tag.name);
+    if (open) open.push(tag);
+    else openByName.set(tag.name, [tag]);
+    const timed = timedWrapper(tag);
+    if (timed) openTimed.set(tag, timed);
   }
-  return found;
+  return wrappers;
 }
 
 export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
@@ -643,10 +641,11 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // video_nested_in_timed_element
   ({ source, tags }) => {
     const findings: HyperframeLintFinding[] = [];
+    const wrappers = timedWrappersOfVideos(source, tags);
     for (const tag of tags) {
       if (tag.name !== "video") continue;
       if (!readAttr(tag.raw, "data-start")) continue;
-      const parent = innermostTimedWrapper(source, tags, tag);
+      const parent = wrappers.get(tag);
       if (!parent) continue;
       findings.push({
         code: "video_nested_in_timed_element",
@@ -739,13 +738,14 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // media_missing_data_start + media_missing_id + media_missing_src + media_preload_none
   ({ source, tags }) => {
     const findings: HyperframeLintFinding[] = [];
+    const wrappers = timedWrappersOfVideos(source, tags);
     for (const tag of tags) {
       if (tag.name !== "video" && tag.name !== "audio") continue;
       const hasDataStart = readAttr(tag.raw, "data-start");
       const hasId = readAttr(tag.raw, "id");
       const hasSrc = mediaHasResolvableSrc(tag, tags);
       if (hasSrc && !hasDataStart) {
-        const wrapper = tag.name === "video" ? innermostTimedWrapper(source, tags, tag) : null;
+        const wrapper = wrappers.get(tag);
         findings.push({
           code: "media_missing_data_start",
           severity: "error",

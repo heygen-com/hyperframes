@@ -25,7 +25,13 @@ afterEach(() => {
 async function launchArgs(motionBlur?: { samplesPerFrame: number }): Promise<string[]> {
   const dir = mkdtempSync(join(tmpdir(), "hf-motion-blur-mode-"));
   dirs.push(dir);
-  const options = { width: 64, height: 36, fps: { num: 30, den: 1 }, format: "png" as const };
+  const options = {
+    width: 64,
+    height: 36,
+    fps: { num: 30, den: 1 },
+    format: "png" as const,
+    requiresWebGpu: false,
+  };
   await expect(
     createCaptureSession("http://localhost:0", dir, { ...options, motionBlur }, null, {
       windowsBeginFrame: true,
