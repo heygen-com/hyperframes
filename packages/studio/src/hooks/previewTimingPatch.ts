@@ -155,11 +155,14 @@ function consumeFrameRemovedHandles(
   return true;
 }
 
+export const keepLength: typeof syncContentDuration = () => Promise.resolve();
+
 export function removeIframeTimelineElements(
   given: HTMLIFrameElement | null,
   elements: TimelineElement[],
   activeCompositionPath: string | null = null,
   selectedElements: ReadonlyMap<TimelineElement, Element> = new Map(),
+  syncLength = syncContentDuration,
 ): void {
   const iframe = given && shownPreviewFrame(given);
   if (given && iframe && previewFrameOpaque(iframe)) {
@@ -169,13 +172,13 @@ export function removeIframeTimelineElements(
     });
     const known = handles.length > 0 && handles.every((handle) => handle !== undefined);
     if (known && consumeFrameRemovedHandles(iframe, handles)) {
-      inOrder(iframe, () =>
-        readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc)),
-      );
+      inOrder(iframe, () => readPreviewDocumentCopy(iframe, (doc) => syncLength(iframe, doc)));
       return;
     }
     if (writesWaiting(iframe) || !known) {
-      inOrder(iframe, () => removeSealedElements(iframe, elements, activeCompositionPath));
+      inOrder(iframe, () =>
+        removeSealedElements(iframe, elements, activeCompositionPath, syncLength),
+      );
       return;
     }
     const sameLoad = samePreviewLoad(iframe);
@@ -184,8 +187,8 @@ export function removeIframeTimelineElements(
       const answer = await removed;
       const allRemoved = answer?.removed === handles.length;
       if (!allRemoved || !sameLoad() || shownPreviewFrame(given) !== iframe)
-        return removeSealedElements(given, elements, activeCompositionPath, true);
-      await readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc));
+        return removeSealedElements(given, elements, activeCompositionPath, syncLength, true);
+      await readPreviewDocumentCopy(iframe, (doc) => syncLength(iframe, doc));
     });
     return;
   }
@@ -196,13 +199,14 @@ export function removeIframeTimelineElements(
     el.remove();
     removed = true;
   }
-  if (removed) void syncContentDuration(iframe, iframe?.contentDocument ?? null);
+  if (removed) void syncLength(iframe, iframe?.contentDocument ?? null);
 }
 
 async function removeSealedElements(
   given: HTMLIFrameElement,
   elements: TimelineElement[],
   activeCompositionPath: string | null,
+  syncLength: typeof syncContentDuration,
   retried = false,
 ): Promise<void> {
   const iframe = shownPreviewFrame(given);
@@ -211,11 +215,11 @@ async function removeSealedElements(
     elements.map((element) => findSealedTimelineElement(iframe, element, activeCompositionPath)),
   );
   if (!retried && (!sameLoad() || shownPreviewFrame(given) !== iframe))
-    return removeSealedElements(given, elements, activeCompositionPath, true);
+    return removeSealedElements(given, elements, activeCompositionPath, syncLength, true);
   const handles = found.flatMap((element) => (element ? [element.handle] : []));
   if (!handles.length) return;
   await previewRequest(iframe, "remove-elements", { handles });
-  await readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc));
+  await readPreviewDocumentCopy(iframe, (doc) => syncLength(iframe, doc));
 }
 
 function patchIframeRootDuration(iframe: HTMLIFrameElement | null, contentEnd: number): void {

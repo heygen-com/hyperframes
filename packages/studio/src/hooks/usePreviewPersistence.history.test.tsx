@@ -74,6 +74,7 @@ describe("undo of an edit that added a clip", () => {
   async function undo(
     files: Record<string, { previous: string; restored: string }>,
     clips: TimelineElement[],
+    selected = ["index.html#tag-2"],
   ) {
     const doc = document.implementation.createHTMLDocument("");
     doc.body.innerHTML = page(tag, copy);
@@ -83,7 +84,11 @@ describe("undo of an edit that added a clip", () => {
     }) as unknown as HTMLIFrameElement;
     usePlayerStore.getState().setElements(clips);
     usePlayerStore.getState().setSelectedElementId("index.html#tag-2");
-    const reloadPreview = vi.fn();
+    usePlayerStore.getState().setSelectedElementIds(new Set(selected));
+    const atReload: string[][] = [];
+    const reloadPreview = vi.fn(() => {
+      atReload.push(usePlayerStore.getState().elements.map(({ id }) => id));
+    });
     let hook: ReturnType<typeof usePreviewPersistence> | null = null;
     function Harness() {
       hook = usePreviewPersistence({
@@ -105,13 +110,17 @@ describe("undo of an edit that added a clip", () => {
       selectedElementId,
       doc,
       reloads: reloadPreview.mock.calls.length,
+      atReload,
     };
   }
 
   it("takes that clip out of the timeline, the selection and the picture before the preview reloads", async () => {
     const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
-    const { shown, selectedElementId, doc } = await undo(files, [clip("tag"), clip("tag-2")]);
-    expect(shown).toEqual(["tag"]);
+    const { shown, selectedElementId, doc, atReload } = await undo(files, [
+      clip("tag"),
+      clip("tag-2"),
+    ]);
+    expect([shown, atReload]).toEqual([["tag"], [["tag"]]]);
     expect(selectedElementId).toBeNull();
     expect([doc.getElementById("tag"), doc.getElementById("tag-2")]).toEqual([
       expect.anything(),
@@ -182,6 +191,52 @@ describe("undo of an edit that added a clip", () => {
     stop();
     expect(deselected).toEqual([["tag", "tag-2"]]);
     expect(usePlayerStore.getState().duration).toBe(30);
+  });
+
+  it("takes out only the copy on a page where some clips have no data-hf-id", async () => {
+    const [a, b] = ["A", "B"].map((text) => `<p class="clip">${text}</p>`);
+    const restored = page(tag.replace("<p ", '<p data-hf-id="hf-t" '), a!, b!);
+    const saved = ensureHfIds(restored);
+    const previous = saved.replace(
+      /<\/div>$/,
+      `${copy.replace("<p ", '<p data-hf-id="hf-c" ')}</div>`,
+    );
+    const unnamed = [...saved.matchAll(/data-hf-id="([^"]+)"[^>]*>[AB]</g)].map(([, id]) => id!);
+    const files = { "index.html": { previous, restored } };
+    const { shown } = await undo(files, [
+      clip("tag", { hfId: "hf-t" }),
+      ...unnamed.map((hfId) => clip(hfId, { domId: undefined, hfId })),
+      clip("tag-2", { hfId: "hf-c" }),
+    ]);
+    expect(unnamed).toHaveLength(2);
+    expect(shown).toEqual(["tag", ...unnamed]);
+  });
+
+  it("takes out the clips inside a copied box, whose ids are the original's", async () => {
+    const box = (id: string) =>
+      `<div id="${id}" data-hf-id="hf-${id}"><p id="title" data-hf-id="hf-${id}-title"></p></div>`;
+    const files = {
+      "index.html": { previous: page(box("box"), box("box-2")), restored: page(box("box")) },
+    };
+    const row = (id: string, hfId: string) => clip(id, { key: hfId, hfId });
+    const { shown } = await undo(files, [
+      row("box", "hf-box"),
+      row("title", "hf-box-title"),
+      row("box-2", "hf-box-2"),
+      row("title", "hf-box-2-title"),
+    ]);
+    expect(shown).toEqual(["box", "title"]);
+  });
+
+  it("never empties the selection when a clip selected with the copy stays", async () => {
+    const sizes: number[] = [];
+    const stop = usePlayerStore.subscribe((now) => sizes.push(now.selectedElementIds.size));
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    const both = ["index.html#tag", "index.html#tag-2"];
+    const { selectedElementId } = await undo(files, [clip("tag"), clip("tag-2")], both);
+    stop();
+    expect(selectedElementId).toBe("index.html#tag");
+    expect(sizes.slice(sizes.indexOf(2))).not.toContain(0);
   });
 });
 
