@@ -87,8 +87,6 @@ function eachElement(nodes: ParentNode, visit: (el: Element) => void): void {
   }
 }
 
-// Tag positions live only in this inert parse. The browser resolves omitted end
-// tags, and callers can still splice the original source without serializing it.
 export function clipSiblings(
   source: string,
   tags: SourceTag[],
