@@ -29,6 +29,7 @@ import { loadProducer } from "../utils/producer.js";
 import { redactHome } from "./doctor.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { resolveProject } from "../utils/project.js";
+import { sameFile } from "../utils/sameFile.js";
 
 export const examples: Example[] = [
   ["See what this project left on disk, remove nothing", "hyperframes clean --dry-run"],
@@ -243,12 +244,11 @@ function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void
 }
 
 function sweepExtractCacheWindowsKeptUpTo01074(sweep: Sweep, temp: string): void {
+  if (process.platform !== "win32") return;
   const dir = defaultExtractCacheDir(temp);
-  const isRealFolder = lstatSync(dir, { throwIfNoEntry: false })?.isDirectory();
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
   const current = resolveExtractCacheDir().dir;
-  const isAlreadySwept = current !== undefined && realDir(current) === realDir(dir);
-  if (process.platform === "win32" && isRealFolder && !isAlreadySwept)
-    sweepExtractCache(sweep, dir);
+  if (!current || !sameFile(current, dir)) sweepExtractCache(sweep, dir);
 }
 
 /** What HyperFrames left in the project, or machine-wide with `global`, that nothing running uses. */
