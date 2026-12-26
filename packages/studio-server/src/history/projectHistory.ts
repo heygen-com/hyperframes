@@ -1,7 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { type Stats, existsSync, statSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  type BigIntStats,
+  type Stats,
+  existsSync,
+  statSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { fileContentVersion, hashOfVersion, onFileOverwritten } from "../helpers/fileVersion.js";
@@ -14,7 +23,14 @@ import {
   listProjectFilesAtAsync,
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
-import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
+import {
+  hashFile,
+  hashPrefix,
+  openBlobStore,
+  readBlob,
+  SETTLE_MS,
+  type BlobStore,
+} from "./blobStore.js";
 import {
   LEFT_FILE,
   comparedWithNote,
@@ -397,11 +413,32 @@ function withoutHiddenPaths(log: HistoryLog, ignores?: (path: string) => boolean
   return log;
 }
 
-const hashIfPresent = (path: string) =>
-  hashFile(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+type PendingImport = { file: BigIntStats; prefix: string | null; owner?: string };
+
+async function continuesImport(
+  path: string,
+  pending: PendingImport,
+  now: BigIntStats | null,
+): Promise<boolean> {
+  const first = pending.file;
+  if (!now) return false;
+  if (now.size > first.size) {
+    // An in-place replacement can grow too. Check every byte that preceded the window.
+    return (
+      compareFiles(first, now) === "same" &&
+      pending.prefix !== null &&
+      (await hashPrefix(path, first.size).catch(nullIfMissing)) === pending.prefix
+    );
+  }
+  return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
+}
+
+function nullIfMissing(error: NodeJS.ErrnoException): null {
+  if (error.code === "ENOENT") return null;
+  throw error;
+}
+
+const hashIfPresent = (path: string) => hashFile(path).catch(nullIfMissing);
 
 function dropKeptOutside(entry: HistoryEntry, ignores?: (path: string) => boolean): boolean {
   const kept = Object.entries(entry.keptInPlace ?? {});
@@ -572,7 +609,7 @@ class Engine {
   );
   windows: Group[] = [];
   changingMedia = new Set<string>();
-  predatesWindow = new Set<string>();
+  predatesWindow = new Map<string, PendingImport>();
   owed: HistoryEntry[] = [];
   refused: { error: unknown } | null = null;
   outside: Group | null = null;
@@ -1650,7 +1687,7 @@ class Engine {
   }
 
   forgetMissingMedia(gone: (path: string) => boolean): void {
-    for (const path of this.predatesWindow) {
+    for (const path of this.predatesWindow.keys()) {
       if (gone(path)) this.predatesWindow.delete(path);
     }
   }
@@ -1713,6 +1750,23 @@ class Engine {
     });
   }
 
+  async windowForWrite(path: string, after: string | null) {
+    const pending = this.predatesWindow.get(path);
+    this.predatesWindow.delete(path);
+    const stillPending =
+      pending &&
+      after &&
+      !this.overwritten.get(path)?.has(after) &&
+      (await continuesImport(
+        join(this.dir, path),
+        pending,
+        await stat(join(this.dir, path), { bigint: true }).catch(nullIfMissing),
+      ));
+    return stillPending
+      ? this.windows.find((open) => open.id === pending.owner)
+      : this.windows.at(-1);
+  }
+
   async record(
     path: string,
     before: string | null,
@@ -1722,11 +1776,7 @@ class Engine {
     const endedBeforeThisWrite = this.windows.filter((open) => !takesWrite(open, when));
     if (endedBeforeThisWrite.length) await this.commitOutside();
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
-    const window = this.windows.at(-1);
-    if (this.predatesWindow.delete(path)) {
-      addChange(this.outsideGroup(), path, before, after);
-      return;
-    }
+    const window = await this.windowForWrite(path, after);
     if (window) this.touch(window, when);
     if (window) await this.filePendingUnder(path, window);
     addChange(window ?? this.outsideGroup(), path, before, after);
@@ -2486,6 +2536,22 @@ class Engine {
     });
   }
 
+  async rememberPendingImports() {
+    // A deferred read belongs to the writer before this window only while the same file remains.
+    for (const path of this.changingMedia) {
+      const abs = join(this.dir, path);
+      const file = await stat(abs, { bigint: true }).catch(nullIfMissing);
+      if (!file) continue;
+      const earlier = this.predatesWindow.get(path);
+      const owner =
+        earlier && (await continuesImport(abs, earlier, file))
+          ? earlier.owner
+          : this.windows.at(-1)?.id;
+      const prefix = await hashPrefix(abs, file.size).catch(nullIfMissing);
+      this.predatesWindow.set(path, { file, prefix, owner });
+    }
+  }
+
   beginWindow(
     who: HistoryWho,
     label: string,
@@ -2507,7 +2573,7 @@ class Engine {
       }
       this.throwRefused(); // its caller could never close it
       const window = { ...this.newGroup(who, label), idleMs };
-      for (const path of this.changingMedia) this.predatesWindow.add(path);
+      await this.rememberPendingImports();
       this.windows.push(window);
       this.touch(window, { at: this.now() });
       const close = () => this.queue(() => this.sweepAndEnd(window));

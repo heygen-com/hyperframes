@@ -110,6 +110,15 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
   return hash.digest("hex");
 }
 
+/** Bound the read even when the import is still growing. */
+export async function hashPrefix(path: string, size: bigint): Promise<string | null> {
+  if (size === 0n) return null;
+  const hash = createHash("sha256");
+  const stream = createReadStream(path, { end: Number(size) - 1 });
+  for await (const chunk of stream) hash.update(chunk);
+  return BigInt(stream.bytesRead) === size ? hash.digest("hex") : null;
+}
+
 const STRETCH_BYTES = 8 * 1024 ** 2;
 
 async function sameFileAt(path: string, first: BigIntStats): Promise<boolean> {
@@ -128,6 +137,7 @@ export async function hashInStretches(
     if (!(await sameFileAt(path, first))) return null;
     const stretch = createReadStream(path, { start, end: start + STRETCH_BYTES - 1 });
     for await (const chunk of stretch) hash.update(chunk);
+    if (stretch.bytesRead !== Math.min(STRETCH_BYTES, Number(first.size) - start)) return null;
   }
   return (await sameFileAt(path, first)) ? hash.digest("hex") : null;
 }

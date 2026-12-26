@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { hashInStretches } from "./blobStore";
 import { createHistoryHarness, agent, you } from "./__fixtures__/projectHistoryHarness";
 
 const shortRead = vi.hoisted(() => ({ once: false }));
@@ -193,31 +194,108 @@ it("keeps a deferred outside video out of a title undo and its redo", async () =
   expect(has("live.mp4")).toBe(true);
 });
 
-it("keeps a later edit when an earlier write settles back to the original bytes", async () => {
+it.each([
+  [true, "edited"],
+  [false, "edited"],
+  [false, "a much longer different video"],
+] as const)(
+  "keeps a later edit after a moving file (checkpoint: %s)",
+  async (checkpoint, edited) => {
+    let swap: (() => void) | undefined;
+    const { history, projectDir, write } = await project(
+      { "take.mp4": "original" },
+      { onHashProgress: () => swap?.() },
+    );
+    let generation = 0;
+    write("take.mp4", "outside");
+    swap = () => {
+      const next = join(projectDir, ".swap");
+      writeFileSync(next, "outside" + ++generation);
+      renameSync(next, join(projectDir, "take.mp4"));
+    };
+    const step = await history.beginWindow(agent, "Edit");
+    swap = undefined;
+    expect(generation).toBeGreaterThan(0);
+    write("take.mp4", checkpoint ? "original" : "outside-final");
+    if (checkpoint) await history.checkpoint();
+    write("take.mp4", edited);
+    const entry = await step.close();
+    expect(entry?.files).toEqual([
+      {
+        path: "take.mp4",
+        before: digest(Buffer.from("original")),
+        after: digest(Buffer.from(edited)),
+      },
+    ]);
+  },
+);
+
+it.each([false, true])(
+  "keeps an import with its first window (still appending: %s)",
+  async (grows) => {
+    let swap: (() => void) | undefined;
+    const { history, projectDir } = await project({}, { onHashProgress: () => swap?.() });
+    const first = await history.beginWindow(agent, "Import");
+    let generation = 0;
+    swap = () => {
+      const next = join(projectDir, ".swap");
+      writeFileSync(next, "import" + ++generation);
+      renameSync(next, join(projectDir, "take.mp4"));
+    };
+    swap();
+    await history.checkpoint();
+    const second = await history.beginWindow(you, "Title");
+    if (grows) appendFileSync(join(projectDir, "take.mp4"), "chunk");
+    swap = undefined;
+    expect((await first.close())?.files.map((file) => file.path)).toEqual(["take.mp4"]);
+    expect(await second.close()).toBeNull();
+  },
+);
+
+it("rejects an incomplete stretch even if the file size is unchanged", async () => {
+  const { projectDir, write } = await project({});
+  write("short.mp4", Buffer.alloc(128 * 1024));
+  shortRead.once = true;
+  expect(await hashInStretches(join(projectDir, "short.mp4"), async () => {})).toBeNull();
+});
+
+it("keeps a longer replacement that changes only one byte of the old video", async () => {
   let swap: (() => void) | undefined;
-  const { history, projectDir, write } = await project(
-    { "take.mp4": "original" },
-    { onHashProgress: () => swap?.() },
-  );
-  let generation = 0;
-  write("take.mp4", "outside");
+  const { history, projectDir, write } = await project({}, { onHashProgress: () => swap?.() });
+  const bytes = Buffer.alloc(2 * 1024 * 1024);
   swap = () => {
     const next = join(projectDir, ".swap");
-    writeFileSync(next, "outside" + ++generation);
+    writeFileSync(next, bytes);
     renameSync(next, join(projectDir, "take.mp4"));
   };
-  const step = await history.beginWindow(agent, "Edit");
+  swap();
+  const edit = await history.beginWindow(agent, "Edit");
   swap = undefined;
-  expect(generation).toBeGreaterThan(0);
-  write("take.mp4", "original");
-  await history.checkpoint();
-  write("take.mp4", "edited");
-  const entry = await step.close();
-  expect(entry?.files).toEqual([
+  bytes[98304] = 1;
+  write("take.mp4", Buffer.concat([bytes, Buffer.from("more")]));
+  expect((await edit.close())?.files.map((file) => file.path)).toEqual(["take.mp4"]);
+});
+
+it("checks the bytes added between two later windows before assigning an edit", async () => {
+  let append = false;
+  const { history, projectDir, write } = await project(
+    {},
     {
-      path: "take.mp4",
-      before: digest(Buffer.from("original")),
-      after: digest(Buffer.from("edited")),
+      onHashProgress: () => {
+        if (append) appendFileSync(join(projectDir, "take.mp4"), "a");
+      },
     },
-  ]);
+  );
+  const first = await history.beginWindow(agent, "Import");
+  write("take.mp4", "import");
+  append = true;
+  const second = await history.beginWindow(you, "Title");
+  const original = readFileSync(join(projectDir, "take.mp4"));
+  appendFileSync(join(projectDir, "take.mp4"), "more");
+  const third = await history.beginWindow(agent, "Edit");
+  append = false;
+  write("take.mp4", Buffer.concat([original, Buffer.from("changed")]));
+  expect((await third.close())?.files.map((file) => file.path)).toEqual(["take.mp4"]);
+  await second.close();
+  await first.close();
 });
