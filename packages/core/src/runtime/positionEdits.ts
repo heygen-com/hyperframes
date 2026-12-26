@@ -11,17 +11,9 @@
  * independent CSS `translate` longhand, so it composes additively with any
  * position the composition itself produces (GSAP tweens, `tl.set`, CSS).
  *
- * Why `translate` and why after timeline bind: GSAP folds a `translate` that
- * is present when it FIRST parses an element into its cached transform (and
- * an absolute tween then discards it on the animated axis — the per-axis loss
- * bug). A `translate` set AFTER that parse is never read, cleared, or baked
- * by GSAP 3.x on subsequent seeks, so a single application at bind time holds
- * for the whole timeline. Before the first apply, the element's transform
- * parse is primed (gsap.getProperty) so tweens and positioned set()s that
- * first RENDER later reuse the cache instead of folding the edit. Known
- * limitation: if GSAP itself loads only after the apply ran, a later tween's
- * first parse still folds the edit (the fold guard then skips re-apply and
- * emits position_edit_fold_skipped instead of double-applying).
+ * GSAP can fold a move into its transform cache or clear it when a tween
+ * first draws. Prime the cache before applying a move, and keep that move
+ * out of the first draw of each tween that targets the element.
  */
 
 import { emitAnalyticsEvent } from "./analytics";
@@ -29,6 +21,7 @@ import { isStylableElement, type StylableElement } from "./domRealm";
 
 export const EDIT_BASE_X_ATTR = "data-hf-edit-base-x";
 export const EDIT_BASE_Y_ATTR = "data-hf-edit-base-y";
+export const EDIT_SUSPENDED_ATTR = "data-hf-position-edits-suspended";
 export const EDIT_ORIGINAL_TRANSLATE_ATTR = "data-hf-edit-original-translate";
 
 const num = (value: string | null): number => {
@@ -115,6 +108,25 @@ export const readCurrentTranslate = (el: StylableElement): string => {
  */
 const lastAppliedTranslate = new WeakMap<StylableElement, string>();
 
+/** Keep an already applied move out of a scene's first transform parse and style reset. */
+export function suspendPositionEdits(targets: Iterable<Element>): () => void {
+  const suspended: StylableElement[] = [];
+  for (const el of targets) {
+    if (
+      !isStylableElement(el) ||
+      !lastAppliedTranslate.has(el) ||
+      lastAppliedTranslate.get(el) !== el.style.getPropertyValue("translate")
+    )
+      continue;
+    el.style.translate = "none";
+    forgetPositionEdit(el);
+    suspended.push(el);
+  }
+  return () => {
+    for (const el of suspended) applyPositionEditToElement(el);
+  };
+}
+
 /** For an element whose inline style was reset: its next application runs as the first did. */
 export function forgetPositionEdit(el: StylableElement): void {
   lastAppliedTranslate.delete(el);
@@ -200,6 +212,8 @@ export function applyPositionEdits(doc: Document, opts?: { force?: boolean }): n
   for (let i = 0; i < marked.length; i++) {
     const el = marked[i];
     if (el === undefined || !isStylableElement(el)) continue;
+    // Both the runtime and the injected render script can seek while scene scripts await fonts.
+    if (el.closest(`[${EDIT_SUSPENDED_ATTR}]`)) continue;
     applyPositionEditToElement(el, opts);
     applied += 1;
   }
@@ -262,7 +276,6 @@ export function installPositionEditsSeekReapply(win: Window & typeof globalThis)
       const current = (container as Record<string, unknown>)[property];
       if (typeof current === "function") {
         (container as Record<string, unknown>)[property] = wrapFunction(current);
-        reapply();
       }
       return false;
     }
@@ -282,7 +295,6 @@ export function installPositionEditsSeekReapply(win: Window & typeof globalThis)
     observed ??= new Set<string>();
     observed.add(property);
     observedSeekProperties.set(container, observed);
-    reapply();
     return true;
   };
 

@@ -67,8 +67,11 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     /** The modes the segmented stage's first session reports, once it opens. */
     stageModes: undefined as { captureMode: string; launchCaptureMode: string } | undefined,
     failures: [] as unknown[],
-    /** The stage joins its segments instead of ending the test. */
+    /** The stage hands its segments on instead of ending the test. */
     succeeds: false,
+    /** Each write of the film: from the segments or from their join, and whether the segments were still there. */
+    writes: [] as Array<{ from: "segments" | "join"; segmentsThere: boolean }>,
+    writeFails: undefined as ((from: string) => boolean) | undefined,
     held: undefined as ((path: string) => boolean) | undefined,
     resumable: false,
     /** The cache key of the render's first, unforced plan: the only cache `resumable` stands in for. */
@@ -124,8 +127,17 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
   closeCaptureSession: async (session: object) => {
     state.closed.push(session);
   },
-  applyFaststart: async (from: string, to: string) => {
-    copyFileSync(from, to);
+  applyFaststart: async (
+    joined: string,
+    to: string,
+    _signal: unknown,
+    config: { videoInputArgs?: string[] },
+  ) => {
+    const from = config.videoInputArgs ? "segments" : "join";
+    const segment = join(state.attempts.at(-1)!.segmentDir, "segment_00000.mp4");
+    state.writes.push({ from, segmentsThere: existsSync(segment) });
+    if (state.writeFails?.(from)) return { success: false, error: "the write failed" };
+    copyFileSync(from === "segments" ? segment : joined, to);
     return { success: true };
   },
 }));
@@ -292,7 +304,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
     });
     if (state.overlap) await joinWhileAnotherRenderWrites(input.segmentDir, state.overlap);
     const failure = state.failures.shift();
-    if (failure === undefined) return joinOrEnd(input.videoOnlyPath);
+    if (failure === undefined) return handOnOrEnd(input.videoOnlyPath, input.segmentDir);
     // A segment finished before the failing frame, as it would mid-render.
     mkdirSync(input.segmentDir, { recursive: true });
     const path = join(input.segmentDir, "segment_00000.mp4");
@@ -316,11 +328,15 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
   },
 }));
 
-function joinOrEnd(videoOnlyPath: string) {
+function handOnOrEnd(videoOnlyPath: string, segmentDir: string) {
   if (!state.succeeds) throw new Error(RETRY_REACHED);
-  writeFileSync(videoOnlyPath, "joined segments");
+  mkdirSync(segmentDir, { recursive: true });
+  const segment = join(segmentDir, "segment_00000.mp4");
+  writeFileSync(segment, "the segments");
+  const joinSegments = async () => copyFileSync(segment, videoOnlyPath);
   return {
     success: true,
+    unjoined: { segmentPaths: [segment], frames: 1200, join: joinSegments },
     encodeMs: 0,
     videoEncoder: undefined,
     probeSession: null,
@@ -378,6 +394,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   state.held = undefined;
+  state.writes = [];
+  state.writeFails = undefined;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -486,12 +504,47 @@ it("re-captures every segment, including resumed ones, after a drawElement failu
 
 const segmentFolder = (path: string) => /[\\/]run-[^\\/]+$/.test(path);
 
+it("writes the film once, from its segments, and removes them only then", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  await render(false, shared);
+  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("the segments");
+  expect(state.writes).toEqual([{ from: "segments", segmentsThere: true }]);
+  expect(existsSync(state.attempts[0]!.segmentDir)).toBe(false);
+});
+
+it("a failed write from the segments is made from their join, with the segments' room free again", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  state.writeFails = (from) => from === "segments";
+  await render(false, shared);
+  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("the segments");
+  expect(state.writes).toEqual([
+    { from: "segments", segmentsThere: true },
+    { from: "join", segmentsThere: false },
+  ]);
+});
+
+it("keeps the joined video, as before, when both writes fail", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  state.writeFails = () => true;
+  const error = await render(false, shared).then(
+    () => new Error("rendered"),
+    (reason: Error) => reason,
+  );
+  expect(error.message).toContain("the write failed");
+  const kept = /\S*video-only\.mp4/.exec(error.message)?.[0] ?? "no path";
+  expect(readFileSync(kept, "utf8")).toBe("the segments");
+  expect(existsSync(join(shared.root, "output.mp4"))).toBe(false);
+});
+
 it("delivers the film when its segment folder can't be removed after the join", async () => {
   const shared = freshDirs();
   state.succeeds = true;
   state.held = segmentFolder;
   await render(false, shared);
-  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("joined segments");
+  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("the segments");
 });
 
 it("never resumes a failed drawElement attempt's segments, even when they can't be removed", async () => {

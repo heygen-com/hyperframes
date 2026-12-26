@@ -22,7 +22,7 @@ import {
   unpark,
   windowedScenes,
 } from "./sceneWindow";
-import { clipsFirstRenderedIn } from "./firstRenderReveal";
+import { clipsFirstRenderedIn, roundGsapTime } from "./firstRenderReveal";
 import { refreshSvgSelectorAliases } from "../compiler/svgSelectorAliases";
 import { RUNTIME_FILLER } from "./protocol";
 import {
@@ -235,9 +235,13 @@ import {
 } from "../sceneParts";
 import {
   applyPositionEdits,
+  EDIT_BASE_X_ATTR,
+  EDIT_BASE_Y_ATTR,
   EDIT_ORIGINAL_TRANSLATE_ATTR,
+  EDIT_SUSPENDED_ATTR,
   forgetPositionEdit,
   installPositionEditsSeekReapply,
+  suspendPositionEdits,
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
@@ -700,12 +704,6 @@ export function initSandboxRuntimeModular(): void {
       requestId,
     });
   });
-  // SDK moveElement edits must render even when no usable GSAP timeline ever
-  // binds (CSS/WAAPI-animated or fully static compositions) — apply at init.
-  // This runs at DOMContentLoaded, after inline composition scripts have
-  // parsed their tweens, so GSAP (when present) won't fold the translate.
-  // Re-applied on every timeline bind for the rebind/soft-reload paths.
-  applyPositionEdits(document);
   // Declarative variable bindings (data-var-src / data-var-text / --{id} CSS
   // custom props) — values are fixed for the page's lifetime, so applying
   // once at init keeps renders deterministic and seeks safe.
@@ -2438,10 +2436,7 @@ export function initSandboxRuntimeModular(): void {
       const applyFn = (window as unknown as Record<string, unknown>).__hfStudioManualEditsApply;
       if (typeof applyFn === "function") applyFn();
 
-      // SDK moveElement edits (data-hf-edit-base-x/y markers) render as a
-      // CSS translate delta. Must run after the timeline is bound so GSAP has
-      // already parsed the elements — a translate present at first parse gets
-      // folded into the cached transform and lost per-axis on seek.
+      // GSAP can reset inline styles on its first draw. Apply moves after it.
       applyPositionEdits(document);
     }
     if (resolution.diagnostics) {
@@ -5114,8 +5109,14 @@ export function initSandboxRuntimeModular(): void {
   const runSceneScripts = async (hosts: Element[], scripts: Element[]) => {
     const putHidesBack = layOutHiddenHosts(hosts);
     try {
+      // A render seek can write moves while the scene loads. settleChangedScenes restores them.
+      for (const host of hosts) {
+        host.setAttribute(EDIT_SUSPENDED_ATTR, "");
+        suspendPositionEdits([host, ...host.querySelectorAll(`[${EDIT_ORIGINAL_TRANSLATE_ATTR}]`)]);
+      }
       await runSceneScriptsLaidOut(hosts, scripts);
     } finally {
+      for (const host of hosts) host.removeAttribute(EDIT_SUSPENDED_ATTR);
       putHidesBack();
     }
   };
@@ -6296,6 +6297,7 @@ export function initSandboxRuntimeModular(): void {
   installRuntimeErrorDiagnostics();
   bindMediaMetadataListeners();
   runAdapters("discover");
+  let awaitingInlineTimelines = externalCompositionsReady;
   const publishRenderReadyAfterTimelineBinding = (drawn: RuntimeTimelineLike | null) => {
     // A binding that is not settled may nest new children into the same root without drawing them.
     const gsapDrawn = rootBindingSettled() ? drawn : null;
@@ -6305,6 +6307,18 @@ export function initSandboxRuntimeModular(): void {
       clock.setDuration(boundDuration);
     }
     runAdapters("discover", state.currentTime, undefined, gsapDrawn);
+    // A window DOMContentLoaded handler may still register a timeline after the document's
+    // handler. Let that first draw reset inline styles before applying a saved move.
+    if (
+      awaitingInlineTimelines &&
+      window.gsap &&
+      !state.capturedTimeline &&
+      document.querySelector(`[${EDIT_BASE_X_ATTR}], [${EDIT_BASE_Y_ATTR}]`)
+    ) {
+      window.__renderReady = false;
+      return;
+    }
+    applyPositionEdits(document);
     // Loud, specific diagnostic for the #1 "looks fine, ships broken" trap:
     // a root timeline never bound even though timelines ARE registered. Without
     // this the render silently proceeds on the static build-time DOM (frozen at
@@ -6410,12 +6424,10 @@ export function initSandboxRuntimeModular(): void {
   // duration instead of permanently publishing duration=0.
   maybePublishRenderReady();
 
-  // When the bundler inlines compositions, data-composition-src is removed so
-  // loadCompositions() is skipped. But inline scripts registering child
-  // timelines in __timelines haven't executed yet (they run in the browser's next
-  // microtask). Defer a rebinding attempt to catch them.
+  // Inline child scripts can register timelines after the first binding attempt.
   if (externalCompositionsReady) {
     wallSetTimeout(() => {
+      awaitingInlineTimelines = false;
       maybePublishRenderReady();
     }, 0);
   }
@@ -6424,7 +6436,7 @@ export function initSandboxRuntimeModular(): void {
   // Reuse a completed seek only for the exact requested time and captured timeline.
   // Paused players and host ticks can share the frame without suppressing a newer time.
   let lastTransportSeekTime = Number.NaN;
-  let tweensRenderedThrough = { revision: Number.NaN, time: Number.NEGATIVE_INFINITY };
+  const renderedThrough = new WeakMap<object, { revision: number; time: number }>();
   let lastTransportSeekTimeline: RuntimeTimelineLike | null = null;
   let pausedSeekDeferredByManualGesture = false;
   // Set while the transport is parked (see scheduleNextTransportFrame).
@@ -6553,30 +6565,29 @@ export function initSandboxRuntimeModular(): void {
     const ends = timelineDuration != null && timelineDuration > 0 ? timelineDuration : Infinity;
     return Math.max(0, Math.min(ends, sourceTime));
   };
-  const clipsFirstRenderedBy = (root: RuntimeTimelineLike, from: number, to: number) => {
-    const scenes = new Map<object, SceneClock>();
+  // A replaced or remounted timeline starts with no draws, whatever time the film has reached.
+  const firstDrawsAt = (root: RuntimeTimelineLike | null, time: number, revision: number) => {
+    const scenes = new Map<RuntimeTimelineLike, SceneClock>();
     for (const [compositionId, timeline] of sceneTimelines()) {
       const scene = sceneClockOf(compositionId, timeline);
       if (scene) scenes.set(timeline, scene);
     }
-    const hasOwnClock = (nested: object) => scenes.has(nested);
-    // GSAP renders at times rounded like this, so a tween due at 0.3 also runs at 0.2999999999999998.
-    const rounded = (time: number) => Math.round(time * 1e7) / 1e7;
-    const clips = clipsFirstRenderedIn(root, from, to, hasOwnClock);
-    for (const [timeline, scene] of scenes) {
-      const sceneFrom = Number.isFinite(from) ? rounded(sceneTimeAt(scene, from)) : from;
-      const sceneTo = rounded(sceneTimeAt(scene, to));
-      if (!clips || sceneFrom === sceneTo) continue;
-      const own = clipsFirstRenderedIn(
-        timeline as RuntimeTimelineLike,
-        sceneFrom,
-        sceneTo,
-        hasOwnClock,
-      );
-      if (!own) return null;
-      for (const clip of own) clips.add(clip);
-    }
-    return clips;
+    const hasOwnClock = (nested: object) => scenes.has(nested as RuntimeTimelineLike);
+    const targets = new Set<Element>();
+    let clips: Set<Element> | null = new Set();
+    const collect = (timeline: RuntimeTimelineLike, seconds: number) => {
+      const previous = renderedThrough.get(timeline);
+      const from = previous?.revision === revision ? previous.time : Number.NEGATIVE_INFINITY;
+      const to = roundGsapTime(seconds);
+      if (to <= from) return;
+      renderedThrough.set(timeline, { revision, time: to });
+      const found = clipsFirstRenderedIn(timeline, from, to, hasOwnClock, targets);
+      if (!found) clips = null;
+      else for (const clip of found) clips?.add(clip);
+    };
+    if (root) collect(root, time);
+    for (const [timeline, scene] of scenes) collect(timeline, sceneTimeAt(scene, time));
+    return { clips, targets };
   };
   const seekStandaloneRegisteredTimelines = (
     timeSeconds: number,
@@ -6686,22 +6697,17 @@ export function initSandboxRuntimeModular(): void {
   ): () => Animation[] {
     const suppressEvents = opts?.suppressEvents === true;
     const revision = opts?.revision ?? readCompositionTimingRevision();
-    if (revision !== tweensRenderedThrough.revision)
-      tweensRenderedThrough = { revision, time: Number.NEGATIVE_INFINITY };
     styleClipsDueVisibleOnce(t, revision);
     if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
       sceneClocks = new WeakMap();
       sceneClocksRevision = revision;
     }
-    const firstRenders = t > tweensRenderedThrough.time;
-    // Only clips holding a tween that renders for the first time on this seek need their authored style read.
-    const firstRendered =
-      firstRenders && tl ? clipsFirstRenderedBy(tl, tweensRenderedThrough.time, t) : null;
-    // An empty set, or a page with no timeline, means no tween draws for the first time: no page-wide query.
+    const { clips, targets } = firstDrawsAt(tl, t, revision);
+    // Scaled or repeating nested timelines have no simple start range. Include all marked moves then.
+    const moves = clips ? targets : document.querySelectorAll(`[${EDIT_ORIGINAL_TRANSLATE_ATTR}]`);
+    const restoreMoves = suspendPositionEdits(moves);
     const hideClipsAgain =
-      firstRenders && firstRendered?.size !== 0 && (tl || sceneTimelines().length > 0)
-        ? showHiddenClips(firstRendered ? (el) => firstRendered.has(el) : undefined)
-        : null;
+      clips?.size === 0 ? null : showHiddenClips(clips ? (el) => clips.has(el) : undefined);
     // Scenes first, each paused on its own clock, so the root's pass skips them and its later
     // tweens on a shared property land last.
     seekStandaloneRegisteredTimelines(t, revision, opts);
@@ -6739,8 +6745,8 @@ export function initSandboxRuntimeModular(): void {
         swallow("runtime.init.transport.seek", err);
       }
     }
+    restoreMoves();
     hideClipsAgain?.();
-    tweensRenderedThrough.time = Math.max(tweensRenderedThrough.time, t);
     const pageAnimations = pageAnimationsForOnePass();
     for (const adapter of state.deterministicAdapters) {
       if (adapter.name === "gsap" && tl) continue;
