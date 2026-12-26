@@ -61,3 +61,11 @@ Scan a piece you build or review once for concrete gaps (on-screen text with no 
 | Fades, gain, ducking, automation, effects, buses on placed tracks | `references/mixing.md` |
 | Local commands: grade, cutout, loudness, beats | `references/local.md` |
 | Remembered preferences | `references/memory.md` |
+
+### PixelDojo (optional paid provider)
+
+Only use when explicitly selected and generation charges are approved. Set
+`PIXELDOJO_API_KEY` outside the project and use `resolve --provider pixeldojo`
+with `--type image` or `--type video` and `--intent`. Outputs use 16:9.
+P-Video generates five seconds at 720p. The default cascade and local-only
+mode never submit PixelDojo jobs.

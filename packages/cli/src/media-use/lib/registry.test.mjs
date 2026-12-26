@@ -40,9 +40,9 @@ test("heygen provider is first for every type it serves", () => {
   }
 });
 
-test("sanctioned providers only: heygen, Openverse, local mflux/kokoro/ltx, codex, design spec, logo tiers", () => {
+test("provider allowlist: heygen, PixelDojo, Openverse, local mflux/kokoro/ltx, codex, design spec, logo tiers", () => {
   const allowed =
-    /^heygen|^openverse\.audio$|^bundled\.sfx$|^mflux\.local$|^kokoro\.local$|^ltx\.local$|^codex\.image_gen$|^design_spec$|^thesvg$|^github\.avatar$|^favicon\.ddg$|^color_grade\.local$|^cube_lut\.local$/;
+    /^heygen|^pixeldojo\.(image|video)$|^openverse\.audio$|^bundled\.sfx$|^mflux\.local$|^kokoro\.local$|^ltx\.local$|^codex\.image_gen$|^design_spec$|^thesvg$|^github\.avatar$|^favicon\.ddg$|^color_grade\.local$|^cube_lut\.local$/;
   for (const t of listTypes()) {
     for (const p of getProviders(t)) {
       assert.ok(allowed.test(p.name), `${t} lists unsanctioned provider: ${p.name}`);
@@ -74,7 +74,7 @@ test("voice cascade: HeyGen TTS first, Kokoro remains the local fallback", () =>
 });
 
 test("video cascade: HeyGen first, LTX local fallback, generate-only", async () => {
-  assert.deepEqual(providerNamesFor("video"), ["heygen.video", "ltx.local"]);
+  assert.deepEqual(providerNamesFor("video"), ["heygen.video", "ltx.local", "pixeldojo.video"]);
   assert.equal(providerMatches("video", "ltx.local"), true);
 
   const ps = getProviders("video");
@@ -258,4 +258,40 @@ test("--local-only skips every network provider (even free remote ones)", async 
     hit: "local",
   });
   assert.equal(remoteRan, false, "the remote provider must not be called offline");
+});
+
+test("PixelDojo requires explicit selection and honors local-only", async (t) => {
+  const original = process.env.PIXELDOJO_API_KEY;
+  process.env.PIXELDOJO_API_KEY = "fixture";
+  t.after(() => {
+    if (original === undefined) delete process.env.PIXELDOJO_API_KEY;
+    else process.env.PIXELDOJO_API_KEY = original;
+  });
+  let output;
+  const send = t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (options.method === "GET") {
+      assert.equal(url, "https://pixeldojo.ai/api/v1/jobs/job_123");
+      return Response.json({ jobId: "job_123", status: "completed", output });
+    }
+    const video = url.endsWith("/p-video/run");
+    assert.equal(options.redirect, "error");
+    assert.ok(new Headers(options.headers).has("idempotency-key"));
+    output = video
+      ? { video: "https://example.org/a.mp4" }
+      : { images: ["https://example.org/a.jpg"] };
+    return Response.json({ jobId: "job_123", status: "pending" });
+  });
+  for (const type of ["image", "video"]) {
+    const route = getProviders(type).find((p) => p.name === "pixeldojo." + type);
+    assert.ok(route.network && route.paid);
+    assert.equal(await route.generate("Boat", {}), null);
+    assert.equal(
+      await runCapability(type, "generate", "Boat", { provider: "pixeldojo", localOnly: true }),
+      null,
+    );
+    const result = await runCapability(type, "generate", "Boat", { provider: "pixeldojo" });
+    assert.equal(result.metadata.provider, route.name);
+    assert.equal(result.url, "https://example.org/a" + result.ext);
+  }
+  assert.equal(send.mock.callCount(), 4);
 });

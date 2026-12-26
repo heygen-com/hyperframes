@@ -33,6 +33,7 @@ import { imageProvider, iconProvider } from "./image-provider.mjs";
 import { brandProvider } from "./brand-provider.mjs";
 import { thesvgSearch, githubAvatarSearch, faviconSearch } from "./logo-provider.mjs";
 import { heygenTtsGenerate, heygenVideoGenerate } from "./heygen-generate.mjs";
+import { pixelDojoGenerator } from "./pixeldojo-provider.mjs";
 import { ltxVideoGenerate } from "./ltx-video-provider.mjs";
 import { localTtsGenerate } from "./tts-local-provider.mjs";
 import { codexImageGenerate } from "./codex-provider.mjs";
@@ -62,6 +63,7 @@ const REGISTRY = {
     // the fallback when no local model fits.
     A("mflux.local", { generate: mfluxImageGenerate }),
     N("codex.image_gen", { generate: codexImageGenerate }),
+    P("pixeldojo.image", { generate: pixelDojoGenerator("image") }),
   ],
   icon: [N("heygen.asset.search", { search: iconProvider.search })],
   logo: [
@@ -87,6 +89,7 @@ const REGISTRY = {
     // is the local fallback. --local-only skips it.
     P("heygen.video", { generate: heygenVideoGenerate }),
     A("ltx.local", { generate: ltxVideoGenerate }),
+    P("pixeldojo.video", { generate: pixelDojoGenerator("video") }),
   ],
   brand: [
     // Local design spec, not heygen — reads frame.md / design.md tokens.

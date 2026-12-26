@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { PixelDojoError } from "./lib/pixeldojo-client.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync, renameSync, rmSync } from "node:fs";
 import { resolve, join, extname, basename, sep } from "node:path";
@@ -166,6 +167,8 @@ Options:
   --help, -h      Show this help
 
 Charges:
+  --provider pixeldojo explicitly spends PixelDojo credits for one 16:9 image
+  or five seconds of 720p video. Requires PIXELDOJO_API_KEY.
   --type voice signed in to HyperFrames makes HeyGen speech through
   \`media-use generate\` and spends HyperFrames credits, capped by
   .hyperframes/credit-limit.json; --provider kokoro or --local-only stays free.
@@ -584,6 +587,7 @@ async function run() {
     // flow rather than reporting a generic miss (B5).
     const ownFailure =
       providerFailure instanceof BundledSfxAssetsError ||
+      providerFailure instanceof PixelDojoError ||
       providerFailure instanceof FfBinarySettingError;
     const heygen = consumeHeygenRemediation();
     // A HeyGen voice or avatar video that `media-use generate` refused: its reason and fix
