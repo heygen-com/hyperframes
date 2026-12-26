@@ -1,0 +1,38 @@
+{
+  "$schema": "https://hyperframes.heygen.com/schema/registry-item.json",
+  "name": "chapter-relay",
+  "type": "hyperframes:component",
+  "title": "Chapter Relay",
+  "description": "A compact chapter list that shows where a long video is: chapters stagger in once, then the active chapter lifts out with an accent dot while finished ones settle back with a drawn check mark.",
+  "tags": ["chapters", "progress", "outline", "relay", "retention", "demonstrate", "effect"],
+  "jobs": ["demonstrate"],
+  "family": "ui-props",
+  "profile": "holdable",
+  "evidence": "Beat values (0.1s stagger, one accent element at a time, film-corner brackets) reference the chapter-progress-list template in Kanvis Studio's MIT motion templates, https://kanvis-chen.github.io/kanvis-site/motion-templates/. Parameters and pacing only; implementation original.",
+  "syncPoints": [{ "id": "chapter-1-active", "phase": "in", "offset": 1.05 }],
+  "files": [
+    {
+      "path": "chapter-relay.html",
+      "target": "compositions/components/chapter-relay.html",
+      "type": "hyperframes:snippet"
+    }
+  ],
+  "variables": [
+    {
+      "id": "showBrackets",
+      "type": "boolean",
+      "role": "style",
+      "label": "Corner brackets",
+      "description": "Show the four film-corner brackets while the list is on screen.",
+      "default": true
+    },
+    {
+      "id": "showCheckmarks",
+      "type": "boolean",
+      "role": "style",
+      "label": "Check marks",
+      "description": "Mark chapters the narration has passed with a drawn check mark.",
+      "default": true
+    }
+  ]
+}

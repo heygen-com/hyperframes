@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en" data-resolution="landscape">
+  <head>
+    <!--
+      News Card: a printed-press evidence card for finance and news commentary.
+
+      Beat values (card lands in 0.4s, red pen underlines at 1.0s in 0.3s,
+      second card presses in at 1.9s, Ken Burns under everything) reference the
+      news-card-desk template in Kanvis Studio's MIT motion templates:
+      https://kanvis-chen.github.io/kanvis-site/motion-templates/ — parameters
+      and pacing only; the markup, CSS and timeline here are original.
+      Publication name, date and copy are invented placeholders.
+    -->
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <style>
+      :root {
+        /* The red pen is the effect's subject: it reads as an editor's mark on
+           the page, so it is load-bearing colour, not placeholder paint. */
+        --nc-pen: var(--accent, #c53430);
+        --nc-ink: #17181c;
+        --nc-soft: rgba(17, 18, 22, 0.55);
+        --nc-rule: rgba(17, 24, 39, 0.14);
+        --nc-skeleton: rgba(17, 24, 39, 0.18);
+        --nc-desk: #101318;
+        --nc-serif: Georgia, "Times New Roman", serif;
+        --nc-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--nc-desk);
+      }
+
+      #nc-root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: radial-gradient(
+          ellipse at 50% 38%,
+          color-mix(in srgb, #1c2029 82%, var(--nc-desk)),
+          var(--nc-desk) 74%
+        );
+        font-family: var(--nc-serif);
+      }
+
+      .nc-sheet {
+        position: absolute;
+        background: #faf9f6;
+        border-radius: 10px;
+        box-shadow:
+          0 30px 60px rgba(0, 0, 0, 0.34),
+          0 4px 14px rgba(0, 0, 0, 0.22);
+        overflow: hidden;
+      }
+
+      /* EDIT ZONE: the sheet below is a stand-in for the author's own report
+         screenshot or layout. Replace the headline and masthead text; the red
+         underline should keep riding the phrase the narration quotes. */
+      #nc-sheet-a {
+        left: 330px;
+        top: 150px;
+        width: 1180px;
+        padding: 54px 64px 46px;
+        transform: rotate(1.1deg);
+        z-index: 1;
+      }
+
+      #nc-sheet-b {
+        right: 96px;
+        bottom: 84px;
+        width: 620px;
+        padding: 42px 44px 56px;
+        transform: rotate(-1.6deg);
+        z-index: 2;
+      }
+
+      #nc-sheet-b .nc-paper {
+        font-size: 24px;
+      }
+
+      #nc-sheet-b .nc-issue-b {
+        font-size: 14px;
+      }
+
+      .nc-masthead {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 24px;
+        border-bottom: 2px solid #17181c;
+        padding-bottom: 18px;
+      }
+
+      .nc-paper {
+        color: #17181c;
+        font-family: var(--nc-serif);
+        font-size: 34px;
+        font-weight: 700;
+        letter-spacing: 0.045em;
+      }
+
+      .nc-issue {
+        color: #4c4f56;
+        font-family: var(--nc-mono);
+        font-size: 17px;
+        letter-spacing: 0.08em;
+        white-space: nowrap;
+      }
+
+      .nc-headline {
+        margin-top: 34px;
+        color: #14161a;
+        font-family: var(--nc-serif);
+        font-size: 64px;
+        font-weight: 750;
+        line-height: 1.14;
+        letter-spacing: -0.01em;
+      }
+
+      .nc-headline-b {
+        font-size: 44px;
+      }
+
+      /* The underline is a drawn pen stroke, not a static rule: pathLength
+         drives the sweep so it stays seekable. */
+      .nc-underline {
+        position: absolute;
+        left: -6px;
+        bottom: -10px;
+        width: 100%;
+        height: 26px;
+        overflow: visible;
+      }
+
+      .nc-underline path {
+        fill: none;
+        stroke: var(--nc-pen);
+        stroke-width: 7;
+        stroke-linecap: round;
+        stroke-dasharray: 1;
+        stroke-dashoffset: 1;
+      }
+
+      .nc-kw {
+        position: relative;
+        white-space: nowrap;
+      }
+
+      .nc-body {
+        margin-top: 40px;
+        display: grid;
+        gap: 18px;
+      }
+
+      .nc-line {
+        height: 16px;
+        border-radius: 5px;
+        background: color-mix(in srgb, #17181c 18%, transparent);
+      }
+
+      .nc-line-1 {
+        width: 100%;
+      }
+      .nc-line-2 {
+        width: 96%;
+      }
+      .nc-line-3 {
+        width: 88%;
+      }
+      .nc-line-4 {
+        width: 64%;
+      }
+
+      .nc-issue-b {
+        color: #4c4f56;
+        font-family: var(--nc-mono);
+        font-size: 17px;
+        letter-spacing: 0.08em;
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="nc-root"
+      data-composition-id="news-card"
+      data-start="0"
+      data-width="1920"
+      data-height="1080"
+      data-duration="8"
+      data-fps="30"
+    >
+      <div class="clip" id="nc-stage" data-start="0" data-duration="8" data-track-index="0">
+        <div id="nc-sheet-a" class="nc-sheet" style="position: absolute; opacity: 0">
+          <div id="nc-burns">
+            <header class="nc-masthead">
+              <span class="nc-paper">THE MORNING LEDGER</span>
+              <span class="nc-issue">TUESDAY · FINANCE &amp; WORK · No. 3,114</span>
+            </header>
+            <h1 class="nc-headline">
+              STREAMING FEES
+              <span class="nc-kw"
+                >RISE 40%
+                <svg
+                  class="nc-underline"
+                  viewBox="0 0 300 14"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <path id="nc-stroke" d="M3 8 Q 90 2 160 5 T 340 4" pathLength="1" />
+                </svg>
+              </span>
+              FOR HOUSEHOLDS
+            </h1>
+            <div class="nc-body" aria-hidden="true">
+              <div class="nc-line nc-line-1"></div>
+              <div class="nc-line nc-line-2"></div>
+              <div class="nc-line nc-line-3"></div>
+              <div class="nc-line nc-line-4"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="nc-sheet-b" class="nc-sheet" style="position: absolute; opacity: 0">
+          <header class="nc-masthead">
+            <span class="nc-paper">THE MORNING LEDGER</span>
+            <span class="nc-paper nc-issue-b">TUESDAY · FINANCE &amp; WORK</span>
+          </header>
+          <h1 class="nc-headline nc-headline-b">BANKS PASS THE FEE ON</h1>
+          <div class="nc-body">
+            <div class="nc-line nc-line-1"></div>
+            <div class="nc-line nc-line-2"></div>
+          </div>
+        </div>
+      </div>
+
+      <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+      <script>
+        (function () {
+          "use strict";
+
+          var root = document.getElementById("nc-root");
+          var sheetA = document.getElementById("nc-sheet-a");
+          var sheetB = document.getElementById("nc-sheet-b");
+          var stroke = document.querySelector("#nc-sheet-a .nc-underline path");
+
+          // RETIME RANGE: sheet land and pen stroke compress only when the
+          // host mount is shorter than the standard 8s; the Ken Burns drift
+          // always fills the full duration.
+          var duration = Math.max(1, parseFloat(root.dataset.duration || "8"));
+          var LAND = Math.min(0.4, duration * 0.08);
+          var STROKE_AT = Math.min(1.0, duration * 0.2);
+          var STROKE = Math.min(0.3, duration * 0.06);
+          var SHEET_B = Math.max(STROKE + 0.6, Math.min(1.9, duration * 0.3));
+
+          var tl = gsap.timeline({ paused: true });
+
+          // Sheet one rides up from below the desk edge and settles with a
+          // slight tilt; the Ken Burns push starts inside the same landing so
+          // the page never sits dead still.
+          tl.fromTo(
+            sheetA,
+            { y: 110, opacity: 0 },
+            { y: 0, opacity: 1, duration: LAND, ease: "power3.out" },
+            0.3,
+          );
+          tl.fromTo(
+            sheetA,
+            { rotate: 2.2 },
+            { rotate: 1.2, duration: LAND + 0.5, ease: "power3.out" },
+            0.3,
+          );
+
+          // The stroke waits for the voice to reach the phrase, then sweeps.
+          tl.fromTo(
+            stroke,
+            { strokeDashoffset: 1 },
+            { strokeDashoffset: 0, duration: 0.3, ease: "power2.inOut" },
+            STROKE_AT,
+          );
+
+          // The second page presses in from the right and stacks on top.
+          tl.fromTo(
+            sheetB,
+            { x: 260, opacity: 0, rotate: -2.6 },
+            { x: 0, opacity: 1, rotate: -1.6, duration: 0.38, ease: "power3.out" },
+            SHEET_B,
+          );
+
+          // Ken Burns push on sheet A runs the whole mount; never ends, so the
+          // page stays alive as long as the host keeps it on screen.
+          tl.fromTo(
+            sheetA,
+            { scale: 1 },
+            { scale: 1.015, duration: Math.max(0.001, duration), ease: "sine.inOut" },
+            0,
+          );
+
+          tl.seek(0);
+
+          window.__timelines = window.__timelines || {};
+          window.__timelines["news-card"] = tl;
+        })();
+      </script>
+    </div>
+  </body>
+</html>
