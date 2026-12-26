@@ -300,6 +300,80 @@ it("saves the same deletion again after Undo without waiting for blur", () => {
   unmount();
 });
 
+it("retries a refused save from the first blur on the next blur", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, unmount } = mountTextField("Hello");
+  const save = Promise.withResolvers<{ ok: false; reason: string }>();
+  onCommit.mockReturnValueOnce(save.promise);
+  type("Hello!");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["Hello!"]]);
+  await act(async () => save.resolve({ ok: false, reason: "persist-failed" }));
+  expect(field.value).toBe("Hello!");
+  act(() => field.focus());
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["Hello!"], ["Hello!"]]);
+  unmount();
+});
+
+it("a page change after refocusing wins over a late refusal from blur", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField("Hello");
+  const save = Promise.withResolvers<boolean>();
+  onCommit.mockReturnValueOnce(save.promise);
+  type("Hello!");
+  act(() => field.blur());
+  act(() => field.focus());
+  show("World");
+  expect(field.value).toBe("World");
+  await act(async () => save.resolve(false));
+  act(() => field.blur());
+  expect(field.value).toBe("World");
+  expect(onCommit.mock.calls).toEqual([["Hello!"]]);
+  unmount();
+});
+
+it.each(["before blur", "after refusal"])(
+  "canceling after a late refusal keeps the page change from %s",
+  async (when) => {
+    vi.useFakeTimers();
+    const { field, type, onCommit, show, unmount } = mountTextField("Hello");
+    const save = Promise.withResolvers<boolean>();
+    onCommit.mockReturnValueOnce(save.promise);
+    type("Hello!");
+    if (when === "before blur") {
+      finishTyping();
+      show("World");
+    }
+    act(() => field.blur());
+    act(() => field.focus());
+    type("Hello!!");
+    await act(async () => save.resolve(false));
+    if (when === "after refusal") show("World");
+    type("Hello!");
+    act(() => field.blur());
+    expect(onCommit.mock.calls).toEqual([["Hello!"]]);
+    expect(field.value).toBe("World");
+    unmount();
+  },
+);
+
+it("taking back a refused edit keeps a page change between Backspaces", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField("Hello");
+  onCommit.mockResolvedValueOnce(false);
+  type("Hello!!");
+  finishTyping();
+  await act(async () => {});
+  type("Hello!");
+  show("World");
+  type("Hello");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["Hello!!"]]);
+  expect(field.value).toBe("World");
+  unmount();
+});
+
 it("a refused save on leaving cannot hide an outside text the field sent before", async () => {
   vi.useFakeTimers();
   const { field, type, onCommit, show, unmount } = takeBackOnLeave();
