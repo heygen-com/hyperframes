@@ -1046,7 +1046,7 @@ export async function createVideoFrameSource(opts: {
 
   const paint = async (page: Page, time: number, upcoming: readonly number[]): Promise<void> => {
     if (!injectVideoFramesBatch || !syncVideoFrameVisibility) return;
-    const pageVideos = await page.evaluate((checkVisibility: boolean) => {
+    const readVideos = (checkVisibility = false) => {
       const runtimeWindow = window as Window & {
         __hfResolveMediaStartSeconds?: (element: Element) => number;
       };
@@ -1078,7 +1078,10 @@ export async function createVideoFrameSource(opts: {
           devicePixelRatio: window.devicePixelRatio,
         };
       });
-    }, !!onlyIds);
+    };
+    const pageVideos = onlyIds
+      ? await page.evaluate(readVideos, true)
+      : await page.evaluate(readVideos);
     const candidates = await Promise.all(
       pageVideos.map(async (video) => {
         const file = heldVideos.has(video.id) ? projectLocalFile(serveDir, video.src) : null;
