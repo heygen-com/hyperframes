@@ -21,7 +21,7 @@ export function isHeldError(error: unknown): boolean {
   return HELD_CODES.has(errorCode(error));
 }
 
-/** Null on Windows, where the lookup starts PowerShell for every call: liveness falls back to the pid. */
+/** Null on Windows, where only a CLI says when it started: liveness falls back to the pid. */
 export function startToken(pid: number): string | null {
   return process.platform === "win32" ? null : processIdentity(pid);
 }

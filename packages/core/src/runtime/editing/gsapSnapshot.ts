@@ -95,7 +95,7 @@ interface FrameGlobals {
   gsap?: LiveGsap;
   __timelines?: Record<string, LiveTimeline | undefined>;
   __player?: { getTime?: () => number };
-  __hfWaitForSeekCompletion?: () => Promise<unknown>;
+  __hfWaitForSeekCompletion?: (options: { offScreenCopies: false }) => Promise<unknown>;
 }
 
 const VARS_SKIP = new Set([
@@ -127,7 +127,7 @@ const finite = (value: unknown) =>
 /** Every tween on the frame's timelines, after any seek in flight has painted. Throws past a bound. */
 export async function gsapSnapshot(): Promise<GsapSnapshot> {
   const frame = window as unknown as FrameGlobals;
-  await frame.__hfWaitForSeekCompletion?.();
+  await frame.__hfWaitForSeekCompletion?.({ offScreenCopies: false });
   const gsap = frame.gsap;
   const reader = new SnapshotReader();
   const timelines: GsapSnapshotTimeline[] = [];

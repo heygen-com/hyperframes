@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveConfig } from "@hyperframes/engine";
+import { DrawElementVerificationError, resolveConfig } from "@hyperframes/engine";
 import { CaptureStageError } from "./render/captureStageError.js";
 import type { ObservedCaptureModes } from "./render/perfSummary.js";
 import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
@@ -13,6 +13,7 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
   state: {
     attempts: [] as boolean[],
     workers: [] as number[],
+    drawElement: [] as boolean[],
     workerCount: 1,
     failures: [] as unknown[],
     compileForcesScreenshot: false,
@@ -101,11 +102,13 @@ vi.mock("./render/stages/captureStreamingStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/stages/captureStreamingStage.js")>()),
   runCaptureStreamingStage: async (input: {
     plan: { forceScreenshot: boolean; workerCount: number };
+    cfg: { useDrawElement: boolean };
     observedModes?: ObservedCaptureModes;
   }) => {
     for (const mode of state.sessionModes.shift() ?? []) input.observedModes?.session(mode);
     state.attempts.push(input.plan.forceScreenshot);
     state.workers.push(input.plan.workerCount);
+    state.drawElement.push(input.cfg.useDrawElement);
     const failure = state.failures.shift();
     if (failure === undefined) throw new Error(RETRY_REACHED);
     if (failure instanceof CaptureStageError) throw failure;
@@ -118,6 +121,7 @@ const dirs: string[] = [];
 beforeEach(() => {
   state.attempts = [];
   state.workers = [];
+  state.drawElement = [];
   state.workerCount = 1;
   state.failures = [];
   state.compileForcesScreenshot = false;
@@ -131,7 +135,10 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function render(onJob: (job: ReturnType<typeof createRenderJob>) => void = () => {}) {
+function render(
+  onJob: (job: ReturnType<typeof createRenderJob>) => void = () => {},
+  config: Parameters<typeof resolveConfig>[0] = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "hf-beginframe-retry-"));
   dirs.push(root);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -139,7 +146,11 @@ function render(onJob: (job: ReturnType<typeof createRenderJob>) => void = () =>
     fps: 30,
     quality: "standard",
     hdrMode: "force-sdr",
-    producerConfig: resolveConfig({ forceScreenshot: false, browserGpuMode: "software" }),
+    producerConfig: resolveConfig({
+      forceScreenshot: false,
+      browserGpuMode: "software",
+      ...config,
+    }),
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
   onJob(job);
@@ -217,4 +228,14 @@ it("does not re-render a memory stop the stage already retried with fewer worker
   state.failures = [stop];
   await expect(render()).rejects.toBe(stop);
   expect(state.attempts).toEqual([false]);
+});
+
+// fails without the fix: the retry's screenshots still counted as drawElement's, so the disk path held them back.
+it("turns drawElement off for the screenshot re-render of a failed drawElement attempt", async () => {
+  state.failures = [
+    new DrawElementVerificationError("blank frame 12", { kind: "blank", frameIndex: 12 }),
+  ];
+  await expect(render(undefined, { useDrawElement: true })).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts).toEqual([false, true]);
+  expect(state.drawElement).toEqual([true, false]);
 });

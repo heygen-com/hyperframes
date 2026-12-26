@@ -44,6 +44,7 @@ function callbacks(overrides: Partial<HotkeyCallbacks> = {}) {
     onResetKeyframes: vi.fn(() => true),
     onDeleteSelectedKeyframes: vi.fn(),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     domEditSelectionRef: { current: null },
     readOnlyPreview: false,
     ...overrides,

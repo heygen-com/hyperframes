@@ -672,6 +672,8 @@
   "seqab-none-px-r0-nested-z100": 25.4,
   "seqab-none-px-r0-root-z100": 45.1,
   "seqfastkeys-none-px-r0-root-z100": 37.7,
+  "seqheldkeynudge-none-px-r0-root-z100": 24,
+  "seqheldkeyrotate-none-px-r0-root-z100": 24,
   "seqheldtwice-tlhold-px-r0-nested-z100": 31.5,
   "seqheldtwice-tlhold-px-r0-root-z100": 34.6,
   "seqinflight-none-center-r0-nested-z100": 24.4,

@@ -243,10 +243,14 @@ describe("the preview's trouble report", () => {
     copiesFailed: sizes,
     copiesAbandoned: sizes,
     copiesLate: sizes,
+    unheardOn: { suspended: 0, interrupted: 0, closed: 0, stalled: 0, unrouted: 1500 },
+    audioRate: 48000,
   };
 
   it("keeps a report of counts as sent", () => {
     expect(parsePreviewTrouble(trouble)).toEqual(trouble);
+    const { unheardOn: _unheard, ...rateOnly } = trouble;
+    expect(parsePreviewTrouble(rateOnly)).toEqual(rateOnly);
   });
 
   // fails without the fix: a report with a word in a count, or a count missing, reached the store and the app's events.
@@ -257,6 +261,8 @@ describe("the preview's trouble report", () => {
       { ...trouble, stuckOn: { ...trouble.stuckOn, copy: undefined } },
       { ...trouble, copiesLate: { ...sizes, over_4gb: Number.NaN } },
       { ...trouble, mediaErrors: null },
+      { ...trouble, unheardOn: { ...trouble.unheardOn, stalled: "running" } },
+      { ...trouble, audioRate: -1 },
     ])
       expect(parsePreviewTrouble(bad)).toBeNull();
   });

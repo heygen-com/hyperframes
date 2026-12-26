@@ -14,6 +14,8 @@ const pkgFile = (path: string) => fileURLToPath(new URL(`../../../${path}`, impo
 let browser: Browser;
 // Chrome's tap-first sound rule for the page, as an iPhone has.
 let gestureBrowser: Browser;
+// Chrome under an iPhone's name, which puts the player on its iPhone path.
+let iphoneBrowser: Browser;
 // The player as Studio ships it: bundled from source, the runtime from core.
 let player: string;
 
@@ -26,6 +28,15 @@ beforeAll(async () => {
       args: [...(options?.args ?? []), "--autoplay-policy=user-gesture-required"],
     }),
   );
+  iphoneBrowser = await launchTestChrome((options) =>
+    puppeteer.launch({
+      ...options,
+      args: [
+        ...(options?.args ?? []),
+        "--user-agent=Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+      ],
+    }),
+  );
 });
 
 const pages: Page[] = [];
@@ -34,6 +45,7 @@ afterEach(() => Promise.all(pages.splice(0).map((page) => page.close())));
 afterAll(async () => {
   await closeTestChrome(browser);
   await closeTestChrome(gestureBrowser);
+  await closeTestChrome(iphoneBrowser);
 });
 
 const FILES: Record<string, { type: string; path: string }> = {
@@ -268,3 +280,132 @@ it.each(MODES)("a %s player keeps a video's pixels readable for effects", async 
     pixel: [expect.closeTo(255, -1.5), expect.closeTo(0, -1.5), expect.closeTo(0, -1.5), 255],
   });
 });
+
+// fails without the fix: the player freed the clip before the one on screen, and a Delete there showed black.
+it.each(MODES)("a paused %s player still has the clip before the one deleted", async (mode) => {
+  const clip = (id: string, start: number) =>
+    `<video id="${id}" class="clip" src="/films/red.mp4" data-start="${start}" data-duration="8" data-playback-rate="0.5" data-track-index="1" muted playsinline style="position:absolute;inset:0"></video>`;
+  const { page, frame } = await openPlayer(
+    browser,
+    mode,
+    film(clip("before", 0) + clip("after", 8)).replace('data-duration="4"', 'data-duration="16"'),
+  );
+  const seek = (time: number) =>
+    page.evaluate((at) => {
+      (document.getElementById("player") as Player).currentTime = at;
+    }, time);
+  const shows = (id: string) =>
+    frame.waitForFunction(
+      (shown) => {
+        const video = document.getElementById(shown) as HTMLVideoElement;
+        return (
+          getComputedStyle(video).visibility === "visible" &&
+          video.readyState >= 2 &&
+          !video.seeking
+        );
+      },
+      { timeout: 10_000 },
+      id,
+    );
+  await seek(7);
+  await shows("before");
+  await frame.evaluate(() => {
+    document.getElementById("before")!.addEventListener("emptied", () => {
+      document.body.dataset.freed = "yes";
+    });
+  });
+  await seek(15);
+  await shows("after");
+  await frame.evaluate(() => {
+    document.getElementById("after")!.remove();
+    document.getElementById("root")!.dataset.duration = "8";
+  });
+  await seek(7.9);
+  await shows("before");
+  expect(await frame.evaluate(() => document.body.dataset.freed ?? "no")).toBe("no");
+});
+
+type Jumping = HTMLElement & {
+  seek(time: number, options?: { keepPlaying: boolean }): void;
+  play(): void;
+};
+const LEAVING = {
+  "a jump back": () => (document.getElementById("player") as Jumping).seek(2),
+  "a jump back and Play at once": () => {
+    const player = document.getElementById("player") as Jumping;
+    // Within the 1.5 s in which Play moves the next clip to its start.
+    player.seek(2.6);
+    player.play();
+  },
+  "jumps back, there and back again": async () => {
+    for (const at of [2, 6, 2]) {
+      (document.getElementById("player") as Jumping).seek(at);
+      await new Promise(requestAnimationFrame);
+    }
+  },
+};
+
+// fails without the fix: it moved in the step that hid it, and the screen could show the picture it moved to.
+it.each(MODES.flatMap((mode) => Object.keys(LEAVING).map((how) => [mode, how] as const)))(
+  "a %s player moves a clip only once its hiding is on screen, after %s",
+  async (mode, how) => {
+    const clip = (id: string, start: number) =>
+      `<video id="${id}" class="clip" src="/films/red.mp4" data-start="${start}" data-duration="4" data-track-index="1" muted playsinline style="position:absolute;inset:0"></video>`;
+    const { page, frame } = await openPlayer(
+      iphoneBrowser,
+      mode,
+      film(clip("first", 0) + clip("left", 4)).replace('data-duration="4"', 'data-duration="8"'),
+    );
+    const shows = (id: string) =>
+      frame.waitForFunction(
+        (shown) => {
+          const video = document.getElementById(shown) as HTMLVideoElement;
+          return (
+            getComputedStyle(video).visibility === "visible" &&
+            video.readyState >= 2 &&
+            !video.seeking
+          );
+        },
+        { timeout: 10_000 },
+        id,
+      );
+    // The second jump back finds the first clip in place, so it is shown, and the other hidden, in one step.
+    for (const [at, id] of [
+      [2, "first"],
+      [6, "left"],
+      [2, "first"],
+      [6, "left"],
+    ] as const) {
+      await page.evaluate((to) => (document.getElementById("player") as Jumping).seek(to), at);
+      await shows(id);
+    }
+    await frame.evaluate(() => {
+      const left = document.getElementById("left") as HTMLVideoElement;
+      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime")!;
+      const setProperty = left.style.setProperty.bind(left.style);
+      let framesHidden = 0;
+      const count = () => {
+        framesHidden++;
+        requestAnimationFrame(count);
+      };
+      requestAnimationFrame(count);
+      left.style.setProperty = (name, value, priority) => {
+        if (name === "visibility" && value === "hidden" && left.style.visibility !== "hidden")
+          framesHidden = 0;
+        setProperty(name, value, priority);
+      };
+      Object.defineProperty(left, "currentTime", {
+        get: () => time.get!.call(left),
+        set: (to: number) => {
+          if (to < 0.5)
+            document.body.dataset.firstMove ??=
+              framesHidden > 0 ? "hidden on screen" : "in the step that hides it";
+          time.set!.call(left, to);
+        },
+      });
+    });
+    await page.evaluate(LEAVING[how as keyof typeof LEAVING]);
+    await frame.waitForFunction(() => document.body.dataset.firstMove, { timeout: 10_000 });
+    expect(await frame.evaluate(() => document.body.dataset.firstMove)).toBe("hidden on screen");
+  },
+);

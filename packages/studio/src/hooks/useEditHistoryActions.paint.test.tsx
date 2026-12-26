@@ -82,6 +82,7 @@ async function studio() {
       readProjectFile: readFile,
       writeProjectFile: async (p, content) => writeFileSync(join(dir, p), content),
       showToast: () => {},
+      replaceToast: () => {},
       syncHistoryPreviewAfterApply: persistence.syncHistoryPreviewAfterApply,
       showHistoryRestoreNow: persistence.showHistoryRestoreNow,
       waitForPendingDomEditSaves: persistence.settlePendingEdits,
@@ -107,6 +108,7 @@ async function studio() {
     await act(() =>
       history.recordEdit({
         label: "Move layer",
+        editIds: ["00000000-0000-4000-8000-000000000001"],
         files: { "index.html": { before: BEFORE, after: AFTER } },
       }),
     );
@@ -228,6 +230,7 @@ function queuedNudgeSave(s: Awaited<ReturnType<typeof studio>>) {
     writeFileSync(s.path, NUDGED);
     await s.history().recordEdit({
       label: "Move layer",
+      editIds: ["00000000-0000-4000-8000-000000000001"],
       files: { "index.html": { before: AFTER, after: NUDGED } },
     });
   });

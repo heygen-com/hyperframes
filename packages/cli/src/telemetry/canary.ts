@@ -28,7 +28,7 @@ import {
 } from "@hyperframes/core/canary";
 import { CANARIES, canaryEnvVar, findCanary } from "@hyperframes/core/canary-registry";
 import { readConfig } from "./config.js";
-import { telemetryRuntimeOverride } from "./policy.js";
+import { configuredTelemetryStatus, telemetryRuntimeOverride } from "./policy.js";
 import { getSystemMeta } from "./system.js";
 
 /**
@@ -43,11 +43,11 @@ import { getSystemMeta } from "./system.js";
  * Deliberately mirrors `shouldTrack()` rather than importing it: client.ts
  * already imports this module for `canaryEventProperties`, so depending on it
  * here would be a cycle. Both read the same two inputs (`policy.ts`'s runtime
- * override, then the persisted preference), so they cannot disagree.
+ * override, then the configured status), so they cannot disagree.
  */
 function telemetryActive(): boolean {
   if (telemetryRuntimeOverride() !== null) return false;
-  return readConfig().telemetryEnabled;
+  return configuredTelemetryStatus(readConfig()).enabled;
 }
 
 /**

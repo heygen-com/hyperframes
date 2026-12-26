@@ -12,7 +12,7 @@ import {
   withoutIgnorable,
 } from "./unicode.mjs";
 
-const PATH_POLICY_VERSION = "portable-source-v13";
+const PATH_POLICY_VERSION = "portable-source-v14";
 
 /** @typedef {import("./types.js").PathRule} PathRule @typedef {import("./types.js").PolicyDocument} PolicyDocument */
 

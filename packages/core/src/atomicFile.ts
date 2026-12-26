@@ -415,6 +415,12 @@ export function createStagingDir(parent: string, prefix: string): string {
   return long === requested ? created : withoutAddedLongPrefix(created);
 }
 
+export async function createStagingDirAsync(parent: string, prefix: string): Promise<string> {
+  const requested = join(parent, prefix + randomBytes(12).toString("hex"));
+  await fsp.mkdir(toWin32LongPath(requested));
+  return requested;
+}
+
 function withoutAddedLongPrefix(path: string): string {
   const unc = `${WIN32_LONG_PREFIX}UNC\\`;
   return path.startsWith(unc)

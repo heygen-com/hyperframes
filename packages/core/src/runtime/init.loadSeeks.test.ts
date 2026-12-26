@@ -15,8 +15,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function start(tl: gsap.core.Timeline): void {
-  window.__timelines = { main: tl as unknown as RuntimeTimelineLike };
+function start(tl: gsap.core.Timeline, scenes: Record<string, RuntimeTimelineLike> = {}): void {
+  window.__timelines = { main: tl as unknown as RuntimeTimelineLike, ...scenes };
   const parent = window.parent;
   Object.defineProperty(window, "parent", { configurable: true, value: {} });
   try {
@@ -170,4 +170,63 @@ it.each([
   release();
   await vi.advanceTimersByTimeAsync(0);
   expect(target.v).toBe(7);
+});
+
+it.each(["immediate", "mounted child"])(
+  "keeps a saved move through the first draw (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    document.body.innerHTML =
+      mode === "immediate"
+        ? ROOT
+        : ROOT_WITH_CHILD +
+          '<template id="child-template"><div data-composition-id="child">Child</div></template>';
+    const title = document.createElement("div");
+    vi.stubGlobal("gsap", gsap);
+    title.setAttribute("data-x", "100");
+    title.setAttribute("data-y", "50");
+    title.setAttribute("data-hf-edit-base-x", "0");
+    title.setAttribute("data-hf-edit-base-y", "0");
+    document.getElementById("root")!.appendChild(title);
+    const tl = gsap.timeline({ paused: true });
+    tl.from(title, { y: 300, duration: 1, ease: "none" }, 0);
+    try {
+      await boot(tl);
+      expect(window.__renderReady).toBe(true);
+      expect(title.style.getPropertyValue("translate")).toBe("100px 50px");
+      window.__player!.renderSeek(0.5);
+      expect(title.style.getPropertyValue("translate")).toBe("100px 50px");
+    } finally {
+      vi.unstubAllGlobals();
+      tl.kill();
+    }
+  },
+);
+
+it.each([0, 1, 3])("keeps a saved move at second %i of a later scene", async (delay) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("gsap", gsap);
+  document.body.innerHTML = ROOT.replace('data-duration="2"', 'data-duration="5"');
+  document.getElementById("root")!.innerHTML = `
+    <div data-composition-id="scene" data-start="1" data-duration="4">
+      <div id="first" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
+      <div id="box" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
+    </div>`;
+  const box = document.getElementById("box")!;
+  const root = gsap.timeline({ paused: true }).to({}, { duration: 5 });
+  const scene = gsap
+    .timeline({ paused: true })
+    .from("#first", { y: 300, duration: 1, ease: "none" }, 0)
+    .from(box, { y: 300, duration: 1, ease: "none" }, delay);
+  try {
+    start(root, { scene: scene as unknown as RuntimeTimelineLike });
+    await vi.advanceTimersByTimeAsync(2_000);
+    window.__player!.renderSeek(1.5 + delay);
+    expect(gsap.getProperty(box, "y")).toBe(150);
+    expect(box.style.translate).toBe("50px -70px");
+  } finally {
+    vi.unstubAllGlobals();
+    scene.kill();
+    root.kill();
+  }
 });

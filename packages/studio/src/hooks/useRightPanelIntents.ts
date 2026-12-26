@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useDockLayoutStore, visiblePanelInZone } from "../components/dock/dockLayoutStore";
+import {
+  clickOpensDesign,
+  useDockLayoutStore,
+  visiblePanelInZone,
+} from "../components/dock/dockLayoutStore";
+import type { PanelId } from "../components/dock/panelRegistry";
+
+export interface RightPanelIntent {
+  panel: PanelId | null;
+  designOpensOnClick: boolean;
+}
 
 /** Opens the Slideshow panel when the file becomes a slideshow, closes it when it stops being one.
  * A user's own close, and a restored layout's placement, stick. */
@@ -49,16 +59,18 @@ export function useCaptionDesignFocus(captionEditMode: boolean) {
   const rightShown = useDockLayoutStore(
     (state) => visiblePanelInZone("right", state.lastActive, state.visiblePanels) !== null,
   );
+  const open = useDockLayoutStore((state) => state.openPanels.has("design"));
   useEffect(() => {
-    if (captionEditMode && rightShown && !designVisible) {
+    if (captionEditMode && rightShown && !designVisible && open) {
       useDockLayoutStore.getState().activatePanel("design");
     }
-  }, [captionEditMode, rightShown, designVisible]);
+  }, [captionEditMode, rightShown, designVisible, open]);
 }
 
 /** The right-column panel the user last focused, whether or not the column is currently showing. */
-export function useRightPanelIntent() {
-  return useDockLayoutStore((state) =>
+export function useRightPanelIntent(): RightPanelIntent {
+  const panel = useDockLayoutStore((state) =>
     visiblePanelInZone("right", state.lastActive, state.openPanels),
   );
+  return { panel, designOpensOnClick: useDockLayoutStore(clickOpensDesign) };
 }

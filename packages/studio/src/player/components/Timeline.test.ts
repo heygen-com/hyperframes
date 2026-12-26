@@ -447,7 +447,17 @@ describe("Timeline provider boundary", () => {
     usePlayerStore.setState({
       duration: 4,
       timelineReady: true,
-      elements: [{ id: "clip-1", tag: "div", start: 0, duration: 2, track: 0, hidden: true }],
+      elements: [
+        {
+          id: "clip-1",
+          domId: "clip-1",
+          tag: "div",
+          start: 0,
+          duration: 2,
+          track: 0,
+          hidden: true,
+        },
+      ],
     });
 
     const onSeek = vi.fn();
@@ -513,7 +523,17 @@ describe("Timeline provider boundary", () => {
     usePlayerStore.setState({
       duration: 4,
       timelineReady: true,
-      elements: [{ id: "music-b", tag: "audio", start: 0, duration: 4, track: 0, hidden: true }],
+      elements: [
+        {
+          id: "music-b",
+          domId: "music-b",
+          tag: "audio",
+          start: 0,
+          duration: 4,
+          track: 0,
+          hidden: true,
+        },
+      ],
     });
     const onToggleTrackHidden = vi.fn((track: number, hidden: boolean) => {
       usePlayerStore.setState({

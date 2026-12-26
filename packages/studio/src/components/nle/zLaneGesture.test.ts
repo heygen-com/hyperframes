@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   beginStudioPendingEdit,
+  currentStudioEditIds,
   paintBackNewestStudioPendingEdit,
   setStudioPendingEditsSettled,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
 } from "../../utils/studioPendingEdits";
 import { runLaneZGesture, runZLaneGesture } from "./zLaneGesture";
 
@@ -205,8 +206,8 @@ describe("one undo step per gesture", () => {
       const secondWrite = deferred<boolean>();
       try {
         const done = gesture(
-          () => trackStudioPendingEdit(Promise.resolve()) as Promise<void>,
-          () => trackStudioPendingEdit(secondWrite.promise) as Promise<boolean>,
+          () => startStudioPendingEdit(() => Promise.resolve()) as Promise<void>,
+          () => startStudioPendingEdit(() => secondWrite.promise) as Promise<boolean>,
         );
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(settled).not.toHaveBeenCalled();
@@ -239,5 +240,22 @@ describe("one undo step per gesture", () => {
       save.resolve();
       await done;
     }
+  });
+});
+
+describe("z-lane gesture edit ids", () => {
+  it("runs both phases under one edit id, even the one after an await", async () => {
+    const seen: string[][] = [];
+    await runZLaneGesture({
+      commitZ: async () => void seen.push(currentStudioEditIds()),
+      mirror: async () => (seen.push(currentStudioEditIds()), true),
+    });
+    await runLaneZGesture({
+      commitLane: async () => (seen.push(currentStudioEditIds()), true),
+      commitZ: async () => void seen.push(currentStudioEditIds()),
+    });
+    expect(seen.map((ids) => ids.length)).toEqual([1, 1, 1, 1]);
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[2]).toEqual(seen[3]);
   });
 });

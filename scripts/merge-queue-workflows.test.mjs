@@ -23,3 +23,19 @@ test("only the workflows that report required checks run on merge queue groups",
     "windows-render.yml",
   ]);
 });
+
+test("a hung fetch cannot take a pull request out of the queue or stop a release", () => {
+  for (const file of [
+    "ci.yml",
+    "player-perf.yml",
+    "pr-captures.yml",
+    "publish.yml",
+    "regression.yml",
+    "windows-render.yml",
+  ]) {
+    const { env } = parse(readFileSync(join(workflowsDir, file), "utf8"));
+    assert.ok(Number(env?.GIT_HTTP_LOW_SPEED_LIMIT) > 0, file);
+    const seconds = Number(env?.GIT_HTTP_LOW_SPEED_TIME);
+    assert.ok(seconds > 0 && seconds <= 60, file);
+  }
+});

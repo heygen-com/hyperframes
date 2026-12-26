@@ -1,5 +1,6 @@
 import type { DomEditPatchBatchesResult } from "../../hooks/domEditCommitTypes";
-import { trackStudioPendingEdit } from "../../utils/studioPendingEdits";
+import { inStudioEdit, startStudioPendingEdit } from "../../utils/studioPendingEdits";
+import type { StudioEditIds } from "../../utils/studioPendingEdits";
 
 /**
  * Run one COMPLETE z→lane gesture — the z-index persist followed by its
@@ -26,18 +27,26 @@ import { trackStudioPendingEdit } from "../../utils/studioPendingEdits";
 let gestureTail: Promise<void> | null = null;
 
 /** The single ordering owner for every gesture that crosses z/lane persistence. */
-export function serializeZLaneGesture<Result>(run: () => Promise<Result>): Promise<Result> {
+type InEdit = <T>(phase: () => T) => T;
+
+function serializeZLaneGesture<Result>(run: (inEdit: InEdit) => Promise<Result>): Promise<Result> {
   const previous = gestureTail;
   let release!: () => void;
-  trackStudioPendingEdit(new Promise<void>((resolve) => (release = resolve)));
+  let editIds!: StudioEditIds;
+  startStudioPendingEdit((ids) => {
+    editIds = ids;
+    return new Promise<void>((resolve) => (release = resolve));
+  });
+  const inEdit: InEdit = (phase) => inStudioEdit(editIds, phase);
+  const runInEdit = () => run(inEdit);
   // Preserve synchronous optimistic updates for the first gesture. A queued
   // gesture starts only after the preceding gesture fully settled.
   let gesture: Promise<Result>;
   if (previous) {
-    gesture = previous.then(run, run);
+    gesture = previous.then(runInEdit, runInEdit);
   } else {
     try {
-      gesture = Promise.resolve(run());
+      gesture = Promise.resolve(runInEdit());
     } catch (error) {
       gesture = Promise.reject(error);
     }
@@ -60,10 +69,10 @@ export function runZLaneGesture(input: {
   /** Phase 2: mirror into a timeline lane move; only runs on a durable phase 1. */
   mirror: () => Promise<boolean>;
 }): Promise<boolean> {
-  const run = async (): Promise<boolean> => {
-    const result = await input.commitZ();
+  const run = async (inEdit: InEdit): Promise<boolean> => {
+    const result = await inEdit(input.commitZ);
     if (result && !result.durable) return false;
-    return input.mirror();
+    return inEdit(input.mirror);
   };
   return serializeZLaneGesture(run);
 }
@@ -73,9 +82,9 @@ export function runLaneZGesture(input: {
   commitLane: () => Promise<boolean>;
   commitZ: () => Promise<void>;
 }): Promise<boolean> {
-  return serializeZLaneGesture(async () => {
-    if (!(await input.commitLane())) return false;
-    await input.commitZ();
+  return serializeZLaneGesture(async (inEdit) => {
+    if (!(await inEdit(input.commitLane))) return false;
+    await inEdit(input.commitZ);
     return true;
   });
 }

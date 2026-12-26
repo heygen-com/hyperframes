@@ -39,6 +39,7 @@
 import {
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  queryIncludingTemplates,
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
@@ -49,6 +50,7 @@ import {
 export {
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  queryIncludingTemplates,
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,

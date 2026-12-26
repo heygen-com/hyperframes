@@ -209,6 +209,18 @@ describe("applyMediaTreatmentToHtml", () => {
     );
   });
 
+  it("keeps the composition root of a page written without <html> and <body>", () => {
+    const page = `<!doctype html>\n<meta charset="utf-8">\n<div data-composition-id="main" data-width="1920" data-height="1080"><video src="hero.mp4"></video></div>`;
+    const { html, changed } = applyMediaTreatmentToHtml(page, {
+      selector: "video",
+      grading: { preset: "warm-daylight" },
+    });
+    expect(changed).toBe(true);
+    const body = parseHTML(html).document.body;
+    expect(body.firstElementChild?.getAttribute("data-composition-id")).toBe("main");
+    expect(html.match(/<body/g)).toHaveLength(1);
+  });
+
   it("normalizes and persists a grading payload on real media", () => {
     const result = applyMediaTreatmentToHtml(VIDEO, {
       selector: "#hero",

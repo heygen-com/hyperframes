@@ -18,6 +18,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { resolveChromeExecutable } from "./chrome-executable.mjs";
+import {
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  withStudioKey,
+} from "@hyperframes/core/preview-proof";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../../../cli/dist/cli.js");
 const SOURCE = process.env.BULK_PROJECT_DIR;
@@ -26,6 +32,7 @@ const PORT = Number(process.env.BULK_PORT || 5291);
 const QUIET_MS = 500;
 const TIMEOUT_MS = 120_000;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
+const STUDIO_KEY = studioClientKey();
 
 if (!SOURCE || !existsSync(join(SOURCE, "index.html"))) {
   console.error(`BULK_PROJECT_DIR must point at a project directory with an index.html.\n${USAGE}`);
@@ -61,7 +68,8 @@ async function waitForServer() {
   const deadline = Date.now() + TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
-      if ((await fetch(`${ORIGIN}/api/projects`)).ok) return;
+      if ((await fetch(`${ORIGIN}/api/projects`, { headers: studioKeyHeaders(STUDIO_KEY) })).ok)
+        return;
     } catch {
       /* not listening yet */
     }
@@ -105,7 +113,12 @@ async function openStudio() {
   page.on("pageerror", (e) => page.pageErrors.push(String(e).slice(0, 300)));
   page.on("console", (m) => m.type() === "error" && page.pageErrors.push(m.text().slice(0, 300)));
   await page.evaluateOnNewDocument(installProbe, BACKGROUND.source);
-  await page.goto(`${ORIGIN}/#project/${projectId}`, { waitUntil: "domcontentloaded" });
+  await page.goto(
+    withStudioKey(`${ORIGIN}/#project/${projectId}`, STUDIO_KEY && studioLinkCode(STUDIO_KEY)),
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page.waitForSelector("button[data-clip]");
   await settle(page);
   return page;

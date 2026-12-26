@@ -118,6 +118,7 @@ export const ShortcutsPanel = memo(function ShortcutsPanel({
             </p>
             <form onSubmit={handleJumpSubmit} className="flex items-center gap-1.5">
               <input
+                data-holds-no-edit
                 value={jumpFrame}
                 onChange={(e) => setJumpFrame(e.target.value)}
                 disabled={disabled}

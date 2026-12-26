@@ -10,6 +10,7 @@ import {
   type VideoElement,
   type VideoMetadata,
 } from "@hyperframes/engine";
+import { sourceTimeAt, type RateSpec } from "@hyperframes/core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createRenderJob } from "../../renderOrchestrator.js";
 import { resolveHdrVideoFrameIndex } from "../../hdrCompositor.js";
@@ -623,9 +624,15 @@ describe("extractHdrVideoFrames", () => {
         ]);
         expect(fixture.prep.hdrVideoStartTimes.get(video.id)).toBe(expectedStart);
         const source = extracted.sources.get(video.id);
-        expect(source?.loop).toBe(loop);
+        expect(source?.loopSeconds).toBe(loop ? 3 : undefined);
         expect(
-          resolveHdrVideoFrameIndex(0, expectedStart, 2, source?.frameCount ?? 0, source?.loop),
+          resolveHdrVideoFrameIndex(
+            0,
+            expectedStart,
+            2,
+            source?.frameCount ?? 0,
+            source?.loopSeconds,
+          ),
         ).toBe(expectedFrameIndex);
       } finally {
         for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
@@ -670,10 +677,10 @@ describe("extractHdrVideoFrames", () => {
           expect(getHdrExtractionReservedBytes()).toBe(36);
           expect(fixture.prep.hdrVideoStartTimes.get(video.id)).toBe(0);
           const source = extracted.sources.get(video.id);
-          expect(source?.loop).toBe(loop);
-          expect(resolveHdrVideoFrameIndex(59, 0, 2, source?.frameCount ?? 0, source?.loop)).toBe(
-            expectedFrameIndex,
-          );
+          expect(source?.loopSeconds).toBe(loop ? 3 : undefined);
+          expect(
+            resolveHdrVideoFrameIndex(59, 0, 2, source?.frameCount ?? 0, source?.loopSeconds),
+          ).toBe(expectedFrameIndex);
         } finally {
           for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
           extracted.releaseReservation();
@@ -683,6 +690,91 @@ describe("extractHdrVideoFrames", () => {
       }
     },
   );
+
+  it.each([
+    { label: "2x", overrides: { playbackRate: 2 }, frames: [0, 2, 4, 6] },
+    { label: "1.5x", overrides: { playbackRate: 1.5 }, frames: [0, 1, 3, 4] },
+    { label: "half speed", overrides: { playbackRate: 0.5 }, frames: [0, 0, 1, 1] },
+    {
+      label: "2x, cut by the film's start",
+      overrides: { start: -1, playbackRate: 2 },
+      frames: [0, 2, 4, 6],
+    },
+    {
+      label: "a 2x loop",
+      overrides: { end: 2, loop: true, playbackRate: 2 },
+      source: 2,
+      frames: [0, 2, 0, 2],
+    },
+    {
+      label: "a loop cut short, held past its end",
+      overrides: { end: 1, loop: true },
+      frames: [0, 1, 2, 2],
+    },
+    {
+      label: "a 2x held tail",
+      overrides: { end: 2, playbackRate: 2 },
+      source: 2,
+      frames: [0, 2, 3, 3],
+    },
+  ])("picks the source frames of $label", async ({ overrides, source: seconds = 120, frames }) => {
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-hdr-speed-"));
+    const video = hdrVideo("sped", overrides);
+    const fixture = hdrExtractionFixture([video], framesDir);
+    const extracted = await extractHdrVideoFrames({
+      ...fixture,
+      extractMediaMetadataImpl: async () => videoMetadata(seconds),
+      runFfmpegImpl: windowWriter([], seconds * 2),
+    });
+    try {
+      const source = extracted.sources.get(video.id)!;
+      const start = fixture.prep.hdrVideoStartTimes.get(video.id)!;
+      const picked = [0, 0.5, 1, 1.5].map((time) =>
+        resolveHdrVideoFrameIndex(
+          time,
+          start,
+          2,
+          source.frameCount,
+          source.loopSeconds,
+          source.playbackRate,
+        ),
+      );
+      expect(picked).toEqual(frames);
+    } finally {
+      for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
+      extracted.releaseReservation();
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("follows a speed lane from where the film's start cuts it", async () => {
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-hdr-lane-"));
+    const lane: RateSpec = {
+      id: "speed",
+      target: "rate",
+      points: [
+        { t: 0, v: 1 },
+        { t: 2, v: 3 },
+      ],
+    };
+    const video = hdrVideo("lane", { start: -1, end: 10, playbackRate: lane });
+    const fixture = hdrExtractionFixture([video], framesDir);
+    const extracted = await extractHdrVideoFrames({ ...fixture, runFfmpegImpl: windowWriter([]) });
+    try {
+      const source = extracted.sources.get(video.id)!;
+      const start = fixture.prep.hdrVideoStartTimes.get(video.id)!;
+      for (const time of [0, 0.5, 1, 1.5]) {
+        const sourceSeconds = sourceTimeAt(lane, time + 1) - sourceTimeAt(lane, 1);
+        expect(
+          resolveHdrVideoFrameIndex(time, start, 2, source.frameCount, 0, source.playbackRate),
+        ).toBe(Math.floor(sourceSeconds * 2 + 1e-4));
+      }
+    } finally {
+      for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
+      extracted.releaseReservation();
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
 
   it("closes/removes completed and partial sources and releases reservation on failure", async () => {
     const framesDir = mkdtempSync(join(tmpdir(), "hf-hdr-partial-"));
