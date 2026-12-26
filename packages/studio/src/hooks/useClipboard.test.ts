@@ -479,6 +479,16 @@ describe("the paint order of pasted clips", () => {
     expect(doc.querySelector("p[hidden]")?.textContent?.trim()).toBe("Notes");
   });
 
+  it.each([
+    '<div hidden data-track-index="3" data-url=/notes/>Notes</div>',
+    '<video data-track-index="3" src=/media/>Fallback</video>',
+  ])("treats a final slash in an unquoted URL as part of the value in %s", (background) => {
+    const a = title("a", 0);
+    const { content } = pasteTimelineClips(film(background), [a], 5, [], true, "index.html");
+    expect(content).toContain(background);
+    expect(content.indexOf('id="a"')).toBeGreaterThan(content.indexOf(background));
+  });
+
   it("duplicates a title beside its original inside the same group, above the video", () => {
     const a = title("title");
     const source = film(
