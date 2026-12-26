@@ -68,7 +68,10 @@ export const GENERIC_FAMILIES: ReadonlySet<string> = new Set([
   "fangsong",
   "-apple-system",
   "blinkmacsystemfont",
+  "segoe ui symbol",
 ]);
+
+const OS_EMOJI_FAMILIES: ReadonlySet<string> = new Set(["apple color emoji", "segoe ui emoji"]);
 
 // Keywords valid as a whole font-family value; they name no font.
 const CSS_WIDE_KEYWORDS: ReadonlySet<string> = new Set([
@@ -1166,10 +1169,11 @@ async function resolveOneRequestedFamily(
   declaredFamilies: () => DeclaredFontFamilies,
   fontText?: PageText,
 ): Promise<{ rules: string[] | null; originalCaseFamily: string }> {
+  const usesNotoEmoji = !options.allowSystemFontCapture && OS_EMOJI_FAMILIES.has(normalizedFamily);
   const familyRules =
     (await resolveFamilyFaceRules(
       normalizedFamily,
-      originalCaseFamily,
+      usesNotoEmoji ? "Noto Color Emoji" : originalCaseFamily,
       originalCaseFamily,
       optional,
       options,

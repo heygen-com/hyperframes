@@ -677,4 +677,18 @@ describe("fail-closed fonts named only in an undefined var() fallback", () => {
     expect(caught).toBeInstanceOf(FontFetchError);
     expect((caught as FontFetchError).familyName).toContain("Acme Brand Sans");
   });
+
+  it("embeds Noto Color Emoji under the OS emoji names a stack uses", async () => {
+    const cssRequests: string[] = [];
+    const html = `<html><head><style>body { font-family: "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif; }</style></head><body>Hi 🎉</body></html>`;
+    const result = await injectDeterministicFontFaces(html, {
+      failClosedFontFetch: true,
+      allowSystemFontCapture: false,
+      fetchImpl: makeGoogleFontFetch(cssRequests),
+    });
+    const asked = cssRequests.map((url) => new URL(url).searchParams.get("family")?.split(":")[0]);
+    expect(new Set(asked)).toEqual(new Set(["Inter", "Noto Color Emoji"]));
+    expect(result).toContain('font-family: "Apple Color Emoji"');
+    expect(result).toContain('font-family: "Segoe UI Emoji"');
+  });
 });

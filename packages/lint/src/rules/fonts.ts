@@ -29,6 +29,10 @@ const GENERIC_FAMILIES = new Set([
   // (e.g. `-apple-system, system-ui, sans-serif`).
   "-apple-system",
   "blinkmacsystemfont",
+  "apple color emoji",
+  "segoe ui emoji",
+  "segoe ui symbol",
+  "noto color emoji",
   "inherit",
   "initial",
   "unset",

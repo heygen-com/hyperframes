@@ -528,6 +528,14 @@ p { font: ${font}; }
       expect(findings).toHaveLength(0);
     });
 
+    it("does not flag OS emoji fallbacks or auto-resolved Noto Color Emoji", async () => {
+      const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>body { font-family: "Inter", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", sans-serif; }</style>
+      </div>`;
+      const findings = await findByCode(html, "font_family_without_font_face");
+      expect(findings).toHaveLength(0);
+    });
+
     it("does not flag installed registry blocks that declare fonts via Google Fonts", async () => {
       const html =
         `<!-- hyperframes-registry-item: my-block -->\n` +
