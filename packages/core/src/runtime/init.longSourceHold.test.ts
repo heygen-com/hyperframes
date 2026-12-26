@@ -70,7 +70,7 @@ describe("later clips of a long file in the player on WebKit", () => {
 
   it.each([
     ["they have a picture", { ...PICTURE, currentTime: 71 }, "loadeddata"],
-    ["their file turns out to be missing", {}, "error"],
+    ["their file turns out to be missing", { networkState: 3 }, "error"],
   ])("stay out of sight after a jump until %s", (_, state, says) => {
     has("v0", { ...PICTURE, currentTime: 31 });
     window.__player?.seek(1);
@@ -80,8 +80,10 @@ describe("later clips of a long file in the player on WebKit", () => {
     window.__player?.seek(41);
     expect(src("v2")).toBe(`${file}#t=70`);
     expect(clip("v2").style.visibility).toBe("hidden");
-    has("v2", state);
+    has("v2", { networkState: 2 });
     clip("v2").dispatchEvent(new Event("loadstart"));
+    expect(clip("v2").style.visibility).toBe("hidden");
+    has("v2", state);
     clip("v2").dispatchEvent(new Event(says));
     expect(clip("v2").style.visibility).toBe("visible");
   });
