@@ -13,17 +13,18 @@ npx hyperframes preview --selection --json # print the current Studio selection 
 npx hyperframes preview --context --json  # print compact agent context from Studio
 ```
 
-Hot-reloads on file changes. A background preview opens Studio in the default browser the first time for a project folder on this machine, so the person finds the editor, then leaves the browser alone on every later start: hand over the link and say the changes are live there (`browserOpened` in the `--json` result says which happened). Pass `--no-open` when the person or `npx hyperframes memory` says not to open their browser, and `--open` only when they ask to see it. Studio is the full timeline editor, where the user can play the video and edit anything by hand before rendering. This is the review surface, not just a viewer.
+Hot-reloads on file changes. A background preview opens Studio in the default browser the first time for a project folder on this machine, so the person finds the editor, then leaves the browser alone on every later start: say the changes are live in Studio (`browserOpened` in the `--json` result says which happened). Pass `--no-open` when the person or `npx hyperframes memory` says not to open their browser, and `--open` only when they ask to see it. Studio is the full timeline editor, where the user can play the video and edit anything by hand before rendering. This is the review surface, not just a viewer.
 
-When handing a project back to the user, use the Studio project URL that `preview` printed (`studioUrl` in its `--json` result), not the source `index.html` path. It has this shape:
+When handing a project back to the user, hand over Studio, not the source `index.html` path; treat `index.html` as source-code context, not the preview surface.
 
-```text
-http://localhost:<port>/?hf_key=<code>#project/<project-name>
-```
+The link `preview` prints (`studioUrl` in its `--json` result) carries an `hf_key` code that opens this Studio for an hour. Never write the code in a reply, a file, a commit or a report. The person gets in without it passing through you:
 
-Copy it as printed; treat `index.html` as source-code context, not the preview surface. The `hf_key` code is what lets the browser in, and it expires after an hour: hand over a link printed in the last hour, and run `npx hyperframes preview --status --json` for a fresh one.
+- **`browserOpened` is `true`.** Studio is open in their browser. Say so.
+- **`browserOpened` is `false`.** The tab from last time reloads by itself. If they closed it, they can paste `http://localhost:<port>/#project/<project-name>` into the browser that opened Studio during this preview session. Give that address as text to paste: clicked from a chat page, it is refused.
+- **They ask to see Studio again, or the address is refused.** Run `npx hyperframes preview --background --open` when the person asks to see it; the CLI lets the browser in.
+- **No browser here, a remote machine, or another browser.** Ask them to run `npx hyperframes preview --status` in their own terminal and open the link it prints.
 
-Three ways a handed URL turns out dead — check all before handing it back: the URL is missing its `#project/<project-name>` hash (Studio loads but has no project to open), its `hf_key` is missing or more than an hour old, or the server is not actually running. Bare `preview` automatically creates a managed persistent session in a non-TTY agent shell; `--background` remains the clearest explicit form. Verify the printed URL returns HTTP 200, keep it alive for the whole review, and stop it explicitly with `npx hyperframes preview --stop` afterward. The desktop app can't edit a project while its preview runs; `npx hyperframes open` stops the background preview before handing the project over. Use the printed URL as-is: HyperFrames URL-encodes project names that contain route metacharacters.
+An address without its `#project/<project-name>` hash loads Studio with no project to open. Bare `preview` automatically creates a managed persistent session in a non-TTY agent shell; `--background` remains the clearest explicit form. Confirm the `--json` result says `ready: true`, keep the preview alive for the whole review, and stop it explicitly with `npx hyperframes preview --stop` afterward. The desktop app can't edit a project while its preview runs; `npx hyperframes open` stops the background preview before handing the project over. Take `<project-name>` from the printed link: HyperFrames URL-encodes names that contain route metacharacters.
 
 ### Agent context from Studio selection
 
@@ -159,7 +160,7 @@ The 1440p presets are `landscape-1440p` (2560×1440), `portrait-1440p` (1440×25
 
 ### feedback (report after rendering)
 
-After a render is verified, send one feedback line per task. This is the maintainers' primary signal — a render that finishes silently tells them nothing.
+Feedback helps the maintainers, and it is public. After a render is verified you may offer once per task: show the person the exact command below, filled in, and run it only after they say yes to it. The full rule is in `feedback.md`.
 
 ```bash
 npx hyperframes feedback --rating 10                              # clean run, no notes
