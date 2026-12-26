@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
+import { relative } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { normalizeRateSpec, sourceTimeAt } from "@hyperframes/core";
 import { silence } from "@hyperframes/core/audio-analysis";
 import {
   extractAudioMetadata,
   extractMediaMetadata,
+  isMediaInputRejected,
   probeMediaProfile,
   type AudioElement,
   type AudioMetadata,
@@ -165,7 +167,11 @@ async function inspectClip(
   const path = mediaPath(clip.src, projectDir);
   // ponytail: mediaPath is null for a remote source; missing local files are lint's audio_src_not_found.
   if (path === null || path === clip.src || !existsSync(path)) return [];
-  const problem = await clipProblem(path, clip, dependencies);
+  const problem = await clipProblem(
+    path,
+    { ...clip, src: relative(projectDir, path) },
+    dependencies,
+  );
   if (!problem) return [];
   const id = clip.type === "video" ? clip.id.replace(/-audio$/, "") : clip.id;
   const played: Partial<CheckFinding> =
@@ -232,6 +238,13 @@ function rejected(clip: AudioElement): ClipProblem {
 }
 
 function unreadable(clip: AudioElement, error: unknown): ClipProblem {
+  if (!isMediaInputRejected(error)) {
+    return {
+      code: "audio_source_unchecked",
+      severity: "info",
+      message: `Could not check the audio in ${clip.src} with ffprobe.`,
+    };
+  }
   return {
     code: "audio_source_unreadable",
     severity: "error",
