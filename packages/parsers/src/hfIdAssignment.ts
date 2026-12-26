@@ -169,13 +169,18 @@ export function walkCompositionDescendants(
 }
 
 // Internal DOM-only assignment: callers retain their parser and document identity.
-export function assignHfIds(body: Element): void {
+// No new id repeats one that is anywhere in `page`, also outside the part that is stamped.
+export function assignHfIds(body: Element, page: Element = body): void {
   const assigned = new Set<string>();
   const missing: Element[] = [];
-  walkCompositionDescendants(body, (el) => {
+  const note = (el: Element) => {
     const existing = getContractAttribute(el, "data-hf-id");
     if (existing) assigned.add(existing);
-    else if (!isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el)) missing.push(el);
+    return existing;
+  };
+  if (page !== body) walkCompositionDescendants(page, note);
+  walkCompositionDescendants(body, (el) => {
+    if (!note(el) && !isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el)) missing.push(el);
   });
   for (let i = 0; i < missing.length; i++) {
     const el = missing[i]!;

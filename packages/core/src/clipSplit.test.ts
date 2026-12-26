@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAutomation, sampleAutomationLane } from "./audioAutomation";
 import { fadeGain, readElementFades } from "./audioFade";
@@ -41,6 +42,28 @@ describe("splitting a clip", () => {
     applySplit(document, plan);
     expect(document.toString()).toContain("<title>t</title>");
     expect(document.querySelectorAll("p[data-hf-id]")).toHaveLength(2);
+  });
+
+  it.each([
+    ["never closes its head", (rest: string) => `<head><title>t</title>${rest}`],
+    ["is whole", (rest: string) => `<!DOCTYPE html><html><head></head><body>${rest}</body></html>`],
+    ["keeps the film in a template", (rest: string) => `<template>${rest}</template>`],
+  ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
+    const opened = stampHfIdsInPlace(
+      page(
+        `<div data-composition-id="a"><p id="x" data-start="0" data-duration="4"><i>hi</i></p></div><div data-composition-id="b"><i>hi</i></div>`,
+      ),
+    );
+    const { document } = parseHTML(opened);
+    const x =
+      document.getElementById("x") ??
+      document.querySelector("template")!.content.getElementById("x")!;
+    const plan = planSplit(x, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    const ids = document.toString().match(/data-hf-id="[^"]*"/g)!;
+    expect(ids.length).toBeGreaterThan(5);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   const ROOT = `<div id="root" data-composition-id="main" data-duration="4"><p id="a" data-start="0" data-duration="4">x</p></div>`;
