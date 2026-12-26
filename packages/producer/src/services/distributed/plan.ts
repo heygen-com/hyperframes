@@ -1490,70 +1490,62 @@ async function compilePlanComposition(
     deviceScaleFactor,
     subTimelineWaitMemo: {},
   });
-  logPlanStage(log, "probe", stageStarted);
   const setupChecked = probeResult.probeSession !== null;
-  const blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+  const totalFrames = probeResult.totalFrames;
+  let blendsShaderTransitions = false;
   // Left unset when no page could be read: every chunk then blends.
   let transitionFrames: LockedRenderConfig["transitionFrames"];
-  const readTransitionFrames = async (page: CaptureSession["page"]) => {
-    try {
-      const ranges = await readTransitionRanges(
-        page,
-        fpsToNumber(job.config.fps),
-        (message, meta) => log.warn(message, meta),
+  try {
+    logPlanStage(log, "probe", stageStarted);
+    blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+    const readTransitionFrames = async (page: CaptureSession["page"]) => {
+      try {
+        const ranges = await readTransitionRanges(
+          page,
+          fpsToNumber(job.config.fps),
+          (message, meta) => log.warn(message, meta),
+        );
+        transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
+      } catch (error) {
+        log.warn("[plan] shader transitions unreadable; every chunk blends", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    if (!probeResult.probeSession) {
+      stageStarted = Date.now();
+      Object.assign(
+        job,
+        await readPlanReferenceBackground({
+          onMissingFile: missingFiles.note,
+          projectDir,
+          workDir,
+          cfg,
+          log,
+          signal: abortSignal,
+          compositionVideos: composition.videos,
+          html: probeResult.compiled.html,
+          options: { width, height, fps: job.config.fps, variables: job.config.variables },
+          ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
+        }),
       );
-      transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
-    } catch (error) {
-      log.warn("[plan] shader transitions unreadable; every chunk blends", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      assertNotAborted();
+      logPlanStage(log, "reference_background", stageStarted);
     }
-  };
-  if (!probeResult.probeSession) {
-    stageStarted = Date.now();
-    Object.assign(
-      job,
-      await readPlanReferenceBackground({
-        onMissingFile: missingFiles.note,
-        projectDir,
-        workDir,
-        cfg,
-        log,
-        signal: abortSignal,
-        compositionVideos: composition.videos,
-        html: probeResult.compiled.html,
-        options: { width, height, fps: job.config.fps, variables: job.config.variables },
-        ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
-      }),
-    );
-    assertNotAborted();
-    logPlanStage(log, "reference_background", stageStarted);
-  }
-  compiled = probeResult.compiled;
-  job.strictVariablesChecked = probeResult.strictVariablesChecked;
-  job.duration = probeResult.duration;
-  job.totalFrames = probeResult.totalFrames;
-  const totalFrames = probeResult.totalFrames;
-  validateDistributedDuration({
-    duration: probeResult.duration,
-    totalFrames,
-    fps: fpsToNumber(job.config.fps),
-  });
-  if (blendsShaderTransitions && probeResult.probeSession) {
-    await readTransitionFrames(probeResult.probeSession.page);
-  }
-  if (probeResult.fileServer) closeFileServerSafely(probeResult.fileServer, "plan", log);
-  if (probeResult.probeSession) {
-    // Close inside a try/catch — leaking a Chrome process here would mask
-    // the original plan() result on cancellation paths.
-    try {
-      const { closeCaptureSession } = await import("@hyperframes/engine");
-      await closeCaptureSession(probeResult.probeSession);
-    } catch (err) {
-      log.warn("[plan] probe session close failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    compiled = probeResult.compiled;
+    job.strictVariablesChecked = probeResult.strictVariablesChecked;
+    job.duration = probeResult.duration;
+    job.totalFrames = probeResult.totalFrames;
+    validateDistributedDuration({
+      duration: probeResult.duration,
+      totalFrames,
+      fps: fpsToNumber(job.config.fps),
+    });
+    if (blendsShaderTransitions && probeResult.probeSession) {
+      await readTransitionFrames(probeResult.probeSession.page);
     }
+  } finally {
+    await closeProbeResources(probeResult, log);
   }
   declaredMedia.push(...composition.videos.map(({ src }) => src));
   return {
@@ -1588,6 +1580,23 @@ async function compilePlanComposition(
 }
 
 type PlanComposition = Awaited<ReturnType<typeof compilePlanComposition>>;
+
+async function closeProbeResources(
+  probeResult: Awaited<ReturnType<typeof runProbeStage>>,
+  log: ProducerLogger,
+): Promise<void> {
+  if (probeResult.fileServer) closeFileServerSafely(probeResult.fileServer, "plan", log);
+  if (!probeResult.probeSession) return;
+  // Close inside a try/catch — a close failure must never mask the original plan() result or error.
+  try {
+    const { closeCaptureSession } = await import("@hyperframes/engine");
+    await closeCaptureSession(probeResult.probeSession);
+  } catch (err) {
+    log.warn("[plan] probe session close failed", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
 
 /** The composition's audio fitted to the video frames by the shared audio stage. */
 function mixPlanAudio(c: PlanComposition, compiledDir: string) {
