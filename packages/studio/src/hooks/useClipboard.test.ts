@@ -443,6 +443,13 @@ describe("the paint order of pasted clips", () => {
     },
   );
 
+  it("keeps root placement when the original switched tracks after Copy", () => {
+    const clip = { ...title("film", 3), html: video };
+    const source = film(top + video.replace('data-track-index="3"', 'data-track-index="1"'));
+    const { content } = pasteTimelineClips(source, [clip], 5, [], true, "index.html");
+    expect(directIds(content)).toEqual(["film-2", "badge", "film"]);
+  });
+
   it("duplicates a title beside its original inside the same group, above the video", () => {
     const a = title("title");
     const source = film(

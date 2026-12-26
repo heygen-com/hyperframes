@@ -224,14 +224,14 @@ export function pasteTimelineClips(
         root.setAttribute("data-track-index", String(newTrack));
     });
     const sameTrack = newTrack === sourceTrack;
-    return { copy, sameTrack, readFrom: clip.readFrom, delta: newStart - authoredStart };
+    return { copy, sameTrack, newTrack, readFrom: clip.readFrom, delta: newStart - authoredStart };
   });
   const base = extendRootDurationInSource(content, requiredEnd);
   let result = base;
-  const written = placed.map(({ copy, sameTrack, readFrom, delta }) => {
+  const written = placed.map(({ copy, sameTrack, newTrack, readFrom, delta }) => {
     const offset =
       sameTrack && fromThisFile && readFrom && readFrom === writeTo
-        ? siblingOffset(result, copy)
+        ? siblingOffset(result, copy, newTrack)
         : undefined;
     const { insertAt, written: html } =
       offset === undefined

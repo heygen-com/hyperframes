@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterMap } from "parse5";
+import { readClipTiming } from "@hyperframes/core/composition-contract";
 import { parseHTMLContent } from "@hyperframes/core/compiler/html-document";
 import { markupOutsideAllowlist } from "@hyperframes/core/html-attr-safety";
 import { EXCLUDED_TAGS, mintHfId, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
@@ -47,7 +48,11 @@ function staysInComposition(parent: ParsedElement, root: ParsedElement | undefin
   return true;
 }
 
-export function siblingOffset(source: string, copy: PreparedCopy): number | undefined {
+export function siblingOffset(
+  source: string,
+  copy: PreparedCopy,
+  track: number,
+): number | undefined {
   if (copy.root.namespaceURI !== HTML_NS || (!copy.originalHfId && !copy.originalId))
     return undefined;
   const doc = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: false });
@@ -64,6 +69,10 @@ export function siblingOffset(source: string, copy: PreparedCopy): number | unde
     (el) => el.tagName !== "template" && el.attrs.some((a) => a.name === "data-composition-id"),
   );
   if (!staysInComposition(parent, root)) return undefined;
+  const timing = readClipTiming({
+    getAttribute: (name) => original.attrs.find((a) => a.name === name)?.value ?? null,
+  });
+  if (timing.trackIndex !== track) return undefined;
   const end = explicitHtml(original);
   return end && original.tagName === copy.root.localName ? end.endOffset : undefined;
 }
