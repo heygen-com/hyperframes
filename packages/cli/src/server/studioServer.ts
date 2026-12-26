@@ -74,7 +74,8 @@ import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { lintHtmlOutOfProcess } from "../utils/lintHtmlWorker.js";
 import { acquireRenderLock, describeRenderLockHolder } from "../utils/renderLock.js";
 import type { ProjectLintResult } from "@hyperframes/lint";
-import { resolveRenderBrowser } from "../browser/preflight.js";
+import { resolveRenderBrowser, runEnvironmentChecks } from "../browser/preflight.js";
+import { findFFmpeg, getFFmpegInstallCommand, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import {
   createStudioManualEditsRenderBodyScript,
   createStudioApi,
@@ -146,7 +147,40 @@ const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const REMOTE_GIF_IMG_SRC_RE =
   /<img\b[^>]*?\bsrc\s*=\s*["'](https?:\/\/[^"'?#]+\.gif(?:[?#][^"']*)?)["'][^>]*>/gi;
 
-async function loadStudioProducer() {
+type StudioProducerModule = {
+  createRenderJob: typeof import("@hyperframes/producer").createRenderJob;
+  executeRenderJob: typeof import("@hyperframes/producer").executeRenderJob;
+};
+
+const STALE_PREVIEW_PACKAGE_ERROR =
+  "Preview server can no longer load its CLI modules because the installed package changed while preview was running";
+const STALE_PREVIEW_PACKAGE_HINT =
+  "Restart preview (`hyperframes preview --stop`, then start `hyperframes preview` again) and reload Studio.";
+
+function isMissingPackageModuleError(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 3 && typeof current === "object" && current !== null; depth++) {
+    const code = "code" in current ? current.code : undefined;
+    if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") return true;
+    const message =
+      "message" in current && typeof current.message === "string" ? current.message : "";
+    if (/Cannot find (?:module|package)\b/i.test(message)) return true;
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+}
+
+function stalePreviewPackageResponse(): { error: string; hint: string } {
+  return { error: STALE_PREVIEW_PACKAGE_ERROR, hint: STALE_PREVIEW_PACKAGE_HINT };
+}
+
+function stalePreviewPackageMessage(): string {
+  return `${STALE_PREVIEW_PACKAGE_ERROR}. ${STALE_PREVIEW_PACKAGE_HINT}`;
+}
+
+let studioProducerPromise: Promise<StudioProducerModule> | null = null;
+
+async function importStudioProducer(): Promise<StudioProducerModule> {
   if (!isDevMode()) return await import("@hyperframes/producer");
   // The producer's SOURCE uses the TS convention of `.js` specifiers naming
   // `.ts` files, which bun resolves and Node does not. Node 22 strips TS types
@@ -161,6 +195,33 @@ async function loadStudioProducer() {
     );
   }
   return await import("../../../producer/src/index.js");
+}
+
+function loadStudioProducer(): Promise<StudioProducerModule> {
+  studioProducerPromise ??= importStudioProducer().catch((err) => {
+    studioProducerPromise = null;
+    throw err;
+  });
+  return studioProducerPromise;
+}
+
+function createProducerLoader(
+  customLoader?: () => Promise<StudioProducerModule>,
+): () => Promise<StudioProducerModule> {
+  if (!customLoader) return loadStudioProducer;
+  let cached: Promise<StudioProducerModule> | null = null;
+  return () => {
+    cached ??= customLoader().catch((err) => {
+      cached = null;
+      throw err;
+    });
+    return cached;
+  };
+}
+
+export async function preloadStudioRenderModules(): Promise<void> {
+  if (isDevMode() && !process.versions.bun) return;
+  await loadStudioProducer();
 }
 
 // ── Path resolution ─────────────────────────────────────────────────────────
@@ -451,6 +512,7 @@ export interface StudioServerOptions {
   /** This user's Studio key. When set, every route but public code and frame-token paths needs it, a link code
    * minted from it, or the key this server makes for its own Studio page; `hyperframes preview` sets it. */
   studioKey?: string;
+  loadProducer?: () => Promise<StudioProducerModule>;
 }
 
 export interface StudioServer {
@@ -536,6 +598,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const gsapVendorDir = resolveGsapVendorDir();
   createStateFolderBeforeWatching(projectDir);
   const watcher = createProjectWatcher(projectDir);
+  const loadProducer = createProducerLoader(options.loadProducer);
+  if (options.loadProducer || !isDevMode() || process.versions.bun) {
+    void loadProducer().catch(() => {});
+  }
 
   // ── CLI adapter for the shared studio API ──────────────────────────────
 
@@ -747,7 +813,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           }
         };
         try {
-          const { createRenderJob, executeRenderJob } = await loadStudioProducer();
+          const { createRenderJob, executeRenderJob } = await loadProducer();
           const browser = await resolveRenderBrowser(abortController.signal);
           if (!process.env.PRODUCER_HEADLESS_SHELL_PATH) {
             process.env.PRODUCER_HEADLESS_SHELL_PATH = browser.executablePath;
@@ -833,7 +899,11 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             return;
           }
           state.status = "failed";
-          state.error = err instanceof Error ? err.message : String(err);
+          state.error = isMissingPackageModuleError(err)
+            ? stalePreviewPackageMessage()
+            : err instanceof Error
+              ? err.message
+              : String(err);
           // fallow-ignore-next-line code-duplication
           refreshTelemetryPosture();
           emitStudioRenderError(
@@ -1204,27 +1274,30 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   let ffmpegReady = false;
   app.get("/api/environment/ffmpeg", async (c) => {
     if (ffmpegReady) return c.json({ ok: true });
-    const [{ runEnvironmentChecks }, { getFFmpegInstallCommand }] = await Promise.all([
-      import("../browser/preflight.js"),
-      import("../browser/ffmpeg.js"),
-    ]);
-    // With every optional check off this is exactly the FFmpeg and ffprobe
-    // pair — the same two `doctor` runs. ffprobe matters on its own: it ships
-    // with FFmpeg but is a separate binary, and a project with any media asset
-    // fails at probe time without it.
-    const { outcomes } = await runEnvironmentChecks();
-    const failed = outcomes.find((outcome) => !outcome.ok);
-    if (!failed) {
-      ffmpegReady = true;
-      return c.json({ ok: true });
+    try {
+      // With every optional check off this is exactly the FFmpeg and ffprobe
+      // pair — the same two `doctor` runs. ffprobe matters on its own: it ships
+      // with FFmpeg but is a separate binary, and a project with any media asset
+      // fails at probe time without it.
+      const { outcomes } = await runEnvironmentChecks();
+      const failed = outcomes.find((outcome) => !outcome.ok);
+      if (!failed) {
+        ffmpegReady = true;
+        return c.json({ ok: true });
+      }
+      return c.json({
+        ok: false,
+        title: failed.title ?? `${failed.name} not found`,
+        detail: failed.detail,
+        hint: failed.hint,
+        command: getFFmpegInstallCommand(),
+      });
+    } catch (err) {
+      if (isMissingPackageModuleError(err)) {
+        return c.json(stalePreviewPackageResponse(), 503);
+      }
+      throw err;
     }
-    return c.json({
-      ok: false,
-      title: failed.title ?? `${failed.name} not found`,
-      detail: failed.detail,
-      hint: failed.hint,
-      command: getFFmpegInstallCommand(),
-    });
   });
 
   mountDesktopRoutes(app, projectDir);
@@ -1237,12 +1310,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // capture pipeline before hitting "spawn ffmpeg ENOENT" at encode.
   let cachedFFmpegPath: string | undefined;
   app.post("/api/projects/:id/render", async (c, next) => {
-    const { findFFmpeg, getFFmpegInstallHint } = await import("../browser/ffmpeg.js");
-    if (!cachedFFmpegPath) {
-      cachedFFmpegPath = findFFmpeg();
-    }
-    if (!cachedFFmpegPath) {
-      return c.json({ error: "FFmpeg not found", hint: getFFmpegInstallHint() }, 503);
+    try {
+      if (!cachedFFmpegPath) {
+        cachedFFmpegPath = findFFmpeg();
+      }
+      if (!cachedFFmpegPath) {
+        return c.json({ error: "FFmpeg not found", hint: getFFmpegInstallHint() }, 503);
+      }
+    } catch (err) {
+      if (isMissingPackageModuleError(err)) {
+        return c.json(stalePreviewPackageResponse(), 503);
+      }
+      throw err;
     }
     return next();
   });
