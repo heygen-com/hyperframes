@@ -238,7 +238,6 @@ function holdUntilDue(el: HTMLMediaElement): void {
   stopMediaDownload(el);
 }
 
-/** Without an address only until it is due: a jump to it waits for its picture like for any other clip's. */
 export const comesBackWhenDue = (el: HTMLMediaElement): boolean =>
   isHeldUntilDue(el) && !heldForCopy.has(el);
 
