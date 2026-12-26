@@ -127,13 +127,39 @@ describe("setClassStyle — update existing rule", () => {
     });
     expect(getStyleText(parsed).trim()).toBe(".caption { --Brand: red; font-size: 18px; }");
 
-    const parsedDelete = fresh(".caption { Font-Size: 32px; }\n");
+    const parsedDelete = fresh(".caption { FoNt-SiZe: 32px; CoLoR: red; cOlOr: green; }\n");
     applyOp(parsedDelete, {
       type: "setClassStyle",
       selector: ".caption",
-      styles: { "Font-Size": null },
+      styles: { "FoNt-SiZe": null, CoLoR: null },
     });
     expect(getStyleText(parsedDelete).trim()).toBe(".caption {}");
+
+    const parsedMixedUpdate = fresh(".caption { color: blue; }\n");
+    applyOp(parsedMixedUpdate, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { CoLoR: "red" },
+    });
+    expect(getStyleText(parsedMixedUpdate).trim()).toBe(".caption { color: red; }");
+
+    const parsedLowerMixed = fresh(".caption { cOlOr: red; }\n");
+    applyOp(parsedLowerMixed, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { cOlOr: null },
+    });
+    expect(getStyleText(parsedLowerMixed).trim()).toBe(".caption {}");
+
+    const parsedCssom = fresh(".caption { color: white; }\n");
+    applyOp(parsedCssom, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { webkitTextStroke: "1px red", cssFloat: "right" },
+    });
+    expect(getStyleText(parsedCssom).trim()).toBe(
+      ".caption { color: white; -webkit-text-stroke: 1px red; float: right; }",
+    );
   });
 
   it("leaves other rules untouched", () => {

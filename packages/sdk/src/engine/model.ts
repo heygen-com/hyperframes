@@ -268,12 +268,17 @@ export function toCamel(prop: string): string {
   return toKebab(prop).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 }
 
+const VENDOR_CAMEL_RE = /^(?:[Ww]ebkit|[Mm]oz|[Mm]s)[A-Z]/;
+
 export function toKebab(prop: string): string {
   if (prop.startsWith("--")) return prop;
-  return prop
-    .replace(/^(?=Webkit|Moz|Ms)/, "-")
-    .replace(/([a-z])([A-Z])/g, "$1-$2")
-    .toLowerCase();
+  if (prop.includes("-")) return prop.toLowerCase();
+  if (prop === "cssFloat") return "float";
+  if (VENDOR_CAMEL_RE.test(prop)) {
+    return `-${prop.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase()}`;
+  }
+  if (/^[A-Z]/.test(prop)) return prop.toLowerCase();
+  return prop.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
 }
 
 const blockEnd = new Map([

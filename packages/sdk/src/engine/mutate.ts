@@ -38,7 +38,6 @@ import {
   isSingleStyleEntry,
   setElementStyles,
   toCamel,
-  toKebab,
   getOwnText,
   setOwnText,
   getSiblingIndex,
@@ -1380,10 +1379,7 @@ function handleSetClassStyle(
   styles: Record<string, string | null>,
 ): MutationResult {
   const oldCss = getStyleSheet(parsed.document);
-  const cssStyles = Object.fromEntries(
-    Object.entries(styles).map(([property, value]) => [toKebab(property), value]),
-  );
-  const newCss = upsertCssRule(oldCss, selector, cssStyles);
+  const newCss = upsertCssRule(oldCss, selector, styles);
   if (newCss === oldCss) return EMPTY;
   setStyleSheet(parsed.document, newCss);
   const path = styleSheetPath();
