@@ -16,15 +16,15 @@
     },
     "fps": {
       "type": "object",
-      "description": "The composition's frame rate as an exact fraction, so NTSC rates stay `30000/1001`.",
+      "description": "The composition's frame rate as a ratio of positive integers, so NTSC rates stay `30000/1001`.",
       "required": ["num", "den"],
       "properties": {
         "num": {
-          "type": "number",
+          "type": "integer",
           "exclusiveMinimum": 0
         },
         "den": {
-          "type": "number",
+          "type": "integer",
           "exclusiveMinimum": 0
         }
       }
