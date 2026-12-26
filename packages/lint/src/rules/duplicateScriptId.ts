@@ -1,6 +1,6 @@
 import type { CallExpression } from "acorn";
 import { simple } from "acorn-walk";
-import type { HyperframeLintFinding, LintContext } from "../context";
+import type { HyperframeLintFinding, LintContext, OpenTag } from "../context";
 import { blankInlinedLibraries, parseScript, readDecodedAttr } from "../utils";
 
 const SIMPLE_ID = /^#((?:--|-?[a-zA-Z_\u0080-\u{10ffff}])[\w\u0080-\u{10ffff}-]*)$/u;
@@ -28,38 +28,40 @@ function singleTargetId(node: CallExpression): string | undefined {
 function documentIds(tags: LintContext["tags"]) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
-  const inertScripts = new Set<number>();
+  const liveScripts = new Set<number | string>();
   let templateEnd = -1;
   for (const tag of tags) {
-    if (tag.index < templateEnd) {
-      if (tag.name === "script") inertScripts.add(tag.index);
-      continue;
-    }
+    if (tag.index < templateEnd) continue;
     if (tag.name === "template") templateEnd = tag.closeIndex ?? Infinity;
+    if (isScript(tag)) {
+      liveScripts.add(readDecodedAttr(tag.raw, "src") ?? tag.index);
+    }
     const id = readDecodedAttr(tag.raw, "id");
     if (!id) continue;
     if (seen.has(id)) duplicates.add(id);
     seen.add(id);
   }
 
-  return { duplicates, inertScripts };
+  return { duplicates, liveScripts };
 }
 
-function isScript(script: LintContext["scripts"][number]): boolean {
-  const tag = `<script ${script.attrs}>`;
-  if (script.index !== -1 && readDecodedAttr(tag, "src") !== null) return false;
-  const type = readDecodedAttr(tag, "type")?.trim() ?? "";
+function isScript(tag: OpenTag): boolean {
+  if (tag.name !== "script") return false;
+  const type = readDecodedAttr(tag.raw, "type")?.trim() ?? "";
   return !type || /^(module|(text|application)\/(java|ecma)script)$/i.test(type);
 }
 
 export function duplicateScriptId({ tags, scripts, locate }: LintContext): HyperframeLintFinding[] {
   const candidates = scripts.filter(({ content }) => /getElementById|querySelector/.test(content));
   if (!candidates.length) return [];
-  const { duplicates, inertScripts } = documentIds(tags);
+  const { duplicates, liveScripts } = documentIds(tags);
   const findings: HyperframeLintFinding[] = [];
   for (const script of candidates) {
     if (!duplicates.size) break;
-    if (inertScripts.has(script.index) || !isScript(script)) continue;
+    // Project lint also supplies files linked only inside templates. Only direct, live script tags count.
+    const key =
+      script.index === -1 ? readDecodedAttr(`<script ${script.attrs}>`, "src") : script.index;
+    if (key === null || !liveScripts.has(key)) continue;
     const program = parseScript(blankInlinedLibraries(script.content));
     if (!program) continue;
     simple(program, {

@@ -662,6 +662,27 @@ describe("local script files", () => {
     expect(codes).not.toContain("missing_timeline_registry");
   });
 
+  it.each([false, true])(
+    "checks a script shared with a template only when live: %s",
+    async (live) => {
+      const script = '<script src="lookup.js"></script>';
+      const project = makeProject(
+        validHtml().replace(
+          "</body>",
+          `
+      <div id="b2"></div><svg><path id="b2"/></svg>
+      <template>${script}</template>${live ? script : ""}
+    </body>`,
+        ),
+      );
+      writeFileSync(join(project, "lookup.js"), 'document.getElementById("b2");');
+      const findings = (await lintProject(project)).results
+        .flatMap((entry) => entry.result.findings)
+        .filter((finding) => finding.code === "duplicate_script_id");
+      expect(findings).toHaveLength(live ? 1 : 0);
+    },
+  );
+
   it("reads a module script file as a module", async () => {
     const project = projectWithScript(
       'import { gsap } from "gsap";\nwindow.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
