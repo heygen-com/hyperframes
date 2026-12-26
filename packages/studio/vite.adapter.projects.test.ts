@@ -22,7 +22,7 @@ import {
 import type { ViteDevServer } from "vite";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
 
-import { previewChangeOwner } from "./vite.preview-watch";
+import { previewChangeOwner, projectsToWatch } from "./vite.preview-watch";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -163,11 +163,30 @@ describe("Studio's dev server started for one project, beside another of the sam
     expect([own, other].map((dir) => existsSync(join(dir, "note.txt")))).toEqual([false, true]);
   });
 
-  it("lists its own folder under that name", async () => {
-    const { own, adapter } = await twoDemos((link, _own, other) =>
-      symlinkSync(other, link, "junction"),
-    );
+  it.each<[string, (link: string, own: string, other: string) => void]>([
+    ["leads to the other", (link, _own, other) => symlinkSync(other, link, "junction")],
+    ["is gone", () => {}],
+  ])("lists its own folder under that name when the shared link %s", async (_, linkNow) => {
+    const { own, adapter } = await twoDemos(linkNow);
     expect(await adapter.listProjects()).toMatchObject([{ id: "demo", dir: own }]);
+  });
+
+  it("watches each project once, by its real folder", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "hf-project-watch-")));
+    roots.push(root);
+    for (const dir of ["data/plain", "real/demo", "other/demo"])
+      mkdirSync(join(root, dir), { recursive: true });
+    symlinkSync(join(root, "real"), join(root, "alias"), "junction");
+    symlinkSync(join(root, "other/demo"), join(root, "data/demo"), "junction");
+    symlinkSync(join(root, "nowhere"), join(root, "data/broken"), "junction");
+    const previewed = { id: "demo", dir: join(root, "alias/demo") };
+    expect([...projectsToWatch(join(root, "data"), previewed)]).toEqual([
+      [join(root, "real/demo"), "demo"],
+      [join(root, "data/plain"), "plain"],
+    ]);
+    expect([...projectsToWatch(join(root, "none"), previewed)]).toEqual([
+      [join(root, "real/demo"), "demo"],
+    ]);
   });
 });
 

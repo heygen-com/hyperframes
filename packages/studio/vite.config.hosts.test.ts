@@ -1,5 +1,8 @@
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import config from "./vite.config";
@@ -37,8 +40,8 @@ function devApiPlugin(): Plugin {
 // Stands in for the studio-server module so an allowed /api/ request has something to reach.
 function fakeStudioServerModule(): Record<string, unknown> {
   return {
-    createStudioApi: () => ({
-      fetch: async () => Response.json({ ok: true }),
+    createStudioApi: (adapter: { listProjects(): { id: string }[] }) => ({
+      fetch: async () => Response.json({ ids: adapter.listProjects().map(({ id }) => id) }),
       onError: () => {},
     }),
     previewAllowedHostsFromEnv: () => [],
@@ -120,6 +123,22 @@ describe("studio dev server host check", () => {
       expect((await request(middlewares, "/__hyperframes_config", host)).status, host).toBe(200);
     }
     expect((await request(middlewares, "/api/projects", "[fe80::1]:5190")).status).toBe(200);
+  });
+
+  it("knows the project it was started for, though nothing links to it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-own-project-"));
+    writeFileSync(join(dir, "index.html"), "own");
+    vi.stubEnv("HYPERFRAMES_PREVIEW_PROJECT_DIR", dir);
+    vi.stubEnv("HYPERFRAMES_PREVIEW_PROJECT_NAME", basename(dir));
+    try {
+      const middlewares = startPlugin();
+      const listed = await request(middlewares, "/api/projects", "localhost:5190");
+      expect(JSON.parse(listed.body).ids).toContain(basename(dir));
+      const file = `/@fs/${join(dir, "index.html").replace(/\\/g, "/").replace(/^\/+/, "")}`;
+      expect((await request(middlewares, file, "localhost:5190")).status).toBe(404);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it(`serves a host listed in ${ENV}`, async () => {

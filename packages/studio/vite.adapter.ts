@@ -206,7 +206,6 @@ export function createViteAdapter(
 
     // fallow-ignore-next-line complexity
     listProjects() {
-      if (!existsSync(dataDir)) return [];
       const sessionsDir = resolve(dataDir, "../sessions");
       const sessionMap = new Map<string, { sessionId: string; title: string }>();
       if (existsSync(sessionsDir)) {
@@ -224,20 +223,21 @@ export function createViteAdapter(
           }
         }
       }
-      return readdirSync(dataDir, { withFileTypes: true })
+      const linked = existsSync(dataDir) ? readdirSync(dataDir, { withFileTypes: true }) : [];
+      const ids = linked.filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => d.name);
+      return [...new Set(previewed ? [previewed.id, ...ids] : ids)]
         .filter(
-          (d) =>
-            isServableProjectId(d.name) &&
-            (d.isDirectory() || d.isSymbolicLink()) &&
-            (existsSync(join(folderOf(d.name), "index.html")) ||
-              existsSync(join(folderOf(d.name), `${d.name}.html`))),
+          (id) =>
+            isServableProjectId(id) &&
+            (existsSync(join(folderOf(id), "index.html")) ||
+              existsSync(join(folderOf(id), `${id}.html`))),
         )
-        .map((d) => {
-          const session = sessionMap.get(d.name);
+        .map((id) => {
+          const session = sessionMap.get(id);
           return {
-            id: d.name,
-            dir: folderOf(d.name),
-            title: session?.title ?? d.name,
+            id,
+            dir: folderOf(id),
+            title: session?.title ?? id,
             sessionId: session?.sessionId,
           } satisfies ResolvedProject;
         })

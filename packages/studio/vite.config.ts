@@ -3,14 +3,7 @@ import { terminalFailure, terminalText } from "../core/src/terminalText";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import {
-  copyFileSync,
-  readFileSync,
-  readdirSync,
-  existsSync,
-  lstatSync,
-  realpathSync,
-} from "node:fs";
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { join, resolve } from "node:path";
 import { readNodeRequestBody } from "./vite.request-body.js";
@@ -21,7 +14,7 @@ import { closeSharedBrowser } from "./vite.browser";
 import { previewConfigPayload, previewedProject } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
 import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
-import { previewChangeOwner } from "./vite.preview-watch";
+import { previewChangeOwner, projectsToWatch } from "./vite.preview-watch";
 import {
   carriesOAuthReturn,
   inertRefusal,
@@ -124,32 +117,17 @@ function viteAllowsHost(host: string, allowedHosts: readonly string[]): boolean 
 export function devProjectApi(): Plugin {
   const dataDir = resolve(__dirname, "data/projects");
   const runtimePath = resolve(__dirname, "../core/dist/hyperframe.runtime.iife.js");
-  const previewed = previewedProject(process.env);
   let watching: FSWatcher | undefined;
 
   return {
     name: "studio-dev-api",
     configureServer(server): void {
+      const previewed = previewedProject(process.env);
       // Watch project directories on a watcher of our own. Vite's is told to
       // ignore them (see `server.watch.ignored`), because it answers an html
       // change with a full page reload; this one only announces the change and
       // lets Studio decide what to do with it.
-      const watchedProjects = new Map<string, string>();
-      try {
-        for (const entry of readdirSync(dataDir, { withFileTypes: true })) {
-          const full = entry.name === previewed?.id ? previewed.dir : join(dataDir, entry.name);
-          try {
-            watchedProjects.set(
-              lstatSync(full).isSymbolicLink() ? realpathSync(full) : full,
-              entry.name,
-            );
-          } catch {
-            /* skip broken symlinks */
-          }
-        }
-      } catch {
-        /* dataDir doesn't exist yet */
-      }
+      const watchedProjects = projectsToWatch(dataDir, previewed);
 
       const projectWatcher = (watching = watch([...watchedProjects.keys()], {
         ignoreInitial: true,
@@ -248,7 +226,11 @@ export function devProjectApi(): Plugin {
         void bridgeHonoResponse(refuseOAuthReturn(), res);
       });
       // Plugin middlewares run before Vite's file serving; project files reach the page only through /api, as built.
-      const servedRoots = { studio: __dirname, checkout: resolve(__dirname, "../..") };
+      const servedRoots = {
+        studio: __dirname,
+        checkout: resolve(__dirname, "../.."),
+        project: previewed?.dir,
+      };
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? "/";
         if (url === "/__hyperframes_config" || url.startsWith("/api/")) return next();
