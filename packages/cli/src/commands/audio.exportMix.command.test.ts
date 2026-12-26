@@ -84,6 +84,7 @@ describe("audio --export-mix and files outside the project", () => {
   it.skipIf(process.platform === "win32")("goes on when its launcher has exited", async () => {
     const launcher = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
     await once(launcher, "spawn");
+    vi.stubEnv("HYPERFRAMES_RENDER_DETACHED", undefined);
     vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", `${launcher.pid}`);
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     exportAudioMix.mockImplementation(async (_project, _output, { signal }) => {

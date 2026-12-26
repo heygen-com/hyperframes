@@ -1,3 +1,4 @@
+import { noteStepLines } from "../utils/stepLines.js";
 import { terminalLines } from "@hyperframes/core/terminal-text";
 import * as clack from "@clack/prompts";
 import type {
@@ -56,20 +57,29 @@ export function password(opts: PasswordOptions): Promise<string | symbol> {
 const PROGRESS_LINE_EVERY_MS = 30_000;
 
 export function lineSpinner(): SpinnerResult {
+  noteStepLines();
   let saidAt = -Infinity;
+  let ended = false;
   const say = (message?: string) => {
     if (!message) return;
     saidAt = Date.now();
     process.stderr.write(`${terminalLines(stripVTControlCharacters(message))}\n`);
   };
+  const end = (message?: string) => {
+    ended = true;
+    say(message);
+  };
   return {
-    start: say,
-    message: (message) => {
-      if (Date.now() - saidAt >= PROGRESS_LINE_EVERY_MS) say(message);
+    start: (message) => {
+      ended = false;
+      say(message);
     },
-    stop: say,
-    cancel: say,
-    error: say,
+    message: (message) => {
+      if (!ended && Date.now() - saidAt >= PROGRESS_LINE_EVERY_MS) say(message);
+    },
+    stop: end,
+    cancel: end,
+    error: end,
     clear: () => {},
     isCancelled: false,
   };
