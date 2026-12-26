@@ -571,6 +571,8 @@ class Engine {
     (path, hash) => this.seen.note(path, hash),
   );
   windows: Group[] = [];
+  changingMedia = new Set<string>();
+  predatesWindow = new Set<string>();
   owed: HistoryEntry[] = [];
   refused: { error: unknown } | null = null;
   outside: Group | null = null;
@@ -1488,6 +1490,7 @@ class Engine {
     }
     const sweptAt = this.now();
     const { scope, listed } = await this.sweepListing(asItStands, reads);
+    this.changingMedia.clear();
     try {
       const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt, whileWriting);
       this.keepUntrusted(listed, waiting);
@@ -1511,12 +1514,11 @@ class Engine {
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
     const inScope = scope && this.goneIfUnlisted(scope, seen);
-    const removed = [...this.tracked.keys()]
-      .filter((path) => !present.has(path) && (!inScope || inScope(path)))
-      .map((path) => {
-        const standing = standingAt(this.dir, path);
-        return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
-      });
+    const gone = (path: string) => !present.has(path) && (!inScope || inScope(path));
+    const removed = [...this.tracked.keys()].filter(gone).map((path) => {
+      const standing = standingAt(this.dir, path);
+      return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
+    });
     // A file in the way of a removal (a/b over file a, or the reverse) appeared no earlier than that removal.
     const appearedAt = (file: (typeof seen)[number]): number | undefined => {
       const blocked = removed
@@ -1560,6 +1562,7 @@ class Engine {
       await this.record(path, known.hash, null, when);
       changed = true;
     }
+    this.forgetMissingMedia(gone);
     if (changed) this.saveStatCache();
     return waiting;
   }
@@ -1646,6 +1649,16 @@ class Engine {
     return (stat !== "" && known?.stat === stat) || known?.read === statOf(file);
   }
 
+  forgetMissingMedia(gone: (path: string) => boolean): void {
+    for (const path of this.predatesWindow) {
+      if (gone(path)) this.predatesWindow.delete(path);
+    }
+  }
+
+  noteChangingMedia(file: ListedFile): void {
+    if (isUncopied(file.path, file.size)) this.changingMedia.add(file.path);
+  }
+
   async observe(
     file: ListedFile,
     stat: string,
@@ -1653,15 +1666,20 @@ class Engine {
     whileWriting: WhileWriting,
   ): Promise<boolean> {
     const { path } = file;
-    if (this.standsAsRead(file, stat)) return false;
+    if (this.standsAsRead(file, stat)) {
+      this.predatesWindow.delete(path);
+      return false;
+    }
     const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
     const copied = await this.storeIfPresent(path, false, whileWriting);
+    if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { hash, read, settled } = copied;
     this.trackRead(path, hash, stat, read, settled);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
+    else this.predatesWindow.delete(path);
     return known.hash !== hash || known.stat !== stat || known.read !== read;
   }
 
@@ -1705,6 +1723,10 @@ class Engine {
     if (endedBeforeThisWrite.length) await this.commitOutside();
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
     const window = this.windows.at(-1);
+    if (this.predatesWindow.delete(path)) {
+      addChange(this.outsideGroup(), path, before, after);
+      return;
+    }
     if (window) this.touch(window, when);
     if (window) await this.filePendingUnder(path, window);
     addChange(window ?? this.outsideGroup(), path, before, after);
@@ -2485,6 +2507,7 @@ class Engine {
       }
       this.throwRefused(); // its caller could never close it
       const window = { ...this.newGroup(who, label), idleMs };
+      for (const path of this.changingMedia) this.predatesWindow.add(path);
       this.windows.push(window);
       this.touch(window, { at: this.now() });
       const close = () => this.queue(() => this.sweepAndEnd(window));
