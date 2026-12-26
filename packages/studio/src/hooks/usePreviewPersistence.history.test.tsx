@@ -12,6 +12,7 @@ import { mountReactHarness } from "./domSelectionTestHarness";
 import { usePreviewPersistence } from "./usePreviewPersistence";
 import { pasteTimelineClips } from "./useClipboard";
 import { studioFileRevision } from "../utils/studioFileVersion";
+import { applyUndoRestoreToPreview } from "../utils/gsapUndoRestore";
 import { wrapElementsInHtml } from "@hyperframes/studio-server/source-mutation";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 
@@ -20,6 +21,11 @@ import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 afterEach(() => {
   document.body.innerHTML = "";
   usePlayerStore.getState().reset();
+});
+
+vi.mock("../utils/gsapUndoRestore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/gsapUndoRestore")>();
+  return { ...actual, applyUndoRestoreToPreview: vi.fn(actual.applyUndoRestoreToPreview) };
 });
 
 describe("undo that reloads the preview", () => {
@@ -123,6 +129,7 @@ describe("undo of an edit that added a clip", () => {
       doc,
       reloads: reloadPreview.mock.calls.length,
       writesAtReload,
+      drawnAt: vi.mocked(applyUndoRestoreToPreview).mock.lastCall![6]! - writesBefore,
       atReload,
     };
   }
@@ -142,13 +149,18 @@ describe("undo of an edit that added a clip", () => {
     const host = await undo(files, [clip("tag")]);
     const own = await undo(files, [clip("tag")], [], undefined, studioFileRevision());
     expect([host.writesAtReload, own.writesAtReload]).toEqual([1, 1]);
+    // An edit still on its way to a sealed preview is newer than the Undo and must be drawn over it.
+    expect([host.drawnAt, own.drawnAt]).toEqual([0, 0]);
   });
 
-  it("shows a host's undone style in place, with no reload", async () => {
+  it.each([
+    ["a host's", undefined],
+    ["Studio's own", 0],
+  ])("shows %s undone style in place, with no reload", async (_, revision) => {
     const at = (left: number) =>
       ensureHfIds(page(tag)).replace('id="tag"', `id="tag" style="left: ${left}px"`);
     const files = { "index.html": { previous: at(40), restored: at(0) } };
-    const { reloads, doc, shown } = await undo(files, [clip("tag")], []);
+    const { reloads, doc, shown } = await undo(files, [clip("tag")], [], undefined, revision);
     expect([reloads, doc.getElementById("tag")!.style.left, shown]).toEqual([0, "0px", ["tag"]]);
   });
 

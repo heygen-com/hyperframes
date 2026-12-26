@@ -1,4 +1,4 @@
-import { noteHostFileWrite } from "../utils/studioFileVersion";
+import { noteHostFileWrite, studioFileRevision } from "../utils/studioFileVersion";
 import { useCallback, useRef, useState } from "react";
 import { useMountEffect } from "./useMountEffect";
 import {
@@ -230,6 +230,7 @@ export function usePreviewPersistence({
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
       // Else a page that was already loading would still land, with what the step took out.
+      const revision = restore.revision ?? studioFileRevision();
       if (restore.files) noteHostFileWrite();
       if (!heldPreviewDoc())
         removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
@@ -263,7 +264,7 @@ export function usePreviewPersistence({
         usePlayerStore.getState().currentTime,
         reloadPreview,
         nestedFiles,
-        restore.revision,
+        revision,
       );
       if (strategy === "full") return;
       // A soft restore patched the reverted attributes onto the live preview, but the
