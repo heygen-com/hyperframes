@@ -11,6 +11,13 @@ export { carriesOAuthReturn, inertRefusal, refuseOAuthReturn } from "./helpers/i
 export { refusedFramePage } from "./helpers/previewErrorPage.js";
 export { MAX_UPLOAD_BYTES } from "./routes/files.js";
 export {
+  renderDirectoryMetadata,
+  renderMetadataPath,
+  removeRenderArtifacts,
+} from "./helpers/renderArtifactFs.js";
+export { readRenderDirectoryStats } from "./helpers/renderDirectoryStats.js";
+export type { RenderDirectoryStats } from "./helpers/renderDirectoryStats.js";
+export {
   createProjectSignature,
   createProjectSignatureAsync,
   affectsProjectSignature,
