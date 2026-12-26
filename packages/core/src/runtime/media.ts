@@ -1,3 +1,4 @@
+import { isChoosingItsSource } from "./proxySrc";
 import { durationToFrameCount } from "../fps";
 import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
@@ -360,7 +361,7 @@ const SKIP_REASON: Record<Stall, string> = {
 };
 
 export const failedToLoad = (el: HTMLMediaElement): boolean =>
-  el.error != null || el.networkState === MEDIA_NETWORK_NO_SOURCE;
+  el.error != null || (el.networkState === MEDIA_NETWORK_NO_SOURCE && !isChoosingItsSource(el));
 
 // Errored, sourceless, or stalled since first asked to play: it can't play, and re-issuing play()
 // every tick just floods rejections. Skip it until its state changes (src reload).
