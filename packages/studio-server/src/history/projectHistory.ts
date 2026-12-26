@@ -1997,12 +1997,16 @@ class Engine {
     this.claimed = null;
     if (!held) return;
     clearTimeout(held.timer);
-    // A later page needs the coalescing slot. Keep undecided edits with the drop until it names its pages.
-    if (this.step && this.nextClaimMayTellWhose([...held.group.changes.values()])) {
-      this.step.beside.push(held.group);
+    await this.fileOrWait(held.group);
+  }
+
+  // Later writes to a waiting page must follow the edit, even when another program made them.
+  async fileOrWait(group: Group): Promise<void> {
+    if (this.step && this.nextClaimMayTellWhose([...group.changes.values()], group.who.kind)) {
+      this.step.beside.push(group);
       return;
     }
-    await this.commit(held.group);
+    await this.commit(group);
   }
 
   /** An edit that waits for the next claim goes on waiting while other files are filed. */
@@ -2055,11 +2059,16 @@ class Engine {
     return [...(this.step?.saves.values() ?? [])].filter((save) => save.path === path);
   }
 
-  nextClaimMayTellWhose(changes: readonly HistoryFileChange[]): boolean {
+  nextClaimMayTellWhose(
+    changes: readonly HistoryFileChange[],
+    writer: HistoryWho["kind"] = "person",
+  ): boolean {
     if (this.windows.length) return false;
     return (
-      changes.some((change) => this.mayHoldSteps(change)) &&
-      !changes.some((change) => this.step!.group.changes.has(change.path))
+      changes.some(
+        (change) =>
+          this.hasWaitingEdit(change.path) || (writer === "person" && this.mayHoldSteps(change)),
+      ) && !changes.some((change) => this.step!.group.changes.has(change.path))
     );
   }
 
@@ -2232,7 +2241,7 @@ class Engine {
     clearTimeout(this.maxTimer);
     const group = this.outside;
     this.outside = null;
-    if (group) await this.commit(group);
+    if (group) await this.fileOrWait(group);
   }
 
   /** A change no version can bring back, for each file the step could not see: older apps refuse its undo too. */

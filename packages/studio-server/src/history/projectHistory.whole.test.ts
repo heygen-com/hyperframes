@@ -597,10 +597,8 @@ describe("claim, whole: what stays true around it", () => {
 });
 
 describe("claim, whole: a write through the app's server that nobody claims for it", () => {
-  /** What a terminal or another tool sends: no write token, and no claim after it. */
-  async function served(options = {}) {
-    const drop = await dropping({ undoScope: "everyone", ...options });
-    const serve = (path: string, content: string, token?: string) => {
+  function writesTo(drop: Project) {
+    return (path: string, content: string, token?: string) => {
       const was = drop.read(path)!;
       drop.write(path, content);
       recordFileWriteReceipt(join(drop.projectDir, path), {
@@ -610,6 +608,35 @@ describe("claim, whole: a write through the app's server that nobody claims for 
         overwrote: was,
       });
     };
+  }
+
+  it("a save before the drop and an outside write before the clip leave the drop whole", async () => {
+    const page = await project({ "b.html": "B" }, { undoScope: "everyone", quietMs: 60_000 });
+    const { history, write, read, has } = page;
+    const serve = writesTo(page);
+    const over = (text: string) => ({ overwrote: { "b.html": fileContentVersion(text) } });
+    serve("b.html", "first", "first save");
+    write("clip.png", "picture");
+    await history.claim(you, "Drop", ["clip.png"], WHOLE);
+    serve("b.html", "second", "second save");
+    await history.claim(you, "Text", ["b.html"], over("B"));
+    await history.claim(you, "Nothing", ["none.png"], { coalesceKey: "none", idleMs: Infinity });
+    write("b.html", "outside");
+    await history.claim(you, "Text", ["b.html"], over("first"));
+    serve("b.html", "outside, clip");
+    await history.claim(you, "Clip", ["b.html"], { ...HELD, ...over("outside") });
+    await history.claim(you, "Drop", [], HELD);
+
+    await back(history);
+    expect([read("b.html"), has("clip.png")]).toEqual(["outside", false]);
+    while (history.next("back", you)) await back(history);
+    expect(read("b.html")).toBe("B");
+  });
+
+  /** What a terminal or another tool sends: no write token, and no claim after it. */
+  async function served(options = {}) {
+    const drop = await dropping({ undoScope: "everyone", ...options });
+    const serve = writesTo(drop);
     const clip = (content: string, over: string) => {
       serve("index.html", content, "studio");
       return drop.history.claim(you, "Clip", ["index.html"], overwrote(over));
