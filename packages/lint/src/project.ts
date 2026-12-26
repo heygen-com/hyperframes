@@ -124,6 +124,8 @@ export function unmountedNotice(count: number): string {
 }
 
 export interface ProjectLintOptions {
+  /** Traverse the project from a selected page instead of linting that file in isolation. */
+  includeMounted?: boolean;
   includeUnmounted?: boolean;
 }
 
@@ -499,7 +501,7 @@ export async function lintProject(
   projectDir: string,
   entryFile?: string,
   hostOptions: Pick<HyperframeLinterOptions, "host" | "isSubComposition"> = {},
-  { includeUnmounted = false }: ProjectLintOptions = {},
+  { includeUnmounted = false, includeMounted = false }: ProjectLintOptions = {},
 ): Promise<ProjectLintResult> {
   const indexPath = entryFile ? resolve(entryFile) : resolve(projectDir, "index.html");
   if (entryFile && !isWithinProjectRoot(projectDir, indexPath)) {
@@ -535,7 +537,7 @@ export async function lintProject(
 
   const allHtmlSources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
   const compositionsDir = resolve(projectDir, "compositions");
-  if (!entryFile && existsSync(compositionsDir)) {
+  if ((!entryFile || includeMounted) && existsSync(compositionsDir)) {
     const ignored = projectIgnore(projectDir);
     const collectHtmlFiles = (dir: string, rel: string): string[] => {
       const out: string[] = [];
@@ -558,6 +560,7 @@ export async function lintProject(
     const files = collectHtmlFiles(compositionsDir, "").sort();
     for (const file of files) {
       const filePath = join(compositionsDir, file);
+      if (filePath === indexPath) continue;
       const html = readTextFile(filePath);
       const compSrcPath = `compositions/${file}`;
       if (!includeUnmounted && !mountedPaths.has(compSrcPath)) {

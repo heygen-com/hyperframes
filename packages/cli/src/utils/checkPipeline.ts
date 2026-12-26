@@ -35,7 +35,7 @@ import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { trackCheckReport, trackCommandFailure } from "../telemetry/events.js";
 import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
-import type { ProjectDir } from "./project.js";
+import { alternateEntry, type ProjectDir } from "./project.js";
 import { lintProject, type ProjectLintResult } from "./lintProject.js";
 import {
   buildLayoutSampleTimes,
@@ -2076,27 +2076,107 @@ export async function runCheckPipeline(
   options: CheckOptions,
   dependencies: CheckDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<CheckReport> {
+  const report = await checkProject(project, options, dependencies);
+  const entry = alternateEntry(project);
+  if (entry) {
+    report.entryFile = entry;
+    // Browser probes use index.html for the root. Keep explicit nested scene paths.
+    for (const section of [
+      report.runtime,
+      report.layout,
+      report.motion,
+      report.contrast,
+      report.craft,
+      report.audio,
+    ]) {
+      for (const finding of section.findings) {
+        if (finding.sourceFile === "index.html") finding.sourceFile = entry;
+      }
+    }
+  }
+  return report;
+}
+
+async function checkPageLint(
+  project: ProjectDir,
+  options: CheckOptions,
+  dependencies: CheckDependencies,
+): Promise<ProjectLintResult | CheckReport> {
+  let lintResult: ProjectLintResult;
+  const lintStartedAt = Date.now();
+  try {
+    lintResult = await dependencies.lintProject(
+      project.dir,
+      {
+        includeUnmounted: options.includeUnmounted === true,
+        includeMounted: Boolean(alternateEntry(project)),
+      },
+      alternateEntry(project) ? project.indexPath : undefined,
+    );
+  } catch (error) {
+    // The linter itself crashed (unreadable file, internal error) — distinct
+    // from lint findings; a runtime-failure code would send the agent hunting
+    // for a script problem that doesn't exist.
+    return failureReport(options, runtimeFailure(error, "check_lint_failure"));
+  }
+  trackLintRun(project.dir, lintResult, {
+    command: "check",
+    durationMs: Date.now() - lintStartedAt,
+    ...(getRunId() !== undefined ? { runId: getRunId() } : {}),
+  });
+
+  return lintResult;
+}
+
+function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
+  return motion.kind === "invalid"
+    ? [
+        findingAtRoot(
+          "motion_spec_invalid",
+          "error",
+          motion.message,
+          relative(project.dir, motion.path) || "index.motion.json",
+        ),
+      ]
+    : [];
+}
+
+type CheckOutcome = { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
+
+async function finishCheck(deadline: CheckDeadline, outcome: CheckOutcome): Promise<CheckReport> {
+  try {
+    await deadline.close();
+  } catch (error) {
+    if (outcome.kind === "failed") {
+      throw new BrowserCleanupError(
+        [outcome.error, error],
+        `${normalizeErrorMessage(outcome.error)}; ${normalizeErrorMessage(error)}`,
+      );
+    }
+    const report = outcome.report;
+    return {
+      ...report,
+      ok: false,
+      runtime: section([
+        ...report.runtime.findings,
+        runtimeFailure(error, "check_cleanup_failure"),
+      ]),
+    };
+  }
+  if (outcome.kind === "failed") throw outcome.error;
+  return outcome.report;
+}
+
+async function checkProject(
+  project: ProjectDir,
+  options: CheckOptions,
+  dependencies: CheckDependencies,
+): Promise<CheckReport> {
   beginCheckSnapshots(project.dir);
   const prelaunched = dependencies.prelaunchBrowser?.(project, options).catch(() => undefined);
   try {
-    let lintResult: ProjectLintResult;
-    const lintStartedAt = Date.now();
-    try {
-      lintResult = await dependencies.lintProject(project.dir, {
-        includeUnmounted: options.includeUnmounted === true,
-      });
-    } catch (error) {
-      // The linter itself crashed (unreadable file, internal error) — distinct
-      // from lint findings; a runtime-failure code would send the agent hunting
-      // for a script problem that doesn't exist.
-      return failureReport(options, runtimeFailure(error, "check_lint_failure"));
-    }
-    trackLintRun(project.dir, lintResult, {
-      command: "check",
-      durationMs: Date.now() - lintStartedAt,
-      ...(getRunId() !== undefined ? { runId: getRunId() } : {}),
-    });
-
+    const lintResult = await checkPageLint(project, options, dependencies);
+    if (!("results" in lintResult)) return lintResult;
     const lint = buildLintSection(lintResult);
     const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
     if (compositionCannotLoad(lintResult)) {
@@ -2114,21 +2194,10 @@ export async function runCheckPipeline(
     }
 
     const motion = dependencies.resolveMotionSpec(project.dir);
-    const specFindings =
-      motion.kind === "invalid"
-        ? [
-            findingAtRoot(
-              "motion_spec_invalid",
-              "error",
-              motion.message,
-              relative(project.dir, motion.path) || "index.motion.json",
-            ),
-          ]
-        : [];
-
+    const specFindings = motionSpecFindings(project, motion);
     const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
-    let outcome: { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
+    let outcome: CheckOutcome;
     try {
       let browser: CheckBrowserResult;
       try {
@@ -2181,27 +2250,7 @@ export async function runCheckPipeline(
       outcome = { kind: "failed", error };
     }
     forgetStop();
-    try {
-      await deadline.close();
-    } catch (error) {
-      if (outcome.kind === "failed") {
-        throw new BrowserCleanupError(
-          [outcome.error, error],
-          `${normalizeErrorMessage(outcome.error)}; ${normalizeErrorMessage(error)}`,
-        );
-      }
-      const report = outcome.report;
-      return {
-        ...report,
-        ok: false,
-        runtime: section([
-          ...report.runtime.findings,
-          runtimeFailure(error, "check_cleanup_failure"),
-        ]),
-      };
-    }
-    if (outcome.kind === "failed") throw outcome.error;
-    return outcome.report;
+    return await finishCheck(deadline, outcome);
   } finally {
     await (await prelaunched)?.discard();
     await finishCheckSnapshots(project.dir).catch(() => undefined);
@@ -2417,18 +2466,20 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
       fixHint: finding.fixHint,
     })),
   );
-  const unmounted = (result.unmountedCompositions ?? []).map(unmountedCompositionFinding);
+  const unmounted = (result.unmountedCompositions ?? []).map((file) =>
+    unmountedCompositionFinding(file, result.results[0]?.file ?? "index.html"),
+  );
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 
 const COMPOSITION_UNMOUNTED = "composition_unmounted";
 
-function unmountedCompositionFinding(file: string): CheckFinding {
+function unmountedCompositionFinding(file: string, entry: string): CheckFinding {
   return {
     ...findingAtRoot(
       COMPOSITION_UNMOUNTED,
       "warning",
-      `${file} is not mounted from index.html, so it is not in the video.`,
+      `${file} is not mounted from ${entry}, so it is not in the video.`,
       file,
     ),
     fixHint: "Mount it with data-composition-src, or delete it if unused.",
@@ -2886,7 +2937,7 @@ async function inspectProjectMediaIn(
 }
 
 function collectMedia(project: ProjectDir): Promise<ProjectMedia> {
-  return collectProjectMedia(project.dir);
+  return collectProjectMedia(project.dir, alternateEntry(project));
 }
 
 async function inspectAudio(project: ProjectDir, media: ProjectMedia): Promise<CheckFinding[]> {
@@ -2906,7 +2957,7 @@ function audioCheckFailure(project: ProjectDir, error: unknown): CheckFinding[] 
 }
 
 const DEFAULT_DEPENDENCIES: CheckDependencies = {
-  lintProject: (projectDir, options) => lintProject(projectDir, undefined, {}, options),
+  lintProject: (projectDir, options, entryFile) => lintProject(projectDir, entryFile, {}, options),
   resolveMotionSpec,
   runBrowserCheck,
   prelaunchBrowser,

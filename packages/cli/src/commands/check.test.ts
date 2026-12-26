@@ -5158,3 +5158,18 @@ describe("final resting frame layout sampling", () => {
     ]);
   });
 });
+
+it("names the selected entry in root findings and keeps nested scene paths", async () => {
+  const { deps } = dependencies(fakeDriver({}), {
+    runtime: [{ ...runtimeError(), sourceFile: "index.html" }, runtimeError()],
+  });
+  const report = await runCheckPipeline(
+    { ...PROJECT, indexPath: "/project/portrait.html" },
+    DEFAULT_CHECK_OPTIONS,
+    deps,
+  );
+  expect(report.runtime.findings.map((finding) => finding.sourceFile)).toEqual([
+    "portrait.html",
+    "compositions/scene.html",
+  ]);
+});

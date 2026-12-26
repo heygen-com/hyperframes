@@ -1951,3 +1951,24 @@ describe("missing_timeline_registry with a script outside the project", () => {
     expect(await registryErrors(project)).toHaveLength(1);
   });
 });
+
+it("can traverse a selected page without changing single-file lint or counting its root twice", async () => {
+  const project = makeProject(validHtml(), {
+    "page.html": validHtml("page").replace(
+      "</div>",
+      '<div data-composition-id="part" data-composition-src="compositions/part.html"></div></div>',
+    ),
+    "part.html": validHtml("part"),
+    "draft.html": validHtml("draft"),
+  });
+  const page = join(project, "compositions/page.html");
+  expect((await lintProject(project, page)).results.map(({ file }) => file)).toEqual([
+    "compositions/page.html",
+  ]);
+  const result = await lintProject(project, page, {}, { includeMounted: true });
+  expect(result.results.map(({ file }) => file)).toEqual([
+    "compositions/page.html",
+    "compositions/part.html",
+  ]);
+  expect(result.unmountedCompositions).toEqual(["compositions/draft.html"]);
+});
