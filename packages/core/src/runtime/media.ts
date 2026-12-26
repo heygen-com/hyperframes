@@ -34,7 +34,7 @@ import { isSilencedByHidden } from "../audioGroups.js";
 import { findInjectedRenderFrame } from "./renderFrameSibling.js";
 import { ownsPausedVideoTime } from "./pausedVideoFrames";
 import { isRenderFrameVideo, waitsForHidingToPaint } from "./preloadMedia.js";
-import { registerSeekCompletion } from "./adapters/seek-dispatch.js";
+import { onSeekDrop, registerSeekCompletion } from "./adapters/seek-dispatch.js";
 import { cutToHostSlots, type HostSlot, wrapLoopedSourceTime } from "../mediaTiming.js";
 import {
   forgetSteering,
@@ -59,6 +59,7 @@ export function readElementPlaybackStart(el: Element): number {
 
 const HOLD_END_EVENTS = ["seeked", "loadeddata", "error", "emptied", "abort"] as const;
 export const HOLD_CAP_MS = 5000;
+const VIDEO_SEEK_LIMIT_MS = 30_000;
 const WEBKIT_STUCK_AUDIO_SECONDS = 1;
 // A playing WebKit audio element that has not moved for this long is frozen, not starting (it starts ~150 ms late).
 const WEBKIT_FROZEN_AUDIO_SECONDS = 0.4;
@@ -75,25 +76,29 @@ function frozenAudioFor(el: HTMLMediaElement, ct: number, now: number): number {
 // short of it, so asking again for the same time each tick would seek every frame.
 const heldTailSeekedTo = new WeakMap<HTMLMediaElement, { target: number; landed: number }>();
 const HELD_TAIL_MOVED_SECONDS = 0.05;
-const releaseHeldVideo = new WeakMap<HTMLMediaElement, () => void>();
+const heldVideo = new WeakMap<HTMLMediaElement, { target: number; release: () => void }>();
 
 // A seeking video still paints its previous frame, and one still fetching its first data paints none (its seek
-// waits for metadata without setting `seeking`); frame captures wait on the barrier until it lands. The 5 s idle cap is
-// the only end for a stalled source (`suspend` also fires between range requests); capture phase catches <source>.
-function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement): void {
+// waits for metadata without setting `seeking`). A slow decoder can renew the idle timer, but a trickling
+// source must release even when the caller has no deadline. Capture phase catches <source> errors.
+function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement, target: number): void {
   const loading =
     browserReadyState(el) < el.HAVE_CURRENT_DATA &&
     el.networkState === el.NETWORK_LOADING &&
     !(window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG;
   if (el.tagName !== "VIDEO" || !(el.seeking || loading) || findInjectedRenderFrame(el)) return;
-  releaseHeldVideo.get(el)?.();
+  const prior = heldVideo.get(el);
+  if (prior?.target === target) return;
+  prior?.release();
   registerSeekCompletion(
     new Promise<void>((resolve) => {
       const done = (event?: Event) => {
         if (event?.type === "loadeddata" && el.seeking) return;
-        wallClearTimeout(cap);
+        unsubscribe();
+        wallClearTimeout(idle);
+        wallClearTimeout(limit);
         for (const type of HOLD_END_EVENTS) el.removeEventListener(type, done, true);
-        if (releaseHeldVideo.get(el) === done) releaseHeldVideo.delete(el);
+        if (heldVideo.get(el)?.release === done) heldVideo.delete(el);
         resolve();
       };
       const frames = () =>
@@ -103,11 +108,13 @@ function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement): void {
         const current = frames();
         if (!el.seeking || current <= previous) return done();
         previous = current;
-        cap = wallSetTimeout(checkProgress, HOLD_CAP_MS);
+        idle = wallSetTimeout(checkProgress, HOLD_CAP_MS);
       };
-      let cap = wallSetTimeout(checkProgress, HOLD_CAP_MS);
+      const unsubscribe = onSeekDrop(done);
+      const limit = wallSetTimeout(done, VIDEO_SEEK_LIMIT_MS);
+      let idle = wallSetTimeout(checkProgress, HOLD_CAP_MS);
       for (const type of HOLD_END_EVENTS) el.addEventListener(type, done, true);
-      releaseHeldVideo.set(el, done);
+      heldVideo.set(el, { target, release: done });
     }),
     "video-frame",
   );
@@ -1066,7 +1073,7 @@ export function syncRuntimeMedia(params: {
               swallow("runtime.media.site3", err);
             }
           }
-          holdSeekBarrierUntilVideoLands(el);
+          holdSeekBarrierUntilVideoLands(el, relTime);
           markMediaRestarted(el);
         }
         playRequested.delete(el);
@@ -1074,7 +1081,7 @@ export function syncRuntimeMedia(params: {
         forgetOutPoint(el);
         videoStarts.delete(el);
       } else if (!playing) {
-        holdSeekBarrierUntilVideoLands(el);
+        holdSeekBarrierUntilVideoLands(el, relTime);
       }
       if (isHeldVideoTail) {
         if (!el.paused) el.pause();

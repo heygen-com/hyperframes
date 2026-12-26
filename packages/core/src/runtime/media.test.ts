@@ -893,7 +893,7 @@ describe("syncRuntimeMedia", () => {
       expect(await barrierSettled(barrier)).toBe(true);
     });
 
-    it.each(["seeked", "stalled"])(
+    it.each(["seeked", "stalled", "still trickling after 30 seconds"])(
       "keeps a slow video seek while frames advance, then releases when %s",
       async (end) => {
         vi.useFakeTimers();
@@ -910,14 +910,43 @@ describe("syncRuntimeMedia", () => {
           totalVideoFrames += 100;
           await vi.advanceTimersByTimeAsync(5000);
           expect(settled).toBe(false);
-          if (end === "seeked") clip.el.dispatchEvent(new Event("seeked"));
-          await vi.advanceTimersByTimeAsync(end === "seeked" ? 0 : 5000);
+          if (end === "seeked") {
+            clip.el.dispatchEvent(new Event("seeked"));
+            await vi.advanceTimersByTimeAsync(0);
+          } else if (end === "stalled") {
+            await vi.advanceTimersByTimeAsync(5000);
+          } else {
+            for (let elapsed = 5000; elapsed < 30_000; elapsed += 5000) {
+              totalVideoFrames++;
+              await vi.advanceTimersByTimeAsync(4999);
+              expect(settled).toBe(false);
+              if (elapsed === 25_000) {
+                syncRuntimeMedia({
+                  clips: [clip],
+                  timeSeconds: 6.1,
+                  playing: false,
+                  playbackRate: 1,
+                });
+              }
+              await vi.advanceTimersByTimeAsync(1);
+            }
+          }
           expect(settled).toBe(true);
         } finally {
           vi.useRealTimers();
         }
       },
     );
+
+    it("holds a reused video again after the previous composition drops its waits", async () => {
+      const clip = seekColdVideo();
+      resetSeekDispatchState();
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 12, playing: false, playbackRate: 1 });
+      const barrier = waitForSeekCompletion();
+      expect(await barrierSettled(barrier)).toBe(false);
+      clip.el.dispatchEvent(new Event("seeked"));
+      expect(await barrierSettled(barrier)).toBe(true);
+    });
 
     it("does not hold a geometry read for a seeking video's frame", async () => {
       seekColdVideo();
