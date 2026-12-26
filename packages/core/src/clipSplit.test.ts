@@ -164,6 +164,46 @@ window.__timelines["scene"] = stl;</script>
     expect(html).toContain('__timelines["scene"]');
   });
 
+  it("keeps copied sub-composition scripts valid JS for dot-notation and shorthand __timelines registration", () => {
+    for (const [label, reg, expected] of [
+      ["dot", "window.__timelines.scene = scene;", 'window.__timelines["scene-split"] = scene;'],
+      [
+        "comment-dot",
+        "window.__timelines. /* Save. */ scene = scene;",
+        'window.__timelines["scene-split"] = scene;',
+      ],
+      [
+        "paren-comment-dot",
+        "(window.__timelines) /* a.b */ . /* c.d */ scene = scene;",
+        '(window.__timelines) /* a.b */ ["scene-split"] = scene;',
+      ],
+      [
+        "optional",
+        "var existing = window.__timelines?.scene;",
+        'window.__timelines?.["scene-split"]',
+      ],
+      [
+        "shorthand",
+        "window.__timelines = { scene };",
+        'window.__timelines = { "scene-split": scene };',
+      ],
+    ] as const) {
+      split(
+        stage(`<div id="s" data-hf-id="hf-s" data-composition-id="scene" data-start="0" data-duration="4">
+  <p id="line">Hi</p>
+  <script>var scene = gsap.timeline({ paused: true });
+${reg}</script>
+</div>`),
+        "hf-s",
+        2,
+      );
+      const copyScript =
+        doc.querySelector('[data-composition-id="scene-split"] script')?.textContent ?? "";
+      expect(copyScript, label).toContain(expected);
+      expect(() => new Function(copyScript), label).not.toThrow();
+    }
+  });
+
   it("refuses a cut outside the clip and writes nothing", () => {
     document.body.innerHTML = stage(
       `<div data-hf-id="hf-a" data-start="0" data-duration="4"></div>`,
