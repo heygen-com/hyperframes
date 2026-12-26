@@ -365,7 +365,13 @@ function serializeTimelineBody(
       const time = ${timelineVar}.time();
       document.querySelectorAll("video[data-start], audio[data-start]").forEach(function(media) {
         const start = parseFloat(media.dataset.start);
-        const end = parseFloat(media.dataset.end) || Infinity;
+        const parsedEnd = parseFloat(media.dataset.end);
+        const duration = parseFloat(media.dataset.duration);
+        const end = Number.isFinite(parsedEnd)
+          ? parsedEnd
+          : Number.isFinite(duration)
+            ? start + duration
+            : Infinity;
         const mediaTime = time - start;
         if (time >= start && time < end) {
           if (Math.abs(media.currentTime - mediaTime) > 0.1) {
