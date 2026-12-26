@@ -321,8 +321,7 @@ export function useShadowPreviewReload({
       const held = heldRef.current;
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
-      const playingNow = () => heldRef.current?.playing ?? usePlayerStore.getState().isPlaying;
-      const playing = playingNow();
+      const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
       const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
       if (copies && !copies.settled) return;
       const now = copyWaitNow(playing, liveTime ?? 0, getAdapter(shadow)?.getTime() ?? 0);
@@ -334,7 +333,7 @@ export function useShadowPreviewReload({
         const waiting = startCopyWait(gen, copies, waitFor, now);
         copyWaitRef.current = waiting;
         if (step) armReadyTimerRef.current(gen);
-        waitForCopyPaint(waiting, painted, previewVideoStarts(shadow), playingNow, () =>
+        waitForCopyPaint(waiting, painted, previewVideoStarts(shadow), () =>
           promoteWhenReadyRef.current(gen),
         );
         return;

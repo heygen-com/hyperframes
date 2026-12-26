@@ -469,7 +469,7 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
-  it.each(["playing", "paused", "paused behind a loader"])(
+  it.each(["playing", "paused", "resumed", "paused behind a loader"])(
     "shares the wait across seeks and checks the last picture while %s",
     async (state) => {
       vi.useFakeTimers();
@@ -499,8 +499,10 @@ describe("shadow reload readiness and failure", () => {
       expect(wait).toHaveBeenCalledTimes(3);
       if (state === "paused behind a loader") act(() => getApi().onShadowReadyChange(gen, false));
       else liveAdapter.seek(11);
-      if (state === "paused") act(() => usePlayerStore.setState({ isPlaying: false }));
-      await tick(999);
+      await tick(500);
+      if (state === "paused" || state === "resumed")
+        act(() => usePlayerStore.setState({ isPlaying: false }));
+      await tick(499);
       expect(wait).toHaveBeenCalledTimes(3);
       await tick(1);
       if (state === "paused behind a loader") {
@@ -509,14 +511,16 @@ describe("shadow reload readiness and failure", () => {
           getApi().onShadowReadyChange(gen, true);
         });
       }
-      if (state === "paused") {
-        expect(wait).toHaveBeenCalledTimes(3);
-        await act(async () => paints[1]!());
+      await tick(100);
+      if (state === "resumed") {
+        act(() => usePlayerStore.setState({ isPlaying: true }));
+        liveAdapter.seek(12);
       }
+      expect(wait).toHaveBeenCalledTimes(4);
       expect(wait).toHaveBeenLastCalledWith({ offScreenCopies: false });
       expect(getApi().iframeRef.current).toBe(live);
       if (state === "playing") await act(async () => paints[1]!());
-      await tick(4999);
+      await tick(4899);
       expect(getApi().iframeRef.current).toBe(live);
       await act(async () => paints[2]!());
       expect(getApi().iframeRef.current).toBe(shadow.iframe);

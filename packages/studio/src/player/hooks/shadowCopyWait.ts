@@ -56,8 +56,9 @@ const pictureStands = ({ copies, videoStarts, time: from }: CopyWait, time: numb
 
 /** Those due soon, then the picture where the film has got to, until no video began while it was waited for. */
 function nextWhilePlaying(last: CopyWait | null, time: number): OffScreenCopies | null {
+  if (last?.dueFrom != null && last.waitedMs + last.tookMs >= ALL_WAITS_MS)
+    return lastPicture(last);
   if (!last?.playing) return "due";
-  if (last.waitedMs + last.tookMs >= ALL_WAITS_MS) return lastPicture(last);
   const ahead = secondsAhead(last, time);
   if (ahead > 0 && pictureStands(last, time)) return null;
   return ahead > TIME_LEFT_FOR_THE_NEXT_CLIP_SECONDS ? false : "due";
@@ -97,7 +98,6 @@ export function waitForCopyPaint(
   wait: CopyWait,
   painted: Promise<void>,
   starts: Promise<readonly number[]>,
-  playingNow: () => boolean,
   ready: () => void,
 ): void {
   let stopped = false;
@@ -117,7 +117,6 @@ export function waitForCopyPaint(
   const cancelTimer =
     limit !== undefined
       ? seenTimeout(limit, () => {
-          if (!playingNow()) return;
           wait.lookAheadExpired = true;
           finish(wait.videoStarts);
         })
