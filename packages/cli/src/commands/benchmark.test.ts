@@ -62,7 +62,12 @@ it("says on stderr which configuration it renders, with --json too", async () =>
   const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   await runBenchmark(true);
   const said = write.mock.calls.map(([line]) => String(line));
-  expect(said.filter((line) => line.startsWith("Benchmarking "))).toHaveLength(5);
+  const { results } = JSON.parse(String(vi.mocked(console.log).mock.calls[0]![0]));
+  const labels = results.map(({ config }: { config: string }) => config);
+  expect(new Set(labels).size).toBe(5);
+  expect(said.filter((line) => line.startsWith("Benchmarking "))).toEqual(
+    labels.map((label: string) => `Benchmarking ${label}...\n`),
+  );
   expect(console.log).toHaveBeenCalledTimes(1);
 });
 

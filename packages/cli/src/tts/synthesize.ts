@@ -285,7 +285,9 @@ export async function synthesize(
       langApplied: boolean;
     } = JSON.parse(jsonLine);
 
-    const { sampleRate, durationSeconds, langApplied } = result;
+    const { sampleRate, durationSeconds, langApplied } = result ?? {};
+    if (!Number.isFinite(sampleRate) || !Number.isFinite(durationSeconds))
+      throw new SyntaxError("The script's report has no duration");
 
     const mode = regularFileMode(outputPath);
     if (mode !== undefined) chmodSync(staged, mode);

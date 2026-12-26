@@ -49,6 +49,10 @@ vi.mock("node:child_process", async (importOriginal) => {
       fs.writeFileSync(staged, AUDIO);
       return "null";
     },
+    "hollow report": (staged) => {
+      fs.writeFileSync(staged, AUDIO);
+      return "{}";
+    },
     "no-file": (staged) => void scriptRuns.push(staged),
     fail: (staged) => {
       scriptRuns.push(staged);
@@ -221,12 +225,12 @@ describe("synthesize: the output file", () => {
     expect(readFileSync(output, "utf8")).toBe(AUDIO);
   });
 
-  it.each(["cut-off report", "empty report"])(
+  it.each(["cut-off report", "empty report", "hollow report"])(
     "keeps the recording there after a %s",
     async (text) => {
       writeFileSync(output, "old audio");
 
-      await expect(synthesize(text, output)).rejects.toThrow();
+      await expect(synthesize(text, output)).rejects.toThrow("its metadata could not be read");
 
       expect(readFileSync(output, "utf8")).toBe("old audio");
       expect(readdirSync(dir).sort()).toEqual(["other.txt", "speech.wav"]);

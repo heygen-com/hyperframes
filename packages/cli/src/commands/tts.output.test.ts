@@ -80,8 +80,13 @@ describe("tts output for people", () => {
 
   it("ends its steps before the JSON of a failure", async () => {
     fake.synthesize.mockRejectedValue(new Error("no voice"));
+    let stepsBefore: string[] = [];
+    vi.mocked(console.log).mockImplementation((line: string) => {
+      stepsBefore = [...fake.steps];
+      fake.lines.push(line);
+    });
     await expect(run({ json: true })).rejects.toThrow();
-    expect(fake.steps.at(-1)).toBe("(end)");
+    expect(stepsBefore.at(-1)).toBe("(end)");
     expect(JSON.parse(fake.lines[0]!)).toMatchObject({ ok: false });
   });
 
