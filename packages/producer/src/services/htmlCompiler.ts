@@ -138,6 +138,7 @@ import {
   analyzeKeyframeIntervals,
   assertMediaPayload,
   createConcurrencyLimit,
+  isMediaInputRejected,
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
@@ -895,7 +896,9 @@ async function resolveMediaDuration(
     const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
     if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
-    return wrapped;
+    return isMediaInputRejected(error)
+      ? Object.assign(wrapped, { mediaInputRejected: true })
+      : wrapped;
   };
 
   const probe = () =>

@@ -1,3 +1,4 @@
+import { withOwnerPaths } from "@hyperframes/engine";
 import { describe, expect, it } from "vitest";
 import { sourceFailureHint } from "./sourceFailureHint.js";
 
@@ -45,6 +46,27 @@ describe("sourceFailureHint", () => {
       cause: stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media"]),
     });
     expect(sourceFailureHint(wrapped)).toContain("ffprobe");
+  });
+
+  it("names the local video the compile-stage probe could not read", () => {
+    const probeError = Object.assign(
+      withOwnerPaths(
+        new Error("[FFmpeg] ffprobe exit with code 1: moov atom not found [src=[path]]"),
+        ["assets/video/take.mp4"],
+      ),
+      { mediaInputRejected: true },
+    );
+    const hint = sourceFailureHint(new Error("Render failed", { cause: probeError }));
+    expect(hint).toContain("FFmpeg could not read assets/video/take.mp4");
+    expect(hint).toContain('`ffprobe "assets/video/take.mp4"`');
+    expect(hint).not.toContain("--docker");
+  });
+
+  it("does not blame the file when the probe itself could not run", () => {
+    const probeError = withOwnerPaths(new Error("[FFmpeg] ffprobe not found [src=[path]]"), [
+      "assets/video/take.mp4",
+    ]);
+    expect(sourceFailureHint(probeError)).toBeNull();
   });
 
   it("leaves other failures to the generic hint", () => {

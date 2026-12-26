@@ -17,7 +17,7 @@ import { interpolateVolumeGain } from "@hyperframes/core/media-volume-envelope";
 import { redactTelemetryString } from "@hyperframes/core";
 import { _clearGoogleFontCssCacheForTests } from "@hyperframes/core/fonts/embed";
 import { defaultLogger } from "../logger.js";
-import { NotMediaPayloadError, _setDownloadFetchForTests } from "@hyperframes/engine";
+import { NotMediaPayloadError, _setDownloadFetchForTests, ownerFilesOf } from "@hyperframes/engine";
 import {
   collectExternalAssets,
   compileForRender,
@@ -4250,6 +4250,38 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
     // Original ffprobe diagnostic must still be present so failure classifiers
     // downstream (e.g. hyperframes_render_metrics.py) continue to match.
     expect(message).toMatch(/ffprobe|Invalid data|No video stream/i);
+    // The message stays redacted; the CLI names the file from these instead.
+    expect(thrown).toMatchObject({ mediaInputRejected: true });
+    expect(ownerFilesOf(thrown)).toEqual(["assets/clip.mp4"]);
+  });
+
+  it.each([
+    ["../assets/take.mp4", "assets/take.mp4"],
+    ["../assets/my%20clip.mp4", "assets/my clip.mp4"],
+  ])("names a sub-composition's corrupt %s from the project folder", async (src, file) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-corrupt-sub-video-"));
+    try {
+      mkdirSync(join(projectDir, "assets"));
+      mkdirSync(join(projectDir, "compositions"));
+      writeFileSync(join(projectDir, file), "");
+      writeFileSync(
+        join(projectDir, "index.html"),
+        `<html><body><div data-composition-id="root" data-width="320" data-height="180" data-duration="1"><div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div></div></body></html>`,
+      );
+      writeFileSync(
+        join(projectDir, "compositions", "scene.html"),
+        `<html><body><div data-composition-id="scene" data-width="320" data-height="180" data-duration="1"><video id="take" src="${src}" data-start="0" data-duration="1"></video></div></body></html>`,
+      );
+      const thrown = await compileForRender(
+        projectDir,
+        join(projectDir, "index.html"),
+        projectDir,
+      ).catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(Error);
+      expect(ownerFilesOf(thrown)).toEqual([file]);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 
   // The STUDIO-5433 case is a remote src, and that is the shape whose
