@@ -20,8 +20,7 @@ function clipsTakenOut(previous: string, restored: string, clips: TimelineElemen
   return gone.length > elementCount(before) - elementCount(after) ? [] : gone;
 }
 
-/** Undoing a duplicate, split, paste or added clip takes it out at once, as Delete does: left until the preview has
- *  reloaded, a click could pick a clip that is no longer in the film. */
+/** Left until the preview has reloaded, a click could pick a clip that is no longer in the film. */
 export function removeUndoneClips(
   iframe: HTMLIFrameElement | null,
   activeCompPath: string | null,
@@ -37,7 +36,6 @@ export function removeUndoneClips(
     ),
   );
   if (gone.length === 0) return;
-  // The removal sets the film's length to its last clip's end; the restored file says it on reload.
   const keepDuration = captureDurationRollback(iframe);
   removeIframeTimelineElements(iframe, gone, activeCompPath);
   keepDuration();
