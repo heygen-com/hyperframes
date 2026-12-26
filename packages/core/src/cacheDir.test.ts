@@ -26,6 +26,7 @@ import {
 } from "./cacheDir.js";
 
 const ownedByAnotherAccount = new Set<string>();
+const onAnotherDrive = new Set<string>();
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -35,11 +36,16 @@ vi.mock("node:fs", async (importOriginal) => {
       ? Object.assign(stat, { uid: process.getuid!() + 1 })
       : stat;
   }) as typeof fs.lstatSync;
-  return { ...fs, lstatSync };
+  const statSync = ((path: string, options?: object) => {
+    const stat = fs.statSync(path, options as never);
+    return stat && onAnotherDrive.has(path) ? Object.assign(stat, { dev: -1n }) : stat;
+  }) as typeof fs.statSync;
+  return { ...fs, lstatSync, statSync };
 });
 
 afterEach(() => {
   ownedByAnotherAccount.clear();
+  onAnotherDrive.clear();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -379,6 +385,13 @@ describe("renderWorkRoot", () => {
     expect(renderWorkRoot("win32", join(local, "gone"), local)).toBe(join(local, "gone"));
     expect(renderWorkRoot("win32", join(local, "Temp"), "")).toBe(join(local, "Temp"));
     expect(renderWorkRoot("darwin", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+  });
+
+  it("stays in the temp folder when its own folder is on another drive", () => {
+    const ours = join(local, "hyperframes");
+    mkdirSync(ours);
+    onAnotherDrive.add(ours);
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
   });
 
   it("keeps a temp folder it cannot tell from another", () => {
