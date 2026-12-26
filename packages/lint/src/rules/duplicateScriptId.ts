@@ -97,7 +97,6 @@ function selectRoot(html: string) {
     const id = readDecodedAttr(tag.raw, "data-composition-id");
     if (id !== null && !roots.has(id)) roots.set(id, tag);
   }
-  // Assembly collects styles from the entire selected content, including siblings of the root.
   const sceneStyles = styles.filter((style) => styleIndexes.has(style.index));
   const visits = new Map<number, number>();
   return (hostId: string | null) => {
