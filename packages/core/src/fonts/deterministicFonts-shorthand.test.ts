@@ -37,6 +37,7 @@ describe("a bundled family named only in the font shorthand loads", () => {
     ["style, variant, weight, size", 'p { font: italic small-caps bold 1.5rem "Inter", serif; }'],
     ["a keyword size", "p { font: bold large Inter; }"],
     ["a calc() size", "p { font: calc(10px + 2vw) Inter; }"],
+    ["a multiline clamp() size", "p { font: clamp(16px,\n  4vw, 48px) Inter; }"],
     ["a nested calc() size", 'p { font: calc(var(--size) * 1px)/1 "Inter"; }'],
     ["a spaced line-height slash", "p { font: 24px / 1.5 Inter; }"],
     ["a custom-property weight before the size", "p { font: var(--weight) 24px Inter; }"],
