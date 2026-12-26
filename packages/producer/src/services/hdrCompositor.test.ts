@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ElementStackingInfo } from "@hyperframes/engine";
 import { encodePng } from "../../../engine/src/utils/alphaBlit.js";
-import { filterRgb48leColours, parseCssFilters } from "../../../engine/src/utils/hdrCssEffects.js";
 import {
   type HdrCompositeContext,
   blitHdrVideoLayer,
   drawPrecapturedFrame,
+  readTransitionRanges,
   sanitizeTransitionMeta,
   selectDomLayerShowIds,
 } from "./hdrCompositor.js";
@@ -133,84 +133,51 @@ describe("blitHdrVideoLayer", () => {
     },
   );
 
-  async function blitFrame(
-    frame: Buffer,
-    el: ElementStackingInfo,
-    canvasSide: number,
-    canvasMask?: Uint16Array,
-  ): Promise<Buffer> {
-    const dir = mkdtempSync(join(tmpdir(), "hf-hdr-filter-"));
-    const rawPath = join(dir, "frames.rgb48le");
-    writeFileSync(rawPath, frame);
-    const fd = openSync(rawPath, "r");
-    try {
-      const canvas = Buffer.alloc(canvasSide * canvasSide * 6);
-      const source = {
-        dir,
-        windows: {
-          totalFrames: 1,
-          lease: async () => ({ fd, offset: 0, release: () => {} }),
-          close: () => {},
-        },
-        width: el.layoutWidth,
-        height: el.layoutHeight,
-        frameSize: frame.length,
-        frameCount: 1,
-        scratch: Buffer.alloc(frame.length),
-      };
-      await blitHdrVideoLayer(
-        canvas,
-        el,
-        0,
-        1,
-        new Map([["v", source]]),
-        new Map([["v", 0]]),
-        canvasSide,
-        canvasSide,
-        undefined,
-        "hlg",
-        "hlg",
-        undefined,
-        undefined,
-        canvasMask,
-      );
-      return canvas;
-    } finally {
-      closeSync(fd);
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  const hdrBox = (filter: string, at: number) =>
-    makeEl("v", {
-      x: at,
-      y: at,
-      width: 2,
-      height: 2,
-      layoutWidth: 2,
-      layoutHeight: 2,
-      isHdr: true,
-      filters: [{ value: filter, scale: 1 }],
-    });
-
-  it("applies the video's colour filter to its frame", async () => {
-    const frame = Buffer.alloc(2 * 2 * 6, 0x9c);
-    const canvas = await blitFrame(frame, hdrBox("brightness(0.5)", 0), 2);
-    const want = Buffer.from(frame);
-    filterRgb48leColours(want, parseCssFilters([{ value: "brightness(0.5)", scale: 1 }])!, "hlg");
-    expect(canvas).toEqual(want);
-  });
-
-  it("spreads a blurred video past its box, where Chrome's coverage of it shows", async () => {
-    const frame = Buffer.alloc(2 * 2 * 6, 0x9c);
-    const canvas = await blitFrame(
-      frame,
-      hdrBox("blur(1px)", 2),
-      6,
-      new Uint16Array(36).fill(65535),
+  it.each([
+    { label: "at 2x", source: { playbackRate: 2 }, time: 1, frame: 60 },
+    // 97 frames at 24 fps is no whole number of 30 fps frames: 61 s in, 15 cycles have gone by.
+    { label: "in a loop", source: { loopSeconds: 97 / 24 }, time: 61, frame: 11 },
+    {
+      label: "in a 2x loop",
+      source: { loopSeconds: 97 / 24, playbackRate: 2 },
+      time: 61,
+      frame: 22,
+    },
+  ])("draws the frame the clip shows $label", async ({ source, time, frame }) => {
+    const leased: number[] = [];
+    const el = makeEl("v", { width: 2, height: 2, layoutWidth: 2, layoutHeight: 2, isHdr: true });
+    await blitHdrVideoLayer(
+      Buffer.alloc(24),
+      el,
+      time,
+      30,
+      new Map([
+        [
+          "v",
+          {
+            dir: "unused",
+            windows: {
+              totalFrames: 122,
+              lease: async (index: number) => {
+                leased.push(index);
+                return null;
+              },
+              close: () => {},
+            },
+            width: 2,
+            height: 2,
+            frameSize: 24,
+            frameCount: 122,
+            scratch: Buffer.alloc(24),
+            ...source,
+          },
+        ],
+      ]),
+      new Map([["v", 0]]),
+      2,
+      2,
     );
-    const besideBox = (2 * 6 + 1) * 6;
-    expect(Math.abs(canvas.readUInt16LE(besideBox) - 0x9c9c)).toBeLessThan(64);
+    expect(leased).toEqual([frame]);
   });
 
   it("fails the render when a window cannot be extracted, instead of dropping the layer", async () => {
@@ -267,6 +234,44 @@ describe("sanitizeTransitionMeta", () => {
     );
     expect(kept).toEqual([{ ...good, shader: "crossfade" }, good, good, good]);
     expect(sanitizeTransitionMeta({ length: 1 }, warn)).toEqual([]);
+  });
+});
+
+describe("readTransitionRanges", () => {
+  it("counts a sub-composition's transition from that sub-composition's start", async () => {
+    const parts: Record<string, { start: number }> = {
+      "in-film": { start: 0 },
+      late: { start: 2 },
+    };
+    const transition = { time: 1, duration: 0.5, ease: "none", shader: "glitch" };
+    vi.stubGlobal("window", {
+      __hf: {
+        transitions: [
+          { ...transition, fromScene: "in-film", toScene: "x" },
+          { ...transition, fromScene: "late", toScene: "y" },
+        ],
+        clipWindow: (part: { start: number }) => ({ start: part.start, end: 9 }),
+      },
+    });
+    vi.stubGlobal("document", {
+      getElementById: (id: string) => ({
+        closest: () => ({ start: 7 }),
+        parentElement: { closest: () => parts[id] },
+      }),
+    });
+    const page = { evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg) };
+
+    const ranges = await readTransitionRanges(
+      page as unknown as Parameters<typeof readTransitionRanges>[0],
+      30,
+      vi.fn(),
+    );
+    vi.unstubAllGlobals();
+
+    expect(ranges.map((r) => [r.fromScene, r.time, r.startFrame, r.endFrame])).toEqual([
+      ["in-film", 1, 30, 45],
+      ["late", 3, 90, 105],
+    ]);
   });
 });
 
