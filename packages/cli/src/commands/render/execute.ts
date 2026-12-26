@@ -49,8 +49,8 @@ export interface RenderExecutionDependencies {
 }
 
 // Exported only through render.ts so command tests can lock the user-facing guidance.
-export function renderLintContinuationHint(strictErrors: boolean): string {
-  return strictErrors
+export function renderLintContinuationHint(lintErrors: number): string {
+  return lintErrors === 0
     ? "  Continuing render despite lint warnings. Use --strict-all to block warnings."
     : "  Continuing render despite lint issues. Use --strict to block errors.";
 }
@@ -334,7 +334,7 @@ export async function runRenderLint(
     const message = presentRenderLintAbort(lintResult, definitiveEntryMismatch);
     throw new CliRuntimeError(message, { presented: true });
   }
-  presentRenderLintContinuation(plan);
+  presentRenderLintContinuation(plan, lintResult.totalErrors);
 }
 
 async function runRenderLintInOwnedProcess(
@@ -380,9 +380,9 @@ function presentRenderLintAbort(
   return message;
 }
 
-function presentRenderLintContinuation(plan: RenderPlan): void {
+function presentRenderLintContinuation(plan: RenderPlan, lintErrors: number): void {
   if (plan.effectiveQuiet) return;
-  console.log(c.dim(renderLintContinuationHint(plan.strictErrors)));
+  console.log(c.dim(renderLintContinuationHint(lintErrors)));
   console.log("");
 }
 
