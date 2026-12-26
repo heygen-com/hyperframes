@@ -274,14 +274,17 @@ function holderIn(node, { inTemplate }, place) {
 const elementsIn = ({ childNodes }, holder) =>
   childNodes.flatMap((node) => ("tagName" in node ? [[node, holder]] : []));
 
-/** Where each tag of `source` is, by its first character. A tag the browser drops is not in it.
+/** parse5 8 drops what a `<select>` holds, and Chrome keeps it: any other name of that length is read as Chrome does.
  * @param {string} source */
+const readable = (source) => source.replace(/<(\/?)select(?=[\s/>])/gi, "<$1selec-");
+
+/** Where each tag of `source` is, by its first character, in the order of the page: a tag loose in a table moves out
+ * before it. A tag the browser drops is not in it. @param {string} source */
 function placesInPage(source) {
   /** @type {Map<number, { place: Place, isInert: boolean }>} */
   const places = new Map();
-  const open = elementsIn(parseHtml(source, { sourceCodeLocationInfo: true }), {
-    inTemplate: false,
-  });
+  const page = parseHtml(readable(source), { sourceCodeLocationInfo: true });
+  const open = elementsIn(page, { inTemplate: false }).reverse();
   for (let next = open.pop(); next; next = open.pop()) {
     const [node, holder] = next;
     const place = placeOf(node, holder);
@@ -291,7 +294,7 @@ function placesInPage(source) {
         place,
         isInert: holder.inTemplate || node.namespaceURI !== htmlNames.NS.HTML,
       });
-    for (const child of elementsIn(node, holderIn(node, holder, place))) open.push(child);
+    for (const child of elementsIn(node, holderIn(node, holder, place)).reverse()) open.push(child);
     const { content } = /** @type {Partial<Template>} */ (node);
     if (content) for (const child of elementsIn(content, { inTemplate: true })) open.push(child);
   }
@@ -299,13 +302,21 @@ function placesInPage(source) {
 }
 
 /** Each opening tag with its attributes and its place: a video, audio or picture shares it with each `<source>` in it,
- * and a picture with its img. @param {string} source */
+ * and a picture with its img. And the page's base: the first live one with an address. @param {string} source */
 function tagsInPlace(source) {
   const places = placesInPage(source);
-  return scanHtmlOpeningTags(source).map((tag) => {
-    const { place, isInert } = places.get(tag.start) ?? { place: new Set(), isInert: true };
-    return { tag, attrs: attributes(tag), place, isInert };
+  const tags = scanHtmlOpeningTags(source).map((tag) => {
+    const place = places.get(tag.start)?.place ?? new Set();
+    return { tag, attrs: attributes(tag), place };
   });
+  const bases = new Map(
+    tags.flatMap(({ tag, attrs }) => {
+      const href = tag.name === "base" ? attrs.get("href") : undefined;
+      return href === undefined ? [] : [[tag.start, href]];
+    }),
+  );
+  const first = [...places].find(([at, { isInert }]) => !isInert && bases.has(at));
+  return { tags, base: first && bases.get(first[0]) };
 }
 
 /** @param {string} tag @param {Map<string,string>} attrs @param {string} body @param {URL} base @param {Reference} add */
@@ -327,11 +338,8 @@ function gradingReference(raw, base, add) {
 
 /** @param {string} source @param {URL} url @param {Reference} add @param {boolean} complete */
 function htmlReferences(source, url, add, complete) {
-  const tags = tagsInPlace(source);
-  const baseTag = tags.find(
-    ({ tag, attrs, isInert }) => tag.name === "base" && attrs.has("href") && !isInert,
-  );
-  const base = baseTag ? new URL(baseTag.attrs.get("href") ?? "", url) : url;
+  const { tags, base: href } = tagsInPlace(source);
+  const base = href === undefined ? url : new URL(href, url);
   const mediaSlots = variableReferences(source, (value) => add(value, base));
   for (const { tag, attrs, place } of tags) {
     if (complete) gradingReference(attrs.get("data-color-grading"), base, add);

@@ -212,6 +212,13 @@ for (const [name, before, base, folder] of [
   ],
   ["an SVG", '<svg><base href="other/"/></svg>', "", ""],
   [
+    "a table's cell, and one loose in the table",
+    '<table><tr><td><base href="other/"></td></tr><base href="real/"></table>',
+    "",
+    "real/",
+  ],
+  ["a select", '<select><base href="real/"></select>', '<base href="other/">', "real/"],
+  [
     "nothing: a template in an SVG in a template",
     "<template><svg><template></svg></template>",
     '<base href="real/">',
@@ -295,6 +302,11 @@ for (const [name, html, alternative] of [
     "an image in a div in a picture",
     "<picture><source srcset=b><div><img src=a></div></picture>",
     [],
+  ],
+  [
+    "a video in an option",
+    "<select><option><video><source src=a><source src=b></video></select>",
+    ["a", "b"],
   ],
   ["a picture's sources end with it", "<picture><source srcset=b></picture><img src=a>", []],
   [
