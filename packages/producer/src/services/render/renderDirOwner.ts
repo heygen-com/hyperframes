@@ -148,9 +148,8 @@ export function reclaimAbandonedRenderDirs(
 export function createRenderWorkDir(prefix: string, outputDir: string): string {
   const workParent = dirname(prefix);
   ensureFolder(workParent);
-  // Versions up to 0.10.74 left theirs in the temp folder on Windows too.
-  const earlier = workParent === renderWorkRoot() ? [tmpdir()] : [];
-  for (const parent of new Set([outputDir, workParent, ...earlier]))
+  const whereVersionsUpTo01074LeftTheirs = workParent === renderWorkRoot() ? [tmpdir()] : [];
+  for (const parent of new Set([outputDir, workParent, ...whereVersionsUpTo01074LeftTheirs]))
     reclaimAbandonedRenderDirs(parent);
   return createOwnedRenderDir(prefix);
 }

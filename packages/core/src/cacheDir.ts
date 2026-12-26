@@ -96,16 +96,15 @@ function isSameFolder(a: string, b: string): boolean {
   return one !== undefined && one.dev === other?.dev && one.ino === other.ino;
 }
 
-/** Windows' own temp folder is cleared by other programs while a render runs, so work files go beside it, on the same
- * drive. A temp folder someone chose is kept. */
 export function renderWorkRoot(
   platform: NodeJS.Platform = process.platform,
   temp: string = tmpdir(),
   localAppData: string | undefined = process.env["LOCALAPPDATA"],
 ): string {
-  if (platform !== "win32" || !localAppData || !isSameFolder(temp, join(localAppData, "Temp")))
-    return temp;
-  return join(localAppData, "hyperframes", "work");
+  if (platform !== "win32" || !localAppData) return temp;
+  const folderOtherProgramsClear = join(localAppData, "Temp");
+  const besideItOnTheSameDrive = join(localAppData, "hyperframes", "work");
+  return isSameFolder(temp, folderOtherProgramsClear) ? besideItOnTheSameDrive : temp;
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {
