@@ -95,8 +95,8 @@ const SEEK_TARGETS: readonly number[] = [1.0, 7.0, 2.0, 8.0, 3.0, 9.0, 4.0, 6.0,
  * tolerance per mode (tighter for inline, current for isolated).
  */
 const MATCH_TOLERANCE_S = 0.05;
-/** Per-seek timeout; isolated p95 in the proposal is 80ms, so 1s is huge headroom. */
-const SEEK_TIMEOUT_MS = 1_000;
+/** Only for a seek that never lands: on CI machines a normal one can take over a second. */
+const SEEK_TIMEOUT_MS = 5_000;
 const PAUSE_CONFIRM_TIMEOUT_MS = 5_000;
 const FRAME_LOOKUP_TIMEOUT_MS = 5_000;
 
