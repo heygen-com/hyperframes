@@ -291,6 +291,11 @@ for (const src of ["./a.png", "a.png"])
 for (const [name, html, alternative] of [
   ["one file written three ways has none beside it", '<img srcset="./a 1x, a?x 2x, %61#y 3x">', []],
   ["a font's file written two ways", "<style>@font-face{src:url(a),url('./a?#iefix')}</style>", []],
+  [
+    "an image in a div in a picture",
+    "<picture><source srcset=b><div><img src=a></div></picture>",
+    [],
+  ],
   ["a picture's sources end with it", "<picture><source srcset=b></picture><img src=a>", []],
   [
     "a script between two sources",

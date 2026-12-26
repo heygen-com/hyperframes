@@ -261,12 +261,13 @@ function placeOf(node, { list, place }) {
   return (isBeside && node.namespaceURI === htmlNames.NS.HTML && place) || new Set();
 }
 
-/** What holds the children of `node`. @param {Element} node @param {Holder} holder @param {Place} place */
-function holderIn(node, holder, place) {
-  if (node.namespaceURI !== htmlNames.NS.HTML || !LISTS.has(node.tagName)) return holder;
+/** What holds the children of `node`: only its own children are the sources of a video, audio or picture.
+ * @param {Element} node @param {Holder} holder @param {Place} place @returns {Holder} */
+function holderIn(node, { inTemplate }, place) {
+  if (node.namespaceURI !== htmlNames.NS.HTML || !LISTS.has(node.tagName)) return { inTemplate };
   // With a src of its own a video or audio reads no `<source>`.
   const hasSrc = node.attrs.some(({ name }) => name === "src");
-  return { ...holder, list: node.tagName, place: hasSrc ? new Set() : place };
+  return { inTemplate, list: node.tagName, place: hasSrc ? new Set() : place };
 }
 
 /** @param {{ childNodes: Node[] }} parent @param {Holder} holder @returns {[Element, Holder][]} */
