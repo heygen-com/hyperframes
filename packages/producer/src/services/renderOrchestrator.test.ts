@@ -424,6 +424,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
           return [];
         },
       );
+      const onFrameMoveActivity = vi.fn();
       const onFramesMoved = vi.fn();
       const result = await executeDiskCaptureWithAdaptiveRetry({
         serverUrl: "http://localhost:0",
@@ -438,6 +439,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         cfg: cfg as EngineConfig,
         log: makeLog(),
         dedupPerfs: [],
+        onFrameMoveActivity,
         onFramesMoved,
       }).then(
         () => undefined,
@@ -446,7 +448,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       const frames = readdirSync(framesDir).sort();
       const read = (frame: number) =>
         readFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "utf8");
-      return { result, frames, read, onFramesMoved };
+      return { result, frames, read, onFrameMoveActivity, onFramesMoved };
     }
     const name = (frame: number) => formatCaptureFrameName(frame, "jpg");
     /** Any move started before has run by now: file calls are taken in order. */
@@ -501,6 +503,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(run.result).toBe(stopped);
       expect(run.frames).toEqual([0, 2].map(name));
       expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFrameMoveActivity).toHaveBeenCalledTimes(2);
       expect(run.onFramesMoved).not.toHaveBeenCalled();
     });
 
