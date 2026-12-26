@@ -872,6 +872,29 @@ describe("unrollDynamicAnimations: acorn output correctness", () => {
   });
 });
 
+describe("unrollDynamicAnimations: the Recast route", () => {
+  it("leaves a loop that runs another statement as written", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+const items = ["#hero", "#sub"];
+for (let i = 0; i < items.length; i++) {
+  tl.set(items[i], { autoAlpha: 0 }, 0);
+  tl.to(items[i], { opacity: 1, duration: 1 }, 0);
+}`;
+    const id = parseGsapScript(script).animations.find((a) => a.method === "to")!.id;
+    expect(unrollRecast(script, id, UNROLL_ELEMENTS)).toBe(script);
+  });
+
+  it("leaves a loop tween with a sibling chained to it as written", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+const items = ["#hero", "#sub"];
+for (let i = 0; i < items.length; i++) {
+  tl.to(items[i], { opacity: 1, duration: 1 }, 0).to("#sib", { x: 100 }, ">");
+}`;
+    const id = parseGsapScript(script).animations.find((a) => a.targetSelector !== "#sib")!.id;
+    expect(unrollRecast(script, id, UNROLL_ELEMENTS)).toBe(script);
+  });
+});
+
 // ── True recast-vs-acorn differential for the arc trio ──────────────────────
 // For each representative input, apply the op via BOTH the recast writer
 // (gsapParser.ts) and the acorn writer (gsapWriterAcorn.ts), then assert the

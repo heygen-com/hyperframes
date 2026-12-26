@@ -16,7 +16,13 @@ export type OpenTag = {
   endIndex?: number;
 };
 
+export function executableScriptType(value: string | null): boolean {
+  const type = value?.trim() ?? "";
+  return !type || /^(module|(text|application)\/(java|ecma)script)$/i.test(type);
+}
+
 export type ExtractedBlock = {
+  inactive?: boolean;
   contentStart?: number;
   file?: string;
   rootRelativePath?: string;
