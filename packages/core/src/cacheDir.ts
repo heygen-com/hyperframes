@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -5,7 +6,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
-  rmSync,
+  rmdirSync,
   statSync,
   type Stats,
 } from "node:fs";
@@ -100,10 +101,10 @@ const folderAt = (path: string) => {
 };
 
 const canWriteByTrying = (folder: string) => {
-  const trial = join(folder, `trial-${process.pid}`);
+  const trial = join(folder, `trial-${randomUUID()}`);
   try {
     mkdirSync(trial, { recursive: true });
-    rmSync(trial, { recursive: true, force: true });
+    rmdirSync(trial);
     return true;
   } catch {
     return false;
