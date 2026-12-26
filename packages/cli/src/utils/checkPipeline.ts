@@ -2108,22 +2108,32 @@ export async function runCheckPipeline(
   return report;
 }
 
+interface PageLint extends ProjectLintResult {
+  unmountedEntry?: { file: string; template: boolean };
+}
+
 async function checkPageLint(
   project: ProjectDir,
   options: CheckOptions,
   dependencies: CheckDependencies,
-): Promise<ProjectLintResult | CheckReport> {
-  let lintResult: ProjectLintResult;
+): Promise<PageLint | CheckReport> {
+  let lintResult: PageLint;
   const lintStartedAt = Date.now();
   try {
+    const entry = alternateEntry(project);
     lintResult = await dependencies.lintProject(
       project.dir,
       {
         includeUnmounted: options.includeUnmounted === true,
-        includeMounted: Boolean(alternateEntry(project)),
+        includeMounted: Boolean(entry),
       },
-      alternateEntry(project) ? project.indexPath : undefined,
+      entry ? project.indexPath : undefined,
     );
+    if (entry && isUnderCompositions(project.dir, project.indexPath)) {
+      const { resolveSceneEntry } = await import("@hyperframes/core/compiler");
+      const { shell, template } = resolveSceneEntry(project.dir, entry);
+      if (!shell) lintResult = { ...lintResult, unmountedEntry: { file: entry, template } };
+    }
   } catch (error) {
     // The linter itself crashed (unreadable file, internal error) — distinct
     // from lint findings; a runtime-failure code would send the agent hunting
@@ -2190,7 +2200,7 @@ async function checkProject(
     if (!("results" in lintResult)) return lintResult;
     const lint = buildLintSection(lintResult);
     const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
-    if (compositionCannotLoad(lintResult)) {
+    if (lintResult.unmountedEntry?.template || compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
         lint,
@@ -2462,7 +2472,7 @@ function suggestedColor(fg: string, bg: string, requiredRatio: number): string {
   return `rgb(${suggested[0]},${suggested[1]},${suggested[2]})`;
 }
 
-function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
+function buildLintSection(result: PageLint): CheckReport["lint"] {
   const findings = result.results.flatMap(({ file, result: fileResult }) =>
     fileResult.findings.map((finding) => ({
       code: finding.code,
@@ -2480,6 +2490,9 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
   const unmounted = (result.unmountedCompositions ?? []).map((file) =>
     unmountedCompositionFinding(file, result.results[0]?.file ?? "index.html"),
   );
+  if (result.unmountedEntry) {
+    unmounted.push(unmountedCompositionFinding(result.unmountedEntry.file, "any page"));
+  }
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 

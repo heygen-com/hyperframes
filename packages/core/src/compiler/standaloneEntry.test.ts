@@ -94,6 +94,45 @@ describe("isTemplateEntry", () => {
 });
 
 describe("extractStandaloneEntryFromIndex", () => {
+  it("keeps a body root, its libraries and the selected duration without nesting bodies", () => {
+    const page = `<html><body data-composition-id="page" data-duration="9"><script src="lib.js"></script>
+      <div data-composition-src="scene.html" data-start="2"></div><p>Unrelated</p></body></html>`;
+    const shell = extractStandaloneEntryFromIndex(
+      page,
+      "scene.html",
+      `<template>${ROOT}</template>`,
+    );
+    expect(shell).not.toBeNull();
+    const { document } = parseHTML(shell!);
+    expect(document.querySelectorAll("body")).toHaveLength(1);
+    expect(document.body.getAttribute("data-duration")).toBe("3");
+    expect(document.body.firstElementChild?.getAttribute("src")).toBe("lib.js");
+    expect(document.body.lastElementChild?.getAttribute("data-start")).toBe("0");
+    expect(document.body.textContent).not.toContain("Unrelated");
+  });
+
+  it.each(["", '<div data-composition-id="outer"></div>'])(
+    "ignores discarded siblings and unusable parents (%s)",
+    (root) => {
+      const page =
+        '<div data-composition-id="page"><div data-composition-id="outer" data-composition-src="parent.html"></div></div>';
+      const parent = `<template>${root}<div data-composition-src="child.html"></div></template>`;
+      expect(
+        extractStandaloneEntryFromIndex(page, "child.html", undefined, () => parent),
+      ).toBeNull();
+    },
+  );
+
+  it("follows each mounted root in a shared parent file", () => {
+    const page = `<div data-composition-id="page">
+      <div data-composition-id="first" data-composition-src="parent.html"></div>
+      <div data-composition-id="second" data-composition-src="parent.html"></div></div>`;
+    const parent = `<template><div data-composition-id="first"></div>
+      <div data-composition-id="second"><div data-composition-src="child.html"></div></div></template>`;
+    const shell = extractStandaloneEntryFromIndex(page, "child.html", undefined, () => parent);
+    expect(shell).toContain('data-composition-src="child.html"');
+  });
+
   it("reuses the index wrapper and keeps only the requested composition host", () => {
     const indexHtml = `<!DOCTYPE html>
 <html>

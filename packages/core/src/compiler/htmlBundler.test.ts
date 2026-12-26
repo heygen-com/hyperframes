@@ -367,6 +367,66 @@ describe("bundleToSingleHtml", () => {
     expect(bundled).toContain("Selected scene");
   });
 
+  it("finds an indirect mount through the index before a direct mount on a sibling page", async () => {
+    const entryFile = "compositions/inner.html";
+    const dir = makeTempProject({
+      "index.html": `<html><head><script src="library.js"></script></head><body>
+        <div data-composition-id="wide" data-width="320" data-height="180" data-duration="10">
+          <div data-composition-id="outer" data-composition-src="compositions/outer.html"></div>
+        </div></body></html>`,
+      "library.js": "window.LIBRARY_FROM_WIDE = true;",
+      "portrait.html": `<html><body><div data-composition-id="portrait">
+        <div data-composition-id="inner" data-composition-src="${entryFile}"></div>
+      </div></body></html>`,
+      "compositions/outer.html": `<template><div data-composition-id="outer" data-duration="8">
+        Parent only
+        <div data-composition-id="outer" data-composition-src="./compositions/outer.html"></div>
+        <div data-composition-id="inner" data-composition-src="${entryFile}" data-start="4"></div>
+      </div></template>`,
+      [entryFile]:
+        '<template><div data-composition-id="inner" data-duration="2">Only the selected scene</div></template>',
+    });
+    try {
+      const bundled = await bundleToSingleHtml(dir, { entryFile });
+      const { document } = parseHTML(bundled);
+      const root = document.querySelector('[data-composition-id="wide"]');
+      expect(root?.getAttribute("data-duration")).toBe("2");
+      expect(root?.textContent).toContain("Only the selected scene");
+      expect(root?.textContent).not.toContain("Parent only");
+      expect(bundled).toContain("window.LIBRARY_FROM_WIDE = true;");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips an unreachable cycle and a helper template before trying the next page", async () => {
+    const entryFile = "compositions/inner.html";
+    const dir = makeTempProject({
+      "index.html": `<html><body><div data-composition-id="wide">
+        <div data-composition-id="loop" data-composition-src="compositions/loop.html"></div>
+      </div></body></html>`,
+      "compositions/loop.html": `<template><div data-composition-id="loop">
+        <div data-composition-id="loop" data-composition-src="./compositions/loop.html"></div>
+      </div></template>
+      <template><div data-composition-id="unused" data-composition-src="${entryFile}"></div></template>`,
+      "portrait.html": `<html><body><div data-composition-id="portrait">
+        <div data-composition-id="parent" data-composition-src="compositions/parent.html"></div>
+      </div></body></html>`,
+      "compositions/parent.html": `<template><div data-composition-id="parent">
+        <div data-composition-id="inner" data-composition-src="${entryFile}"></div>
+      </div></template>`,
+      [entryFile]:
+        '<template><div data-composition-id="inner" data-duration="2">Selected</div></template>',
+    });
+    try {
+      const bundled = await bundleToSingleHtml(dir, { entryFile });
+      expect(bundled).toContain('data-composition-id="portrait"');
+      expect(bundled).not.toContain('data-composition-id="wide"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(["", "<!-- Scene author notes -->\n"])(
     "bundles a template scene entry with prefix %j inside the index that mounts it",
     async (prefix) => {

@@ -1150,7 +1150,7 @@ function hoistCompositionScripts(
   }
 }
 
-export function bundleToSingleHtml(projectDir: string, options?: BundleOptions): Promise<string> {
+function bundleReadScope(projectDir: string, options?: BundleOptions): BundleReadScope {
   const onRead = options?.onRead;
   const noted = new Set<string>();
   const noteRead = (filePath: string) => {
@@ -1158,57 +1158,87 @@ export function bundleToSingleHtml(projectDir: string, options?: BundleOptions):
     noted.add(filePath);
     onRead?.(filePath);
   };
-  const scope: BundleReadScope = {
+  return {
     projectDir,
     privateFiles: options?.privateFiles ?? "studio",
     noteRead,
     scripts: new Map(),
   };
-  return bundleReads.run(scope, () => bundleProject(projectDir, options));
 }
 
-// A <template> scene has no root or GSAP of its own: bundle it inside the index that mounts it, as render does.
+export function bundleToSingleHtml(projectDir: string, options?: BundleOptions): Promise<string> {
+  return bundleReads.run(bundleReadScope(projectDir, options), () =>
+    bundleProject(projectDir, options),
+  );
+}
+
+function readMountSource(projectDir: string, file: string): string | null {
+  if (!/\.html?$/i.test(file)) return null;
+  const path = resolveWithinProject(projectDir, file);
+  if (!path || !readAllowed(path)) return null;
+  noteRead(path);
+  const size = safeStatSize(path);
+  if (!size || size > MAX_COMPOSITION_HTML_BYTES) return null;
+  const html = safeReadFile(path);
+  return html && /data-composition-src/i.test(html) ? html : null;
+}
+
+// A scene inherits the first page that reaches it, including through another mounted scene.
 function readMountedSceneShell(
   projectDir: string,
   entryFile: string,
   entryHtml: string,
 ): string | null {
-  if (!isTemplateEntry(entryHtml)) return null;
-  const indexHtml = safeReadFile(resolve(projectDir, "index.html"));
-  if (indexHtml !== null) {
-    const primary = extractStandaloneEntryFromIndex(indexHtml, entryFile, entryHtml);
-    if (primary) return primary;
-  }
-  if (resolve(projectDir, entryFile) === resolve(projectDir, "index.html")) return null;
+  const entryPath = resolve(projectDir, entryFile);
+  if (entryPath === resolve(projectDir, "index.html")) return null;
+  const read = (file: string) => readMountSource(projectDir, file);
+  const fromPage = (page: string) => {
+    const html = read(page);
+    return html ? extractStandaloneEntryFromIndex(html, entryFile, entryHtml, read) : null;
+  };
+  const primary = fromPage("index.html");
+  if (primary) return primary;
   const pages = readdirSync(projectDir, { withFileTypes: true })
     .filter(
-      (entry) => entry.isFile() && !entry.name.startsWith(".") && entry.name.endsWith(".html"),
+      (entry) => entry.isFile() && !entry.name.startsWith(".") && /\.html?$/i.test(entry.name),
     )
     .map((entry) => entry.name)
     .sort();
   for (const file of pages) {
-    if (file === "index.html") continue;
-    const path = resolve(projectDir, file);
-    if (path === resolve(projectDir, entryFile) || !readAllowed(path)) continue;
-    if ((safeStatSize(path) ?? Infinity) > MAX_COMPOSITION_HTML_BYTES) continue;
-    const html = safeReadFile(path);
-    if (!html || !/data-composition-src/i.test(html)) continue;
-    const shell = extractStandaloneEntryFromIndex(html, entryFile, entryHtml);
+    if (file === "index.html" || resolve(projectDir, file) === entryPath) continue;
+    const shell = fromPage(file);
     if (shell) return shell;
   }
   return null;
 }
 
-async function bundleProject(projectDir: string, options?: BundleOptions): Promise<string> {
-  const entryFile = options?.entryFile ?? "index.html";
+function readBundleEntry(projectDir: string, entryFile: string) {
   const indexPath = resolveWithinProject(projectDir, entryFile);
   if (!indexPath || !readAllowed(indexPath) || !existsSync(indexPath)) {
     throw new Error(`${entryFile} not found in project directory`);
   }
   noteRead(indexPath);
   assertCompositionFileSize(indexPath, entryFile);
-  const entryHtml = readTextFile(indexPath);
-  const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
+  return { indexPath, entryHtml: readTextFile(indexPath) };
+}
+
+/** A loose document can load on its own, while a template needs a page to mount it. */
+export function resolveSceneEntry(projectDir: string, entryFile: string) {
+  return bundleReads.run(bundleReadScope(projectDir), () => {
+    const { entryHtml } = readBundleEntry(projectDir, entryFile);
+    return {
+      template: isTemplateEntry(entryHtml),
+      shell: readMountedSceneShell(projectDir, entryFile, entryHtml),
+    };
+  });
+}
+
+async function bundleProject(projectDir: string, options?: BundleOptions): Promise<string> {
+  const entryFile = options?.entryFile ?? "index.html";
+  const { indexPath, entryHtml } = readBundleEntry(projectDir, entryFile);
+  const mountedShell = isTemplateEntry(entryHtml)
+    ? readMountedSceneShell(projectDir, entryFile, entryHtml)
+    : null;
   const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
   const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.

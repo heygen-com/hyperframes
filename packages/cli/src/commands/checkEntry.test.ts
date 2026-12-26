@@ -108,3 +108,69 @@ it("does not suggest deleting a scene used by the other page", async () => {
   expect(warning?.message).toContain("portrait.html");
   expect(warning?.fixHint ?? "").not.toMatch(/delete/i);
 });
+
+it.each(["template", "document"])(
+  "names a selected unmounted %s without suggesting deletion",
+  async (shape) => {
+    mkdirSync(join(dir, "compositions"));
+    const scene =
+      '<div data-composition-id="draft" data-width="320" data-height="180" data-duration="2">Draft</div>';
+    const file = "compositions/draft.html";
+    writeFileSync(join(dir, file), shape === "template" ? `<template>${scene}</template>` : scene);
+    writeFileSync(
+      join(dir, "compositions/unused.html"),
+      '<template><div data-composition-id="unused"><div data-composition-src="compositions/draft.html"></div></div></template>',
+    );
+    const report = await runCheckPipeline(
+      resolveCheckProject(join(dir, file)),
+      DEFAULT_CHECK_OPTIONS,
+    );
+    const warnings = report.lint.findings.filter(
+      (finding) => finding.code === "composition_unmounted",
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({
+      severity: "warning",
+      sourceFile: file,
+      message: "compositions/draft.html is not mounted from any page, so it is not in the video.",
+    });
+    expect(warnings[0]?.fixHint ?? "").not.toMatch(/delete/i);
+    if (shape === "template") {
+      expect(report.browserSkipped).toBe(true);
+      expect(report.runtime.findings.map((finding) => finding.code)).not.toContain(
+        "check_runtime_failure",
+      );
+    }
+  },
+);
+
+it("checks a nested template in the page that reaches its parent", async () => {
+  mkdirSync(join(dir, "compositions"));
+  writeFileSync(
+    join(dir, "portrait.html"),
+    `<html><body><div data-composition-id="portrait" data-width="180" data-height="320" data-duration="8">
+      <div data-composition-id="outer" data-composition-src="compositions/outer.html"></div>
+    </div></body></html>`,
+  );
+  writeFileSync(
+    join(dir, "compositions/outer.html"),
+    `<template><div data-composition-id="outer" data-duration="5">
+      <div data-composition-id="inner" data-composition-src="compositions/inner.html"></div>
+    </div></template>`,
+  );
+  const entry = "compositions/inner.html";
+  writeFileSync(
+    join(dir, entry),
+    '<template><div data-composition-id="inner" data-width="180" data-height="320" data-duration="2">Nested</div></template>',
+  );
+  const report = await runCheckPipeline(
+    resolveCheckProject(join(dir, entry)),
+    DEFAULT_CHECK_OPTIONS,
+  );
+  expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
+    "composition_unmounted",
+  );
+  const media = await collectProjectMedia(dir, entry);
+  expect(media.html).toContain('data-composition-id="portrait"');
+  expect(media.html).toContain("Nested");
+});
