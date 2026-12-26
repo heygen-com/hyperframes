@@ -77,7 +77,7 @@
     >
       <div class="metric">
         <div class="label">GitHub stars</div>
-        <span class="hf-number-wheel" data-value="30222"></span>
+        <span class="hf-number-wheel" data-value="30,222"></span>
       </div>
       <script>
         (function () {
@@ -161,9 +161,11 @@
           ".hf-number-wheel-strip",
           {
             y: (_, strip) => strip.style.getPropertyValue("--hf-number-target-y"),
-            duration: 1.2,
+            // Odometer pacing: the high column stops first, each lower one
+            // rolls a step longer so the last digit settles where the eye is.
+            duration: (_, i) => 1.1 + i * 0.22,
             ease: "power3.out",
-            stagger: 0.06,
+            stagger: 0.05,
           },
           0.65,
         );

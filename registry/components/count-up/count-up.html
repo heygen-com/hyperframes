@@ -5,6 +5,11 @@
   A value accelerates from start to end, decelerates into the exact final
   integer, and lands with one restrained scale pulse. Prefix and suffix stay
   fixed while tabular numerals prevent the line from shifting as digits change.
+  Grouped digits and tabular figures are already part of the register
+  (en-US grouping via toLocaleString), so a narration counter reads the way
+  it is spoken. The count runs fast-then-slow with the last fifth easing
+  into the landing, and the affixes — the unit words — ride in 0.2s behind
+  the count so the figure arrives before its qualifier.
 
   Variables:
     - start (number, default 0): first value shown.
@@ -16,12 +21,18 @@
     - exit (none | fade | up, default "none"): optional departure.
 
   Envelope, fixed IN and OUT with elastic HOLD only:
-    IN_BASE  = 2.05s, stage arrival, eased count, and landing pulse
+    IN_BASE  = 2.05s, stage arrival, eased count, and landing pulse;
+               affixes follow 0.2s behind the count's first frames
     HOLD     = max(0, D - IN - OUT), subtle drift then 0.25s stillness
     OUT_BASE = 0.45s departure when exit is fade or up, 0s when exit is
                none (the default: the landed value holds until the cut)
     If D is shorter than IN_BASE + OUT_BASE, IN and OUT compress together.
     The timeline is never time-scaled.
+
+  Word-anchor mount: for narration, put the mount at the beat where the
+  voice reads the number (the word anchor), not at a fixed scene offset —
+  the fast start reads as the figure being spoken, and the slow tail lets
+  the viewer land on it.
 
   Determinism: each displayed integer is computed synchronously for a fixed
   timeline position. The paused timeline sets the authored frame rows directly,
@@ -231,7 +242,10 @@
             var HOLD_START = IN;
             var OUT_START = IN + HOLD;
             var lastFrame = Math.max(1, Math.round(COUNT * FPS));
-            var countEase = gsap.parseEase("sine.inOut");
+            // Fast-then-slow: the run gets going immediately and the last
+            // fifth eases into the landing, so the final digits settle where
+            // a viewer can read them (narration-count pacing).
+            var countEase = gsap.parseEase("power2.out");
             var frameRows = [];
 
             for (var frame = 0; frame <= lastFrame; frame += 1) {
@@ -241,12 +255,21 @@
             }
 
             gsap.set(stage, { opacity: 0, y: "2.2cqh", scale: 0.98 });
+            gsap.set([prefixElement, suffixElement], { opacity: 0 });
             valueElement.textContent = frameRows[0];
 
             var tl = gsap.timeline({ paused: true });
 
             tl.to(stage, { opacity: 1, duration: ARRIVAL, ease: "power2.out" }, 0);
             tl.to(stage, { y: "0cqh", scale: 1, duration: ARRIVAL, ease: "power3.out" }, 0);
+
+            // The qualifier trails the figure: the unit rides in 0.2s after
+            // the count starts, so the number lands before its unit.
+            tl.to(
+              [prefixElement, suffixElement],
+              { opacity: 1, duration: 0.25, ease: "power2.out" },
+              Math.min(0.2, COUNT * 0.2),
+            );
 
             frameRows.forEach(function (row, frameIndex) {
               tl.set(valueElement, { textContent: row }, COUNT * (frameIndex / lastFrame));

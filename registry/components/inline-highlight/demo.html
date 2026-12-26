@@ -25,13 +25,20 @@
         color: #18181b;
         font-family: Inter, system-ui, sans-serif;
       }
+      /* Narration recipe: a quoted passage sweeps one line while its
+         siblings recede, then the swept line lifts and holds. */
       .copy {
-        width: 1200px;
-        font-size: 88px;
-        line-height: 1.14;
+        width: 1300px;
+        display: grid;
+        gap: 0.35em;
+        font-size: 74px;
+        line-height: 1.2;
         font-weight: 800;
-        letter-spacing: -0.025em;
+        letter-spacing: -0.02em;
         text-align: left;
+      }
+      .quote-line {
+        will-change: transform, opacity;
       }
       .hf-inline-highlight {
         --hf-highlight-scale: 0;
@@ -61,7 +68,7 @@
       data-composition-id="inline-highlight-demo"
       data-width="1920"
       data-height="1080"
-      data-duration="4"
+      data-duration="5"
       data-composition-variables='[
     { "id": "tint", "type": "enum", "role": "style", "label": "Tint", "description": "Marker colour. Green, blue and violet ride --brand, --accent and --accent-2.", "default": "yellow", "options": [{ "value": "yellow", "label": "Yellow" }, { "value": "green", "label": "Green" }, { "value": "blue", "label": "Blue" }, { "value": "violet", "label": "Violet" }] },
     { "id": "thickness", "type": "enum", "role": "style", "label": "Thickness", "description": "Height of the marker band behind the text, as a share of the font size.", "default": "standard", "options": [{ "value": "thin", "label": "Thin" }, { "value": "standard", "label": "Standard" }, { "value": "thick", "label": "Thick" }] },
@@ -69,8 +76,11 @@
   ]'
     >
       <div class="copy">
-        Turn the important words into
-        <span class="hf-inline-highlight">animated emphasis</span> without rebuilding the scene.
+        <p class="quote-line">The report names one number</p>
+        <p class="quote-line hf-quote-active">
+          <span class="hf-inline-highlight">fees rose 40%</span>
+        </p>
+        <p class="quote-line">while household budgets stood still.</p>
       </div>
       <script>
         (function () {
@@ -108,15 +118,25 @@
         })();
       </script>
       <script>
-        const tl = gsap.timeline({ paused: true });
-        tl.from(".copy", { opacity: 0, y: 24, duration: 0.55, ease: "power3.out" }, 0.3);
-        tl.to(
-          ".hf-inline-highlight",
-          { "--hf-highlight-scale": 1, duration: 0.6, ease: "power2.out" },
-          0.95,
-        );
-        window.__timelines = window.__timelines || {};
-        window.__timelines["inline-highlight-demo"] = tl;
+        (function () {
+          "use strict";
+
+          const tl = gsap.timeline({ paused: true });
+
+          // Passage settles in, still.
+          tl.from(".quote-line", { opacity: 0, y: 24, duration: 0.55, ease: "power3.out", stagger: 0.12 }, 0.3);
+
+          // The pen sweeps the quoted phrase for 0.6s (0.4-0.8s by length);
+          // the same beat dims every other line, and the swept line lifts
+          // once the sweep lands.
+          const SWEEP = 1.35;
+          tl.to(".hf-inline-highlight", { "--hf-highlight-scale": 1, duration: 0.6, ease: "power2.out" }, SWEEP);
+          tl.to(".quote-line:not(.hf-quote-active)", { opacity: 0.5, duration: 0.45, ease: "power2.out" }, SWEEP);
+          tl.to(".hf-quote-active", { y: -4, duration: 0.3, ease: "power2.out" }, SWEEP + 0.6);
+
+          window.__timelines = window.__timelines || {};
+          window.__timelines["inline-highlight-demo"] = tl;
+        })();
       </script>
     </div>
     <style
