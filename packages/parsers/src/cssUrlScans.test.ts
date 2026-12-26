@@ -55,20 +55,21 @@ const SCANS: Array<[Scan, RegExp]> = [
 const LINEAR_SIZE = 250_000;
 
 const cpuUsage = process.threadCpuUsage ?? process.cpuUsage;
+const runsPerSample = process.platform === "win32" ? 4 : 1;
 
 function fastestMs(run: () => void): number {
   let best = Infinity;
   for (let i = 0; i < 3; i++) {
     const started = cpuUsage();
-    run();
+    for (let n = 0; n < runsPerSample; n++) run();
     const { user, system } = cpuUsage(started);
-    best = Math.min(best, (user + system) / 1000);
+    best = Math.min(best, (user + system) / 1000 / runsPerSample);
   }
   return best;
 }
 
 /** Four times the input may take about four times as long; a quadratic scan takes sixteen.
- * The 25 ms floor absorbs timer noise on tiny runs. */
+ * Average four scans on Windows to keep its 16 ms CPU ticks below the noise allowance. */
 function expectLinear(run: (size: number) => void): void {
   const small = fastestMs(() => run(LINEAR_SIZE));
   const large = fastestMs(() => run(4 * LINEAR_SIZE));
