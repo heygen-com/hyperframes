@@ -15,10 +15,11 @@ npx hyperframes cloudrun deploy --project <gcp-project> --region us-central1
 npx hyperframes cloudrun sites create ./project
 npx hyperframes cloudrun render ./project --width 1920 --height 1080 --wait
 npx hyperframes cloudrun progress <execution-name>
-npx hyperframes cloudrun destroy --project <gcp-project>
 ```
 
-Ask the person before `destroy` and run it only after they say yes: it deletes their deployed Cloud Run stack.
+Ask the person before `deploy`, naming the project and region: it enables Google APIs and creates resources that bill to their account.
+
+Do not run `destroy` yourself. It has no confirmation prompt, and it deletes the Cloud Run stack and its render bucket with every file in it. When the person wants the stack gone, tell them that, check that the renders they want are saved elsewhere, and give them the command to run: `npx hyperframes cloudrun destroy --project <gcp-project>`.
 
 `deploy` enables the required Google APIs, builds or accepts a container image, applies the bundled Terraform module, and stores the resulting coordinates in `~/.hyperframes/cloudrun-state.json`. Use deploy flags such as `--image`, `--repo`, `--cpu`, `--memory`, `--max-instances`, and `--timeout` only when the infrastructure needs those overrides.
 
@@ -61,4 +62,4 @@ Each nonblank line must contain an `outputKey`; `variables` is optional:
 - Per-entry start errors remain visible and make the command exit nonzero.
 - Do not rely on `--strict-variables` for `cloudrun render-batch`: the current command accepts the flag but does not validate batch rows. Validate the JSONL variable objects against the composition schema before dispatch. The strict gate does work for single `cloudrun render`.
 
-`render` without `--wait` returns an execution name. Use `cloudrun progress <execution-name>` until it succeeds, then verify the reported GCS output. `destroy` removes the Terraform-managed stack and its scratch bucket; preserve any deliverables that must outlive the stack.
+`render` without `--wait` returns an execution name. Use `cloudrun progress <execution-name>` until it succeeds, then verify the reported GCS output and copy any deliverable that must outlive the stack out of its scratch bucket.

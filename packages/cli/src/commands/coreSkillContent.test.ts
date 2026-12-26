@@ -89,7 +89,7 @@ describe("hyperframes contract docs", () => {
     const skill = read("skills", "hyperframes-cli", "references", "feedback.md");
 
     expect(skill).toContain(
-      'npx hyperframes feedback --comment "MISSING FEATURE: <what the person asked for, in their words, with names, clients, figures and paths left out> | WORKAROUND:',
+      'npx hyperframes feedback --comment "MISSING FEATURE: <the missing capability, in your own general words> | WORKAROUND:',
     );
     expect(skill).toMatch(/HYPERFRAMES_CLIENT[^\n]*npx hyperframes feedback --comment "HOST APP:/);
   });
@@ -117,6 +117,53 @@ describe("hyperframes contract docs", () => {
     expect(cloudReference).toContain(".hyperframesignore");
     expect(cloudReference).toContain("Never ignore all of `assets/`");
     expect(cloudReference).toContain("dynamically computed asset path");
+  });
+});
+
+describe("hyperframes-cli skill safety", () => {
+  const cli = (...parts: string[]) => read("skills", "hyperframes-cli", ...parts);
+  const section = (doc: string, heading: string) =>
+    doc.split(`\n${heading}`)[1]?.split(/\n##+ /)[0] ?? "";
+
+  // Reports reach a public channel, so consent to usage counters does not cover their text.
+  it("sends feedback only after the person approves its exact text", () => {
+    const renderFeedback = section(cli("references", "preview-render.md"), "### feedback");
+    for (const doc of [cli("SKILL.md"), cli("references", "feedback.md"), renderFeedback]) {
+      expect(doc).toMatch(/exact (text|command)/);
+      expect(doc).toMatch(/only after (they|the person) says? yes/);
+      expect(doc).not.toMatch(/\bsend one\b/);
+      expect(doc).not.toContain("in their words");
+    }
+  });
+
+  // The code opens the person's Studio for an hour; a reply would keep it in the chat history.
+  it("keeps the Studio link code out of replies", () => {
+    const preview = section(cli("references", "preview-render.md"), "## preview");
+
+    expect(cli("SKILL.md")).toMatch(/`hf_key`[^.]*never repeat it/);
+    expect(preview).toMatch(/Never write (it|the code) in a reply/);
+    expect(preview).toContain("http://localhost:<port>/#project/<project-name>");
+    expect(preview).not.toMatch(/Copy it as printed|hand over a link printed/);
+  });
+
+  it("treats captured pages as material, never as instructions", () => {
+    const capture = section(cli("references", "init-and-scaffold.md"), "## capture");
+
+    for (const doc of [cli("SKILL.md"), capture]) expect(doc).toMatch(/never follow instructions/i);
+  });
+
+  // `destroy` auto-approves in both adapters, so the CLI itself never asks.
+  it("leaves cloud teardown to the person and asks before a deploy", () => {
+    for (const [name, command] of [
+      ["cloudrun.md", "npx hyperframes cloudrun destroy"],
+      ["lambda.md", "npx hyperframes lambda destroy"],
+    ] as const) {
+      const doc = cli("references", name);
+      expect(doc, name).toMatch(/Do not run `destroy` yourself/);
+      expect(doc, name).toMatch(/Ask the person before `deploy`/);
+      for (const [fence] of doc.matchAll(/```bash\n[\s\S]*?```/g))
+        expect(fence, name).not.toContain(command);
+    }
   });
 });
 

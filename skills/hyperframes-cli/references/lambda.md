@@ -20,10 +20,9 @@ The basic lifecycle is:
 ```bash
 npx hyperframes lambda deploy
 npx hyperframes lambda render ./my-project --width 1920 --height 1080 --wait
-npx hyperframes lambda destroy
 ```
 
-`destroy` deletes their deployed stack: ask the person first and run it only after they say yes.
+Ask the person before `deploy`, naming the AWS profile and region: it creates IAM roles, a bucket and functions that bill to their account. Teardown is theirs to run: [Destroy the stack](#destroy-the-stack).
 
 ## Choose Lambda or local rendering
 
@@ -154,11 +153,7 @@ Prints one snapshot — overall percent, frames rendered, Lambda invocations, ac
 
 ## Destroy the stack
 
-```bash
-npx hyperframes lambda destroy
-```
-
-Ask the person before `destroy` and run it only after they say yes: it deletes their deployed Lambda stack.
+Do not run `destroy` yourself. It has no confirmation prompt, and it deletes the deployed Lambda stack. When the person wants the stack gone, tell them that and give them the command to run: `npx hyperframes lambda destroy`.
 
 Calls `sam delete --no-prompts` and drops the local state file. **The render S3 bucket is configured `Retain`** so it survives stack destruction — empty + delete it via the AWS console / CLI if you want the storage back.
 
