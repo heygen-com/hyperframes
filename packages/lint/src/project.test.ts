@@ -768,6 +768,32 @@ describe("local script files", () => {
     ).toHaveLength(count);
   });
 
+  it.each([
+    ["matching", ["captions"], 0],
+    ["different", ["captions-comp"], 1],
+    ["different after two matches", ["captions", "captions", "other"], 1],
+  ] as const)("counts the root id left by %s host ids", async (_, names, count) => {
+    const hosts = names
+      .map(
+        (name) =>
+          `<section data-composition-id="${name}" data-composition-src="compositions/captions.html"></section>`,
+      )
+      .join("");
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `${hosts}<i id="b2"></i><script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "captions.html": '<template><div id="b2" data-composition-id="captions"></div></template>',
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
   it("reads a root-relative import from the project even when a sibling shares its name", async () => {
     const project = makeProject(
       validHtml().replace(

@@ -55,12 +55,25 @@ function* liveTags(tags: LintContext["tags"]) {
   }
 }
 
-function sceneTags(html: string) {
-  const { tags, rootTag } = buildLintContext(html);
-  if (!rootTag) return tags;
-  return tags.filter(
-    (tag) => tag.index > rootTag.index && tag.index < (rootTag.closeIndex ?? Infinity),
-  );
+function sceneContent(html: string) {
+  const { tags } = buildLintContext(html);
+  const roots = new Map<string, LintContext["tags"][number]>();
+  for (const { tag } of liveTags(tags)) {
+    const id = readDecodedAttr(tag.raw, "data-composition-id");
+    if (id !== null && !roots.has(id)) roots.set(id, tag);
+  }
+  const visits = new Map<number, number>();
+  return (hostId: string | null) => {
+    const root = hostId ? roots.get(hostId) : roots.values().next().value;
+    const key = root?.index ?? -1;
+    const count = visits.get(key) ?? 0;
+    if (count >= 2) return;
+    visits.set(key, count + 1);
+    if (!root) return tags;
+    return tags.filter(
+      (tag) => tag.index > root.index && tag.index < (root.closeIndex ?? Infinity),
+    );
+  };
 }
 
 function mountedHtml(src: string, ancestry: string[], scenes?: ReadonlyMap<string, string>) {
@@ -70,7 +83,7 @@ function mountedHtml(src: string, ancestry: string[], scenes?: ReadonlyMap<strin
 
 function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, string>) {
   const queue = [{ group: tags, ancestry: [] as string[] }];
-  const visits = new Map<string, number>();
+  const contents = new Map<string, ReturnType<typeof sceneContent>>();
   for (const { group, ancestry } of queue) {
     let replacedEnd = -1;
     for (const { tag, src } of liveTags(group)) {
@@ -79,10 +92,10 @@ function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, st
       const html = src && mountedHtml(src, ancestry, scenes);
       if (!html) continue;
       replacedEnd = tag.closeIndex ?? tag.index;
-      const count = visits.get(html) ?? 0;
-      if (count >= 2) continue;
-      visits.set(html, count + 1);
-      queue.push({ group: sceneTags(html), ancestry: [...ancestry, src] });
+      const select = contents.get(html) ?? sceneContent(html);
+      contents.set(html, select);
+      const children = select(readDecodedAttr(tag.raw, "data-composition-id"));
+      if (children) queue.push({ group: children, ancestry: [...ancestry, src] });
     }
   }
 }
