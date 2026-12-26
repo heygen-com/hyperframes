@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
 import {
   checkSubCompositionUsability,
+  createSubCompositionCheck,
   collectExternalCompositionReferences,
   findPageCompositionRoot,
   holdsCompositionRoot,
@@ -33,6 +34,23 @@ describe("checkSubCompositionUsability", () => {
   it("reads the HTML template after an SVG element named template", () => {
     const html = `<svg><template></template></svg>${VALID_HTML}`;
     expect(checkSubCompositionUsability(html, parse)).toEqual({ ok: true });
+  });
+
+  it.each(["<i>card</i>", "Card"])("ignores a helper named for the host: %s", (helper) => {
+    const html = `<template id="card-template">${helper}</template><template><div data-composition-id="card">Scene</div></template>`;
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
+  });
+
+  it("keeps an empty named scene authoritative over a valid sibling", () => {
+    const html = VALID_HTML + '<template id="credits-template"> </template>';
+    expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-content");
+  });
+
+  it("does not substitute an arbitrary scene for a named helper", () => {
+    const html =
+      VALID_HTML +
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="other"></div></template>';
+    expect(createSubCompositionCheck(html, parse)("card").ok).toBe(false);
   });
 
   it("accepts a valid <template>-based sub-composition", () => {

@@ -40,6 +40,17 @@ function makeHostDocument(compId: string) {
   return document;
 }
 
+it("renders the scene when a helper uses the host template name", () => {
+  const document = makeHostDocument("card");
+  const host = document.querySelector("[data-composition-src]")!;
+  inlineSubCompositions(document, [host], {
+    resolveHtml: () =>
+      '<template id="card-template"><i>card</i></template><template><div data-composition-id="card">Scene</div></template>',
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(host.textContent).toBe("Scene");
+});
+
 it("renders the named scene for each host sharing a template file", () => {
   const document = makeHostDocument("intro");
   const intro = document.querySelector("[data-composition-src]")!;

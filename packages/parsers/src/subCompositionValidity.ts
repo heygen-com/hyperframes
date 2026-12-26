@@ -97,16 +97,26 @@ export function findSceneTemplate<T extends SceneTemplateLike>(
   templates: ArrayLike<T>,
   hostId?: string | null,
 ): T | undefined {
+  const candidates = Array.from(templates);
+  const hasScene = (template: T) =>
+    templateContent(template)?.querySelector("[data-composition-id]") != null;
   if (hostId) {
-    const named = Array.from(templates).find(
+    const named = candidates.find(
       (template) =>
         isHtmlTemplate(template) && "id" in template && template.id === `${hostId}-template`,
     );
-    if (named) return named;
+    if (named) {
+      const content = templateContent(named);
+      if (!content || content.querySelector("[data-composition-id]")) return named;
+      const hasContent = Array.from(content.childNodes).some(
+        (node) => node.nodeType === 1 || (node.nodeType === 3 && node.textContent?.trim()),
+      );
+      if (!hasContent) return named;
+      const scenes = candidates.filter(hasScene);
+      return scenes.length === 1 ? scenes[0] : named;
+    }
   }
-  return Array.from(templates).find(
-    (template) => templateContent(template)?.querySelector("[data-composition-id]") != null,
-  );
+  return candidates.find(hasScene);
 }
 
 function isInsideTemplate(template: Element, node: Element): boolean {
