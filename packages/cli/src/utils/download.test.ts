@@ -147,6 +147,7 @@ describe("downloadFile", () => {
       await expect(
         downloadFile("https://example.test/model", join(dir, "model"), { onProgress }),
       ).rejects.toThrow("no screen");
+      expect(onProgress.mock.calls.map(([received]) => received)).toEqual(at === 0 ? [0] : [0, 5]);
       expect(mockGet).toHaveBeenCalledTimes(1);
       expect(readdirSync(dir)).toEqual(["model"]);
       expect(readFileSync(join(dir, "model"), "utf8")).toBe("hello");
