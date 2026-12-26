@@ -436,6 +436,12 @@ describe("probeImageColorSpaceFast", () => {
 });
 
 describe("probeMediaProfile", () => {
+  const audioPacket = {
+    kind: "exit" as const,
+    code: 0,
+    stdout: JSON.stringify({ packets: [{ size: "128" }] }),
+  };
+
   it.each([
     { format_name: "tty", codec_name: "ansi" },
     { format_name: "bin", codec_name: "bintext" },
@@ -512,6 +518,7 @@ describe("probeMediaProfile", () => {
           format: { format_name: "mp3" },
         }),
       },
+      audioPacket,
       {
         kind: "exit",
         code: 0,
@@ -520,6 +527,7 @@ describe("probeMediaProfile", () => {
           format: { format_name: "matroska,webm" },
         }),
       },
+      audioPacket,
     ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
@@ -564,6 +572,7 @@ describe("probeMediaProfile", () => {
           format: { format_name: "mp3" },
         }),
       },
+      audioPacket,
     ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
@@ -618,7 +627,9 @@ describe("probeMediaProfile", () => {
         format: { format_name: "aac" },
       }),
     };
-    const { spawn, calls } = createSpawnSpy([outcome]);
+    const { spawn, calls } = createSpawnSpy(
+      Array.from({ length: 130 }, () => [outcome, audioPacket]).flat(),
+    );
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
     vi.doMock("fs", async () => {
@@ -639,11 +650,11 @@ describe("probeMediaProfile", () => {
       // A hit refreshes the entry, so the 129th insert evicts `second`, not `first`.
       await probeMediaProfile(first!);
       await probeMediaProfile(rest.at(-1)!);
-      expect(calls).toHaveLength(129);
+      expect(calls).toHaveLength(129 * 2);
       await probeMediaProfile(first!);
-      expect(calls).toHaveLength(129);
+      expect(calls).toHaveLength(129 * 2);
       await probeMediaProfile(second!);
-      expect(calls).toHaveLength(130);
+      expect(calls).toHaveLength(130 * 2);
     } finally {
       vi.doUnmock("fs");
     }
@@ -682,6 +693,73 @@ describe("probeMediaProfile", () => {
     } finally {
       rmSync(fixtureDir, { recursive: true, force: true });
     }
+  });
+
+  const remoteTrack = {
+    kind: "exit" as const,
+    code: 0,
+    stdout: JSON.stringify({
+      streams: [
+        { codec_type: "video", codec_name: "h264" },
+        { codec_type: "audio", codec_name: "aac" },
+      ],
+      format: { duration: "12" },
+    }),
+  };
+  const emptyTrack = { kind: "exit" as const, code: 0, stdout: '{"packets":[]}' };
+
+  it("uses stream metadata alone for a URL even if a packet read would drop", async () => {
+    const { spawn, calls } = createSpawnSpy([
+      remoteTrack,
+      {
+        ...emptyTrack,
+        stderr: "[http @ 0x1] Stream ends prematurely at 30000, should be 100000\nRead error\n",
+      },
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile, declareContentAddressedUrl } = await import("./ffprobe.js");
+    const url = "http://media.example/interrupted.mp4";
+    declareContentAddressedUrl(url, "b".repeat(64));
+    await expect(probeMediaProfile(url)).resolves.toMatchObject({ hasAudioStream: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    { kind: "exit" as const, code: 1, stderr: "read failed" },
+    { kind: "exit" as const, code: 0, stdout: "{}" },
+    { kind: "exit" as const, code: 0, stdout: "{" },
+  ])("retries an inconclusive packet read ($stdout, exit $code)", async (outcome) => {
+    const { spawn } = createSpawnSpy([remoteTrack, outcome, emptyTrack]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const path = resolve(__dirname, "ffprobe.test.ts");
+    await expect(probeMediaProfile(path)).resolves.toMatchObject({ hasAudioStream: true });
+    await expect(probeMediaProfile(path)).resolves.toMatchObject({ hasUndecodableAudio: true });
+  });
+
+  it.each(["0", "48000"])("checks the selected track for packets at %s Hz", async (rate) => {
+    const streams = [
+      { codec_type: "audio" },
+      { codec_type: "audio", codec_name: "aac", nb_frames: "131", sample_rate: rate },
+    ];
+    const { spawn, calls } = createSpawnSpy(
+      [{ streams, format: { duration: "12" } }, { packets: [] }].map((result) => ({
+        kind: "exit" as const,
+        code: 0,
+        stdout: JSON.stringify(result),
+      })),
+    );
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const path = resolve(__dirname, "ffprobe.test.ts");
+    const profile = await probeMediaProfile(path);
+    expect(profile).toMatchObject({ hasAudioStream: false, hasUndecodableAudio: true });
+    expect(calls[1]?.args).toContain("a:1");
+    await expect(probeMediaProfile(path)).resolves.toEqual(profile);
+    expect(calls).toHaveLength(2);
   });
 
   it("tells a sound track ffmpeg cannot decode from no sound track", async () => {
@@ -737,6 +815,7 @@ describe("probeMediaProfile", () => {
           format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2" },
         }),
       },
+      audioPacket,
     ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));

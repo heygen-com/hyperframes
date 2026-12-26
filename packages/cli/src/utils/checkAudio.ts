@@ -8,7 +8,6 @@ import {
   extractMediaMetadata,
   isMediaInputRejected,
   probeMediaProfile,
-  runFfprobe,
   type AudioElement,
   type AudioMetadata,
 } from "@hyperframes/engine";
@@ -45,22 +44,7 @@ const DEFAULT_DEPENDENCIES: AudioCheckDependencies = {
     const { mediaProfileMatchesElementType, playsPictureOnly } = await loadProducer();
     return playsPictureOnly(profile) ? "silent" : mediaProfileMatchesElementType("audio", profile);
   },
-  async probeAudio(path) {
-    const metadata = await extractAudioMetadata(path);
-    if (metadata.sampleRate !== 0) return metadata;
-    const stdout = await runFfprobe(path, [
-      "-select_streams",
-      `a:${metadata.audioStream}`,
-      "-read_intervals",
-      "%+#1",
-      "-show_entries",
-      "packet=size",
-      "-of",
-      "json",
-    ]);
-    const { packets } = JSON.parse(stdout);
-    return Array.isArray(packets) && packets.length === 0 ? null : metadata;
-  },
+  probeAudio: extractAudioMetadata,
   videoHasAudio: async (path) => (await extractMediaMetadata(path)).hasAudio,
   async isSilent(path, from, seconds, probed) {
     if (seconds > SPOT_SECONDS * SPOTS) {

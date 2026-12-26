@@ -174,6 +174,20 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
     expect(await codes(media([clip("covered.mp3")]))).toEqual([]);
     const findings = await inspectAudio(dir, "index.html", media([clip("covered.aac")]));
     expect(findings).toMatchObject([{ code: "audio_source_rejected", severity: "error" }]);
+    const { compileProject } = await import("@hyperframes/producer");
+    writeFileSync(
+      join(dir, "index.html"),
+      '<main data-composition-id="main" data-start="0" data-duration="3" data-width="640" data-height="360"><audio id="song" src="covered.aac" data-start="0" data-duration="3"></audio></main>',
+    );
+    await expect(compileProject(dir, { workDir: join(dir, "compiled") })).rejects.toMatchObject({
+      code: "ASSET_MEDIA_TYPE_MISMATCH",
+      files: [expect.objectContaining({ path: "covered.aac", expected: "audio" })],
+    });
+  });
+
+  it("rejects a WAV that declares a sample rate but contains no samples", async () => {
+    const name = wav("empty.wav", 0, silent);
+    expect(await codes(media([clip(name)]))).toEqual(["audio_source_rejected:#empty-wav"]);
   });
 
   it.each(["mp3", "aac", "ogg"])("rejects an error page saved as .%s", async (extension) => {
