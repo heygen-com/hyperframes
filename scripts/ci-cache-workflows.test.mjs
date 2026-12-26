@@ -763,7 +763,8 @@ const auditScript = "scripts/ci/fallow-audit.sh";
 test("the audit keeps full history and reserves time after checkout", () => {
   const checkout = auditJob.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
   assert.equal(checkout.with["fetch-depth"], 0);
-  assert.equal(checkout.with.filter, "blob:none");
+  assert.equal(checkout.with.filter, undefined);
+  assert.equal(checkout.with["sparse-checkout"], undefined);
   assert.ok(checkout["timeout-minutes"] > 5);
   assert.ok(checkout["timeout-minutes"] < auditJob["timeout-minutes"]);
 });

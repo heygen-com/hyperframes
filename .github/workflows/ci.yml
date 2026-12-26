@@ -586,7 +586,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 8
         with:
-          filter: blob:none
+          # Keep file downloads in fetch, which retries a stalled transfer.
           # Full history so `--base origin/main` can diff against the merge
           # base on stacked PRs, not just the shallow tip.
           fetch-depth: 0
