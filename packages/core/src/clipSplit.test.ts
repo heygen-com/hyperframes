@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAutomation, sampleAutomationLane } from "./audioAutomation";
 import { fadeGain, readElementFades } from "./audioFade";
@@ -30,6 +31,40 @@ describe("splitting a clip", () => {
     applySplit(document, plan);
     expect(document.toString()).toMatch(/<head><title>t<\/title>/);
     expect(document.toString().match(/<p [^>]*data-hf-id=/g)).toHaveLength(2);
+  });
+
+  const FILM = `<div data-composition-id="a"><p id="x" data-start="0" data-duration="4"><i>hi</i></p></div>`;
+  const OTHER = `<div data-composition-id="b"><i>hi</i></div>`;
+  it.each([
+    ["never closes its head", `<head><title>t</title>${FILM}${OTHER}`],
+    ["never closes its head and has a body", `<head><title>t</title>${FILM}<body>${OTHER}</body>`],
+    ["has no page tags, only two films", `${FILM}${OTHER}`],
+    ["is whole", `<!DOCTYPE html><html><head></head><body>${FILM}${OTHER}</body></html>`],
+    ["keeps its films in a template", `<template>${FILM}${OTHER}</template>`],
+    ["keeps one film in a template", `<template>${FILM}</template>${OTHER}`],
+    ["keeps the other film in a template", `${FILM}<template>${OTHER}</template>`],
+    ["keeps a plain template", `${FILM}<template><i data-hf-id="hf-9f5u">hi</i></template>`],
+  ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
+    const { document } = parseHTML(stampHfIdsInPlace(page));
+    const x =
+      document.getElementById("x") ??
+      document.querySelector("template")!.content.getElementById("x")!;
+    const plan = planSplit(x, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    const ids = document.toString().match(/data-hf-id="[^"]*"/g)!;
+    expect(ids.length).toBeGreaterThan(5);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("gives both halves an id where the clip itself is in a head that never closes", () => {
+    const { document } = parseHTML(
+      `<head><title>T</title><p id="x" data-start="0" data-duration="4">hi</p>`,
+    );
+    const plan = planSplit(document.getElementById("x")!, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    expect(document.querySelectorAll("p[data-hf-id]")).toHaveLength(2);
   });
 
   const ROOT = `<div id="root" data-composition-id="main" data-duration="4"><p id="a" data-start="0" data-duration="4">x</p></div>`;

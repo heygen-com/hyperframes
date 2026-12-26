@@ -8,12 +8,13 @@
  * Hash is CONTENT ONLY (tag + sorted attrs + own text) — no sibling position,
  * so inserting a non-identical sibling never shifts another element's id.
  */
-import { parseHTML } from "./linkedom.js";
+import { isEmptyTag, parseHTML } from "./linkedom.js";
 import { EXCLUDED_TAGS, assignHfIds, getChildElements } from "./hfIdAssignment.js";
 export {
   EXCLUDED_TAGS,
   assignHfIds,
   isNonContentElement,
+  hfIdsOf,
   mintHfId,
   isCompositionTemplate,
   walkCompositionDescendants,
@@ -223,9 +224,27 @@ function walkAlign(
 ) {
   const state = { inserts: [] as Insert[], next: 0 };
   for (const [n, el] of elements.entries()) {
+    const isKeptPair = isEmptyTag(el, "head") && isEmptyTag(elements[n + 1] ?? null, "body");
+    if (!isKeptPair) skipEmptyPairsTheReaderDropped(state, html, tags);
     if (!take(state, html, tags, el, minted[n] ?? null, existing[n] === "")) return null;
   }
+  skipEmptyPairsTheReaderDropped(state, html, tags);
   return state;
+}
+
+function skipEmptyPairsTheReaderDropped(
+  state: { next: number },
+  html: string,
+  tags: StartTag[],
+): void {
+  const isEmpty = (tag: StartTag | undefined, name: string) =>
+    tag?.name === name &&
+    /^(?:\s+data-hf-id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?\s*$/i.test(
+      html.slice(tag.nameEnd, tag.bracket),
+    ) &&
+    html.slice(tag.bracket + 1, tag.bracket + 3 + name.length).toLowerCase() === `</${name}`;
+  while (isEmpty(tags[state.next], "head") && isEmpty(tags[state.next + 1], "body"))
+    state.next += 2;
 }
 
 function take(
