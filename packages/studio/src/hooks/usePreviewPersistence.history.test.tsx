@@ -11,6 +11,7 @@ import {
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { usePreviewPersistence } from "./usePreviewPersistence";
 import { pasteTimelineClips } from "./useClipboard";
+import { wrapElementsInHtml } from "@hyperframes/studio-server/source-mutation";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -210,7 +211,7 @@ describe("undo of an edit that added a clip", () => {
     expect(shown).toEqual(["tag", ...unnamed]);
   });
 
-  it("takes out the clips inside a copied box, whose ids are the original's", async () => {
+  it("takes the clips inside a copied box out of the timeline, whose ids are the original's", async () => {
     const box = (id: string) =>
       `<div id="${id}" data-hf-id="hf-${id}"><p id="title" data-hf-id="hf-${id}-title"></p></div>`;
     const files = {
@@ -230,7 +231,7 @@ describe("undo of an edit that added a clip", () => {
     expect([...usePlayerStore.getState().selectedElementIds]).toEqual(["index.html#title"]);
     expect([shown, idsIn(doc)]).toEqual([
       ["box", "title"],
-      ["box", "title"],
+      ["box", "title", "box-2", "title"],
     ]);
   });
 
@@ -302,6 +303,70 @@ describe("undo of an edit that added a clip", () => {
     const { shown } = await undo(files, rows);
     expect(rows.map(({ id }) => id).sort()).toEqual(["tag", "tag", "tag-2"]);
     expect(shown.filter((id) => id === "tag")).toHaveLength(2);
+  });
+
+  const other = '<p id="other" class="clip">Other</p>';
+  const grouped = (html: string) => {
+    const box = { left: 0, top: 0, width: 10, height: 10 };
+    return wrapElementsInHtml(html, [{ id: "tag" }, { id: "other" }], "g", box, []).html;
+  };
+  const servedRows = (html: string) => {
+    const served = new DOMParser().parseFromString(ensureHfIds(html), "text/html");
+    return [...served.querySelectorAll<HTMLElement>("[id]")].map(({ id, dataset }) =>
+      clip(id, { hfId: dataset.hfId }),
+    );
+  };
+
+  it.each([
+    ["saved with data-hf-ids", ensureHfIds],
+    ["never saved with them", (html: string) => html],
+  ])("keeps the clips of an undone Group in the page, %s", async (_, saved) => {
+    const restored = saved(page(tag, other));
+    const previous = grouped(restored);
+    const { shown, doc } = await undo(
+      { "index.html": { previous, restored } },
+      servedRows(previous),
+      [],
+    );
+    expect(shown).toEqual(["tag", "other"]);
+    expect(idsIn(doc)).toEqual(["g", "tag", "other"]);
+  });
+
+  it("keeps clips that have only a data-hf-id in the page when their Group is undone", async () => {
+    const restored = ensureHfIds(page('<p class="clip">A</p>', '<p class="clip">B</p>'));
+    const targets = [...restored.matchAll(/<p[^>]*data-hf-id="([^"]+)"/g)].map(([, hfId]) => ({
+      hfId: hfId!,
+    }));
+    const box = { left: 0, top: 0, width: 10, height: 10 };
+    const previous = wrapElementsInHtml(restored, targets, "g", box, []).html;
+    const files = { "index.html": { previous, restored } };
+    const { shown, doc } = await undo(files, servedRows(previous), []);
+    expect([targets.length, shown]).toEqual([2, []]);
+    expect(doc.querySelectorAll("#g > p")).toHaveLength(2);
+  });
+
+  it("keeps every clip when an Ungroup is undone", async () => {
+    const previous = ensureHfIds(page(tag, other));
+    const files = { "index.html": { previous, restored: grouped(previous) } };
+    const { shown, doc } = await undo(files, servedRows(previous), []);
+    expect([shown, idsIn(doc)]).toEqual([
+      ["tag", "other"],
+      ["tag", "other"],
+    ]);
+  });
+
+  it("takes an undone copy of a group out whole, and leaves the group", async () => {
+    const restored = ensureHfIds(grouped(ensureHfIds(page(tag, other))));
+    const group = new DOMParser().parseFromString(restored, "text/html").getElementById("g")!;
+    const copied = { html: group.outerHTML, start: 0, duration: 5, track: 0 };
+    const { content: previous } = pasteTimelineClips(restored, [copied], 7, [], true);
+    const rows = servedRows(previous);
+    const { shown, doc } = await undo({ "index.html": { previous, restored } }, rows, []);
+    expect(rows).toHaveLength(6);
+    expect([shown, idsIn(doc)]).toEqual([
+      ["g", "tag", "other"],
+      ["g", "tag", "other"],
+    ]);
   });
 
   it("takes nothing out of a page where the undone clip can't be told apart", async () => {
