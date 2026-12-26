@@ -638,7 +638,15 @@ describe("removeElementFromHtml", () => {
       'tl.to("#box", { x: 10 }).addLabel("hold", 1).to("#keep", { x: 20 });',
       'tl.addLabel("hold", 1).to("#keep", { x: 20 });',
     ],
-  ])("preserves surviving chain operations when deleting tweens: %s", (chain, expected) => {
+    [
+      'for (const x of [1, 2]) tl.to("#box", { x }, x);\nconst end = 3;',
+      "for (const x of [1, 2]) ;\nconst end = 3;",
+    ],
+    [
+      'if (true) tl.to("#box", { x: 1, onStart() { gsap.set("#box", { y: 1 }); } });\nconst end = 3;',
+      "if (true) ;\nconst end = 3;",
+    ],
+  ])("preserves the rest of the script when deleting tweens: %s", (chain, expected) => {
     const preamble = "const tl = gsap.timeline();";
     const html = `<html><body><div id="box"></div><div id="keep"></div><script>${preamble}${chain}</script></body></html>`;
     const updated = removeElementFromHtml(html, "box");
