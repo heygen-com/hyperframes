@@ -1,13 +1,22 @@
+import { seenTimeout } from "../lib/seenTimeout";
 import type { OffScreenCopies } from "../lib/playbackTypes";
 
 const MORE_THAN_ONE_FRAME_SECONDS = 0.05;
 const LOOK_AHEAD_SECONDS = 2;
 const TIME_LEFT_FOR_THE_NEXT_CLIP_SECONDS = 1;
 const ALL_WAITS_MS = 5000;
+const MIN_PICTURE_WAIT_MS = 1000;
+
+export function lookAheadLimitMs(wait: CopyWait): number | undefined {
+  if (wait.copies !== "due") return undefined;
+  return Math.max(MIN_PICTURE_WAIT_MS, ALL_WAITS_MS - wait.waitedMs);
+}
 
 export type CopyWait = {
   gen: number;
   settled: boolean;
+  stop?: () => void;
+  lookAheadExpired?: boolean;
   copies: OffScreenCopies;
   playing: boolean;
   time: number;
@@ -47,8 +56,9 @@ const pictureStands = ({ copies, videoStarts, time: from }: CopyWait, time: numb
 
 /** Those due soon, then the picture where the film has got to, until no video began while it was waited for. */
 function nextWhilePlaying(last: CopyWait | null, time: number): OffScreenCopies | null {
+  if (last?.dueFrom != null && last.waitedMs + last.tookMs >= ALL_WAITS_MS)
+    return lastPicture(last);
   if (!last?.playing) return "due";
-  if (last.waitedMs + last.tookMs >= ALL_WAITS_MS) return lastPicture(last);
   const ahead = secondsAhead(last, time);
   if (ahead > 0 && pictureStands(last, time)) return null;
   return ahead > TIME_LEFT_FOR_THE_NEXT_CLIP_SECONDS ? false : "due";
@@ -56,6 +66,8 @@ function nextWhilePlaying(last: CopyWait | null, time: number): OffScreenCopies 
 
 /** Which copies a reloaded preview still waits for before it is shown at `now.time`; null when it can be shown. */
 export function nextCopyWait(last: CopyWait | null, now: CopyWaitNow): OffScreenCopies | null {
+  // Playback may have paused behind a loader since the lookahead expired.
+  if (last?.lookAheadExpired) return false;
   if (last?.copies === true || !(now.playing || now.moved)) return null;
   return now.playing ? nextWhilePlaying(last, now.time) : nextWhilePaused(last, now.time);
 }
@@ -81,8 +93,34 @@ export function startCopyWait(
   };
 }
 
-export function settleCopyWait(wait: CopyWait, videoStarts: readonly number[]): void {
-  wait.videoStarts = videoStarts;
-  wait.tookMs = performance.now() - wait.startedAt;
-  wait.settled = true;
+/** A late paint from a previous seek must never advance the next one. */
+export function waitForCopyPaint(
+  wait: CopyWait,
+  painted: Promise<void>,
+  starts: Promise<readonly number[]>,
+  ready: () => void,
+): void {
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    cancelTimer?.();
+  };
+  const finish = (videoStarts: readonly number[]) => {
+    if (stopped) return;
+    stop();
+    wait.videoStarts = videoStarts;
+    wait.tookMs = performance.now() - wait.startedAt;
+    wait.settled = true;
+    ready();
+  };
+  const limit = lookAheadLimitMs(wait);
+  const cancelTimer =
+    limit !== undefined
+      ? seenTimeout(limit, () => {
+          wait.lookAheadExpired = true;
+          finish(wait.videoStarts);
+        })
+      : undefined;
+  void Promise.all([starts, painted]).then(([videos]) => finish(videos));
+  wait.stop = stop;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextCopyWait, startCopyWait, type CopyWait } from "./shadowCopyWait";
+import { lookAheadLimitMs, nextCopyWait, startCopyWait, type CopyWait } from "./shadowCopyWait";
 
 const wait = (copies: CopyWait["copies"], more: Partial<CopyWait> = {}): CopyWait => ({
   gen: 1,
@@ -81,9 +81,10 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
     for (;;) {
       const copies = nextCopyWait(last, playing(time));
       if (copies === null) return { last: last!, time };
-      const tookMs = takes();
+      const current = startCopyWait(1, last, copies, playing(time));
+      const tookMs = Math.min(takes(), lookAheadLimitMs(current) ?? Infinity);
       last = {
-        ...startCopyWait(1, last, copies, playing(time)),
+        ...current,
         settled: true,
         videoStarts: starts,
         tookMs,
@@ -109,9 +110,10 @@ describe("the copies a reloaded preview waits for before it is shown", () => {
     }
   });
 
-  it("starts its last wait within 5 seconds and one more wait, however slow each one is", () => {
+  it("shares five seconds across lookahead waits and leaves the current picture its full wait", () => {
     for (const { last } of films) expect(last.waitedMs).toBeLessThan(10_100);
     expect(land(() => 5000, []).time).toBe(10);
-    expect(land(() => 2100, []).time).toBeCloseTo(8.4);
+    expect(land(() => 4900, []).time).toBeCloseTo(10.8);
+    expect(land(() => 2100, []).time).toBeCloseTo(7.3);
   });
 });
