@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, existsSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  symlinkSync,
+  rmSync,
+  existsSync,
+  readdirSync,
+  utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VALID_CANVAS_RESOLUTIONS } from "@hyperframes/parsers";
@@ -67,6 +76,38 @@ describe("POST /projects/:id/render — job ids", () => {
       expect(spy.mock.calls.map(([opts]) => opts.outputPath)).toEqual(
         ids.map((id) => join(rendersDir, `${id}.mp4`)),
       );
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+    }
+  });
+
+  it("gives two apps that export the same project in the same second their own job", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+    vi.setSystemTime(new Date());
+    const { app, rendersDir, cleanup } = buildApp(vi.fn());
+    const other = new Hono();
+    registerRenderRoutes(other, createAdapter(vi.fn(), rendersDir).adapter);
+    const start = async (on: Hono, format: string) => {
+      const answer = await on.request("http://localhost/projects/demo/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ format }),
+      });
+      return ((await answer.json()) as { jobId: string }).jobId;
+    };
+    try {
+      const ids = [await start(app, "mp4"), await start(other, "mp4"), await start(other, "webm")];
+      expect(new Set(ids).size).toBe(3);
+
+      vi.advanceTimersByTime(60_000);
+      expect(readdirSync(rendersDir)).toEqual([]);
+
+      const left = join(rendersDir, ".demo_old.starting");
+      writeFileSync(left, "");
+      utimesSync(left, 0, 0);
+      await start(app, "mp4");
+      expect(existsSync(left)).toBe(false);
     } finally {
       vi.useRealTimers();
       cleanup();
