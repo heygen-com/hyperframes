@@ -604,7 +604,9 @@ automatically and the command lists the files; a component whose words are writt
 listed as not filled, with why; with neither, it prints `no captions composition to fill` and the
 `hyperframes add caption-<style>` to run. The JSON output carries `captionFiles` (`filled` and `skipped`).
 
-Word-level transcripts get grouped into readable cues at sentence boundaries.
+Word-level transcripts get grouped into readable cues at sentence boundaries,
+up to 42 columns each. A Korean, Chinese or Japanese character takes two columns,
+so those cues hold about 21 characters, as wide on screen as a 42-character Latin cue.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
