@@ -5,7 +5,7 @@
  * The carve is an analysis: it listens to a voice track, finds the bands it
  * occupies, and writes a chain of dips into the music bed plus a level match. In
  * Studio a panel runs it. This is the same analysis for an agent that has no
- * panel to click — identical functions from `@hyperframes/core`, identical
+ * panel to click — identical functions from Studio and its core, identical
  * output, so a composition carved here and one carved in Studio are the same
  * three attributes.
  *
@@ -219,6 +219,14 @@ export function mediaSource(compDir, src) {
   assertLiteralMediaPath(path);
   return path;
 }
+
+/** What a clip plays of its file: from its in-point, for its duration, at its speed. */
+const playedAudio = (path, tag) =>
+  carveApi.clipAudioOnItsClock(
+    decode(path),
+    SAMPLE_RATE,
+    carveApi.readClipClock((name) => unescapeAttr(attrOf(tag, name) ?? "")),
+  );
 
 /** Mono float PCM for one media file, via ffmpeg reading that file alone. */
 function decode(path) {
@@ -482,31 +490,40 @@ async function main() {
   const profile = carveApi.carveProfile(args.strength);
   // Every source is checked before any is decoded, so a refused name stops the carve with no ffmpeg run.
   let voicePaths;
-  let bedPath = null;
+  let bedPath;
   try {
     voicePaths = voices.map((v) => mediaSource(compDir, unescapeAttr(attrOf(v.tag, "src"))));
-    if (profile.duckDb > 0) bedPath = mediaSource(compDir, unescapeAttr(bedSrc));
+    bedPath = mediaSource(compDir, unescapeAttr(bedSrc));
   } catch (error) {
     fail(error.message);
   }
-  // Every voice summed onto the BED's clock before anything is measured. One
-  // question — where and when is speech masking this bed — with one answer, even
-  // when the answer comes from several people at different times.
-  const voice = carveApi.mixCarveSources(
-    voices.map((v, i) => ({
-      samples: decode(voicePaths[i]),
-      offsetSeconds: startOf(v.tag) - startOf(bedTag),
-    })),
-    SAMPLE_RATE,
-  );
+  // The bed as it plays: its length bounds the speech worth carving, and the duck
+  // compares against it ("how far over the speech is this bed" needs both).
+  const bed = playedAudio(bedPath, bedTag);
+  const bedStart = startOf(bedTag);
+  const bedDuration = bed.length / SAMPLE_RATE;
+  const overlappingVoices = voices
+    .map((v, i) => ({
+      samples: playedAudio(voicePaths[i], v.tag),
+      offsetSeconds: startOf(v.tag) - bedStart,
+    }))
+    .filter(
+      ({ samples, offsetSeconds }) =>
+        samples.length > 0 &&
+        bedDuration > 0 &&
+        offsetSeconds < bedDuration &&
+        offsetSeconds + samples.length / SAMPLE_RATE > 0,
+    );
+  if (overlappingVoices.length === 0) {
+    fail("the voices do not overlap the bed, so there is nothing to carve");
+  }
+  // Every overlapping voice summed onto the BED's clock before anything is measured.
+  const mixed = carveApi.mixCarveSources(overlappingVoices, SAMPLE_RATE);
+  const voice = bed.length < mixed.length ? mixed.subarray(0, bed.length) : mixed;
   if (voice.length === 0) fail("the voices do not overlap the bed, so there is nothing to carve");
   const bands = carveApi.analyseCarveBands(voice, SAMPLE_RATE, profile);
-
-  // The level half of the carve needs both sides: "how far over the speech is this
-  // bed" cannot be answered by listening to one of them. No offset — the mix is
-  // already on the bed's clock.
-  const bed = bedPath ? decode(bedPath) : null;
-  const duck = bed ? carveApi.analyseCarveDuck(voice, bed, SAMPLE_RATE, profile, 0) : [];
+  const duck =
+    profile.duckDb > 0 ? carveApi.analyseCarveDuck(voice, bed, SAMPLE_RATE, profile, 0) : [];
 
   // Anything the author built by hand survives a carve; only the previous
   // carve's own nodes are replaced. That is what `fromCarve` is for.
