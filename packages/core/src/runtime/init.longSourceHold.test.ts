@@ -62,6 +62,26 @@ describe("later clips of a long file in the player on WebKit", () => {
     expect(unproxiedSrc(clip("v2"))).toBe(file);
   });
 
+  it("stay out of sight after a jump until they have a picture", () => {
+    window.__player?.seek(1);
+    const v2 = clip("v2");
+    // Between a new address and its loadstart a browser says there is no source.
+    Object.defineProperty(v2, "networkState", { value: 3, configurable: true });
+    window.__player?.seek(41);
+    expect(src("v2")).toBe(`${file}#t=70`);
+    expect(v2.style.visibility).toBe("hidden");
+    v2.dispatchEvent(new Event("loadstart"));
+    Object.defineProperties(v2, {
+      networkState: { value: 2 },
+      readyState: { value: 4 },
+      videoWidth: { value: 1920 },
+      seeking: { value: false },
+      currentTime: { value: 71, writable: true },
+    });
+    v2.dispatchEvent(new Event("loadeddata"));
+    expect(v2.style.visibility).toBe("visible");
+  });
+
   it("get their src at their in-point when a paused seek lands on one", () => {
     window.__player?.seek(41);
     expect(src("v2")).toBe(`${file}#t=70`);
