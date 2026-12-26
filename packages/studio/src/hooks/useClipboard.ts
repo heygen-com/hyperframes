@@ -1,4 +1,6 @@
 import { useCallback, useRef } from "react";
+import { useMountEffect } from "./useMountEffect";
+import { pendingHistorySteps } from "../utils/pendingHistory";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
@@ -231,6 +233,19 @@ export function pasteTimelineClips(
   return { content: result, ids, requiredEnd };
 }
 
+function useClipboardView(projectId: string | null, activeCompPath: string | null) {
+  const view = useRef({ projectId, activeCompPath, mounted: true });
+  if (view.current.projectId !== projectId || view.current.activeCompPath !== activeCompPath)
+    view.current = { projectId, activeCompPath, mounted: true };
+  useMountEffect(() => {
+    view.current.mounted = true;
+    return () => {
+      view.current.mounted = false;
+    };
+  });
+  return view;
+}
+
 export function useClipboard({
   projectId,
   activeCompPath,
@@ -244,8 +259,7 @@ export function useClipboard({
   previewIframeRef,
 }: UseClipboardOptions) {
   const clipboardRef = useRef<Promise<ClipboardPayload | null> | null>(null);
-  const projectIdRef = useRef(projectId);
-  projectIdRef.current = projectId;
+  const view = useClipboardView(projectId, activeCompPath);
 
   // After the saves begun before the key press, so a copy right after an edit takes the edit.
   const readSaved = useCallback(
@@ -303,7 +317,7 @@ export function useClipboard({
   // The gesture's selection and project, taken before a sealed frame's read: the person can move on meanwhile.
   const copyTimelineSelection = useCallback((): Promise<ClipboardPayload> | null => {
     const selected = getSelectedElements();
-    const pid = projectIdRef.current;
+    const pid = view.current.projectId;
     const { earlierSaves } = openStudioEdit(copySnapshot);
     const read = inCapturedStudioEdit(readClips);
     const found = inPreviewDocument(previewIframeRef.current, (doc) =>
@@ -322,11 +336,11 @@ export function useClipboard({
       });
     };
     return copyFound(found, copy, showToast);
-  }, [activeCompPath, findSelectedClips, previewIframeRef, readClips, showToast]);
+  }, [activeCompPath, findSelectedClips, previewIframeRef, readClips, showToast, view]);
 
   const copyDomSelection = useCallback(
     (domSelection: DomEditSelection): Promise<ClipboardPayload> | null => {
-      const pid = projectIdRef.current;
+      const pid = view.current.projectId;
       const { earlierSaves } = openStudioEdit(copySnapshot);
       const read = inCapturedStudioEdit(readSaved);
       const found = inPreviewDocument(previewIframeRef.current, (doc) => {
@@ -346,7 +360,7 @@ export function useClipboard({
       };
       return copyFound(found, copy, showToast);
     },
-    [activeCompPath, previewIframeRef, readSaved, showToast],
+    [activeCompPath, previewIframeRef, readSaved, showToast, view],
   );
 
   // Targets are found now and only the file read is pending; a failed copy leaves the clipboard as it was.
@@ -385,7 +399,7 @@ export function useClipboard({
           showToast("Nothing to paste.", "info");
           return;
         }
-        const pid = projectIdRef.current;
+        const pid = view.current.projectId;
         if (!pid) return;
 
         const targetPath = activeCompPath || "index.html";
@@ -434,22 +448,29 @@ export function useClipboard({
           showToast(message);
         }
       }),
-    [activeCompPath, recordEdit, reloadPreview, showToast, writeProjectFile],
+    [activeCompPath, recordEdit, reloadPreview, showToast, view, writeProjectFile],
   );
 
   // Leaves the clipboard alone, so a pending copy survives a Cmd+D.
   const handleDuplicate = useCallback(
-    (options?: InPlace): Promise<boolean> =>
-      openTrackedStudioEdit(async (editIds) => {
-        const selected = getSelectedElements();
-        const pid = projectIdRef.current;
+    async (options?: InPlace): Promise<boolean> => {
+      const origin = view.current;
+      const pid = origin.projectId;
+      const stillHere = () => origin === view.current && origin.mounted;
+      // Undo drains pending edits. Registering Duplicate before it finishes would make them wait on each other.
+      const history = pendingHistorySteps(writeProjectFile);
+      if (history) await history;
+      if (!pid || !stillHere()) return false;
+      return openTrackedStudioEdit(async (editIds) => {
         const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
         const read = inCapturedStudioEdit(readClips);
+        const selected = getSelectedElements();
+        if (!selected.length) return false;
         const found = await inPreviewDocument(previewIframeRef.current, (doc) =>
           findSelectedClips(selected, doc),
         );
         const targets = foundOrToast(found, showToast);
-        if (!targets || !pid || projectIdRef.current !== pid) return false;
+        if (!targets || !stillHere()) return false;
 
         const { elements } = targets;
         const pathOf = (el: TimelineElement) => knownCompositionFile(el.sourceFile, activeCompPath);
@@ -504,7 +525,8 @@ export function useClipboard({
           showToast(message);
           return false;
         }
-      }),
+      });
+    },
     [
       activeCompPath,
       findSelectedClips,
@@ -513,6 +535,7 @@ export function useClipboard({
       recordEdit,
       reloadPreview,
       showToast,
+      view,
       writeProjectFile,
     ],
   );
@@ -522,9 +545,9 @@ export function useClipboard({
       openTrackedStudioEdit(async (editIds) => {
         const selected = getSelectedElements();
         const domSelection = domEditSelectionRef.current;
-        const pid = projectIdRef.current;
+        const pid = view.current.projectId;
         const copied = copyToClipboard();
-        if (!copied || !(await copied) || projectIdRef.current !== pid) return false;
+        if (!copied || !(await copied) || view.current.projectId !== pid) return false;
 
         if (selected.length > 0) {
           // One batched delete, so a multi-clip Cmd+X is one undo step.
@@ -543,6 +566,7 @@ export function useClipboard({
       domEditSelectionRef,
       handleTimelineElementsDelete,
       handleDomEditElementDelete,
+      view,
     ],
   );
 
