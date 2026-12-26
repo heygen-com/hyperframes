@@ -41,6 +41,7 @@ import { resolveProject } from "../utils/project.js";
 import { withCliWrites } from "../utils/cliWrites.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { analyzeMediaTreatment } from "./media-treatment-analysis.js";
+import { lineSpinner } from "../ui/prompts.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 
 export function getMediaTreatmentCapabilityOverview() {
@@ -732,6 +733,8 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
   const source = mediaSourceForElement(element);
   const compositionFile = relative(project.dir, filePath).split("\\").join("/");
   const mediaPath = resolveMediaTreatmentSource(project.dir, compositionFile, source);
+  const spin = lineSpinner();
+  spin.start("Measuring the picture...");
   return {
     ok: true,
     action: "analyze",
@@ -740,7 +743,7 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
     selectorIndex: selectorIndex ?? 0,
     tag,
     media: source,
-    ...analyzeMediaTreatment(mediaPath),
+    ...analyzeMediaTreatment(mediaPath, () => spin.message("Still measuring the picture...")),
   };
 }
 

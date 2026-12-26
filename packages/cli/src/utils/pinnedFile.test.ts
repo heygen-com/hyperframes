@@ -187,3 +187,16 @@ it.skipIf(!process.getuid)("makes a new models folder owner-only", async () => {
 
   expect(statSync(join(dir, "models")).mode & 0o777).toBe(0o700);
 });
+
+it("says how much of the file has arrived", async () => {
+  const said: string[] = [];
+  const big = { ...pin, name: "big.onnx", bytes: 168_000_000 };
+  vi.mocked(downloadFile).mockImplementationOnce(async (_url, _dest, options) => {
+    options?.onProgress?.(42_000_000, null);
+  });
+  await ensurePinnedFile("https://example.com/big.onnx", dest, dir, big, {
+    ...progress,
+    onProgress: (message) => said.push(message),
+  });
+  expect(said).toEqual(["Downloading model...", "Downloading big.onnx: 42 of 168 MB"]);
+});

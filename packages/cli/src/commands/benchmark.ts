@@ -102,11 +102,11 @@ async function benchmarkConfig(
   const runs: RunResult[] = [];
   let failures = 0;
 
-  const s = !ctx.jsonOutput ? clack.spinner() : undefined;
-  s?.start(`Benchmarking ${config.label}...`);
+  const s = ctx.jsonOutput ? clack.lineSpinner() : clack.spinner();
+  s.start(`Benchmarking ${config.label}...`);
 
   for (let i = 0; i < runsPerConfig; i++) {
-    s?.message(`${config.label} — run ${i + 1}/${runsPerConfig}`);
+    s.message(`${config.label} — run ${i + 1}/${runsPerConfig}`);
     const outputPath = join(
       ctx.benchDir,
       `${config.label.replace(/[^a-zA-Z0-9]/g, "_")}_run${i}.mp4`,
@@ -130,7 +130,7 @@ async function benchmarkConfig(
     }
   }
 
-  s?.stop(`${config.label} — ${runs.length} runs${failures > 0 ? `, ${failures} failed` : ""}`);
+  s.stop(`${config.label} — ${runs.length} runs${failures > 0 ? `, ${failures} failed` : ""}`);
 
   const avgTime = average(runs.filter((r) => r.elapsedMs > 0).map((r) => r.elapsedMs));
   const avgSize = average(runs.map((r) => r.fileSize).filter((s): s is number => s != null));

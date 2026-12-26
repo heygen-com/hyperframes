@@ -16,9 +16,11 @@ import { formatRead } from "../audio/read/format.js";
 import { readAudio } from "../audio/read/read.js";
 import { LAYERS, type Layer } from "../audio/read/types.js";
 import { describeProject } from "../timeline/describeProject.js";
+import { lineSpinner } from "../ui/prompts.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
+import { createRenderCancellationScope } from "../utils/renderCancellation.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
 import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
@@ -257,13 +259,23 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
   const path = resolve(output);
   const { exportAudioMix } = await import("@hyperframes/producer");
   ensureDOMParser();
-  await exportAudioMix(project.dir, path, {
-    fps: rate.value,
-    allowOutsideProjectAssets: outsideAssetsAllowedOrWarn(
-      project.dir,
-      relative(project.dir, project.indexPath),
-    ),
-  });
+  const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(
+    project.dir,
+    relative(project.dir, project.indexPath),
+  );
+  const spin = lineSpinner();
+  const cancellation = createRenderCancellationScope({ detached: true });
+  spin.start("Mixing the sound...");
+  try {
+    await exportAudioMix(project.dir, path, {
+      fps: rate.value,
+      allowOutsideProjectAssets,
+      signal: cancellation.signal,
+      onProgress: (_job, message) => spin.message(terminalText(message)),
+    });
+  } finally {
+    cancellation.dispose();
+  }
   console.log(
     flags.json ? JSON.stringify(withMeta({ path })) : `Saved audio mix to ${terminalText(path)}`,
   );
