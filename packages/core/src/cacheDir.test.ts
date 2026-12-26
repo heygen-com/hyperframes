@@ -363,7 +363,7 @@ describe("renderWorkRoot", () => {
     local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
     mkdirSync(join(local, "Temp"));
     mkdirSync(join(local, "Chosen"));
-    symlinkSync(join(local, "Temp"), join(local, "TEMP~1"));
+    symlinkSync(join(local, "Temp"), join(local, "TEMP~1"), "junction");
   });
   afterEach(() => rmSync(local, { recursive: true, force: true }));
 
@@ -383,7 +383,7 @@ describe("renderWorkRoot", () => {
 
   it("keeps a temp folder it cannot tell from another", () => {
     rmSync(join(local, "Temp"), { recursive: true });
-    symlinkSync(join(local, "Temp"), join(local, "Temp"));
+    symlinkSync(join(local, "Temp"), join(local, "Temp"), "junction");
     expect(renderWorkRoot("win32", join(local, "Chosen"), local)).toBe(join(local, "Chosen"));
   });
 });

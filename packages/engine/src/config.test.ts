@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   resolveConfig,
@@ -13,7 +13,6 @@ import {
   shouldAutoDisableStreamingEncodeOnWin32Compound,
   resolveExtractCacheDir,
   defaultExtractCacheDir,
-  earlierExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   validateEngineConfigSnapshot,
   parseEngineConfigSnapshot,
@@ -253,7 +252,7 @@ describe("resolveConfig", () => {
       );
     });
 
-    it("moves the cache beside Windows' own temp folder and finds the earlier one to sweep", () => {
+    it("moves the cache beside Windows' own temp folder", () => {
       unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
       const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
       const temp = join(local, "Temp");
@@ -265,15 +264,6 @@ describe("resolveConfig", () => {
         setEnv("TEMP", temp);
         const cache = resolveConfig().extractCacheDir!;
         expect(dirname(cache)).toBe(join(local, "hyperframes", "work"));
-
-        const earlier = join(temp, basename(cache));
-        expect(earlierExtractCacheDir(cache)).toBeUndefined();
-        symlinkSync(local, earlier);
-        expect(earlierExtractCacheDir(cache)).toBeUndefined();
-        rmSync(earlier);
-        mkdirSync(earlier);
-        expect(earlierExtractCacheDir(cache)).toBe(earlier);
-        expect(earlierExtractCacheDir(earlier)).toBeUndefined();
       } finally {
         platform.mockRestore();
         rmSync(local, { recursive: true, force: true });

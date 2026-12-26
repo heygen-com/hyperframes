@@ -8,7 +8,7 @@ import {
   EXTRACT_CACHE_MIN_AGE_MS,
   directorySizeBytes,
   gcExtractionCache,
-  earlierExtractCacheDir,
+  defaultExtractCacheDir,
   resolveExtractCacheDir,
 } from "@hyperframes/engine";
 import {
@@ -301,9 +301,9 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
   });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
   await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
-  await attempt(sweep, () =>
-    sweepExtractCache(sweep, earlierExtractCacheDir(resolveExtractCacheDir().dir)),
-  );
+  const whereWindowsRendersKeptItUpTo01074 =
+    process.platform === "win32" ? defaultExtractCacheDir(temp) : undefined;
+  await attempt(sweep, () => sweepExtractCache(sweep, whereWindowsRendersKeptItUpTo01074));
   return sweep.result;
 }
 

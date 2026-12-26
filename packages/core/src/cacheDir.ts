@@ -107,7 +107,8 @@ export function renderWorkRoot(
   const used = folderAt(temp);
   const clearedByOtherPrograms = folderAt(join(localAppData, "Temp"));
   const isWindowsOwn = compareFiles(used, clearedByOtherPrograms) === "same";
-  const isOnThatDrive = used !== undefined && used.dev === folderAt(localAppData)?.dev;
+  const ours = folderAt(join(localAppData, "hyperframes")) ?? folderAt(localAppData);
+  const isOnThatDrive = used !== undefined && used.dev === ours?.dev;
   return isWindowsOwn && isOnThatDrive ? join(localAppData, "hyperframes", "work") : temp;
 }
 

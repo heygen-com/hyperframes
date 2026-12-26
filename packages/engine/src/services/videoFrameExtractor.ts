@@ -96,7 +96,7 @@ import {
   isFfmpegFilterAvailable,
   isFfmpegHwaccelAvailable,
 } from "../utils/psnrFilterAvailability.js";
-import { DEFAULT_CONFIG, earlierExtractCacheDir, type EngineConfig } from "../config.js";
+import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { unwrapTemplate } from "../utils/htmlTemplate.js";
 import { mediaIdPathSegment } from "../utils/mediaPathSegment.js";
 import {
@@ -361,7 +361,6 @@ async function assertDownloadedVideoIsMedia(
 }
 
 export const EXTRACT_CACHE_MIN_AGE_MS = 60 * 60 * 1000;
-const UNUSED_FOR_A_WEEK_MS = 7 * 24 * EXTRACT_CACHE_MIN_AGE_MS;
 const GC_STALENESS_MS = 24 * 60 * 60 * 1000;
 const SDR_TO_HDR_COLORSPACE_FILTER = "colorspace=all=bt2020:iall=bt709:range=tv";
 const HDR_TO_SDR_ZSCALE_TRANSFORM_KEY = "hdr2sdr-hable-srgb";
@@ -3437,8 +3436,6 @@ export async function extractAllVideoFrames(
     breakdown.cacheGcEvictions = gcStats.evictedEntries;
     breakdown.cacheGcBytesFreed = gcStats.evictedBytes;
     breakdown.cacheAgedPartialsCleared = gcStats.agedPartialsRemoved;
-    const earlier = earlierExtractCacheDir(cacheRootDir);
-    if (earlier) gcExtractionCache(earlier, { maxBytes: 0, minAgeMs: UNUSED_FOR_A_WEEK_MS });
   }
 
   const srcById = new Map(videos.map((video) => [video.id, video.src]));
