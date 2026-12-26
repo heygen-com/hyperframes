@@ -17,7 +17,6 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { runCommand } from "citty";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defaultExtractCacheDir } from "@hyperframes/engine";
 import { createOwnedRenderDir } from "@hyperframes/producer";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import cleanCommand, { cleanLeftovers } from "./clean.js";
@@ -135,7 +134,8 @@ describe("cleanLeftovers", () => {
   it("clears the frame cache an earlier version left in Windows' temp folder, never through a link", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
-      const earlier = defaultExtractCacheDir(join(scratch, "tmp"));
+      const name = `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`;
+      const earlier = join(scratch, "tmp", name);
       const linked = join(scratch, "linked");
       const own = plant(linked, "film.partial-backup", undefined, true);
       symlinkSync(linked, earlier, "junction");
