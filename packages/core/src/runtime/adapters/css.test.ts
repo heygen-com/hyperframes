@@ -2,13 +2,20 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createCssAdapter } from "./css";
 import { PendingPauseAnimation } from "./pendingPauseAnimation.test-helpers";
 
-// jsdom has no Animation subclasses; the adapter tells them apart with instanceof CSSAnimation.
+const nativeGetComputedStyle = window.getComputedStyle.bind(window);
+
+// jsdom has no Animation subclasses; CSS animations expose their authored name.
 class FakeAnimation {}
-class FakeCSSAnimation extends FakeAnimation {}
+class FakeCSSAnimation extends FakeAnimation {
+  animationName = "slide";
+}
 class FakeCSSTransition extends FakeAnimation {}
 
 const makeAnimation = (target: Element, kind: typeof FakeAnimation = FakeCSSAnimation) =>
   Object.assign(new kind(), {
+    ...(kind === FakeCSSAnimation
+      ? { animationName: window.getComputedStyle(target).animationName }
+      : {}),
     currentTime: 0,
     pause: vi.fn(),
     play: vi.fn(),
@@ -32,9 +39,13 @@ describe("css adapter", () => {
   beforeEach(() => {
     vi.stubGlobal("CSSAnimation", FakeCSSAnimation);
     vi.stubGlobal("CSSTransition", FakeCSSTransition);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((target, pseudo) =>
+      pseudo ? document.createElement("div").style : nativeGetComputedStyle(target),
+    );
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     Reflect.deleteProperty(document, "getAnimations");
     vi.unstubAllGlobals();
   });
@@ -48,11 +59,11 @@ describe("css adapter", () => {
     line.style.animationName = "slide";
     line.style.animationDelay = "0.5s";
     line.style.animationDuration = "2s";
-    const animation = makeAnimation(line);
-    Object.assign(animation.effect!, { getComputedTiming: () => ({ endTime: 2500 }) });
-    mockLiveAnimations(line, [animation]);
     document.body.appendChild(line);
     try {
+      const animation = makeAnimation(line);
+      Object.assign(animation.effect!, { getComputedTiming: () => ({ endTime: 2500 }) });
+      mockLiveAnimations(line, [animation]);
       const adapter = createCssAdapter();
       adapter.discover();
       expect(adapter.getAnimationCycleEndSeconds?.()).toBe(3.5);
@@ -89,9 +100,8 @@ describe("css adapter", () => {
     document.body.appendChild(el);
 
     // We need to mock getComputedStyle since jsdom doesn't compute animations
-    const origGetComputedStyle = window.getComputedStyle;
     vi.spyOn(window, "getComputedStyle").mockImplementation((target) => {
-      const real = origGetComputedStyle(target);
+      const real = nativeGetComputedStyle(target);
       return {
         ...real,
         animationName: target === el ? "slide" : "none",
@@ -212,8 +222,12 @@ describe("css adapter", () => {
     el.setAttribute("data-start", "1");
     el.style.animationName = "slide";
 
-    const setup = (initial: Animation[]) => {
+    beforeEach(() => {
+      // makeAnimation reads the computed name before setup receives the animation.
       document.body.appendChild(el);
+    });
+
+    const setup = (initial: Animation[]) => {
       vi.spyOn(window, "getComputedStyle").mockImplementation(() => {
         return { animationName: "slide" } as CSSStyleDeclaration;
       });
@@ -232,7 +246,9 @@ describe("css adapter", () => {
 
     it("holds the sought time on the first frame of a running CSS animation", () => {
       vi.stubGlobal("CSSAnimation", PendingPauseAnimation);
-      const animation = new PendingPauseAnimation({ target: el });
+      const animation = Object.assign(new PendingPauseAnimation({ target: el }), {
+        animationName: "slide",
+      });
       const { adapter } = setup([animation as unknown as Animation]);
 
       adapter.seek({ time: 2 });
