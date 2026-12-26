@@ -225,12 +225,27 @@ describe("mediaReadinessInput", () => {
         return { doc, video: video!, later: later!, seek, isDone, stop: () => abort.abort() };
       }
       const opening = `<video data-start="0" data-duration="2" preload="auto"></video>`;
+      const both = `${opening}<video data-start="30" data-duration="5" preload="none"></video>`;
 
       it("lets the opening clip go once the player stopped loading it", async () => {
         const { video, isDone, stop } = preview(opening, 6);
         expect(await isDone()).toBe(false);
         video.preload = "none";
         expect(await isDone()).toBe(true);
+        stop();
+      });
+
+      it("ends while the film runs, once a clip that came up meanwhile has loaded", async () => {
+        const { video, later, seek, isDone, stop } = preview(both, 0);
+        let time = seek(31);
+        const running = setInterval(() => seek((time += 0.01)), 10);
+        later.preload = "auto";
+        Object.defineProperty(video, "readyState", { value: 4 });
+        video.dispatchEvent(new Event("canplay"));
+        expect(await isDone()).toBe(false);
+        Object.defineProperty(later, "readyState", { value: 4 });
+        expect(await isDone()).toBe(true);
+        clearInterval(running);
         stop();
       });
 
@@ -257,8 +272,6 @@ describe("mediaReadinessInput", () => {
           stop();
         }
       });
-
-      const both = `${opening}<video data-start="30" data-duration="5" preload="none"></video>`;
 
       it("waits for the clip at the place jumped to, which nobody waited for at first", async () => {
         const { video, later, seek, isDone, stop } = preview(both, 0);

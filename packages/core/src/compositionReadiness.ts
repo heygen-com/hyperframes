@@ -213,8 +213,8 @@ function standsWithout(
   const awaited = new Set(waitingFor);
   let last = false;
   void Promise.resolve(after).then(() => (last = true));
-  const isStill = (time: number, before: number) =>
-    time === before && (time > 0 || scope === "all");
+  const mayEndAt = (time: number, before: number) =>
+    scope === "all" ? time === before || waitingFor.size === 0 : time === before && time > 0;
   const startsAt = () => startOf(now());
   return new Promise((resolve) => {
     void loaded.then(async () => {
@@ -223,7 +223,7 @@ function standsWithout(
     });
     const poll = (before: number) => {
       const time = startsAt();
-      if (signal.aborted || (last && isStill(time, before) && !loadsAt(time))) resolve();
+      if (signal.aborted || (last && mayEndAt(time, before) && !loadsAt(time))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
