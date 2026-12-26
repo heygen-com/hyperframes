@@ -230,8 +230,9 @@ function standsWithout(
       if (scope !== "all" || hasEnded() || !loadsAt(startsAt())) resolve();
     });
     const poll = (before: number) => {
+      if (hasEnded()) return resolve();
       const time = startsAt();
-      if (hasEnded() || (last && mayEndAt(time, before) && !loadsAt(time))) resolve();
+      if (last && mayEndAt(time, before) && !loadsAt(time)) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
@@ -358,7 +359,11 @@ const MAX_PAINT_WAIT_MS = 1_500;
 // Resolves with -1 on abort instead of rejecting: every caller already
 // re-checks `signal.aborted` right after awaiting this, so a sentinel value
 // is enough and keeps the abort path a plain early-return, not a try/catch.
-function nextAnimationFrame(win: Window, signal: AbortSignal): Promise<number> {
+function nextAnimationFrame(
+  win: Window,
+  signal: AbortSignal,
+  isGone: () => boolean,
+): Promise<number> {
   return new Promise((resolve) => {
     if (signal.aborted) {
       resolve(-1);
@@ -366,7 +371,8 @@ function nextAnimationFrame(win: Window, signal: AbortSignal): Promise<number> {
     }
     let id = 0;
     const onAbort = () => {
-      win.cancelAnimationFrame?.(id);
+      // After a reload `win` is the next page, where the same id is a frame of its own.
+      if (!isGone()) win.cancelAnimationFrame?.(id);
       resolve(-1);
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -389,15 +395,16 @@ export function paintAndIdleReadinessInput(
 ): Promise<void> | null {
   const win = doc.defaultView;
   if (!win) return null;
+  const isGone = watchesPage(doc);
   return (async () => {
-    const firstTs = await nextAnimationFrame(win, signal);
+    const firstTs = await nextAnimationFrame(win, signal, isGone);
     if (signal.aborted) return;
-    let lastTs = await nextAnimationFrame(win, signal);
+    let lastTs = await nextAnimationFrame(win, signal, isGone);
     let shortestGap = lastTs - firstTs;
     let quietStreak = 0;
     while (!signal.aborted && quietStreak < IDLE_FRAMES_REQUIRED) {
       if (lastTs - firstTs >= MAX_PAINT_WAIT_MS) return;
-      const ts = await nextAnimationFrame(win, signal);
+      const ts = await nextAnimationFrame(win, signal, isGone);
       if (signal.aborted) return;
       const gap = ts - lastTs;
       shortestGap = Math.min(shortestGap, gap);

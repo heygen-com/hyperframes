@@ -1088,13 +1088,55 @@ describe("settleCompositionReadiness", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-    // What a browser says of a document whose iframe was removed or loaded another page.
+    // A document has no window once its iframe is closed or shows another page.
     view = null;
     const looks = vi.spyOn(doc, "querySelectorAll");
     await vi.advanceTimersByTimeAsync(100);
     expect(vi.getTimerCount()).toBe(0);
     expect(settled).not.toHaveBeenCalled();
     expect(looks).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("leaves the frames of the page that replaces it alone", async () => {
+    vi.useFakeTimers();
+    const doc = docWith("");
+    const cancelled = vi.fn();
+    const page = Object.assign(Object.create(window), {
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: cancelled,
+    });
+    let view: Window | null = page;
+    Object.defineProperty(doc, "defaultView", { get: () => view });
+    settleCompositionReadiness(doc, vi.fn(), { inputs: [paintAndIdleReadinessInput] });
+    view = null;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(cancelled).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("asks the player nothing more once it has settled", async () => {
+    vi.useFakeTimers();
+    const doc = docWith('<img src="a.png">');
+    const img = doc.querySelector("img")!;
+    Object.defineProperty(img, "complete", { value: false });
+    let decoded = () => {};
+    img.decode = () => new Promise<void>((resolve) => (decoded = resolve));
+    const getTime = vi.fn(() => 0);
+    const page = Object.assign(Object.create(window), { __player: { getTime } });
+    Object.defineProperty(doc, "defaultView", { value: page });
+    const settled = vi.fn();
+    settleFirstFrameCompositionReadiness(doc, settled, {
+      inputs: [(d, signal) => mediaReadinessInput(d, signal, { scope: "first-frame" })],
+    });
+    await vi.advanceTimersByTimeAsync(60);
+    decoded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledTimes(1);
+    getTime.mockClear();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(getTime).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
 
