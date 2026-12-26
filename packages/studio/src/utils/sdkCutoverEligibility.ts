@@ -7,6 +7,8 @@
 import type { Composition } from "@hyperframes/sdk";
 import type { PatchOperation } from "./sourcePatcher";
 import { isAllowedHtmlAttribute, isSafeAttributeValue } from "@hyperframes/core/html-attr-safety";
+import { findTimelineScript } from "@hyperframes/core/gsap-parser-acorn";
+import { walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { resolveSnapshot } from "./sdkResolverShadow";
 
 const CUTOVER_OP_TYPES = new Set<PatchOperation["type"]>([
@@ -163,4 +165,13 @@ export function shouldUseSdkCutover(
   // Derived from the reason function so the two can never disagree about which
   // batches are eligible.
   return flagEnabled && hasSession && sdkCutoverIneligibleReason(hfId, ops) === null;
+}
+
+export function hasSeveralTimelines(html: string): boolean {
+  if (html.split("<script").length < 3) return false;
+  const scripts: Element[] = [];
+  walkCompositionDescendants(new DOMParser().parseFromString(html, "text/html"), (el) => {
+    if (el.tagName.toLowerCase() === "script" && !el.hasAttribute("src")) scripts.push(el);
+  });
+  return scripts.filter((script) => findTimelineScript([script])).length > 1;
 }

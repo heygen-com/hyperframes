@@ -39,7 +39,11 @@ const pathOf = (points: Array<[number, number]>): number =>
     return sum + Math.hypot(x - px, y - py);
   }, 0);
 
-export function planFilter(frame: MoverFrame, pad: number, frameW: number): FilterPlan | null {
+export function planFilter(
+  frame: MoverFrame,
+  pad: number | { px: number; py: number },
+  frameW: number,
+): FilterPlan | null {
   const { w, h, now, taps } = frame;
   const det = now.a * now.d - now.b * now.c;
   const scale = Math.sqrt(Math.abs(det));
@@ -82,18 +86,21 @@ export function planFilter(frame: MoverFrame, pad: number, frameW: number): Filt
 
   const xs = offsets.map((o) => o[0]);
   const ys = offsets.map((o) => o[1]);
-  const margin = pad + 3 * Math.max(...sigma) + 2;
+  const { px, py } = typeof pad === "number" ? { px: pad, py: pad } : pad;
+  const blur = 3 * Math.max(...sigma);
+  const marginX = px + blur + 2;
+  const marginY = py + blur + 2;
   const [ox, oy] = frame.origin ?? [0, 0];
-  const x = Math.min(0, ...xs) - margin;
-  const y = Math.min(0, ...ys) - margin;
+  const x = Math.min(0, ...xs) - marginX;
+  const y = Math.min(0, ...ys) - marginY;
   return {
     offsets,
     sigma,
     region: {
       x: ox + x,
       y: oy + y,
-      w: w + Math.max(0, ...xs) + margin - x,
-      h: h + Math.max(0, ...ys) + margin - y,
+      w: w + Math.max(0, ...xs) + marginX - x,
+      h: h + Math.max(0, ...ys) + marginY - y,
     },
   };
 }

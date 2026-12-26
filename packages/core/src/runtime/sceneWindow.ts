@@ -59,11 +59,21 @@ export const windowedScenes = (): WindowedScene[] =>
 // Playing, a scene mounts this long before its cut, so the cut's frames do no mount work.
 const MOUNT_AHEAD_SECONDS = 10;
 
+type OnScreenAt = (time: number, start: number, end: number) => boolean;
+
+export const isInScene = (scene: WindowedScene, time: number, onScreenAt: OnScreenAt): boolean =>
+  scene.start <= time && (time <= scene.end || onScreenAt(time, scene.start, scene.end));
+
 /** The scenes wanted mounted at `time`: the playing ones, then those starting within the lead, or paused, the next. */
-export function scenesWanted(scenes: WindowedScene[], time: number, playing: boolean): Set<string> {
+export function scenesWanted(
+  scenes: WindowedScene[],
+  time: number,
+  playing: boolean,
+  onScreenAt: OnScreenAt,
+): Set<string> {
   const next = scenes.find((s) => s.start > time);
   const wanted = (s: WindowedScene) => {
-    if (s.start <= time) return time <= s.end;
+    if (s.start <= time) return isInScene(s, time, onScreenAt);
     return playing ? s.start <= time + MOUNT_AHEAD_SECONDS : s === next;
   };
   return new Set(scenes.filter(wanted).map((s) => s.name));
@@ -109,7 +119,7 @@ export function parkFarScenesAtBoot(time = 0): void {
   pristine.clear();
   parkedClips.clear();
   const hosts = windowedHosts();
-  const near = scenesWanted(hosts, time, false);
+  const near = scenesWanted(hosts, time, false, () => false);
   for (const { name, host } of hosts) {
     const scripts = Array.from(document.querySelectorAll(partsSelector(name, "script")));
     pristine.set(name, {

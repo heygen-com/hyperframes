@@ -2,6 +2,7 @@
 // call carries an Idempotency-Key derived from what it asks for, so the same command again picks up the same job
 // rather than paying twice; a failed job is asked again. Every job is logged to .hyperframes/heygen-jobs.jsonl.
 import { createHash } from "node:crypto";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { configDir } from "../auth/paths.js";
@@ -260,25 +261,46 @@ export interface JobLog {
 
 const JOB_LOG = "heygen-jobs.jsonl";
 
-function appendJobLog(projectDir: string, line: Record<string, unknown>): void {
-  if (
-    !appendRecord(
-      projectDir,
-      JOB_LOG,
-      `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`,
-    )
-  )
-    throw new Fix(
-      `${join(projectDir, ".hyperframes", JOB_LOG)} could not be added to; a link or anything but a plain file there, or in place of .hyperframes, is never written through`,
-      "remove that link or file and run the same command again",
-    );
+interface Unlogged {
+  problem: string;
+  fix: string;
 }
 
-function log(entry: JobLog, record: Record<string, unknown>, at: string | null) {
-  if (!entry.projectDir) return;
-  appendJobLog(entry.projectDir, { what: entry.what, ...record });
+function appendJobLog(projectDir: string, line: Record<string, unknown>): Unlogged | undefined {
+  const text = `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`;
+  const refused = appendRecord(projectDir, JOB_LOG, text);
+  if (!refused) return undefined;
+  const planted = /link|another file/.test(refused);
+  return {
+    problem: `${join(projectDir, ".hyperframes", JOB_LOG)} could not be added to: ${refused}`,
+    fix: `${planted ? "remove that link or file" : "make that folder writable, with space free"}, then run the same command again`,
+  };
+}
+
+function refuseUnlogged(unlogged: Unlogged | undefined): void {
+  if (unlogged) throw new Fix(unlogged.problem, unlogged.fix);
+}
+
+const warnUnlogged = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
+  const unlogged = log(entry, record, at, false);
+  if (unlogged)
+    process.stderr.write(
+      `warning: ${terminalText(unlogged.problem)}; the job goes on without this line\n`,
+    );
+};
+
+function log(
+  entry: JobLog,
+  record: Record<string, unknown>,
+  at: string | null,
+  mustWrite: boolean,
+) {
+  if (!entry.projectDir) return undefined;
+  const unlogged = appendJobLog(entry.projectDir, { what: entry.what, ...record });
+  if (mustWrite) refuseUnlogged(unlogged);
   if (typeof record.key === "string" && typeof record.credits === "number")
     noteOwn(at, record.key, record.credits);
+  return unlogged;
 }
 
 export interface RunOptions {
@@ -321,7 +343,7 @@ function withinLimit(
       `this call is ${about} and the run's credit limit of ${limit} leaves ${Math.max(0, left)}; nothing was made or charged${goneNote(spent)}`,
       fix,
     );
-  log(limitLog, { key: sent, status: "reserved", credits: checked }, at);
+  log(limitLog, { key: sent, status: "reserved", credits: checked }, at, true);
   return true;
 }
 
@@ -359,13 +381,14 @@ export async function runJob<Body>(
   } catch (err) {
     if (err instanceof Refused && !KEEPS_KEY.has(err.status)) {
       markFailed(sent, scope);
-      if (reserved && opts.log) log(opts.log, { key: sent, status: "refused", credits: 0 }, at);
+      if (reserved && opts.log)
+        warnUnlogged(opts.log, { key: sent, status: "refused", credits: 0 }, at);
     }
     throw err;
   }
   const waits = RUNNING.has(job.status.toLowerCase());
   if (opts.log && waits)
-    log(opts.log, { route, id: job.id, key: sent, status: job.status, credits: held }, at);
+    warnUnlogged(opts.log, { route, id: job.id, key: sent, status: job.status, credits: held }, at);
   const status = jobRoute.status;
   while (status && RUNNING.has(job.status.toLowerCase())) {
     if (Date.now() - started > (opts.timeoutMs ?? 15 * 60_000))
@@ -385,7 +408,7 @@ export async function runJob<Body>(
     });
   }
   if (opts.log)
-    log(
+    warnUnlogged(
       opts.log,
       {
         route,
@@ -517,7 +540,7 @@ export function keptVoice(projectDir: string | null, request: string): Voice | u
 }
 
 export function keepVoice(projectDir: string | null, request: string, voice: Voice): void {
-  if (projectDir) appendJobLog(projectDir, { voice_pick: request, voice });
+  if (projectDir) refuseUnlogged(appendJobLog(projectDir, { voice_pick: request, voice }));
   const row = {
     at: new Date().toISOString(),
     voice_pick: pickPerProjectFolder(projectDir, request),

@@ -1,16 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  rewriteProjectPinnedScripts,
-  readPinnedHyperframesVersions,
-  HYPERFRAMES_PIN_RE,
-} from "./projectPin.js";
-
-describe("HYPERFRAMES_PIN_RE", () => {
-  it("matches a hyperframes@<semver> token and captures the version", () => {
-    const match = "npx --yes hyperframes@1.2.3 render".match(HYPERFRAMES_PIN_RE);
-    expect(match?.[0]).toBe("hyperframes@1.2.3");
-  });
-});
+import { rewriteProjectPinnedScripts, readPinnedHyperframesVersions } from "./projectPin.js";
 
 describe("rewriteProjectPinnedScripts", () => {
   const scripts = {

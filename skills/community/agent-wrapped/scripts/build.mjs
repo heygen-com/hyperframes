@@ -7,6 +7,7 @@ import {presets} from './brands.mjs'
 import {world} from './world.mjs'
 import {animate} from './motion.mjs'
 import {placeHosted,hostedIn} from './hosted.mjs'
+import {cliScripts} from './cli-spec.mjs'
 const here=dirname(fileURLToPath(import.meta.url)),base=resolve(here,'..')
 const [src,out,flag,selected,...extra]=process.argv.slice(2)
 const version='3.0.0'
@@ -224,5 +225,5 @@ write('index.html',`<!doctype html>
  <audio id="soundtrack" class="clip" src="assets/soundtrack.mp3" data-start="0" data-duration="${duration}" data-fade-out="1.15" data-track-index="2" data-volume="1"></audio>
 </div><script>window.__timelines=window.__timelines||{};window.__timelines["main"]=gsap.timeline({paused:true});</script></body></html>`)
 write('hyperframes.json',JSON.stringify({paths:{blocks:'compositions',assets:'assets'},authoringSkill:'agent-wrapped'},null,2))
-write('package.json',JSON.stringify({name:'agent-wrapped-film',private:true,scripts:Object.fromEntries(['preview','check','render'].map(k=>[k,'npx --yes hyperframes@0.10.43 '+k]))},null,2))
+write('package.json',JSON.stringify({name:'agent-wrapped-film',private:true,scripts:cliScripts({base})},null,2))
 console.log('Built '+parts.length+' scenes, '+frames+' frames, '+duration+' seconds in '+dest)

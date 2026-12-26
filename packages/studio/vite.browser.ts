@@ -1,5 +1,6 @@
 // Shared Puppeteer browser management and thumbnail generation for Studio dev server.
 
+import { terminalText } from "../core/src/terminalText";
 import {
   getElementScreenshotClip,
   grantCaptureLoads,
@@ -51,8 +52,8 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
       });
     } catch (error) {
       console.warn(
-        `[Studio] Thumbnail browser launch failed (${describeBrowser()}):`,
-        error instanceof Error ? error.message : error,
+        `[Studio] Thumbnail browser launch failed (${terminalText(describeBrowser())}):`,
+        terminalText(error instanceof Error ? error.message : String(error)),
       );
       throw error;
     }
@@ -175,8 +176,8 @@ export async function generateThumbnail(opts: GenerateThumbnailOptions): Promise
   } catch (error) {
     if (!opts.signal.aborted) {
       console.warn(
-        `[Studio] Thumbnail generation failed (${describeBrowser()}):`,
-        error instanceof Error ? error.message : error,
+        `[Studio] Thumbnail generation failed (${terminalText(describeBrowser())}):`,
+        terminalText(error instanceof Error ? error.message : String(error)),
       );
     }
     return null;

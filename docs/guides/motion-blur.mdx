@@ -39,7 +39,11 @@ The **Blur** tab in the browser editor's right dock sets it with one control: **
 
 ## What it blurs
 
-Elements that move quickly in 2D: position, scale and rotation changes from GSAP, CSS animations and transitions, and the Web Animations API. Slow movers and static content are left sharp. A mover's glow and shadow travel with it, and the background behind it stays where it is.
+HTML elements and inline SVG graphics (including `<svg>`, `<g>` and `<path>`) blur when they move quickly in 2D. This includes position, scale and rotation changes from GSAP, CSS animations and transitions, and the Web Animations API. Slow movers and static content are left sharp. A mover's glow and shadow travel with it, and the background behind it stays where it is.
+
+For SVG, animate the transform. SMIL animations and changes to shape attributes alone (such as a circle’s `cx` or a path’s `d`) don’t trigger blur. When a moving box covers at least half the frame, blur skips graphics that may show the background through that box. This includes paths, circles and transparent groups, even if the shapes inside them have solid fills. For a large solid wipe, animate an opaque `<rect>` directly.
+
+Even with blur off, seeking sets the time of CSS animations on inline SVG graphics just as it does for HTML. A finite CSS animation on an SVG graphic can extend the inferred composition duration.
 
 ## Two ways it is drawn
 

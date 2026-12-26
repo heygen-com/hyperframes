@@ -2,7 +2,7 @@ import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
-import { mediaElementTime } from "./mediaClock";
+import { seekMediaElement, browserReadyState } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -355,6 +355,7 @@ function requestBox(
   const wanted = () =>
     pendingUpgrades.get(el) === href && el.isConnected && el.getAttribute("src") === copy.href;
   if (track()) noteCopy(el, "making", null, copy.light);
+  let reason: string | undefined;
   void waitForServedProxy(
     href,
     wanted,
@@ -363,10 +364,11 @@ function requestBox(
     background,
     undefined,
     isPreviewPlaying,
+    (word) => (reason = word),
   )
     .then((served) => {
       if (wanted()) {
-        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light);
+        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light, reason);
         if (served) loadProxy(el, href, copy.originalSrc, copy.variant, box, copy.light);
       } else if (pendingUpgrades.get(el) === href) {
         dropCopy(el);
@@ -409,7 +411,7 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
       el.addEventListener(
         "loadedmetadata",
         () => {
-          if (el.currentTime < 0.05) el.currentTime = mediaElementTime(currentTime);
+          if (el.currentTime < 0.05) seekMediaElement(el, currentTime);
         },
         { once: true },
       );
@@ -467,7 +469,8 @@ function holdShownFrame(el: HTMLMediaElement): void {
     else el.setAttribute("poster", authored);
   };
   const release = (event: Event) => {
-    if (event.type === "error" || (el.readyState >= HAVE_CURRENT_DATA && !el.seeking)) letGo();
+    if (event.type === "error" || (browserReadyState(el) >= HAVE_CURRENT_DATA && !el.seeking))
+      letGo();
   };
   for (const type of RELEASE_EVENTS) el.addEventListener(type, release);
   letGoOfStill.set(el, letGo);
@@ -475,7 +478,7 @@ function holdShownFrame(el: HTMLMediaElement): void {
 
 /** The frame the video shows, as a JPEG data URL; null with no frame yet or one the page may not read. */
 function stillOf(el: HTMLVideoElement): string | null {
-  if (el.readyState < HAVE_CURRENT_DATA || !el.videoWidth || !el.videoHeight) return null;
+  if (browserReadyState(el) < HAVE_CURRENT_DATA || !el.videoWidth || !el.videoHeight) return null;
   const scale = Math.min(1, HELD_STILL_WIDTH / el.videoWidth);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(el.videoWidth * scale));
@@ -762,14 +765,27 @@ function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
   heldForCopy.set(el, record);
   recordOpenedAtInPoint(el, authored, null, record?.holdsWhenIdle ?? false);
   stopMediaDownload(el);
-  if (!holdsCaptures) return true;
+  if (holdsCaptures) holdCapturesForCopy(el);
+  return true;
+}
+
+const copyHoldLifted = new WeakMap<HTMLMediaElement, () => void>();
+
+function holdCapturesForCopy(el: HTMLMediaElement): void {
   holdFrameCaptures(
     new Promise((landed) => {
       el.addEventListener("loadeddata", landed, { once: true });
       el.addEventListener("error", landed, { once: true });
     }),
+    isVideoElement(el) ? el : undefined,
   );
-  return true;
+  copyHoldLifted.get(el)?.();
+  holdFrameCaptures(new Promise<void>((lifted) => copyHoldLifted.set(el, lifted)), undefined, true);
+}
+
+function liftCopyHold(el: HTMLMediaElement): void {
+  heldForCopy.delete(el);
+  copyHoldLifted.get(el)?.();
 }
 
 // A file deeper than 8 bits plays only where the browser names its codec at that depth; elsewhere it stays held.
@@ -811,7 +827,7 @@ function giveFileTurn(el: HTMLMediaElement): void {
   if (src === null || !decodesItsFile(el, src)) return;
   const before = heldForCopy.get(el);
   playingItsFile = el;
-  heldForCopy.delete(el);
+  liftCopyHold(el);
   recordOpenedAtInPoint(el, before?.authored ?? src, src, before?.holdsWhenIdle);
   el.setAttribute("src", src);
 }
@@ -833,17 +849,19 @@ export function decideFileTurn(el: HTMLMediaElement, onScreen: boolean): void {
 function endCopyHold(el: HTMLMediaElement, giveBack: string | null): void {
   if (!heldForCopy.has(el)) return;
   const before = heldForCopy.get(el);
-  heldForCopy.delete(el);
+  liftCopyHold(el);
   if (giveBack === null || el.getAttribute("src") !== null) return;
   const src = before ? before.written : giveBack;
   recordOpenedAtInPoint(el, before?.authored ?? giveBack, src, before?.holdsWhenIdle);
   if (src !== null) el.setAttribute("src", src);
 }
 
-function holdFrameCaptures(until: Promise<unknown>): void {
+function holdFrameCaptures(until: Promise<unknown>, copy?: HTMLVideoElement, served = false): void {
   registerSeekCompletion(
     Promise.race([until, new Promise((cap) => wallSetTimeout(cap, HOLD_CAP_MS))]),
     "video-frame",
+    copy,
+    served,
   );
 }
 
@@ -920,6 +938,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   if (still) stillsWhenDue.set(el, still);
   const releaseFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : null;
   let served = false;
+  let reason: string | undefined;
   try {
     if (!light || level < 1 || releaseFullTurn !== null) {
       served = await waitForServedProxy(
@@ -930,6 +949,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
         background,
         still,
         isPreviewPlaying,
+        (word) => (reason = word),
       );
     }
   } finally {
@@ -957,7 +977,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   }
   if (!served) {
     dropStill(el, forThisSource);
-    if (track()) noteCopy(el, "failed", null, light);
+    if (track()) noteCopy(el, "failed", null, light, reason);
     emitUnavailableDiagnostic(el, "proxy_playback_failed", originalSrc);
     finishCopy();
     return;
@@ -1415,17 +1435,70 @@ export function handleMetadataForProxy(el: HTMLMediaElement): void {
 }
 
 /**
- * Tertiary trigger: the `error` event, for the rarer zero-decodable-stream
- * file (video-only hostile codec) where the demuxer has nothing to satisfy
- * it and `loadedmetadata` never fires. Same guards and once-per-element
- * behavior as the reactive path, plus one extra skip: an entry the scan
- * mapped as browser-SAFE that still errors is a corrupt-but-safe file — an
- * proxy of a broken source can't help, so only diagnose.
+ * Tertiary trigger: the `error` event. A clip on its copy waits for that copy again (bounded); past that, a video is
+ * diagnosed once and an `<audio>` goes back to its own file. A clip on its file swaps or is diagnosed as the reactive
+ * path does, for a file with no decodable stream whose `loadedmetadata` never fires; a browser-SAFE entry is only
+ * diagnosed, since a copy of a corrupt file can't help.
  */
 export function handleErrorForProxy(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
-  if (!isVideoElement(el)) return;
-  swapOrDiagnose(el, "tertiary");
+  if (swappedElements.has(el) && rewaitForCopy(el)) return;
+  diagnoseError(el);
+}
+
+function diagnoseError(el: HTMLMediaElement): void {
+  if (isVideoElement(el)) swapOrDiagnose(el, "tertiary");
+  else if (swappedElements.has(el) && isCopyAddress(el.getAttribute("src"))) restoreOriginalNow(el);
+}
+
+// Studio answers an old-revision copy 202 after a restart or sweep; 3 per 10 min so a dead copy still gets reported.
+const MAX_COPY_REWAITS = 3;
+const COPY_REWAIT_WINDOW_MS = 10 * 60_000;
+type CopyRewait = { href: string; count: number; since: number; waiting: boolean };
+const copyRewaits = new WeakMap<HTMLMediaElement, CopyRewait>();
+
+/** Waits for the clip's copy again and reloads it once served; false past the bound or off a copy. */
+function rewaitForCopy(el: HTMLMediaElement): boolean {
+  const href = el.getAttribute("src");
+  if (href === null || !isCopyAddress(href)) return false;
+  const rewait = nextCopyRewait(el, href);
+  if (rewait === "waiting") return true;
+  if (rewait === null) return false;
+  const live = () => el.isConnected && el.getAttribute("src") === href;
+  void waitForServedProxy(
+    href,
+    live,
+    undefined,
+    () => isActiveAtPlayhead(el),
+    false,
+    undefined,
+    isPreviewPlaying,
+  ).then((served) => {
+    rewait.waiting = false;
+    if (live()) reloadServedCopy(el, served);
+  });
+  return true;
+}
+
+function nextCopyRewait(el: HTMLMediaElement, href: string): CopyRewait | "waiting" | null {
+  const now = Date.now();
+  const past = copyRewaits.get(el);
+  const same = past?.href === href ? past : undefined;
+  if (same?.waiting) return "waiting";
+  const recent = same && now - same.since < COPY_REWAIT_WINDOW_MS;
+  const rewait = recent ? same : { href, count: 0, since: now, waiting: false };
+  if (rewait.count >= MAX_COPY_REWAITS) return null;
+  rewait.count += 1;
+  rewait.waiting = true;
+  copyRewaits.set(el, rewait);
+  return rewait;
+}
+
+function reloadServedCopy(el: HTMLMediaElement, served: boolean): void {
+  if (!served) return diagnoseError(el);
+  evictMediaSyncState(el);
+  restartPlaybackHealth();
+  runtimeLoad(el);
 }
 
 function swapOrDiagnose(el: HTMLMediaElement, trigger: ProxyTrigger): void {

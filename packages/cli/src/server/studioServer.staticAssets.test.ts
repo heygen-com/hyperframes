@@ -108,6 +108,13 @@ describe("studio shell framing", () => {
     }
   });
 
+  it("gives the frames it embeds only its origin as referrer, never its path or query", async () => {
+    for (const route of ["/", "/index.html"]) {
+      const response = await server.app.request(route);
+      expect(response.headers.get("Referrer-Policy")).toBe("strict-origin");
+    }
+  });
+
   it("refuses other sites' framing of the missing-bundle page too", async () => {
     fs.rmSync(path.join(hooks.studioDir, "index.html"));
 

@@ -23,8 +23,10 @@ let root: Root | null = null;
 
 function Harness({
   selection = { sourceFile: "index.html", id: "s0" },
+  currentTime = null,
 }: {
   selection?: StudioUrlSelectionState;
+  currentTime?: number | null;
 }) {
   useStudioUrlState({
     projectId: "proj",
@@ -43,10 +45,10 @@ function Harness({
     buildDomSelectionFromTarget: async () => built,
     applyDomSelection,
     setRightPanelTab: vi.fn(),
-    // A link with a selection and no time: the playhead stays at 0.
+    // By default a link with a selection and no time: the playhead stays at 0.
     initialState: {
       activeCompPath: null,
-      currentTime: null,
+      currentTime,
       rightPanelTab: null,
       rightCollapsed: null,
       timelineVisible: null,
@@ -156,4 +158,12 @@ describe("useStudioUrlState and a link to another project", () => {
     expect(window.location.hash).toBe("#project/other");
     usePlayerStore.setState({ currentTime: 0 });
   });
+});
+
+it.each([true, false])("a link's jump leaves the film as it was (playing: %s)", (playing) => {
+  usePlayerStore.setState({ isPlaying: playing, playbackRequest: null });
+  root = mountReactHarness(<Harness currentTime={4} />);
+  expect(usePlayerStore.getState().requestedSeekTime).toBe(4);
+  expect(usePlayerStore.getState().playbackRequest?.playing ?? false).toBe(playing);
+  usePlayerStore.setState({ isPlaying: false, playbackRequest: null, requestedSeekTime: null });
 });

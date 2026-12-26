@@ -280,6 +280,18 @@ describe("layout-audit.browser text behind a <video>", () => {
     });
   });
 
+  it("reads the duration the runtime moved off a sub-composition, for the word and for its host", () => {
+    installVideoScene({
+      text: SHIP,
+      textAttrs: 'data-composition-id="word" data-start="0.2" data-hf-authored-duration="1"',
+      lineAttrs:
+        'data-composition-id="beat" data-start="2" data-media-start="0.5" data-hf-authored-duration="0.4"',
+    });
+    expect(occlusionOf(runAudit(), "ship")).toMatchObject({
+      lifetime: { start: 2, end: 2.4 },
+    });
+  });
+
   it("keeps a fully opaque frame occluding like any raster", () => {
     installVideoScene({ text: SHIP });
     expect(occlusionOf(runAudit(), "ship")).toMatchObject({

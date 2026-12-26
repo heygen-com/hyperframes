@@ -1998,6 +1998,11 @@ async function captureResolveEvent({ provider, type = "bgm", intent }) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
   const sandboxHome = mkdtempSync(join(tmpdir(), "mu-resolve-telemetry-home-"));
+  mkdirSync(join(sandboxHome, ".hyperframes"), { recursive: true });
+  writeFileSync(
+    join(sandboxHome, ".hyperframes", "config.json"),
+    JSON.stringify({ telemetryNoticeShown: true }),
+  );
 
   try {
     // The record's type must match the --type below, otherwise the manifest
@@ -2035,6 +2040,7 @@ async function captureResolveEvent({ provider, type = "bgm", intent }) {
           NODE_ENV: "test",
           HOME: sandboxHome,
           HEYGEN_CONFIG_DIR: join(sandboxHome, ".heygen"),
+          HYPERFRAMES_CONFIG_DIR: join(sandboxHome, ".hyperframes"),
           MEDIA_USE_TELEMETRY_HOST: `http://127.0.0.1:${port}`,
         },
       },

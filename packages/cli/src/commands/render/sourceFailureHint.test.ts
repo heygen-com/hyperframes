@@ -9,6 +9,19 @@ function stageError(code: string, kinds: string[]): Error {
 }
 
 describe("sourceFailureHint", () => {
+  it("names an unreadable audio file without printing a second terminal line", () => {
+    const cause = Object.assign(new Error("Media type mismatch"), {
+      code: "ASSET_MEDIA_TYPE_MISMATCH",
+      files: [{ expected: "audio", path: "music\ntrack.aac" }],
+    });
+    const hint = sourceFailureHint(new Error("Compile failed", { cause }));
+    expect(hint).toContain("track.aac");
+    expect(hint).toContain("extension");
+    expect(hint).toContain("rename");
+    expect(hint).toContain("audio");
+    expect(hint).not.toContain("\n");
+  });
+
   it("tells the person to check a file FFmpeg could not read", () => {
     const hint = sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media"]));
     expect(hint).toContain("ffprobe");
@@ -23,6 +36,13 @@ describe("sourceFailureHint", () => {
     expect(
       sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["download_not_found"])),
     ).toContain("404");
+  });
+
+  // Guards: a file damaged partway being answered with the generic "Try --docker" hint.
+  it("tells the person to export a file that is damaged partway again", () => {
+    const hint = sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["truncated_decode"]));
+    expect(hint).toContain("damaged partway");
+    expect(hint).not.toContain("--docker");
   });
 
   it("joins the hints when sources failed in different ways", () => {

@@ -10,14 +10,9 @@ import { useEditorSave } from "./useEditorSave";
 import { useProjectFileWriter } from "./useProjectFileWriter";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { encodeUrlPath } from "@hyperframes/parsers";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 // ── Types ──
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 interface UseFileManagerOptions {
   projectId: string | null;

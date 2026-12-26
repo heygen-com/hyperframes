@@ -104,8 +104,15 @@ transcript) before the captions are trusted.
 
 ## Caption rail (rendering)
 
-Per `captions-overlay`: a quiet OVERLAY, never a reserved band. One line,
+Per `captions-overlay`, use a quiet overlay. One line,
 bottom-center (top: 990px, height: 52px on 1080-square), TT Norms Pro 500 32px,
 ink .94, soft dark text-shadow, words fading in (0.12s) on their timestamps,
-phrase swaps as sets. Keep critical small text out of the bottom ~100px
-center span; everything else may run under the rail.
+phrase swaps as sets.
+
+Imagery can continue behind the rail. Gate 1 checks scene text across the
+full width, including the corners. It measures the element that owns the text,
+including padding and borders. Keep its bottom edge at y ≤ 972 px. A label
+with a 24 px line height, 8 px of padding on each side and no border is
+40 px tall. At y = 932 px it fits. At y = 940 px its bottom edge reaches
+980 px and fails the gate. The skeleton exempts the caption rail itself with
+`data-layout-allow-caption-zone`.

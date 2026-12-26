@@ -76,7 +76,7 @@ export interface GsapAnimation {
   keyframes?: GsapKeyframesData;
   /** Arc motion path config — present when the tween uses motionPath for curved position interpolation. */
   arcPath?: ArcPathConfig;
-  /** True when the tween has a `keyframes` property that couldn't be statically resolved (dynamic). */
+  /** True when the tween's `keyframes`, or a point of its `motionPath.path`, couldn't be statically resolved. */
   hasUnresolvedKeyframes?: boolean;
   hasUnresolvedVars?: boolean;
   /** True when the tween's target selector couldn't be statically resolved (dynamic). */
@@ -186,6 +186,31 @@ export interface ArcPathConfig {
 export interface MotionPathShape {
   arcPath: ArcPathConfig;
   waypoints: Array<{ x: number; y: number }>;
+}
+
+/** A path point that is not a plain `{ x, y }`: writers rebuild the whole path, so a partial read would drop it. */
+export const UNREADABLE_MOTION_PATH = "unreadable" as const;
+
+interface WaypointMember {
+  type?: string;
+  computed?: boolean;
+  method?: boolean;
+  key?: { name?: string; value?: unknown };
+}
+
+export function isPlainWaypointNode(
+  node: { type?: string; properties?: WaypointMember[] } | null,
+): boolean {
+  if (node?.type !== "ObjectExpression") return false;
+  return (node.properties ?? []).every((p) => {
+    const key = p.key?.name ?? p.key?.value;
+    return (
+      (p.type === "Property" || p.type === "ObjectProperty") &&
+      !p.computed &&
+      !p.method &&
+      (key === "x" || key === "y")
+    );
+  });
 }
 
 /**

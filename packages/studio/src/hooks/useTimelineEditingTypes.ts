@@ -5,12 +5,7 @@ import type { TimelineElement } from "../player";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import type { CanEditTimelineElement } from "./timelineEditPermission";
 import type { StudioToastFailure } from "../utils/studioSaveDiagnostics";
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 // Resolves once the z-index patches are persisted, so a caller that also writes
 // the same file (e.g. a timing move) can order its write after this one.

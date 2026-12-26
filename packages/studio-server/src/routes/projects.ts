@@ -1,3 +1,4 @@
+import { terminalFailure, terminalText } from "@hyperframes/core/terminal-text";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
 import { isPrivateProjectPath, walkDirAsync } from "../helpers/safePath.js";
@@ -25,9 +26,13 @@ async function scan(projectDir: string): OneReadingOfAProject {
   try {
     const { compositions, unchecked } = await runOffThread(job, deadline, projectDir);
     if (unchecked === 0) return { files, compositions };
-    console.warn(`${listing} ${unchecked} of ${htmlFiles.length} HTML files were not read in time`);
+    console.warn(
+      terminalText(
+        `${listing} ${unchecked} of ${htmlFiles.length} HTML files were not read in time`,
+      ),
+    );
   } catch (error) {
-    console.warn(`${listing} the scan did not end:`, error);
+    console.warn(`${terminalText(listing)} the scan did not end: ${terminalFailure(error)}`);
   }
   return { files, compositions: undefined };
 }
