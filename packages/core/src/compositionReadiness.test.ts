@@ -235,8 +235,10 @@ describe("mediaReadinessInput", () => {
       it("waits for the clip at the place jumped to, which nobody waited for at first", async () => {
         const { video, later, seek, isDone, stop } = preview(both, 0);
         seek(31);
-        video.preload = "none";
         later.preload = "auto";
+        expect(await isDone()).toBe(false);
+        Object.defineProperty(video, "readyState", { value: 4 });
+        video.dispatchEvent(new Event("canplay"));
         expect(await isDone()).toBe(false);
         Object.defineProperty(later, "readyState", { value: 4 });
         expect(await isDone()).toBe(true);

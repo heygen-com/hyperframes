@@ -179,7 +179,7 @@ function pictureLoads(doc: Document): (picture: Element) => boolean {
 /** Resolves once, `after` the other waits, the film stands still where Play shows nothing that still loads. */
 function standsWithout(
   doc: Document,
-  waitingFor: ReadonlySet<Element>,
+  { waitingFor, loaded }: { waitingFor: ReadonlySet<Element>; loaded: Promise<unknown> },
   signal: AbortSignal,
   { scope = "all", playsFrom, after }: MediaReadinessOptions,
 ): Promise<void> {
@@ -198,7 +198,8 @@ function standsWithout(
     const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
     const isWantedAnyway = (el: Element) => scopeOf(el) === "all";
     if ([...waitingFor].some((el) => isWantedAnyway(el) || shown(el))) return true;
-    if (scope === "all" && pendingMediaIn(doc).some((el) => !el.error && shown(el))) return true;
+    const isNew = (el: HTMLMediaElement) => !awaited.has(el) && !el.error;
+    if (scope === "all" && pendingMediaIn(doc).some((el) => isNew(el) && shown(el))) return true;
     const pictures = [...doc.querySelectorAll("img, svg image")].filter((el) => !awaited.has(el));
     return pictures.some((el) => shown(el) && loads(el));
   };
@@ -207,12 +208,17 @@ function standsWithout(
   const awaited = new Set(waitingFor);
   let last = false;
   void Promise.resolve(after).then(() => (last = true));
-  const isOver = () => signal.aborted || waitingFor.size === 0;
-  const mayRestAt = (time: number) => last && (time > 0 || scope === "all");
+  const isStill = (time: number, before: number) =>
+    time === before && (time > 0 || scope === "all");
+  const startsAt = () => startOf(player()?.getTime?.() ?? 0);
   return new Promise((resolve) => {
+    void loaded.then(async () => {
+      if (scope === "all") await after;
+      if (scope !== "all" || !loadsAt(startsAt())) resolve();
+    });
     const poll = (before: number) => {
-      const time = startOf(player()?.getTime?.() ?? 0);
-      if (isOver() || (time === before && mayRestAt(time) && !loadsAt(time))) resolve();
+      const time = startsAt();
+      if (signal.aborted || (last && isStill(time, before) && !loadsAt(time))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
@@ -257,8 +263,8 @@ function collectPendingCompositionAssets(
   for (const [index, el] of [...waitingFor].entries())
     void waits[index]!.then(() => waitingFor.delete(el));
   const after = Promise.all([opts.after, fontsReady]);
-  const left = standsWithout(doc, waitingFor, signal, { ...opts, after });
-  return Promise.all([Promise.race([loaded, left]), fontsReady]).then(() => {});
+  const settled = standsWithout(doc, { waitingFor, loaded }, signal, { ...opts, after });
+  return Promise.all([settled, fontsReady]).then(() => {});
 }
 
 /** Declared-media readiness input: waits on the composition's own video,
