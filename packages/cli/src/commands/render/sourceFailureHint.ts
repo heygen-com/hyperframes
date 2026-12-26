@@ -1,3 +1,5 @@
+import { NOT_MEDIA_PAYLOAD, ownerFilesOf } from "@hyperframes/engine";
+
 /**
  * What to do when the render stopped on a video source it could not use. The generic hint is
  * "Try --docker", which cannot help: a container reads the same file.
@@ -25,8 +27,23 @@ function failureKinds(error: unknown): string[] | null {
   return null;
 }
 
+function isTextPayload(error: unknown): boolean {
+  let seen: unknown = error;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
+    if ((seen as { code?: unknown }).code === NOT_MEDIA_PAYLOAD) return true;
+    seen = seen.cause;
+  }
+  return false;
+}
+
+function textPayloadHint(error: unknown): string {
+  const files = ownerFilesOf(error).join(", ");
+  return `Not media: ${files || "a file the composition links"}. It holds text, such as a web page saved by a failed download, or a playlist naming files outside its own folder. Download or export it again, or fix the \`src\`.`;
+}
+
 /** The hint for a source failure, or null when the failure is not one this can explain. */
 export function sourceFailureHint(error: unknown): string | null {
+  if (isTextPayload(error)) return textPayloadHint(error);
   const kinds = failureKinds(error);
   if (!kinds || kinds.length === 0) return null;
   const hints = [...new Set(kinds.map((kind) => SOURCE_HINTS[kind]))];

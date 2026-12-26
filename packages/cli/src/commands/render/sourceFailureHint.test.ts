@@ -1,3 +1,4 @@
+import { NotMediaPayloadError, withOwnerPaths } from "@hyperframes/engine";
 import { describe, expect, it } from "vitest";
 import { sourceFailureHint } from "./sourceFailureHint.js";
 
@@ -45,6 +46,20 @@ describe("sourceFailureHint", () => {
       cause: stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media"]),
     });
     expect(sourceFailureHint(wrapped)).toContain("ffprobe");
+  });
+
+  it("names the project file that holds a web page instead of a video", () => {
+    const refused = withOwnerPaths(new NotMediaPayloadError(["0123456789abcdef"]), [
+      "assets/video/take.mp4",
+    ]);
+    const hint = sourceFailureHint(new Error("Render failed", { cause: refused }));
+    expect(hint).toContain("Not media: assets/video/take.mp4.");
+    expect(hint).not.toContain("--docker");
+  });
+
+  it("explains a text payload whose file is not in the project", () => {
+    const hint = sourceFailureHint(new NotMediaPayloadError(["0123456789abcdef"]));
+    expect(hint).toContain("Not media: a file the composition links.");
   });
 
   it("leaves other failures to the generic hint", () => {

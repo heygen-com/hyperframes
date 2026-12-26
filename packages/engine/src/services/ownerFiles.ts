@@ -44,7 +44,7 @@ export function withOwnerPaths<E extends Error>(error: E, paths: readonly string
     0,
     MAX_FILES,
   );
-  return Object.defineProperty(error, OWNER_FILES, { value: files });
+  return Object.defineProperty(error, OWNER_FILES, { value: files, configurable: true });
 }
 
 /** Up to three project paths of the files that stopped a render, from `error` or what caused it. For its owner, not for logs. */

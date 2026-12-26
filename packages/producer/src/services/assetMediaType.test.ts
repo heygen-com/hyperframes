@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
-import { NOT_MEDIA_PAYLOAD, NotMediaPayloadError } from "@hyperframes/engine";
+import { NOT_MEDIA_PAYLOAD, NotMediaPayloadError, ownerFilesOf } from "@hyperframes/engine";
 import {
   ASSET_MEDIA_TYPE_MISMATCH,
   AssetMediaTypeMismatchError,
@@ -339,6 +339,8 @@ describe("preflightCompositionAssetMediaTypes", () => {
       const message = (caught as Error).message;
       expect(message).not.toContain("streamed-preview.html");
       expect(message).not.toContain(fixtureDir);
+      expect(ownerFilesOf(caught)).toEqual(["streamed-preview.html"]);
+      expect(inspect(caught)).not.toContain("streamed-preview.html");
     });
 
     it("reports the document verdict ahead of the type mismatch the same file also produces", async () => {
