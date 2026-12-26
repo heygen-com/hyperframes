@@ -9,6 +9,17 @@ function stageError(code: string, kinds: string[]): Error {
 }
 
 describe("sourceFailureHint", () => {
+  it("names an unreadable audio file without printing a second terminal line", () => {
+    const cause = Object.assign(new Error("Media type mismatch"), {
+      code: "ASSET_MEDIA_TYPE_MISMATCH",
+      files: [{ expected: "audio", path: "music\ntrack.aac" }],
+    });
+    const hint = sourceFailureHint(new Error("Compile failed", { cause }));
+    expect(hint).toContain("track.aac");
+    expect(hint).toContain("audio");
+    expect(hint).not.toContain("\n");
+  });
+
   it("tells the person to check a file FFmpeg could not read", () => {
     const hint = sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media"]));
     expect(hint).toContain("ffprobe");
