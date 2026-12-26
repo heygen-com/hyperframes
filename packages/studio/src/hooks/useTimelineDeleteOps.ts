@@ -1,4 +1,3 @@
-import { pendingDeleteRipple } from "./pendingDeleteRipple";
 import { buildProjectApiPath } from "../utils/projectRouting";
 // Timeline clip deletion: the marquee/multi path and the single-clip wrapper
 // the context menu uses. Extracted verbatim from useTimelineEditing.ts to keep
@@ -280,14 +279,10 @@ export function useTimelineDeleteOps({
             // the generic one would tell the user about one action twice.
             suppressFailureToast: true,
           });
-        const settleRipple = rippleChanges && pendingDeleteRipple(editQueueRef, rippleChanges);
         let tookOut: boolean;
-        let remaining = rippleChanges;
         try {
           tookOut = await deleted;
-          remaining = settleRipple?.(tookOut) ?? rippleChanges;
         } catch (error) {
-          settleRipple?.(true);
           void shifted?.catch(() => undefined);
           whileShown(editQueueRef, () => {
             rollbackDuration();
@@ -300,7 +295,7 @@ export function useTimelineDeleteOps({
         if (!tookOut) {
           whileShown(editQueueRef, () => {
             rollbackDuration();
-            undoRippleShift(remaining, []);
+            undoRippleShift(rippleChanges, []);
           });
           await shifted;
         } else if (shifted) {

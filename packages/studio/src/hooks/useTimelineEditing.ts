@@ -25,8 +25,7 @@ import {
 import { useTimelineGroupEditing } from "./useTimelineGroupEditing";
 import { useTimelineClipTimingEditing } from "./useTimelineClipTimingEditing";
 import { useTimelineTrimRipple } from "./useTimelineTrimRipple";
-import { followsDeleteRipple } from "./pendingDeleteRipple";
-import { keepUnlessItOverlaps, useTimelineEditQueue } from "./timelineEditQueue";
+import { useTimelineEditQueue } from "./timelineEditQueue";
 import { useBlockedTimelineEditToast } from "./useBlockedTimelineEditToast";
 import { useTimelineEditGate, type TimelineEditOutcome } from "./timelineEditPermission";
 import type { UseTimelineEditingOptions } from "./useTimelineEditingTypes";
@@ -294,16 +293,8 @@ export function useTimelineEditing({
   // converge, so undo never races a write; canEdit gates the same point.
   // Coverage boundary: see the PR body, not every kind resolves an element.
   const trackedRazorSplit = track(guard(clipAndPartnersTheRazorCuts, handleRazorSplit));
-  const move: typeof handleTimelineElementMove = (element, updates) => {
-    const changes = [{ element, ...updates }];
-    if (!followsDeleteRipple(editQueueRef, changes))
-      return handleTimelineElementMove(element, updates);
-    return groupEditing.handleTimelineGroupMove(changes, {
-      ifEarlierRefused: keepUnlessItOverlaps(changes),
-    });
-  };
   const editing = {
-    handleTimelineElementMove: track(guard((element) => [element], move)),
+    handleTimelineElementMove: track(guard((element) => [element], handleTimelineElementMove)),
     handleTimelineElementResize: track(guard((element) => [element], handleTrimElement)),
     handleToggleTrackHidden: track(
       guard(

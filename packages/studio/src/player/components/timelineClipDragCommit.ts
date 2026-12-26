@@ -1,4 +1,3 @@
-import { dragStart } from "../../hooks/pendingDeleteRipple";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
 import { clampToHostStart } from "../store/timelineElement";
 import type { DraggedClipState } from "./useTimelineClipDrag";
@@ -89,10 +88,7 @@ export interface DragCommitDeps {
 const keyOf = (e: TimelineElement) => e.key ?? e.id;
 
 /** Where `key` sits now, minus this drag's own shift: an earlier edit's rollback may have moved it since. */
-function startBeforeDrag(element: TimelineElement, target: number): number {
-  const key = keyOf(element);
-  const from = dragStart(element);
-  const to = dragStart(element, target);
+function startBeforeDrag(key: string, from: number, to: number): number {
   const now = usePlayerStore.getState().elements.find((e) => keyOf(e) === key)?.start ?? to;
   return now - (to - from);
 }
@@ -150,8 +146,6 @@ export function persistMoveEdits(
     );
   }
   const prev = edits.map((e) => ({
-    element: e.element,
-    target: e.updates.start,
     key: keyOf(e.element),
     updates: {
       start: e.element.start,
@@ -179,7 +173,7 @@ export function persistMoveEdits(
     const key = keyOf(e.element);
     const updates: Partial<TimelineElement> = {};
     if (!reassert || isLatestTimelineOptimisticGesture(updateElement, revision, key)) {
-      Object.assign(updates, timing, { start: dragStart(e.element, timing.start) });
+      Object.assign(updates, timing);
     }
     if (
       detach &&
@@ -200,13 +194,15 @@ export function persistMoveEdits(
       ? e
       : { element: e.element, updates: { ...e.updates, track: e.persistTrack } },
   );
+  const movedTo = new Map(edits.map((e) => [keyOf(e.element), e.updates.start]));
   const restorePrev = () =>
     batchElementUpdates(() => {
       for (const p of prev) {
         const { audioGroup, ...timing } = p.updates;
         const updates: Partial<TimelineElement> = {};
         if (isLatestTimelineOptimisticGesture(updateElement, revision, p.key)) {
-          Object.assign(updates, timing, { start: startBeforeDrag(p.element, p.target) });
+          const to = movedTo.get(p.key) ?? timing.start;
+          Object.assign(updates, timing, { start: startBeforeDrag(p.key, timing.start, to) });
         }
         if (
           isLatestTimelineOptimisticGesture(updateElement, membershipRevision, p.key, "membership")
@@ -334,7 +330,7 @@ export function commitDraggedClipMove(drag: DraggedClipState, deps: DragCommitDe
       if (isLatestTimelineOptimisticGesture(updateElement, revision, dragKey)) {
         updateElement(dragKey, {
           ...prev,
-          start: startBeforeDrag(drag.element, updates.start),
+          start: startBeforeDrag(dragKey, prev.start, updates.start),
         });
       }
       console.error("[Timeline] Failed to persist clip edit", error);
