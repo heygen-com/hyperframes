@@ -257,6 +257,7 @@ export {
   encodeFramesChunkedConcat,
   muxVideoWithAudio,
   applyFaststart,
+  mp4IndexRoom,
   packageHls,
   detectGpuEncoder,
   getCachedGpuEncoder,
