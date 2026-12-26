@@ -55,6 +55,71 @@ describe("undo that reloads the preview", () => {
   });
 });
 
+describe("undo of an edit that added a clip", () => {
+  const clip = (id: string, given: Partial<TimelineElement> = {}) =>
+    ({
+      id,
+      key: `index.html#${id}`,
+      domId: id,
+      tag: "p",
+      start: 2,
+      duration: 5,
+      ...given,
+    }) as TimelineElement;
+  const page = (...clips: string[]) => `<div data-composition-id="main">${clips.join("")}</div>`;
+  const tag = '<p id="tag" class="clip">Tag</p>';
+  const copy = '<p id="tag-2" class="clip">Tag</p>';
+
+  async function undo(
+    files: Record<string, { previous: string; restored: string }>,
+    clips: TimelineElement[],
+  ) {
+    const doc = document.implementation.createHTMLDocument("");
+    doc.body.innerHTML = page(tag, copy);
+    const iframe = Object.assign(new EventTarget(), {
+      contentWindow: { __timelines: {}, __player: { getTime: () => 1, seek: vi.fn() } },
+      contentDocument: doc,
+    }) as unknown as HTMLIFrameElement;
+    usePlayerStore.getState().setElements(clips);
+    usePlayerStore.getState().setSelectedElementId("index.html#tag-2");
+    let hook: ReturnType<typeof usePreviewPersistence> | null = null;
+    function Harness() {
+      hook = usePreviewPersistence({
+        showToast: () => {},
+        readOptionalProjectFile: async () => "",
+        writeProjectFile: async () => {},
+        recordEdit: async () => {},
+        previewIframeRef: { current: iframe },
+        activeCompPathRef: { current: "index.html" },
+        reloadPreview: () => {},
+      });
+      return null;
+    }
+    mountReactHarness(<Harness />);
+    await act(async () => hook!.syncHistoryPreviewAfterApply({ paths: Object.keys(files), files }));
+    const { elements, selectedElementId } = usePlayerStore.getState();
+    return { shown: elements.map(({ id }) => id), selectedElementId, doc };
+  }
+
+  it("takes that clip out of the timeline, the selection and the picture before the preview reloads", async () => {
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    const { shown, selectedElementId, doc } = await undo(files, [clip("tag"), clip("tag-2")]);
+    expect(shown).toEqual(["tag"]);
+    expect(selectedElementId).toBeNull();
+    expect([doc.getElementById("tag"), doc.getElementById("tag-2")]).toEqual([
+      expect.anything(),
+      null,
+    ]);
+  });
+
+  it("leaves a clip of another file, and one the undone edit did not add", async () => {
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    const other = clip("tag-2", { key: "sub.html#tag-2", sourceFile: "sub.html" });
+    const { shown } = await undo(files, [clip("tag"), other, clip("made-by-script")]);
+    expect(shown).toEqual(["tag", "tag-2", "made-by-script"]);
+  });
+});
+
 describe("undo that re-runs the top-level script over an element of a nested composition", () => {
   const script = (width: number) =>
     `var tl = gsap.timeline({ paused: true }); tl.to("#nwid", { width: ${width} }); window.__timelines["root"] = tl;`;
