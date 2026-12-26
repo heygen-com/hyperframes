@@ -115,6 +115,7 @@ export function TextAreaField({
       track("text", label);
     }
     if (unsaved(d) || d !== valueRef.current) send(d);
+    else sentRef.current = [];
   };
   const scheduleCommit = (d: string) => {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);

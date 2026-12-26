@@ -234,3 +234,20 @@ it("a text field sends a text whose save failed once more when it is left", asyn
   expect(onCommit.mock.calls).toEqual([["a"], ["a"]]);
   unmount();
 });
+
+// fails without the fix: the outside text was hidden as an old save of its own, then written over.
+it("a text field shows an outside text equal to one it sent and took back", async () => {
+  const { field, onCommit, show, type, unmount } = mountTextField();
+  type("a");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
+  type("");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith(""));
+  show("");
+  act(() => field.blur());
+  act(() => field.focus());
+  show("a");
+  expect(field.value).toBe("a");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["a"], [""]]);
+  unmount();
+});
