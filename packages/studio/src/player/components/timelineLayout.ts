@@ -10,6 +10,24 @@ export const LANE_H = 28;
 export const RULER_H = 24;
 export const CLIP_Y = 3;
 export const CLIP_HANDLE_W = 18;
+export const TIMELINE_RULER_Z_INDEX = 70;
+export const TIMELINE_PLAYHEAD_Z_INDEX = 100;
+export const TIMELINE_TICK_LABEL_BAND = Object.freeze({ top: 4, height: 12 });
+
+/**
+ * Shared timeline geometry and stacking constants so host overlays and chrome
+ * can align with Studio's ruler, clip inset, and z-index layers without
+ * duplicating magic numbers (#10077).
+ */
+export const TIMELINE_LAYOUT = Object.freeze({
+  rulerHeight: RULER_H,
+  clipInset: CLIP_Y,
+  tickLabelBand: TIMELINE_TICK_LABEL_BAND,
+  zIndex: Object.freeze({
+    ruler: TIMELINE_RULER_Z_INDEX,
+    playhead: TIMELINE_PLAYHEAD_Z_INDEX,
+  }),
+});
 export interface TimelineBeatEntry {
   readonly index: number;
   readonly time: number;
