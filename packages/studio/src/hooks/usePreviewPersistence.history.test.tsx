@@ -144,6 +144,14 @@ describe("undo of an edit that added a clip", () => {
     expect([host.writesAtReload, own.writesAtReload]).toEqual([1, 0]);
   });
 
+  it("shows a host's undone style in place, with no reload", async () => {
+    const at = (left: number) =>
+      ensureHfIds(page(tag)).replace('id="tag"', `id="tag" style="left: ${left}px"`);
+    const files = { "index.html": { previous: at(40), restored: at(0) } };
+    const { reloads, doc, shown } = await undo(files, [clip("tag")], []);
+    expect([reloads, doc.getElementById("tag")!.style.left, shown]).toEqual([0, "0px", ["tag"]]);
+  });
+
   it("leaves a clip of another file, and one the undone edit did not add", async () => {
     const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
     const other = clip("tag-2", { key: "sub.html#tag-2", sourceFile: "sub.html" });
