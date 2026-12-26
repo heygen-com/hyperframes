@@ -211,6 +211,31 @@ describe.concurrent("timeline edit command", () => {
     }
   });
 
+  it.each([
+    ["move", ["#clip", "+1"], { start: 2, duration: 4 }, null],
+    ["trim", ["#clip", "--duration", "1"], { start: 1, duration: 1 }, null],
+    ["set", ["#clip", "track=3"], { start: 1, duration: 4, trackIndex: 3 }, null],
+    ["split", ["#clip", "3"], { start: 1, duration: 2 }, { start: 3, duration: 2 }],
+    ["duplicate", ["#clip"], { start: 1, duration: 4 }, { start: 5, duration: 4 }],
+  ])("executes %s on a timed svg and a timed shape in one", async (verb, args, clip, copy) => {
+    const timed = 'id="clip" data-start="1" data-duration="4" data-track-index="0"';
+    for (const body of [`<svg ${timed}><rect></rect></svg>`, `<svg><rect ${timed}></rect></svg>`]) {
+      const dir = project();
+      try {
+        const source = `<div data-composition-id="main" data-duration="12">${body}</div>`;
+        writeFileSync(join(dir, "index.html"), source);
+        const result = await run(dir, verb, ...args);
+        expect(result.status, result.stdout).toBe(0);
+        const { after } = JSON.parse(result.stdout) as { after: Array<{ ref: string }> };
+        expect(after.find((row) => row.ref === "#clip")).toMatchObject(clip);
+        const copies = after.filter((row) => /^#clip-(2|copy)$/.test(row.ref));
+        expect(copies).toEqual(copy ? [expect.objectContaining(copy)] : []);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("runs an edit subcommand whose clip reference follows an argument separator", async () => {
     const dir = project();
     try {
