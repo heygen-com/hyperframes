@@ -124,9 +124,10 @@ describe("gate", () => {
     expect(g.regressed).toEqual(["b"]);
   });
 
-  it("re-runs every case whose verdict differs from the base branch, in either direction", () => {
-    const mixed = baseline({ a: good, b: good, d: { ...good, drop: 9 } });
-    expect(flipped(mixed, [run("a", 3), run("b"), run("c", 3), run("d")])).toEqual(["a", "d"]);
+  it("re-runs every case but those that pass both here and on the base branch", () => {
+    const mixed = baseline({ a: good, b: good, d: { ...good, drop: 9 }, e: { ...good, drop: 9 } });
+    const results = [run("a", 3), run("b"), run("notInBase", 3), run("d"), run("e", 3)];
+    expect(flipped(mixed, results)).toEqual(["a", "notInBase", "d", "e"]);
   });
 
   it("banks a newly passing case only when it passes 2 of 3 runs, and lists a lucky pass as unstable", () => {
@@ -239,6 +240,20 @@ describe("teleport in the gate", () => {
     expect(accurate(entry(score({ id: "move-x" }, r)))).toBe(false);
     expect(accurate(entry(score({ id: "nudge-x" }, { ...r, teleport: null })))).toBe(true);
   });
+});
+
+it("lists for the base build's runs only the cases the base branch passes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "edit-accuracy-flipped-"));
+  const [base, results] = [join(dir, "base.json"), join(dir, "results.json")];
+  writeFileSync(base, JSON.stringify(baseline({ a: good, known: { ...good, drop: 9 } })));
+  writeFileSync(results, JSON.stringify({ cases: [run("a", 3), run("known", 3), run("new", 3)] }));
+  const listed = (...flags) => {
+    const script = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
+    const args = [script, "flipped", ...flags, base, results];
+    return spawnSync(process.execPath, args, { encoding: "utf8" }).stdout.trim().split("\n");
+  };
+  expect(listed()).toEqual(["a", "known", "new"]);
+  expect(listed("--passing-on-base")).toEqual(["a"]);
 });
 
 describe("gate command, as CI runs it", () => {

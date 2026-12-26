@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Edit accuracy gate against the base branch's baseline.json; smoothness is reported, never gated.
-// `flipped <base> <results>` lists cases to re-run twice; `gate [--shards n] [--base-run results]... <base> <head>
-// <out> <results...>` judges 2 of 3; a case the base build's runs also miss must miss at least twice more.
+// `flipped [--passing-on-base] <base> <results>` lists cases to run again; `gate [--shards n] [--base-run results]...
+// <base> <head> <out> <results...>` judges 2 of 3; a case the base build also misses must miss at least twice more.
 // A case whose runs disagree is listed as unstable. A newly passing case is reported, never gated.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,9 +31,9 @@ export const accurate = (e) =>
   !e.leftSelected &&
   GATED_PX.every((m) => !(e[m] > LIMIT_PX));
 
-/** Cases whose verdict here differs from the base branch, either way: each is re-run twice before the gate. */
+/** Every case but those that pass both here and on the base branch: each is re-run twice before the gate. */
 export const flipped = (base, results) =>
-  results.filter((r) => accurate(base.cases[r.id]) !== accurate(entry(r))).map((r) => r.id);
+  results.filter((r) => !accurate(base.cases[r.id]) || !accurate(entry(r))).map((r) => r.id);
 
 const summary = (e) =>
   e.error
@@ -200,10 +200,13 @@ function main(argv) {
   const baseRuns = [];
   for (let at; (at = argv.indexOf("--base-run")) !== -1; )
     baseRuns.push(...readJson(argv.splice(at, 2)[1]).cases);
+  const passingOnBase = argv.indexOf("--passing-on-base");
+  if (passingOnBase !== -1) argv.splice(passingOnBase, 1);
   const [command, basePath, ...rest] = argv;
   const base = readJson(basePath);
   if (command === "flipped") {
-    for (const id of flipped(base, readJson(rest[0]).cases)) console.log(id);
+    for (const id of flipped(base, readJson(rest[0]).cases))
+      if (passingOnBase === -1 || accurate(base.cases[id])) console.log(id);
     return 0;
   }
   const [headPath, out, ...resultPaths] = rest;
