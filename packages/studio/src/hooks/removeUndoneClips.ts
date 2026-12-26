@@ -48,7 +48,7 @@ export function removeUndoneClips(
   if (gone.length === 0) return;
   // The selection first: its listeners look a deselected clip up in the timeline.
   const left = elements.filter((clip) => !gone.includes(clip));
-  const keys = new Set(gone.map(keyOf)).difference(new Set(left.map(keyOf)));
+  const keys = new Set(gone.map(keyOf).filter((key) => !left.some((clip) => keyOf(clip) === key)));
   const kept = [...selectedElementIds].filter((key) => !keys.has(key));
   if (selectedElementId && keys.has(selectedElementId))
     store.setSelectedElementId(kept[0] ?? null, { preserveSet: true });
