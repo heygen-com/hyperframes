@@ -363,7 +363,7 @@ function addMissingTags(html: Element, head: Element, body: Element): void {
   if (!body.parentNode) head.after(body);
 }
 
-const isEmptyTag = (element: Element | null, name: string): element is Element =>
+export const isEmptyTag = (element: Element | null, name: string): element is Element =>
   element?.localName === name &&
   !element.firstChild &&
   element.getAttributeNames().every((attribute) => attribute === "data-hf-id");
@@ -401,7 +401,7 @@ function settleHeadAndBody(document: Document): void {
 
 function readAsBrowser(document: Document, html: string): void {
   settleHeadAndBody(document);
-  if (/<body[^>]*><\/body/i.test(html))
+  if (/<body[^<>]*><\/body/i.test(html))
     for (const root of document.querySelectorAll("[data-composition-id]:not(html)"))
       dropEmptyPairOfAnEarlierSave(root);
   keepForeignText(document, html);

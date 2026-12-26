@@ -60,6 +60,24 @@ describe("an empty head and body an earlier save left in a page", () => {
     expect(stampHfIdsInPlace(out)).toBe(out);
   });
 
+  it.each([
+    ["a kept head and body with a class", `<head></head><body class="b"></body>`],
+    ["a kept head alone", `<head></head>`],
+    ["a kept bare pair", PAIR],
+  ])("the ids stay on their own elements when a dropped pair is followed by %s", (_, kept) => {
+    const page = doc(`<div data-composition-id="main">${PAIR}</div>${kept}<p>x</p>`);
+    const out = stampHfIdsInPlace(page);
+    expect(out).toContain(PAIR);
+    expect(out.replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
+    expect(idOf(out, "p")).toMatch(/^hf-/);
+    expect(stampHfIdsInPlace(out)).toBe(out);
+  });
+
+  it("a pair written in capitals stays in place too", () => {
+    const page = doc(`<div data-composition-id="main"><HEAD></HEAD><BODY></BODY><p>x</p></div>`);
+    expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
+  });
+
   it("a pair at the very end of a composition stays in place too", () => {
     const page = doc(`<div data-composition-id='main'><p>x</p>${PAIR}</div>`);
     expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);

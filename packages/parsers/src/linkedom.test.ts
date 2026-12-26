@@ -222,6 +222,13 @@ describe("@hyperframes/parsers/linkedom", () => {
       expect(parseHTML(blank).document.querySelector("body")).not.toBeNull();
     });
 
+    it("a script full of unfinished body tags is read quickly", () => {
+      const page = whole(root(`<script>"${"<body ".repeat(80_000)}"</script>`));
+      const started = performance.now();
+      parseHTML(page);
+      expect(performance.now() - started).toBeLessThan(3_000);
+    });
+
     it("goes from a duplicated composition too", () => {
       const pair = "<head></head><body></body>";
       const source = root(`${pair}<div data-composition-id="copy">${pair}${clips}</div>`);
