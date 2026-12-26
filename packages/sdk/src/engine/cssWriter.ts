@@ -103,6 +103,24 @@ function normalizeSelector(sel: string): string {
   return sel.trim().replace(/\s+/g, " ");
 }
 
+function propertyKey(prop: string): string {
+  return prop.startsWith("--") ? prop : prop.toLowerCase();
+}
+
+function applyDeclarationEdits(
+  decls: Record<string, string>,
+  styles: Record<string, string | null>,
+): void {
+  for (const [prop, value] of Object.entries(styles)) {
+    const target = propertyKey(prop);
+    for (const existing of Object.keys(decls)) {
+      if (propertyKey(existing) === target && existing !== prop) delete decls[existing];
+    }
+    if (value === null) delete decls[prop];
+    else decls[prop] = value;
+  }
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -126,13 +144,7 @@ export function upsertCssRule(
   if (idx !== -1) {
     const rule = rules[idx]!;
     const decls = parseDeclarations(rule.body);
-    for (const [prop, value] of Object.entries(styles)) {
-      if (value === null) {
-        delete decls[prop];
-      } else {
-        decls[prop] = value;
-      }
-    }
+    applyDeclarationEdits(decls, styles);
     const newRuleText = `${rule.selector} {${serializeDeclarations(decls)}}`;
     return css.slice(0, rule.start) + newRuleText + css.slice(rule.end);
   }

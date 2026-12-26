@@ -118,6 +118,24 @@ describe("setClassStyle — update existing rule", () => {
     expect(getStyleText(parsed)).toContain(".title { color: red; font-size: 14px; }");
   });
 
+  it("updates and removes existing capitalized CSS properties without affecting custom properties", () => {
+    const parsed = fresh(".caption { Font-Size: 32px; --Brand: red; --brand: blue; }\n");
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { fontSize: "18px", "--brand": null },
+    });
+    expect(getStyleText(parsed).trim()).toBe(".caption { --Brand: red; font-size: 18px; }");
+
+    const parsedDelete = fresh(".caption { Font-Size: 32px; }\n");
+    applyOp(parsedDelete, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { "Font-Size": null },
+    });
+    expect(getStyleText(parsedDelete).trim()).toBe(".caption {}");
+  });
+
   it("leaves other rules untouched", () => {
     const newCss = applyBoxOpacity1();
     expect(newCss).toContain(".title");
