@@ -24,6 +24,14 @@ describe("outputNeedsAlpha", () => {
   it("keeps HLS on the opaque capture path", () => {
     expect(outputNeedsAlpha("hls")).toBe(false);
   });
+
+  it("skips alpha when opaque is true for alpha-capable formats", () => {
+    expect(outputNeedsAlpha("png-sequence", { opaque: true })).toBe(false);
+    expect(outputNeedsAlpha("webm", { opaque: true })).toBe(false);
+    expect(outputNeedsAlpha("mov", { opaque: true })).toBe(false);
+    expect(outputNeedsAlpha("gif", { opaque: true })).toBe(false);
+    expect(outputNeedsAlpha("png-sequence", { opaque: false })).toBe(true);
+  });
 });
 
 describe("outputSupportsPageSideShaderCompositing", () => {

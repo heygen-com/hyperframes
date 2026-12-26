@@ -664,6 +664,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         ...resolveCaptureSurface(
           {
             needsAlpha,
+            isPngSequence: job.config.format === "png-sequence",
             motionBlur,
             chromaSubsampling: job.config.chromaSubsampling,
             videoCount: composition.videos.length,

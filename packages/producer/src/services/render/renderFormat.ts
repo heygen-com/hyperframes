@@ -1,6 +1,10 @@
 export type RenderOutputFormat = "mp4" | "webm" | "mov" | "png-sequence" | "gif" | "hls";
 
-export function outputNeedsAlpha(format: RenderOutputFormat): boolean {
+export function outputNeedsAlpha(
+  format: RenderOutputFormat,
+  options?: { opaque?: boolean },
+): boolean {
+  if (options?.opaque) return false;
   return format !== "mp4" && format !== "hls";
 }
 
