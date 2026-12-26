@@ -519,7 +519,7 @@ describe("runAssembleStage from unjoined segments", () => {
     expect(parts.join).not.toHaveBeenCalled();
   });
 
-  it("leaves an ffmpeg stopped from outside to the caller's retry", async () => {
+  it("an ffmpeg stopped from outside gets the way back too, and is reported as that when it is stopped again", async () => {
     muxVideoWithAudioMock.mockResolvedValue({
       success: false,
       error: "FFmpeg exited with code 255",
@@ -530,6 +530,6 @@ describe("runAssembleStage from unjoined segments", () => {
     await expect(runAssembleStage(makeInput({ unjoined: parts }))).rejects.toBeInstanceOf(
       EncoderInterruptedError,
     );
-    expect(parts.join).not.toHaveBeenCalled();
+    expect(parts.join).toHaveBeenCalledTimes(1);
   });
 });

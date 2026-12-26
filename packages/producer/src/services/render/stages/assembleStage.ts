@@ -29,7 +29,6 @@ import {
   writeVideoConcatList,
 } from "@hyperframes/engine";
 import { fpsToNumber } from "@hyperframes/core";
-import { rmSync } from "node:fs";
 import { dirname, extname } from "node:path";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import {
@@ -37,7 +36,8 @@ import {
   padOrTrimAudioToVideoFrameCount,
   type ProbeVideoFrameInfo,
 } from "../audioPadTrim.js";
-import { EncoderInterruptedError, encoderFailureError } from "../encoderInterruption.js";
+import { encoderFailureError } from "../encoderInterruption.js";
+import { removeIntermediate } from "../cleanup.js";
 import { ensureFolder } from "../renderDirOwner.js";
 import { DEFAULT_HLS_SEGMENT_SECONDS } from "../hlsConfig.js";
 import type { RenderOutputFormat } from "../renderFormat.js";
@@ -126,15 +126,20 @@ async function assembleOnceOrJoinFirst(
     return await assembleOutput(input, onSecondsWritten, oneWriteFrom(unjoined, input));
   } catch (error) {
     input.assertNotAborted();
-    if (error instanceof EncoderInterruptedError) throw error;
     (job.config.logger ?? defaultLogger).warn(
       "[Render] Could not write the film straight from its segments; joining them first",
       { error: error instanceof Error ? error.message : String(error) },
     );
   }
   // The unfinished film would take the room its join needs.
-  rmSync(outputPath, { force: true });
-  await unjoined.join();
+  removeIntermediate(outputPath, job.config.logger);
+  try {
+    await unjoined.join();
+  } catch (error) {
+    // Half a join is not the encoded video a failed assemble leaves behind.
+    removeIntermediate(input.videoOnlyPath, job.config.logger);
+    throw error;
+  }
   await assembleOutput(input, onSecondsWritten);
   return { assembleMs: Date.now() - start };
 }

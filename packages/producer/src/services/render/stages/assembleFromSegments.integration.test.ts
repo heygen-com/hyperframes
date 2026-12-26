@@ -1,17 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  concatVideoFiles,
-  getFfmpegBinary,
-  getFfprobeBinary,
-  mp4IndexRoom,
-  muxVideoWithAudio,
-} from "@hyperframes/engine";
+import { concatVideoFiles, getFfmpegBinary, getFfprobeBinary } from "@hyperframes/engine";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createRenderJob } from "../../renderOrchestrator.js";
 import { runAssembleStage, type AssembleStageInput, type UnjoinedVideo } from "./assembleStage.js";
+
+const room = vi.hoisted(() => ({ bytes: undefined as number | undefined }));
+vi.mock("@hyperframes/engine", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@hyperframes/engine")>();
+  const mp4IndexRoom: typeof real.mp4IndexRoom = (...film) =>
+    room.bytes ?? real.mp4IndexRoom(...film);
+  return { ...real, mp4IndexRoom };
+});
 
 const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"]).status === 0;
 const SEGMENTS = 20;
@@ -166,20 +168,32 @@ describe.skipIf(!HAS_FFMPEG)("a film written once from its capture segments", ()
     60_000,
   );
 
-  it("too little room for the index is an error, never a film that ends early", async () => {
-    const { unjoined, outputPath } = prepare(FILMS[0]!, "small-room");
-    const result = await muxVideoWithAudio(
-      unjoined.segmentPaths[0]!,
-      audio,
-      outputPath,
-      undefined,
-      {
-        audioCodec: "aac",
-        indexRoomBytes: 600,
-      },
-    );
-    expect(result.success).toBe(false);
-    expect(mp4IndexRoom(FRAMES, 4)).toBeGreaterThan(600);
+  it("too little room for the index costs only the way back", async () => {
+    const input = prepare(FILMS[0]!, "small-room");
+    await runAssembleStage(input);
+    const roomy = streamsOf(input.outputPath);
+    room.bytes = 600;
+    try {
+      await runAssembleStage(input);
+    } finally {
+      room.bytes = undefined;
+    }
+    expect(input.unjoined.join).toHaveBeenCalledTimes(1);
+    expect(streamsOf(input.outputPath)).toEqual(roomy);
+  });
+
+  it("a join that fails too leaves no half video behind", async () => {
+    const input = prepare(FILMS[0]!, "both-fail");
+    const join = async () => {
+      writeFileSync(input.videoOnlyPath, "half a video");
+      throw new Error("No space left on device");
+    };
+    const segmentPaths = [`${input.outputPath}.gone.mp4`];
+    await expect(
+      runAssembleStage({ ...input, unjoined: { segmentPaths, frames: FRAMES, join } }),
+    ).rejects.toThrow("No space left on device");
+    expect(existsSync(input.videoOnlyPath)).toBe(false);
+    expect(existsSync(input.outputPath)).toBe(false);
   });
 
   it("a segment that can't be read costs only the way back: the film is written from the join", async () => {

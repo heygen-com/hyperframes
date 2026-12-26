@@ -142,8 +142,10 @@ export interface MuxVideoWithAudioOptions extends Partial<
   preserveAudioPrimingEditList?: boolean;
 }
 
-/** Most bytes a packet takes in an MP4 index: size 4, composition offset 8, duration 8, keyframe 4, chunk 8 + 12. */
-const INDEX_BYTES_PER_PACKET = 44;
+/** Most bytes a frame takes in an MP4 index: size 4, composition offset 8, duration 8, keyframe 4, chunk 8 + 12. */
+const INDEX_BYTES_PER_FRAME = 44;
+/** A sound packet has only a size and a chunk; a last short one adds a duration, which the fixed room holds. */
+const INDEX_BYTES_PER_SOUND_PACKET = 24;
 /** The boxes that do not grow with the film. */
 const INDEX_FIXED_BYTES = 16_384;
 const AAC_PACKET_SAMPLES = 1024;
@@ -152,9 +154,9 @@ const MIXED_SAMPLE_RATE = 48_000;
 
 /** The most an MP4 index of this many frames, and seconds of mixed sound, can take. */
 export function mp4IndexRoom(frames: number, audioSeconds: number): number {
-  const audioPackets = Math.ceil((audioSeconds * MIXED_SAMPLE_RATE) / AAC_PACKET_SAMPLES) + 2;
+  const soundPackets = Math.ceil((audioSeconds * MIXED_SAMPLE_RATE) / AAC_PACKET_SAMPLES);
   return (
-    INDEX_FIXED_BYTES + INDEX_BYTES_PER_PACKET * (frames + (audioSeconds > 0 ? audioPackets : 0))
+    INDEX_FIXED_BYTES + INDEX_BYTES_PER_FRAME * frames + INDEX_BYTES_PER_SOUND_PACKET * soundPackets
   );
 }
 
