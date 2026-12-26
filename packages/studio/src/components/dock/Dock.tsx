@@ -14,13 +14,19 @@ import {
   type DockviewReadyEvent,
   type IDockviewPanelProps,
 } from "dockview-react";
-import { readStudioUiPreferences, writeStudioUiPreferences } from "../../utils/studioUiPreferences";
 import { installDockAccessibility } from "./dockAccessibility";
 import { DockStripActions } from "./DockStripActions";
 import { DockTab } from "./DockTab";
 import { installTabFill } from "./dockTabFill";
-import { addRegisteredPanel, applySideMinimums, buildEditLayout } from "./dockLayout";
-import { DOCK_PANEL_COMPONENT, parseDockLayout } from "./dockLayoutSchema";
+import {
+  addRegisteredPanel,
+  applySideMinimums,
+  buildEditLayout,
+  hideRightSide,
+  showEverySide,
+} from "./dockLayout";
+import { DOCK_PANEL_COMPONENT } from "./dockLayoutSchema";
+import { PROJECT_PANEL, readSavedDock, saveDock, type SavedDock } from "./savedDockLayout";
 import { useDockLayoutStore, type DockController, type DockSnapshot } from "./dockLayoutStore";
 import {
   PANEL_DEFINITIONS,
@@ -119,28 +125,41 @@ function createController(api: DockviewApi, options: DockOptions): DockControlle
       open(id);
       api.getPanel(id)?.api.setActive();
     },
-    close: (id) => {
-      const panel = api.getPanel(id);
-      if (panel) api.removePanel(panel);
-    },
+    close: (id) => closePanel(api, id),
     setTitle: (id, title) => api.getPanel(id)?.api.setTitle(title),
     setGroupVisible: (id, visible) => api.getPanel(id)?.group.api.setVisible(visible),
     reset: () => buildEditLayout(api, options.dockWidth(), options.panels),
   };
 }
 
-function restoreOrBuild(api: DockviewApi, projectId: string | null, options: DockOptions) {
-  const { dockLayout } = readStudioUiPreferences(undefined, projectId, options.storageKey);
-  const stored = parseDockLayout(dockLayout, options.panels);
-  if (stored) {
-    try {
-      api.fromJSON(stored);
-      return;
-    } catch {
-      /* a layout the schema accepted but dockview cannot load: start over */
-    }
+function closePanel(api: DockviewApi, id: PanelId) {
+  const panel = api.getPanel(id);
+  if (panel) api.removePanel(panel);
+}
+
+/** False when there is nothing to show: no layout, or one dockview cannot load. */
+function restoreLayout(api: DockviewApi, saved: SavedDock): boolean {
+  const { layout, fromAnotherProject, rightHidden } = saved;
+  if (!layout) return false;
+  try {
+    api.fromJSON(layout);
+  } catch {
+    return false;
   }
-  buildEditLayout(api, options.dockWidth(), options.panels);
+  if (rightHidden !== null) showEverySide(api);
+  if (fromAnotherProject) closePanel(api, PROJECT_PANEL);
+  return api.panels.length > 0;
+}
+
+function restoreOrBuild(api: DockviewApi, saved: SavedDock, options: DockOptions) {
+  const { openElsewhere } = saved;
+  if (openElsewhere) {
+    buildEditLayout(api, options.dockWidth(), openElsewhere);
+    const closed = panelsInZone("center").filter((id) => !openElsewhere.includes(id));
+    for (const id of closed) closePanel(api, id);
+    return;
+  }
+  if (!restoreLayout(api, saved)) buildEditLayout(api, options.dockWidth(), options.panels);
 }
 
 const windowWidth = () => window.innerWidth;
@@ -176,8 +195,10 @@ function Root({
     ({ api }: DockviewReadyEvent) => {
       disposeRef.current();
       const options = { panels, storageKey, dockWidth };
-      restoreOrBuild(api, projectId, options);
+      const saved = readSavedDock(projectId, panels, storageKey);
+      restoreOrBuild(api, saved, options);
       applySideMinimums(api, dockWidth());
+      if (saved.rightHidden) hideRightSide(api);
       const root = api.groups[0]?.element.closest<HTMLElement>(".hf-dock");
       const disposeAccessibility = root ? installDockAccessibility(api, root) : () => {};
       const disposeTabFill = root ? installTabFill(api, root) : () => {};
@@ -186,6 +207,7 @@ function Root({
       if (root) resizeObserver.observe(root);
       const store = useDockLayoutStore.getState();
       store.attach(createController(api, options), panels);
+      store.leaveRightHidden(saved.rightHidden === true);
       store.sync(snapshot(api));
       const pending = store.takePendingActivation();
       if (pending) api.getPanel(pending)?.api.setActive();
@@ -194,7 +216,8 @@ function Root({
       const persist = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
-          writeStudioUiPreferences({ dockLayout: api.toJSON() }, undefined, projectId, storageKey);
+          const { personHidRight } = useDockLayoutStore.getState();
+          saveDock(api.toJSON(), projectId, personHidRight, storageKey);
         }, PERSIST_DEBOUNCE_MS);
       };
       // dockview does not fire onDidLayoutChange for add/remove/activate,

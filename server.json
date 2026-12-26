@@ -2,13 +2,20 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.heygen/hyperframes",
   "title": "HyperFrames",
-  "description": "Edit your videos in chat: cuts, captions, hooks and motion effects, rendered to MP4.",
+  "description": "Create and edit any video just by asking",
   "repository": {
     "url": "https://github.com/heygen-com/hyperframes",
     "source": "github"
   },
   "websiteUrl": "https://hyperframes.heygen.com/guides/mcp",
-  "version": "1.0.1",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/heygen-com/hyperframes/main/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "version": "1.0.2",
   "remotes": [
     {
       "type": "streamable-http",

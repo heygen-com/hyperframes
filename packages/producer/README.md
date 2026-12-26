@@ -32,6 +32,7 @@ await executeRenderJob(job, "./my-project", "./renders/video.mp4", (currentJob, 
 | ------------------------------------- | ------------------------------------------------------------------------- |
 | `createRenderJob`, `executeRenderJob` | Render one project in this process                                        |
 | `startServer`, `createProducerApp`    | Run renders behind an HTTP server (token required; see the docs)          |
+| `@hyperframes/producer/bridge`        | Load `HF_BRIDGE_SCRIPT` in a custom browser capture host                  |
 | `@hyperframes/producer/distributed`   | Split one render across machines: `planV2`, `renderChunkV2`, `assembleV2` |
 
 ### Distributed rendering
@@ -62,6 +63,8 @@ await assembleV2(
   },
 );
 ```
+
+On one volume, a plan shares the bytes of the project's video, audio and image files instead of copying them. To change a clip, write a new file and rename it over the old one. Editing it in place while a plan or chunk is rendering fails with `SOURCE_FILE_CHANGED`, and a saved plan can no longer be rendered after such an edit: plan again.
 
 Cloud adapters should use `planV2WithPublisher` to publish plan files straight to object storage.
 

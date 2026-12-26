@@ -67,6 +67,24 @@ test("--remove-fillers drops case-insensitive matching words", () => {
   ]);
 });
 
+test("--remove-fillers drops a filler of several words only where all of them follow", () => {
+  const transcript = [
+    word("w0", "So,", 0, 0.5),
+    word("w1", "You", 0.6, 0.8),
+    word("w2", "know,", 0.8, 1),
+    word("w3", "you", 1.2, 1.4),
+    word("w4", "you", 1.4, 1.6),
+    word("w5", "know.", 1.6, 2),
+    word("w6", "You", 2.2, 2.6),
+  ];
+
+  assert.deepEqual(compileCutList(transcript, { removeFillers: "um, you  know" }), [
+    { start: 0, end: 0.6 },
+    { start: 1, end: 1.4 },
+    { start: 2, end: 2.6 },
+  ]);
+});
+
 test("--cut-silence removes only the center of long inter-word gaps", () => {
   const transcript = [word("w0", "a", 0, 0.5), word("w1", "b", 2, 2.5), word("w2", "c", 2.7, 3)];
 

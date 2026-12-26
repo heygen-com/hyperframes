@@ -1,5 +1,11 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
-import { auditionStart } from "./useAuditionTransport";
+import { usePlayerStore } from "../../player/store/playerStore";
+import { auditionStart, useAuditionTransport } from "./useAuditionTransport";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const SPANS = [
   { start: 2, duration: 7 },
@@ -33,4 +39,22 @@ describe("auditionStart", () => {
   it("wraps to the first span when the playhead is past them all", () => {
     expect(auditionStart(SPANS, 40)).toBe(2);
   });
+});
+
+it("passing over a preset leaves alone a Play that waits for the preview to load", () => {
+  let audition: ReturnType<typeof useAuditionTransport> = () => {};
+  const Host = () => {
+    audition = useAuditionTransport();
+    return null;
+  };
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(createElement(Host)));
+  usePlayerStore.getState().setPlayWhenReady(true);
+
+  audition(true);
+  audition(false);
+
+  expect(usePlayerStore.getState()).toMatchObject({ playWhenReady: true, playbackRequest: null });
+  act(() => root.unmount());
+  usePlayerStore.getState().reset();
 });

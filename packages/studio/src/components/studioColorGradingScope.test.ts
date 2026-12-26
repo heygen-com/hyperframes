@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyColorGradingScopeUpdate } from "./studioColorGradingScope";
-import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
-import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
+import {
+  flushStudioPendingEdits,
+  openTrackedStudioEdit,
+  trackedStudioEdit,
+} from "../utils/studioPendingEdits";
+import { claimIdsSeenByFlush, claimSeenByFlushAtStart } from "../utils/trackedClaim.testUtils";
 
 function project(files: Record<string, string>) {
   const showToast = vi.fn();
@@ -65,5 +69,48 @@ describe("applyColorGradingScopeUpdate", () => {
     );
     expect(claimed).toHaveLength(1);
     expect(flushed).toContain(claimed[0]);
+  });
+
+  it("is named by a flush started right after it, which waits for its claim", async () => {
+    const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
+    const { claimed, flushed, flushWaitedForClaim } = await claimSeenByFlushAtStart((recordEdit) =>
+      applyColorGradingScopeUpdate({
+        ...options,
+        recordEdit,
+        waitForPendingDomEditSaves: () => flushStudioPendingEdits().then(() => undefined),
+        scope: "project",
+        value: JSON.stringify({ adjust: { exposure: 0.2 } }),
+      }),
+    );
+    expect(claimed).toHaveLength(1);
+    expect(flushed).toContain(claimed?.[0]);
+    expect(flushWaitedForClaim).toBe(true);
+  });
+
+  describe("while an older save is still writing", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("and a duplicate begins during its drain, both finish once that save lands", async () => {
+      const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
+      let landOlder!: () => void;
+      void trackedStudioEdit(() => new Promise<void>((resolve) => (landOlder = resolve)))();
+      const finished: string[] = [];
+      const grade = applyColorGradingScopeUpdate({
+        ...options,
+        waitForPendingDomEditSaves: () => flushStudioPendingEdits().then(() => undefined),
+        scope: "project",
+        value: JSON.stringify({ adjust: { exposure: 0.2 } }),
+      }).then(() => finished.push("grade"));
+      await vi.advanceTimersByTimeAsync(0);
+      const duplicate = openTrackedStudioEdit(() =>
+        flushStudioPendingEdits({ onlyCurrent: true }),
+      ).then(() => finished.push("duplicate"));
+      await vi.advanceTimersByTimeAsync(0);
+      landOlder();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(finished.sort()).toEqual(["duplicate", "grade"]);
+      await Promise.all([grade, duplicate]);
+    });
   });
 });

@@ -1,3 +1,5 @@
+import { setMarkupAround } from "@hyperframes/core/rich-text-sanitize";
+import { keepsUnlisted } from "../components/editor/domEditTextFieldMarkup";
 import {
   findElementForSelection,
   serializeDomEditTextFields,
@@ -51,6 +53,7 @@ export function textWriteSteps(input: {
   let sealedEdit: PreviewElementEdit | null = null;
   let drawn = "";
   // What the element showed when this save's turn opened: what the file holds, since earlier saves settled first.
+  const partlyRead = keepsUnlisted(selection.textFields);
   let before: string | undefined = selection.textFields.length
     ? usesSerializedTextFields(selection.textFields)
       ? serializeDomEditTextFields(selection.textFields)
@@ -71,7 +74,7 @@ export function textWriteSteps(input: {
         sealedEdit = editSealedSelection(iframe, selection, { html: drawn });
         return;
       }
-      if (serialized) editedElement.innerHTML = textCommit.nextContent;
+      if (serialized) setMarkupAround(editedElement, textCommit.change)?.();
       else editedElement.textContent = text;
       drawn = editedElement.innerHTML;
     },
@@ -79,7 +82,7 @@ export function textWriteSteps(input: {
     // The newest save goes back to what reached the file, or draws it again; an older one takes back only its own draw.
     revert: () => {
       const back = isLatest() ? isLatest.saved() : before;
-      if (back === undefined) return input.reloadFromFile();
+      if (back === undefined || (sealedEdit && partlyRead)) return input.reloadFromFile();
       if (sealedEdit) void editSealedSelection(iframe, selection, { html: back, expect: drawn });
       else if (editedElement?.innerHTML === drawn) editedElement.innerHTML = back;
     },

@@ -16,6 +16,7 @@ import {
   countPageRoot,
   planCompositionAssembly,
   extractedCompositionAssets,
+  loadsCompositionFile,
 } from "../compiler/compositionAssembly";
 import {
   scopeCssToComposition,
@@ -353,7 +354,7 @@ function isMountedInlineCompositionHost(host: Element): boolean {
 }
 
 function shouldAssignRuntimeCompositionId(host: Element): boolean {
-  if (host.hasAttribute("data-composition-src")) return true;
+  if (loadsCompositionFile(host)) return true;
   if (!hasMatchingInlineTemplate(host)) return false;
   if (host.children.length === 0) return true;
   if (host.hasAttribute("data-hf-original-composition-id")) return true;
@@ -365,7 +366,7 @@ function getTrackedCompositionHosts(): Element[] {
     document.querySelectorAll<Element>("[data-composition-src], [data-composition-id]"),
   );
   return hosts.filter((host) => {
-    if (host.hasAttribute("data-composition-src")) return true;
+    if (loadsCompositionFile(host)) return true;
     return hasMatchingInlineTemplate(host);
   });
 }
@@ -644,7 +645,11 @@ async function mountCompositionContent(params: {
     styles,
     isCurrent,
     runScripts: async () => {
-      if (scriptPayloads.length > 0) await waitForFonts();
+      if (scriptPayloads.length > 0) {
+        await waitForFonts(
+          scriptPayloads.map((one) => (one.kind === "external" ? "" : one.content)),
+        );
+      }
       if (!isCurrent()) return;
       applyTextBindings(document, params.host);
       for (const scriptPayload of scriptPayloads) {
@@ -756,7 +761,7 @@ async function mountExternalCompositions(
   cleanupDetachedScopedVariables();
   if (trackedHosts.length === 0) return [];
   const hostIdentityByElement = assignRuntimeCompositionIds(trackedHosts, new Set());
-  const hosts = trackedHosts.filter((host) => host.hasAttribute(COMPOSITION_SRC_ATTR));
+  const hosts = trackedHosts.filter(loadsCompositionFile);
 
   const mounted = await Promise.all(
     hosts.map(async (host): Promise<MountedComposition | null> => {
@@ -830,7 +835,6 @@ async function mountExternalCompositions(
           throw new Error(`HTTP ${response.status}`);
         }
         const html = await response.text();
-        host.setAttribute("data-composition-file", src);
         const parser = new DOMParser();
         const doc = parser.parseFromString(html, "text/html");
         dropAuthoredSvgReferenceAliases(doc);
@@ -840,6 +844,7 @@ async function mountExternalCompositions(
         const content =
           (authoredCompositionId ? mountTemplateContent(doc, authoredCompositionId) : null) ??
           sceneOrFirstTemplateContent(doc);
+        host.setAttribute("data-composition-file", src);
         const sourceNode = content ?? doc.body;
         return await mount({
           host,

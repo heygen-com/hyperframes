@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <style>
+      body {
+        margin: 0;
+      }
+      #root {
+        width: 640px;
+        height: 360px;
+        background: #0a0a0a;
+      }
+      h1 {
+        margin: 0;
+        padding: 40px;
+        color: #f4eee4;
+        font: 700 60px sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-width="640"
+      data-height="360"
+      data-start="0"
+      data-duration="1"
+    >
+      <h1>Hello</h1>
+    </div>
+    <script>
+      window.__timelines = { main: { duration: () => 1, seek() {}, pause() {} } };
+    </script>
+  </body>
+</html>

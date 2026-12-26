@@ -1,4 +1,5 @@
 export { shouldBlockRender } from "./shouldBlockRender.js";
+import { buildLintContext } from "./context.js";
 import { createHash } from "node:crypto";
 import { parse as parseJs } from "acorn";
 import { simple as walkJs } from "acorn-walk";
@@ -6,7 +7,6 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { projectIgnore } from "./projectIgnore.js";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isNonRelativeUrl, rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
-import { spansOverlap } from "@hyperframes/parsers/time-spans";
 import {
   bareOrQuotedCssUrlMatches,
   maskImageUrlMatches,
@@ -67,7 +67,14 @@ import type {
   HyperframeLinterOptions,
 } from "./types.js";
 import type { ParsableDocumentLike } from "@hyperframes/parsers/sub-composition-validity";
-import { isAudibleVideo, isAudibleVideoTag, mediaSrcOf, mediaSrcTagRe } from "./utils";
+import {
+  isAudibleVideo,
+  isAudibleVideoTag,
+  mediaSrcOf,
+  mediaSrcTagRe,
+  spansOverlapBeyondRounding,
+  executableScriptType,
+} from "./utils";
 
 /** Adapts `parseLintHtml` to the `checkSubCompositionUsability` contract. */
 function parseSubCompHtml(html: string): ParsableDocumentLike {
@@ -286,7 +293,7 @@ function resolveProjectScript(
   allowRootFallback: boolean,
 ) {
   const path = src.split(/[?#]/)[0] ?? src;
-  const besideFile = fromPath ? join(dirname(fromPath), path) : path;
+  const besideFile = fromPath && !path.startsWith("/") ? join(dirname(fromPath), path) : path;
   const resolved =
     resolveExistingLocalAsset(projectDir, besideFile) ??
     (allowRootFallback && fromPath && staysInsideProjectRoot(path)
@@ -306,9 +313,14 @@ function collectExternalScripts(
 ): Pick<HyperframeLinterOptions, "externalScripts" | "scriptsOutsideProjectUnread"> {
   const scripts: NonNullable<HyperframeLinterOptions["externalScripts"]> = [];
   const scriptsOutsideProjectUnread: string[] = [];
-  const visited = new Set<string>();
-  const moduleQueue: Array<{ content: string; fromPath: string | undefined }> = [];
+  const visited = new Map<string, (typeof scripts)[number]>();
+  const moduleQueue: Array<{ content: string; fromPath: string | undefined; inactive: boolean }> =
+    [];
   const { document } = parseLintHtml(html);
+  const template = document.querySelector("template");
+  const root =
+    template && buildLintContext(html).unwrappedTemplate ? templateContent(template) : document;
+  const active = new Set<Element>(root?.querySelectorAll("script"));
 
   const loadScript = (
     src: string,
@@ -316,6 +328,7 @@ function collectExternalScripts(
     attrs: string,
     kinds: ReadonlySet<string>,
     allowRootFallback: boolean,
+    inactive: boolean,
   ) => {
     if (!isLocalStylesheetHref(src) || /\.min\.m?js(?:[?#]|$)/i.test(src)) return;
     const { resolved, escapes } = resolveProjectScript(
@@ -328,27 +341,40 @@ function collectExternalScripts(
       if (escapes) scriptsOutsideProjectUnread.push(src);
       return;
     }
-    if (visited.has(resolved.resolved) || !hasExtension(resolved.resolved, kinds)) return;
-    visited.add(resolved.resolved);
-    const content = reader.read(resolved.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
+    if (!hasExtension(resolved.resolved, kinds)) return;
+    const previous = visited.get(resolved.resolved);
+    if (previous && (inactive || !previous.inactive)) return;
+    const content =
+      previous?.content ?? reader.read(resolved.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
     if (content === null) return;
-    scripts.push({
-      src,
-      attrs,
-      content,
-      file: join(projectDir, resolved.rootRelativePath),
-      rootRelativePath: resolved.rootRelativePath,
-    });
+    if (previous) {
+      previous.inactive = false;
+    } else {
+      const script = {
+        src,
+        attrs,
+        content,
+        inactive,
+        file: join(projectDir, resolved.rootRelativePath),
+        rootRelativePath: resolved.rootRelativePath,
+      };
+      visited.set(resolved.resolved, script);
+      scripts.push(script);
+    }
     if (kinds === SCRIPT_EXTENSIONS) {
-      moduleQueue.push({ content, fromPath: resolved.rootRelativePath });
+      moduleQueue.push({ content, inactive, fromPath: resolved.rootRelativePath });
     }
   };
 
   for (const element of querySelectorAllIncludingTemplates(document, "script")) {
+    const inactive =
+      !active.has(element) ||
+      !!element.closest("template,noscript,iframe") ||
+      !executableScriptType(element.getAttribute("type"));
     const src = element.getAttribute("src");
     if (src === null) {
       const content = element.textContent ?? "";
-      if (content.trim()) moduleQueue.push({ content, fromPath: compSrcPath });
+      if (content.trim()) moduleQueue.push({ content, inactive, fromPath: compSrcPath });
       continue;
     }
     const kinds =
@@ -358,15 +384,22 @@ function collectExternalScripts(
     const attrs = Array.from(element.attributes)
       .map(({ name, value }) => `${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`)
       .join(" ");
-    loadScript(src, compSrcPath, attrs, kinds, true);
+    loadScript(src, compSrcPath, attrs, kinds, true, inactive);
   }
 
   for (let i = 0; i < moduleQueue.length; i++) {
-    const { content, fromPath } = moduleQueue[i]!;
+    const { content, fromPath, inactive } = moduleQueue[i]!;
     for (const spec of collectLocalModuleSpecifiers(content)) {
       if (!/^(?:\.{1,2}\/|\/)/.test(spec)) continue;
       const escaped = spec.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-      loadScript(spec, fromPath, `type="module" src="${escaped}"`, SCRIPT_EXTENSIONS, false);
+      loadScript(
+        spec,
+        fromPath,
+        `type="module" src="${escaped}"`,
+        SCRIPT_EXTENSIONS,
+        false,
+        inactive,
+      );
     }
   }
   return { externalScripts: scripts, scriptsOutsideProjectUnread };
@@ -629,7 +662,7 @@ function lintBlankRootWithStandaloneComposition(
       message: `The default index.html composition has no renderable content, but ${standaloneCandidates.join(", ")} contains a standalone timed composition. Default check, snapshot, preview, render, and publish commands open index.html, so they will capture or publish only its background.`,
       fixHint:
         `Move the authored composition into index.html, or mount it from index.html with data-composition-src and the sub-composition <template> contract. ` +
-        `If the separate file is intentional, render it explicitly with --composition ${standaloneCandidates[0]}.`,
+        `If the separate file is intentional, render the one you want with --composition <file>.`,
       suggestedComposition: standaloneCandidates[0],
     },
   ];
@@ -1076,7 +1109,7 @@ function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): Hyperfr
       const a = tracks[i]!;
       const b = tracks[j]!;
       if (a.trackIndex !== b.trackIndex) continue;
-      if (spansOverlap(a.start, a.end, b.start, b.end)) {
+      if (spansOverlapBeyondRounding(a.start, a.end, b.start, b.end)) {
         findings.push({
           code: "duplicate_audio_track",
           severity: "warning",

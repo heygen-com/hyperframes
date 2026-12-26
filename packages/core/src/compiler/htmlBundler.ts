@@ -18,6 +18,7 @@ import {
   planCompositionAssembly,
 } from "./compositionAssembly";
 import { SCENE_FONTS_ATTR, SCENE_PART_ATTR } from "../sceneParts";
+import { loadsCompositionFile } from "./compositionAssembly";
 import { dropAuthoredCompositionFiles } from "../compositionSource";
 import { stripSdrPngColourTags } from "./pngColourTags";
 import {
@@ -53,8 +54,8 @@ import {
 import { isNonRelativeUrl } from "./assetPaths.js";
 import { rewriteSrcsetUrls } from "./srcset.js";
 import { compileHtml, type MediaDurationProber } from "./htmlCompiler";
+import { closeRoundedCuts } from "./roundedCuts";
 import {
-  addMissingDocumentTags,
   RUNTIME_BOOTSTRAP_ATTR,
   escapeInlineScriptSource,
   insertRuntimeTag,
@@ -587,7 +588,7 @@ function getBundledTrackedCompositionHosts(document: Document): Element[] {
     document.querySelectorAll<Element>("[data-composition-src], [data-composition-id]"),
   );
   return hosts.filter((host) => {
-    if (host.hasAttribute("data-composition-src")) return true;
+    if (loadsCompositionFile(host)) return true;
     const authoredCompositionId = getBundledHostCompositionIdentity(host).authoredCompositionId;
     if (!authoredCompositionId) return false;
     return hasInlineTemplate(document, authoredCompositionId);
@@ -595,7 +596,7 @@ function getBundledTrackedCompositionHosts(document: Document): Element[] {
 }
 
 function shouldAssignBundledRuntimeCompositionId(host: Element, document: Document): boolean {
-  if (host.hasAttribute("data-composition-src")) return true;
+  if (loadsCompositionFile(host)) return true;
   const authoredCompositionId = getBundledHostCompositionIdentity(host).authoredCompositionId;
   if (!authoredCompositionId) return false;
   if (!hasInlineTemplate(document, authoredCompositionId)) return false;
@@ -1238,7 +1239,6 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const withInterceptor = injectInterceptor(compiled, options?.runtime ?? "inline");
   const document = parseHTMLContent(withInterceptor);
-  addMissingDocumentTags(document);
 
   if (resolve(sourceDir) !== resolve(projectDir)) {
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);
@@ -1292,9 +1292,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   // Inline sub-compositions (via shared function)
   const trackedCompositionHosts = getBundledTrackedCompositionHosts(document);
   const hostIdentityByElement = assignBundledRuntimeCompositionIds(trackedCompositionHosts);
-  const subCompositionHosts = trackedCompositionHosts.filter((host) =>
-    host.hasAttribute("data-composition-src"),
-  );
+  const subCompositionHosts = trackedCompositionHosts.filter(loadsCompositionFile);
   const sceneSources = new Map<string, string | null>();
   const useSharedScopedRuntime = Boolean(document.head);
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
@@ -1307,7 +1305,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       if (source === undefined) {
         if (readAllowed(compPath)) assertCompositionFileSize(compPath, srcPath);
         const html = safeReadFile(compPath);
-        source = html === null ? null : readSource(html);
+        source = html === null ? null : closeRoundedCuts(readSource(html));
         sceneSources.set(compPath, source);
       } else {
         noteRead(compPath);

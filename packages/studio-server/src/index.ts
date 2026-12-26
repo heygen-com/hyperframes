@@ -47,6 +47,7 @@ export {
   patchElementInHtml,
   splitElementInHtml,
   splitElementInDocument,
+  trimElementInHtml,
   removeElementFromHtml,
   removeElementsFromDocument,
   findTargetElement,
