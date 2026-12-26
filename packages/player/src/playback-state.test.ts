@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ParentMediaManager } from "./parent-media.js";
 import { applyRuntimeStateMessage, type PlaybackState } from "./playback-state.js";
 
-function harness(paused: boolean, extra: Partial<PlaybackState> = {}) {
+function harness(paused: boolean, extra: Partial<PlaybackState> = {}, loop = false) {
   const events: string[] = [];
   let state: PlaybackState = { currentTime: 1, duration: 10, paused, lastUpdateMs: 0, ...extra };
   const apply = (isPlaying: boolean, time = 1, buffering = false, playSeq?: number) =>
@@ -17,8 +17,11 @@ function harness(paused: boolean, extra: Partial<PlaybackState> = {}) {
           if (event.type !== "timeupdate") events.push(event.type);
         },
         seek: () => {},
-        play: () => {},
-        getLoop: () => false,
+        play: () => {
+          events.push("restart");
+          return 7;
+        },
+        getLoop: () => loop,
         media: { audioOwner: "iframe" } as unknown as ParentMediaManager,
       },
     ));
@@ -53,6 +56,25 @@ describe("applyRuntimeStateMessage", () => {
     expect(events).toEqual(["waiting"]);
     apply(true, 1.1, false);
     expect(events).toEqual(["waiting", "playing"]);
+  });
+
+  it("restarts a loop once, and says it waits while the first clip still loads", () => {
+    const { events, apply } = harness(false, { currentTime: 9 }, true);
+    apply(false, 10);
+    apply(true, 10, true, 7);
+    expect(apply(true, 10, true, 7)).toMatchObject({ currentTime: 0, buffering: true });
+    expect(events).toEqual(["restart", "waiting"]);
+    apply(true, 0.1, false, 7);
+    expect(events).toEqual(["restart", "waiting", "playing"]);
+    apply(false, 10, false, 7);
+    expect(events.at(-1)).toBe("restart");
+  });
+
+  it("does not end a replay again while its first clip still loads", () => {
+    const { events, apply } = harness(false, { currentTime: 0, awaitingPlaySeq: 7 });
+    apply(true, 10, true, 7);
+    apply(true, 10, true, 7);
+    expect(events).toEqual(["waiting"]);
   });
 
   it("announces no playing when a pause ends the hold", () => {

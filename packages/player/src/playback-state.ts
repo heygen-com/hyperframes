@@ -140,6 +140,14 @@ function reportTime(
   callbacks.dispatchEvent(new CustomEvent("timeupdate", { detail: { currentTime } }));
 }
 
+function waitsAtOldEndForReplay(
+  data: RuntimeStateData,
+  current: PlaybackState,
+  atEnd: boolean,
+): boolean {
+  return atEnd && data.buffering === true && (current.awaitingPlaySeq ?? 0) > 0;
+}
+
 function isStalePrePlayState(
   data: RuntimeStateData,
   current: PlaybackState,
@@ -202,9 +210,11 @@ export function applyRuntimeStateMessage(
   const bounds = playBounds(data, rawTime, current, playing, range, fps);
   const { atEnd, start: loopStart } = bounds;
   const clampedTime = current.duration > 0 ? Math.min(rawTime, current.duration) : rawTime;
-  const currentTime = atEnd ? bounds.shownAtEnd : clampedTime;
+  const replayLoads = waitsAtOldEndForReplay(data, current, atEnd);
+  const reportedTime = atEnd ? bounds.shownAtEnd : clampedTime;
+  const currentTime = replayLoads ? current.currentTime : reportedTime;
   const nextPaused = !data.isPlaying;
-  const completedPlayback = atEnd && playing;
+  const completedPlayback = atEnd && playing && !replayLoads;
 
   if (isStaleState(data, current, now, completedPlayback)) return current;
   if (completedPlayback && callbacks.getLoop()) {
@@ -216,7 +226,7 @@ export function applyRuntimeStateMessage(
     currentTime,
     paused: nextPaused,
     enteringRange: bounds.entering,
-    awaitingPlaySeq: 0,
+    awaitingPlaySeq: replayLoads ? current.awaitingPlaySeq : 0,
     awaitingPlayUntilMs: 0,
     awaitingPauseUntilMs: 0,
     buffering: data.buffering === true && !nextPaused,
