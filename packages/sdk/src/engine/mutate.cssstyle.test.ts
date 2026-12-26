@@ -322,4 +322,49 @@ describe("setClassStyle — repeated rules with the same selector", () => {
       }).forward,
     ).toHaveLength(0);
   });
+
+  it("ignores rules nested inside @media blocks when setting or removing a top-level rule", () => {
+    const withMedia = [
+      ".title { color: red; }",
+      "@media (prefers-reduced-motion: reduce) {",
+      "  .box { transition: none; }",
+      "  .title { color: blue; }",
+      "}",
+      "",
+    ].join("\n");
+
+    const setParsed = fresh(withMedia);
+    applyOp(setParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(setParsed)).toBe(
+      [
+        ".title { color: green; }",
+        "@media (prefers-reduced-motion: reduce) {",
+        "  .box { transition: none; }",
+        "  .title { color: blue; }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    const removeParsed = fresh(withMedia);
+    applyOp(removeParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: null },
+    });
+    expect(getStyleText(removeParsed)).toBe(
+      [
+        ".title {}",
+        "@media (prefers-reduced-motion: reduce) {",
+        "  .box { transition: none; }",
+        "  .title { color: blue; }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
 });

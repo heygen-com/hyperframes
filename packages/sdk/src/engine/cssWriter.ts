@@ -25,32 +25,67 @@ function parseCssRules(css: string): CssRule[] {
   let i = 0;
   const len = css.length;
   while (i < len) {
-    const braceOpen = css.indexOf("{", i);
+    // skip leading whitespace to get the true selector start
+    let selStart = i;
+    while (selStart < len && " \t\r\n".includes(css[selStart]!)) selStart++;
+    if (selStart >= len) break;
+
+    let braceOpen = -1;
+    let stmtEnd = -1;
+    let quote: string | null = null;
+    for (let k = selStart; k < len; k++) {
+      const ch = css[k]!;
+      if (quote) {
+        if (ch === "\\" && k + 1 < len) {
+          k++;
+        } else if (ch === quote) {
+          quote = null;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "{") {
+        braceOpen = k;
+        break;
+      } else if (ch === ";" && css[selStart] === "@") {
+        stmtEnd = k;
+        break;
+      }
+    }
+    if (stmtEnd !== -1) {
+      i = stmtEnd + 1;
+      continue;
+    }
     if (braceOpen === -1) break;
-    const selector = css.slice(i, braceOpen).trim();
+    const selector = css.slice(selStart, braceOpen).trim();
     if (!selector) {
       i = braceOpen + 1;
       continue;
     }
-    // skip leading whitespace to get the true selector start
-    let selStart = i;
-    while (selStart < braceOpen && " \t\r\n".includes(css[selStart]!)) selStart++;
     // find closing }, respecting quoted strings so `content: "}"` doesn't end the rule
     let j = braceOpen + 1;
-    let quote: string | null = null;
-    while (j < len) {
+    let depth = 1;
+    quote = null;
+    while (j < len && depth > 0) {
       const ch = css[j]!;
       if (quote) {
-        if (ch === "\\" && j + 1 < len) j++; // skip escaped char
-        else if (ch === quote) quote = null;
+        if (ch === "\\" && j + 1 < len) {
+          j++;
+        } else if (ch === quote) {
+          quote = null;
+        }
       } else if (ch === '"' || ch === "'") {
         quote = ch;
+      } else if (ch === "{") {
+        depth++;
       } else if (ch === "}") {
-        break;
+        depth--;
+        if (depth === 0) break;
       }
       j++;
     }
-    rules.push({ selector, body: css.slice(braceOpen + 1, j), start: selStart, end: j + 1 });
+    if (!selector.startsWith("@")) {
+      rules.push({ selector, body: css.slice(braceOpen + 1, j), start: selStart, end: j + 1 });
+    }
     i = j + 1;
   }
   return rules;
