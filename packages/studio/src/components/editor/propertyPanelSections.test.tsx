@@ -177,3 +177,33 @@ it("a text field with the caret in it takes a new text from outside, and writes 
   expect(onCommit).not.toHaveBeenCalled();
   act(() => root.unmount());
 });
+
+// fails without the fix: the first of two quick saves came back late and replaced the newer words being typed.
+it("a text field keeps the words typed since when an older save of its own comes back", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onCommit = vi.fn();
+  const show = (value: string) =>
+    act(() => root.render(<TextAreaField label="Content" value={value} onCommit={onCommit} />));
+  show("");
+  const field = host.querySelector("textarea")!;
+  const type = (text: string) =>
+    act(() => {
+      const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+      set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  act(() => field.focus());
+  type("a");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
+  type("ab");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("ab"));
+  show("a");
+  expect(field.value).toBe("ab");
+  show("ab");
+  type("abc");
+  type("ab");
+  show("from outside");
+  expect(field.value, "nothing typed is left unsaved, so the new text shows").toBe("from outside");
+  act(() => root.unmount());
+});

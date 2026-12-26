@@ -133,9 +133,13 @@ let settledField: HTMLElement | null = null;
 
 function settleUntilTouched(field: HTMLElement): void {
   settledField = field;
-  const touched = () => void (settledField = null);
+  const listening = new AbortController();
+  const touched = () => {
+    settledField = null;
+    listening.abort();
+  };
   for (const type of ["input", "keydown", "wheel", "blur"])
-    field.addEventListener(type, touched, { once: true, passive: true });
+    field.addEventListener(type, touched, { passive: true, signal: listening.signal });
 }
 
 const hostHasFocus = () => window.parent !== window && !document.hasFocus();
@@ -148,7 +152,7 @@ function focusKeeper(field: HTMLElement): () => void {
     if ((activeElement !== null && activeElement !== body) || hostHasFocus()) return;
     field.focus({ preventScroll: true });
     if (start !== null) text?.setSelectionRange(start, end);
-    settleUntilTouched(field);
+    if (document.activeElement === field) settleUntilTouched(field);
   };
 }
 

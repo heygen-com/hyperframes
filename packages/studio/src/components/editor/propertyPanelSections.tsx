@@ -81,11 +81,15 @@ export function TextAreaField({
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interactionChangedRef = useRef(false);
   const focusedRef = useRef(false);
+  const sentRef = useRef<string[]>([]);
   const valueRef = useRef(value);
   valueRef.current = value;
 
   useEffect(() => {
-    if (focusedRef.current && interactionChangedRef.current) return;
+    const sent = sentRef.current.lastIndexOf(value);
+    const olderThanTyped = sent >= 0 && sent < sentRef.current.length - 1;
+    if (!olderThanTyped) sentRef.current = [];
+    if (focusedRef.current && (interactionChangedRef.current || olderThanTyped)) return;
     setDraft(value);
   }, [value]);
   useEffect(
@@ -99,13 +103,17 @@ export function TextAreaField({
     textareaRef.current?.focus();
   }, [autoFocus]);
 
+  const send = (d: string) => {
+    sentRef.current.push(d);
+    onCommit(d);
+  };
   const commitDraft = (d: string) => {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
     if (interactionChangedRef.current) {
       interactionChangedRef.current = false;
       track("text", label);
     }
-    if (d !== valueRef.current) onCommit(d);
+    if (d !== valueRef.current) send(d);
   };
   const scheduleCommit = (d: string) => {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
@@ -115,7 +123,7 @@ export function TextAreaField({
           interactionChangedRef.current = false;
           track("text", label);
         }
-        onCommit(d);
+        send(d);
       }
     }, 120);
   };
@@ -125,7 +133,7 @@ export function TextAreaField({
   };
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     setDraft(e.target.value);
-    interactionChangedRef.current = true;
+    interactionChangedRef.current = e.target.value !== valueRef.current;
     scheduleCommit(e.target.value);
   };
   const handleBlur = () => {
