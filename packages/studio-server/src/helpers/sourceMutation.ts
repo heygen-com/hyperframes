@@ -100,11 +100,14 @@ function isInBrackets(node: selectorParser.Node): boolean {
   return false;
 }
 
-/** `:is(&, .keep)` in a nested rule styles others too. */
+/** `:is(&, .keep)` in a nested rule styles others too, and a nested `@layer` sets the order of the page's layers. */
 function nestsForOthers(rule: postcss.Rule): boolean {
   let nests = false;
   rule.walkRules(({ selector }) => {
     if (/\(.*&/s.test(selector)) nests = true;
+  });
+  rule.walkAtRules(/^layer$/i, () => {
+    nests = true;
   });
   return nests;
 }
@@ -255,7 +258,8 @@ export function removeElementsFromDocument(
   const removed: Element[] = [];
   for (const element of found) {
     if (!element || isNotALayerToRestructure(document, element, options)) continue;
-    removed.push(element, ...elementsIn(element));
+    removed.push(element);
+    for (const inside of elementsIn(element)) removed.push(inside);
     removeElementWithGsapCascade(document, element);
   }
   if (removed.length === 0) return false;

@@ -611,6 +611,7 @@ describe("removeElementFromHtml, rules that name the element by data-hf-id", () 
   });
   it.each([
     ["a nested rule that reaches others", ":is(&,.keep){color:red}", '<b class="keep">x</b>'],
+    ["a nested layer, which sets the order of layers", "@layer x{color:red}", ""],
     ["an id that differs only in its case", "color:red", '<b id="A">x</b>'],
   ])("leaves %s", (_why, body, other) => {
     const html = `<html><body><style>#a{${body}}</style><i id="a">x</i>${other}</body></html>`;
@@ -622,6 +623,13 @@ describe("removeElementFromHtml, rules that name the element by data-hf-id", () 
     const after = removeElementsFromHtml(html, [{ hfId: "hf-a" }]);
     expect(after).not.toContain("hf-a");
     expect(after).toContain(".b{color:blue}");
+  });
+
+  it("goes from an element that holds very many", () => {
+    const html = `<style>#a{color:red}</style><div id="a">${"<i></i>".repeat(130_000)}</div><b>keep</b>`;
+    const after = removeElementsFromHtml(html, [{ id: "a" }]);
+    expect(after).toContain("keep");
+    expect(after).not.toContain("#a");
   });
 
   it("takes the elements that were meant when several are named by their place", () => {
