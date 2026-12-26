@@ -888,9 +888,10 @@ async function resolveMediaDuration(
     // `.owner = "user"`, `.retryable = false`, `.elementFingerprints`. Wrapping
     // it in a bare Error drops all four, flipping a user-input bug to
     // generic/system/retryable: it pages ops and re-runs the render. Pass it
-    // through untouched.
-    if (error instanceof NotMediaPayloadError || error instanceof FfprobeInterruptedError)
-      return error;
+    // through with only the project file beside it.
+    if (error instanceof FfprobeInterruptedError) return error;
+    if (error instanceof NotMediaPayloadError)
+      return projectPath ? withProjectFile(error, projectDir, projectPath) : error;
     const originalMessage = error instanceof Error ? error.message : String(error);
     const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
     if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
