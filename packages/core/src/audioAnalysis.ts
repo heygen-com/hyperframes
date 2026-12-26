@@ -137,15 +137,25 @@ export function* energyMixSteps(signal: AudioSignal): Steps<Float32Array> {
   if (!first) return new Float32Array(0);
   if (!rest.length) return first;
   const mixed = new Float32Array(first.length);
-  const scale = 1 / signal.channels.length;
   for (let start = 0; start < mixed.length; start += MIX_SAMPLES_PER_STEP) {
     const end = Math.min(mixed.length, start + MIX_SAMPLES_PER_STEP);
-    for (const channel of signal.channels)
-      for (let i = start; i < end; i++) mixed[i]! += channel[i]! * channel[i]!;
-    for (let i = start; i < end; i++) mixed[i] = Math.sqrt(mixed[i]! * scale);
+    energyMixInto(signal.channels, start, end, mixed.subarray(start, end));
     yield;
   }
   return mixed;
+}
+
+function energyMixInto(
+  channels: Float32Array[],
+  from: number,
+  to: number,
+  into: Float32Array,
+): void {
+  const scale = 1 / channels.length;
+  into.fill(0, 0, to - from);
+  for (const channel of channels)
+    for (let i = from; i < to; i++) into[i - from]! += channel[i]! * channel[i]!;
+  for (let i = 0; i < to - from; i++) into[i] = Math.sqrt(into[i]! * scale);
 }
 
 const toDb = (amplitude: number) =>
@@ -154,20 +164,30 @@ const hopSamples = (sampleRate: number, hopMs: number) =>
   Math.max(1, Math.round((sampleRate * hopMs) / 1000));
 const round = (t: number) => Math.round(t * 1e4) / 1e4;
 
-function rmsFrames(
-  samples: Float32Array,
-  sampleRate: number,
-  hopMs: number,
-  windowMs: number,
-): number[] {
-  const hop = hopSamples(sampleRate, hopMs);
-  const half = Math.max(1, Math.round((sampleRate * windowMs) / 2000));
+function rmsFrames(signal: AudioSignal, hopMs: number, windowMs: number): number[] {
+  const [first, ...rest] = signal.channels;
+  if (!first) return [];
+  const hop = hopSamples(signal.sampleRate, hopMs);
+  const half = Math.max(1, Math.round((signal.sampleRate * windowMs) / 2000));
+  const block = rest.length
+    ? new Float32Array(Math.min(first.length, MIX_SAMPLES_PER_STEP + 2 * half))
+    : first;
+  let blockStart = 0;
+  let blockEnd = rest.length ? 0 : first.length;
   const frames: number[] = [];
-  for (let center = 0; center < samples.length; center += hop) {
+  for (let center = 0; center < first.length; center += hop) {
     const from = Math.max(0, center - half);
-    const to = Math.min(samples.length, center + half);
+    const to = Math.min(first.length, center + half);
+    if (to > blockEnd) {
+      const kept = Math.max(0, blockEnd - from);
+      block.copyWithin(0, from - blockStart, blockEnd - blockStart);
+      blockStart = from;
+      const end = Math.min(first.length, from + block.length);
+      energyMixInto(signal.channels, from + kept, end, block.subarray(kept));
+      blockEnd = end;
+    }
     let sum = 0;
-    for (let i = from; i < to; i++) sum += samples[i]! * samples[i]!;
+    for (let i = from - blockStart; i < to - blockStart; i++) sum += block[i]! * block[i]!;
     frames.push(to > from ? Math.sqrt(sum / (to - from)) : 0);
   }
   return frames;
@@ -268,7 +288,7 @@ export function envelope(signal: AudioSignal, options: EnvelopeOptions = {}): En
       amplitudes.push(Math.sqrt((2 * sum) / (size * size * 0.375)));
     });
   } else {
-    amplitudes = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, windowMs);
+    amplitudes = rmsFrames(signal, hopMs, windowMs);
   }
   return { hopMs, scale, values: amplitudes.map((a) => (scale === "db" ? toDb(a) : a)) };
 }
@@ -281,7 +301,7 @@ function noveltyCurve(
   band?: [number, number],
 ): number[] {
   if (method === "energy") {
-    const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, hopMs * 2);
+    const rms = rmsFrames(signal, hopMs, hopMs * 2);
     return rms.map((value, i) => Math.max(0, value - (rms[i - 1] ?? 0)));
   }
   const sampleCount = signal.channels[0]?.length ?? 0;
@@ -363,7 +383,7 @@ export function onsets(signal: AudioSignal, options: OnsetOptions = {}): Onsets 
 
 export function moments(signal: AudioSignal, options: MomentOptions = {}): Moments | null {
   const { onsetRatio = 0.2, tailDb = -40, hopMs = 1 } = options;
-  const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, Math.max(4, hopMs * 4));
+  const rms = rmsFrames(signal, hopMs, Math.max(4, hopMs * 4));
   const hopSeconds = hopSamples(signal.sampleRate, hopMs) / signal.sampleRate;
   let peakIndex = 0;
   for (let i = 1; i < rms.length; i++) if (rms[i]! > rms[peakIndex]!) peakIndex = i;
@@ -550,7 +570,7 @@ export function loudness(signal: AudioSignal): Loudness {
 
 export function silence(signal: AudioSignal, options: SilenceOptions = {}): Span[] {
   const { thresholdDb = -50, minMs = 200, hopMs = 5 } = options;
-  const db = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, hopMs * 2).map(toDb);
+  const db = rmsFrames(signal, hopMs, hopMs * 2).map(toDb);
   const hopSeconds = hopSamples(signal.sampleRate, hopMs) / signal.sampleRate;
   const spans: Span[] = [];
   let from: number | null = null;
@@ -591,9 +611,9 @@ function periodicity(curve: number[], hopMs: number): number {
 const HELD_ENVELOPE_MAX_SPREAD_TO_MEAN = 0.1;
 
 /** How much of the envelope's modulation sits at syllable rate (3–8 Hz); 0 for an envelope that barely moves, like a held tone. */
-function syllableModulation(samples: Float32Array, sampleRate: number): number {
+function syllableModulation(signal: AudioSignal): number {
   const hopMs = 10;
-  const rms = rmsFrames(samples, sampleRate, hopMs, 25);
+  const rms = rmsFrames(signal, hopMs, 25);
   const size = 2 ** Math.floor(Math.log2(Math.min(rms.length, 1024)));
   if (size < 64) return 0;
   const re = Float64Array.from(rms.slice(0, size));
@@ -615,20 +635,19 @@ function syllableModulation(samples: Float32Array, sampleRate: number): number {
   return total ? inBand / total : 0;
 }
 
-function sustainShare(samples: Float32Array, sampleRate: number): number {
-  const levels = rmsFrames(samples, sampleRate, 50, 100).map(toDb);
+function sustainShare(signal: AudioSignal): number {
+  const levels = rmsFrames(signal, 50, 100).map(toDb);
   if (!levels.length) return 0;
   const loud = [...levels].sort((a, b) => a - b)[Math.floor((levels.length - 1) * 0.95)]!;
   return levels.filter((level) => level > loud - 20).length / levels.length;
 }
 
 export function kindFeatures(signal: AudioSignal): KindFeatures {
-  const mixed = energyMix(signal);
   return {
     duration: round(signalDuration(signal)),
     regularity: round(periodicity(noveltyCurve(signal, "spectral-flux", 10), 10)),
-    syllables: round(syllableModulation(mixed, signal.sampleRate)),
-    sustain: round(sustainShare(mixed, signal.sampleRate)),
+    syllables: round(syllableModulation(signal)),
+    sustain: round(sustainShare(signal)),
   };
 }
 
