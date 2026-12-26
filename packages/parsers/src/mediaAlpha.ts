@@ -1,4 +1,4 @@
-const ALPHA_PIX_FMT_RE = /^(?:yuva|rgba|argb|bgra|abgr|gbrap|ya|ayuv)/i;
+const ALPHA_PIX_FMT_RE = /^(?:yuva|rgba|argb|bgra|abgr|gbrap|ya|ayuv|pal8$|vuya$|uyva$)/i;
 
 export function pixelFormatHasAlpha(pixFmt: string | undefined): boolean {
   return pixFmt !== undefined && ALPHA_PIX_FMT_RE.test(pixFmt);
