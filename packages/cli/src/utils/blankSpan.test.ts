@@ -15,7 +15,7 @@ function frame(time: number, painted: boolean): CraftFrame {
 }
 
 const fullContent = async (time: number) => frame(time, true);
-const emptyStage = async () => true;
+const emptyStage = async () => "stage" as const;
 
 describe("detectBlankSpans", () => {
   it("reports an unpainted stretch closed by content on both sides", async () => {

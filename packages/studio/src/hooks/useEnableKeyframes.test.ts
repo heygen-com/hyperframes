@@ -15,6 +15,7 @@ import {
 } from "./useEnableKeyframes";
 import { buildExtendedKeyframes } from "./gsapDragPositionCommit";
 import { usePlayerStore } from "../player/store/playerStore";
+import { isPreviewChanging } from "../player/previewReloading";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -552,5 +553,67 @@ describe("useEnableKeyframes — new tween on a class-only element", () => {
     expect(mutation?.targetSelector).toBeTruthy();
     expect(document.querySelectorAll(mutation.targetSelector)).toHaveLength(1);
     expect(document.querySelector(mutation.targetSelector)).toBe(groups[3]);
+  });
+});
+
+describe("useEnableKeyframes — a canvas press while the keyframe is being added", () => {
+  function pressWhileAdding(
+    read: Promise<Response>,
+    commitMutation: EnableKeyframesSession["commitMutation"],
+  ) {
+    window.location.hash = "#/project/press-while-adding";
+    usePlayerStore.setState({
+      timelineProjectId: "press-while-adding",
+      previewBooted: true,
+      currentTime: 1,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => read),
+    );
+    return renderEnableKeyframes({
+      domEditSelection: makeElementSelection(),
+      selectedGsapAnimations: [],
+      previewIframeRef: {
+        current: {
+          contentWindow: { gsap: { getProperty: () => 10 } },
+        } as unknown as HTMLIFrameElement,
+      },
+      handleGsapAddAnimation: vi.fn(),
+      handleGsapConvertToKeyframes: vi.fn(),
+      handleGsapRemoveKeyframe: vi.fn(),
+      commitMutation,
+    });
+  }
+  const noAnimations = { ok: true, json: async () => ({ animations: [] }) } as Response;
+
+  // fails without the fix: a drag pressed while Studio was still reading the element's animations started on the plain
+  // element, saved as a plain move the new keyframes override, and its edit was lost (edit bench seqfastkeys, 209 px).
+  it("holds the press from the click until the keyframe is written", async () => {
+    let answer: (response: Response) => void = () => {};
+    const read = new Promise<Response>((resolve) => (answer = resolve));
+    const heldAtWrite: boolean[] = [];
+    const adding = pressWhileAdding(
+      read,
+      vi.fn(async () => void heldAtWrite.push(isPreviewChanging())),
+    )();
+    expect(isPreviewChanging(), "while the animations are read").toBe(true);
+
+    await act(async () => {
+      answer(noAnimations);
+      await adding;
+    });
+    expect(heldAtWrite, "through the write").toEqual([true]);
+    expect(isPreviewChanging(), "once it is written").toBe(false);
+  });
+
+  it.each([
+    ["the read fails", () => Promise.reject(new Error("offline")), async () => {}],
+    ["the write fails", async () => noAnimations, async () => Promise.reject(new Error("refused"))],
+  ])("lets the press go when %s", async (_, read, write) => {
+    const adding = pressWhileAdding(read(), vi.fn(write))();
+    expect(isPreviewChanging()).toBe(true);
+    await act(async () => void (await adding.catch(() => {})));
+    expect(isPreviewChanging()).toBe(false);
   });
 });

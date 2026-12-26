@@ -164,3 +164,10 @@ it("takes a challenge once, for 10 s, and only one it made itself", async () => 
     vi.useRealTimers();
   }
 });
+
+it("answers 500 with the protocol when the release throws, so a caller does not read it as unsupported", async () => {
+  release.mockRejectedValueOnce(new Error("history closed"));
+  const reply = await post(await proven());
+  expect([reply.status, reply.body]).toEqual([500, { protocol: 1, outcome: "failed" }]);
+  expect(reply.headers.get("cache-control")).toBe("no-store");
+});

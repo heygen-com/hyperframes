@@ -14,6 +14,7 @@ import {
   findPreviewElementForSelection,
   resolveFoundSelection,
 } from "../components/editor/previewSelection";
+import { patchElementInHtml } from "@hyperframes/studio-server/source-mutation";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
 import { useDomEditTextCommits } from "./useDomEditTextCommits";
@@ -61,16 +62,20 @@ async function cardIn(mode: ParityMode, markup: string) {
     iframe = opaqueFrame();
   } else iframe = openFrame(markup);
   const card = (iframe.contentDocument ?? document).getElementById("card")!;
+  return { card, iframe, selection: await selectCard(iframe, mode) };
+}
+
+async function selectCard(iframe: HTMLIFrameElement, mode: ParityMode) {
   const found =
     mode === "sealed"
       ? await findPreviewElementForSelection(iframe, { id: "card", sourceFile: PATH }, PATH)
-      : card;
+      : iframe.contentDocument!.getElementById("card");
   const selection = await resolveFoundSelection(iframe, found!, {
     activeCompositionPath: PATH,
     isMasterView: false,
     skipSourceProbe: true,
   });
-  return { card, iframe, selection: selection! };
+  return selection!;
 }
 
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -79,6 +84,7 @@ function textCommits(
   iframe: HTMLIFrameElement,
   selection: DomEditSelection,
   persist: PersistDomEditOperations,
+  reselect?: (el: HTMLElement) => Promise<DomEditSelection>,
 ) {
   const refresh = vi.fn();
   let commits: ReturnType<typeof useDomEditTextCommits> | undefined;
@@ -91,7 +97,7 @@ function textCommits(
       domEditSelection: selection,
       applyDomSelection: vi.fn(),
       refreshDomEditSelectionFromPreview: refresh,
-      buildDomSelectionFromTarget: vi.fn(async () => null),
+      buildDomSelectionFromTarget: vi.fn(async (el: HTMLElement) => reselect?.(el) ?? null),
       persistDomEditOperations: persist,
       resolveImportedFontAsset: () => null,
       readOnlyPreview: false,
@@ -103,6 +109,48 @@ function textCommits(
 }
 
 describe.each(MODES)("text edits in a %s preview", (mode) => {
+  it.each([
+    ["alone", "blue", "sky", ""],
+    ["beside a script the preview does not hold", "ha", "ha", "<script>1</script>"],
+    ["beside a comment that holds a closing tag", "ha", "ha", "<!-- </h2> -->"],
+  ])("keeps both halves of a word split %s through the next panel edit", async (...given) => {
+    const [, first, second, beside] = given;
+    const page = `<!DOCTYPE html><html><body><h2 id="card">Hello <span class="k">${first}${second}</span>${beside} world</h2></body></html>`;
+    let file = patchElementInHtml(page, { id: "card" }, [
+      { type: "attribute", property: "seen", value: "1" },
+    ]).html;
+    const line = () => /<h2[^>]*>(.*)<\/h2>/s.exec(file)![1]!;
+    const shown = /<h2.*<\/h2>/s.exec(file)![0].replace(beside, "");
+    const { card, iframe, selection } = await cardIn(mode, shown);
+    const persist = vi.fn<PersistDomEditOperations>(async (_selection, operations, options) => {
+      const saved = patchElementInHtml(file, { id: "card" }, operations);
+      if (!saved.matched) throw new Error("not matched");
+      file = saved.html;
+      options?.onWritten?.(file);
+      return undefined;
+    });
+    const { commits } = textCommits(iframe, selection, persist, () => selectCard(iframe, mode));
+    const [, open] = /(<span[^>]*>)/.exec(card.innerHTML)!;
+    const split = card.innerHTML.replace(first + second, `${first}</span><br>${open}${second}`);
+    await act(() =>
+      commits.handleDomRichTextCommit({
+        element: selection.element,
+        html: split,
+        previousHtml: card.innerHTML,
+        openedOn: selection,
+      }),
+    );
+    await settle();
+
+    const next = await selectCard(iframe, mode);
+    await act(() => commits.handleDomTextCommitForSelection(next, "Yo ", next.textFields[0]!.key));
+    await settle();
+    expect(line().replace(/ data-hf-[a-z-]+="[^"]*"/g, "")).toBe(
+      `Yo <span class="k">${first}</span><br><span class="k">${second}</span>${beside} world`,
+    );
+    expect(card.textContent).toContain(`${first}${second}`);
+  });
+
   it("gives a selection the text fields of its element", async () => {
     const { selection } = await cardIn(
       mode,

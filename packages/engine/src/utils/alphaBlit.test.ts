@@ -400,12 +400,18 @@ function makePng16(width: number, height: number, pixels: number[]): Buffer {
   ]);
 }
 
-function makePngWithIdat(width: number, height: number, bitDepth: number, idat: Buffer): Buffer {
+function makePngWithIdat(
+  width: number,
+  height: number,
+  bitDepth: number,
+  idat: Buffer,
+  colorType: 2 | 6 = 2,
+): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = bitDepth;
-  ihdr[9] = 2;
+  ihdr[9] = colorType;
   return Buffer.concat([
     PNG_SIG,
     makeChunk("IHDR", ihdr),
@@ -455,6 +461,12 @@ describe("decodePngToRgb48le", () => {
     // Spot-check raw byte order: low byte first, then high
     expect(data[0]).toBe(0x34);
     expect(data[1]).toBe(0x12);
+  });
+
+  it("drops alpha between 16-bit RGBA pixels without shifting the next color", () => {
+    const row = Buffer.from("00123456789abc0000def012345678ffff", "hex");
+    const png = makePngWithIdat(2, 1, 16, deflateSync(row), 6);
+    expect(decodePngToRgb48le(png).data.toString("hex")).toBe("34127856bc9af0de34127856");
   });
 
   it("preserves full 16-bit precision (no 8-bit truncation)", () => {

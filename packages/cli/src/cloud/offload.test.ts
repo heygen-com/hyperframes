@@ -781,7 +781,9 @@ describe("offloadHeavyMedia", () => {
         reencoder,
         cachePath: cachePath(),
       }),
-    ).rejects.toThrow(/^long\.mkv is 2049(\.0)? MB after re-encoding/);
+    ).rejects.toThrow(
+      /^long\.mkv is 2049\.0 MB after re-encoding .*, over the 2048\.0 MB a HeyGen/,
+    );
     expect(upload).not.toHaveBeenCalled();
   });
 

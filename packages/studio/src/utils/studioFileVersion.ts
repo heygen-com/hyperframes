@@ -9,6 +9,10 @@ export function studioFileRevision(): number {
   return fileRevision;
 }
 
+export function noteHostFileWrite(): void {
+  fileRevision += 1;
+}
+
 function pruneStudioWriteTokens(now: number): void {
   for (const [token, createdAt] of studioWriteTokens) {
     if (now - createdAt >= WRITE_TOKEN_TTL_MS) studioWriteTokens.delete(token);

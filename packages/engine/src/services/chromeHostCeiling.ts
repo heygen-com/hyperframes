@@ -1,9 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
 import { debuglog } from "node:util";
 import { release } from "node:os";
 import { dirname, join } from "node:path";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
 import {
   chromeSandboxArgs,
@@ -105,7 +111,39 @@ const verdicts = new Map<string, { stamp: string; pinned: boolean }>();
 // stamp unchanged: a verdict is kept only once every file is older than this, as git treats a racily clean index.
 const RACY_MS = 2000;
 
-/** Whether `executable` is in a pinned build's untouched folder; rehashed when a file's size, inode or ctime moves. */
+type SavedVerdicts = Record<string, { stamp: string; digest: string }>;
+const savedVerdictsPath = (root: string) => join(root, "chrome", "pinned-shells.json");
+
+/** Folders a past run hashed to a pinned build; empty when the file is missing, unreadable or not private. */
+function readSavedVerdicts(root: string): SavedVerdicts {
+  const path = savedVerdictsPath(root);
+  try {
+    if (foreignWritablePath(path, root)) return {};
+    const saved: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return saved && typeof saved === "object" ? (saved as SavedVerdicts) : {};
+  } catch {
+    // expected: no run has saved a verdict yet, or the file is damaged; either way the folder is hashed
+    return {};
+  }
+}
+
+function saveVerdict(folder: string, stamp: string, digest: string): void {
+  const root = trustedCacheRoot();
+  try {
+    const path = savedVerdictsPath(root);
+    ensurePrivateCacheDir(dirname(path), root);
+    const saved = { ...readSavedVerdicts(root), [folder]: { stamp, digest } };
+    replaceFileAtomically(path, JSON.stringify(saved), 0o600);
+  } catch (error) {
+    // expected: a read-only or foreign cache only costs the next run a rehash
+    debug("could not save the verdict for %s: %s", folder, error);
+  }
+}
+
+const isPinnedDigest = (digest: string | undefined) =>
+  digest !== undefined && Object.values(PINNED_SHELL_DIGESTS).some((list) => list.includes(digest));
+
+/** Whether `executable` sits in an untouched pinned build; a saved verdict needs an exact stamp. */
 export function isPinnedHeadlessShell(executable: string): boolean {
   const folder = dirname(executable);
   try {
@@ -118,13 +156,18 @@ export function isPinnedHeadlessShell(executable: string): boolean {
       .join("|");
     const known = verdicts.get(folder);
     if (known?.stamp === stamp) return known.pinned;
+    const saved = readSavedVerdicts(trustedCacheRoot())[folder];
+    if (saved?.stamp === stamp && isPinnedDigest(saved.digest)) {
+      verdicts.set(folder, { stamp, pinned: true });
+      return true;
+    }
     const digest = headlessShellDigest(folder);
-    const pinned = Object.values(PINNED_SHELL_DIGESTS).some(
-      (list) => digest !== undefined && list.includes(digest),
-    );
+    const pinned = isPinnedDigest(digest);
     if (!pinned) debug("skipping %s: its folder is not a pinned build", executable);
-    if (stats.every(({ ctimeMs }) => ctimeMs < Date.now() - RACY_MS))
+    if (stats.every(({ ctimeMs }) => ctimeMs < Date.now() - RACY_MS)) {
       verdicts.set(folder, { stamp, pinned });
+      if (pinned && digest) saveVerdict(folder, stamp, digest);
+    }
     return pinned;
   } catch {
     // expected: a folder that is gone or unreadable holds no pinned build

@@ -66,6 +66,7 @@ describe("extractSafeRenderErrorCode", () => {
       errorCode: "ASSET_MEDIA_TYPE_MISMATCH",
       errorOwner: "user",
       retryable: false,
+      errorMetadata: { mismatchedMediaTypes: [{ expected: "video", detected: "image" }] },
     });
   });
 

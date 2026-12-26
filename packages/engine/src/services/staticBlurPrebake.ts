@@ -66,8 +66,13 @@ interface PagePrebakeLimits {
   maxPixels: number;
 }
 
+type PrebakeStep = { step: "find" | "verify" } | { step: "bake"; keys: string[] };
+
 /** Browser-executed routine; self-contained because Puppeteer serializes only this function body. */
-async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<number> {
+async function prebakeStaticBlursInPage(
+  limits: PagePrebakeLimits,
+  todo: PrebakeStep,
+): Promise<string[]> {
   const SKIP_TAGS = new Set([
     "IMG",
     "VIDEO",
@@ -499,6 +504,7 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     height: number;
     radius: number;
     signature: string;
+    key: string;
   }
 
   const verifyStaticAcrossTimeline = (candidates: BakeCandidate[]): BakeCandidate[] => {
@@ -539,7 +545,7 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
 
   const collectCandidates = (unsafe: Set<Element>): BakeCandidate[] => {
     const candidates: BakeCandidate[] = [];
-    for (const node of Array.from(document.querySelectorAll("*"))) {
+    for (const [index, node] of Array.from(document.querySelectorAll("*")).entries()) {
       if (!(node instanceof HTMLElement)) continue;
       const cs = getComputedStyle(node);
       const radius = extractEligibleBlurRadius(node, cs, unsafe);
@@ -547,7 +553,8 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
       const width = node.offsetWidth;
       const height = node.offsetHeight;
       if (!(width > 0 && height > 0) || width * height * radius < limits.minCost) continue;
-      candidates.push({ node, width, height, radius, signature: paintAndBoxSignature(node, cs) });
+      const signature = paintAndBoxSignature(node, cs);
+      candidates.push({ node, width, height, radius, signature, key: `${index} ${signature}` });
     }
     return candidates;
   };
@@ -555,10 +562,10 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
   const bakeVerifiedCandidates = async (
     candidates: BakeCandidate[],
     unsafe: Set<Element>,
-  ): Promise<number> => {
-    let baked = 0;
+  ): Promise<string[]> => {
+    const baked: string[] = [];
     for (const candidate of candidates) {
-      if (baked >= limits.maxElements) break;
+      if (baked.length >= limits.maxElements) break;
       const cs = getComputedStyle(candidate.node);
       const radius = extractEligibleBlurRadius(candidate.node, cs, unsafe);
       if (radius === null) continue;
@@ -568,34 +575,52 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
       const result = await buildBakedCanvas(width, height, radius, cs);
       if (!result) continue;
       mountBakedCanvas(candidate.node, result, width, height);
-      baked++;
+      baked.push(candidate.key);
     }
     return baked;
   };
 
   const unsafe = collectAnimatedUnsafe();
-  const verified = verifyStaticAcrossTimeline(collectCandidates(unsafe));
-  return bakeVerifiedCandidates(verified, unsafe);
+  const found = collectCandidates(unsafe);
+  if (todo.step === "bake") {
+    return bakeVerifiedCandidates(
+      found.filter((c) => todo.keys.includes(c.key)),
+      unsafe,
+    );
+  }
+  return (todo.step === "verify" ? verifyStaticAcrossTimeline(found) : found).map((c) => c.key);
 }
 
-/** Pre-bake static, empty, large-radius `filter: blur(...)` layers onto canvases once at init. */
+/** Pre-bake static, empty, large-radius `filter: blur(...)` layers at init; only `openPage` is seeked. */
 export async function prebakeStaticSoftwareBlurs(
   session: CaptureSession,
   page: Page,
+  openPage: () => Promise<Page>,
   logInitPhase?: (phase: string) => void,
 ): Promise<StaticBlurPrebakeResult> {
   if (!shouldPrebakeStaticBlur(session)) {
     return { bakedCount: 0, elapsedMs: 0 };
   }
   const start = performance.now();
+  let ahead: Page | undefined;
   try {
-    const bakedCount = await page.evaluate(prebakeStaticBlursInPage, {
+    const limits = {
       minRadius: STATIC_BLUR_MIN_RADIUS_PX,
       minCost: STATIC_BLUR_MIN_COST,
       maxElements: STATIC_BLUR_MAX_ELEMENTS,
       maxDim: STATIC_BLUR_MAX_CANVAS_DIM,
       maxPixels: STATIC_BLUR_MAX_CANVAS_PIXELS,
-    });
+    };
+    const run = (on: Page, todo: PrebakeStep) =>
+      on.evaluate(prebakeStaticBlursInPage, limits, todo);
+    const found = await run(page, { step: "find" });
+    if (found.length === 0) return { bakedCount: 0, elapsedMs: performance.now() - start };
+    ahead = await openPage();
+    const keys = await run(ahead, { step: "verify" });
+    await ahead.close().catch(() => {});
+    ahead = undefined;
+    const baked = await run(page, { step: "bake", keys });
+    const bakedCount = baked.length;
     const elapsedMs = performance.now() - start;
     if (bakedCount > 0) {
       logInitPhase?.(
@@ -605,5 +630,7 @@ export async function prebakeStaticSoftwareBlurs(
     return { bakedCount, elapsedMs };
   } catch {
     return { bakedCount: 0, elapsedMs: performance.now() - start };
+  } finally {
+    await ahead?.close().catch(() => {});
   }
 }

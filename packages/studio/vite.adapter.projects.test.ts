@@ -15,13 +15,14 @@ import { join, win32 } from "node:path";
 import { isValidProjectId } from "./src/utils/projectRouting";
 import {
   createStudioApi,
+  openProjectHistory,
   type ProjectHistory,
   type ResolvedProject,
 } from "@hyperframes/studio-server";
 import type { ViteDevServer } from "vite";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
 
-import { previewChangeOwner } from "./vite.preview-watch";
+import { previewChangeOwner, projectsToWatch } from "./vite.preview-watch";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -89,6 +90,103 @@ describe("Studio's dev server keeps each project's history", () => {
     const fresh = await opened(adapter, adapter.resolveProject("demo")!);
     expect(fresh?.projectId).not.toBe(old?.projectId);
     await fresh?.close();
+  });
+});
+
+describe("Studio's dev server records outside edits", () => {
+  it("opens the history for an edit its project watcher sees, and records it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-project-history-watch-"));
+    roots.push(root);
+    const dir = join(root, "demo");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "index.html"), "A");
+    const historyRoot = join(root, "history");
+    const other = await openProjectHistory({ projectDir: dir, historyRoot });
+    writeFileSync(join(dir, "index.html"), "B");
+    await other.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+    await other.close();
+    const changes = new EventEmitter();
+    const adapter = createViteAdapter(
+      root,
+      {} as ViteDevServer,
+      createProjectSignatureCache({ compute: () => "test" }),
+      { historyRoot, followChanges: (onChange) => changes.on("change", onChange) },
+    );
+    const project = adapter.resolveProject("demo")!;
+    expect(await adapter.historyState(project)).toMatchObject({ state: "free" });
+
+    writeFileSync(join(dir, "index.html"), "C");
+    changes.emit("change", join(project.dir, "index.html"));
+    await vi.waitFor(
+      async () => {
+        const found = await adapter.historyState(project);
+        expect(found?.state === "open" && found.history.list()).toHaveLength(2);
+      },
+      { timeout: 5_000 },
+    );
+    const found = await adapter.historyState(project);
+    if (found?.state === "open") await found.history.close();
+  });
+});
+
+describe("Studio's dev server started for one project, beside another of the same folder name", () => {
+  const file = "http://localhost/projects/demo/files/note.txt";
+  async function twoDemos(linkNow: (data: string, own: string, other: string) => void) {
+    const { root, data, sessions } = fixture();
+    const [own, other] = ["own", "other"].map((parent) => {
+      const dir = join(root, parent, "demo");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "index.html"), parent);
+      writeFileSync(join(dir, "note.txt"), parent);
+      return dir;
+    }) as [string, string];
+    linkNow(join(data, "demo"), own, other);
+    writeFileSync(join(sessions, "talk.json"), JSON.stringify({ projectId: "demo" }));
+    const adapter = createViteAdapter(
+      data,
+      {} as ViteDevServer,
+      createProjectSignatureCache({ compute: () => "test" }),
+      { historyRoot: join(root, "history"), previewed: { id: "demo", dir: own } },
+    );
+    return { own, other, adapter, app: createStudioApi(adapter) };
+  }
+
+  it.each<[string, (link: string, own: string, other: string) => void]>([
+    ["leads to the other", (link, _own, other) => symlinkSync(other, link, "junction")],
+    ["is gone", () => {}],
+  ])("reads and deletes in its own folder when the shared link %s", async (_, linkNow) => {
+    const { own, other, adapter, app } = await twoDemos(linkNow);
+    expect(adapter.resolveProject("demo")?.dir).toBe(realpathSync(own));
+    expect(adapter.resolveProject("talk")?.dir).toBe(realpathSync(own));
+    expect(await (await app.request(file)).json()).toMatchObject({ content: "own" });
+    expect((await app.request(file, { method: "DELETE" })).status).toBe(200);
+    expect([own, other].map((dir) => existsSync(join(dir, "note.txt")))).toEqual([false, true]);
+  });
+
+  it.each<[string, (link: string, own: string, other: string) => void]>([
+    ["leads to the other", (link, _own, other) => symlinkSync(other, link, "junction")],
+    ["is gone", () => {}],
+  ])("lists its own folder under that name when the shared link %s", async (_, linkNow) => {
+    const { own, adapter } = await twoDemos(linkNow);
+    expect(await adapter.listProjects()).toMatchObject([{ id: "demo", dir: own }]);
+  });
+
+  it("watches each project once, by its real folder", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "hf-project-watch-")));
+    roots.push(root);
+    for (const dir of ["data/plain", "real/demo", "other/demo"])
+      mkdirSync(join(root, dir), { recursive: true });
+    symlinkSync(join(root, "real"), join(root, "alias"), "junction");
+    symlinkSync(join(root, "other/demo"), join(root, "data/demo"), "junction");
+    symlinkSync(join(root, "nowhere"), join(root, "data/broken"), "junction");
+    const previewed = { id: "demo", dir: join(root, "alias/demo") };
+    expect([...projectsToWatch(join(root, "data"), previewed)]).toEqual([
+      [join(root, "real/demo"), "demo"],
+      [join(root, "data/plain"), "plain"],
+    ]);
+    expect([...projectsToWatch(join(root, "none"), previewed)]).toEqual([
+      [join(root, "real/demo"), "demo"],
+    ]);
   });
 });
 

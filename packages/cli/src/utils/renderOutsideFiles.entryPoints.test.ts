@@ -22,10 +22,7 @@ const files = sourceFiles(SRC).map((path) => ({
   text: readFileSync(path, "utf-8"),
 }));
 
-// Studio's render button follows the rule of the preview it was opened from, not the CLI's own-projects rule.
-const STUDIO_RENDER = "server/studioServer.ts";
-
-describe("every CLI command that starts a producer render", () => {
+describe("every CLI file that starts a producer render", () => {
   const entryPoints = files.filter((file) => STARTS_PRODUCER_RENDER.test(file.text));
 
   it("is known, so a new one is checked here before it ships", () => {
@@ -33,12 +30,12 @@ describe("every CLI command that starts a producer render", () => {
       "commands/audio.ts",
       "commands/benchmark.ts",
       "commands/render.ts",
-      STUDIO_RENDER,
+      "server/studioServer.ts",
     ]);
   });
 
   it("decides outside files with the shared own-projects helper", () => {
-    for (const file of entryPoints.filter((entry) => entry.name !== STUDIO_RENDER)) {
+    for (const file of entryPoints) {
       expect(file.text, file.name).toMatch(SHARED_DECISION);
       expect(file.text, file.name).not.toMatch(BARE_DECISION);
     }

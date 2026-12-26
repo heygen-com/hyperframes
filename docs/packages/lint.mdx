@@ -128,6 +128,9 @@ Detected issues include:
 - GSAP tween settings passed as an array instead of an object, such as
   `gsap.set(el, [{ opacity: 0 }])`, which throws once the target has an inline style
   and stops the timeline from registering (`gsap_vars_array`)
+- Reads that Studio's preview forbids, such as `localStorage`, `document.cookie` and
+  `window.parent.document` (`sandboxed_preview_read`, a warning); reads guarded by
+  `try`/`catch` are allowed
 - Performance errors in animation loops, including repeated SVG sampling, style writes
   followed by layout reads, repeated HTML parsing and full-canvas pixel reads. Large
   drawings also get a check for expensive per-path stroke setup. These are static

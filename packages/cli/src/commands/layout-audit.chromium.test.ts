@@ -6,6 +6,7 @@ import type { CraftFilm, CraftFrame } from "../utils/checkTypes.js";
 declare global {
   interface Window {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): { code: string }[];
+    __hyperframesOverlapAudit(options: { time: number }): { code: string }[];
     __hyperframesCraftSample(options?: { withCover?: boolean }): Omit<CraftFrame, "time">;
     __hyperframesCraftFilm(): CraftFilm;
   }
@@ -484,6 +485,33 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     expect(codes.includes("content_overlap")).toBe(overlap);
   });
 
+  it("finds the one real overlap among labels that do not touch", async () => {
+    const labels: string[] = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        labels.push(
+          `<span style="position:absolute;left:${40 + col * 220}px;top:${40 + row * 120}px;font:56px/1 Arial">w${row}${col}</span>`,
+        );
+      }
+    }
+    // A 65th label on top of the first one: the only pair that may collide.
+    labels.push(`<span style="position:absolute;left:40px;top:40px;font:56px/1 Arial">w00</span>`);
+
+    const page = await browser.newPage();
+    try {
+      await page.setContent(
+        `<body style="margin:0"><div data-composition-id="main" data-width="1920" data-height="1080" style="position:relative;width:1920px;height:1080px;background:#0b0d12;color:#fff;font-family:Arial">${labels.join("")}</div></body>`,
+      );
+      await page.addScriptTag({ content: script });
+      const codes = await page.evaluate(() =>
+        window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }).map((issue) => issue.code),
+      );
+      expect(codes.filter((code) => code === "content_overlap")).toHaveLength(1);
+    } finally {
+      await page.close();
+    }
+  });
+
   // The upper heading paints 100-220 px; the lower one sits at 150-270 px, so only its top 60% can touch it.
   const upper = heading(100, "Upper");
   const lower = (style: string) => heading(150, "Lower", style);
@@ -814,6 +842,115 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
       expect((await auditCodes(stage(text))).includes("content_overlap")).toBe(overlap);
     },
   );
+
+  const scene = (text: string, style = "", id = "in") =>
+    `<div data-composition-id="${id}" style="position:absolute;inset:0;${style}">${text}</div>`;
+  // The outgoing title runs under the incoming scene, whose left edge is half way across the frame.
+  const outgoing = scene(heading(300, "Outgoing headline runs across"), "", "out");
+  const incoming = (style: string, titleStyle = "") =>
+    outgoing + scene(heading(300, "Incoming", titleStyle), `transform:translateX(50%);${style}`);
+  const card = (box: string, style = "") =>
+    `<div style="position:absolute;background:#123;${box};${style}"></div>`;
+  const underCard = (box: string, style = "", old = "Old title") =>
+    heading(300, old, "left:400px") + card(box, style) + heading(300, "New", "left:400px");
+  const wholeTitle = "left:360px;top:200px;width:900px;height:400px";
+  it.each([
+    { name: "an opaque scene sliding in", body: incoming("background:#123"), overlap: false },
+    { name: "an opaque card over a whole title", body: underCard(wholeTitle), overlap: false },
+    {
+      name: "a half-clear card over a whole title",
+      body: underCard(wholeTitle, "background:rgba(0,0,0,.8)"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the end of a title in view",
+      body: underCard("left:360px;top:200px;width:400px;height:400px"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the second line of a title in view",
+      body: underCard("left:360px;top:290px;width:900px;height:125px", "", "Old<br>title"),
+      overlap: true,
+    },
+    {
+      name: "a card behind both titles",
+      body:
+        card(wholeTitle) + heading(300, "Old", "left:400px") + heading(300, "New", "left:400px"),
+      overlap: true,
+    },
+    {
+      name: "an opaque gradient scene that takes no pointer events",
+      body: `<style>[data-composition-id]{pointer-events:none}</style>${incoming("background:linear-gradient(#123,#456)")}`,
+      overlap: false,
+    },
+    { name: "a transparent scene", body: incoming(""), overlap: true },
+    { name: "a half-clear scene", body: incoming("background:rgba(0,0,0,.8)"), overlap: true },
+    { name: "a scene mid-fade", body: incoming("background:#123;opacity:.9"), overlap: true },
+    {
+      name: "a scene that fades out through its gradient",
+      body: incoming("background:linear-gradient(#123,transparent)"),
+      overlap: true,
+    },
+    {
+      name: "a scene that blends with what is under it",
+      body: incoming("background:#123;mix-blend-mode:screen"),
+      overlap: true,
+    },
+    {
+      name: "an opaque scene that covers the middle of the meeting but not its end",
+      body: incoming("background:#123;transform:translateX(-50%)", "left:1600px"),
+      overlap: true,
+    },
+    {
+      name: "a see-through edge that hangs off an opaque scene",
+      body:
+        `<style>#in::before{content:"";position:absolute;inset:0 100% 0 -1000px;background:rgba(0,0,0,.3)}</style>` +
+        scene(heading(300, "Outgoing headline") + heading(330, "Colliding words"), "", "out") +
+        scene("", "transform:translateX(1000px);background:#123").replace("<div", '<div id="in"'),
+      overlap: true,
+    },
+    {
+      name: "a pill that covers part of a headline",
+      body:
+        outgoing +
+        scene(
+          '<div style="position:absolute;left:300px;top:290px;width:560px;height:140px;background:#123"></div>' +
+            heading(300, "Pill", "left:320px"),
+        ),
+      overlap: true,
+    },
+    {
+      name: "a background painted before the text of both blocks",
+      body: `<p style="margin:0;font:120px/1 Arial">Upper</p><div style="margin-top:-90px;height:1080px;background:#123"><p style="margin:0;font:120px/1 Arial">Lower</p></div>`,
+      overlap: true,
+    },
+    {
+      name: "a full-frame plate behind both texts",
+      body: `<div style="position:absolute;inset:0;background:#123"></div>${heading(300, "Upper")}${heading(300, "Lower")}`,
+      overlap: true,
+    },
+  ])("judges text overlap by whether both texts show: $name", async ({ body, overlap }) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      await page.setViewport({ width: 1920, height: 1080 });
+      await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
+      await page.addScriptTag({ content: script });
+      const result = await page.evaluate(() => {
+        const pointerEvents = () =>
+          Array.from(document.querySelectorAll("*"), (el) => getComputedStyle(el).pointerEvents);
+        const before = pointerEvents().join();
+        const [main, dense] = [
+          window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+          window.__hyperframesOverlapAudit({ time: 1 }),
+        ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length);
+        return { main, dense, restored: pointerEvents().join() === before };
+      });
+      const count = Number(overlap);
+      expect(result).toEqual({ main: count, dense: count, restored: true });
+    } finally {
+      await page.close();
+    }
+  });
 
   describe("craft sampling", () => {
     async function sample(body: string) {

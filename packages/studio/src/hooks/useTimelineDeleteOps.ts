@@ -2,7 +2,7 @@ import { buildProjectApiPath } from "../utils/projectRouting";
 // Timeline clip deletion: the marquee/multi path and the single-clip wrapper
 // the context menu uses. Extracted verbatim from useTimelineEditing.ts to keep
 // it under the studio 600-line cap, following useTimelineAssetDropOps.
-import { useCallback, useRef, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useRef, type MutableRefObject, type RefObject, useMemo } from "react";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
 import { saveServerRewriteWithHistory, type RecordEditInput } from "../utils/studioFileHistory";
@@ -44,6 +44,7 @@ import {
   toastFailure,
   type StudioToastFailure,
 } from "../utils/studioSaveDiagnostics";
+import { openingStudioEdit, type StudioEditIds } from "../utils/studioPendingEdits";
 
 /** Apply already-resolved ripple changes to the surviving elements for the
  *  optimistic store update after a delete. Pure — no IO. */
@@ -140,9 +141,10 @@ export function useTimelineDeleteOps({
   // named in words instead.
   const rippleNoticeShownRef = useRef(false);
   // fallow-ignore-next-line complexity
-  const handleTimelineElementsDelete = useCallback(
+  const handleTimelineElementsDeleteInEdit = useCallback(
     // fallow-ignore-next-line complexity
     async (
+      editIds: StudioEditIds,
       selection: TimelineElement[],
       alsoUnlink: readonly TimelineElement[] = [],
       onSettled?: (ok: boolean) => void,
@@ -216,6 +218,7 @@ export function useTimelineDeleteOps({
             ...step,
             writeFile: writeProjectFile,
             recordEdit,
+            editIds,
             rewrite: async (originalContent) => {
               // One request removes every selected element and rewrites the file once, so a
               // large selection is a single round trip and a single history entry.
@@ -333,6 +336,10 @@ export function useTimelineDeleteOps({
       editQueueRef,
       handleTimelineGroupMove,
     ],
+  );
+  const handleTimelineElementsDelete = useMemo(
+    () => openingStudioEdit(handleTimelineElementsDeleteInEdit),
+    [handleTimelineElementsDeleteInEdit],
   );
 
   /** Single-clip delete — the context menu and clip chrome path. */

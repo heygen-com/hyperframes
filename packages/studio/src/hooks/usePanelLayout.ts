@@ -31,6 +31,7 @@ export function usePanelLayout(initialState?: InitialPanelLayoutState) {
     const { rightCollapsed, rightPanelTab } = initialRef.current ?? {};
     initialRef.current = undefined;
     const store = useDockLayoutStore.getState();
+    const hiddenBefore = store.personHidRight;
     const wanted = rightPanelTab ? panelForTab(rightPanelTab) : null;
     let unsubscribe = () => {};
     if (wanted && store.openPanels.has(wanted)) {
@@ -44,6 +45,7 @@ export function usePanelLayout(initialState?: InitialPanelLayoutState) {
       });
     }
     if (rightCollapsed != null) store.setZoneVisible("right", !rightCollapsed);
+    if (rightCollapsed && hiddenBefore) store.leaveRightHidden(true);
     return () => unsubscribe();
   }, [controller]);
 
@@ -60,11 +62,10 @@ export function usePanelLayout(initialState?: InitialPanelLayoutState) {
 
   const setRightCollapsed = useCallback((collapsed: boolean) => {
     const store = useDockLayoutStore.getState();
-    if (!collapsed && visiblePanelInZone("right", store.lastActive, store.visiblePanels) === null) {
-      store.activatePanel("design");
-      return;
-    }
-    store.setZoneVisible("right", !collapsed);
+    const shown = visiblePanelInZone("right", store.lastActive, store.visiblePanels);
+    if (!collapsed && shown === null) store.activatePanel("design");
+    else store.setZoneVisible("right", !collapsed);
+    store.leaveRightHidden(collapsed);
   }, []);
 
   return useStableHandlers(

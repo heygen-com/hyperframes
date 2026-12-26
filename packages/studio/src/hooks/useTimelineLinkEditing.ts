@@ -7,6 +7,7 @@ import { saveProjectFilesWithHistory, type RecordEditInput } from "../utils/stud
 import { getStudioSaveErrorMessage } from "../utils/studioSaveDiagnostics";
 import { readFileContent } from "./timelineEditingHelpers";
 import { clipsToUnlink, planLinkEdit } from "./timelineLinkEditPlan";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 
 interface UseTimelineLinkEditingOptions {
   projectIdRef: MutableRefObject<string | null>;
@@ -67,47 +68,49 @@ export function useTimelineLinkEditing({
   handleTimelineElementsDelete,
 }: UseTimelineLinkEditingOptions) {
   const handleLinkEdit = useCallback(
-    async (edit: TimelineLinkEdit) => {
-      if (isRecordingRef?.current) {
-        showToast("Cannot edit timeline while recording", "error");
-        return;
-      }
-      const pid = projectIdRef.current;
-      const plan = planLinkEdit(edit, usePlayerStore.getState().elements);
-      if (!pid || !plan) return;
-      clearSelectionOnUnlink(edit);
-      const path = plan.anchor.sourceFile || activeCompPath || "index.html";
-      pendingTimelineEditPathRef.current.add(path);
-      const queued = editQueueRef.current.then(() =>
-        saveProjectFilesWithHistory({
-          projectId: pid,
-          label: plan.label,
-          files: {
-            [path]: (current) => {
-              const next = plan.transform(current);
-              if (next === null || next === current) {
-                throw new Error(`Couldn't ${plan.label.toLowerCase()}`);
-              }
-              return next;
+    async (edit: TimelineLinkEdit) =>
+      openStudioEdit(async (editIds) => {
+        if (isRecordingRef?.current) {
+          showToast("Cannot edit timeline while recording", "error");
+          return;
+        }
+        const pid = projectIdRef.current;
+        const plan = planLinkEdit(edit, usePlayerStore.getState().elements);
+        if (!pid || !plan) return;
+        clearSelectionOnUnlink(edit);
+        const path = plan.anchor.sourceFile || activeCompPath || "index.html";
+        pendingTimelineEditPathRef.current.add(path);
+        const queued = editQueueRef.current.then(() =>
+          saveProjectFilesWithHistory({
+            projectId: pid,
+            label: plan.label,
+            files: {
+              [path]: (current) => {
+                const next = plan.transform(current);
+                if (next === null || next === current) {
+                  throw new Error(`Couldn't ${plan.label.toLowerCase()}`);
+                }
+                return next;
+              },
             },
-          },
-          readFile: (filePath) => readFileContent(pid, filePath),
-          writeFile: writeProjectFile,
-          recordEdit,
-        }),
-      );
-      editQueueRef.current = queued.then(
-        () => undefined,
-        () => undefined,
-      );
-      try {
-        await queued;
-        forceReloadSdkSession?.();
-        reloadPreview();
-      } catch (error) {
-        showToast(getStudioSaveErrorMessage(error), "error");
-      }
-    },
+            readFile: (filePath) => readFileContent(pid, filePath),
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          }),
+        );
+        editQueueRef.current = queued.then(
+          () => undefined,
+          () => undefined,
+        );
+        try {
+          await queued;
+          forceReloadSdkSession?.();
+          reloadPreview();
+        } catch (error) {
+          showToast(getStudioSaveErrorMessage(error), "error");
+        }
+      }),
     [
       activeCompPath,
       editQueueRef,
