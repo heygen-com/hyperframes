@@ -5,7 +5,7 @@ Quarter-car model: 250 kg body on a 16 kN/m spring, a 5 cm step in the road, and
 • c = 2,000: +1.5 cm, settled in 0.55 s
 • c = 4,000: +0.7 cm, settled in 0.52 s
 
-More damping kills the ringing, but note the passive damper adds a zero: the body is pushed up faster at the start, so a stiff damper is harsher on small sharp bumps. (Checked: the closed form equals a Runge-Kutta simulation of m·x″ = c(u′ − x′) + k(u − x) to 1e-14.)
+More damping kills the ringing, but note the passive damper adds a zero: the body is pushed up faster at the start, so a stiff damper is harsher on small sharp bumps.
 
 Send this to the friend who thinks the car bounces because the springs are too soft. 📲
 

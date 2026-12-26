@@ -28,17 +28,22 @@
     for (let i = 0; i < n; i++) { const f = (i + 0.5) / n, s = i % 2 ? amp : -amp; pts.push([x0 + dx * (0.1 + 0.8 * f) + nx * s, y0 + dy * (0.1 + 0.8 * f) + ny * s]); } pts.push([x1, y1]); V.glow(pts, c, 9, 1, glow, null);
   }
   function circuit(t, g) {
-    const W = 6, Rf = (g - 1);
-    wire([[165, 775], [440, 775]], LINE, W, 1); wire([[600, 745], [800, 745]], LINE, W, 1);
-    wire([[660, 745], [660, 670], [570, 670]], LINE, W, 1); wire([[450, 670], [360, 670], [360, 700]], LINE, W, 1); wire([[360, 715], [440, 715]], LINE, W, 1); wire([[360, 700], [360, 715]], LINE, W, 1);
-    wire([[360, 715], [360, 728]], LINE, W, 1); wire([[360, 790], [360, 806]], LINE, W, 1);
-    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(440, 690); ctx.lineTo(440, 800); ctx.lineTo(600, 745); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
-    txt("−", 465, 715, 44, INK, 1, { ...U, noRec: true }); txt("+", 465, 775, 44, INK, 1, { ...U, noRec: true });
-    zig(450, 670, 570, 670, 8, 6, RED, 14 + 10 * (0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2)));
-    zig(360, 728, 360, 790, 16, 5, PURPLE, 10);
-    [[50, 806], [34, 816], [18, 826]].forEach(([w, y]) => wire([[360 - w / 2, y], [360 + w / 2, y]], LINE, 6, 1)); V.dot(360, 715, 10, LINE, 1); V.dot(660, 745, 10, LINE, 1);
-    txt("out", 872, 745, 48, INK, 1, U); txt("in", 105, 775, 48, INK, 1, U);
-    txt("Rf = " + Rf.toFixed(1) + " kΩ", 560, 615, 46, RED, 1, U); txt("Rg = 1 kΩ", 205, 650, 46, PURPLE, 1, U);
+    const W = 6, Rf = (g - 1), XL = 370, XR = 590, CYo = 665, YP = 628, YM = 702, NX = 310, FY = 762, FX = 650;      // textbook non-inverting stage: "+" on top fed straight by "in", "-" below; no wire crosses another
+    wire([[150, YP], [XL, YP]], LINE, W, 1);                                                  // in -> "+"
+    wire([[XL, YM], [NX, YM], [NX, FY]], LINE, W, 1);                                         // "-" -> node J
+    wire([[NX, FY], [275, FY]], LINE, W, 1); wire([[175, FY], [150, FY], [150, FY + 14]], LINE, W, 1);         // J -> Rg -> ground
+    [[36, FY + 14], [24, FY + 25], [12, FY + 36]].forEach(([w, y]) => wire([[150 - w / 2, y], [150 + w / 2, y]], LINE, 6, 1));
+    wire([[NX, FY], [FX, FY], [FX, 745]], LINE, W, 1); wire([[FX, 690], [FX, CYo]], LINE, W, 1);   // J -> Rf -> output node
+    wire([[XR, CYo], [800, CYo]], LINE, W, 1);
+    wire([[450, 622], [450, 604]], LINE, W, 1); wire([[438, 604], [462, 604]], LINE, W, 1);   // +10 V supply stub
+    wire([[450, 708], [450, 726]], LINE, W, 1); wire([[438, 726], [462, 726]], LINE, W, 1);   // -10 V supply stub
+    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(XL, 590); ctx.lineTo(XL, 740); ctx.lineTo(XR, CYo); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+    txt("+", XL + 30, YP, 44, INK, 1, { ...U, noRec: true }); txt("−", XL + 30, YM, 44, INK, 1, { ...U, noRec: true });
+    zig(275, FY, 175, FY, 12, 5, PURPLE, 10);
+    zig(FX, 690, FX, 745, 12, 5, RED, 14 + 10 * (0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2)));
+    V.dot(NX, FY, 10, LINE, 1); V.dot(FX, CYo, 10, LINE, 1);
+    txt("out", 872, CYo, 48, INK, 1, U); txt("in", 100, YP, 48, INK, 1, U);
+    txt("Rf = " + Rf.toFixed(1) + " kΩ", 700, 738, 46, RED, 1, { ...U, align: "left" }); txt("Rg = 1 kΩ", 166, 700, 44, PURPLE, 1, U);
   }
   function plot(t, g) {
     const t0 = SCR * t, c = col(g);
@@ -62,7 +67,7 @@
     ctx.save(); ctx.globalAlpha = a; ctx.lineCap = "round"; ctx.lineWidth = 12; ctx.strokeStyle = "rgba(20,33,61,.18)"; ctx.beginPath(); ctx.moveTo(140, ky); ctx.lineTo(940, ky); ctx.stroke(); ctx.restore();
     V.glow([[140, ky], [kx, ky]], c, 12, a, 10, null);
     V.glow([[140 + 800 * 0.375, ky - 18], [140 + 800 * 0.375, ky + 18]], PURPLE, 6, a * 0.8, 0, null);          // gain 5: 5 x 2 V = 10 V, the rail
-    const d = t - TCL; if (d >= 0 && d < 0.55) { const f = seg(d, 0, 0.55); ctx.save(); ctx.globalAlpha = a * (1 - f); ctx.strokeStyle = PURPLE; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(140 + 800 * 0.375, ky, 30 + 50 * f, 0, 2 * Math.PI); ctx.stroke(); ctx.restore(); }
+    const d = t - TCL; if (d >= 0 && d < 0.55) { const f = seg(d, 0, 0.55); ctx.save(); ctx.globalAlpha = a * (1 - f); ctx.strokeStyle = PURPLE; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(140 + 800 * 0.375, ky, 30 + 12 * f, 0, 2 * Math.PI); ctx.stroke(); ctx.restore(); }
     V.dot(kx, ky, 30, "#fff", a, 10); V.dot(kx, ky, 21, c, a, 12);
   }
   function sweepGlass(t) {
@@ -72,10 +77,11 @@
   V.run((t) => {
     if (t >= DUR) t -= DUR;
     const g = gOf(t), sa = SA(t), aa = AA(t);
+    sweepGlass(t);                                                                   // the sheen is drawn first: it never washes out a label
     hook(t); circuit(t, g);
     if (sa > 0.003) txt("gain = 1 + Rf / Rg = " + g.toFixed(1), 540, 544, 46, col(g), sa, U);
     knob(t, g, sa);
     if (aa > 0.003) { txt("The output cannot pass ±10 V", 540, 544, 46, RED, aa, U); txt("2 V × gain > 10 V → flat tops", 540, 872, 50, INK, aa, U); }
-    plot(t, g); sweepGlass(t);
+    plot(t, g);
   });
 })();

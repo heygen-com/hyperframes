@@ -6,7 +6,7 @@ Closed loop: y/r = Kp / (s² + (1 + Kd)s + Kp), so ωn = 4 rad/s and ζ = (1 + K
 • Kd = 3.5 → ζ = 0.56, overshoot 11.8 %
 • Kd = 7 → ζ = 1, overshoot 0
 
-P sets the speed, D adds the damping. (Checked: the closed form equals a Runge-Kutta simulation of the actual loop to 1e-14.)
+P sets the speed, D adds the damping.
 
 Send this to the friend who keeps cranking P and wonders why it rings. 📲
 

@@ -5,7 +5,7 @@ Input: one rectangular pulse of width 1 and height 1. Kernel: a box of width w a
 • Peak height = 1 while w ≤ 1, then 1/w
 • Area under the output stays 1 (area of pulse × area of kernel)
 
-Wider kernel: lower, wider, smoother. The corners of the pulse become ramps as long as the kernel. (Checked: the closed form equals a numerical convolution to 1e-13, with the area equal to 1 and the peak equal to min(1, 1/w) at 9 widths.)
+Wider kernel: lower, wider, smoother. The corners of the pulse become ramps as long as the kernel.
 
 Send this to the friend who thinks smoothing doesn't change the shape. 📲
 
