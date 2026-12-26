@@ -215,4 +215,100 @@ describe("parseGsapTimelinesAcorn", () => {
       { name: "startB", position: 2.7 },
     ]);
   });
+
+  it("resolves kebab-case and digit-prefixed labels and offsets without breaking sequential cursors", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { opacity: 1, duration: 2 }, 0);
+      tl.addLabel("scene-2", 5);
+      tl.to("#b", { x: 10, duration: 1 }, "scene-2");
+      tl.to("#c", { x: 20, duration: 1 }, "scene-2+=0.5");
+      tl.to("#d", { x: 30, duration: 1 }, "scene-2-=0.25");
+      tl.to("#e", { x: 40, duration: 1 });
+      tl.addLabel("1-intro", 3);
+      tl.to("#f", { y: 10, duration: 1 }, "1-intro");
+      tl.to("#g", { y: 20, duration: 1 }, "1-intro+=0.5");
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 5],
+          ["#c", 5.5],
+          ["#d", 4.75],
+          ["#e", 6.5],
+          ["#f", 3],
+          ["#g", 3.5],
+        ],
+      },
+    ]);
+  });
+
+  it("resolves addLabel calls that use relative position strings", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { opacity: 1, duration: 2 }, 0);
+      tl.addLabel("hold1", "+=0.6");
+      tl.to("#b", { x: 10, duration: 1 }, "hold1");
+      tl.addLabel("sync", "<");
+      tl.to("#c", { x: 20, duration: 1 }, "sync");
+      tl.addLabel("after", ">+=0.5");
+      tl.to("#d", { x: 30, duration: 1 }, "after");
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", 2.6],
+          ["#c", 2.6],
+          ["#d", 4.1],
+        ],
+      },
+    ]);
+  });
+
+  it("leaves tweens unresolved when a label or position uses a dynamic expression or percentage", () => {
+    const script = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 10, duration: 1 }, 0);
+      tl.addLabel("dyn", computeStart());
+      tl.to("#b", { x: 20, duration: 1 }, "dyn");
+      tl.to("#c", { x: 30, duration: 1 });
+    `;
+    expect(starts(script)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", undefined],
+          ["#c", undefined],
+        ],
+      },
+    ]);
+
+    const pctScript = `
+      const tl = gsap.timeline({ paused: true });
+      tl.to("#a", { x: 10, duration: 2 }, 0);
+      tl.to("#b", { x: 20, duration: 1 }, "<50%");
+    `;
+    expect(starts(pctScript)).toEqual([
+      {
+        name: "tl",
+        offset: 0,
+        parent: undefined,
+        tweens: [
+          ["#a", 0],
+          ["#b", undefined],
+        ],
+      },
+    ]);
+  });
 });
