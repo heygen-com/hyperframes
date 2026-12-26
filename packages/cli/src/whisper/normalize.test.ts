@@ -304,6 +304,25 @@ describe("loadTranscript", () => {
     expect(loadTranscript(tmpFile("inside.srt", source)).words[0]?.text).toBe(expected);
   });
 
+  it.each([
+    ["srt", "00:00:01,125000", "00:00:02,875750"],
+    ["vtt", "00:00:01.125000", "00:00:02.875750 align:start"],
+    ["vtt", "00:01.125000", "00:02.875750"],
+  ])("keeps extra fractional digits in %s timestamps below one second (%s)", (ext, start, end) => {
+    const header = ext === "srt" ? "1" : "WEBVTT\n";
+    const source = [header, start + " --> " + end, "First cue"].join("\n");
+    const { words } = loadTranscript(tmpFile("precision." + ext, source));
+    expect(words[0]?.start).toBeCloseTo(1.125, 6);
+    expect(words[0]?.end).toBeCloseTo(2.87575, 6);
+    expect(formatSrt(words)).toContain("00:00:01,125 --> 00:00:02,876");
+  });
+
+  it("reads short decimal fractions in SRT cues", () => {
+    const source = "1\n00:00:01,5 --> 00:00:02,05\nFirst cue";
+    const { words } = loadTranscript(tmpFile("short.srt", source));
+    expect(words[0]).toMatchObject({ start: 1.5, end: 2.05 });
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500

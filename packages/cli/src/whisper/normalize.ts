@@ -334,6 +334,12 @@ function parseVtt(content: string): Word[] {
 // Timestamp helpers
 // ---------------------------------------------------------------------------
 
+// Treat the digits after the separator as a fraction. A six-digit export can
+// otherwise turn 00:00:01,125000 into 126 seconds.
+function fractionalSeconds(digits: string): number {
+  return Number("0." + digits);
+}
+
 /** Parse SRT timestamp: 00:01:23,456 → seconds */
 function parseSrtTimestamp(ts: string): number {
   const m = ts.match(/(\d+):(\d+):(\d+)[,.](\d+)/);
@@ -342,7 +348,7 @@ function parseSrtTimestamp(ts: string): number {
     parseInt(m[1]!, 10) * 3600 +
     parseInt(m[2]!, 10) * 60 +
     parseInt(m[3]!, 10) +
-    parseInt(m[4]!.padEnd(3, "0"), 10) / 1000
+    fractionalSeconds(m[4]!)
   );
 }
 
@@ -355,9 +361,7 @@ function parseVttTimestamp(ts: string): number {
   if (parts.length === 2) {
     const [min, secMs] = parts;
     const [sec, ms] = (secMs ?? "0.0").split(".");
-    return (
-      parseInt(min!, 10) * 60 + parseInt(sec!, 10) + parseInt((ms ?? "0").padEnd(3, "0"), 10) / 1000
-    );
+    return parseInt(min!, 10) * 60 + parseInt(sec!, 10) + fractionalSeconds(ms ?? "0");
   }
   return 0;
 }
