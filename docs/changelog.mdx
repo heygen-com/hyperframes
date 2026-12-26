@@ -9,6 +9,44 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.75"
+  description="Released - 2026-12-26"
+  tags={["Release", "Player", "Producer", "CLI"]}
+>
+In Studio, Play past the first clip no longer stands still for eight seconds, and a file changed from outside no longer takes the caret out of the field you type in. On Windows a render keeps its work files when another program clears the temp folder.
+
+## Features
+
+- **Share:** A host of `@hyperframes/share` can list the files a composition needs with `compositionDependencies`, including missing ones named in HTML, CSS or static imports, and hears from `addVersion` through `onAttempt` and `onOutcome` how an upload went ([2b5799d1cf](https://github.com/heygen-com/hyperframes/commit/2b5799d1cf55653f255270aab5abd642130dda1d), [#10919](https://github.com/heygen-com/hyperframes/pull/10919)).
+
+## Fixes
+
+- **Playback:** In Studio, Play past the first clip no longer waits eight seconds for that clip after the player has let go of it. Clips still loading on screen where Play starts are waited for as before ([9ca2be640a](https://github.com/heygen-com/hyperframes/commit/9ca2be640a3e681be8b434a54a8c74c6d95e60f4), [#10940](https://github.com/heygen-com/hyperframes/pull/10940)).
+- **Editing:** When an agent, an editor or a git pull changes a file of the project, the caret stays in the field you are typing in. A half-typed value is still saved before the page reloads ([7a85afb234](https://github.com/heygen-com/hyperframes/commit/7a85afb234bd534f1ecaa152014390feab81278f), [#10925](https://github.com/heygen-com/hyperframes/pull/10925)).
+- **Editing:** A clip taken out by Undo leaves the timeline, the selection and the preview at once, not only after the preview has reloaded ([914e3f6af2](https://github.com/heygen-com/hyperframes/commit/914e3f6af2f22d9014d9b71277c84d10552eeee7), [#10926](https://github.com/heygen-com/hyperframes/pull/10926)).
+- **Editing:** Deleting a clip that came from a split also removes the style rules that select only that clip by its plain id. Rules left by earlier cuts stay ([2d2ff8608b](https://github.com/heygen-com/hyperframes/commit/2d2ff8608b278162500862392e278c01ee022140), [#10932](https://github.com/heygen-com/hyperframes/pull/10932)).
+- **Editing:** The empty `<head></head><body></body>` that earlier versions could write into a composition is taken out again by the next edit of that page ([6db7a3a16d](https://github.com/heygen-com/hyperframes/commit/6db7a3a16d18299273ee2cda7e1d92123c74254a), [#10921](https://github.com/heygen-com/hyperframes/pull/10921)).
+- **Render:** On Windows, a render keeps its work files and its picture cache beside the temp folder, in `%LOCALAPPDATA%\hyperframes\work`, so it no longer stops halfway when another program clears `%TEMP%`. If that folder cannot be written, the temp folder is used. A `TEMP` you point elsewhere is used as before ([0b5788b77b](https://github.com/heygen-com/hyperframes/commit/0b5788b77b0d3e3b65960ef3c16f3012ed9b89df), [#10938](https://github.com/heygen-com/hyperframes/pull/10938)).
+- **Render:** Two apps that export the same project in the same second each keep their own film ([137cb8775d](https://github.com/heygen-com/hyperframes/commit/137cb8775d63ce05829cc7a11deb23cd90d5c0e1), [#10937](https://github.com/heygen-com/hyperframes/pull/10937)).
+- **Check:** `hyperframes check` fails and names a local video that cannot be read, such as one without its MP4 index, before a render stops on it ([6900591c84](https://github.com/heygen-com/hyperframes/commit/6900591c84b34d33dcedf68e4820ccb2ea0f7b8b), [#10928](https://github.com/heygen-com/hyperframes/pull/10928)).
+- **Check:** `hyperframes check` fails on an audio track with nothing in it. Sound that starts late in a file is kept ([bef78779a8](https://github.com/heygen-com/hyperframes/commit/bef78779a8007a5b77ef89f8686b2cc2897f593e), [#10939](https://github.com/heygen-com/hyperframes/pull/10939)).
+- **Check:** Check pictures wait for slow video seeks, up to 30 seconds while the video still advances. A picture that misses its video frame gets a warning and is left out ([8c47122434](https://github.com/heygen-com/hyperframes/commit/8c47122434be26cf8791784df21ea5df50d5cfa9), [#10929](https://github.com/heygen-com/hyperframes/pull/10929)).
+- **Editing:** A clip dropped onto the timeline and its file are one undo step also while another page saves at the same moment, and an edit made just before the drop stays ([a407c084a6](https://github.com/heygen-com/hyperframes/commit/a407c084a6075ca87f1cbca4b59f9b30b5b8f303), [#10867](https://github.com/heygen-com/hyperframes/pull/10867)).
+- **Render:** Sound that starts late in an MPEG transport stream (`.ts`) stays in time with the picture, also when the clip is trimmed. Trimming a long recording of this kind can be slower with older FFmpeg versions, which read the whole file ([be9cd8bdd2](https://github.com/heygen-com/hyperframes/commit/be9cd8bdd2ec3dde107f2512179af15ed0226b72), [#10942](https://github.com/heygen-com/hyperframes/pull/10942)).
+
+## Performance
+
+- **Editing:** During playback an edit shows sooner when several videos load slowly: upcoming clips share about five seconds of preparation instead of taking five each ([57355bc6c9](https://github.com/heygen-com/hyperframes/commit/57355bc6c9d268e9685c45ab5f6829d1c51eb2aa), [#10943](https://github.com/heygen-com/hyperframes/pull/10943)).
+
+## Internal
+
+- **Tests:** A pending save of one Studio drag test no longer holds up the next test ([f91d2a7032](https://github.com/heygen-com/hyperframes/commit/f91d2a703245f5703b2f2e40369fff16ddc91897), [#10934](https://github.com/heygen-com/hyperframes/pull/10934)).
+- **Tests:** The player speed check allows each scrub seek five seconds instead of one, so it fails less often by chance on slow machines ([7b3522df64](https://github.com/heygen-com/hyperframes/commit/7b3522df643f9bb76f272895e946809a20f523e6), [#10946](https://github.com/heygen-com/hyperframes/pull/10946)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.74...v0.10.75).
+</Update>
+
+<Update
   label="HyperFrames v0.10.74"
   description="Released - 2026-12-26"
   tags={["Release", "Core", "Producer", "CLI"]}
