@@ -16,8 +16,9 @@ import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
 import { captureFindingFrames, createPageDriver } from "./checkBrowser.js";
+import * as frameBank from "../commands/snapshotFrameBank.js";
 import { framePixels } from "./framePixels.js";
-import { holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
+import { holdCheckVideos, type HeldVideos } from "./checkHeldVideos.js";
 import { checkExitCode, DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 
@@ -44,7 +45,7 @@ const film = (video: string) => `<!doctype html><html><body style="margin:0;back
 /** Runs `use` on the film in `dir`, opened as check opens it, with its unplayable clip held. */
 async function onHeldPage(dir: string, use: (held: HeldVideos, page: Page) => Promise<void>) {
   const html = readFileSync(join(dir, "index.html"), "utf8");
-  const held = (await holdUnplayableVideos(dir, html, async () => 4))!;
+  const held = (await holdCheckVideos(dir, html, async () => 4))!;
   const server = await serveStaticProjectHtml(dir, html, undefined, [], false);
   const { browser, page } = await openSettledCompositionPage(html, server.url, {
     renderReadyTimeoutMs: 1_000,
@@ -60,7 +61,7 @@ async function onHeldPage(dir: string, use: (held: HeldVideos, page: Page) => Pr
   }
 }
 
-describe.runIf(runs)("a video Chrome cannot play", () => {
+describe.runIf(runs)("videos drawn for check", () => {
   let dir = "";
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-check-held-"));
@@ -98,6 +99,67 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       expect([...scoped.subarray(0, 4)].every((value) => value > 230)).toBe(true);
       expect(held.unread()).toEqual([]);
     });
+  }, 120_000);
+
+  it("draws several oversized playable videos at successive sample times", async () => {
+    const own = mkdtempSync(join(dir, "large-"));
+    for (const [name, first, second] of [
+      ["left", "white", "red"],
+      ["right", "blue", "lime"],
+    ] as const) {
+      const made = spawnSync(ffmpeg!, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        `color=${first}:s=1600x900:r=10:d=4`,
+        "-vf",
+        `drawbox=color=${second}:t=fill:enable='gte(t,2)'`,
+        "-c:v",
+        "libx264",
+        "-threads",
+        "2",
+        "-preset",
+        "ultrafast",
+        "-g",
+        "60",
+        join(own, name + ".mp4"),
+      ]);
+      expect(made.status, String(made.stderr)).toBe(0);
+    }
+    const clip = (id: string, src: string, left: number) =>
+      `<video id="${id}" src="${src}.mp4" data-start="0" data-duration="4" muted style="position:absolute;left:${left}px;top:0;width:320px;height:360px;"></video>`;
+    const html = film('id="clip"').replace(
+      /<video .*?<\/video>/,
+      clip("left", "left", 0) +
+        clip("right", "right", 320) +
+        "<style>#hidden{visibility:hidden!important}</style>" +
+        clip("hidden", "right", 0),
+    );
+    const indexPath = join(own, "index.html");
+    writeFileSync(indexPath, html);
+    const bank = vi.spyOn(frameBank, "createFrameBank");
+    try {
+      const report = await runCheckPipeline(
+        { dir: own, name: "large", indexPath },
+        { ...DEFAULT_CHECK_OPTIONS, snapshots: true, at: [1, 3] },
+      );
+      expect(report.snapshots.times).toEqual([1, 3]);
+      expect(report.snapshots.files).toHaveLength(2);
+      for (const [i, file] of report.snapshots.files.entries()) {
+        const { data, width } = framePixels(readFileSync(join(own, file), "base64"));
+        const pixel = (x: number) => {
+          const offset = (120 * width + x) * 4;
+          return [...data.slice(offset, offset + 3)].map((value) => value > 128);
+        };
+        expect(pixel(30)).toEqual(i === 0 ? [true, true, true] : [true, false, false]);
+        expect(pixel(600)).toEqual(i === 0 ? [false, false, true] : [false, true, false]);
+      }
+      expect(bank.mock.results[0]?.value.stats).toMatchObject({ passes: 2, sharedFrames: 4 });
+    } finally {
+      bank.mockRestore();
+    }
   }, 120_000);
 
   const checked = async (name: string, html: string, clips: Record<string, string>) => {
@@ -308,6 +370,6 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
   }, 120_000);
 
   it("keeps its browser copy when nothing names it for the drawing", async () => {
-    expect(await holdUnplayableVideos(dir, film(""), async () => 4)).toBeUndefined();
+    expect(await holdCheckVideos(dir, film(""), async () => 4)).toBeUndefined();
   });
 });

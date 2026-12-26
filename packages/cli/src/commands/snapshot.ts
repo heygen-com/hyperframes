@@ -1073,6 +1073,7 @@ export async function createVideoFrameSource(opts: {
           srcDuration: srcDur,
           mediaStart,
           loop: v.loop,
+          hidden: getComputedStyle(v).visibility !== "visible",
           displayedSize: Math.max(box.width, box.height),
           devicePixelRatio: window.devicePixelRatio,
         };
@@ -1088,7 +1089,7 @@ export async function createVideoFrameSource(opts: {
     );
     let unreadable = 0;
     const active = candidates.flatMap((candidate) => {
-      if (onlyIds && !onlyIds.has(candidate.id)) return [];
+      if (onlyIds && (candidate.hidden || !onlyIds.has(candidate.id))) return [];
       const video = activeVideoAt(candidate, time, duration, fps);
       if (!video) return [];
       if (!candidate.id || !candidate.src) {
@@ -1145,7 +1146,7 @@ export async function createVideoFrameSource(opts: {
         };
         // Every time this clip will be asked for is planned at its first request, so one pass decodes them.
         const planKey = `${v.id}\0${ffmpegInput}`;
-        if (onlyIds || !plannedClips.has(planKey)) {
+        if ((onlyIds && upcoming.length === 1) || !plannedClips.has(planKey)) {
           plannedClips.add(planKey);
           await frameBank.plan(
             ffmpegInput,
