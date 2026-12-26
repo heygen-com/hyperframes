@@ -251,3 +251,19 @@ it("a text field shows an outside text equal to one it sent and took back", asyn
   expect(onCommit.mock.calls).toEqual([["a"], [""]]);
   unmount();
 });
+
+// fails without the fix: clicking in and out of the field sent its older text again, over the newer one.
+it("a text field nobody typed in sends nothing when it is left", async () => {
+  const { field, onCommit, show, type, unmount } = mountTextField();
+  type("a");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
+  type("ab");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("ab"));
+  act(() => field.blur());
+  show("a");
+  const sent = onCommit.mock.calls.length;
+  act(() => field.focus());
+  act(() => field.blur());
+  expect(onCommit).toHaveBeenCalledTimes(sent);
+  unmount();
+});

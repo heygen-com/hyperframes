@@ -110,11 +110,12 @@ export function TextAreaField({
   };
   const commitDraft = (d: string) => {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    if (interactionChangedRef.current) {
+    const typed = interactionChangedRef.current;
+    if (typed) {
       interactionChangedRef.current = false;
       track("text", label);
     }
-    if (unsaved(d) || d !== valueRef.current) send(d);
+    if (typed || d !== valueRef.current) send(d);
     else sentRef.current = [];
   };
   const scheduleCommit = (d: string) => {
