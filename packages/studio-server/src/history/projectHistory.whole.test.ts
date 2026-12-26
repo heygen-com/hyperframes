@@ -58,7 +58,7 @@ type HistoryWindow = Awaited<ReturnType<History["beginWindow"]>>;
 
 /** A drop on a timeline: its copied picture, held as one whole step until its clip is saved and it is done. */
 async function dropping(options = {}) {
-  const opened = await project({ "index.html": "A", "b.html": "B" }, options);
+  const opened = await project({ "index.html": "A", "b.html": "B", "c.html": "C" }, options);
   const { history, write } = opened;
   write("clip.png", "picture");
   await history.claim(you, "Drop", ["clip.png"], WHOLE);
@@ -936,6 +936,127 @@ describe("claim, whole: a write through the app's server that nobody claims for 
     expect(history.next("back", you)).toBeUndefined();
   });
 
+  it.each(["done", "undo", "empty", "another page"])(
+    "a pending text edit stays before the whole drop through %s",
+    async (end) => {
+      const { history, serve, clip, done, read, has } = await served();
+      const text = (file: string, over: string) =>
+        history.claim(you, "Text", [file], { overwrote: { [file]: fileContentVersion(over) } });
+      serve("b.html", "B1", "first");
+      if (end === "another page") serve("c.html", "C1", "second");
+      serve("b.html", "B2", "third");
+      if (end === "another page") serve("c.html", "C2", "fourth");
+      await text("b.html", "B");
+      if (end === "another page") await text("c.html", "C");
+      if (end === "empty") await history.claim(you, "Nothing", ["c.html"]);
+      await clip("A, clip", "A");
+      if (end === "another page") {
+        await text("b.html", "B1");
+        await text("c.html", "C1");
+      }
+      if (end !== "undo") await done();
+      await back(history);
+      expect([read("index.html"), has("clip.png"), read("b.html"), read("c.html")]).toEqual([
+        "A",
+        false,
+        "B2",
+        end === "another page" ? "C2" : "C",
+      ]);
+      while (history.next("back", you)) await back(history);
+      expect([read("b.html"), read("c.html")]).toEqual(["B", "C"]);
+    },
+  );
+
+  it.each([1, 2])("%i pending edits overwritten by the clip go before it", async (count) => {
+    const { history, serve, clip, done, read, has } = await served();
+    let prior = "A";
+    for (let index = 0; index < count; index++) {
+      const next = prior + "12";
+      serve("index.html", prior + "1", prior + " first");
+      serve("index.html", next, prior + " second");
+      await history.claim(you, "Text", ["index.html"], {
+        overwrote: { "index.html": fileContentVersion(prior) },
+      });
+      prior = next;
+    }
+    await clip(prior + " clip", prior);
+    await done();
+    await back(history);
+    expect([read("index.html"), has("clip.png")]).toEqual([prior, false]);
+    for (let index = 0; index < count; index++) await back(history);
+    expect(read("index.html")).toBe("A");
+  });
+
+  it.each(["named", "missing", "repeated"])(
+    "Undo names the text holding the clip when the clip claim is %s",
+    async (claim) => {
+      const { history, serve, read, has } = await served();
+      if (claim === "repeated") await history.claim(you, "Drop", ["clip.png"], WHOLE);
+      serve("index.html", "A text", "first");
+      serve("index.html", "A text clip", "second");
+      const edit = await history.claim(you, "Text", ["index.html"], {
+        overwrote: { "index.html": fileContentVersion("A") },
+      });
+      if (claim === "named") await history.claim(you, "Clip", ["index.html"], overwrote("A text"));
+      const shown = history.next("back", you);
+      await back(history);
+      expect([read("index.html"), has("clip.png")]).toEqual(["A", true]);
+      expect(shown?.id).toBe(edit?.id);
+    },
+  );
+
+  it.each([true, false])(
+    "Undo shows the outside change on top of a waiting edit (retry %s)",
+    async (retry) => {
+      const { history, serve, write, read } = await served();
+      serve("index.html", "A text", "first");
+      serve("index.html", "A text clip", "second");
+      await history.claim(you, "Text", ["index.html"], {
+        overwrote: { "index.html": fileContentVersion("A") },
+      });
+      write("index.html", "A text clip outside");
+      history.noteUnseen();
+      if (retry) await history.claim(you, "Drop", ["clip.png"], WHOLE);
+      else await history.claim(you, "Nothing", []);
+      const shown = history.next("back", you);
+      await back(history);
+      expect(read("index.html")).toBe("A text clip");
+      expect(shown?.who.kind).toBe("outside");
+    },
+  );
+
+  it("a fully claimed resize and an outside edit on top precede the drop", async () => {
+    const { history, serve, write, read, has } = await served();
+    serve("b.html", "B1", "first");
+    await history.claim(you, "Text", ["b.html"], {
+      overwrote: { "b.html": fileContentVersion("B") },
+      coalesceKey: "resize",
+      idleMs: Infinity,
+    });
+    write("b.html", "B2");
+    history.noteUnseen();
+    await history.claim(you, "Drop", ["clip.png"], WHOLE);
+    const shown = history.next("back", you);
+    await back(history);
+    expect([read("b.html"), has("clip.png")]).toEqual(["B2", false]);
+    expect(shown?.label).toBe("Drop");
+  });
+
+  it("a fully claimed resize leaves a key-only clip with its picture", async () => {
+    const { history, serve, done, read, has } = await served();
+    serve("index.html", "A1", "first");
+    await history.claim(you, "Text", ["index.html"], {
+      overwrote: { "index.html": fileContentVersion("A") },
+      coalesceKey: "resize",
+      idleMs: Infinity,
+    });
+    serve("index.html", "A1 clip", "second");
+    await history.claim(you, "Clip", ["index.html"], HELD);
+    await done();
+    await back(history);
+    expect([read("index.html"), has("clip.png")]).toEqual(["A1", false]);
+  });
+
   it("no edit waits while an agent works: the agent's write on top of it is filed after it", async () => {
     const { history, serve, write, clip, done, read, has } = await served();
     const text = (over: string) =>
@@ -977,6 +1098,8 @@ describe("claim, whole: a write through the app's server that nobody claims for 
   });
 
   it.each([
+    { order: ["save t1", "save clip", "claim t1", "save t2", "retry clip", "claim t2"] },
+    { order: ["save t1", "save clip", "claim t1", "save t2", "claim clip", "claim t2"] },
     { order: ["save t1", "save clip", "save t2", "claim t1", "claim clip", "claim t2"] },
     { order: ["save t1", "save clip", "save t2", "claim t1", "claim t2", "claim clip"] },
     { order: ["save t1", "save t2", "claim t1", "save clip", "claim t2", "claim clip"] },
@@ -991,7 +1114,12 @@ describe("claim, whole: a write through the app's server that nobody claims for 
         serve("index.html", `${read("index.html")} ${what}`, `save ${what}`);
       } else if (verb === "other") write("index.html", `${read("index.html")} ${what}`);
       else if (what === "clip")
-        await history.claim(you, "Clip", ["index.html"], overwrote(replaced.get(what)!));
+        await history.claim(
+          you,
+          "Clip",
+          ["index.html"],
+          verb === "retry" ? HELD : overwrote(replaced.get(what)!),
+        );
       else
         await history.claim(you, "Text", ["index.html"], {
           overwrote: { "index.html": fileContentVersion(replaced.get(what)!) },
