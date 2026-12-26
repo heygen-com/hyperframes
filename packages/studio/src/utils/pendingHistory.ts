@@ -1,3 +1,4 @@
+import { offerUndoOfHeldKeys, withdrawUndoOfHeldKeys } from "./studioPendingEdits";
 import type { StudioProjectFileWriter } from "./studioFileMutationCoordinator";
 
 // Undo releases the file before it removes a vanished clip from the selection.
@@ -12,7 +13,18 @@ export function trackHistoryStep(writer: StudioProjectFileWriter, step: Promise<
   return step;
 }
 
-export function pendingHistorySteps(writer: StudioProjectFileWriter) {
+export function waitToDuplicate(writer: StudioProjectFileWriter, signal: AbortSignal) {
   const steps = pending.get(writer);
-  return steps?.size ? Promise.allSettled(steps) : null;
+  if (!steps?.size) return null;
+  return new Promise<boolean>((resolve) => {
+    const finish = (proceed: boolean) => {
+      withdrawUndoOfHeldKeys(cancel);
+      signal.removeEventListener("abort", cancel);
+      resolve(proceed);
+    };
+    const cancel = () => finish(false);
+    offerUndoOfHeldKeys(cancel);
+    signal.addEventListener("abort", cancel);
+    void Promise.allSettled(steps).then(() => finish(true));
+  });
 }

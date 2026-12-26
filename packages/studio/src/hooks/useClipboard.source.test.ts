@@ -4,7 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installReactActEnvironment, mountReactHarness } from "./domSelectionTestHarness";
-import { removeUndoneClips } from "./removeUndoneClips";
+import {
+  beginStudioManualEditGesture,
+  endStudioManualEditGesture,
+} from "../components/editor/manualEdits";
+import { usePreviewPersistence } from "./usePreviewPersistence";
 import { useEditHistoryActions } from "./useEditHistoryActions";
 import { useClipboard } from "./useClipboard";
 import { usePlayerStore, type TimelineElement } from "../player";
@@ -335,87 +339,155 @@ describe("copy of a sub-composition clip", () => {
   });
 });
 
+function changeWhileWaiting(
+  outcome: string,
+  view: { project: string; path: string },
+  rerender: () => void,
+) {
+  if (outcome === "unmount") {
+    act(() => root?.unmount());
+    root = null;
+  }
+  if (outcome === "project" || outcome === "composition") {
+    if (outcome === "project") view.project = "other";
+    else view.path = "compositions/sub.html";
+    rerender();
+  }
+  if (outcome === "deselect") clearSelection();
+  if (outcome === "change") {
+    const other = {
+      id: "other",
+      domId: "other",
+      tag: "p",
+      start: 0,
+      duration: 1,
+      track: 1,
+      sourceFile: view.path,
+    };
+    usePlayerStore.setState({
+      elements: [TITLE, other],
+      selectedElementId: other.id,
+      selectedElementIds: new Set([other.id]),
+    });
+  }
+}
+
+function expectDuplicateResult(
+  outcome: string,
+  writes: string[],
+  showToast: ReturnType<typeof vi.fn>,
+) {
+  if (outcome === "change") {
+    expect(writes[0]?.match(/>Other<\/p>/g)).toHaveLength(2);
+    expect(writes[0]).not.toContain(">Title</h1>");
+  } else if (outcome !== "refused") expect(showToast).not.toHaveBeenCalled();
+  else expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
+}
+
 describe("copy order", () => {
-  it.each(["applied", "draining", "refused", "unmount", "project", "composition", "deselect"])(
-    "duplicates the selection left by Undo (%s)",
-    async (outcome) => {
-      selectTitle();
-      const view = { project: "p", path: "index.html" };
-      const { clipboard, writes, files, writeProjectFile, showToast, rerender, iframe } =
-        mountClipboard(null, SUB, undefined, SAVED, view);
-      let answer!: () => void;
-      const reply = new Promise<void>((resolve) => {
-        answer = resolve;
+  it.each([
+    "applied",
+    "draining",
+    "refused",
+    "unmount",
+    "project",
+    "composition",
+    "deselect",
+    "change",
+    "undo again",
+    "held gesture",
+  ])("duplicates the selection left by Undo (%s)", async (outcome) => {
+    selectTitle();
+    const view = { project: "p", path: "index.html" };
+    const saved = ensureHfIds(SAVED).replace(
+      "</h1>",
+      '</h1><p id="other" data-start="0" data-duration="1" data-track-index="1">Other</p>',
+    );
+    const { clipboard, writes, files, writeProjectFile, showToast, rerender, iframe } =
+      mountClipboard(null, SUB, undefined, saved, view);
+    let answer!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let sent!: () => void;
+    const started = new Promise<void>((resolve) => {
+      sent = resolve;
+    });
+    const stepped = vi.fn();
+    let history!: ReturnType<typeof useEditHistoryActions>;
+    const reloadPreview = vi.fn();
+    function History() {
+      const { syncHistoryPreviewAfterApply } = usePreviewPersistence({
+        previewIframeRef: { current: iframe },
+        activeCompPathRef: { current: view.path },
+        readOptionalProjectFile: async (path) => files[path]!,
+        writeProjectFile,
+        recordEdit: async () => {},
+        showToast: vi.fn(),
+        reloadPreview,
       });
-      let sent!: () => void;
-      const started = new Promise<void>((resolve) => {
-        sent = resolve;
+      history = useEditHistoryActions({
+        projectId: "p",
+        writeProjectFile,
+        readProjectFile: async (path) => files[path]!,
+        readOptionalProjectFile: async (path) => files[path]!,
+        showToast: vi.fn(),
+        waitForPendingDomEditSaves: async () => {
+          if (outcome !== "draining") return;
+          sent();
+          await reply;
+          await flushStudioPendingEdits();
+        },
+        editHistory: {
+          undo: ({ serialize }) =>
+            serialize!(["index.html"], async () => {
+              stepped();
+              sent();
+              await reply;
+              if (["refused", "unmount", "project", "composition", "deselect"].includes(outcome))
+                return { ok: false, reason: "failed" };
+              files["index.html"] = saved.replace(/<h1[\s\S]*<\/h1>/, "");
+              return {
+                ok: true,
+                label: "Undo Duplicate",
+                paths: ["index.html"],
+                files: {
+                  "index.html": { previous: saved, restored: files["index.html"] },
+                },
+              };
+            }),
+          redo: vi.fn(),
+        },
+        syncHistoryPreviewAfterApply,
       });
-      let history!: ReturnType<typeof useEditHistoryActions>;
-      function History() {
-        history = useEditHistoryActions({
-          projectId: "p",
-          writeProjectFile,
-          readProjectFile: async (path) => files[path]!,
-          readOptionalProjectFile: async (path) => files[path]!,
-          showToast: vi.fn(),
-          waitForPendingDomEditSaves: async () => {
-            if (outcome !== "draining") return;
-            sent();
-            await reply;
-            await flushStudioPendingEdits();
-          },
-          editHistory: {
-            undo: ({ serialize }) =>
-              serialize!(["index.html"], async () => {
-                sent();
-                await reply;
-                if (outcome !== "applied" && outcome !== "draining")
-                  return { ok: false, reason: "failed" };
-                files["index.html"] = SAVED.replace(/<h1[\s\S]*<\/h1>/, "");
-                return {
-                  ok: true,
-                  label: "Undo Duplicate",
-                  paths: ["index.html"],
-                  files: {
-                    "index.html": { previous: ensureHfIds(SAVED), restored: files["index.html"] },
-                  },
-                };
-              }),
-            redo: vi.fn(),
-          },
-          syncHistoryPreviewAfterApply: async (restore) => {
-            removeUndoneClips(iframe, view.path, restore.files);
-          },
-        });
-        return null;
+      return null;
+    }
+    const historyRoot = mountReactHarness(React.createElement(History));
+    const held = outcome === "held gesture" ? iframe.contentDocument!.querySelector("h1") : null;
+    try {
+      const undone = history.undo();
+      await started;
+      const duplicated = clipboard().handleDuplicate();
+      changeWhileWaiting(outcome, view, rerender);
+      if (held) beginStudioManualEditGesture(held, "move");
+      const again = outcome === "undo again" ? history.undo() : null;
+      answer();
+      await undone;
+      await again;
+      if (held) {
+        expect(held.isConnected).toBe(true);
+        expect(reloadPreview).not.toHaveBeenCalled();
       }
-      const historyRoot = mountReactHarness(React.createElement(History));
-      try {
-        const undone = history.undo();
-        await started;
-        const duplicated = clipboard().handleDuplicate();
-        if (outcome === "unmount") {
-          act(() => root?.unmount());
-          root = null;
-        }
-        if (outcome === "project" || outcome === "composition") {
-          if (outcome === "project") view.project = "other";
-          else view.path = "compositions/sub.html";
-          rerender();
-        }
-        if (outcome === "deselect") clearSelection();
-        answer();
-        await undone;
-        expect(await duplicated).toBe(outcome === "refused");
-        expect(writes).toHaveLength(outcome === "refused" ? 1 : 0);
-        if (outcome !== "refused") expect(showToast).not.toHaveBeenCalled();
-        else expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
-      } finally {
-        act(() => historyRoot.unmount());
-      }
-    },
-  );
+      expect(stepped).toHaveBeenCalledTimes(1);
+      const copies = outcome === "refused" || outcome === "change";
+      expect(await duplicated).toBe(copies);
+      expect(writes).toHaveLength(copies ? 1 : 0);
+      expectDuplicateResult(outcome, writes, showToast);
+    } finally {
+      if (held) endStudioManualEditGesture(held);
+      act(() => historyRoot.unmount());
+    }
+  });
 
   it("waits for a DOM edit save still in flight", async () => {
     selectTitle();
