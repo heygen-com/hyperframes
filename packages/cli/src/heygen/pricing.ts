@@ -94,6 +94,23 @@ const MUSIC_PER_TRACK = 0.08;
 const SCRIPT_WORDS_PER_S = 2;
 const HF_TTS_PER_S = 1;
 const SPEECH_CHARS_PER_S = { zh: 5, en: 15 };
+// Han, kana and Hangul: about a syllable a character, and no spaces between Chinese or Japanese words.
+const SYLLABIC = /(?=\p{L})[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/gu;
+
+function scriptLength(script: string) {
+  const syllables = script.match(SYLLABIC)?.length ?? 0;
+  const words = script
+    .replace(SYLLABIC, " ")
+    .split(/\s+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+  const counted = [words ? `${words} words` : "", syllables ? `${syllables} syllables` : ""];
+  return {
+    syllables,
+    words,
+    other: script.length - syllables,
+    label: counted.filter(Boolean).join(" and ") || "0 words",
+  };
+}
 
 // fallow-ignore-next-line complexity
 export function priceOf(r: GenerateRequest): Price {
@@ -147,15 +164,20 @@ export function priceOf(r: GenerateRequest): Price {
       };
     }
     case "avatar": {
-      const words = (r.script ?? "").split(/\s+/).filter(Boolean).length;
+      const script = scriptLength(r.script ?? "");
       const seconds = r.audio
         ? probeSeconds(r.audio)
-        : Math.max(1, Math.floor(words / SCRIPT_WORDS_PER_S));
+        : Math.max(
+            1,
+            Math.floor(
+              script.words / SCRIPT_WORDS_PER_S + script.syllables / SPEECH_CHARS_PER_S.zh,
+            ),
+          );
       const rate = AVATAR_1080P_PER_MIN[avatarModel(r)];
       const source = r.avatar ? "look" : "photo";
       return at(
         (seconds * rate.usd[source]) / 60,
-        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${words} words`} at $${rate.usd[source].toFixed(2)} a minute`,
+        `${rate.label} avatar video at 1080p, about ${round(seconds, 1)} s${r.audio ? "" : ` from ${script.label}`} at $${rate.usd[source].toFixed(2)} a minute`,
         (seconds * rate.credits[source]) / 60,
       );
     }
@@ -170,9 +192,9 @@ export function priceOf(r: GenerateRequest): Price {
     case "music":
       return at(MUSIC_PER_TRACK, "lyria-3-pro, $0.08 a track");
     case "voice": {
-      const text = r.script ?? "";
-      const cjk = (text.match(/\p{Script=Han}/gu) ?? []).length;
-      const seconds = cjk / SPEECH_CHARS_PER_S.zh + (text.length - cjk) / SPEECH_CHARS_PER_S.en;
+      const script = scriptLength(r.script ?? "");
+      const seconds =
+        script.syllables / SPEECH_CHARS_PER_S.zh + script.other / SPEECH_CHARS_PER_S.en;
       return {
         usd: null,
         list: null,

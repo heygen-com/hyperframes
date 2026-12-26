@@ -1541,6 +1541,29 @@ describe("generate", () => {
     );
   });
 
+  it("prices a Chinese, Japanese or Korean script by its syllables, not by its spaces", () => {
+    const look = {
+      type: "avatar",
+      avatar: "look-6",
+      out: "a.mp4",
+      model: "heygen-avatar-6",
+    } as const;
+    const zh = "今天我们来聊一聊黄金价格为什么一直上涨。".repeat(3).slice(0, 50);
+    const ja = "きょうはきんのかかくについてはなします。".repeat(3).slice(0, 50);
+    const ko = "오늘은 금값이 왜 계속 오르는지 이야기해 볼게요";
+    const zhPrice = priceOf({ ...look, script: zh });
+    expect(creditsOf(zhPrice)).toBe(450);
+    expect(zhPrice.basis).toContain("about 9 s from 48 syllables");
+    expect(creditsOf(priceOf({ ...look, script: ja }))).toBe(450);
+    const longMarks = priceOf({ ...look, script: "スーパーのコーヒー" });
+    expect(longMarks.basis).toContain("about 1 s from 9 syllables");
+    expect(creditsOf(longMarks)).toBe(50);
+    expect(priceOf({ ...look, script: `${ko} OK` }).basis).toContain(
+      "from 1 words and 20 syllables",
+    );
+    expect(creditsOf(priceOf({ type: "voice", out: "a.mp3", script: ko }))).toBe(5);
+  });
+
   it("prices an avatar at the engine it sends", () => {
     const script = Array.from({ length: 30 }, () => "word").join(" ");
     const look = { type: "avatar", avatar: "look-6", out: "a.mp4", script } as const;
