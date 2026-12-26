@@ -1011,20 +1011,28 @@ describe("waitForStudioChildClose", () => {
   );
 
   it.each([
-    ["removes its own link to the project", false],
-    ["leaves a file that has taken the place of the link", true],
-  ])("on exit %s", (_, replaced) => {
+    ["removes its own link to the project", undefined],
+    [
+      "leaves a file that has taken the place of the link",
+      (link: string) => writeFileSync(link, "mine"),
+    ],
+    [
+      "leaves the link of another preview",
+      (link: string) => symlinkSync(tempProject(), link, "junction"),
+    ],
+  ])("on exit %s", (_, replaceWith) => {
+    const project = tempProject();
     const link = join(tempProject(), "link");
-    symlinkSync(tempProject(), link, "junction");
+    symlinkSync(project, link, "junction");
     const on = vi.spyOn(process, "on").mockReturnValue(process);
     try {
-      removeSymlinkOnExit(true, link);
-      if (replaced) {
+      removeSymlinkOnExit(true, link, project);
+      if (replaceWith) {
         unlinkSync(link);
-        writeFileSync(link, "mine");
+        replaceWith(link);
       }
       on.mock.calls.find(([event]) => event === "exit")?.[1]();
-      expect(existsSync(link)).toBe(replaced);
+      expect(existsSync(link)).toBe(replaceWith !== undefined);
     } finally {
       on.mockRestore();
     }

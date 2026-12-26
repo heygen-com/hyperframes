@@ -1527,11 +1527,15 @@ function linkProjectIntoStudioData(
   return { symlinkPath, createdSymlink };
 }
 
-export function removeSymlinkOnExit(createdSymlink: boolean, symlinkPath: string): void {
+export function removeSymlinkOnExit(
+  createdSymlink: boolean,
+  symlinkPath: string,
+  dir: string,
+): void {
   if (!createdSymlink) return;
   process.on("exit", () => {
     try {
-      if (lstatSync(symlinkPath).isSymbolicLink()) unlinkSync(symlinkPath);
+      if (resolve(readlinkSync(symlinkPath)) === resolve(dir)) unlinkSync(symlinkPath);
     } catch {
       /* ignore */
     }
@@ -1666,7 +1670,7 @@ export async function runDevMode(dir: string, options?: StudioLaunchOptions): Pr
   });
 
   attachStudioReadyHandler(child, s, pName, dir, options);
-  removeSymlinkOnExit(createdSymlink, symlinkPath);
+  removeSymlinkOnExit(createdSymlink, symlinkPath, dir);
 
   // Kill the child's entire process tree on SIGTERM/SIGINT. Ctrl+C sends
   // SIGINT to the foreground process group (covers the common case), but
@@ -1750,7 +1754,7 @@ export async function runLocalStudioMode(
   });
 
   attachStudioReadyHandler(child, s, pName, dir, options);
-  removeSymlinkOnExit(createdSymlink, symlinkPath);
+  removeSymlinkOnExit(createdSymlink, symlinkPath, dir);
 
   // Same cross-platform tree-kill handler as dev mode.
   return waitForStudioChildClose(child);
