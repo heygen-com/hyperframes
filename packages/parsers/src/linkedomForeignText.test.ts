@@ -10,6 +10,7 @@ const page = (body: string) => `<!DOCTYPE html><html><head></head><body>${body}<
 describe("parseHTML", () => {
   it.each([
     HIDDEN,
+    "<svg><title><![CDA<!---->TA[<b>x</b>]]></title></svg>",
     "<svg><style><!-- </style><img src=x onerror=f()> --></style></svg>",
     "<math><title><!-- </title><img src=x onerror=f()> --></title></math>",
     "<svg><style><![CDATA[ a{} ]]><!-- </style><img src=x onerror=f()> --></style></svg>",
@@ -212,5 +213,43 @@ describe("a page written back", () => {
       '<svg id="&lt;a&gt; &amp;amp;"><style>.a &gt; .b{}</style><text><![CDATA[a --> b]]></text></svg>';
     const doc = new DOMParser().parseFromString(file, "image/svg+xml");
     expect(doc.documentElement.toString()).toBe(file);
+  });
+});
+
+describe("SVG titles with empty comment markers", () => {
+  it.each(["foreignObject", "desc"])("keeps the HTML title inside %s as text", (parent) => {
+    const html = page(`<svg><${parent}><title><!---->x<!----></title></${parent}></svg>`);
+    const title = parseHTML(html).document.querySelector("title")!;
+    expect(title.textContent).toBe("<!---->x<!---->");
+    expect(Array.from(title.childNodes).every((node) => node.nodeType === 3)).toBe(true);
+  });
+
+  it.each(["&lt;!----&gt;", "<![CDATA[<!---->]]>"])("keeps %s as literal text", (source) => {
+    const title = parseHTML(page(`<svg><title>${source}</title></svg>`)).document.querySelector(
+      "title",
+    )!;
+    expect(title.textContent).toBe("<!---->");
+    expect(Array.from(title.childNodes).every((node) => node.nodeType === 3)).toBe(true);
+  });
+
+  it.each(["Close banner", ""])("keeps the label %j and both comment nodes", (label) => {
+    const html = page(`<svg><title><!---->${label}<!----></title><path /></svg>`);
+    for (const doc of [
+      parseHTML(html).document,
+      new DOMParser().parseFromString(html, "text/html"),
+    ]) {
+      const title = doc.querySelector("title")!;
+      expect(title.textContent).toBe(label);
+      expect(title.firstChild?.nodeType).toBe(8);
+      expect(title.lastChild?.nodeType).toBe(8);
+      expect(title.childNodes.length).toBe(label ? 3 : 2);
+      expect(title.nextElementSibling?.localName).toBe("path");
+      expect(parseHTML(doc.toString()).document.querySelector("title")?.textContent).toBe(label);
+    }
+  });
+  it("still refuses a closing tag hidden beside an empty comment", () => {
+    expect(() =>
+      parseHTML(page("<svg><title><!----><!-- </title><img> --></title></svg>")),
+    ).toThrow(READ_UNLIKE_BROWSER);
   });
 });

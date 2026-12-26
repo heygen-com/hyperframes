@@ -2097,7 +2097,7 @@ export async function runCheckPipeline(
     });
 
     const lint = buildLintSection(lintResult);
-    const { hdr, audio } = await inspectProjectMedia(project, dependencies);
+    const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
     if (compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
@@ -2108,6 +2108,7 @@ export async function runCheckPipeline(
         [],
         hdr,
         await audio,
+        videos,
       );
     }
 
@@ -2153,6 +2154,7 @@ export async function runCheckPipeline(
         snapshotFiles,
         hdr,
         await audio,
+        videos,
       );
       outcome = {
         kind: "report",
@@ -2441,6 +2443,7 @@ function buildReport(
   snapshotFiles: string[],
   hdr: CheckReport["hdr"] = { autoPromotion: null, inspection: "available" },
   audioFindings: CheckFinding[] = [],
+  videoFindings: CheckFinding[] = [],
 ): CheckReport {
   const shaping = options.components?.length
     ? { ...options, maxIssues: Number.MAX_SAFE_INTEGER }
@@ -2448,7 +2451,7 @@ function buildReport(
   const layout = shapeLayoutSection(browser.layoutIssues, browser, shaping);
   const shapedMotion = shapeLayoutFindings(browser.motionIssues, shaping);
   const motionFindings: CheckFinding[] = [...shapedMotion.findings, ...extraMotionFindings];
-  const runtime = section(browser.runtimeFindings);
+  const runtime = section([...videoFindings, ...browser.runtimeFindings]);
   const motionSection = section(motionFindings);
   const contrastSection = section(browser.contrastFindings);
   const craftSection = section<CraftFinding>(browser.craft.findings);
@@ -2832,22 +2835,22 @@ async function captureFindingCrops(
 function inspectProjectMedia(
   project: ProjectDir,
   dependencies: CheckDependencies,
-): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   return fromEmptyFolder(() => inspectProjectMediaIn(project, dependencies));
 }
 
 async function inspectProjectMediaIn(
   project: ProjectDir,
   dependencies: CheckDependencies,
-): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   const media = (dependencies.collectMedia ?? collectMedia)(project);
   let hdr: CheckReport["hdr"];
+  const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
   try {
     const found = await media;
-    const promotion = (dependencies.inspectHdrAutoPromotion ?? inspectHdrAutoPromotion)(
-      project,
-      found,
-    );
+    const promotion = dependencies.inspectHdrAutoPromotion
+      ? dependencies.inspectHdrAutoPromotion(project, found)
+      : inspectHdrAutoPromotion(project, found, undefined, inspection);
     const remote = remoteMediaNotInspected(found);
     hdr = {
       autoPromotion: await promotion,
@@ -2860,7 +2863,25 @@ async function inspectProjectMediaIn(
   const audio = media
     .then((found) => (dependencies.inspectAudio ?? inspectAudio)(project, found))
     .catch((error: unknown) => audioCheckFailure(project, error));
-  return { hdr, audio };
+  const videos = inspection.unreadable.map((file) =>
+    findingAtRoot(
+      "video_source_unreadable",
+      "error",
+      `Render cannot read the video file ${file}. Replace it with a complete copy.`,
+      relative(project.dir, project.indexPath),
+    ),
+  );
+  for (const file of inspection.unchecked) {
+    videos.push(
+      findingAtRoot(
+        "video_source_unchecked",
+        "info",
+        `Could not check the video file ${file} with ffprobe.`,
+        relative(project.dir, project.indexPath),
+      ),
+    );
+  }
+  return { hdr, audio, videos };
 }
 
 function collectMedia(project: ProjectDir): Promise<ProjectMedia> {
@@ -2892,6 +2913,5 @@ const DEFAULT_DEPENDENCIES: CheckDependencies = {
   captureFindingCrops,
   captureFindingFrames,
   collectMedia,
-  inspectHdrAutoPromotion,
   inspectAudio,
 };

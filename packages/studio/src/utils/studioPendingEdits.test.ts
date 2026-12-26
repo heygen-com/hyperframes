@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { SearchInput } from "../components/ui/SearchInput";
 import { describe, expect, it, vi } from "vitest";
 import {
   setStudioPendingEditsSettled,
@@ -128,9 +131,91 @@ describe("studio pending edit flush", () => {
 
     await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
 
-    expect(document.activeElement).not.toBe(input);
     expect(persist).toHaveBeenCalledOnce();
     input.remove();
+  });
+
+  // fails without the fix: every save of the film by an agent took the caret out of the search field.
+  it("leaves a field that holds no edit of the film alone", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    host.innerHTML = renderToStaticMarkup(createElement(SearchInput, { "aria-label": "Search" }));
+    const search = host.querySelector("input")!;
+    const blurred = vi.fn();
+    search.addEventListener("blur", blurred);
+    search.focus();
+    await flushStudioPendingEdits();
+    expect([document.activeElement, blurred.mock.calls.length]).toEqual([search, 0]);
+    expect(hasStudioPendingEdits()).toBe(false);
+    host.remove();
+  });
+
+  it("saves a half-typed value and puts the caret back where it was, before the save ends", async () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    let end = () => {};
+    const saved: string[] = [];
+    input.addEventListener("blur", () => {
+      startStudioPendingEdit(() => {
+        saved.push(input.value);
+        return new Promise<void>((resolve) => (end = resolve));
+      });
+    });
+    input.addEventListener("focus", () => input.select());
+    input.focus();
+    input.value = "0.75";
+    input.setSelectionRange(2, 3);
+    const flushing = flushStudioPendingEdits();
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    expect([saved, input.selectionStart, input.selectionEnd]).toEqual([["0.75"], 2, 3]);
+    end();
+    await expect(flushing).resolves.toMatchObject({ status: "clean" });
+    input.remove();
+  });
+
+  // fails without the fix: each further save by an agent wrote the field's old value over the agent's new one.
+  it("saves a field once, and again only after it is touched", async () => {
+    const input = document.body.appendChild(document.createElement("input"));
+    const saves = vi.fn();
+    input.addEventListener("blur", saves);
+    input.focus();
+    await flushStudioPendingEdits();
+    await flushStudioPendingEdits();
+    expect([saves.mock.calls.length, document.activeElement]).toEqual([1, input]);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushStudioPendingEdits();
+    expect(saves).toHaveBeenCalledTimes(2);
+    input.remove();
+  });
+
+  it("gives nothing back before an undo, nor while the page around Studio has the focus", async () => {
+    const input = document.body.appendChild(document.createElement("input"));
+    input.focus();
+    await flushStudioPendingEdits({ onlyCurrent: true });
+    expect(document.activeElement).toBe(document.body);
+    const parent = vi.spyOn(window, "parent", "get").mockReturnValue({} as Window);
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    input.focus();
+    await flushStudioPendingEdits();
+    expect(document.activeElement).toBe(document.body);
+    parent.mockRestore();
+    hasFocus.mockRestore();
+    input.remove();
+  });
+
+  it("gives no focus back to a field that closed, or over one the person went to", async () => {
+    const [input, next] = [document.createElement("input"), document.createElement("input")];
+    document.body.append(input, next);
+    input.addEventListener("blur", () => input.remove(), { once: true });
+    input.focus();
+    await flushStudioPendingEdits();
+    expect(document.activeElement).toBe(document.body);
+    document.body.append(input);
+    input.addEventListener("blur", () => setTimeout(() => next.focus()), { once: true });
+    input.focus();
+    await flushStudioPendingEdits();
+    expect(document.activeElement).toBe(next);
+    input.remove();
+    next.remove();
   });
 
   it.each([

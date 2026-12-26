@@ -131,7 +131,7 @@ describe("TimelineGestureOverlay", () => {
       );
     });
     expect(renderClipContent).toHaveBeenCalledWith(
-      expect.anything(),
+      expect.objectContaining({ id: "hero", start: 2 }),
       expect.anything(),
       expect.objectContaining({ rich: false }),
     );

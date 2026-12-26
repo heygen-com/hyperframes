@@ -54,6 +54,30 @@ const job = createRenderJob({
 });
 ```
 
+## Compile a project
+
+Use `compileProject` to inspect the static HTML, dimensions and media before capture.
+
+```ts
+import { compileProject } from "@hyperframes/producer";
+
+const result = await compileProject("./project", { workDir: "./scratch" });
+console.log(result.width, result.height, result.staticDuration);
+```
+
+Choose a fresh directory under an existing parent for each call. The producer writes
+compiled files and downloads there. Keep the scratch and project directories available
+while using the result. For relative asset paths, the producer’s file server looks in
+`workDir/compiled` first and then in the original project directory.
+Remove the scratch directory after use, including after a failed compile.
+Pass `entryFile` to change the default `index.html`,
+`variables` for composition overrides and `abortSignal` to cancel. This stage skips
+variable declaration checks. Cancellation checkpoints throw the signal’s reason.
+
+This runs the static stage with system font capture disabled and fails on font
+fetch errors. It skips browser probing, frame capture and encoding. Dynamic timing
+may still need resolution. Treat the returned HTML as executable project content.
+
 ## Choose an output
 
 | Format | Best for | Audio |
@@ -209,6 +233,37 @@ metadata does not match that copy and it has to be downloaded.
 These downloads share one 60-second window, which starts with the first of them.
 Anything still pending then fails like an unreachable file, and its tag stays as written.
 Font files and other assets keep their own per-request time limits.
+
+## Seek from a custom capture host
+
+If you already load the HyperFrames runtime in a browser, import the capture
+bridge as a string without bundling the Node.js server.
+
+```ts
+import { HF_BRIDGE_SCRIPT } from "@hyperframes/producer/bridge";
+```
+
+Set `window.__HF_RENDER_CAPTURE_MODE = true` before loading the runtime. Include
+the bridge as an inline script at the end of the composition body. Wait for
+`window.__renderReady` and a positive `window.__hf?.duration`. Stop on timeout or
+if `window.__hfStartupError` is a string, even if the page reports readiness.
+Run this in the page for each frame.
+
+```js
+window.__hf.seek(frameIndex / captureFps, { exact: true });
+await window.__hfWaitForSeekCompletion?.();
+await window.__hf.colorGrading?.waitForActiveLuts?.();
+// Capture the frame here.
+```
+
+`exact` prevents rounding to the composition frame rate when the capture rate
+differs. For motion blur, capture at the composition frame rate because the
+runtime still uses that rate to calculate the shutter interval.
+
+The bridge alone leaves browser clocks and timers running. For content
+driven by `Date.now`, timers or animation frames, use the producer's render
+pipeline to install its virtual clock. Use that pipeline for shader transitions
+as well. Without the virtual clock, they run in preview mode.
 
 ## Build a render service
 

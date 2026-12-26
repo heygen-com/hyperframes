@@ -13,6 +13,7 @@ import {
   EDITING_CONNECT,
   EDITING_PORT,
   DRAFT_CHROME,
+  DUE_COPIES,
   OFF_SCREEN_COPIES,
   EDITING_PROTOCOL_VERSION,
   isPlainRecord,
@@ -258,7 +259,7 @@ const HANDLERS: Handlers = {
   hello: () => ({
     version: EDITING_PROTOCOL_VERSION,
     kinds: [...EDITING_REQUEST_KINDS],
-    accepts: [DRAFT_CHROME, OFF_SCREEN_COPIES],
+    accepts: [DRAFT_CHROME, OFF_SCREEN_COPIES, DUE_COPIES],
   }),
   "runtime-snapshot": () => ({
     playerReady: Boolean(window.__player),

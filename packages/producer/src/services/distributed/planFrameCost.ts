@@ -78,6 +78,7 @@ export async function measurePlanSecondsPerFrame(input: {
     preHeadScripts: [VIRTUAL_TIME_SHIM],
     fps: fpsRatio,
     captureOverrides: input.cfg.captureOverrides,
+    fileNamesInErrors: input.cfg.fileNamesInErrors,
   });
   let session: Awaited<ReturnType<typeof createCaptureSession>> | null = null;
   try {

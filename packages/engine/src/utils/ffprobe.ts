@@ -22,6 +22,7 @@ import {
   withPublicOnlyProxy,
 } from "./urlInput.js";
 import {
+  NotMediaPayloadError,
   PlaylistLeavesFolderError,
   TextArtMediaError,
   playlistLeavesItsFolder,
@@ -29,15 +30,43 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
-import { ifMatchArgs, sourceRefusalWatcher, sourceVersionOf } from "./sourceEtags.js";
+import {
+  DroppedReadWatcher,
+  retryDroppedReads,
+  SourceReadDroppedError,
+} from "./droppedSourceRead.js";
+import {
+  ifMatchArgs,
+  sourceRefusalWatcher,
+  sourceRetryBudget,
+  sourceVersionOf,
+} from "./sourceEtags.js";
 import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
+import {
+  asInterruption,
+  FfprobeInterruptedError,
+  killedFromOutside,
+} from "./ffprobeInterruption.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
+class FfprobeInvalidDataError extends Error {}
+
+// Besides INVALIDDATA, extension-selected demuxers return EINVAL (MP3) or EOF (AAC, Ogg).
+function rejectedInput(stdout: string): boolean {
+  try {
+    return [-1094995529, -22, -541478725].includes(JSON.parse(stdout)?.error?.code);
+  } catch {
+    return false;
+  }
+}
+
 const FFPROBE_DEADLINE_MS = 30_000;
+/** For a linked file once others failed for as long as they may, so many silent ones do not add up. */
+const LAST_TRY_DEADLINE_MS = 1_000;
 export const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
 const ffprobeSlots = createSlotPool(FFPROBE_SLOTS);
 const shareProbe = createSharedProbes();
@@ -108,10 +137,34 @@ export function runFfprobe(
     key,
     (probeSignal) =>
       retrySpawnWhileLocked(getFfprobeBinary(), () =>
-        runFfprobeOnce(filePath, argsWithoutInput, probeSignal, stdoutOptions),
-      ),
+        runFfprobeWhileDropped(filePath, argsWithoutInput, probeSignal, stdoutOptions),
+      ).catch((error: unknown) => {
+        throw asInterruption(error);
+      }),
     signal,
   );
+}
+
+async function runFfprobeWhileDropped(...args: Parameters<typeof runFfprobeOnce>): Promise<string> {
+  const [source, , signal] = args;
+  const retries = sourceRetryBudget([source]);
+  if (!retries) return runFfprobeOnce(...args);
+  if (retries.gaveUpOn.has(source)) {
+    throw new SourceReadDroppedError("[FFmpeg] the linked file could not be read before", 0);
+  }
+  const outcome = await retryDroppedReads(
+    retries,
+    () =>
+      runFfprobeOnce(...args).catch((error: unknown) => {
+        if (error instanceof SourceReadDroppedError) return error;
+        throw error;
+      }),
+    (probe) => (typeof probe === "string" ? undefined : probe.stalledMs),
+    signal,
+  );
+  if (typeof outcome === "string") return outcome;
+  if (retries.spent) retries.gaveUpOn.add(source);
+  throw outcome;
 }
 
 async function runFfprobeOnce(
@@ -217,11 +270,17 @@ async function spawnFfprobe(
       }
     }
   });
+  const noteRefusal = sourceRefusalWatcher([filePath]);
+  const drops = new DroppedReadWatcher();
+  const retries = sourceRetryBudget([filePath]);
   const managed = new ManagedChildProcess(proc, {
     signal,
-    deadlineAtMs: Date.now() + FFPROBE_DEADLINE_MS,
+    deadlineAtMs: Date.now() + (retries?.spent ? LAST_TRY_DEADLINE_MS : FFPROBE_DEADLINE_MS),
     stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
-    onStderr: sourceRefusalWatcher([filePath]),
+    onStderr: (chunk) => {
+      noteRefusal?.(chunk);
+      drops.read(chunk);
+    },
   });
   const outcome = await managed.wait();
   stdout += decoder.end();
@@ -241,12 +300,28 @@ async function spawnFfprobe(
     }
     throw outcome.error ?? new Error(outcome.stderr);
   }
-  if (outcome.reason !== "exit" || outcome.exitCode !== 0) {
+  const succeeded = outcome.reason === "exit" && outcome.exitCode === 0;
+  const stalledMs =
+    outcome.reason === "deadline"
+      ? outcome.durationMs
+      : drops.droppedAfterStall(outcome.stderr, succeeded, outcome.durationMs);
+  if (retries && stalledMs !== undefined) {
+    const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
+    throw new SourceReadDroppedError(
+      `[FFmpeg] ffprobe could not read the linked file: ${diagnostic}`,
+      stalledMs,
+    );
+  }
+  if (killedFromOutside(outcome)) {
+    throw new FfprobeInterruptedError(`it was stopped by ${outcome.signal}`);
+  }
+  if (!succeeded) {
     if (REFUSED_TEXT_ART.test(outcome.stderr)) throw new TextArtMediaError();
     const diagnostic = sanitizeFfprobeDiagnostic(outcome.stderr, filePath);
-    throw new Error(
-      `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`,
-    );
+    const message = `[FFmpeg] ffprobe ${outcome.reason} with code ${outcome.exitCode}: ${diagnostic}`;
+    if (outcome.reason === "exit" && outcome.exitCode === 1 && rejectedInput(stdout))
+      throw new FfprobeInvalidDataError(message);
+    throw new Error(message);
   }
   return stdout;
 }
@@ -621,7 +696,7 @@ function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | u
 /** The ffprobe JSON `probeMediaOutput` works from; a declared URL's stored copy is read in place of probing it. */
 export function readProbeJson(filePath: string, signal?: AbortSignal): Promise<string> {
   const pending = readStoredFacts(filePath);
-  if (!pending) return runFfprobe(filePath, PROBE_JSON_ARGS, signal);
+  if (!pending) return runFfprobe(filePath, [...PROBE_JSON_ARGS, "-show_error"], signal);
   return pending.then((stored) =>
     stored ? JSON.stringify(stored.ffprobe) : runFfprobe(filePath, PROBE_JSON_ARGS, signal),
   );
@@ -757,6 +832,15 @@ async function probeMediaOutput(filePath: string, signal?: AbortSignal): Promise
 }
 
 class StructurallyIncompletePngError extends Error {}
+
+/** A file verdict, as opposed to a probe that could not run or finish. */
+export function isMediaInputRejected(error: unknown): boolean {
+  return (
+    error instanceof FfprobeInvalidDataError ||
+    error instanceof NotMediaPayloadError ||
+    isStructurallyIncompletePngError(error)
+  );
+}
 
 export function isStructurallyIncompletePngError(error: unknown): boolean {
   return error instanceof StructurallyIncompletePngError;

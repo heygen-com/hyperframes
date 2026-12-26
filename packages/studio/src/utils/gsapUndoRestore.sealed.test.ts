@@ -19,6 +19,7 @@ vi.mock("../player/lib/previewChannel", async () => {
 import { applyUndoRestoreToPreview } from "./gsapUndoRestore";
 import { applySoftReload } from "./gsapSoftReload";
 import { SAVED_STATE_DEADLINE_MS } from "./sealedPreviewLedger";
+import { noteHostFileWrite, studioFileRevision, studioWriteHeaders } from "./studioFileVersion";
 import { onPreviewRestoredInPlace } from "../player/sceneSwap";
 import { isPreviewChanging } from "../player/previewReloading";
 
@@ -26,11 +27,15 @@ const page = (body: string) => `<html><body>${body}</body></html>`;
 const box = (left: number) => `<div data-hf-id="box" style="left: ${left}px">t</div>`;
 const script = (text: string) => `<script>gsap.timeline().to("#t", ${text});</script>`;
 
-function undo(previous: string, restored: string) {
+function undo(previous: string, restored: string, version?: number) {
   const reload = vi.fn();
   const iframe = document.createElement("iframe");
   const files = { "index.html": { previous: page(previous), restored: page(restored) } };
-  return { reload, strategy: applyUndoRestoreToPreview(iframe, null, files, 2, reload), iframe };
+  return {
+    reload,
+    strategy: applyUndoRestoreToPreview(iframe, null, files, 2, reload, null, version),
+    iframe,
+  };
 }
 
 const BOX_AT_0 = {
@@ -169,6 +174,26 @@ describe("undo on a sealed preview", () => {
   });
 
   // fails without the fix: a late refusal re-ran the undo's older script over an edit sent meanwhile.
+  it("draws two own Undos in a row in place, each older than the write it counts as", async () => {
+    channel.request.mockResolvedValue({ applied: true });
+    const steps = [
+      [box(90), box(40)],
+      [box(40), box(0)],
+    ].map(([was, is]) => {
+      studioWriteHeaders();
+      const version = studioFileRevision();
+      noteHostFileWrite();
+      return undo(was!, is!, version);
+    });
+    await settled();
+    expect(steps.map(({ strategy }) => strategy)).toEqual(["soft", "soft"]);
+    expect(steps.map(({ reload }) => reload.mock.calls.length)).toEqual([0, 0]);
+    expect(sentToFrame().map(([request]) => request)).toEqual([
+      "restore-attributes",
+      "restore-attributes",
+    ]);
+  });
+
   it("leaves an edit sent while the restore waits, and the playhead it was sent at", async () => {
     let answer: (reply: unknown) => void = () => {};
     channel.request.mockImplementation((_frame, request) =>

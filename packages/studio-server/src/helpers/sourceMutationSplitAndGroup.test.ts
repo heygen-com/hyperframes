@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import {
   removeElementFromHtml,
+  removeElementsFromHtml,
   splitElementInHtml,
   relinkSplitHalvesInHtml,
   unwrapElementsFromHtml,
@@ -557,6 +558,91 @@ describe("relinkSplitHalvesInHtml", () => {
   it("leaves unlinked splits byte-identical", () => {
     const source = '<div><img id="i" data-start="0" data-duration="4"></div>';
     expect(relinkSplitHalvesInHtml(source, ["i"])).toBe(source);
+  });
+});
+
+describe("removeElementFromHtml, rules that name the element by data-hf-id", () => {
+  const page = (css: string, body = "") =>
+    `<!doctype html><html><head><style>${css}</style></head><body><i data-hf-id="hf-a"></i><i data-hf-id="hf-b"></i>${body}</body></html>`;
+  const styleAfter = (html: string) =>
+    /<style>(.*?)<\/style>/s.exec(removeElementFromHtml(html, { hfId: "hf-a" }))?.[1];
+  it.each([
+    [
+      "its own rule",
+      '[data-hf-id="hf-a"]{opacity:1}[data-hf-id="hf-b"]{opacity:0}',
+      '[data-hf-id="hf-b"]{opacity:0}',
+    ],
+    ["a rule for something inside it", "[data-hf-id=hf-a] b{opacity:1}", ""],
+  ])("goes with %s", (_, css, left) => expect(styleAfter(page(css))).toBe(left));
+  it.each([
+    '[data-hf-id="hf-a"],[data-hf-id="hf-b"]{opacity:1}',
+    'i:not([data-hf-id="hf-a"]){opacity:1}',
+    'i:NOT([data-hf-id="hf-a"]){opacity:1}',
+    ':is([data-hf-id="hf-a"],.keep){opacity:1}',
+    '[data-hf-id="hf-a"]/*,*/,.keep{opacity:1}',
+    ":is(.hf-a, !){opacity:1}",
+    ':where([data-hf-id="hf-a"],.keep){opacity:1}',
+    'body:has([data-hf-id="hf-a"],.keep){opacity:1}',
+    '[data-hf-id="hf-a" i]{opacity:1}',
+    '[data-hf-id^="hf-a"]{opacity:1}',
+    '[title="hf-a"]{opacity:1}',
+  ])("leaves %s, which styles others too", (css) => expect(styleAfter(page(css))).toBe(css));
+  it("goes with the elements inside it, cut again and again", () => {
+    let html =
+      '<!doctype html><html><head><style>#title{color:red}[data-hf-id="hf-kid"]{opacity:1}</style></head><body><div data-composition-id="m">' +
+      '<div id="a" data-hf-id="hf-a" data-start="0" data-duration="60"><h1 id="title" data-hf-id="hf-kid">x</h1></div></div></body></html>';
+    for (let i = 0; i < 3; i++) {
+      const tail = splitElementInHtml(html, { id: "a" }, 20 + i, `a-${i + 2}`);
+      const middle = splitElementInHtml(tail.html, { id: "a" }, 10 + i, "a-cut");
+      html = removeElementFromHtml(middle.html, { id: "a-cut" });
+    }
+    const [body, css] = [
+      html.replace(/<style>.*<\/style>/s, ""),
+      /<style>(.*)<\/style>/s.exec(html)![1]!,
+    ];
+    const named = [...css.matchAll(/#([\w-]+)|data-hf-id="([\w-]+)"/g)].map((m) => m[1] ?? m[2]!);
+    expect(named.length).toBeGreaterThan(3);
+    for (const name of named) expect(body).toContain(`"${name}"`);
+  });
+  it("goes with a rule for several elements when one delete takes them all", () => {
+    const css = '[data-hf-id="hf-a"],[data-hf-id="hf-b"]{opacity:1}';
+    const left = removeElementsFromHtml(page(css), [{ hfId: "hf-a" }, { hfId: "hf-b" }]);
+    expect(left).toContain("<style></style>");
+  });
+  it.each([
+    ["a nested rule that reaches others", ":is(&,.keep){color:red}", '<b class="keep">x</b>'],
+    ["a nested layer, which sets the order of layers", "@layer x{color:red}", ""],
+    ["an id that differs only in its case", "color:red", '<b id="A">x</b>'],
+  ])("leaves %s", (_why, body, other) => {
+    const html = `<html><body><style>#a{${body}}</style><i id="a">x</i>${other}</body></html>`;
+    expect(removeElementsFromHtml(html, [{ id: "a" }])).toContain("#a{");
+  });
+
+  it("goes from a style sheet inside a template", () => {
+    const html = `<template><style>[data-hf-id=hf-a]{color:red}.b{color:blue}</style><i data-hf-id="hf-a">x</i><b class="b">y</b></template>`;
+    const after = removeElementsFromHtml(html, [{ hfId: "hf-a" }]);
+    expect(after).not.toContain("hf-a");
+    expect(after).toContain(".b{color:blue}");
+  });
+
+  it("goes from an element that holds very many", () => {
+    const html = `<style>#a{color:red}</style><div id="a">${"<i></i>".repeat(130_000)}</div><b>keep</b>`;
+    const after = removeElementsFromHtml(html, [{ id: "a" }]);
+    expect(after).toContain("keep");
+    expect(after).not.toContain("#a");
+  });
+
+  it("takes the elements that were meant when several are named by their place", () => {
+    const html = `<i>one</i><i>two</i><i>three</i>`;
+    const targets = [0, 1].map((selectorIndex) => ({ selector: "i", selectorIndex }));
+    const after = removeElementsFromHtml(html, targets);
+    expect(after).toContain("three");
+    expect(after).not.toMatch(/one|two/);
+  });
+
+  it("leaves a rule that a second element of the same name still has", () => {
+    const css = '[data-hf-id="hf-a"]{opacity:1}';
+    expect(styleAfter(page(css, '<b data-hf-id="hf-a"></b>'))).toBe(css);
   });
 });
 

@@ -25,6 +25,12 @@
       "types": "./dist/appOwnedPaths.d.mts",
       "environments": ["bun", "node"]
     },
+    "./compositionDependencies.mjs": {
+      "source": "./src/compositionDependencies.mjs",
+      "runtime": "./src/compositionDependencies.mjs",
+      "types": "./dist/compositionDependencies.d.mts",
+      "environments": ["bun", "node"]
+    },
     "./grantRefusal.mjs": {
       "source": "./src/grantRefusal.mjs",
       "runtime": "./src/grantRefusal.mjs",

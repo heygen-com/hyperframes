@@ -37,6 +37,7 @@ import {
   safeContentDocument,
   declaredDurationSeconds,
   sanitizeDurationSeconds,
+  resumesRunningPlay,
   seekAdapterToRestorePoint,
   syncAdapterDuration,
   type RuntimeTimelineMessage,
@@ -61,7 +62,7 @@ export interface UseTimelineSyncCallbacksParams {
   setDuration: (v: number) => void;
   setCurrentTime: (v: number) => void;
   requestTimelineReady: (doc: Document | null) => void;
-  setIsPlaying: (v: boolean) => void;
+  shuttleDirectionRef?: React.RefObject<"forward" | "backward" | null>;
   attachIframeShortcutListeners: () => void;
   applyPreviewAudioState: () => void;
   /**
@@ -200,7 +201,7 @@ export function useTimelineSyncCallbacks({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
-  setIsPlaying,
+  shuttleDirectionRef,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onAdapterReady = revealAndCommit,
@@ -347,9 +348,13 @@ export function useTimelineSyncCallbacks({
       const adapter = getAdapter();
       if (!adapter || adapter.getDuration() <= 0) return false;
 
+      const forward = shuttleDirectionRef?.current === "forward" && !isRefreshingRef.current;
+      const started = forward && resumesRunningPlay(pendingSeekRef);
       adapter.pause();
       const startTime = seekAdapterToRestorePoint(adapter, pendingSeekRef, iframeRef.current);
       const commit = () => {
+        const { playWhenReady } = usePlayerStore.getState();
+        usePlayerStore.setState({ isPlaying: false, playWhenReady: false });
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
@@ -359,14 +364,12 @@ export function useTimelineSyncCallbacks({
           readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
         );
         setCurrentTime(startTime);
-        if (!isRefreshingRef.current) {
-          // Enables Play from actual play-readiness, not just a known duration —
-          // a click before this resolves used to start the timeline with media,
-          // images or fonts still loading and never recover.
+        usePlayerStore.setState({ playWhenReady: started || playWhenReady });
+        if (!isRefreshingRef.current || !usePlayerStore.getState().timelineReady) {
+          // Enables Play from actual play-readiness, not just a known duration, and starts a Play already asked for.
           requestTimelineReady(safeContentDocument(iframeRef.current));
         }
         isRefreshingRef.current = false;
-        setIsPlaying(false);
 
         hydrateTimelineFromPreview({
           iframe: iframeRef.current,
@@ -387,7 +390,7 @@ export function useTimelineSyncCallbacks({
       setDuration,
       setCurrentTime,
       requestTimelineReady,
-      setIsPlaying,
+      shuttleDirectionRef,
       processTimelineMessage,
       readSealedTimeline,
       enrichMissingCompositions,

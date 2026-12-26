@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { mediaIdPathSegment } from "@hyperframes/engine";
+import { mediaIdPathSegment, ownerFilesOf } from "@hyperframes/engine";
 import { planFileSha256, recomputePlanHashFromPlanDir } from "../render/stages/freezePlan.js";
 import { canonicalJsonStringify, sha256Hex } from "../render/stages/planHash.js";
 import { chunkAudioSlicePath } from "./chunkAudio.js";
@@ -1355,5 +1355,50 @@ describe("Plan v2 hash schema", () => {
     const manifest = readPlanV2Manifest(result.planDir);
     expect(manifest.artifacts.some((artifact) => artifact.sha256 === result.planHash)).toBe(false);
     expect(sha256Hex(readFileSync(result.manifestPath))).not.toBe(result.planHash);
+  });
+});
+
+describe("the owner's files when a file of a materialized plan is edited in place", () => {
+  const chunk = { role: "chunk", chunkIndex: 0 } as const;
+  // fails without the fix: ownerFilesOf had the plan's own copy for the first three.
+  it.each([
+    ["video-frames/hero/frame_00001.jpg", chunk, []],
+    ["audio.aac", { role: "assembler" }, []],
+    ["audio.m4a", { role: "assembler" }, []],
+    ["compiled/_remote_media/hero.mp4", chunk, []],
+    ["compiled/clips/hero.mp4", chunk, ["clips/hero.mp4"]],
+    ["compiled/video-frames/hero.jpg", chunk, ["video-frames/hero.jpg"]],
+  ] as const)("%s", (path, target, owned) => {
+    const root = tempPath("hf-v2-owner-");
+    const v1Dir = createV1Plan(root, { audio: true, video: true });
+    if (path === "audio.aac") fs.renameSync(join(v1Dir, "audio.m4a"), join(v1Dir, path));
+    if (path.startsWith("compiled/")) {
+      mkdirSync(dirname(join(v1Dir, path)), { recursive: true });
+      writeFileSync(join(v1Dir, path), "a clip");
+    }
+    refreshV1PlanHash(v1Dir);
+    createPlanV2FromExecutionPlan(v1Dir, join(root, "v2"));
+    materializePlanV2Target(join(root, "v2"), target, join(root, "target"));
+    const { linkedMedia } = readValidatedPlanV2Materialization(join(root, "target"), target)!;
+
+    writeFileSync(join(root, "target", path), "other bytes, of another length");
+    const error = linkedMedia.changeError();
+    expect(error?.message).toBe(
+      `source file changed during the render: ${path.replace("compiled/", "")}`,
+    );
+    expect(ownerFilesOf(error)).toEqual([...owned]);
+  });
+
+  it("names only the project's file when a copy the plan made changed too", () => {
+    const root = tempPath("hf-v2-owner-both-");
+    const v1Dir = createV1Plan(root, { video: true });
+    writeFileSync(join(v1Dir, "compiled/hero.mp4"), "a clip");
+    refreshV1PlanHash(v1Dir);
+    createPlanV2FromExecutionPlan(v1Dir, join(root, "v2"));
+    materializePlanV2Target(join(root, "v2"), chunk, join(root, "chunk"));
+    const { linkedMedia } = readValidatedPlanV2Materialization(join(root, "chunk"), chunk)!;
+    for (const path of ["video-frames/hero/frame_00001.jpg", "compiled/hero.mp4"])
+      writeFileSync(join(root, "chunk", path), "other bytes, of another length");
+    expect(ownerFilesOf(linkedMedia.changeError())).toEqual(["hero.mp4"]);
   });
 });

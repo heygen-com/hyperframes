@@ -22,6 +22,7 @@ import { createPreviewQualitySlice, type PreviewQualitySlice } from "./previewQu
 import { createTimelineFocusRequest, type TimelineFocusRequest } from "./timelineFocusState";
 import { createThumbnailSlice, type ThumbnailSlice } from "./thumbnailSlice";
 import { createPlaybackReadinessSlice } from "./readinessSlice";
+export { canPlay } from "./readinessSlice";
 import { createRangeSelectionSlice, type RangeSelectionSlice } from "./rangeSelectionSlice";
 import { createTimelineResetState } from "./timelineResetState";
 import { patchElements, queueElementPatch } from "./elementPatchQueue";
@@ -420,8 +421,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   setSubCompositionHostState: (state) => set({ subCompositionHostState: state }),
 
   setIsPlaying: (playing) => {
-    if (get().isPlaying === playing) return;
-    set({ isPlaying: playing });
+    if (get().isPlaying === playing && !get().playWhenReady) return;
+    set({ isPlaying: playing, playWhenReady: false });
   },
   setPlaybackRate: (rate) => {
     writeStudioUiPreferences({ playbackRate: rate });

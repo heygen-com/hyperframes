@@ -658,30 +658,45 @@ describe("loadCompositions external hosts", () => {
     expect(injectedScripts[0].textContent).toContain("console.log");
   });
 
-  it("mounts the content, then runs its scripts only once web fonts are ready", async () => {
-    const host = document.createElement("div");
-    host.setAttribute("data-composition-src", "https://example.com/comp.html");
-    document.body.appendChild(host);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        `<html><body><div data-composition-id="comp"><p>Text</p><script>void 0</script></div></body></html>`,
-        {
-          status: 200,
-        },
-      ),
-    );
-    let fontsLoaded = () => {};
-    const ready = new Promise<void>((resolve) => (fontsLoaded = resolve));
-    Object.defineProperty(document, "fonts", { configurable: true, value: { ready } });
-    const injectedScripts: HTMLScriptElement[] = [];
+  it.each([
+    ["Chrome", "Chrome/156.0.0.0 AppleWebKit/537.36", "void 0"],
+    [
+      "Safari, whose scripts wait for them",
+      "iPhone AppleWebKit/605.1.15",
+      "document.fonts.ready.then(() => {})",
+    ],
+  ])(
+    "in %s mounts the content, then runs its scripts only once web fonts are ready",
+    async (_, agent, script) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+      const host = document.createElement("div");
+      host.setAttribute("data-composition-src", "https://example.com/comp.html");
+      document.body.appendChild(host);
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(
+          `<html><body><div data-composition-id="comp"><p>Text</p><script>${script}</script></div></body></html>`,
+          {
+            status: 200,
+          },
+        ),
+      );
+      let fontsLoaded = () => {};
+      const ready = new Promise<void>((resolve) => (fontsLoaded = resolve));
+      Object.defineProperty(document, "fonts", {
+        configurable: true,
+        value: Object.assign([], { ready }),
+      });
+      const injectedScripts: HTMLScriptElement[] = [];
 
-    const loading = loadCompositions({ ...createLoaderParams(), injectedScripts });
-    await vi.waitFor(() => expect(host.textContent).toContain("Text"));
-    expect(injectedScripts).toHaveLength(0);
-    fontsLoaded();
-    await loading;
-    expect(injectedScripts).toHaveLength(1);
-  });
+      const loading = loadCompositions({ ...createLoaderParams(), injectedScripts });
+      await vi.waitFor(() => expect(host.textContent).toContain("Text"));
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(injectedScripts).toHaveLength(0);
+      fontsLoaded();
+      await loading;
+      expect(injectedScripts).toHaveLength(1);
+    },
+  );
 
   it("scopes injected styles and document selectors to the mounted composition root", async () => {
     const otherRoot = document.createElement("div");

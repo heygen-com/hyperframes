@@ -11,6 +11,7 @@ import {
   isAbsolute as nodeIsAbsolute,
 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shownFile, withOwnerPaths } from "@hyperframes/engine";
 import { isPrivateFileUnder, isSafePath, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import {
   type LeftOutReason,
@@ -76,6 +77,17 @@ export function isPathInside(
   return rel !== "" && !LEADING_PARENT_SEGMENT_RE.test(rel) && !isPathAbsolute(rel);
 }
 
+/** `error` with `paths` as the owner's files, those of them that are files of the project. */
+export function withProjectFile<E extends Error>(
+  error: E,
+  projectDir: string,
+  ...paths: string[]
+): E {
+  const inside = paths.filter((path) => isPathInside(path, projectDir));
+  const files = inside.map((path) => nodeRelative(projectDir, path).split(sep).join("/"));
+  return withOwnerPaths(error, files.filter(Boolean));
+}
+
 /** True when `assetRoot` is set and `path`, symlinks resolved, leaves it. */
 export function escapesAssetRoot(path: string, assetRoot: string | undefined): boolean {
   return assetRoot !== undefined && !isSafePath(assetRoot, path);
@@ -94,7 +106,7 @@ export function outsideAssetRefusal(
 }
 
 export const leftOutOfRender = (file: string, reference: string, reason: LeftOutReason): string =>
-  leftOutWarning(file, reference, reason, "render");
+  leftOutWarning(file, shownFile(reference), reason, "render");
 
 /** True, after a warning, when a trusted local render must not serve or copy `path`, a project file that leads outside. */
 export function refusesOutsideLink(
@@ -106,7 +118,7 @@ export function refusesOutsideLink(
   const refusal = outsideAssetRefusal(projectDir, path, policy);
   if (!refusal) return false;
   const file = nodeRelative(projectDir, path).split(sep).join("/");
-  warn(leftOutOfRender(file, realFilePath(path), refusal));
+  warn(leftOutOfRender(shownFile(file), realFilePath(path), refusal));
   return true;
 }
 

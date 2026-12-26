@@ -132,6 +132,7 @@ export const ClipContextMenu = memo(function ClipContextMenu({
     <div
       ref={menuRef}
       role="menu"
+      data-timeline-controls
       aria-label="Clip actions"
       className={`${menuClasses.panel} fixed z-200 min-w-[180px]`}
       style={{ left, top }}

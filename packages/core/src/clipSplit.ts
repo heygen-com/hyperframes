@@ -289,43 +289,277 @@ function withoutNot(selector: string): string {
   return out;
 }
 
-const namesAny = (selector: string, ids: ReadonlySet<string>) =>
-  selectorIdTokens(withoutNot(selector)).some((id) => ids.has(id));
+interface CopyNames {
+  ids: ReadonlyMap<string, string>;
+  hfIds: ReadonlyMap<string, string>;
+}
+
+function hfIdOf(predicate: string): string | null {
+  const attr = parseAttributeSelector(predicate);
+  return attr?.name === "data-hf-id" && attr.operator === "=" ? attr.value : null;
+}
+
+const namingTest = (ids: Iterable<string>, hfIds: Iterable<string>) => {
+  const [idSet, hfIdSet] = [new Set(ids), new Set(hfIds)];
+  return (selector: string): boolean => {
+    const naming = withoutNot(selector);
+    let named = selectorIdTokens(naming).some((id) => idSet.has(id));
+    replaceSelectorAttributeTokens(naming, (predicate) => {
+      named ||= hfIdSet.has(hfIdOf(predicate) ?? "");
+      return predicate;
+    });
+    return named;
+  };
+};
+
+const copyRenamer = ({ ids, hfIds }: CopyNames) => {
+  const rename = idRenamer(ids);
+  return (selector: string) =>
+    replaceSelectorAttributeTokens(rename(selector), (predicate) => {
+      const to = hfIds.get(hfIdOf(predicate) ?? "");
+      return to ? `[data-hf-id="${escapeCssAttributeValue(to)}"]` : predicate;
+    });
+};
+
+interface RightHalf {
+  copy: Element;
+  timed: Element;
+  /** Seconds into the uncut clip. */
+  startsAt: number;
+}
+
+const CSS_TIME = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?m?s$/i;
+const CSS_TIME_MATH = /^(?:calc|min|max|clamp)\(.*\dm?s\b/i;
+
+const CSS_WIDE = /^(?:inherit|unset|revert|revert-layer)$/i;
+
+function earlierBy(seconds: number, delay: string): string {
+  if (CSS_WIDE.test(delay)) return delay;
+  if (/^initial$/i.test(delay)) return `${-seconds}s`;
+  if (!CSS_TIME.test(delay)) return `calc(${delay} - ${seconds}s)`;
+  const own = Number.parseFloat(delay) / (/ms$/i.test(delay) ? 1000 : 1);
+  return `${roundMs(own - seconds)}s`;
+}
+
+/** The delay of each animation in a shorthand (its second time), or null when a `var()` may be one of its times. */
+function shorthandDelays(value: string): string[] | null {
+  if (CSS_WIDE.test(value)) return null;
+  const delays = postcss.list.comma(value).map((animation) => {
+    const parts = postcss.list.space(animation);
+    const times = parts.filter((part) => CSS_TIME.test(part) || CSS_TIME_MATH.test(part));
+    return times[1] ?? (animation.includes("var(") ? null : "0s");
+  });
+  return delays.every((delay) => delay !== null) ? delays : null;
+}
+
+/** The rule's animations play on from `startsAt`, where the cut is, not from their start. */
+function playOnFrom(rule: postcss.Rule, startsAt: number): void {
+  const declared = rule.nodes.filter((node) => node.type === "decl");
+  const isDelay = (decl: postcss.Declaration) => decl.prop.toLowerCase() === "animation-delay";
+  const earlier = (delays: string[]) =>
+    delays.map((delay) => earlierBy(startsAt, delay)).join(", ");
+  for (const [index, decl] of declared.entries()) {
+    if (isDelay(decl)) decl.value = earlier(postcss.list.comma(decl.value));
+    if (decl.prop.toLowerCase() !== "animation") continue;
+    const later = declared.slice(index + 1).filter(isDelay);
+    if (later.some((delay) => delay.important || !decl.important)) continue;
+    const delays = shorthandDelays(decl.value);
+    if (delays) decl.after(decl.clone({ prop: "animation-delay", value: earlier(delays) }));
+  }
+}
+
+/** The parts of the right half a selector styles. */
+function partsOf({ copy }: RightHalf, selector: string): Element[] {
+  try {
+    return [copy, ...copy.querySelectorAll("*")].filter((el) => el.matches(selector));
+  } catch {
+    return [];
+  }
+}
+
+/** Those parts, none when one of them runs on a start of its own. */
+function partsOnClockOf(right: RightHalf, selector: string): Element[] {
+  const parts = partsOf(right, selector);
+  return parts.every((el) => el.closest("[data-start]") === right.timed) ? parts : [];
+}
+
+const declares = (rule: postcss.Rule, prop: string) =>
+  rule.nodes.some((node) => node.type === "decl" && node.prop.toLowerCase() === prop);
+
+const animates = (rule: postcss.Rule) =>
+  rule.nodes.some(
+    (node) =>
+      node.type === "decl" &&
+      /^animation(?:-name)?$/i.test(node.prop) &&
+      !/^(?:none|initial)$/i.test(node.value),
+  );
+
+const onlyInReducedMotion = ({ parent }: postcss.Rule) =>
+  parent?.type === "atrule" &&
+  !/\bnot\b/i.test((parent as postcss.AtRule).params) &&
+  /prefers-reduced-motion(?!\s*:\s*no-preference)/.test((parent as postcss.AtRule).params);
+
+/** Whether the rule both animates and says when, so that its copy can play on. */
+function timesItsAnimation(rule: postcss.Rule): boolean {
+  if (!animates(rule)) return false;
+  if (declares(rule, "animation-delay")) return true;
+  return rule.nodes.some(
+    (node) =>
+      node.type === "decl" &&
+      node.prop.toLowerCase() === "animation" &&
+      shorthandDelays(node.value) !== null,
+  );
+}
+
+interface CopiedRule {
+  rule: postcss.Rule;
+  selectors: string[];
+}
+
+/** The parts whose animation a copied rule plays on, and those whose animation starts again at the cut. */
+interface AnimatedParts {
+  playingOn: ReadonlySet<Element>;
+  restarting: ReadonlySet<Element>;
+  plays: (rule: postcss.Rule, selector: string) => boolean;
+}
+
+/** Whether a copied rule's delay moves for the parts this selector styles. */
+function moves(
+  rule: postcss.Rule,
+  selector: string,
+  right: RightHalf,
+  { playingOn, restarting, plays }: AnimatedParts,
+): boolean {
+  if (timesItsAnimation(rule)) return plays(rule, selector);
+  if (!declares(rule, "animation-delay")) return false;
+  const parts = partsOnClockOf(right, selector);
+  return (
+    parts.some((part) => playingOn.has(part)) &&
+    !parts.some((part) => restarting.has(part) && !playingOn.has(part))
+  );
+}
+
+function rulesForCopy(
+  { rule, selectors }: CopiedRule,
+  right: RightHalf,
+  parts: AnimatedParts,
+): postcss.Rule[] {
+  const playing = selectors.filter((sel) => moves(rule, sel, right, parts));
+  const others = selectors.filter((sel) => !playing.includes(sel));
+  const copies = [others, playing].filter((sels) => sels.length > 0);
+  return copies.map((sels) => {
+    const copied = rule.clone({ selectors: sels });
+    if (sels === playing) playOnFrom(copied, right.startsAt);
+    return copied;
+  });
+}
+
+const INLINE_ANIMATION = "[style*='animation' i]";
+
+function animatedParts(
+  right: RightHalf,
+  animating: CopiedRule[],
+  plays: AnimatedParts["plays"],
+): AnimatedParts {
+  const all = animating.flatMap(({ rule, selectors }) =>
+    selectors.map((sel) => ({ parts: partsOf(right, sel), plays: plays(rule, sel) })),
+  );
+  const inline = partsOf(right, INLINE_ANIMATION);
+  return {
+    plays,
+    playingOn: new Set(all.flatMap((one) => (one.plays ? one.parts : []))),
+    restarting: new Set([...inline, ...all.flatMap((one) => (one.plays ? [] : one.parts))]),
+  };
+}
+
+function parsedCss(css: string): postcss.Root | null {
+  try {
+    return parseCss(css);
+  } catch {
+    return null;
+  }
+}
+
+/** The style blocks of the page and its templates, except those the copy brought along. */
+function stylesOutside(document: Document, copy: Element): Element[] {
+  const styles: Element[] = [];
+  walkCompositionDescendants(document, (node) => {
+    if (node.tagName.toLowerCase() === "style" && !copy.contains(node)) styles.push(node);
+  });
+  return styles;
+}
+
+/** A delay left as written keeps its parts from playing on, which can leave another one as written too. */
+function settledParts(
+  right: RightHalf,
+  animating: CopiedRule[],
+  delaying: CopiedRule[],
+  ownDelay: Set<Element>,
+  plays: AnimatedParts["plays"],
+): AnimatedParts {
+  const parts = animatedParts(right, animating, plays);
+  const known = ownDelay.size;
+  for (const { rule, selectors } of delaying)
+    for (const sel of selectors.filter((each) => !moves(rule, each, right, parts)))
+      for (const part of partsOf(right, sel)) ownDelay.add(part);
+  return ownDelay.size > known ? settledParts(right, animating, delaying, ownDelay, plays) : parts;
+}
 
 /** Rules left for a new id by an earlier piece go; then each rule naming a renamed id gets a copy right after it (in
- * the same @media) for just the selectors naming it. */
-function copyIdRules(
+ * the same @media) for just the selectors naming it, its animations playing on from the cut. */
+function copyRules(
   document: Document,
-  ids: ReadonlyMap<string, string>,
+  names: CopyNames,
+  right: RightHalf,
   rewritten: SplitDone["rewritten"],
 ) {
-  const rename = idRenamer(ids);
-  const oldIds = new Set(ids.keys());
-  const newIds = new Set(ids.values());
-  for (const styleEl of document.querySelectorAll("style")) {
-    const css = styleEl.textContent ?? "";
-    if (![...oldIds, ...newIds].some((id) => css.includes(id))) continue;
-    let root: postcss.Root;
-    try {
-      root = parseCss(css);
-    } catch {
-      continue;
-    }
+  const rename = copyRenamer(names);
+  const namesCopy = namingTest(names.ids.values(), names.hfIds.values());
+  const namesClip = namingTest(names.ids.keys(), names.hfIds.keys());
+  const named = [...names.ids, ...names.hfIds].flat();
+  const animating: CopiedRule[] = [];
+  const staying = [INLINE_ANIMATION];
+  const sheets = stylesOutside(document, right.copy).flatMap((element) => {
+    const before = element.textContent ?? "";
+    const root =
+      before.includes("animation") || named.some((id) => before.includes(id))
+        ? parsedCss(before)
+        : null;
     const stale: postcss.Rule[] = [];
-    const originals: postcss.Rule[] = [];
-    root.walkRules((rule) => {
-      if (rule.selectors.length > 0 && rule.selectors.every((sel) => namesAny(sel, newIds)))
+    const copied: CopiedRule[] = [];
+    root?.walkRules((rule) => {
+      const naming = rule.selectors.filter(namesClip);
+      if (rule.selectors.length > 0 && rule.selectors.every(namesCopy)) {
         stale.push(rule);
-      else if (rule.selectors.some((sel) => namesAny(sel, oldIds))) originals.push(rule);
+        return;
+      }
+      if (naming.length > 0) copied.push({ rule, selectors: naming.map(rename) });
+      if (animates(rule)) animating.push({ rule, selectors: rule.selectors.map(rename) });
+      if (declares(rule, "animation-delay") && !onlyInReducedMotion(rule))
+        staying.push(...rule.selectors.filter((sel) => !namesClip(sel)));
     });
-    if (stale.length === 0 && originals.length === 0) continue;
+    return root && stale.length + copied.length > 0
+      ? [{ element, before, root, stale, copied }]
+      : [];
+  });
+  const timed = new Set(
+    sheets.flatMap(({ copied }) => copied.map(({ rule }) => rule).filter(timesItsAnimation)),
+  );
+  const ownDelay = new Set(staying.flatMap((sel) => partsOf(right, sel)));
+  const plays = (rule: postcss.Rule, sel: string) => {
+    const on = timed.has(rule) && namesCopy(sel) ? partsOnClockOf(right, sel) : [];
+    return on.length > 0 && !on.some((part) => ownDelay.has(part));
+  };
+  const delaying = sheets.flatMap(({ copied }) =>
+    copied.filter(({ rule }) => declares(rule, "animation-delay") && !animates(rule)),
+  );
+  const settled = delaying.filter(({ rule }) => !onlyInReducedMotion(rule));
+  const parts = settledParts(right, animating, settled, ownDelay, plays);
+  for (const { element, before, root, stale, copied } of sheets) {
     for (const rule of stale) rule.remove();
-    for (const rule of originals) {
-      const naming = rule.selectors.filter((sel) => namesAny(sel, oldIds));
-      rule.after(rule.clone({ selectors: naming.map(rename) }));
-    }
-    rewritten.push({ element: styleEl, before: css });
-    styleEl.textContent = root.toString();
+    for (const one of copied) one.rule.after(rulesForCopy(one, right, parts));
+    rewritten.push({ element, before });
+    element.textContent = root.toString();
   }
 }
 
@@ -568,22 +802,21 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
   });
 }
 
-/** A tween's selector on the right half: the same selector naming the copy's ids and data-hf-ids, else null. */
-function rightHalfSelectorFor(ids: ReadonlyMap<string, string>, pairs: Array<[Element, Element]>) {
-  const hfIds = new Map<string, string>();
+function hfIdNames(pairs: Array<[Element, Element]>): Map<string, string> {
+  const names = new Map<string, string>();
   for (const [node, twin] of pairs) {
     const from = node.getAttribute("data-hf-id");
     const to = twin.getAttribute("data-hf-id");
-    if (from && to) hfIds.set(from, to);
+    if (from && to) names.set(from, to);
   }
-  const rename = idRenamer(ids);
+  return names;
+}
+
+/** A tween's selector on the right half: the same selector naming the copy's ids and data-hf-ids, else null. */
+function rightHalfSelectorFor(names: CopyNames) {
+  const rename = copyRenamer(names);
   return (selector: string): string | null => {
-    const next = replaceSelectorAttributeTokens(rename(selector), (predicate) => {
-      const attr = parseAttributeSelector(predicate);
-      const to =
-        attr?.name === "data-hf-id" && attr.operator === "=" ? hfIds.get(attr.value) : undefined;
-      return to ? `[data-hf-id="${escapeCssAttributeValue(to)}"]` : predicate;
-    });
+    const next = rename(selector);
     return next === selector ? null : next;
   };
 }
@@ -614,6 +847,12 @@ function splitTweens(
   return split.skippedSelectors;
 }
 
+function idScopeOf(el: Element): Element {
+  let outer = el;
+  while (outer.parentElement) outer = outer.parentElement;
+  return el.closest("body") ?? el.closest("template") ?? outer;
+}
+
 /** Cuts `plan.el` in two: it keeps the left half, a copy after it plays the right half. Every id in the copy is
  * new, and its rules, its tweens and an inline composition's timeline follow it. */
 export function applySplit(
@@ -632,11 +871,14 @@ export function applySplit(
   const composition = renameCopiedComposition(document, el, copy);
   for (const script of copy.querySelectorAll("script"))
     script.textContent = retargetCopiedScript(script.textContent ?? "", ids, composition);
-  retime(plan, plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy);
-  if (ids.size > 0) copyIdRules(document, ids, rewritten);
+  const timed = plan.timedMediaSelector ? copy.querySelector(plan.timedMediaSelector)! : copy;
+  retime(plan, timed);
   el.after(copy);
-  if (document.body) assignHfIds(document.body);
-  const rightHalf = rightHalfSelectorFor(ids, pairs);
+  assignHfIds(idScopeOf(el), document);
+  const names = { ids, hfIds: hfIdNames(pairs) };
+  const startsAt = roundMs(plan.splitTime - plan.start);
+  copyRules(document, names, { copy, timed, startsAt }, rewritten);
+  const rightHalf = rightHalfSelectorFor(names);
   const skippedSelectors = splitTweens(document, plan, { originalId, newId }, rightHalf, rewritten);
   return { rightHalf: copy, newId, originalId, rewritten, skippedSelectors };
 }

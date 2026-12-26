@@ -1,3 +1,4 @@
+import { noteHostFileWrite, studioFileRevision } from "../utils/studioFileVersion";
 import { useCallback, useRef, useState } from "react";
 import { useMountEffect } from "./useMountEffect";
 import {
@@ -30,6 +31,7 @@ import {
   type RestoreFiles,
 } from "../utils/gsapUndoRestore";
 import { settleNestedReads } from "../utils/gsapSoftReload";
+import { removeUndoneClips } from "./removeUndoneClips";
 import { readProjectFileContent } from "../utils/studioFileHistory";
 import { usePlayerStore } from "../player";
 import {
@@ -227,9 +229,13 @@ export function usePreviewPersistence({
 
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
-      // Prefer an in-place soft reload for a soft-reloadable restore (the change
-      // is confined to the active comp's element attributes / inline-style and/or
-      // its GSAP script) — a full iframe remount blanks the frame black and
+      // Else a page that was already loading would still land, with what the step took out.
+      const revision = restore.revision ?? studioFileRevision();
+      if (restore.files) noteHostFileWrite();
+      if (!heldPreviewDoc())
+        removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
+      // Prefer an in-place soft reload when only the active comp's element attributes,
+      // inline style or GSAP script changed: a full iframe remount blanks the frame and
       // re-flashes the WebGL context. applyUndoRestoreToPreview syncs the reverted
       // attributes onto the live DOM and re-runs the timeline at the SAME playhead,
       // falling back to reloadPreview for anything structural (split/delete undo),
@@ -258,7 +264,7 @@ export function usePreviewPersistence({
         usePlayerStore.getState().currentTime,
         reloadPreview,
         nestedFiles,
-        restore.revision,
+        revision,
       );
       if (strategy === "full") return;
       // A soft restore patched the reverted attributes onto the live preview, but the

@@ -46,11 +46,13 @@ import {
   type ToneMapFrameColour,
   hdrToSdrToneMapFilter,
   parseFirstFrameColour,
+  readsConstantLuminanceAsMislabelled,
   readsKeyframeTransfers,
   terminalText,
 } from "@hyperframes/core";
 import { resolveReferencedStart, type RefResolverEl } from "./referenceResolver.js";
 import { isKnownInactiveTimelineWindow } from "./mediaTimelineWindow.js";
+import { FfprobeInterruptedError } from "../utils/ffprobeInterruption.js";
 import {
   extractFinalVideoFrameTimestamp,
   extractMediaMetadata,
@@ -87,6 +89,8 @@ import {
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
 import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
+import { SourceReadDroppedError } from "../utils/droppedSourceRead.js";
+import { sourceRetriesSpent } from "../utils/sourceEtags.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -498,7 +502,11 @@ export function videoExtractionSourceLabel(src: string, baseDir: string): string
   if (/^(data|blob):/i.test(src)) return "inline video";
   if (URL_SCHEME.test(src)) {
     try {
-      return basename(decodeURIComponent(new URL(src).pathname)) || "remote video";
+      // A link can sit encoded inside the path, once or twice, signature and all.
+      const [cut] = decodeURIComponent(new URL(src).pathname).split(/[?#;&%]/);
+      const path = cut!.replace(/\\/g, "/");
+      const endsWithoutFile = path.endsWith("/") || /:\/\/[^/]*$/.test(path);
+      return endsWithoutFile ? "remote video" : basename(path);
     } catch {
       return "remote video";
     }
@@ -700,6 +708,22 @@ export function classifyVideoExtractionError(error: unknown): VideoSourceExtract
       diagnostic,
     );
   }
+  if (error instanceof SourceReadDroppedError) {
+    return new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      diagnostic,
+    );
+  }
+  if (error instanceof FfprobeInterruptedError) {
+    return new VideoSourceExtractionError(
+      "external_interruption",
+      true,
+      "Video inspection was interrupted by the machine",
+      diagnostic,
+    );
+  }
   if (error instanceof NotMediaPayloadError) {
     return new VideoSourceExtractionError(
       "invalid_media",
@@ -840,7 +864,8 @@ export async function runVideoExtractionWithRetry<T>(
       if (
         classified.kind === "cancelled" ||
         !classified.retryable ||
-        retries >= maxTransientRetries
+        retries >= maxTransientRetries ||
+        sourceRetriesSpent()
       ) {
         throw classified;
       }
@@ -857,6 +882,7 @@ export interface ExtractionResult {
   totalFramesExtracted: number;
   durationMs: number;
   phaseBreakdown: ExtractionPhaseBreakdown;
+  sourcesWithGuessedColours?: string[];
 }
 
 /** Minimal structural shape for resolving parent/`<source>` media `src`. */
@@ -1158,6 +1184,7 @@ const exitedFailing = (result: RunFfmpegResult): boolean =>
   result.terminationReason === "exit" &&
   !result.success &&
   !result.failureReason &&
+  !result.sourceReadDropped &&
   !DISK_FULL.test(result.stderr);
 
 interface ExtractionRun {
@@ -1317,7 +1344,7 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       terminationReason: "abort",
     };
   }
-  return ran[ran.length - 1]!;
+  return ran.find((r) => r.sourceReadDropped) ?? ran[ran.length - 1]!;
 }
 
 export async function extractVideoFramesRange(
@@ -1783,6 +1810,15 @@ async function extractVideoFramesRangeUnredacted(
     options.onProgress?.({ planned: framesReported });
     processResult = await extract([], readsAgain);
   }
+  if (processResult.sourceReadDropped && processResult.terminationReason !== "abort") {
+    throw new VideoSourceExtractionError(
+      "download_transient",
+      true,
+      "Video source could not be read for now",
+      `FFmpeg could not read the linked file: ${processResult.stderr.slice(-500)}`,
+      ffmpegReasonFrom(processResult.stderr, [videoPath, basename(videoPath), videoOutputDir]),
+    );
+  }
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
     processResult.terminationReason === "exit" &&
@@ -2052,19 +2088,32 @@ function canHoldFinalFramePastEof(video: TimelineWindowVideo): boolean {
 // one frame, while FFmpeg seeks to the separately probed real frame timestamp.
 const FINAL_FRAME_LOGICAL_DURATION_SECONDS = 1e-6;
 
-export function isVideoPastTimelineEnd(video: Pick<VideoElement, "start">, timelineEnd: number) {
-  return video.start >= timelineEnd;
+function firstOutputFrameTime(
+  { start, loop }: Pick<VideoElement, "start" | "loop">,
+  fps: number,
+): number | null {
+  if (loop || !Number.isFinite(start) || start < 0 || !(fps > 0)) return null;
+  const position = exportClipWindow(start, Infinity, fps).start * fps;
+  const whole = Math.round(position);
+  return (Math.abs(position - whole) < 1e-6 ? whole : Math.ceil(position)) / fps;
+}
+
+/** Whether a clip starts at or after the film's end or, given `fps`, after the film's last frame. */
+export function isVideoPastTimelineEnd(
+  video: Pick<VideoElement, "start" | "loop">,
+  timelineEnd: number,
+  fps = 0,
+): boolean {
+  return Math.max(video.start, firstOutputFrameTime(video, fps) ?? video.start) >= timelineEnd;
 }
 
 export function alignClipStartToFirstOutputFrame(video: VideoElement, fps: number): void {
-  if (video.loop || !Number.isFinite(video.start) || video.start < 0 || !(fps > 0)) return;
-  const position = exportClipWindow(video.start, Infinity, fps).start * fps;
-  const firstFrame =
-    Math.abs(position - Math.round(position)) < 1e-6 ? Math.round(position) : Math.ceil(position);
-  const shift = firstFrame / fps - video.start;
+  const firstFrameAt = firstOutputFrameTime(video, fps);
+  if (firstFrameAt === null) return;
+  const shift = firstFrameAt - video.start;
   // Float dust (a sum landing a hair off the grid) snaps the start; it never reaches mediaStart.
   if (Math.abs(shift) < 1e-9) {
-    video.start = firstFrame / fps;
+    video.start = firstFrameAt;
     return;
   }
   const playbackRate = normalizeRateSpec(video.playbackRate);
@@ -2582,9 +2631,18 @@ export async function extractAllVideoFrames(
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
+  const guessedColours = new Map<string, string>();
+  const noteConstantLuminance = async (src: string, videoPath: string, meta: VideoMetadata) => {
+    const first = await readFirstFrameColour(videoPath, meta.videoCodec);
+    if (readsConstantLuminanceAsMislabelled(meta.colorSpace ?? {}, first))
+      guessedColours.set(videoPath, videoExtractionSourceLabel(src, baseDir));
+  };
   for (const video of videos) {
     if (signal?.aborted) break;
-    if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
+    if (
+      options.timelineEnd !== undefined &&
+      isVideoPastTimelineEnd(video, options.timelineEnd, fps)
+    ) {
       continue;
     }
     try {
@@ -3251,6 +3309,8 @@ export async function extractAllVideoFrames(
           options.toneMapHdrToSdr === true && isHdrColorSpaceUtil(metadata.colorSpace)
             ? await hdrToSdrTransformKey()
             : undefined;
+        if (hdrToSdrTransform === HDR_TO_SDR_ZSCALE_TRANSFORM_KEY)
+          await noteConstantLuminance(video.src, videoPath, metadata);
         const finalFrameOnly = window.finalFrameOnly === true;
         const dedupeKey = `${videoPath}\0${extractionMediaStart}\0${videoDuration}\0${fpsKey}\0${format}\0${sdrToHdrTransfer ?? ""}\0${hdrToSdrTransform ?? ""}\0${finalFrameOnly ? "final" : "range"}`;
 
@@ -3391,6 +3451,7 @@ export async function extractAllVideoFrames(
     totalFramesExtracted,
     durationMs: Date.now() - startTime,
     phaseBreakdown: breakdown,
+    sourcesWithGuessedColours: [...guessedColours.values()],
   };
 }
 
