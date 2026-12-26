@@ -211,6 +211,25 @@ describe("loudness", () => {
   it("has no integrated loudness for silence", () => {
     expect(loudness(signal(1, () => 0)).lufsIntegrated).toBeNull();
   });
+
+  it("reads a -6 LUFS tone as -6 at any sample rate, even shorter than one 400 ms block", () => {
+    for (const rate of [8000, 11025, 16000, 22050, 44100, 48000, 96000])
+      for (const seconds of [3.5, 0.25]) {
+        const tone = Float32Array.from(
+          { length: Math.round(seconds * rate) },
+          (_, i) => 0.5 * Math.sin((2 * Math.PI * 997 * i) / rate),
+        );
+        const measured = loudness({ sampleRate: rate, channels: [tone] });
+        expect([measured.lufsIntegrated, measured.lufsShortTermMax]).toEqual([-6, -6]);
+      }
+  });
+
+  it("has no loudness for an empty signal", () => {
+    expect(loudness({ sampleRate: RATE, channels: [new Float32Array(0)] })).toMatchObject({
+      lufsIntegrated: null,
+      lufsShortTermMax: null,
+    });
+  });
 });
 
 describe("silence", () => {

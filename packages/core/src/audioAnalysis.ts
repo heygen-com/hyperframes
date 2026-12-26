@@ -415,54 +415,62 @@ function kWeighting(sampleRate: number): [Biquad, Biquad] {
   return [shelf, highPass];
 }
 
-function filtered(
-  samples: Float32Array | Float64Array,
-  [b0, b1, b2, a1, a2]: Biquad,
-): Float64Array {
-  const out = new Float64Array(samples.length);
-  let x1 = 0,
-    x2 = 0,
-    y1 = 0,
-    y2 = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const x = samples[i]!;
-    const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-    x2 = x1;
-    x1 = x;
-    y2 = y1;
-    y1 = y;
-    out[i] = y;
-  }
-  return out;
-}
-
 const blockLoudness = (meanSquare: number) =>
   meanSquare > 0 ? -0.691 + 10 * Math.log10(meanSquare) : -Infinity;
 
-/** Running sum of squares, so any block's power is one subtraction. */
-function squareSums(channel: Float64Array): Float64Array {
-  const sums = new Float64Array(channel.length + 1);
-  for (let i = 0; i < channel.length; i++) sums[i + 1] = sums[i]! + channel[i]! * channel[i]!;
+/** The running sum of squares of K-weighted `samples` at each of the ascending `positions`, in one pass. */
+function kWeightedSumsAt(
+  samples: Float32Array,
+  [[b0, b1, b2, a1, a2], [d0, d1, d2, c1, c2]]: [Biquad, Biquad],
+  positions: number[],
+): Map<number, number> {
+  const sums = new Map<number, number>();
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  let z1 = 0;
+  let z2 = 0;
+  let sum = 0;
+  let i = 0;
+  for (const position of positions) {
+    for (; i < position; i++) {
+      const x = samples[i]!;
+      const y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      const z = d0 * y + d1 * y1 + d2 * y2 - c1 * z1 - c2 * z2;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+      z2 = z1;
+      z1 = z;
+      sum += z * z;
+    }
+    sums.set(position, sum);
+  }
   return sums;
 }
 
-/** Summed channel power of each block of `blockSeconds`, stepped by `stepSeconds`. */
-function blockPowers(
-  sums: Float64Array[],
-  sampleRate: number,
-  blockSeconds: number,
-  stepSeconds: number,
-): number[] {
-  const length = (sums[0]?.length ?? 1) - 1;
-  if (!length) return [];
-  const block = Math.min(length, Math.round(blockSeconds * sampleRate));
-  const step = Math.round(stepSeconds * sampleRate);
-  const powers: number[] = [];
-  for (let start = 0; start + block <= length; start += step)
-    powers.push(
-      sums.reduce((power, sum) => power + (sum[start + block]! - sum[start]!) / block, 0),
+/** Summed K-weighted channel power of each 400 ms momentary and 3 s short-term block, stepped by 100 ms. */
+function blockPowers(signal: AudioSignal): { momentary: number[]; shortTerm: number[] } {
+  const length = signal.channels[0]?.length ?? 0;
+  if (!length) return { momentary: [], shortTerm: [] };
+  const momentary = Math.min(length, Math.round(0.4 * signal.sampleRate));
+  const shortTerm = Math.min(length, Math.round(3 * signal.sampleRate));
+  const step = Math.round(0.1 * signal.sampleRate);
+  const startsOf = (block: number) =>
+    Array.from({ length: Math.floor((length - block) / step) + 1 }, (_, k) => k * step);
+  const positions = [momentary, shortTerm]
+    .flatMap((block) => startsOf(block).flatMap((start) => [start, start + block]))
+    .sort((a, b) => a - b);
+  const filters = kWeighting(signal.sampleRate);
+  const sums = signal.channels.map((channel) => kWeightedSumsAt(channel, filters, positions));
+  const played = sums.length === 1 ? [sums[0]!, sums[0]!] : sums;
+  const powers = (block: number) =>
+    startsOf(block).map((start) =>
+      played.reduce((power, sum) => power + (sum.get(start + block)! - sum.get(start)!) / block, 0),
     );
-  return powers;
+  return { momentary: powers(momentary), shortTerm: powers(shortTerm) };
 }
 
 const TRUE_PEAK_OVERSAMPLE = 4;
@@ -481,9 +489,7 @@ const TRUE_PEAK_KERNELS = Array.from({ length: TRUE_PEAK_OVERSAMPLE - 1 }, (_, p
  * The 4× oversampled peak, interpolated only between samples at least half the sample peak: overshooting both
  * neighbours by 6 dB takes energy near Nyquist that real program material does not carry.
  */
-function truePeak(channel: Float32Array): number {
-  let samplePeak = 0;
-  for (let i = 0; i < channel.length; i++) samplePeak = Math.max(samplePeak, Math.abs(channel[i]!));
+function truePeak(channel: Float32Array, samplePeak: number): number {
   const floor = samplePeak / 2;
   const taps = 2 * TRUE_PEAK_TAPS;
   let peak = samplePeak;
@@ -503,15 +509,8 @@ function truePeak(channel: Float32Array): number {
   return peak;
 }
 
-const playedChannels = ({ channels }: AudioSignal): Float32Array[] =>
-  channels.length === 1 ? [channels[0]!, channels[0]!] : channels;
-
 export function loudness(signal: AudioSignal): Loudness {
-  const [shelf, highPass] = kWeighting(signal.sampleRate);
-  const sums = playedChannels(signal).map((channel) =>
-    squareSums(filtered(filtered(channel, shelf), highPass)),
-  );
-  const momentary = blockPowers(sums, signal.sampleRate, 0.4, 0.1);
+  const { momentary, shortTerm: shortTermPowers } = blockPowers(signal);
   const audible = momentary.filter((power) => blockLoudness(power) > -70);
   let lufsIntegrated: number | null = null;
   if (audible.length) {
@@ -521,29 +520,32 @@ export function loudness(signal: AudioSignal): Loudness {
       lufsIntegrated =
         Math.round(blockLoudness(gated.reduce((a, b) => a + b, 0) / gated.length) * 10) / 10;
   }
-  const shortTerm = blockPowers(sums, signal.sampleRate, 3, 0.1)
-    .map(blockLoudness)
-    .filter(Number.isFinite);
+  const shortTerm = shortTermPowers.map(blockLoudness).filter(Number.isFinite);
   let samplePeak = 0;
+  let maxTruePeak = 0;
   let count = 0;
   let firstAt: number | null = null;
-  for (const channel of signal.channels)
+  for (const channel of signal.channels) {
+    let channelPeak = 0;
     for (let i = 0; i < channel.length; i++) {
       const magnitude = Math.abs(channel[i]!);
-      samplePeak = Math.max(samplePeak, magnitude);
+      channelPeak = Math.max(channelPeak, magnitude);
       if (magnitude >= 0.999) {
         count++;
         const t = i / signal.sampleRate;
         if (firstAt === null || t < firstAt) firstAt = round(t);
       }
     }
+    samplePeak = Math.max(samplePeak, channelPeak);
+    maxTruePeak = Math.max(maxTruePeak, truePeak(channel, channelPeak));
+  }
   return {
     lufsIntegrated,
     lufsShortTermMax: shortTerm.length
       ? Math.round(maxInArray(shortTerm, Number.NEGATIVE_INFINITY) * 10) / 10
       : null,
     samplePeakDb: Math.round(toDb(samplePeak) * 10) / 10,
-    truePeakDb: Math.round(toDb(Math.max(0, ...signal.channels.map(truePeak))) * 10) / 10,
+    truePeakDb: Math.round(toDb(maxTruePeak) * 10) / 10,
     clipping: { count, firstAt },
   };
 }
