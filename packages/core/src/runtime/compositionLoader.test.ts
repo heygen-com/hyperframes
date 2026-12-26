@@ -70,6 +70,108 @@ describe("loadCompositions external hosts", () => {
     delete (document as { fonts?: unknown }).fonts;
   });
 
+  it.each([
+    ["credits", "Credits"],
+    ["intro", "Intro"],
+  ])("loads the scene for the external host %s", async (id, text) => {
+    const host = appendExternalHost("scenes.html", id);
+    const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><div data-composition-id="credits"><b>Credits</b></div></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.querySelector("b")?.textContent).toBe(text);
+  });
+
+  it.each([
+    [
+      '<template><div data-composition-id="intro">Intro</div></template><template><div data-composition-id="outro">Outro</div></template>',
+      "intro",
+    ],
+    [
+      '<template id="credits-template"><div data-composition-id="intro">Intro</div></template><template><div data-composition-id="other">Other</div></template>',
+      "credits-template",
+    ],
+  ])("reports unmatched templates for %s", async (html, candidate) => {
+    const host = appendExternalHost("scenes.html", "credits");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    const onDiagnostic = vi.fn();
+    await loadFixture({ onDiagnostic });
+    expect(host.textContent).toBe("");
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "external_composition_load_failed",
+        details: expect.objectContaining({ errorMessage: expect.stringContaining(candidate) }),
+      }),
+    );
+  });
+
+  it("finds the requested scene in a full document with an id on html", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const html =
+      '<html data-composition-id="page"><body><div data-composition-id="intro">Intro</div><div data-composition-id="credits">Credits</div></body></html>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    await loadFixture();
+    expect(host.textContent).toBe("Credits");
+  });
+
+  it("mounts just the requested SVG scene beside an HTML scene", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const html =
+      '<template><div data-composition-id="intro">Intro</div><svg data-composition-id="credits"><text>Credits</text></svg></template>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    await loadFixture();
+    expect(host.textContent).toBe("Credits");
+    expect(host.querySelector("svg text")?.textContent).toBe("Credits");
+  });
+
+  it("mounts only the matching outer scene after a nested namesake", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const html =
+      '<template><div data-composition-id="intro"><div data-composition-id="credits">Nested</div></div><div data-composition-id=" credits ">Actual</div></template>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(html));
+    await loadFixture();
+    expect(host.textContent).toBe("Actual");
+  });
+
+  it("reports conflicting scene roots without mounting the first template or body", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<body><b>Fallback</b><template id="one"><div data-composition-id="credits">One</div></template>
+      <template id="two"><div data-composition-id="credits">Two</div></template></body>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    const onDiagnostic = vi.fn();
+    await loadFixture({ onDiagnostic });
+    expect(host.textContent).toBe("");
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "external_composition_load_failed",
+        details: expect.objectContaining({
+          errorMessage: expect.stringContaining("rooted at credits"),
+        }),
+      }),
+    );
+  });
+
+  it.each(["", 'id="credits-template"'])(
+    "prefers the matching outer root over an unrelated template %s",
+    async (label) => {
+      const host = appendExternalHost("scenes.html", "credits");
+      const scenes = `<template ${label}><div data-composition-id="intro">Intro</div></template>
+      <template id="outro"><div data-composition-id="credits">Credits</div></template>`;
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+      await loadFixture();
+      expect(host.textContent).toBe("Credits");
+    },
+  );
+
+  it("keeps the named credits markup when only the intro has a scene root", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
+      <template id="credits-template"><b>Credits</b></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.querySelector("b")?.textContent).toBe("Credits");
+  });
+
   it("does nothing when no composition-src elements exist", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     await loadFixture();
