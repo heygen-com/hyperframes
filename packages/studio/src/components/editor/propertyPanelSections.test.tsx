@@ -10,6 +10,7 @@ import type { DomEditSelection } from "./domEditingTypes";
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => {
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
@@ -179,13 +180,13 @@ it("a text field with the caret in it takes a new text from outside, and writes 
 });
 
 /** A mounted text field, and the person's typing in it. */
-function mountTextField() {
+function mountTextField(initial = "") {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const onCommit = vi.fn();
   const show = (value: string) =>
     act(() => root.render(<TextAreaField label="Content" value={value} onCommit={onCommit} />));
-  show("");
+  show(initial);
   const field = host.querySelector("textarea")!;
   const type = (text: string) =>
     act(() => {
@@ -200,6 +201,7 @@ function mountTextField() {
 // fails without the fix: the first of two quick saves came back late and replaced the newer words being typed.
 it("a text field keeps the words typed since when an older save of its own comes back", async () => {
   const { field, onCommit, show, type, unmount } = mountTextField();
+  onCommit.mockReturnValue(Promise.withResolvers<void>().promise);
   type("a");
   await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
   type("ab");
@@ -217,6 +219,7 @@ it("a text field keeps the words typed since when an older save of its own comes
 // fails without the fix: a letter taken back while its save was on its way came back with that save.
 it("a text field saves going back to the old text while a save is on its way", async () => {
   const { field, onCommit, show, type, unmount } = mountTextField();
+  onCommit.mockReturnValue(Promise.withResolvers<void>().promise);
   type("a");
   await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
   type("");
@@ -228,6 +231,7 @@ it("a text field saves going back to the old text while a save is on its way", a
 
 it("a text field sends a text whose save failed once more when it is left", async () => {
   const { field, onCommit, type, unmount } = mountTextField();
+  onCommit.mockResolvedValueOnce({ ok: false, reason: "persist-failed" });
   type("a");
   await vi.waitFor(() => expect(onCommit).toHaveBeenCalledOnce());
   act(() => field.blur());
@@ -238,6 +242,7 @@ it("a text field sends a text whose save failed once more when it is left", asyn
 // fails without the fix: the outside text was hidden as an old save of its own, then written over.
 it("a text field shows an outside text equal to one it sent and took back", async () => {
   const { field, onCommit, show, type, unmount } = mountTextField();
+  onCommit.mockReturnValue(Promise.withResolvers<void>().promise);
   type("a");
   await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
   type("");
@@ -265,5 +270,206 @@ it("a text field nobody typed in sends nothing when it is left", async () => {
   act(() => field.focus());
   act(() => field.blur());
   expect(onCommit).toHaveBeenCalledTimes(sent);
+  unmount();
+});
+
+const finishTyping = () =>
+  act(() => {
+    vi.advanceTimersByTime(120);
+  });
+
+function takeBackOnLeave() {
+  const form = mountTextField("Hello");
+  form.type("Hello!");
+  finishTyping();
+  form.type("Hello");
+  act(() => form.field.blur());
+  expect(form.onCommit.mock.calls).toEqual([["Hello!"], ["Hello"]]);
+  return form;
+}
+
+// fails without the fix: the text sent on leaving the field hid the same edit after Undo.
+it("saves the same deletion again after Undo without waiting for blur", () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = takeBackOnLeave();
+  show("Hello!");
+  act(() => field.focus());
+  type("Hello");
+  finishTyping();
+  expect(onCommit.mock.calls).toEqual([["Hello!"], ["Hello"], ["Hello"]]);
+  unmount();
+});
+
+it("a refused save on leaving cannot hide an outside text the field sent before", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = takeBackOnLeave();
+  show("Hello!");
+  act(() => field.focus());
+  const refused = Promise.withResolvers<boolean>();
+  onCommit.mockReturnValueOnce(refused.promise);
+  type("New draft");
+  act(() => field.blur());
+  act(() => field.focus());
+  await act(async () => refused.resolve(false));
+  show("Hello");
+  expect(field.value).toBe("Hello");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["Hello!"], ["Hello"], ["New draft"]]);
+  unmount();
+});
+
+it("two undos across two fields leave the first field free to send the same edit", () => {
+  vi.useFakeTimers();
+  const first = takeBackOnLeave();
+  const second = mountTextField("Title");
+  second.type("Title!");
+  act(() => second.field.blur());
+  second.show("Title!");
+  second.show("Title");
+  first.show("Hello!");
+  act(() => first.field.focus());
+  first.type("Hello");
+  finishTyping();
+  expect(first.onCommit.mock.calls).toEqual([["Hello!"], ["Hello"], ["Hello"]]);
+  expect(second.onCommit.mock.calls).toEqual([["Title!"]]);
+  first.unmount();
+  second.unmount();
+});
+
+it("a flush during a save and one just after its answer never send the text twice", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField();
+  const saving = Promise.withResolvers<void>();
+  onCommit.mockReturnValueOnce(saving.promise);
+  type("One");
+  finishTyping();
+  act(() => field.blur());
+  act(() => field.focus());
+  await act(async () => saving.resolve());
+  expect(field.value).toBe("One");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["One"]]);
+  show("One");
+  unmount();
+});
+
+it("only the latest answer releases a pending draft, even when a save returns the original text", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField();
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  onCommit.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  type("a");
+  finishTyping();
+  type("");
+  finishTyping();
+  await act(async () => first.resolve());
+  show("a");
+  expect(field.value).toBe("");
+  show("");
+  await act(async () => second.resolve());
+  show("a");
+  expect(field.value).toBe("a");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["a"], [""]]);
+  unmount();
+});
+
+it("takes back a letter after a successful answer but before the page value arrives", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField();
+  onCommit.mockResolvedValue({ ok: true });
+  type("a");
+  finishTyping();
+  await act(async () => {});
+  expect(field.value).toBe("a");
+  type("");
+  show("a");
+  expect(field.value).toBe("");
+  finishTyping();
+  expect(onCommit.mock.calls).toEqual([["a"], [""]]);
+  unmount();
+});
+
+it("a rejected edit cannot replace the next outside change on blur", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField();
+  onCommit.mockRejectedValueOnce(new Error("refused"));
+  type("a");
+  finishTyping();
+  await act(async () => {});
+  show("changed elsewhere");
+  expect(field.value).toBe("changed elsewhere");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["a"]]);
+  unmount();
+});
+
+it("a refusal leaves the latest page text alone even if it arrived before the refusal", async () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField();
+  const save = Promise.withResolvers<boolean>();
+  onCommit.mockReturnValueOnce(save.promise);
+  type("My draft");
+  finishTyping();
+  show("New page");
+  await act(async () => save.resolve(false));
+  expect(field.value).toBe("New page");
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["My draft"]]);
+  unmount();
+});
+
+it.each(["after refocus", "after the answer"])(
+  "keeps both deletions %s before the page catches up",
+  async (when) => {
+    vi.useFakeTimers();
+    const { field, type, onCommit, show, unmount } = mountTextField("Hello");
+    const saving = Promise.withResolvers<void>();
+    onCommit.mockReturnValueOnce(saving.promise);
+    type("Hello!!");
+    if (when === "after refocus") {
+      act(() => field.blur());
+      act(() => field.focus());
+    } else {
+      finishTyping();
+      await act(async () => saving.resolve());
+    }
+    type("Hello!");
+    type("Hello");
+    show("Hello!!");
+    expect(field.value).toBe("Hello");
+    finishTyping();
+    expect(onCommit.mock.calls).toEqual([["Hello!!"], ["Hello"]]);
+    unmount();
+  },
+);
+
+it("retyping a letter after refocus does not send the same text twice", () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField("Hello");
+  onCommit.mockReturnValueOnce(Promise.withResolvers<void>().promise);
+  type("Hello!!");
+  act(() => field.blur());
+  act(() => field.focus());
+  type("Hello!");
+  type("Hello!!");
+  show("Hello!!");
+  finishTyping();
+  expect(onCommit.mock.calls).toEqual([["Hello!!"]]);
+  unmount();
+});
+
+it("canceling what was typed shows a page update that arrived while typing", () => {
+  vi.useFakeTimers();
+  const { field, type, onCommit, show, unmount } = mountTextField("Hello");
+  type("Hello!");
+  show("World");
+  expect(field.value).toBe("Hello!");
+  type("Hello");
+  expect(field.value).toBe("World");
+  finishTyping();
+  act(() => field.blur());
+  expect(onCommit).not.toHaveBeenCalled();
   unmount();
 });

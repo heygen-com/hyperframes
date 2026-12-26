@@ -60,6 +60,15 @@ export function detectAvailableWeights(fontFamily: string): string[] {
   return available.length > 0 ? available : ALL_WEIGHTS;
 }
 
+type FieldText = { text: string; pageChanged: boolean };
+
+function refusedTextSave(result: unknown) {
+  return (
+    result === false ||
+    (typeof result === "object" && result !== null && "ok" in result && result.ok === false)
+  );
+}
+
 export function TextAreaField({
   label,
   value,
@@ -73,23 +82,25 @@ export function TextAreaField({
   disabled?: boolean;
   autoFocus?: boolean;
   flat?: boolean;
-  onCommit: (nextValue: string) => void;
+  onCommit: (nextValue: string) => void | Promise<unknown>;
 }) {
   const track = useTrackDesignInput();
   const [draft, setDraft] = useState(value);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const interactionChangedRef = useRef(false);
+  const typingFrom = useRef<FieldText | null>(null);
   const focusedRef = useRef(false);
-  const sentRef = useRef<string[]>([]);
+  const pendingRef = useRef<FieldText | null>(null);
+  const retryRef = useRef(false);
   const valueRef = useRef(value);
   valueRef.current = value;
 
   useEffect(() => {
-    const sent = sentRef.current.lastIndexOf(value);
-    const olderThanTyped = sent >= 0 && sent < sentRef.current.length - 1;
-    if (!olderThanTyped) sentRef.current = [];
-    if (focusedRef.current && (interactionChangedRef.current || olderThanTyped)) return;
+    retryRef.current = false;
+    if (pendingRef.current?.text === value) pendingRef.current = null;
+    else if (pendingRef.current) pendingRef.current.pageChanged = true;
+    if (typingFrom.current) typingFrom.current.pageChanged = true;
+    if (focusedRef.current && (typingFrom.current || pendingRef.current)) return;
     setDraft(value);
   }, [value]);
   useEffect(
@@ -103,45 +114,53 @@ export function TextAreaField({
     textareaRef.current?.focus();
   }, [autoFocus]);
 
-  const unsaved = (d: string) => d !== (sentRef.current.at(-1) ?? valueRef.current);
   const send = (d: string) => {
-    sentRef.current.push(d);
-    onCommit(d);
+    const pending = { text: d, pageChanged: false };
+    pendingRef.current = pending;
+    const finish = (result: unknown) => {
+      if (pendingRef.current !== pending) return;
+      pendingRef.current = null;
+      if (!refusedTextSave(result)) return;
+      if (typingFrom.current !== null) {
+        typingFrom.current = { text: valueRef.current, pageChanged: false };
+        return;
+      }
+      if (pending.pageChanged) setDraft(valueRef.current);
+      else retryRef.current = true;
+    };
+    void Promise.resolve(onCommit(d)).then(finish, () => finish(false));
   };
   const commitDraft = (d: string) => {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    const typed = interactionChangedRef.current;
-    if (typed) {
-      interactionChangedRef.current = false;
+    if (typingFrom.current !== null) {
+      typingFrom.current = null;
       track("text", label);
-    }
-    if (typed || d !== valueRef.current) send(d);
-    else sentRef.current = [];
-  };
-  const scheduleCommit = (d: string) => {
-    if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
-    commitTimerRef.current = setTimeout(() => {
-      if (unsaved(d)) {
-        if (interactionChangedRef.current) {
-          interactionChangedRef.current = false;
-          track("text", label);
-        }
-        send(d);
-      }
-    }, 120);
+      send(d);
+    } else if (retryRef.current && d !== valueRef.current) send(d);
   };
 
   const handleFocus = () => {
     focusedRef.current = true;
   };
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    setDraft(e.target.value);
-    interactionChangedRef.current = unsaved(e.target.value);
-    scheduleCommit(e.target.value);
+    const text = e.target.value;
+    const start = typingFrom.current ?? {
+      text: pendingRef.current?.text ?? (retryRef.current ? value : draft),
+      pageChanged: false,
+    };
+    const canceled = text === start.text;
+    typingFrom.current = canceled ? null : start;
+    retryRef.current = false;
+    setDraft(canceled && start.pageChanged && !pendingRef.current ? value : text);
+    if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
+    if (typingFrom.current !== null)
+      commitTimerRef.current = setTimeout(() => commitDraft(text), 120);
   };
   const handleBlur = () => {
     focusedRef.current = false;
     commitDraft(draft);
+    pendingRef.current = null;
+    retryRef.current = false;
   };
 
   if (flat) {
