@@ -25,8 +25,8 @@ function goneClips(previous: string, restored: string, clips: TimelineElement[])
   // The file gets its data-hf-ids with an edit, so the one Undo gives back may lack some.
   const after = parseRestoreSource(ensureHfIds(restored));
   const gone = clips.filter((clip) => isGone(before, after, clip));
-  // More clips than elements that left: a step that changed ids, whose clips stay.
-  return gone.length > elementCount(before) - elementCount(after) ? [] : gone;
+  const elementsThatLeft = elementCount(before) - elementCount(after);
+  return gone.length > elementsThatLeft ? [] : gone;
 }
 
 /** Left until the preview has reloaded, a click could pick a clip that is no longer in the film. */
