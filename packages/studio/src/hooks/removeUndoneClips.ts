@@ -4,9 +4,11 @@ import { parseRestoreSource, type RestoreFiles } from "../utils/gsapUndoRestore"
 import { removeIframeTimelineElements } from "./previewTimingPatch";
 
 function holds(doc: Document, { domId, hfId }: TimelineElement): boolean {
-  if (domId) return doc.getElementById(domId) !== null;
+  if (domId && doc.getElementById(domId)) return true;
   return hfId ? doc.querySelector(`[data-hf-id="${CSS.escape(hfId)}"]`) !== null : false;
 }
+
+const elementCount = (doc: Document) => doc.getElementsByTagName("*").length;
 
 /** Undoing a duplicate, split, paste or added clip takes it out at once, as Delete does: left until the preview has
  *  reloaded, a click could pick a clip that is no longer in the film. */
@@ -22,6 +24,8 @@ export function removeUndoneClips(
     );
     if (clips.length === 0) return [];
     const [before, after] = [parseRestoreSource(previous), parseRestoreSource(restored)];
+    // A step that only took an id back leaves the element, and may reload nothing.
+    if (elementCount(after) >= elementCount(before)) return [];
     return clips.filter((clip) => holds(before, clip) && !holds(after, clip));
   });
   if (gone.length === 0) return;

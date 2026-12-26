@@ -82,6 +82,7 @@ describe("undo of an edit that added a clip", () => {
     }) as unknown as HTMLIFrameElement;
     usePlayerStore.getState().setElements(clips);
     usePlayerStore.getState().setSelectedElementId("index.html#tag-2");
+    const reloadPreview = vi.fn();
     let hook: ReturnType<typeof usePreviewPersistence> | null = null;
     function Harness() {
       hook = usePreviewPersistence({
@@ -91,14 +92,19 @@ describe("undo of an edit that added a clip", () => {
         recordEdit: async () => {},
         previewIframeRef: { current: iframe },
         activeCompPathRef: { current: "index.html" },
-        reloadPreview: () => {},
+        reloadPreview,
       });
       return null;
     }
     mountReactHarness(<Harness />);
     await act(async () => hook!.syncHistoryPreviewAfterApply({ paths: Object.keys(files), files }));
     const { elements, selectedElementId } = usePlayerStore.getState();
-    return { shown: elements.map(({ id }) => id), selectedElementId, doc };
+    return {
+      shown: elements.map(({ id }) => id),
+      selectedElementId,
+      doc,
+      reloads: reloadPreview.mock.calls.length,
+    };
   }
 
   it("takes that clip out of the timeline, the selection and the picture before the preview reloads", async () => {
@@ -117,6 +123,23 @@ describe("undo of an edit that added a clip", () => {
     const other = clip("tag-2", { key: "sub.html#tag-2", sourceFile: "sub.html" });
     const { shown } = await undo(files, [clip("tag"), other, clip("made-by-script")]);
     expect(shown).toEqual(["tag", "tag-2", "made-by-script"]);
+  });
+
+  it("still reloads the preview when a split is undone, so the first half gets its length back", async () => {
+    const [half, whole] = [2, 5].map(
+      (s) => `<p id="tag" class="clip" data-duration="${s}">Tag</p>`,
+    );
+    const files = { "index.html": { previous: page(half!, copy), restored: page(whole!) } };
+    const { shown, reloads } = await undo(files, [clip("tag"), clip("tag-2")]);
+    expect([shown, reloads]).toEqual([["tag"], 1]);
+  });
+
+  it("keeps a clip whose id the undone edit had written", async () => {
+    const unnamed = '<p class="clip">Tag</p>';
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag, unnamed) } };
+    const { shown, doc } = await undo(files, [clip("tag"), clip("tag-2")]);
+    expect(shown).toEqual(["tag", "tag-2"]);
+    expect(doc.getElementById("tag-2")).not.toBeNull();
   });
 });
 
