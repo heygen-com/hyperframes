@@ -693,6 +693,33 @@ describe("local script files", () => {
     expect(findings).toHaveLength(count);
   });
 
+  const paint = "<style>rect { fill: url(#b2) }</style>";
+  it.each([
+    ["template sibling", "", paint, 0],
+    ["non-CSS type", "", paint.replace("<style>", '<style type="text/plain">'), 1],
+    ["explicit CSS", "", paint.replace("<style>", '<style type="TEXT/CSS">'), 0],
+    ["outside template", paint, "", 1],
+    ["inert nested template", "", `<template>${paint}</template>`, 1],
+  ] as const)("checks mounted SVG styles: %s", async (_, outside, inside, count) => {
+    const host =
+      '<div data-composition-id="scene" data-composition-src="compositions/scene.html"></div>';
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `${host.repeat(2)}<script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "scene.html": `${outside}<template id="scene-template">${inside}
+          <div data-composition-id="scene"><svg><pattern id="b2"/><rect/></svg></div>
+        </template>`,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
   const gradient = '<svg><linearGradient id="b2"/><rect fill="url(#b2)"/></svg>';
   it.each([
     ["head style", "<style>rect { fill: url(#b2) }</style>", "", 0],
