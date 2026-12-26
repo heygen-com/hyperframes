@@ -213,3 +213,15 @@ test("the catalog player keeps native controls until the CDN player upgrades it"
     "upgrade also handles metadata arriving before the CDN script",
   );
 });
+
+test("HoverVideo gates motion changes on an explicit start from pause", () => {
+  const source = readFileSync(join(here, "../docs/snippets/hover-video.jsx"), "utf8");
+  assert.match(
+    source,
+    /if \(!video \|\| !video\.paused\) return;\s*const attempt = explicit \? Symbol\(\) : null;/,
+  );
+  assert.match(source, /if \(reduced && !manualPlay\.current\) \{\s*video\.pause\(\)/);
+  assert.match(source, /if \(hasAudio\) toggleSound\(true\);/);
+  assert.match(source, /if \(hasAudio && !reduced && muted\) toggleSound\(\);/);
+  assert.match(source, /if \(video\.paused\) start\(true\);/);
+});
