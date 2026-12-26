@@ -807,7 +807,10 @@ async function extractAudioSegment(
     !audioSidecarUrl &&
     metadata?.audioCodec === "opus" &&
     ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
+  const transportClockPeriodSeconds = 2 ** 33 / 90_000;
+  const followTransportClock = metadata?.hasTransportVideo === true;
   const inputSeek =
+    !followTransportClock &&
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&
     !metadata?.misstatedByteRate &&
     !seekDropsFirstWebmOpusPacket;
@@ -861,6 +864,9 @@ async function extractAudioSegment(
   const args = [
     ...(readsUrl ? FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE : []),
     ...urlInputArgs(readFrom),
+    ...(followTransportClock
+      ? ["-dts_delta_threshold", formatFfmpegSeconds(transportClockPeriodSeconds)]
+      : []),
     ...(inputSeek
       ? [
           "-ss",
@@ -876,6 +882,22 @@ async function extractAudioSegment(
   if (normalizedPlaybackRate !== 1 || options?.padToDuration)
     args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
+  if (followTransportClock) {
+    args.push(
+      "-map",
+      "0:V:0",
+      "-c:v",
+      "copy",
+      "-map",
+      `0:a:${metadata.audioStream}`,
+      "-af",
+      `atrim=end=${formatFilterNumber(ffmpegStart + sourceDuration)},apad=pad_len=1`,
+      "-shortest",
+      "-f",
+      "null",
+      "-",
+    );
+  }
 
   const result = await runFfmpeg(args, { signal, timeout: ffmpegProcessTimeout });
 
