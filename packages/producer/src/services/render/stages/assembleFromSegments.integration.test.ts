@@ -59,7 +59,8 @@ type Film = (typeof FILMS)[number];
 
 /** What a player gets: every packet's bytes and times, the streams' own facts, and every decoded frame. */
 function streamsOf(path: string) {
-  const probe = (...args: string[]) => run(getFfprobeBinary(), ["-v", "error", ...args, path]);
+  const probe = (...args: string[]) =>
+    run(getFfprobeBinary(), ["-v", "error", ...args, "--", path]);
   return {
     packets: probe(
       "-show_data_hash",
