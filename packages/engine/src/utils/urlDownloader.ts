@@ -103,6 +103,8 @@ export interface UrlDownloadTelemetry {
   waitMs?: number;
 }
 
+const PROGRESS_LINE_EVERY_MS = 30_000;
+
 export interface UrlDownloadOptions {
   /** Optional strong checksum supplied by a trusted caller. */
   expectedSha256?: string;
@@ -1290,6 +1292,7 @@ async function fetchToPartial(
   const md5 = createHash("md5");
   const prefixChunks: Buffer[] = [];
   let prefixBytes = 0;
+  let saidAt = Date.now();
   const inspector = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -1314,6 +1317,10 @@ async function fetchToPartial(
           }),
         );
         return;
+      }
+      if (Date.now() - saidAt >= PROGRESS_LINE_EVERY_MS) {
+        saidAt = Date.now();
+        process.stderr.write(`Downloading media: ${Math.round(receivedBytes / 1e6)} MB so far\n`);
       }
       sha256.update(bytes);
       md5.update(bytes);

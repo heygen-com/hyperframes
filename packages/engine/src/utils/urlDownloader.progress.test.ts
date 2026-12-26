@@ -299,3 +299,23 @@ describe("downloadToTemp's timeout", () => {
     });
   });
 });
+
+it("says on stderr at most every 30 s that a long download goes on", async () => {
+  disableThroughputFloor();
+  const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    const paced = pacedBody(new Uint8Array(2_000_000), 7, 10_000);
+    const { settled, outcome } = await startDownload(() => paced.response);
+    while (!paced.finished()) {
+      await waitForRealIo(paced.readerWaiting);
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await settled;
+    expect(outcome.path).toBeDefined();
+    expect(
+      write.mock.calls.flat().filter((line) => String(line).startsWith("Downloading media")),
+    ).toEqual(["Downloading media: 6 MB so far\n", "Downloading media: 12 MB so far\n"]);
+  } finally {
+    write.mockRestore();
+  }
+});

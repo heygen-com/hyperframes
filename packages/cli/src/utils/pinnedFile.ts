@@ -24,7 +24,12 @@ export async function ensurePinnedFile(
       ? `The cached ${pin.name} does not match its pinned sha256; downloading it again...`
       : progress.downloading,
   );
+  const megabytes = (bytes: number) => Math.round(bytes / 1e6);
   await downloadFile(url, dest, {
+    onProgress: (received) =>
+      progress.onProgress?.(
+        `Downloading ${pin.name}: ${megabytes(received)} of ${megabytes(pin.bytes)} MB`,
+      ),
     keepExisting: (path) => verifies(path, pin),
     verify: async (path) => {
       if (!(await verifies(path, pin))) {

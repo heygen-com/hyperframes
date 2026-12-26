@@ -6,7 +6,11 @@ const ESC = String.fromCharCode(27);
 const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
-const fake = vi.hoisted(() => ({ lines: [] as string[], removeBackground: vi.fn() }));
+const fake = vi.hoisted(() => ({
+  lines: [] as string[],
+  stdout: [] as string[],
+  removeBackground: vi.fn(),
+}));
 
 vi.mock("../api/removeBackground.js", () => ({
   RemoveBackgroundError: class extends Error {},
@@ -40,9 +44,11 @@ const run = (args: Record<string, unknown> = {}): Promise<unknown> =>
 
 beforeEach(() => {
   fake.lines.length = 0;
+  fake.stdout.length = 0;
   fake.removeBackground.mockReset();
   for (const method of ["log", "error"] as const)
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+      if (method === "log") fake.stdout.push(args.join(" "));
       fake.lines.push(args.join(" "));
     });
 });
@@ -106,5 +112,6 @@ describe("remove-background output for people", () => {
     });
     await run({ json: true });
     expect(printed()).toContain("Frame 5/10 (50%)");
+    expect(fake.stdout.map((line) => JSON.parse(line).ok)).toEqual([true]);
   });
 });

@@ -20,6 +20,7 @@ import { lineSpinner, spinner } from "../ui/prompts.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
+import { createRenderCancellationScope } from "../utils/renderCancellation.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
 import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
@@ -263,14 +264,17 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
     relative(project.dir, project.indexPath),
   );
   const spin = flags.json ? lineSpinner() : spinner();
+  const cancellation = createRenderCancellationScope();
   spin.start("Mixing the sound...");
   try {
     await exportAudioMix(project.dir, path, {
       fps: rate.value,
       allowOutsideProjectAssets,
+      signal: cancellation.signal,
       onProgress: (_job, message) => spin.message(message),
     });
   } finally {
+    cancellation.dispose();
     spin.clear();
   }
   console.log(

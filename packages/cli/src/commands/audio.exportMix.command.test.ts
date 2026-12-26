@@ -13,6 +13,7 @@ const { exportAudioMix } = vi.hoisted(() => ({
       options: {
         allowOutsideProjectAssets?: boolean;
         onProgress: (job: unknown, message: string) => void;
+        signal: AbortSignal;
       },
     ) => Promise<void>
   >(),
@@ -77,6 +78,15 @@ describe("audio --export-mix and files outside the project", () => {
       expect(write.mock.calls.flat()).toEqual(["Mixing the sound...\n", "Processing audio\n"]);
     },
   );
+
+  it("stops the mix at Ctrl-C", async () => {
+    exportAudioMix.mockImplementation(async (_project, _output, { signal }) => {
+      process.emit("SIGINT");
+      signal.throwIfAborted();
+    });
+    await expect(exportMix()).rejects.toThrow();
+    expect(exportAudioMix).toHaveBeenCalled();
+  });
 
   it("takes them for the person's own project, as render does", async () => {
     addOwnProject(projectDir);

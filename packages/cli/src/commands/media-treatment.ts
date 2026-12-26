@@ -733,7 +733,8 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
   const source = mediaSourceForElement(element);
   const compositionFile = relative(project.dir, filePath).split("\\").join("/");
   const mediaPath = resolveMediaTreatmentSource(project.dir, compositionFile, source);
-  lineSpinner().start("Measuring the picture...");
+  const spin = lineSpinner();
+  spin.start("Measuring the picture...");
   return {
     ok: true,
     action: "analyze",
@@ -742,7 +743,7 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
     selectorIndex: selectorIndex ?? 0,
     tag,
     media: source,
-    ...analyzeMediaTreatment(mediaPath),
+    ...analyzeMediaTreatment(mediaPath, (done) => spin.message(`Pictures measured: ${done}`)),
   };
 }
 
