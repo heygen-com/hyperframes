@@ -450,7 +450,10 @@ export function settleCompositionReadiness(
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let timeoutId: ReturnType<typeof setTimeout>;
   const timeout = new Promise<"timed-out">((resolve) => {
-    timeoutId = setTimeout(() => resolve("timed-out"), timeoutMs);
+    timeoutId = setTimeout(() => {
+      clearInterval(goneId);
+      resolve("timed-out");
+    }, timeoutMs);
   });
   const isGone = watchesPage(doc);
   const goneId = setInterval(() => {

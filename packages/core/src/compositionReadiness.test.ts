@@ -1118,10 +1118,14 @@ describe("settleCompositionReadiness", () => {
     });
     let view: Window | null = page;
     Object.defineProperty(doc, "defaultView", { get: () => view });
-    settleCompositionReadiness(doc, vi.fn(), { inputs: [paintAndIdleReadinessInput] });
+    let wait: AbortSignal | undefined;
+    const paint = (d: Document, signal: AbortSignal) =>
+      paintAndIdleReadinessInput(d, (wait = signal));
+    settleCompositionReadiness(doc, vi.fn(), { inputs: [paint] });
     view = null;
     await vi.advanceTimersByTimeAsync(100);
     expect(vi.getTimerCount()).toBe(1);
+    expect(wait?.aborted).toBe(true);
     expect(cancelled).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
