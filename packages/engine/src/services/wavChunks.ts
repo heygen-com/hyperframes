@@ -41,7 +41,7 @@ const MAX_RIFF_CHUNKS = 64;
 const MAX_FMT_BYTES = 1024;
 const HEADER_PREFETCH_BYTES = 4096;
 const STEREO_48K_RATE = 48_000;
-const STEREO_48K_BLOCK_ALIGN = 4;
+const STEREO_48K_BLOCK_ALIGN = 8;
 const SLICE_BUFFER_BYTES = 256 * 1024;
 
 const PCM_CODECS = new Map<string, PcmWavCodec>([
@@ -294,37 +294,32 @@ function buildStereo48kWavHeader(dataBytes: number): Buffer {
   hdr.write("WAVE", 8, "ascii");
   hdr.write("fmt ", 12, "ascii");
   hdr.writeUInt32LE(16, 16);
-  hdr.writeUInt16LE(1, 20);
+  hdr.writeUInt16LE(3, 20);
   hdr.writeUInt16LE(2, 22);
   hdr.writeUInt32LE(STEREO_48K_RATE, 24);
   hdr.writeUInt32LE(STEREO_48K_RATE * STEREO_48K_BLOCK_ALIGN, 28);
   hdr.writeUInt16LE(STEREO_48K_BLOCK_ALIGN, 32);
-  hdr.writeUInt16LE(16, 34);
+  hdr.writeUInt16LE(32, 34);
   hdr.write("data", 36, "ascii");
   hdr.writeUInt32LE(dataBytes, 40);
   return hdr;
 }
 
-function expandMono16ToStereo(src: Buffer): Buffer {
-  const dst = Buffer.allocUnsafe(src.length * 2);
-  let out = 0;
-  for (let i = 0; i < src.length; i += 2) {
-    const lo = src[i]!;
-    const hi = src[i + 1]!;
-    dst[out] = lo;
-    dst[out + 1] = hi;
-    dst[out + 2] = lo;
-    dst[out + 3] = hi;
-    out += 4;
+function pcm16ToStereoFloat(src: Buffer, channels: number): Buffer {
+  const samples = new Int16Array(src.length / 2);
+  Buffer.from(samples.buffer).set(src);
+  const out = new Float32Array((samples.length / channels) * 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = samples[channels === 1 ? i >> 1 : i]! / 32768;
   }
-  return dst;
+  return Buffer.from(out.buffer);
 }
 
 interface StereoSlicePlan {
   srcOffset: number;
   srcBytes: number;
   outDataBytes: number;
-  expandMono: boolean;
+  channels: number;
   blockAlign: number;
 }
 
@@ -358,7 +353,7 @@ function planStereoSlice(
     srcOffset: wav.dataOffset + startFrame * wav.blockAlign,
     srcBytes: frameCount * wav.blockAlign,
     outDataBytes,
-    expandMono: wav.channels === 1,
+    channels: wav.channels,
     blockAlign: wav.blockAlign,
   };
 }
@@ -384,8 +379,7 @@ async function* stereoSliceBytes(
     const aligned = merged.length - (merged.length % plan.blockAlign);
     carry = aligned < merged.length ? merged.subarray(aligned) : Buffer.alloc(0);
     if (aligned === 0) continue;
-    const ready = merged.subarray(0, aligned);
-    yield plan.expandMono ? expandMono16ToStereo(ready) : ready;
+    yield pcm16ToStereoFloat(merged.subarray(0, aligned), plan.channels);
   }
   read.complete = carry.length === 0 && totalRead === plan.srcBytes;
 }
@@ -399,7 +393,7 @@ function unlinkBestEffort(path: string): void {
 }
 
 /**
- * Slice a 48 kHz mono or stereo 16-bit PCM WAV directly into a stereo 48 kHz WAV.
+ * Slice a 48 kHz mono or stereo 16-bit PCM WAV directly into a stereo 48 kHz float WAV.
  * Matches FFmpeg's `pan=stereo|FL=FL+FC|FR=FR+FC` bit-for-bit; returns false to fall back to FFmpeg.
  */
 export async function slicePcmS16Le48kToStereoWav(
