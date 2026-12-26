@@ -95,6 +95,7 @@ import {
   styleElementsFor,
   insertBeforeCloseTag,
   isRuntimeFileUrl,
+  parseHTMLContent,
 } from "@hyperframes/core/compiler";
 import {
   createSubCompositionCheck,
@@ -1523,7 +1524,7 @@ function inlineSubCompositions(
       },
       chargeEmitted: (srcPath: string, bytes: number) => budget.chargeGenerated(srcPath, bytes),
       chargeElements: (srcPath: string, count: number) => budget.chargeElements(srcPath, count),
-      parseHtml: (htmlStr: string) => parseHTML(htmlStr).document as unknown as Document,
+      parseHtml: parseHTMLContent,
       // Mirrors the preview bundler: a sub-composition's SIBLING assets resolve
       // against its own directory, project-root refs stay as authored.
       assetExists: projectAssetExists(projectDir),

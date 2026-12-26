@@ -248,7 +248,7 @@ describe("missing_or_empty_sub_composition", () => {
   it("names the duplicate template when the host is ambiguous", async () => {
     const project = makeProject(htmlWithSubComp("compositions/scenes.html"), {
       "scenes.html": `<template id="scene-title-template"><i>Helper</i></template>
-        <template id="scene-title-template"><div data-composition-id="scene-title">Title</div></template>`,
+        <template id="scene-title-template"><i>Title</i></template>`,
     });
     const { results } = await lintProject(project);
     expect(results[0]!.result.findings).toContainEqual(
@@ -760,16 +760,18 @@ describe("local script files", () => {
     },
   );
 
-  it("checks duplicate ids in the matching scene even when its template has another name", async () => {
+  it.each([
+    '<template><div data-composition-id="intro">Intro</div></template><template id="outro"><div data-composition-id="credits"><i id="b2"></i></div></template>',
+    '<template><div data-composition-id="intro"><div data-composition-id="credits"></div></div><div data-composition-id=" credits "><i id="b2"></i></div></template>',
+  ])("checks duplicate ids in the matching outer scene: %s", async (scenes) => {
     const project = makeProject(
       validHtml().replace(
         "</div>",
-        `<i id="b2"></i><div data-composition-id="credits" data-composition-src="compositions/scenes.html"></div>
+        `<i id="b2"></i><div data-composition-id=" credits " data-composition-src="compositions/scenes.html"></div>
         <script>document.getElementById("b2")</script></div>`,
       ),
       {
-        "scenes.html": `<template><div data-composition-id="intro">Intro</div></template>
-          <template id="outro"><div data-composition-id="credits"><i id="b2"></i></div></template>`,
+        "scenes.html": scenes,
       },
     );
     const { results } = await lintProject(project);

@@ -104,40 +104,70 @@ export function findSceneTemplate<T extends SceneTemplateLike>(
   );
 }
 
-function rootedAt(template: SceneTemplateLike, hostId: string): boolean {
-  const roots = Array.from(templateContent(template)?.querySelectorAll(ROOT_SELECTOR) ?? []);
-  const root = roots[0];
-  return (
-    root?.getAttribute("data-composition-id")?.trim() === hostId &&
-    roots.every((element) => root.contains(element))
+export function outerCompositionRoots(content: ParentNode): Element[] {
+  return Array.from(content.querySelectorAll(ROOT_SELECTOR)).filter(
+    (root) => !root.parentElement?.closest(ROOT_SELECTOR),
   );
 }
 
-function isHelper(template: SceneTemplateLike): boolean {
-  const content = templateContent(template);
-  if (!content || content.querySelector(ROOT_SELECTOR)) return false;
-  return Array.from(content.childNodes).some(
-    (node) => node.nodeType === 1 || (node.nodeType === 3 && node.textContent?.trim()),
-  );
+function sceneCandidates<T extends SceneTemplateLike>(templates: ArrayLike<T>) {
+  return Array.from(templates)
+    .filter(isHtmlTemplate)
+    .map((template) => {
+      const content = templateContent(template);
+      const roots = content
+        ? outerCompositionRoots(content).map(
+            (root) => root.getAttribute("data-composition-id")?.trim() ?? "",
+          )
+        : [];
+      return { template, name: template.id ?? "", roots };
+    });
+}
+
+function describeCandidates(candidates: { name: string; roots: string[] }[]): string {
+  return candidates
+    .map(
+      ({ name, roots }, i) =>
+        `${name || `template #${i + 1}`} (${roots.length ? roots.join(", ") : "no root"})`,
+    )
+    .join(", ");
+}
+
+function sceneConflict(hostId: string, matchingRoots: number, namedTemplates: number): string {
+  if (matchingRoots > 1) return `${matchingRoots} scenes are rooted at ${hostId}`;
+  if (namedTemplates > 1) return `${namedTemplates} templates are named ${hostId}-template`;
+  return `no scene matches ${hostId}`;
 }
 
 export function selectMountedTemplate<T extends SceneTemplateLike>(
   templates: ArrayLike<T>,
   hostId?: string | null,
 ): { template: T | undefined; ambiguity?: never } | { ambiguity: string; template?: never } {
-  const candidates = Array.from(templates).filter(isHtmlTemplate);
-  if (hostId) {
-    const id = `${hostId}-template`;
-    const named = candidates.filter((candidate) => "id" in candidate && candidate.id === id);
-    if (named.length > 1) return { ambiguity: `${named.length} templates are named ${id}` };
-    const matches = candidates.filter((candidate) => rootedAt(candidate, hostId));
-    if (matches.length > 1)
-      return { ambiguity: `${matches.length} templates are rooted at ${hostId}` };
-    const explicit = named[0];
-    if (explicit && !isHelper(explicit)) return { template: explicit };
-    if (matches[0] || explicit) return { template: matches[0] ?? explicit };
+  const candidates = sceneCandidates(templates);
+  const scenes = candidates.flatMap(({ template, roots }) => roots.map((id) => ({ template, id })));
+  const id = `${hostId}-template`;
+  const named = candidates.filter((candidate) => candidate.name === id);
+  // A live scene owns its inert helpers, but an explicitly named slot still needs validation.
+  if (
+    !named.length &&
+    !scenes.length &&
+    candidates.every(({ template }) => template.parentElement?.closest(ROOT_SELECTOR))
+  ) {
+    return { template: undefined };
   }
-  return { template: findSceneTemplate(candidates) };
+  if (!hostId) return { template: scenes[0]?.template ?? candidates[0]?.template };
+
+  const matches = scenes.filter((scene) => scene.id === hostId);
+  if (matches.length === 1) return { template: matches[0]!.template };
+  if (!matches.length && named.length <= 1) {
+    if (named[0] && !named[0].roots.length) return { template: named[0].template };
+    // A single scene can have a different id at each mount.
+    if (scenes.length === 1) return { template: scenes[0]!.template };
+    if (candidates.length === 1 && !scenes.length) return { template: candidates[0]!.template };
+  }
+
+  const reason = sceneConflict(hostId, matches.length, named.length);
+  return { ambiguity: `${reason}. Candidates: ${describeCandidates(candidates)}` };
 }
 
 function isInsideTemplate(template: Element, node: Element): boolean {
@@ -382,7 +412,7 @@ export function resolveSubCompositionContent(
   const selection = selectMountedTemplate(templates, hostId);
   if (selection.ambiguity)
     return { contentHtml: "", hasTemplate: true, ambiguity: selection.ambiguity };
-  const template = selection.template ?? firstHtmlTemplate(templates);
+  const template = selection.template;
   if (template) return { contentHtml: template.innerHTML ?? "", hasTemplate: true };
 
   const body = document.querySelector("body");

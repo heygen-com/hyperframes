@@ -6,6 +6,8 @@ export function readAuthoredCompositionId(read: (name: string) => string | null)
 
 export interface SceneTemplateLike {
   localName: string;
+  id?: string;
+  parentElement?: Pick<Element, "closest"> | null;
 }
 
 export interface HoldsCompositionRootOptions {

@@ -103,6 +103,7 @@ import {
   resolveBundleSubCompositionPath,
   templateContent,
   readAuthoredCompositionId,
+  outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
@@ -1464,6 +1465,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const innerDoc = parseHTMLContent(templateHtml);
       const plan = planCompositionAssembly<Element>({
         contentNode: innerDoc,
+        templateRoots: outerCompositionRoots(innerDoc),
         hasTemplate: true,
         compositionId: compId,
       });

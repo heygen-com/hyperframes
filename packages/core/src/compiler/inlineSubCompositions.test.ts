@@ -51,6 +51,18 @@ it("renders the scene when a helper uses the host template name", () => {
   expect(host.textContent).toBe("Scene");
 });
 
+it("mounts the matching scene even when another template uses the host name", () => {
+  const document = makeHostDocument("credits");
+  const host = document.querySelector("[data-composition-src]")!;
+  inlineSubCompositions(document, [host], {
+    resolveHtml:
+      () => `<template id="credits-template"><div data-composition-id="intro">Intro</div></template>
+      <template id="outro"><div data-composition-id="credits">Credits</div></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+  });
+  expect(host.textContent).toBe("Credits");
+});
+
 it("refuses competing scene roots without substituting the first template", () => {
   const document = makeHostDocument("credits");
   const host = document.querySelector("[data-composition-src]")!;

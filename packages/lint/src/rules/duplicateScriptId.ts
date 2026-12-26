@@ -1,7 +1,10 @@
 import type { CallExpression } from "acorn";
 import { urlHashRefMatches } from "@hyperframes/parsers/css-url-scans";
 import { simple } from "acorn-walk";
-import { selectMountedTemplate } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  readAuthoredCompositionId,
+  selectMountedTemplate,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { parseLintHtml } from "../readableHtml";
 import { buildLintContext, type HyperframeLintFinding, type LintContext } from "../context";
 import {
@@ -66,7 +69,7 @@ function sceneContent(html: string) {
   return (hostId: string | null) => {
     const { template, ambiguity } = selectMountedTemplate(templates, hostId);
     if (ambiguity) return;
-    const select = selections.get(template) ?? selectRoot(template?.innerHTML ?? html);
+    const select = selections.get(template) ?? selectRoot(template?.innerHTML ?? html, !!template);
     selections.set(template, select);
     return select(hostId);
   };
@@ -81,12 +84,16 @@ function addReferences(raw: string, references: Set<string>) {
   }
 }
 
-function selectRoot(html: string) {
+function selectRoot(html: string, hasTemplate: boolean) {
   const { tags, styles } = buildLintContext(html);
   const roots = new Map<string, LintContext["tags"][number]>();
+  let rootEnd = -1;
   for (const { tag } of liveTags(tags)) {
-    const id = readDecodedAttr(tag.raw, "data-composition-id");
-    if (id !== null && !roots.has(id)) roots.set(id, tag);
+    if (tag.index < rootEnd) continue;
+    const id = readDecodedAttr(tag.raw, "data-composition-id")?.trim();
+    if (id === undefined) continue;
+    if (hasTemplate) rootEnd = tag.closeIndex ?? tag.index;
+    if (!roots.has(id)) roots.set(id, tag);
   }
   const head = tags.find((tag) => tag.name === "head");
   const headStyles = head
@@ -164,7 +171,7 @@ function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, st
       const { html, src } = mount;
       const select = contents.get(html) ?? sceneContent(html);
       contents.set(html, select);
-      const children = select(readDecodedAttr(tag.raw, "data-composition-id"));
+      const children = select(readAuthoredCompositionId((name) => readDecodedAttr(tag.raw, name)));
       if (children) queue.push({ ...children, ancestry: [...ancestry, src] });
     }
   }

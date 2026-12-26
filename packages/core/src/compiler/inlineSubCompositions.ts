@@ -49,6 +49,7 @@ import {
   createSubCompositionCheck,
   resolveSubCompositionContent,
   readAuthoredCompositionId,
+  outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import {
   enumerateNestedCompositionHosts,
@@ -544,6 +545,7 @@ export function inlineSubCompositions(
     // path in runtime/compositionLoader.ts decides them the same way.
     const plan = planCompositionAssembly<Element>({
       contentNode: contentDoc,
+      templateRoots: hasTemplate ? outerCompositionRoots(contentDoc) : undefined,
       head: compDoc.head,
       documentElement: compDoc.documentElement,
       hasTemplate,
