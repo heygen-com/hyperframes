@@ -50,6 +50,8 @@ async function removeEmpty(dir: string) {
   }
 }
 
+const leaveToNextSweep = () => undefined;
+
 async function publish(source: string, file: string) {
   try {
     await fs.link(source, file).catch(async (error: unknown) => {
@@ -167,8 +169,8 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       if (released === null) return;
       finished = true;
       held.delete(token);
-      await discard(released, token, owner);
-      await removeEmpty(dir);
+      await discard(released, token, owner).catch(leaveToNextSweep);
+      await removeEmpty(dir).catch(leaveToNextSweep);
     } catch (error) {
       if (!missing(error)) throw error;
     } finally {

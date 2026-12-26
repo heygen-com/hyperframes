@@ -1,6 +1,16 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { rename } from "node:fs/promises";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { rename, rmdir } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -8,10 +18,10 @@ import { HistoryBusyError, processStart, takeHistoryOwnership } from "./ownerLoc
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rename: vi.fn(actual.rename) };
+  return { ...actual, rename: vi.fn(actual.rename), rmdir: vi.fn(actual.rmdir) };
 });
 
-const { rename: realRename } =
+const { rename: realRename, rmdir: realRmdir } =
   await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const DEAD = "2147483646";
 const parentStart = await processStart(process.ppid);
@@ -71,6 +81,57 @@ describe("takeHistoryOwnership and start records", () => {
       const reclaimed = await takeHistoryOwnership(home, 0, undefined, true);
       onTestFinished(reclaimed);
       expect(readFileSync(`${lock}.start`, "utf-8")).toBe(`${process.pid}\n${ownStart}`);
+    },
+  );
+});
+
+describe("a release whose emptied folder another program holds", () => {
+  const leftovers = (home: string) =>
+    readdirSync(home).filter((name) => name.endsWith(".released"));
+
+  async function expectHandedOn(home: string) {
+    const release = await takeHistoryOwnership(home, 0);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    expect(leftovers(home)).toEqual([]);
+    await release();
+  }
+
+  it.each(["EPERM", "EBUSY", "EACCES"])(
+    "is done all the same (%s), and the next open clears it",
+    async (code) => {
+      const home = newHome();
+      const release = await takeHistoryOwnership(home, 0);
+      vi.mocked(rmdir).mockImplementation(async (path) => {
+        throw Object.assign(new Error(`${code}: rmdir '${path}'`), { code });
+      });
+      onTestFinished(() => void vi.mocked(rmdir).mockImplementation(realRmdir));
+      await release();
+      expect(existsSync(join(home, "owner.pid"))).toBe(false);
+      expect(leftovers(home)).toHaveLength(1);
+      vi.mocked(rmdir).mockImplementation(realRmdir);
+      await expectHandedOn(home);
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "is done on Windows while a program runs in that folder",
+    async () => {
+      const home = newHome();
+      const release = await takeHistoryOwnership(home, 0);
+      let inside: ReturnType<typeof spawn> | undefined;
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        await realRename(from, to);
+        if (!String(to).endsWith(".released")) return;
+        inside = spawn(process.execPath, ["-e", "process.stdin.resume()"], { cwd: String(to) });
+        await once(inside, "spawn");
+      });
+      onTestFinished(() => void vi.mocked(rename).mockImplementation(realRename));
+      await release();
+      vi.mocked(rename).mockImplementation(realRename);
+      expect(leftovers(home)).toHaveLength(1);
+      inside!.stdin!.end();
+      await once(inside!, "exit");
+      await expectHandedOn(home);
     },
   );
 });
