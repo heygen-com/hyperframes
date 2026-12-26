@@ -17,6 +17,9 @@ import {
   validateColorGradingContract,
 } from "@hyperframes/parsers/color-grading-contract";
 import { extractMediaSrcMutations } from "@hyperframes/parsers/composition";
+import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
+import { readClipTiming } from "@hyperframes/parsers/composition-contract";
+import { spansShareTime } from "@hyperframes/parsers/time-spans";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { findLinkedClipFindings } from "./linkedClips";
 import { findUnreadableAudioAttributeFindings } from "./audioAttributes";
@@ -833,8 +836,7 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
     return findings;
   },
 
-  // video_audio_double_source — catches audible <video> paired with a separate
-  // <audio> pointing to the same file, which causes double playback at runtime
+  // An audible video and a separate audio clip can play the same passage twice.
   ({ tags }) => {
     const findings: HyperframeLintFinding[] = [];
     type Source = { id?: string; raw: string };
@@ -858,7 +860,8 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
       const match = videos.find(
         ([videoSrc, video]) =>
           videoSrc === src &&
-          mediaWindowsOverlap(mediaTimeWindow(video.raw), mediaTimeWindow(audioInfo.raw)),
+          mediaWindowsOverlap(mediaTimeWindow(video.raw), mediaTimeWindow(audioInfo.raw)) &&
+          sourceRangesOverlap(video.raw, audioInfo.raw),
       );
       if (!match) continue;
       const videoInfo = match[1];
@@ -1035,13 +1038,31 @@ function findVolumeDoubleAutomationFindings(ctx: LintContext): HyperframeLintFin
   return findings;
 }
 
+function hasRateLane(raw: string) {
+  return /"target"\s*:\s*"rate"/.test(readDecodedAttr(raw, "data-automation") ?? "");
+}
+
+function sourceRange(raw: string) {
+  const attr = (name: string) => readDecodedAttr(raw, name);
+  const { duration } = readClipTiming({ getAttribute: attr });
+  // A loop can wrap, and a rate lane changes how much of the source plays.
+  if (duration === null || duration <= 0 || hasAttrName(raw, "loop") || hasRateLane(raw))
+    return null;
+  const start = readMediaOffsetSeconds(attr);
+  return { start, end: start + duration * readPlaybackRate(attr) };
+}
+
+function sourceRangesOverlap(video: string, audio: string) {
+  const a = sourceRange(video);
+  const b = sourceRange(audio);
+  return !a || !b || spansShareTime(a.start, a.end, b.start, b.end);
+}
+
 /** A `rate` lane only retimes video and audio; anywhere else it is silently inert. */
 function findSpeedRampOnNonMediaFindings(ctx: LintContext): HyperframeLintFinding[] {
   return ctx.tags
     .filter((tag) => tag.name !== "video" && tag.name !== "audio")
-    .filter((tag) =>
-      /"target"\s*:\s*"rate"/.test(readDecodedAttr(tag.raw, "data-automation") ?? ""),
-    )
+    .filter((tag) => hasRateLane(tag.raw))
     .map((tag) => ({
       code: "speed_ramp_on_non_media",
       severity: "warning",

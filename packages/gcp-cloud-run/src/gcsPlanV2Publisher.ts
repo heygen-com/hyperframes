@@ -50,10 +50,35 @@ function manifestDigests(manifestBytes: string): ReadonlySet<string> {
   );
 }
 
+const SAMPLE_SHA256 = "0".repeat(64);
+
 function trimTrailingSlash(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
   return value.slice(0, end);
+}
+
+function planV2Locations(planOutputGcsPrefix: string): {
+  readonly outputPrefix: string;
+  readonly artifactPrefix: string;
+  readonly manifestUri: string;
+} {
+  const outputPrefix = `${trimTrailingSlash(planOutputGcsPrefix)}/v2`;
+  return {
+    outputPrefix,
+    artifactPrefix: `${outputPrefix}/artifacts/sha256`,
+    manifestUri: `${outputPrefix}/manifest.json`,
+  };
+}
+
+function blobUriForDigest(artifactPrefix: string, digest: string): string {
+  return `${artifactPrefix}/${digest.slice(0, 2)}/${digest}`;
+}
+
+/** Sample object URIs covering the longest names this publisher writes under `planOutputGcsPrefix`. */
+export function gcsPlanV2ObjectUris(planOutputGcsPrefix: string): readonly string[] {
+  const { artifactPrefix, manifestUri } = planV2Locations(planOutputGcsPrefix);
+  return [manifestUri, blobUriForDigest(artifactPrefix, SAMPLE_SHA256)];
 }
 
 /**
@@ -71,11 +96,13 @@ export class GcsPlanV2ArtifactPublisher implements PlanV2ArtifactPublisher {
   #state: "open" | "committed" | "aborted" = "open";
 
   constructor(options: Readonly<GcsPlanV2ArtifactPublisherOptions>) {
-    const outputPrefix = `${trimTrailingSlash(options.planOutputGcsPrefix)}/v2`;
+    const { outputPrefix, artifactPrefix, manifestUri } = planV2Locations(
+      options.planOutputGcsPrefix,
+    );
     parseGcsUri(outputPrefix);
     this.#storage = options.storage;
-    this.artifactPrefix = `${outputPrefix}/artifacts/sha256`;
-    this.manifestUri = `${outputPrefix}/manifest.json`;
+    this.artifactPrefix = artifactPrefix;
+    this.manifestUri = manifestUri;
     this.#temporaryRoot = options.temporaryRoot ?? tmpdir();
     mkdirSync(this.#temporaryRoot, { recursive: true });
   }
@@ -89,7 +116,7 @@ export class GcsPlanV2ArtifactPublisher implements PlanV2ArtifactPublisher {
         `GCS published blob size changed for ${digest}: expected ${blob.sizeBytes}, got ${sourceSize}`,
       );
     }
-    const uri = `${this.artifactPrefix}/${digest.slice(0, 2)}/${digest}`;
+    const uri = blobUriForDigest(this.artifactPrefix, digest);
     await uploadContentAddressedFileToGcs(this.#storage, blob.sourcePath, uri, digest);
     this.#publishedDigests.add(digest);
   }

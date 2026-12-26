@@ -70,32 +70,6 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
 // ---------------------------------------------------------------------------
 
 /**
- * Rejoin word fragments that whisper splits across tokens:
- * - Single capital + lowercase continuation: C + aught -> Caught, G + onna -> Gonna
- * - Word ending in consonant + in': shin + in' -> shinin', hid + in' -> hidin'
- */
-function mergeFragments(words: Word[]): void {
-  for (let i = 0; i < words.length - 1; i++) {
-    const curr = words[i];
-    const next = words[i + 1];
-    if (!curr || !next) continue;
-    const isSingleLetterFragment =
-      curr.text.length === 1 &&
-      /^[A-Z]$/.test(curr.text) &&
-      !/^[IAO]$/.test(curr.text) &&
-      /^[a-z]/.test(next.text);
-    const shouldMerge =
-      isSingleLetterFragment || (/[a-z]$/.test(curr.text) && /^in'$/i.test(next.text));
-    if (shouldMerge) {
-      curr.text += next.text;
-      curr.end = next.end;
-      words.splice(i + 1, 1);
-      i--;
-    }
-  }
-}
-
-/**
  * Distribute timestamps evenly across zero-duration word clusters.
  * Whisper sometimes assigns identical start/end to sequences of words,
  * making karaoke highlights flash through them instantly.
@@ -180,7 +154,6 @@ function parseWhisperCpp(data: Record<string, unknown>): Word[] {
     }
   }
 
-  mergeFragments(words);
   interpolateZeroDuration(words);
 
   return words;

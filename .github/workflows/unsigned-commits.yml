@@ -1,0 +1,87 @@
+name: Unsigned commits
+
+# One comment on a fork's PR that says how to sign its commits, edited once they all are.
+# Rules: CONTRIBUTING.md, "Pull Requests". A fork's pull_request token cannot comment, so this uses
+# pull_request_target: it runs this file from main, and must never check out the PR or put its text
+# in an expression or a command. It only reads the PR number.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [main]
+
+permissions:
+  pull-requests: write
+
+# Runs for one PR take turns, so two quick pushes cannot both post the first comment.
+concurrency:
+  group: unsigned-commits-${{ github.event.pull_request.number }}
+
+jobs:
+  comment:
+    name: Say how to sign commits
+    if: >-
+      github.event.pull_request.head.repo.full_name != github.repository &&
+      github.event.pull_request.user.type != 'Bot' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post or update the comment
+        # A hint, not a check: the branch rules are what require signatures.
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          marker='<!-- unsigned-commits -->'
+          unsigned="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" \
+            --jq '.[] | select(.commit.verification.verified | not) | .sha' | wc -l)"
+          comment="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | tail -n1)"
+          echo "Unsigned commits: $unsigned. Existing comment: ${comment:-none}."
+          if [ "$unsigned" -eq 0 ] && [ -z "$comment" ]; then exit 0; fi
+
+          body="$RUNNER_TEMP/comment.md"
+          if [ "$unsigned" -eq 0 ]; then
+            printf '%s\n' "$marker" 'All commits are signed, thanks!' > "$body"
+          else
+            [ "$unsigned" -eq 1 ] && count='1 unsigned commit' || count="$unsigned unsigned commits"
+            printf '%s\n' "$marker" "Thanks for the PR! \`main\` only accepts signed commits, and this PR has **$count**. We still review it in the meantime." > "$body"
+            cat >> "$body" <<'EOF'
+
+          **1. Turn on SSH signing**
+
+          ```bash
+          git config --global gpg.format ssh
+          git config --global user.signingkey ~/.ssh/id_ed25519.pub
+          git config --global commit.gpgsign true
+          ```
+
+          Then [add that public key to GitHub](https://github.com/settings/ssh/new) with the key type **Signing Key**, even if you already use it to push. No key yet? Run `ssh-keygen -t ed25519` first.
+
+          **2. Sign the commits in this PR**
+
+          If the PR has one commit:
+
+          ```bash
+          git commit --amend --no-edit -S
+          git push --force-with-lease
+          ```
+
+          If it has several:
+
+          ```bash
+          git fetch https://github.com/heygen-com/hyperframes main
+          git rebase --keep-base --force-rebase -S FETCH_HEAD
+          git push --force-with-lease
+          ```
+
+          GitHub then marks each commit **Verified**, and this comment updates after your push. More in [CONTRIBUTING.md](https://github.com/heygen-com/hyperframes/blob/main/CONTRIBUTING.md#pull-requests).
+          EOF
+          fi
+
+          if [ -n "$comment" ]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment" -F body=@"$body"
+          else
+            gh api --silent "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F body=@"$body"
+          fi

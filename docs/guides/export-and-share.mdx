@@ -149,6 +149,11 @@ project. Any other outside file, such as a script, a Lottie `.json` or a `.pdf`,
 is left out with a warning naming it; move it into the project folder to include
 it.
 
+Copied outside files go under `_ext/` in the uploaded project, and their
+references are rewritten to match. If that path is already taken, for example by
+a project unpacked from an earlier upload, the copy gets the next free name, such
+as `logo_3.png`. Files already in the project keep their names and contents.
+
 Nothing from outside the project folder is uploaded without your say. Before
 uploading, `publish` lists each such file, including files the project only
 links to, and asks whether to upload them. The answer defaults to no, which

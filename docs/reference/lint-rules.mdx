@@ -852,7 +852,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `video_audio_double_source`
 
-**Error.** An `<audio>` element and a `<video>` element point at the same source at the same time; the unmuted video already carries the sound, so playback echoes. An overlap of about 2 ms or less is treated as rounding and not reported.
+**Error.** An audio clip and an audible video play overlapping parts of the same file at the same time. A timeline overlap of about 2 ms or less counts as rounding. Different passages can play together when their offsets, durations and playback rates show they are separate. For loops, variable speeds or unknown durations, the check uses timeline overlap alone.
 
 **Fix:** Let the video carry its own sound (recommended), or mute the video and keep the separate `<audio>` when picture and sound must be cut independently.
 

@@ -898,6 +898,36 @@ window.__timelines["t"] = tl;`;
     expect(newScript).not.toContain("x: 100");
     expect(newScript).not.toContain("x: 200");
   });
+
+  it("strips tweens whose ids collide", () => {
+    const parsed = fresh(`var tl = gsap.timeline({ paused: true });
+tl.addLabel("scene", 1).addLabel("scene-2", 3);
+tl.to("#hf-box", { x: 1, opacity: 0 }, "scene");
+tl.to("#hf-box", { x: 1, opacity: 1 }, "scene");
+tl.to("#hf-box", { x: 3, opacity: 1 }, "scene-2");`);
+    applyOp(parsed, { type: "removeElement", target: "hf-box" });
+    expect(getScript(parsed)).not.toContain("hf-box");
+  });
+
+  it("strips the tweens of every element inside a removed group, but not one a loop repeats", () => {
+    const parsed = parseMutable(`<div data-hf-id="hf-stage" data-hf-root>
+  <div data-hf-id="hf-group"><p data-hf-id="hf-a"></p><p data-hf-id="hf-b"></p></div>
+  <p data-hf-id="hf-keep"></p>
+  <script>var tl = gsap.timeline({ paused: true });
+for (const at of [3, 4]) tl.to("#hf-a", { x: 7 }, at);
+tl.to("[data-hf-id='hf-group']", { x: 1 }, 0);
+tl.to("#hf-a", { x: 2 }, 0).to("#hf-keep", { x: 3 }, 1).to('[data-hf-id="hf-b"]', { x: 4 }, 2);
+tl.to("#hf-a", { x: 5 }, 0).to("#hf-b", { x: 6 }, 1);
+window.__timelines["t"] = tl;</script>
+</div>`);
+    applyOp(parsed, { type: "removeElement", target: "hf-group" });
+    expect(getScript(parsed).split("\n").filter(Boolean)).toEqual([
+      "var tl = gsap.timeline({ paused: true });",
+      'for (const at of [3, 4]) tl.to("#hf-a", { x: 7 }, at);',
+      'tl.to("#hf-keep", { x: 3 }, 1);',
+      'window.__timelines["t"] = tl;',
+    ]);
+  });
 });
 
 // ─── GSAP ops on composition with no script block ────────────────────────────

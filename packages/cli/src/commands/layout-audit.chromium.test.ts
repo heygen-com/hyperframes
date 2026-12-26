@@ -822,8 +822,35 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   const outgoing = scene(heading(300, "Outgoing headline runs across"), "", "out");
   const incoming = (style: string, titleStyle = "") =>
     outgoing + scene(heading(300, "Incoming", titleStyle), `transform:translateX(50%);${style}`);
+  const card = (box: string, style = "") =>
+    `<div style="position:absolute;background:#123;${box};${style}"></div>`;
+  const underCard = (box: string, style = "", old = "Old title") =>
+    heading(300, old, "left:400px") + card(box, style) + heading(300, "New", "left:400px");
+  const wholeTitle = "left:360px;top:200px;width:900px;height:400px";
   it.each([
     { name: "an opaque scene sliding in", body: incoming("background:#123"), overlap: false },
+    { name: "an opaque card over a whole title", body: underCard(wholeTitle), overlap: false },
+    {
+      name: "a half-clear card over a whole title",
+      body: underCard(wholeTitle, "background:rgba(0,0,0,.8)"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the end of a title in view",
+      body: underCard("left:360px;top:200px;width:400px;height:400px"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the second line of a title in view",
+      body: underCard("left:360px;top:290px;width:900px;height:125px", "", "Old<br>title"),
+      overlap: true,
+    },
+    {
+      name: "a card behind both titles",
+      body:
+        card(wholeTitle) + heading(300, "Old", "left:400px") + heading(300, "New", "left:400px"),
+      overlap: true,
+    },
     {
       name: "an opaque gradient scene that takes no pointer events",
       body: `<style>[data-composition-id]{pointer-events:none}</style>${incoming("background:linear-gradient(#123,#456)")}`,

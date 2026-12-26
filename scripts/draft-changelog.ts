@@ -12,7 +12,12 @@ import {
   type InlineValueOption,
 } from "./cli-options.ts";
 import { releaseVersionOf, skipsChangelog } from "./changelog-skip.mjs";
-import { commitsSinceLastRelease, unlistedCommits } from "./ci/release-only-diff.mjs";
+import {
+  lastPublishedRelease,
+  publishedVersions,
+  commitsSinceLastRelease,
+  unlistedCommits,
+} from "./ci/release-only-diff.mjs";
 import {
   CHANGELOG_REVIEW_TODO,
   CHANGELOG_STYLE_NOTE,
@@ -140,9 +145,10 @@ function outputDraft(options: Options, draft: DraftOutput) {
     return;
   }
 
+  // Resolve the backfill before writing new files in case the registry is unavailable.
+  backfillRelease(draft.base);
   writeReleaseNotes(options.version, draft.releaseNotes, options.force);
   prependDocsUpdate(options.version, draft.docsUpdate);
-  backfillRelease(draft.base);
 }
 
 /** The commits in the release at `releaseRef` that `notes` does not link: merged after its notes were cut. */
@@ -297,45 +303,19 @@ function tagExists(tag: string) {
 
 function resolvePreviousTag(versionTag: string, to: string, version: string): Baseline {
   const ref = tagExists(versionTag) ? `${versionTag}^` : to;
-  let tag: string;
-  try {
-    tag = git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref]);
-  } catch {
-    fail("Could not resolve the previous release tag. Pass --from <tag> explicitly.");
-  }
-  const log = git(["log", "--format=%H%x09%s", `${tag}..${ref}`]).split("\n");
-  const base = baselineAfter(tag, log, version);
-  // Only guards an auto-resolved baseline; an explicit --from never reaches here.
-  assertNoSkippedTags(base, version, ref);
+  // compareSemver compares numeric triples. A stable release with the same triple follows a prerelease.
+  const target = version.replace(/-.*/, "");
+  const published = publishedVersions();
+  const earlier = new Set([...published].filter((v) => compareSemver(v, target) < 0));
+  const release = lastPublishedRelease(ref, earlier);
+  const base = { ref: release.ref, label: "v" + release.version };
+  assertNoSkippedTags(base, target, ref, earlier);
   return base;
 }
 
 export type Baseline = { ref: string; label: string };
 
-/** The newest release commit below `version` in `log` (`%H<TAB>%s`, newest first), else `tag`: Publish tags a
- * release only once it is on npm, so a merged release waiting there has no tag yet. */
-export function baselineAfter(tag: string, log: string[], version: string): Baseline {
-  for (const line of log) {
-    const [sha = "", subject = ""] = line.split("\t");
-    const released = releaseVersionOf(subject);
-    if (sha && released && compareSemver(released, version) < 0)
-      return { ref: sha, label: `v${released}` };
-  }
-  return { ref: tag, label: tag };
-}
-
-/**
- * Stable tags that belong between `from` and the release being drafted.
- *
- * `git describe` only ever returns a tag *reachable* from its argument, so a
- * tag in this range means describe could not reach it and silently fell back
- * to an older baseline. That happens when a local tag points at a commit that
- * is not in this history: `release:prepare` creates `vX.Y.Z` locally at the
- * branch commit, then the publish workflow creates the same tag at the merge
- * SHA, and after a squash merge those differ. `git fetch --tags` will not move
- * a tag that already exists locally, so the stale one survives and the next
- * draft re-lists every commit of the release it skipped.
- */
+/** Published stable releases between the baseline and the version being drafted. */
 export function findSkippedReleaseTags(
   stableVersions: string[],
   from: string,
@@ -369,11 +349,29 @@ function listReleasedVersions(from: string, ref: string): string[] {
   return releaseVersionsInSubjects(git(["log", "--format=%s", `${from}..${ref}`]).split("\n"));
 }
 
-function assertNoSkippedTags(base: Baseline, version: string, ref: string) {
+function assertNoSkippedTags(base: Baseline, version: string, ref: string, published: Set<string>) {
   // A local tag off this history (an abandoned cut) was never released here.
   const tags = listStableTags().filter((tag) => tagReachableFrom(tag, ref));
-  const known = [...new Set([...tags, ...listReleasedVersions(base.ref, ref)])];
-  const skipped = findSkippedReleaseTags(known, base.label, version);
+  const merged = listReleasedVersions(base.ref, ref);
+  const pending = findSkippedReleaseTags(
+    merged.filter((v) => !published.has(v)),
+    base.label,
+    version,
+  );
+  if (pending.length) {
+    const names = pending.map((v) => "v" + v).join(", ");
+    console.warn(
+      "Including changes from merged releases missing on npm (" +
+        names +
+        "). If any are still publishing, wait for publication and regenerate this draft.",
+    );
+  }
+  const known = [...new Set([...tags, ...merged])];
+  const skipped = findSkippedReleaseTags(
+    known.filter((v) => published.has(v)),
+    base.label,
+    version,
+  );
   if (skipped.length === 0) return;
   const names = skipped.map((tag) => `v${tag}`).join(", ");
   fail(
