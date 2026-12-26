@@ -21,7 +21,7 @@ function stubBrowser(win: Record<string, unknown>, doc: Record<string, unknown>)
   win.document = doc;
   vi.stubGlobal("window", win);
   vi.stubGlobal("document", doc);
-  vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
+  vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible", overflowX: "visible" }));
 }
 
 describe("isPageSideCompositingSupported", () => {
@@ -219,7 +219,11 @@ describe("page-side compositor scene copies", () => {
       return null;
     }
     closest() {
-      return null;
+      return this.hasAttribute("data-composition-id") ? this : null;
+    }
+    getBoundingClientRect() {
+      const left = this.id === "right" ? 320 : 0;
+      return { left, top: 0, right: left + 320, bottom: 360 };
     }
     hasAttribute(name: string) {
       return this.attributes.has(name);
@@ -391,14 +395,20 @@ describe("page-side compositor scene copies", () => {
       startPolling?.();
     };
     install(["scene-a", "scene-b"], opts.startsAt ?? 0);
-    if (opts.laterPartAt !== undefined) install(["scene-b", "scene-a"], opts.laterPartAt);
+    if (opts.laterPartAt !== undefined) {
+      const row = parent.parentElement!;
+      const right = row.appendChild(new FakeEl("right"));
+      for (const el of [row, parent, right]) el.setAttribute("data-composition-id");
+      for (const id of ["scene-c", "scene-d"]) scenes.set(id, right.appendChild(new FakeEl(id)));
+      install(["scene-c", "scene-d"], opts.laterPartAt);
+    }
     const composite = async (time: number) => {
       hf.seek(time);
       await (win.__hf_page_composite_prepare as () => Promise<boolean>)();
       return (win.__hf_page_composite_resolve as () => boolean)();
     };
     const overlay = () => canvases.find((c) => c.id === PAGE_COMPOSITOR_CANVAS_ID)!;
-    return { calls, canvases, composite, overlay, scenes };
+    return { calls, canvases, composite, overlay, scenes, install };
   }
 
   it.each([
@@ -495,6 +505,14 @@ describe("page-side compositor scene copies", () => {
     expect(canvases.filter((c) => c.id === PAGE_COMPOSITOR_CANVAS_ID)).toHaveLength(1);
   });
 
+  it("uses the replacement timeline when a part is installed again", async () => {
+    const { install, composite } = installTransparentInsetFilm({ laterPartAt: 2 });
+    install(["scene-c", "scene-d"], 3);
+    expect(await composite(1)).toBe(true);
+    expect(await composite(3)).toBe(false);
+    expect(await composite(4)).toBe(true);
+  });
+
   it("draws both parts through an overlap, including after a backward seek", async () => {
     const { calls, composite, canvases } = installTransparentInsetFilm({ laterPartAt: 0.5 });
     for (const time of [1.42, 1.76, 1.42]) {
@@ -504,7 +522,11 @@ describe("page-side compositor scene copies", () => {
       const starts = time < 1.6 ? [0.75, 1.25] : [1.25];
       expect(progress).toHaveLength(starts.length);
       starts.forEach((start, i) => expect(progress[i]).toBeCloseTo((time - start) / 0.85));
-      expect(canvases.filter((c) => c.style.display === "block")).toHaveLength(starts.length);
+      const draws = calls.filter((c) => c.op === "drawElementImage");
+      expect(draws.map((draw) => draw.args[1])).toEqual(time < 1.6 ? [0, 0, 320, 320] : [320, 320]);
+      const visible = canvases.filter((c) => c.style.display === "block");
+      expect(visible).toHaveLength(starts.length);
+      expect(visible.map((c) => c.style.clipPath)).toContain("inset(0px 0px 0px 320px round 0px)");
     }
   });
 

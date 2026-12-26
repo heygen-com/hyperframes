@@ -220,10 +220,16 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     return programs.get(shader);
   };
 
-  const resolved: ResolvedTransition[] = [];
+  let resolved: ResolvedTransition[] = [];
   const addTransitions = (part: PageCompositorInstallOptions): boolean => {
     const { scenes, transitions, defaultDuration } = part;
-    if (resolved.some((t) => t.part.scenes.join() === scenes.join())) return true;
+    // Match the page transition list when a new timeline replaces a scene pair.
+    resolved = resolved.filter(
+      (old) =>
+        !transitions.some(
+          (_, i) => scenes[i] === old.fromSceneId && scenes[i + 1] === old.toSceneId,
+        ),
+    );
     const before = resolved.length;
     for (const [i, t] of transitions.entries()) {
       // CSS-only transitions (no shader) stay on the GSAP opacity timeline. Index i is
@@ -360,10 +366,19 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
     frame.appendChild(root);
     stageCopy(staging, frame);
     holdAnimations(liveRoot, root, pairs);
-    return frame;
+    // Without its siblings a flex or grid item can move into the first cell.
+    const part = live.parentElement?.closest("[data-composition-id]");
+    const copy = part && pairs.find(([source]) => source === part)?.[1];
+    if (!part || !copy || !part.parentElement?.closest("[data-composition-id]")) {
+      return { frame, x: 0, y: 0 };
+    }
+    const before = part.getBoundingClientRect();
+    const after = copy.getBoundingClientRect();
+    return { frame, x: before.left - after.left, y: before.top - after.top };
   }
 
-  const stagedParts: (Active & { fromChild: HTMLElement; toChild: HTMLElement })[] = [];
+  type StagedScene = ReturnType<typeof stageScene>;
+  const stagedParts: (Active & { fromChild: StagedScene; toChild: StagedScene })[] = [];
   async function prepareComposite(): Promise<boolean> {
     while (fromStaging.firstChild) fromStaging.removeChild(fromStaging.firstChild);
     while (toStaging.firstChild) toStaging.removeChild(toStaging.firstChild);
@@ -421,7 +436,7 @@ export function installPageSideCompositor(options: PageCompositorInstallOptions)
       for (const [ctx, child] of staged) {
         ctx.fillStyle = active.part.bgColor;
         ctx.fillRect(0, 0, width, height);
-        ctx.drawElementImage(child, 0, 0, width, height);
+        ctx.drawElementImage(child.frame, child.x, child.y, width, height);
       }
       uploadTextureSource(gl as WebGLRenderingContext, fromTex, fromStaging);
       uploadTextureSource(gl as WebGLRenderingContext, toTex, toStaging);
