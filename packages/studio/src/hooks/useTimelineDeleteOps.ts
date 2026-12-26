@@ -75,6 +75,11 @@ function undoRippleShift(changes: TimelineGroupMoveChange[] | null, restore: Tim
   setElements([...unshifted, ...restore]);
 }
 
+/** The clip had already left the file, so it left no gap to close. */
+function refuseWithoutDelete(tookOut: boolean): void {
+  if (!tookOut) throw new Error("Nothing was deleted");
+}
+
 interface UseTimelineDeleteOpsOptions {
   activeCompPath: string | null;
   showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
@@ -210,8 +215,8 @@ export function useTimelineDeleteOps({
         const gone = (canvasSelectionsRef?.current ?? []).filter((s) => removed.has(s.element));
         if (gone.length > 0) applyMarqueeSelectionRef?.current(gone, "subtract");
         usePlayerStore.getState().setElements(applyRippleShifts(survivors, rippleChanges));
-        const deleted = enqueueTimelineEdit(editQueueRef, async (pid) => {
-          await saveServerRewriteWithHistory({
+        const deleted = enqueueTimelineEdit(editQueueRef, (pid) =>
+          saveServerRewriteWithHistory({
             projectId: pid,
             path: targetPath,
             label: deleteHistoryLabel,
@@ -241,7 +246,11 @@ export function useTimelineDeleteOps({
                   { path: targetPath },
                 );
               }
-              const removeData = (await removeResponse.json()) as { content?: string };
+              const removeData = (await removeResponse.json()) as {
+                changed?: boolean;
+                content?: string;
+              };
+              if (removeData.changed === false) return null;
               const removedContent =
                 typeof removeData.content === "string" ? removeData.content : originalContent;
               // Shrink to the furthest remaining clip end, read from the post-removal source:
@@ -257,13 +266,15 @@ export function useTimelineDeleteOps({
               });
               return { disk: removedContent, after: patchedContent };
             },
-          });
-        });
+          }),
+        );
+        const gapLeft = deleted.then(refuseWithoutDelete);
+        void gapLeft.catch(() => undefined);
         // One call queues both, so no later edit can land between the delete and its shift.
         const shifted =
           rippleChanges &&
           handleTimelineGroupMove(rippleChanges, {
-            beforeTiming: deleted,
+            beforeTiming: gapLeft,
             ifEarlierRefused: refuseWithEarlier,
             coalesceKey: step.coalesceKey,
             // Coalescing keeps the LAST entry's label; without this the undo
@@ -274,8 +285,9 @@ export function useTimelineDeleteOps({
             // the generic one would tell the user about one action twice.
             suppressFailureToast: true,
           });
+        let tookOut: boolean;
         try {
-          await deleted;
+          tookOut = await deleted;
         } catch (error) {
           void shifted?.catch(() => undefined);
           whileShown(editQueueRef, () => {
@@ -286,7 +298,10 @@ export function useTimelineDeleteOps({
           throw error;
         }
         let rippleFailed = false;
-        if (shifted) {
+        if (!tookOut) {
+          void shifted?.catch(() => undefined);
+          whileShown(editQueueRef, () => undoRippleShift(rippleChanges, []));
+        } else if (shifted) {
           try {
             await shifted;
           } catch (error) {
@@ -311,7 +326,7 @@ export function useTimelineDeleteOps({
         onSettled?.(true);
         // A failed ripple already showed its own toast above; the user did one
         // thing (delete), so they get one message, not this generic follow-up too.
-        if (!rippleFailed) {
+        if (tookOut && !rippleFailed) {
           const rippled = Boolean(rippleChanges) && !rippleNoticeShownRef.current;
           if (rippled) rippleNoticeShownRef.current = true;
           showToast(deletedNotice(label, sameFile.length, rippled), "info");

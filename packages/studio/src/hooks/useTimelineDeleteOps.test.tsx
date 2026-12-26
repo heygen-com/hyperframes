@@ -144,6 +144,33 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
 
   // editHistory.ts's coalescing keeps the LAST recordEdit call's label, so the
   // folded ripple move must carry the delete's label, not its own.
+  it("a delete of a clip the file no longer has says nothing and moves no other clip", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ changed: false, content: html }))),
+    );
+    const moved = vi.fn();
+    const handleTimelineGroupMove = vi.fn(
+      async (_: unknown, options?: TimelineGroupCommitOptions) => {
+        await options?.beforeTiming;
+        moved();
+      },
+    );
+    const [showToast, recordEdit] = [vi.fn(), vi.fn().mockResolvedValue(undefined)];
+    const { b, getHook } = mountDeleteHarness({ handleTimelineGroupMove, showToast, recordEdit });
+    usePlayerStore.getState().setSelectedElementId("hf-b");
+    const settled = vi.fn();
+    await act(async () => getHook().handleTimelineElementsDelete([b], [], settled));
+    expect(handleTimelineGroupMove).toHaveBeenCalledTimes(1);
+    expect([moved, showToast, recordEdit].map((fn) => fn.mock.calls.length)).toEqual([0, 0, 0]);
+    const { elements, selectedElementId } = usePlayerStore.getState();
+    expect(elements.map(({ id, start }) => [id, start])).toEqual([
+      ["hf-a", 0],
+      ["hf-c", 4],
+    ]);
+    expect([selectedElementId, settled.mock.calls]).toEqual([null, [[true]]]);
+  });
+
   it("passes the delete's own label to the folded ripple move, not 'Move timeline clips'", async () => {
     const handleTimelineGroupMove = vi.fn().mockResolvedValue(undefined);
     const { b, getHook } = mountDeleteHarness({ handleTimelineGroupMove });
