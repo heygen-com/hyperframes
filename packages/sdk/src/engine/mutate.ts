@@ -27,6 +27,7 @@ import {
 import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/linkedom";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
+  createClipTimingResolver,
   resolveScoped,
   scopedIdForElement,
   escapeHfId,
@@ -341,6 +342,20 @@ function applySetTiming(
 
 type PartnerEdit = { id: HfId; timing: { start?: number; duration?: number } };
 
+function partnerTimingRefusal(
+  el: Element,
+  partnerEdit: { start?: number; duration?: number },
+): string | null {
+  const tag = el.tagName.toLowerCase();
+  if (partnerEdit.start !== undefined && partnerEdit.start < 0) {
+    return `Linked ${tag} would start before 0. Unlink or move the ${tag} first.`;
+  }
+  if (partnerEdit.duration !== undefined && partnerEdit.duration <= 0) {
+    return `Linked ${tag} would start after the new end. Unlink or trim the ${tag} first.`;
+  }
+  return null;
+}
+
 function planLinkedTiming(
   parsed: ParsedDocument,
   ids: HfId[],
@@ -349,20 +364,16 @@ function planLinkedTiming(
   if (timing.start === undefined && timing.duration === undefined) {
     return { partners: [], refusal: null };
   }
-  const grabbedFor = grabbedBaselines(parsed, ids);
+  const resolveTiming = createClipTimingResolver(parsed.document);
+  const grabbedFor = grabbedBaselines(parsed, ids, resolveTiming);
   const partners: PartnerEdit[] = [];
   for (const id of linkedPartnerIds(parsed.document, ids)) {
     const el = resolveScoped(parsed.document, id);
     const grabbed = el ? grabbedFor(el) : undefined;
     if (!el || !grabbed) continue;
-    const partnerEdit = partnerTiming(grabbed, readClipTiming(el), timing);
-    if (partnerEdit.duration !== undefined && partnerEdit.duration <= 0) {
-      const tag = el.tagName.toLowerCase();
-      return {
-        partners: [],
-        refusal: `Linked ${tag} would start after the new end. Unlink or trim the ${tag} first.`,
-      };
-    }
+    const partnerEdit = partnerTiming(grabbed, resolveTiming(el), timing);
+    const refusal = partnerTimingRefusal(el, partnerEdit);
+    if (refusal) return { partners: [], refusal };
     partners.push({ id, timing: partnerEdit });
   }
   return { partners, refusal: null };
@@ -373,6 +384,7 @@ type ClipWindow = { start: number | null; duration: number | null };
 function grabbedBaselines(
   parsed: ParsedDocument,
   ids: HfId[],
+  resolveTiming: (el: Element) => ClipWindow,
 ): (partner: Element) => ClipWindow | undefined {
   const byScope = new Map<Element | null, Map<string, ClipWindow>>();
   for (const id of ids) {
@@ -380,7 +392,7 @@ function grabbedBaselines(
     const link = el?.getAttribute(MEDIA_LINK_ATTR);
     if (!el || !link) continue;
     const byLink = byScope.get(linkScopeOf(el)) ?? new Map<string, ClipWindow>();
-    byLink.set(link, readClipTiming(el));
+    byLink.set(link, resolveTiming(el));
     byScope.set(linkScopeOf(el), byLink);
   }
   return (partner) => {
@@ -389,6 +401,7 @@ function grabbedBaselines(
   };
 }
 const ALIGN_EPSILON_S = 1e-3;
+const ZERO_SNAP_EPSILON_S = 1e-9;
 
 /**
  * A partner follows the edit without resyncing: a start change shifts it by the
@@ -402,7 +415,10 @@ function partnerTiming(
 ): { start?: number; duration?: number } {
   const timing: { start?: number; duration?: number } = {};
   const [gStart, pStart] = [grabbed.start ?? 0, partner.start ?? 0];
-  if (edit.start !== undefined) timing.start = pStart + (edit.start - gStart);
+  if (edit.start !== undefined) {
+    const shifted = pStart + (edit.start - gStart);
+    timing.start = Math.abs(shifted) <= ZERO_SNAP_EPSILON_S ? 0 : shifted;
+  }
   const duration = partnerDuration(grabbed, partner, edit, timing.start ?? pStart);
   if (duration !== undefined) timing.duration = duration;
   return timing;
