@@ -1,4 +1,6 @@
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { useRef, useState, useCallback, useEffect } from "react";
+import { onSealedCanvasCancel } from "../lib/sealedFrameKeyboard";
 import { matchesKey } from "./studioShortcuts";
 import {
   applyTimelineAutoScrollStep,
@@ -407,8 +409,8 @@ export function useTimelineRangeSelection({
       cancelAnimationFrame(seekRafRef.current);
       seekRafRef.current = 0;
     }
-    seekFromX(pendingClientXRef.current);
     isDragging.current = false;
+    seekFromX(pendingClientXRef.current);
     setIsScrubbing(false);
     cancelAnimationFrame(dragScrollRaf.current);
   }, [dragScrollRaf, isDragging, seekFromX]);
@@ -494,7 +496,7 @@ export function useTimelineRangeSelection({
       cancelActiveGesture(true, true);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!matchesKey(e, "cancel")) return;
+      if (!matchesKey(e, "cancel") || isModalDialogOpen()) return;
       const store = usePlayerStore.getState();
       if (isDragging.current) {
         cancelActiveGesture(true, true);
@@ -504,11 +506,34 @@ export function useTimelineRangeSelection({
         store.setSelectedElementId(null);
       }
     };
+    const sameDocument = (frame: HTMLIFrameElement) =>
+      !scrollRef.current || frame.ownerDocument === scrollRef.current.ownerDocument;
+    const onSealedBandCancel = (frame: HTMLIFrameElement) => {
+      if (!sameDocument(frame) || !(marqueeRef.current || isRangeSelecting.current)) return false;
+      cancelActiveGesture(true, true);
+      return true;
+    };
+    const onSealedCancel = (frame: HTMLIFrameElement) => {
+      if (sameDocument(frame) && isDragging.current) {
+        cancelActiveGesture(true, true);
+        return;
+      }
+      const store = usePlayerStore.getState();
+      if (store.selectedElementId || store.selectedElementIds.size > 0) {
+        store.setSelectedElementId(null);
+      }
+    };
     const listeners = new AbortController();
     window.addEventListener("keydown", onBandEscape, { capture: true, signal: listeners.signal });
     window.addEventListener("keydown", onKeyDown, { signal: listeners.signal });
-    return () => listeners.abort();
-  }, [cancelActiveGesture, isDragging]);
+    const stopSealedBandCancel = onSealedCanvasCancel(onSealedBandCancel, { capture: true });
+    const stopSealedCancel = onSealedCanvasCancel(onSealedCancel);
+    return () => {
+      listeners.abort();
+      stopSealedBandCancel();
+      stopSealedCancel();
+    };
+  }, [cancelActiveGesture, isDragging, scrollRef]);
 
   const previousSessionEpochRef = useRef(sessionEpoch);
   useEffect(() => {

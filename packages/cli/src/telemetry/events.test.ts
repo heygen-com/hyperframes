@@ -9,6 +9,7 @@ vi.mock("./client.js", () => ({
   flush: () => flush(),
   flushSync: () => undefined,
   shouldTrack: () => shouldTrack(),
+  hasShownTelemetryNotice: () => true,
 }));
 
 // Power state shells out to `pmset`; spy so tests can assert it is NOT
@@ -690,6 +691,24 @@ describe("render telemetry events", () => {
     expect(props.hf_env_overrides).toEqual(["HF_DE_VERIFY", "HYPERFRAMES_FONT_CACHE_DIR"]);
   });
 
+  it("sends only the closed-list missing-path facts on render_error", () => {
+    trackRenderError({
+      fps: 30,
+      quality: "draft",
+      docker: false,
+      missingPath: { scope: "cache_entry", synced: true, root: "system_temp" },
+    });
+    const props = trackEvent.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(props).toMatchObject({
+      missing_path_scope: "cache_entry",
+      missing_path_synced: true,
+      missing_path_root: "system_temp",
+    });
+    expect(Object.values(props).filter((v) => typeof v === "string" && /[\\/]/.test(v))).toEqual(
+      [],
+    );
+  });
+
   it("reports an empty array, not an absent field, when no override was resolved", () => {
     trackRenderError({ fps: 30, quality: "draft", docker: false });
     const props = trackEvent.mock.calls[0]?.[1] as Record<string, unknown>;
@@ -953,6 +972,7 @@ describe("render telemetry events", () => {
       captureCapturePath: "streaming",
       captureSegmentIndex: 3,
       captureSegmentRetries: 1,
+      captureScreenshotRetries: 2,
     });
 
     expect(trackEvent).toHaveBeenCalledWith(
@@ -966,6 +986,26 @@ describe("render telemetry events", () => {
         capture_path: "streaming",
         segment_index: 3,
         segment_retries: 1,
+        screenshot_retries: 2,
+      }),
+      undefined,
+    );
+  });
+
+  it("emits screenshot_retries on render_complete when in-place retries recovered frames", () => {
+    trackRenderComplete({
+      durationMs: 1000,
+      fps: 30,
+      quality: "draft",
+      docker: false,
+      gpu: false,
+      captureScreenshotRetries: 1,
+    });
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      "render_complete",
+      expect.objectContaining({
+        screenshot_retries: 1,
       }),
       undefined,
     );
@@ -1291,6 +1331,15 @@ describe("trackFeedbackComment", () => {
     expect(name).toBe("cli_feedback_comment");
     expect(props).toEqual({ comment: "MISSING FEATURE: trim", feedback_id: "f1" });
   });
+
+  it("removes a local path from the typed text", () => {
+    trackEvent.mockClear();
+    trackFeedbackComment({ comment: "crashed on /Users/jane/clips/final.mp4 again" });
+
+    const [, props] = trackEvent.mock.calls[0] as [string, Record<string, unknown>];
+    expect(String(props.comment)).not.toContain("/Users/jane");
+    expect(String(props.comment)).toContain("crashed on");
+  });
 });
 
 describe("trackRenderFeedback", () => {
@@ -1535,21 +1584,21 @@ describe("auth login telemetry events", () => {
   });
 
   it("forwards an explicit distinctId to trackEvent for user-level attribution", () => {
-    trackAuthLoginCompleted("oauth", "alice@example.com");
+    trackAuthLoginCompleted("oauth", "user-id-1");
     expect(trackEvent).toHaveBeenCalledWith(
       "auth_login_completed",
       { method: "oauth" },
-      "alice@example.com",
+      "user-id-1",
     );
   });
 
   it("identifyUser emits a $identify alias linking the anon install to the identity", () => {
-    identifyUser("user-id-1", { email: "alice@example.com", heygen_username: "alice" });
+    identifyUser("user-id-1", { heygen_username: "alice" });
     expect(trackEvent).toHaveBeenCalledWith(
       "$identify",
       {
         $anon_distinct_id: "anon-test-123",
-        $set: { email: "alice@example.com", heygen_username: "alice" },
+        $set: { heygen_username: "alice" },
       },
       "user-id-1",
     );

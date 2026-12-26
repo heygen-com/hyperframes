@@ -103,6 +103,14 @@ describe("buildCliIdentityScript", () => {
     canaryDecisions.mockReturnValue({});
   });
 
+  it("tells Studio about a yes only when the person gave one", () => {
+    shouldTrack.mockReturnValue(true);
+    readConfig.mockReturnValue({ anonymousId: "machine-uuid" });
+    expect(buildCliIdentityScript()).not.toContain("__HF_CLI_TELEMETRY_CONSENT");
+    readConfig.mockReturnValue({ anonymousId: "machine-uuid", telemetryConsent: "yes" });
+    expect(buildCliIdentityScript()).toContain("window.__HF_CLI_TELEMETRY_CONSENT=true;");
+  });
+
   it("emits a script that sets window.__HF_CLI_DISTINCT_ID when telemetry is on", () => {
     shouldTrack.mockReturnValue(true);
     readConfig.mockReturnValue({ anonymousId: "machine-uuid" });

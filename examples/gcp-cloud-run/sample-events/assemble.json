@@ -3,10 +3,21 @@
   "PlanV2ManifestGcsUri": "gs://hyperframes-render-PROJECT/renders/hf-render-demo/v2/manifest.json",
   "PlanV2ArtifactGcsPrefix": "gs://hyperframes-render-PROJECT/renders/hf-render-demo/v2/artifacts/sha256",
   "PlanHash": "REPLACE_WITH_PLAN_HASH",
-  "ChunkGcsUris": [
-    "gs://hyperframes-render-PROJECT/renders/hf-render-demo/chunks/0000.mp4",
-    "gs://hyperframes-render-PROJECT/renders/hf-render-demo/chunks/0001.mp4"
+  "ChunkResults": [
+    {
+      "ChunkIndex": 0,
+      "Attempt": "REPLACE_WITH_ATTEMPT",
+      "CaptureMode": "beginframe",
+      "ChunkRecordVersion": 2
+    },
+    {
+      "ChunkIndex": 1,
+      "Attempt": "REPLACE_WITH_ATTEMPT",
+      "CaptureMode": "beginframe",
+      "ChunkRecordVersion": 2
+    }
   ],
+  "ChunkOutputGcsPrefix": "gs://hyperframes-render-PROJECT/renders/hf-render-demo",
   "AudioGcsUri": null,
   "OutputGcsUri": "gs://hyperframes-render-PROJECT/renders/hf-render-demo/output.mp4",
   "Format": "mp4"

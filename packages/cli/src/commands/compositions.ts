@@ -3,6 +3,7 @@ import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { readFileSync } from "node:fs";
 import { readProjectFile, resolveCompositionSrc } from "@hyperframes/parsers/asset-resolution";
+import { firstTemplateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { resolveCompositionDuration } from "@hyperframes/parsers/composition-duration";
 import { readDataDurationSeconds } from "@hyperframes/parsers/media-duration";
 import { dirname } from "node:path";
@@ -27,6 +28,11 @@ interface CompositionInfo {
 }
 
 const NON_RENDERED_TAGS = new Set(["script", "style", "link", "meta", "template"]);
+
+function parseDimension(value: string | null | undefined, fallback: number): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
 
 function countRenderableDescendants(root: Element): number {
   return Array.from(root.querySelectorAll("*")).filter(
@@ -61,8 +67,8 @@ export function parseCompositions(html: string, baseDir: string): CompositionInf
 
   compositionDivs.forEach((div) => {
     const id = div.getAttribute("data-composition-id") ?? "unknown";
-    const width = parseInt(div.getAttribute("data-width") ?? "1920", 10);
-    const height = parseInt(div.getAttribute("data-height") ?? "1080", 10);
+    const width = parseDimension(div.getAttribute("data-width"), 1920);
+    const height = parseDimension(div.getAttribute("data-height"), 1080);
     const compositionSrc = div.getAttribute("data-composition-src");
 
     // If this references an external sub-composition, parse that file
@@ -124,15 +130,14 @@ export function parseSubComposition(
 ): CompositionInfo {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, "text/html");
-  const template = doc.querySelector("template");
-  const searchDocument = template?.content ?? doc;
+  const searchDocument = firstTemplateContent(doc) ?? doc;
 
   // Sub-compositions may use <template> wrappers or direct divs
   const compDiv = searchDocument.querySelector("[data-composition-id]");
 
   const id = compDiv?.getAttribute("data-composition-id") ?? fallbackId;
-  const width = parseInt(compDiv?.getAttribute("data-width") ?? String(fallbackWidth), 10);
-  const height = parseInt(compDiv?.getAttribute("data-height") ?? String(fallbackHeight), 10);
+  const width = parseDimension(compDiv?.getAttribute("data-width"), fallbackWidth);
+  const height = parseDimension(compDiv?.getAttribute("data-height"), fallbackHeight);
 
   // Count timed elements inside the sub-composition
   const searchRoot = compDiv ?? searchDocument;
@@ -149,7 +154,7 @@ export function parseSubComposition(
     const visiting = new Set<Element>();
     timedEls.forEach((el) => {
       elementCount = Math.max(elementCount, timedEls.length);
-      const start = resolveReferencedStart(doc, el, startCache, visiting);
+      const start = resolveReferencedStart(searchDocument, el, startCache, visiting);
       const endAttr = el.getAttribute("data-end");
       const durAttr = el.getAttribute("data-duration");
 
@@ -197,14 +202,16 @@ export default defineCommand({
     }
 
     if (compositions.length === 0) {
-      console.log(`${c.success("◇")}  ${c.accent(project.name)} — no compositions found`);
+      console.log(
+        `${c.success("◇")}  ${c.accent(terminalText(project.name))} — no compositions found`,
+      );
       return;
     }
 
     const compositionLabel =
       compositions.length === 1 ? "1 composition" : `${compositions.length} compositions`;
     console.log(
-      `${c.success("◇")}  ${c.accent(project.name)} ${c.dim("—")} ${c.dim(compositionLabel)}`,
+      `${c.success("◇")}  ${c.accent(terminalText(project.name))} ${c.dim("—")} ${c.dim(compositionLabel)}`,
     );
     console.log();
 

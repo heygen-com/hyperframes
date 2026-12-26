@@ -27,8 +27,9 @@ const planResult = await plan(projectDir, config, planDir);
 // Worker-side: render one chunk (byte-identical on retry for the same input).
 const chunk = await renderChunk(planDir, chunkIndex, outputChunkPath);
 
-// Controller-side: stitch chunks into the final deliverable.
-await assemble(planDir, chunkPaths, audioPath, outputPath);
+// Controller-side: stitch chunks into the final deliverable. Pass every chunk's `captureMode` and
+// `launchCaptureMode`, in chunk order, so assemble refuses chunks captured or launched in different modes.
+await assemble(planDir, chunkPaths, audioPath, outputPath, { chunkCaptureModes, chunkLaunchModes });
 ```
 
 A typical Kubernetes Jobs orchestration:

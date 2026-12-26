@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
+import { preloadParallelCoordinator } from "./__test_utils__/preloadParallelCoordinator.js";
+
+beforeAll(preloadParallelCoordinator, 60_000);
 
 describe("executeParallelCapture peer abort", () => {
   afterEach(() => {
@@ -14,6 +17,7 @@ describe("executeParallelCapture peer abort", () => {
     const root = mkdtempSync(join(tmpdir(), "hf-peer-abort-"));
     const captureFrame = vi.fn().mockResolvedValue(undefined);
     const closeCaptureSession = vi.fn().mockResolvedValue(undefined);
+    const toHook: unknown[] = [];
     // Keep this regression isolated from frameCapture's very large module graph.
     // Importing the real module here made the test exceed Vitest's 5s budget
     // only when every workspace suite competed for CPU during the CI matrix.
@@ -49,6 +53,11 @@ describe("executeParallelCapture peer abort", () => {
         ],
         { width: 320, height: 180, fps: { num: 30, den: 1 } },
         () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { onWorkerFailure: (handed) => toHook.push(handed) },
       );
 
       const failure = await result.then(
@@ -56,6 +65,9 @@ describe("executeParallelCapture peer abort", () => {
         (error: unknown) => error,
       );
       expect(failure).toMatchObject({ name: "CaptureFailure", kind: "authoring" });
+      // A streaming caller matches its recorded failure to the pool's verdict by this identity.
+      expect(toHook).toHaveLength(1);
+      expect((failure as Error).cause).toBe(toHook[0]);
       const message = (failure as Error).message;
       expect(message).toContain("Worker 0: Composition has zero duration");
       expect(message).toContain("(1 other worker was stopped after this failure)");
@@ -78,7 +90,7 @@ describe("executeParallelCapture peer abort", () => {
         } as unknown as CaptureSession & { workerId: number };
       }),
       initializeSession: vi.fn(async (session: CaptureSession & { workerId: number }) => {
-        if (session.workerId === 0) throw new Error("Composition has zero duration.");
+        if (session.workerId === 1) throw new Error("Composition has zero duration.");
         await Promise.resolve();
       }),
       captureFrame: vi.fn().mockResolvedValue(undefined),
@@ -108,6 +120,94 @@ describe("executeParallelCapture peer abort", () => {
           "[Browser:PAGEERROR] worker 1 script threw",
         ],
       });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names every worker's session mode, and the mode of only the frames that landed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-failure-modes-"));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        const workerId = outputDir.endsWith("worker-0") ? 0 : 1;
+        // Worker 1's BeginFrame check failed, so its browser fell back to screenshot alone.
+        return {
+          workerId,
+          browserConsoleBuffer: [],
+          captureMode: workerId === 0 ? "beginframe" : "screenshot",
+          launchCaptureMode: workerId === 0 ? "beginframe" : "screenshot",
+        } as unknown as CaptureSession & { workerId: number };
+      }),
+      initializeSession: vi.fn().mockResolvedValue(undefined),
+      captureFrame: vi.fn(async (session: CaptureSession & { workerId: number }) => {
+        if (session.workerId === 1) throw new Error("Composition has zero duration.");
+        return { path: join(root, "frame_0.png") };
+      }),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn().mockResolvedValue(undefined),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 1 })),
+    }));
+
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [
+          { workerId: 0, startFrame: 0, endFrame: 1, outputDir: join(root, "worker-0") },
+          { workerId: 1, startFrame: 1, endFrame: 2, outputDir: join(root, "worker-1") },
+        ],
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+      );
+
+      await expect(result).rejects.toMatchObject({
+        name: "CaptureFailure",
+        sessionModes: ["beginframe", "screenshot"],
+        frameModes: ["beginframe"],
+        launchModes: ["beginframe"],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the mode of a session that initialised when a hook after it fails", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-failure-hook-mode-"));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async () => ({
+        browserConsoleBuffer: [],
+        captureMode: "screenshot",
+      })),
+      initializeSession: vi.fn().mockResolvedValue(undefined),
+      captureFrame: vi.fn(),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn().mockResolvedValue(undefined),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [{ workerId: 0, startFrame: 0, endFrame: 1, outputDir: join(root, "worker-0") }],
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          prepareSession: async () => {
+            throw new Error("share measurement failed");
+          },
+        },
+      );
+
+      await expect(result).rejects.toMatchObject({ sessionModes: ["screenshot"], frameModes: [] });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -308,6 +408,60 @@ describe("executeParallelCapture peer abort", () => {
         }),
       ).rejects.toThrow(/probe said no/);
       expect(order).not.toContain("frame");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("every worker prepares its own session without waiting for worker 0's check, and a worker lost before that is reported", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-prepare-session-"));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        if (outputDir.endsWith("worker-2")) throw new Error("Protocol error: Target closed");
+        return { browserConsoleBuffer: [] };
+      }),
+      initializeSession: vi.fn(async () => {}),
+      captureFrame: vi.fn(async () => ({ path: join(root, "frame.jpg") })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn().mockResolvedValue(undefined),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    try {
+      const { executeParallelCapture } = await import("./parallelCoordinator.js");
+      const prepared: { workerId: number; workerCount: number }[] = [];
+      const unprepared: number[] = [];
+      let pass!: () => void;
+      const result = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        [0, 1, 2].map((workerId) => ({
+          workerId,
+          startFrame: workerId,
+          endFrame: workerId + 1,
+          outputDir: join(root, `worker-${workerId}`),
+        })),
+        { width: 320, height: 180, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          verifyFirstSession: () => new Promise<void>((resolve) => (pass = resolve)),
+          prepareSession: async (_session, worker) => {
+            prepared.push(worker);
+          },
+          onSessionUnprepared: (workerId) => unprepared.push(workerId),
+        },
+      ).catch(() => {});
+      await vi.waitFor(() => expect(unprepared).toEqual([2]));
+      expect(prepared.sort((a, b) => a.workerId - b.workerId)).toEqual([
+        { workerId: 0, workerCount: 3 },
+        { workerId: 1, workerCount: 3 },
+      ]);
+      pass();
+      await result;
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

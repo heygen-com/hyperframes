@@ -1,4 +1,5 @@
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
+import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import { c } from "./colors.js";
 import { recordFailure } from "../utils/jsonError.js";
 
@@ -6,7 +7,27 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = Math.round((bytes / 1024) * 10) / 10;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = Math.round((bytes / 1024 ** 2) * 10) / 10;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export function formatSizeOverLimit(
+  sizeBytes: number,
+  limitBytes: number,
+): { size: string; limit: string } {
+  const size = formatBytes(sizeBytes);
+  const limit = formatBytes(limitBytes);
+  if (size !== limit) return { size, limit };
+  const sizeMB = (sizeBytes / 1024 ** 2).toFixed(1);
+  const limitMB = (limitBytes / 1024 ** 2).toFixed(1);
+  if (sizeMB !== limitMB) return { size: `${sizeMB} MB`, limit: `${limitMB} MB` };
+  return { size: `${sizeBytes} B`, limit: `${limitBytes} B` };
+}
+
+export function formatGigabytes(bytes: number, round: "up" | "down"): string {
+  const tenths = Math[round === "up" ? "ceil" : "floor"]((bytes / 2 ** 30) * 10);
+  return `${(tenths / 10).toFixed(1)} GB`;
 }
 
 export function formatDuration(ms: number): string {
@@ -132,17 +153,17 @@ export function label(name: string, value: string): string {
 
 export function errorBox(title: string, hint?: string, suggestion?: string): void {
   recordFailure(title, hint ?? suggestion);
-  console.error(`\n${c.error("\u2717")}  ${c.bold(title)}`);
+  console.error(`\n${c.error("\u2717")}  ${c.bold(terminalText(title))}`);
   if (hint) {
     // Indent EVERY hint line, not just the first \u2014 a multi-line hint (e.g. the
     // NO_TOKEN numbered setup list) otherwise had line 1 indented and the rest
     // flush-left, mangling the list. Single-line hints are unchanged.
-    const indented = hint
+    const indented = terminalLines(hint)
       .split("\n")
       .map((line) => `   ${line}`)
       .join("\n");
     console.error(`\n${c.dim(indented)}`);
   }
-  if (suggestion) console.error(`   ${c.accent(suggestion)}`);
+  if (suggestion) console.error(`   ${c.accent(terminalLines(suggestion))}`);
   console.error();
 }

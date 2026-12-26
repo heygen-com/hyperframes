@@ -1,6 +1,7 @@
 import { setStudioKeys } from "../components/studioShortcuts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
+import { teachModalPseudoClass } from "../../utils/modalDialog.test-helpers";
 import {
   buildStandaloneRootTimelineElement,
   createStaticSeekPlaybackAdapter,
@@ -8,6 +9,7 @@ import {
   findTimelineDomNodeForClip,
   getTimelineElementSelector,
   parseTimelineFromDOM,
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   type ClipManifestClip,
   mergeTimelineElementsPreservingDowngrades,
@@ -19,6 +21,7 @@ import {
 function createDocument(markup: string): Document {
   const window = new Window();
   Object.assign(window, { SyntaxError });
+  teachModalPseudoClass(window as unknown as Parameters<typeof teachModalPseudoClass>[0]);
   window.document.body.innerHTML = markup;
   return window.document;
 }
@@ -87,6 +90,23 @@ function createManualAnimationClock() {
     scheduledCount: () => callbacks.size,
   };
 }
+
+describe("readRootDeclaredDuration", () => {
+  it("reads the root's own length, even past two hours", () => {
+    const doc = createDocument('<div data-composition-id="main" data-duration="9000"></div>');
+    expect(readRootDeclaredDuration(doc)).toBe(9000);
+  });
+
+  it("is 0 for a root with no length, whatever a stamped child says", () => {
+    const doc = createDocument(`
+      <div data-composition-id="main">
+        <section id="loop" data-start="0" data-duration="9000"></section>
+      </div>
+    `);
+    expect(readRootDeclaredDuration(doc)).toBe(0);
+    expect(readTimelineDurationFromDocument(doc)).toBe(9000);
+  });
+});
 
 describe("readTimelineDurationFromDocument", () => {
   it("prefers the root composition duration", () => {
@@ -647,8 +667,20 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
     ).toBe(true);
   });
 
+  it("ignores playback keys while a native dialog is open", () => {
+    const document = stubStudioDocument(`<dialog></dialog>`);
+    document.querySelector("dialog")!.showModal();
+    for (const code of ["Space", "KeyL", "KeyM"]) {
+      expect(
+        shouldIgnorePlaybackShortcutEvent(mockKeyboardEvent(code, { target: document.body })),
+      ).toBe(true);
+    }
+  });
+
   it("keeps playback keys for dialogs that are hidden, inert or not modal", () => {
     for (const markup of [
+      `<dialog></dialog>`,
+      `<dialog open></dialog>`,
       `<div role="dialog" aria-modal="true" hidden></div>`,
       `<div inert><div role="dialog" aria-modal="true"></div></div>`,
       `<div role="dialog"></div>`,
@@ -676,6 +708,18 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
     expect(space()).toBe(true);
     document.getElementById("inner")!.remove();
     expect(space()).toBe(false);
+  });
+
+  it("counts a native dialog over fullscreen, which the browser draws above it", () => {
+    const document = stubStudioDocument(`<div id="stage"></div><dialog></dialog>`);
+    document.querySelector("dialog")!.showModal();
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      value: document.getElementById("stage"),
+    });
+    expect(
+      shouldIgnorePlaybackShortcutEvent(mockKeyboardEvent("Space", { target: document.body })),
+    ).toBe(true);
   });
 
   it("counts an aria-modal dialog where the browser has no checkVisibility", () => {

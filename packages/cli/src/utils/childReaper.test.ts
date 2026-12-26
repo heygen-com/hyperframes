@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { testProcessIsAlive, waitForTestCondition } from "./processTestUtils.js";
 
-const fixturePath = join(dirname(fileURLToPath(import.meta.url)), "childReaper.fixture.ts");
+const here = dirname(fileURLToPath(import.meta.url));
+const fixturePath = join(here, "childReaper.fixture.ts");
 const leftovers: number[] = [];
 let parent: ChildProcess | undefined;
 
@@ -19,7 +20,7 @@ afterEach(() => {
   }
 });
 
-describe.skipIf(process.platform === "win32")("a CLI killed outright", () => {
+describe("a CLI killed outright", () => {
   it("takes every process it started with it, a child stuck in synchronous work included", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hyperframes-child-reaper-"));
     const readyPath = join(dir, "ready");

@@ -10,13 +10,15 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, basename } from "node:path";
 import { tmpdir } from "node:os";
+import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import {
   ArtifactTransaction,
   buildArtifactExpectation,
   type ArtifactDurationProbe,
 } from "./artifactTransaction.js";
+import { createRenderWorkDir } from "./renderDirOwner.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hf-artifact-transaction-"));
@@ -26,7 +28,32 @@ function transactionDirectories(dir: string): string[] {
   return readdirSync(dir).filter((name) => name.includes(".hf-transaction-"));
 }
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
+
 describe("ArtifactTransaction", () => {
+  it("leaves the output's folder alone when it exists, as a Windows drive root must be", () => {
+    const dir = tempDir();
+    vi.mocked(mkdirSync).mockClear();
+    const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file");
+
+    expect(mkdirSync).not.toHaveBeenCalled();
+    transaction.rollback();
+  });
+
+  it("leaves the temp folder alone when it exists, as one that is a drive root must be", () => {
+    const [temp, output] = [tempDir(), tempDir()];
+    vi.mocked(mkdirSync).mockClear();
+    const workDir = createRenderWorkDir(join(temp, "hf-render-"), output);
+
+    expect(dirname(workDir)).toBe(temp);
+    expect(
+      vi.mocked(mkdirSync).mock.calls.filter(([path]) => basename(String(path)) === basename(temp)),
+    ).toEqual([]);
+  });
+
   it("uses a private, atomically reserved sibling directory", () => {
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
@@ -41,6 +68,48 @@ describe("ArtifactTransaction", () => {
 
     transaction.rollback();
     expect(transactionDirectories(dir)).toEqual([]);
+  });
+
+  it("creates missing parent directories for the sibling transaction directory", async () => {
+    const root = tempDir();
+    try {
+      const destination = join(root, "nested", "missing", "render.mp4");
+      expect(existsSync(dirname(destination))).toBe(false);
+
+      const transaction = new ArtifactTransaction(destination, "file");
+      expect(existsSync(dirname(destination))).toBe(true);
+      expect(existsSync(dirname(transaction.stagingPath))).toBe(true);
+
+      writeFileSync(transaction.stagingPath, "recovered-bytes");
+      await transaction.commit();
+
+      expect(readFileSync(destination, "utf8")).toBe("recovered-bytes");
+      expect(transactionDirectories(dirname(destination))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("caps the staging directory stem so a long output name stays under 259 characters", async () => {
+    const root = tempDir();
+    const stem = "deliverable-".repeat(6).slice(0, 65);
+    // The same 200-character output path wherever the system's temp folder is.
+    const pad = 200 - root.length - `/${stem}.mov`.length - 2;
+    const deepDir = join(root, "a".repeat(Math.ceil(pad / 2)), "b".repeat(Math.floor(pad / 2)));
+    mkdirSync(deepDir, { recursive: true });
+    const destination = join(deepDir, `${stem}.mov`);
+    expect(destination.length).toBe(200);
+
+    const transaction = new ArtifactTransaction(destination, "file");
+    const txDirName = basename(dirname(transaction.stagingPath));
+
+    expect(RENDER_TEMP_DIR.test(txDirName)).toBe(true);
+    expect(transaction.stagingPath.length).toBeLessThanOrEqual(259);
+
+    writeFileSync(transaction.stagingPath, "mov-bytes");
+    await transaction.commit();
+    expect(readFileSync(destination, "utf8")).toBe("mov-bytes");
+    expect(transactionDirectories(deepDir)).toEqual([]);
   });
 
   it("atomically replaces a file only after validation", async () => {
@@ -211,13 +280,6 @@ describe("ArtifactTransaction", () => {
   });
 
   // ── #3395: validate() must catch a truncated render before commit() ───────
-  // `ArtifactTransaction.validate()` previously only checked "file exists and
-  // is non-empty". A multi-worker encode that drops ~326 frames reported
-  // success because the file is readable and not empty — the gate the
-  // reporter (miguel-heygen, #3395) named. The fix adds an expected-duration
-  // probe when the caller passes an expectation; the cases below exercise
-  // the truncate path against the frame-tolerance default and the off-by-one
-  // boundaries the gate must NOT trip on.
 
   const neverCalled: ArtifactDurationProbe = () => {
     throw new Error("duration probe must not be called for non-file artifacts");
@@ -461,7 +523,8 @@ describe("ArtifactTransaction", () => {
           fps: 30,
           expectedFrames: 120,
         });
-        if (frames >= 119) await expect(validation).resolves.toBeUndefined();
+        // The staged file is not a real video, so how the frame was lost cannot be told.
+        if (frames >= 119) expect(await validation).toBe(frames === 119 ? "unknown" : undefined);
         else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
         expect(debug).not.toHaveBeenCalled();
       } finally {
@@ -605,10 +668,8 @@ describe("ArtifactTransaction", () => {
   });
 
   it("rejects a video whose probed frame count is far short of the captured frame count", async () => {
-    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566) are
-    // both well beyond the single-frame tolerance, so the frame-count check
-    // must catch them even when container duration is reported correctly
-    // (the truncation mode that motivated this fix in the first place).
+    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566): the frame count must
+    // catch them even when the container duration is right.
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
     const probe: ArtifactDurationProbe = async () => ({

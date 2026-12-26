@@ -77,7 +77,6 @@ describe("timeline chrome package exports, outside Studio's shell", () => {
       handleTimelineElementsDelete: async () => {},
       handleDomEditElementDelete: async () => {},
       previewIframeRef: { current: null },
-      waitForPendingDomEditSaves: async () => {},
     };
     const api: { current: ReturnType<typeof useClipboard> | null } = { current: null };
     function Harness() {

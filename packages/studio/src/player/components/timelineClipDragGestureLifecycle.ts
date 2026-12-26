@@ -1,14 +1,15 @@
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import type { TimelineTrackInsertLayout } from "./timelineTrackInsertLayout";
 import { matchesKey } from "./studioShortcuts";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { resolveTimelineDragEscape } from "./timelineEditing";
-import { commitDraggedClipMove } from "./timelineClipDragCommit";
+import { commitDraggedClipMove, type DragCommitDeps } from "./timelineClipDragCommit";
 import type {
   BlockedClipState,
   DraggedClipState,
   ResizingClipState,
 } from "./timelineClipDragTypes";
-import type { TimelineGroupResizeSession } from "./timelineGroupEditing";
+import { trimmedAutomation, type TimelineGroupResizeSession } from "./timelineGroupEditing";
 import { commitTimelineGroupResize } from "./timelineGroupResizeCommit";
 import { releasedOutsideWindow } from "./timelinePointerRelease";
 import {
@@ -75,11 +76,12 @@ interface TimelineClipDragGestureLifecycleInput {
     ((element: TimelineElement, intent: BlockedClipState["intent"]) => void) | undefined
   >;
   onLinkEditRef: RefObject<TimelineEditCallbacks["onLinkEdit"]>;
-  readZIndexRef: RefObject<((element: TimelineElement) => number) | undefined>;
+  readZIndexRef: RefObject<DragCommitDeps["readZIndex"]>;
   onStackingPatchesRef: RefObject<
     ((patches: StackingPatch[]) => Promise<unknown> | void) | undefined
   >;
   refreshAfterLaneMoveRef: RefObject<(() => void) | undefined>;
+  dropOptionsRef?: RefObject<Pick<DragCommitDeps, "insertOnClipDrop" | "onDropRefused">>;
 }
 
 export function mountTimelineClipDragGestureLifecycle({
@@ -118,6 +120,7 @@ export function mountTimelineClipDragGestureLifecycle({
   readZIndexRef,
   onStackingPatchesRef,
   refreshAfterLaneMoveRef,
+  dropOptionsRef,
 }: TimelineClipDragGestureLifecycleInput): () => void {
   const clearSuppressedClick = () => {
     requestAnimationFrame(() => {
@@ -265,6 +268,7 @@ export function mountTimelineClipDragGestureLifecycle({
       start: resize.previewStart,
       duration: resize.previewDuration,
       playbackStart: resize.previewPlaybackStart,
+      automation: trimmedAutomation(resize.element, resize.previewStart),
     });
     Promise.resolve(
       onResizeElementRef.current?.(resize.element, {
@@ -280,6 +284,7 @@ export function mountTimelineClipDragGestureLifecycle({
             start: resize.element.start,
             duration: resize.element.duration,
             playbackStart: resize.element.playbackStart,
+            automation: resize.element.automation,
           },
         },
       ]);
@@ -308,6 +313,7 @@ export function mountTimelineClipDragGestureLifecycle({
       readZIndex: readZIndexRef.current,
       onStackingPatches: onStackingPatchesRef.current,
       refreshAfterLaneMove: refreshAfterLaneMoveRef.current,
+      ...dropOptionsRef?.current,
     });
     unlinkAltEdited(drag);
   };
@@ -407,6 +413,7 @@ export function mountTimelineClipDragGestureLifecycle({
   };
 
   const handleWindowKeyDown = (event: KeyboardEvent) => {
+    if (isTypingTarget(event.target)) return;
     const decision = resolveTimelineDragEscape({
       cancelPressed: matchesKey(event, "cancel"),
       drag: draggedClipRef.current,

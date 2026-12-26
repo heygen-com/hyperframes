@@ -1,6 +1,6 @@
 // fallow-ignore-file complexity
 // fallow-ignore-file unused-class-member
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   copyFileSync,
@@ -13,8 +13,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { parseHTML } from "linkedom";
-import { renameWithRetry, runFfmpeg, runFfprobe, urlInputArgs } from "@hyperframes/engine";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import {
+  describeFfmpegFailure,
+  renameWithRetry,
+  runFfmpeg,
+  runFfprobe,
+  urlInputArgs,
+  RENDER_FOLDERS,
+  shownFile,
+  shownText,
+} from "@hyperframes/engine";
+import { withProjectFile } from "../utils/paths.js";
 import { readHeifPrimaryRotation } from "./heifRotation.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 import {
@@ -23,7 +33,7 @@ import {
   splitUrlSuffix,
 } from "./animatedGifPrep.js";
 
-const PREPARED_HEIF_SUBDIR = "_heif_images";
+const PREPARED_HEIF_SUBDIR = RENDER_FOLDERS.heifImages;
 const CACHE_SCHEMA = "hfheif-v1";
 const DEFAULT_TIMEOUT_MS = 120_000;
 export const HEIF_IMAGE_CONVERSION_FAILED = "HEIF_IMAGE_CONVERSION_FAILED" as const;
@@ -36,17 +46,23 @@ const DATA_URL_RE = /^data:image\/(?:heic|heif)(?:-sequence)?;base64,(.*)$/is;
 
 export class HeifImageConversionError extends Error {
   readonly code = HEIF_IMAGE_CONVERSION_FAILED;
-  readonly owner = "user" as const;
-  readonly retryable = false as const;
+  readonly owner: "user" | "system";
+  readonly retryable: boolean;
 
-  constructor(label: string, reason: string) {
+  constructor(label: string, reason: string, interrupted = false) {
     super(
-      `Could not convert HEIC/HEIF image ${label} to JPEG: ${reason}. ` +
-        `Re-export the photo as JPEG or PNG and update its src.`,
+      interrupted
+        ? `Could not convert HEIC/HEIF image ${label} to JPEG in time: ${reason}.`
+        : `Could not convert HEIC/HEIF image ${label} to JPEG: ${reason}. ` +
+            `Re-export the photo as JPEG or PNG and update its src.`,
     );
     this.name = "HeifImageConversionError";
+    this.owner = interrupted ? "system" : "user";
+    this.retryable = interrupted;
   }
 }
+
+class HeifConversionInterrupted extends Error {}
 
 /** The host's ffmpeg or ffprobe cannot do the job; a different photo would not help. */
 export class HeifToolUnavailableError extends Error {
@@ -63,6 +79,15 @@ export class HeifToolUnavailableError extends Error {
   }
 }
 
+function abortError(): Error {
+  const error = new Error("Aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+const FFMPEG_SELF_CPU_SECONDS_CAP = 300;
+const FFMPEG_SELF_OUTPUT_BYTES_CAP = 256 * 1024 * 1024;
+
 const TOOL_FAILURE_RE =
   /(?:ffmpeg|ffprobe) not found|ENOENT|Option not found|Unrecognized option|Unknown decoder|Decoder \S+ not found/i;
 
@@ -70,6 +95,7 @@ export interface HeifTranscodeRequest {
   inputPath: string;
   outputPath: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface PrepareHeifImageInputsOptions {
@@ -80,8 +106,9 @@ export interface PrepareHeifImageInputsOptions {
   cacheDir?: string;
   sourceAssets?: Map<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
   transcode?: (input: HeifTranscodeRequest) => Promise<void>;
-  assetRoot?: string;
+  allowOutsideFiles?: boolean;
   /** Leaves an image whose conversion failed as authored and reports it, instead of throwing. */
   onFailure?: (error: HeifImageConversionError | HeifToolUnavailableError) => void;
 }
@@ -143,12 +170,17 @@ export interface ProbeJson {
   stream_groups?: { components?: ProbedStream[]; disposition?: { default?: number } }[];
 }
 
-async function probeJson(path: string, withGroups: boolean): Promise<ProbeJson> {
+async function probeJson(
+  path: string,
+  withGroups: boolean,
+  signal?: AbortSignal,
+): Promise<ProbeJson> {
   const stdout = await runFfprobe(
     path,
     withGroups
       ? ["-show_stream_groups", "-show_streams", "-of", "json"]
       : ["-show_streams", "-of", "json"],
+    signal,
   );
   return JSON.parse(stdout) as ProbeJson;
 }
@@ -169,7 +201,9 @@ export function primaryGrid(probed: ProbeJson): ProbedStream | undefined {
 // ffmpeg through 8.0 decodes a tiled HEIC as separate tiles and ignores its rotation, so stack, crop and rotate.
 // The JPEG must equal the declared size (swapped for a quarter turn); a lone tile never passes.
 export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<void> {
-  const probed = await probeJson(request.inputPath, true);
+  if (request.signal?.aborted) throw abortError();
+  const probed = await probeJson(request.inputPath, true, request.signal);
+  if (request.signal?.aborted) throw abortError();
   const grid = primaryGrid(probed);
   const rotation = readHeifPrimaryRotation(readFileSync(request.inputPath));
   const filters: string[] = [];
@@ -196,6 +230,8 @@ export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<
       "-hide_banner",
       "-loglevel",
       "error",
+      "-timelimit",
+      String(FFMPEG_SELF_CPU_SECONDS_CAP),
       ...urlInputArgs(request.inputPath),
       "-i",
       request.inputPath,
@@ -204,20 +240,33 @@ export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<
       "1",
       "-q:v",
       "2",
+      "-fs",
+      String(FFMPEG_SELF_OUTPUT_BYTES_CAP),
       "-f",
       "mjpeg",
       "-y",
       request.outputPath,
     ],
-    { timeout: request.timeoutMs ?? DEFAULT_TIMEOUT_MS },
+    { timeout: request.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal: request.signal },
   );
   if (!result.success) {
+    if (request.signal?.aborted) throw abortError();
+    const reason = result.terminationReason;
+    if (reason === "inactivity" || reason === "deadline" || result.failureReason) {
+      throw new HeifConversionInterrupted(
+        describeFfmpegFailure(result, request.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      );
+    }
     throw (
-      result.error ?? new Error(`ffmpeg exited ${result.exitCode}: ${result.stderr.slice(-300)}`)
+      result.error ??
+      new Error(
+        `ffmpeg exited ${result.exitCode}: ${shownText(result.stderr, request.inputPath).slice(-300)}`,
+      )
     );
   }
 
-  const out = (await probeJson(request.outputPath, false)).streams?.[0];
+  const out = (await probeJson(request.outputPath, false, request.signal)).streams?.[0];
+  if (request.signal?.aborted) throw abortError();
   const same = out?.width === size.width && out.height === size.height;
   const swapped = out?.width === size.height && out.height === size.width;
   if (!same && !swapped) {
@@ -248,7 +297,11 @@ function resolveImageSource(
   const path = resolveLocalImageSourcePath(src, options);
   const head = path ? readHead(path) : null;
   if (!path || !head || !isHeifBytes(head)) return null;
-  return { path, bytes: readFileSync(path), label: `"${splitUrlSuffix(src).basePath}"` };
+  return {
+    path,
+    bytes: readFileSync(path),
+    label: `"${shownFile(splitUrlSuffix(src).basePath)}"`,
+  };
 }
 
 function isUsableFile(path: string): boolean {
@@ -269,7 +322,8 @@ async function ensurePreparedJpeg(
   mkdirSync(dirname(outputPath), { recursive: true });
 
   if (!isUsableFile(cachePath)) {
-    const tmpPath = `${cachePath}.tmp-${process.pid}-${Date.now()}`;
+    if (options.signal?.aborted) throw abortError();
+    const tmpPath = `${cachePath}.tmp-${process.pid}-${randomUUID()}`;
     const inlinePath = `${tmpPath}.heic`;
     const inputPath = source.path ?? inlinePath;
     try {
@@ -278,14 +332,24 @@ async function ensurePreparedJpeg(
         inputPath,
         outputPath: tmpPath,
         timeoutMs: options.timeoutMs,
+        signal: options.signal,
       });
       if (!isUsableFile(tmpPath)) throw new Error("conversion produced an empty file");
+      if (statSync(tmpPath).size >= FFMPEG_SELF_OUTPUT_BYTES_CAP) {
+        throw new Error("conversion reached its output size limit");
+      }
       renameWithRetry(tmpPath, cachePath);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw TOOL_FAILURE_RE.test(reason)
+      if (options.signal?.aborted) throw abortError();
+      const reason = shownText(error instanceof Error ? error.message : String(error), inputPath);
+      const failure = TOOL_FAILURE_RE.test(reason)
         ? new HeifToolUnavailableError(source.label, reason)
-        : new HeifImageConversionError(source.label, reason);
+        : new HeifImageConversionError(
+            source.label,
+            reason,
+            error instanceof HeifConversionInterrupted,
+          );
+      throw source.path ? withProjectFile(failure, options.projectDir, source.path) : failure;
     } finally {
       rmSync(tmpPath, { force: true });
       rmSync(inlinePath, { force: true });

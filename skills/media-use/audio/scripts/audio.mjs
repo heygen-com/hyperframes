@@ -58,18 +58,72 @@ import { mapWithConcurrency } from "./lib/concurrency.mjs";
 import { openAudioMeta } from "./lib/audio-meta.mjs";
 import { recordInManifest, voicePaths, writtenAssets } from "./lib/media-record.mjs";
 import { engineBgmLog, projectPath } from "./lib/project-path.mjs";
+import { terminalText } from "../../scripts/lib/terminal-text.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const USAGE = `Usage: node audio.mjs [--hyperframes .] [--request <path>] [--out <path>] [options]
+
+Makes the voice lines, music and sound effects an audio_request.json asks for.
+Voice and music can be paid HeyGen calls.
+
+Options:
+  --hyperframes <dir>     the project folder. Default: .
+  --request <path>        Default: <project>/audio_request.json
+  --out <path>            Default: <project>/audio_meta.json
+  --only <parts>          comma list of tts,bgm,sfx; merges into an existing --out
+  --provider <name>       auto | heygen | elevenlabs | kokoro | gemini
+  --voice <id>            voice for every line
+  --lang <code>           language. Default: the request's, else en
+  --speed <n>             above 0, at most 3. Default: the request's, else 1
+  --tts-model <id>        Gemini TTS model
+  --style <text>          Gemini delivery direction
+  --bgm-mode <mode>       retrieve | generate | none
+  --no-bgm                no music
+  --seed-seconds <n>      length of a generated music seed. Default: 28
+  --sfx-lib <dir>         sound-effect library. Default: the bundled one
+  --lyria-recipe <path>   Lyria generation script
+  -h, --help              show this help and exit`;
+
+const die = (m) => {
+  console.error(`✗ audio engine: ${m}`.split("\n").map(terminalText).join("\n"));
+  process.exit(1);
+};
 const argv = process.argv.slice(2);
+// Help answers before the request is read, and makes no request.
+if (argv.includes("-h") || argv.includes("--help")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const VALUE_FLAGS = new Set([
+  "hyperframes",
+  "request",
+  "out",
+  "only",
+  "provider",
+  "voice",
+  "lang",
+  "speed",
+  "tts-model",
+  "style",
+  "bgm-mode",
+  "seed-seconds",
+  "sfx-lib",
+  "lyria-recipe",
+]);
+// A mistyped flag (`--no-bgms`) stops the run: ignored, it would let paid work it meant to skip go ahead.
+for (let i = 0; i < argv.length; i++) {
+  const name = argv[i].startsWith("--") ? argv[i].slice(2) : null;
+  if (name === "no-bgm") continue;
+  if (name === null || !VALUE_FLAGS.has(name))
+    die(`unknown argument ${argv[i]}. Run with --help for the flags.`);
+  if (i + 1 >= argv.length) die(`--${name} needs a value after it.`);
+  i++;
+}
 const flag = (name, def) => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def;
 };
 const has = (name) => argv.includes(`--${name}`);
-const die = (m) => {
-  console.error(`✗ audio engine: ${m}`);
-  process.exit(1);
-};
 const r3 = (x) => Number(x.toFixed(3));
 
 // Two independent reports of an unbounded Promise.all over TTS lines
@@ -126,7 +180,12 @@ const outRel = relative(hyperframesDir, outPath);
 const outInProject = outRel !== ".." && !outRel.startsWith(`..${sep}`) && !isAbsolute(outRel);
 if (outInProject && !projectPath(hyperframesDir, outRel))
   die(`${outPath} leads outside the project folder; replace it with a regular file`);
-const audioMeta = openAudioMeta(outPath);
+let audioMeta;
+try {
+  audioMeta = openAudioMeta(outPath);
+} catch (e) {
+  die(`audio_meta.json at ${outPath}: ${e.message}`);
+}
 const prev = audioMeta.value;
 const anomalies = [];
 
@@ -134,6 +193,9 @@ const anomalies = [];
 let voices = prev.voices ?? [];
 let ttsProvider = prev.tts_provider ?? null;
 let voiceId = prev.voice_id ?? null;
+// Lines that asked for a voice (text or a recording) and how many of them came out empty-handed.
+let voiceAsked = 0;
+let voiceFailed = 0;
 if (only.has("tts") && lines.length) {
   // Every voice file and recording path is checked before any TTS runs.
   let paths;
@@ -162,7 +224,7 @@ if (only.has("tts") && lines.length) {
     ttsProvider = "recording"; // every line is the person's own recording: no TTS provider to pick
     voiceId = null;
   }
-  console.error(`· tts: ${ttsProvider} · voice ${voiceId} · ${lines.length} line(s)`);
+  console.error(terminalText(`· tts: ${ttsProvider} · voice ${voiceId} · ${lines.length} line(s)`));
   // A line with `audio` is the person's own recording (path inside the project), with optional
   // `words`; `speed` applies to it like to a generated voice. Returns synthesizeOne's shape.
   const useRecording = (line, abs) => {
@@ -198,9 +260,9 @@ if (only.has("tts") && lines.length) {
           hyperframesDir,
         });
     if (!ok) {
-      anomalies.push(
-        `line ${id}: ${line.audio ? "recording" : "TTS"} failed — omitted${error ? ` (${error})` : ""}`,
-      );
+      const why = `line ${id}: ${line.audio ? "recording" : "TTS"} failed — omitted${error ? ` (${error})` : ""}`;
+      anomalies.push(why);
+      console.error(terminalText(`⚠ ${why}`));
       return null;
     }
     let wordArr = words; // heygen: native; else transcribe
@@ -208,6 +270,7 @@ if (only.has("tts") && lines.length) {
     const dur = ffprobeDuration(abs);
     if (!isFinite(dur) || dur <= 0) {
       anomalies.push(`line ${id}: bad voice duration — omitted`);
+      console.error(terminalText(`⚠ line ${id}: bad voice duration — omitted`));
       return null;
     }
     return {
@@ -220,10 +283,23 @@ if (only.has("tts") && lines.length) {
   };
   const results = await mapWithConcurrency(lines, ttsConcurrency, synthLine);
   voices = results.filter(Boolean);
+  voiceAsked = lines.filter((l) => l.audio || String(l.text ?? "").trim()).length;
+  voiceFailed = voiceAsked - voices.length;
+  if (voiceFailed > 0 && voices.length > 0)
+    console.error(`⚠ tts: ${voiceFailed} of ${voiceAsked} voice line(s) failed — see anomalies`);
   for (const v of voices)
-    console.error(`  voice ${v.id}: ${v.path} (${v.duration_s}s, ${v.words.length} words)`);
+    console.error(
+      terminalText(`  voice ${v.id}: ${v.path} (${v.duration_s}s, ${v.words.length} words)`),
+    );
 }
 const hasVoice = voices.length > 0;
+// Every line failed: music sized to a voice that isn't there, or cues for it, would be wasted work
+// (and a paid generate). Voices, BGM and SFX keep what an earlier run left; the run ends non-zero below.
+const noVoiceMade = voiceAsked > 0 && voices.length === 0;
+if (noVoiceMade) {
+  for (const part of ["bgm", "sfx"])
+    if (only.delete(part)) anomalies.push(`${part}: not run — no voice line was made`);
+}
 const totalDuration = r3(voices.reduce((a, v) => a + (v.duration_s || 0), 0));
 
 // ── BGM ─────────────────────────────────────────────────────────────────────
@@ -239,6 +315,7 @@ const bgmFields = {
   bgm_target_duration_s: prev.bgm_target_duration_s ?? null,
   bgm_seed_duration_s: prev.bgm_seed_duration_s ?? null,
   bgm_loop_count: prev.bgm_loop_count ?? null,
+  bgm_replaces: prev.bgm_replaces ?? null,
 };
 if (only.has("bgm")) {
   bgm = null;
@@ -271,7 +348,7 @@ if (only.has("bgm")) {
       if (bgm) {
         bgmFields.bgm_provider = "heygen";
         bgmFields.bgm_mode = "retrieve";
-        console.error(`  bgm: ${bgm.path} (retrieve "${bgm.query}")`);
+        console.error(terminalText(`  bgm: ${bgm.path} (retrieve "${bgm.query}")`));
       } else {
         anomalies.push(`bgm: no music match for "${request.bgm?.query ?? ""}" — skipped`);
       }
@@ -307,7 +384,10 @@ if (only.has("bgm")) {
       bgmFields.bgm_target_duration_s = gen.target_duration_s ?? null;
       bgmFields.bgm_seed_duration_s = gen.seed_duration_s ?? null;
       bgmFields.bgm_loop_count = gen.loop_count ?? null;
-      console.error(`  bgm: launched ${gen.provider} (detached, pid ${gen.pid}) → ${gen.path}`);
+      bgmFields.bgm_replaces = gen.replaces;
+      console.error(
+        terminalText(`  bgm: launched ${gen.provider} (detached, pid ${gen.pid}) → ${gen.path}`),
+      );
     }
   }
 }
@@ -330,28 +410,45 @@ if (only.has("sfx")) {
 }
 
 // ── write audio_meta.json ─────────────────────────────────────────────────────
+const kept = noVoiceMade
+  ? {
+      tts_provider: prev.tts_provider ?? null,
+      voice_id: prev.voice_id ?? null,
+      voices: prev.voices ?? [],
+    }
+  : { tts_provider: ttsProvider, voice_id: voiceId, voices };
 const meta = {
-  tts_provider: ttsProvider,
-  voice_id: voiceId,
-  voice_credit: voiceCredit(voices, ttsProvider),
+  tts_provider: kept.tts_provider,
+  voice_id: kept.voice_id,
+  voice_credit: voiceCredit(kept.voices, kept.tts_provider),
   bgm,
   ...bgmFields,
-  voices,
+  voices: kept.voices,
   sfx,
-  total_duration_s: totalDuration,
+  total_duration_s: noVoiceMade ? (prev.total_duration_s ?? 0) : totalDuration,
 };
 mkdirSync(dirname(outPath), { recursive: true });
 audioMeta.write(meta);
 const written = writtenAssets({ only, lines, voices, ttsProvider, bgm, bgmFields, sfx });
 anomalies.push(...recordInManifest(hyperframesDir, written));
 
-console.log(`✓ audio engine → ${outPath}`);
-console.log(`  heygen: ${heygenOK ? "yes" : "no"}  ·  ran: ${[...only].join(",")}`);
+console.log(terminalText(`${noVoiceMade ? "✗" : "✓"} audio engine → ${outPath}`));
 console.log(
-  `  voices: ${voices.length}  ·  bgm: ${bgm ? `${bgmFields.bgm_provider}${bgmFields.bgm_pending ? " (pending)" : ""}` : "none"}  ·  sfx: ${sfx.length}`,
+  terminalText(
+    `  tts: ${ttsProvider ?? "none"}  ·  heygen credential: ${heygenOK ? "yes" : "no"}  ·  ran: ${[...only].join(",")}`,
+  ),
+);
+console.log(
+  terminalText(
+    `  voices: ${voiceFailed > 0 ? `${voices.length} of ${voiceAsked}` : voices.length}  ·  bgm: ${bgm ? `${bgmFields.bgm_provider}${bgmFields.bgm_pending ? " (pending)" : ""}` : "none"}  ·  sfx: ${sfx.length}`,
+  ),
 );
 console.log(`  total voice duration: ${totalDuration}s`);
 if (anomalies.length) {
-  console.log(`\nanomalies (non-fatal):`);
-  for (const a of anomalies) console.log(`  - ${a}`);
+  console.log(noVoiceMade ? `\nanomalies:` : `\nanomalies (non-fatal):`);
+  for (const a of anomalies) console.log(terminalText(`  - ${a}`));
 }
+if (noVoiceMade)
+  die(
+    `no voice line was made: all ${voiceAsked} failed${ttsProvider && ttsProvider !== "recording" ? ` with ${ttsProvider}` : ""} (reasons above). Fix the cause and run again.`,
+  );

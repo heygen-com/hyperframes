@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { redactKnownPaths, redactTelemetryString } from "./telemetryRedaction.js";
+import {
+  redactKnownPaths,
+  redactTelemetryString,
+  redactUrlQueryStrings,
+} from "./telemetryRedaction.js";
 
 describe("redactTelemetryString", () => {
   it("redacts macOS, Linux, Windows, file URLs, and URL query strings", () => {
@@ -69,9 +73,44 @@ describe("redactTelemetryString", () => {
     );
   });
 
+  // fails without the fix (never finishes): every path pattern rescanned the token from each delimiter in it.
+  it.each([["=,([".repeat(1024 * 1024)], ["=.".repeat(2 * 1024 * 1024)]])(
+    "redacts a multi-megabyte token of delimiters in milliseconds",
+    (token) => {
+      const start = performance.now();
+      const out = redactTelemetryString(`Conflicting script integrity requirements for ${token}`);
+      expect(performance.now() - start).toBeLessThan(1000);
+      expect(out.length).toBeLessThanOrEqual(240);
+    },
+  );
+
+  it("still redacts a path after a run too long to be a path segment", () => {
+    const out = redactTelemetryString(`${"=".repeat(300)} /Users/kim/secret.mp4`, Infinity);
+    expect(out).not.toContain("secret");
+  });
+
+  // fails without the fix: a long run must keep the file name that makes the rest of it a path.
+  it.each(["/", "\\"])("redacts a path whose file name starts a long run (%s)", (separator) => {
+    const message = `failed: acme-secret${separator}clip.mp4?&${"x".repeat(300)}`;
+    expect(redactTelemetryString(message, 240)).toBe("failed: [path]");
+  });
+
+  // fails without the fix: the cut fell inside the path and left its start, which no longer reads as a path.
+  it("cuts long input at whitespace, so a path on the cut is never left half", () => {
+    const filler = "a ".repeat(8187);
+    const out = redactTelemetryString(`${filler}customer/acme-secret/video.mp4 tail`, Infinity);
+    expect(out).not.toMatch(/customer|acme/);
+  });
+
   it("truncates after redacting, so a long path cannot survive by being cut", () => {
     const out = redactTelemetryString(`/data/${"x".repeat(500)}/a.mp4`, 40);
     expect(out).not.toContain("xxx");
+  });
+
+  it("does not cut an astral character in half when truncating", () => {
+    const out = redactTelemetryString(`render failed ${"🎬".repeat(20)}`, 18);
+    expect(out).toBe("render failed 🎬…");
+    expect(out.isWellFormed()).toBe(true);
   });
 
   // Named explicitly in review: a relative path with NO `./` prefix was
@@ -197,4 +236,41 @@ describe("redactKnownPaths", () => {
   it.each([undefined, null, 42, {}])("returns a string for the non-string input %s", (value) => {
     expect(() => redactKnownPaths(value as unknown as string, ["/tmp/x.mp4"])).not.toThrow();
   });
+});
+
+describe("redactUrlQueryStrings", () => {
+  it.each([
+    ["https://b.example/k?X-Amz-Signature=abc&X-Amz-Credential=def", "https://b.example/k?…"],
+    ["X-Amz-Credential=AKIA/2026 x", "X-Amz-Credential=… x"],
+    ["&X-Goog-Signature=zz&next=1", "&X-Goog-Signature=…&next=1"],
+    ["'X-Amz-Date=20261209'", "'X-Amz-Date=…"],
+    ["(x-goog-expires=600)", "(x-goog-expires=…"],
+    ["token Signature=abc123", "token Signature=…"],
+    ["fooX-Amz-Signature=abc", "fooX-Amz-Signature=…"],
+    ["http://a/http://b?x y", "http://a/http://b?… y"],
+    ["see (https://a.b/c?d=e) and https://f.g/h?i", "see (https://a.b/c?… and https://f.g/h?…"],
+  ])("strips signing values from %s", (input, output) => {
+    expect(redactUrlQueryStrings(input)).toBe(output);
+  });
+
+  it("leaves a signing parameter name glued to the word before it", () => {
+    expect(redactUrlQueryStrings("fooX-Amz-Credential=v")).toBe("fooX-Amz-Credential=v");
+  });
+
+  it.each(["X-Amz-", "http://", "https://a.b/"])(
+    "reads a megabyte of %s with no spaces in time proportional to its length",
+    (unit) => {
+      const run = unit.repeat(Math.ceil(1_000_000 / unit.length));
+      expect(redactUrlQueryStrings(run)).toBe(run);
+    },
+    2_000,
+  );
+
+  it("still strips what follows a megabyte run", () => {
+    const run = "X-Amz-".repeat(170_000);
+    expect(redactUrlQueryStrings(`${run}=v`)).toBe(`${run}=…`);
+    expect(redactUrlQueryStrings(`${"http://".repeat(140_000)}?q`)).toBe(
+      `${"http://".repeat(140_000)}?…`,
+    );
+  }, 2_000);
 });

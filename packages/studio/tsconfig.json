@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "paths": {
+      "@hyperframes/player/load-limit": ["../player/src/load-limit.ts"],
       "@hyperframes/player": ["../player/src/hyperframes-player.ts"]
     },
     "jsx": "react-jsx",
@@ -24,5 +25,5 @@
     "ignoreDeprecations": "5.0"
   },
   "include": ["src"],
-  "exclude": ["dist", "node_modules", "src/**/*.test.ts"]
+  "exclude": ["dist", "node_modules", "src/**/*.test.ts", "src/**/*.test-helpers.ts"]
 }

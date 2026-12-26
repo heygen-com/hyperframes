@@ -13,7 +13,8 @@ interface Answer {
 
 function getWithHost(port: number, path: string, host: string): Promise<Answer> {
   return new Promise((resolveAnswer, rejectAnswer) => {
-    const req = request({ hostname: "127.0.0.1", port, path, headers: { host } }, (res) => {
+    const headers = { host, "sec-fetch-site": "same-origin" };
+    const req = request({ hostname: "127.0.0.1", port, path, headers }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (chunk: string) => (body += chunk));
@@ -25,6 +26,16 @@ function getWithHost(port: number, path: string, host: string): Promise<Answer> 
     req.end();
   });
 }
+
+const INERT_REFUSAL = {
+  "content-type": "text/plain; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "cross-origin-opener-policy": "same-origin",
+  "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+};
 
 describe("serveStaticProjectHtml Host and framing", () => {
   let projectDir: string;
@@ -71,4 +82,50 @@ describe("serveStaticProjectHtml Host and framing", () => {
     expect(page.headers["content-security-policy"]).toBe("frame-ancestors 'self'");
     expect(page.headers["x-frame-options"]).toBe("SAMEORIGIN");
   });
+
+  it("refuses a project file asked for as a service worker's script, and serves it as a script", async () => {
+    const { port } = await serve();
+    writeFileSync(join(projectDir, "worker.js"), "self.onfetch = () => {};");
+    const ask = (dest: string, worker?: string) =>
+      new Promise<number>((done, fail) => {
+        const headers = {
+          host: `127.0.0.1:${port}`,
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-dest": dest,
+          ...(worker && { "service-worker": worker }),
+        };
+        const req = request({ hostname: "127.0.0.1", port, path: "/worker.js", headers }, (res) => {
+          res.resume();
+          done(res.statusCode ?? 0);
+        });
+        req.on("error", fail);
+        req.end();
+      });
+    expect(await ask("serviceworker", "script")).toBe(403);
+    expect(await ask("serviceworker")).toBe(403);
+    expect(await ask("script")).toBe(200);
+  });
+
+  // fails without the fix: the page and its files were served whatever the query carried.
+  it.each(["/index.html?code=c&state=s", "/?code=c", "/style.css?state=s", "/missing.html?code=c"])(
+    "refuses %s as play and present do, on any Host",
+    async (path) => {
+      const { port } = await serve();
+      for (const host of [`127.0.0.1:${port}`, `rebound.example:${port}`]) {
+        const answer = await getWithHost(port, path, host);
+        expect(answer.status).toBe(404);
+        expect(answer.headers).toMatchObject(INERT_REFUSAL);
+        expect(answer.headers.vary).toBeUndefined();
+        expect(answer.body).toBe("Not found");
+      }
+    },
+  );
+
+  it.each(["/style.css?codec=h264&statement=1", "/style.css?v=2", "/style.css?CODE=c"])(
+    "still serves %s",
+    async (path) => {
+      const { port } = await serve();
+      expect((await getWithHost(port, path, `127.0.0.1:${port}`)).status).toBe(200);
+    },
+  );
 });

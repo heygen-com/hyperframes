@@ -6,7 +6,8 @@ import type { CraftFilm, CraftFrame } from "../utils/checkTypes.js";
 declare global {
   interface Window {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): { code: string }[];
-    __hyperframesCraftSample(): Omit<CraftFrame, "time">;
+    __hyperframesOverlapAudit(options: { time: number }): { code: string }[];
+    __hyperframesCraftSample(options?: { withCover?: boolean }): Omit<CraftFrame, "time">;
     __hyperframesCraftFilm(): CraftFilm;
   }
 }
@@ -30,17 +31,20 @@ const WORDS_04 =
 const OPAQUE_IMAGE =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP48uULAAW8At0b1v2OAAAAAElFTkSuQmCC";
 
-describe.runIf(executablePath)("layout audit in Chromium", () => {
+describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   let browser: Browser;
   beforeAll(async () => {
-    browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
+    browser = await puppeteer.launch({
+      executablePath,
+      args: ["--no-sandbox", "--disable-gpu-vsync", "--disable-frame-rate-limit"],
+    });
   });
   afterAll(async () => {
     await browser?.close();
   });
 
   async function auditCodes(body: string): Promise<string[]> {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setContent(`<body style="margin:0">${body}</body>`);
       await page.addScriptTag({ content: script });
@@ -53,6 +57,35 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     }
   }
 
+  it("skips full hit-test stacks for visible text but sees through transparent overlays", async () => {
+    const page = await browser.newPage({ type: "window" });
+    const labels = stage(heading(50, "Visible") + heading(300, "Covered"));
+    const overlay = "position:fixed;left:80px;top:290px;width:570px;height:145px;";
+    try {
+      await page.setContent(
+        `<body style="margin:0">${labels}<div id="cover" style="${overlay}background:#000;z-index:1"></div><div style="${overlay}z-index:2"></div></body>`,
+      );
+      await page.addScriptTag({ content: script });
+      const { visibleStacks, occlusions } = await page.evaluate(() => {
+        let visibleStacks = 0;
+        const elementsFromPoint = document.elementsFromPoint.bind(document);
+        document.elementsFromPoint = (x, y) => {
+          if (y < 200) visibleStacks += 1;
+          return elementsFromPoint(x, y);
+        };
+        const occlusions = window
+          .__hyperframesLayoutAudit({ time: 1, tolerance: 2 })
+          .filter((issue) => issue.code === "text_occluded");
+        return { visibleStacks, occlusions };
+      });
+      expect(visibleStacks).toBe(0);
+      expect(occlusions).toHaveLength(1);
+      expect(occlusions[0]).toMatchObject({ text: "Covered", containerSelector: "#cover" });
+    } finally {
+      await page.close();
+    }
+  });
+
   function gradientHeading(content: string, backgroundStyle = ""): string {
     return `<div data-composition-id="main" data-width="640" data-height="360" style="position:relative;width:640px;height:360px;background:#0a0a0a">
       <h1 style="position:absolute;left:40px;top:100px;width:560px;margin:0;font:700 64px/1.2 Arial;-webkit-text-fill-color:transparent;background-image:linear-gradient(90deg,#f4f4f4,#f5e6c8);background-clip:text;${backgroundStyle}">${content}</h1>
@@ -60,7 +93,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
   }
 
   async function gradientFrame(body: string) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setViewport({ width: 640, height: 360, deviceScaleFactor: 1 });
       await page.setContent(`<body style="margin:0">${body}</body>`);
@@ -309,6 +342,31 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     expect(await auditCodes(stage(sharedMask))).toContain("text_occluded");
   });
 
+  // fails without the fix: black and other opaque colours ending in ", 0)" read as transparent covers.
+  it.each([
+    { cover: "background:#000", occluded: true },
+    { cover: "background:rgb(200 30 0)", occluded: true },
+    { cover: "background:oklch(0 0 0 / 0)", occluded: false },
+    {
+      cover:
+        "background:repeating-linear-gradient(0deg, oklch(1 0 0 / .04) 0 1px, transparent 1px 4px)",
+      occluded: false,
+    },
+    {
+      cover: "background:radial-gradient(lab(100 0 0 / .9) 1px, transparent 1px) 0 0 / 38px 38px",
+      occluded: false,
+    },
+    {
+      cover: "background:#123;mask-image:linear-gradient(oklch(0 0 0 / 0), oklch(0 0 0 / 0))",
+      occluded: false,
+    },
+  ])("judges a cover with $cover by its paint", async ({ cover, occluded }) => {
+    const covering = `<div style="position:absolute;inset:0;${cover}"></div>`;
+    expect(
+      (await auditCodes(stage(heading(300, "Caption") + covering))).includes("text_occluded"),
+    ).toBe(occluded);
+  });
+
   it("reports text positioned outside the ancestor background", async () => {
     const codes = await auditCodes(
       gradientHeading('<span style="position:relative;top:150px">Gradient text</span>'),
@@ -539,6 +597,47 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
   );
 
   it.each([
+    { name: "transparent modern oklch fill", style: "color:oklch(1 0 0 / 0)", flagged: true },
+    { name: "faint modern oklab fill", style: "color:oklab(1 0 0 / .02)", flagged: true },
+    { name: "transparent modern lab fill", style: "color:lab(100 0 0 / 0)", flagged: true },
+    { name: "transparent modern lch fill", style: "color:lch(100 0 0 / 0)", flagged: true },
+    {
+      name: "transparent modern display-p3 fill",
+      style: "color:color(display-p3 1 1 1 / 0)",
+      flagged: true,
+    },
+    {
+      name: "modern fill at the paint threshold",
+      style: "color:oklch(1 0 0 / .05)",
+      flagged: true,
+    },
+    {
+      name: "modern fill above the paint threshold",
+      style: "color:oklch(1 0 0 / .051)",
+      flagged: false,
+    },
+    { name: "opaque modern fill", style: "color:oklch(1 0 0 / 1)", flagged: false },
+    { name: "modern fill with omitted alpha", style: "color:oklch(1 0 0)", flagged: false },
+    {
+      name: "transparent modern stroke",
+      style: "color:transparent;-webkit-text-stroke:4px color(display-p3 1 1 1 / 0)",
+      flagged: true,
+    },
+    {
+      name: "faint modern stroke",
+      style: "color:transparent;-webkit-text-stroke:4px oklch(1 0 0 / .02)",
+      flagged: true,
+    },
+    {
+      name: "opaque modern stroke",
+      style: "color:transparent;-webkit-text-stroke:4px color(display-p3 1 1 1 / 1)",
+      flagged: false,
+    },
+    {
+      name: "modern stroke with omitted alpha",
+      style: "color:transparent;-webkit-text-stroke:4px oklch(1 0 0)",
+      flagged: false,
+    },
     {
       name: "outline text (transparent fill, visible stroke)",
       style: "color:transparent;-webkit-text-stroke:4px #fff",
@@ -555,6 +654,26 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
       style: "color:transparent;-webkit-text-stroke:0 #fff",
       flagged: true,
     },
+    {
+      name: "shadow text (transparent fill, visible text-shadow)",
+      style: "color:#000;-webkit-text-fill-color:transparent;text-shadow:0 8px 0 rgb(255,255,255)",
+      flagged: false,
+    },
+    {
+      name: "transparent text whose second shadow layer is visible",
+      style: "color:transparent;text-shadow:0 0 4px rgba(0,0,0,0),2px 2px 0 rgba(255,255,255,0.9)",
+      flagged: false,
+    },
+    {
+      name: "transparent text with an invisible text-shadow",
+      style: "color:transparent;text-shadow:0 8px 0 rgba(255,255,255,0)",
+      flagged: true,
+    },
+    {
+      name: "transparent text whose text-shadow takes the transparent color",
+      style: "color:transparent;text-shadow:0 8px 0",
+      flagged: true,
+    },
   ])("judges $name by what it paints", async ({ style, flagged }) => {
     const codes = await auditCodes(`
       <div data-composition-id="main" data-width="1920" data-height="1080" style="position:relative;width:1920px;height:1080px;background:#000">
@@ -563,9 +682,252 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     expect(codes.includes("text_not_painted")).toBe(flagged);
   });
 
+  it.each([
+    { name: "transparent", color: "oklch(.5 0 0 / 0)", occluded: false },
+    { name: "faint", color: "color(display-p3 .5 .5 .5 / .02)", occluded: false },
+    { name: "at the occlusion threshold", color: "oklch(.5 0 0 / .6)", occluded: false },
+    { name: "above the occlusion threshold", color: "oklch(.5 0 0 / .61)", occluded: true },
+    { name: "opaque", color: "oklch(.5 0 0 / 1)", occluded: true },
+    { name: "with omitted alpha", color: "color(display-p3 .5 .5 .5)", occluded: true },
+  ])("judges a modern background $name by its alpha", async ({ color, occluded }) => {
+    const text = heading(300, "Caption");
+    const cover = `<div style="position:absolute;inset:0;background:${color}"></div>`;
+    expect((await auditCodes(stage(text + cover))).includes("text_occluded")).toBe(occluded);
+  });
+
+  describe("occlusion probes skipped where nothing could cover the text", () => {
+    async function occlusions(body: string) {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080 });
+        await page.setContent(`<body style="margin:0">${body}</body>`);
+        await page.addScriptTag({ content: script });
+        return await page.evaluate(() => {
+          const hitTest = document.elementsFromPoint.bind(document);
+          let hitTests = 0;
+          document.elementsFromPoint = (x, y) => {
+            hitTests += 1;
+            return hitTest(x, y);
+          };
+          const found = window
+            .__hyperframesLayoutAudit({ time: 1, tolerance: 2 })
+            .flatMap((issue) =>
+              issue.code === "text_occluded" && "text" in issue && "coveredFraction" in issue
+                ? [{ text: issue.text, coveredFraction: issue.coveredFraction }]
+                : [],
+            );
+          return { found, hitTests };
+        });
+      } finally {
+        await page.close();
+      }
+    }
+
+    const caption = heading(300, "Caption");
+    const cover = (style: string) =>
+      `<div style="position:absolute;background:#123;${style}"></div>`;
+
+    it.each([
+      {
+        name: "an opaque sibling",
+        body: stage(caption + cover("left:300px;top:250px;width:600px;height:300px")),
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a sibling moved over it by a transform",
+        body: stage(
+          caption +
+            cover("left:1300px;top:250px;width:600px;height:300px;transform:translateX(-1000px)"),
+        ),
+        coveredFraction: 0.56,
+      },
+      {
+        name: "an overlay outside the composition root",
+        body:
+          stage(caption) +
+          '<div style="position:fixed;left:300px;top:250px;width:600px;height:300px;background:#123"></div>',
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a shadow host whose shadow content reaches past its box",
+        body:
+          stage(
+            caption +
+              cover("left:1500px;top:900px;width:10px;height:10px").replace(
+                "<div",
+                '<div class="host"',
+              ),
+          ) +
+          `<script>document.querySelector(".host").attachShadow({ mode: "open" }).innerHTML = '<div style="position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123"></div>';</script>`,
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a generated box painted past its owner",
+        body:
+          "<style>.owner::after{content:'';position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123}</style>" +
+          stage(
+            caption +
+              cover("left:1500px;top:900px;width:10px;height:10px").replace(
+                "<div",
+                '<div class="owner"',
+              ),
+          ),
+        coveredFraction: 0.56,
+      },
+      {
+        name: "a custom element whose closed shadow content reaches past its box",
+        body:
+          stage(
+            caption +
+              '<x-cover style="position:absolute;display:block;left:1500px;top:900px;width:10px;height:10px;background:#123"></x-cover>',
+          ) +
+          `<script>document.querySelector("x-cover").attachShadow({ mode: "closed" }).innerHTML = '<div style="position:absolute;left:-1200px;top:-650px;width:600px;height:300px;background:#123"></div>';</script>`,
+        coveredFraction: 0.56,
+      },
+    ])("reports text under $name", async ({ body, coveredFraction }) => {
+      expect((await occlusions(body)).found).toEqual([{ text: "Caption", coveredFraction }]);
+    });
+
+    it("does not report text slotted inside a shadow host that paints over it", async () => {
+      const host = `<div class="host" style="position:absolute;left:100px;top:300px;background:#123">${heading(0, "Caption", "position:static")}</div>`;
+      const shadow = `<script>document.querySelector(".host").attachShadow({ mode: "open" }).innerHTML = '<slot></slot><div style="position:absolute;inset:0;background:#123"></div>';</script>`;
+      expect((await occlusions(stage(host) + shadow)).found).toEqual([]);
+    });
+
+    it("hit-tests nothing on a page of labels that do not touch", async () => {
+      let labels = "";
+      for (let row = 0; row < 12; row++) {
+        for (let col = 0; col < 12; col++) {
+          labels += `<span style="position:absolute;left:${col * 160}px;top:${row * 90}px;font:28px Arial">w${row}x${col}</span>`;
+        }
+      }
+      expect(await occlusions(stage(labels))).toEqual({ found: [], hitTests: 0 });
+    });
+  });
+
+  it.each([
+    { name: "below", color: "oklch(1 0 0 / .34)", overlap: false },
+    { name: "at", color: "color(display-p3 1 1 1 / .35)", overlap: true },
+  ])(
+    "judges modern overlapping text $name the solid-text threshold",
+    async ({ color, overlap }) => {
+      const text = heading(100, "Upper", `color:${color}`) + heading(150, "Lower");
+      expect((await auditCodes(stage(text))).includes("content_overlap")).toBe(overlap);
+    },
+  );
+
+  const scene = (text: string, style = "", id = "in") =>
+    `<div data-composition-id="${id}" style="position:absolute;inset:0;${style}">${text}</div>`;
+  // The outgoing title runs under the incoming scene, whose left edge is half way across the frame.
+  const outgoing = scene(heading(300, "Outgoing headline runs across"), "", "out");
+  const incoming = (style: string, titleStyle = "") =>
+    outgoing + scene(heading(300, "Incoming", titleStyle), `transform:translateX(50%);${style}`);
+  const card = (box: string, style = "") =>
+    `<div style="position:absolute;background:#123;${box};${style}"></div>`;
+  const underCard = (box: string, style = "", old = "Old title") =>
+    heading(300, old, "left:400px") + card(box, style) + heading(300, "New", "left:400px");
+  const wholeTitle = "left:360px;top:200px;width:900px;height:400px";
+  it.each([
+    { name: "an opaque scene sliding in", body: incoming("background:#123"), overlap: false },
+    { name: "an opaque card over a whole title", body: underCard(wholeTitle), overlap: false },
+    {
+      name: "a half-clear card over a whole title",
+      body: underCard(wholeTitle, "background:rgba(0,0,0,.8)"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the end of a title in view",
+      body: underCard("left:360px;top:200px;width:400px;height:400px"),
+      overlap: true,
+    },
+    {
+      name: "a card that leaves the second line of a title in view",
+      body: underCard("left:360px;top:290px;width:900px;height:125px", "", "Old<br>title"),
+      overlap: true,
+    },
+    {
+      name: "a card behind both titles",
+      body:
+        card(wholeTitle) + heading(300, "Old", "left:400px") + heading(300, "New", "left:400px"),
+      overlap: true,
+    },
+    {
+      name: "an opaque gradient scene that takes no pointer events",
+      body: `<style>[data-composition-id]{pointer-events:none}</style>${incoming("background:linear-gradient(#123,#456)")}`,
+      overlap: false,
+    },
+    { name: "a transparent scene", body: incoming(""), overlap: true },
+    { name: "a half-clear scene", body: incoming("background:rgba(0,0,0,.8)"), overlap: true },
+    { name: "a scene mid-fade", body: incoming("background:#123;opacity:.9"), overlap: true },
+    {
+      name: "a scene that fades out through its gradient",
+      body: incoming("background:linear-gradient(#123,transparent)"),
+      overlap: true,
+    },
+    {
+      name: "a scene that blends with what is under it",
+      body: incoming("background:#123;mix-blend-mode:screen"),
+      overlap: true,
+    },
+    {
+      name: "an opaque scene that covers the middle of the meeting but not its end",
+      body: incoming("background:#123;transform:translateX(-50%)", "left:1600px"),
+      overlap: true,
+    },
+    {
+      name: "a see-through edge that hangs off an opaque scene",
+      body:
+        `<style>#in::before{content:"";position:absolute;inset:0 100% 0 -1000px;background:rgba(0,0,0,.3)}</style>` +
+        scene(heading(300, "Outgoing headline") + heading(330, "Colliding words"), "", "out") +
+        scene("", "transform:translateX(1000px);background:#123").replace("<div", '<div id="in"'),
+      overlap: true,
+    },
+    {
+      name: "a pill that covers part of a headline",
+      body:
+        outgoing +
+        scene(
+          '<div style="position:absolute;left:300px;top:290px;width:560px;height:140px;background:#123"></div>' +
+            heading(300, "Pill", "left:320px"),
+        ),
+      overlap: true,
+    },
+    {
+      name: "a background painted before the text of both blocks",
+      body: `<p style="margin:0;font:120px/1 Arial">Upper</p><div style="margin-top:-90px;height:1080px;background:#123"><p style="margin:0;font:120px/1 Arial">Lower</p></div>`,
+      overlap: true,
+    },
+    {
+      name: "a full-frame plate behind both texts",
+      body: `<div style="position:absolute;inset:0;background:#123"></div>${heading(300, "Upper")}${heading(300, "Lower")}`,
+      overlap: true,
+    },
+  ])("judges text overlap by whether both texts show: $name", async ({ body, overlap }) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      await page.setViewport({ width: 1920, height: 1080 });
+      await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
+      await page.addScriptTag({ content: script });
+      const result = await page.evaluate(() => {
+        const pointerEvents = () =>
+          Array.from(document.querySelectorAll("*"), (el) => getComputedStyle(el).pointerEvents);
+        const before = pointerEvents().join();
+        const [main, dense] = [
+          window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+          window.__hyperframesOverlapAudit({ time: 1 }),
+        ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length);
+        return { main, dense, restored: pointerEvents().join() === before };
+      });
+      const count = Number(overlap);
+      expect(result).toEqual({ main: count, dense: count, restored: true });
+    } finally {
+      await page.close();
+    }
+  });
+
   describe("craft sampling", () => {
     async function sample(body: string) {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
         await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
@@ -582,7 +944,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     }
 
     it("reads no style inside a clip the runtime hid, and still reads the text on screen", async () => {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setContent(
           `<body style="margin:0">${stage(
@@ -660,6 +1022,94 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
         `<audio src="music.mp3"></audio><video src="a.mp4"></video><video src="b.mp4" muted></video><video src="c.mp4" data-has-audio="false"></video>`,
       );
       expect(film.soundSources).toBe(2);
+    });
+
+    it("ignores a bottom background layer beneath a later full-frame layer and off-canvas clips in canvas_covered", async () => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<body style="margin:0">${stage(
+            `<div data-composition-id="bg" style="position:absolute;inset:0;z-index:0">
+               <div id="bg-fill" style="position:absolute;inset:0;background:#101828"></div>
+             </div>
+             <div data-composition-id="scene-1" style="position:absolute;inset:0;z-index:0">
+               <img id="fg-full" src="${OPAQUE_IMAGE}" style="position:absolute;inset:0;width:1920px;height:1080px" />
+               <h1 id="off-canvas" style="position:absolute;left:100px;top:1400px;margin:0;font:72px Arial">Entering later</h1>
+             </div>`,
+          )}</body>`,
+        );
+        await page.addScriptTag({ content: signatureScript });
+        await page.addScriptTag({ content: script });
+        const result = await page.evaluate(() => ({
+          layout: window
+            .__hyperframesLayoutAudit({ time: 0, tolerance: 2 })
+            .map((issue) => issue.code),
+          craft: window.__hyperframesCraftSample({ withCover: true }),
+        }));
+        expect(result.layout).not.toContain("canvas_covered");
+        expect(result.craft.coveredBy).toBeNull();
+      } finally {
+        await page.close();
+      }
+    });
+
+    it("skips text_occluded and safe-zone blocks for text hidden below an overflow:hidden line mask", async () => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<body style="margin:0">${stage(
+            `<div style="position:absolute;left:100px;top:900px;width:600px;height:60px;overflow:hidden">
+               <p id="masked" style="margin:0;font:48px/60px Arial;transform:translateY(90px)">Hidden below mask</p>
+             </div>
+             <div id="lower-card" style="position:absolute;left:80px;top:960px;width:640px;height:100px;background:#1e293b"></div>
+             <div style="overflow:hidden;width:100px;height:40px">
+               <p id="escaped" style="position:absolute;left:100px;top:200px;margin:0;font:48px Arial">Escaped</p>
+             </div>`,
+          )}</body>`,
+        );
+        await page.addScriptTag({ content: script });
+        const result = await page.evaluate(() => ({
+          occlusions: window
+            .__hyperframesLayoutAudit({ time: 0, tolerance: 2 })
+            .filter((issue) => issue.code === "text_occluded"),
+          blocks: (
+            window.__hyperframesGeometryCandidates?.({
+              text: false,
+              media: false,
+              blocks: true,
+              tolerance: 2,
+            }) ?? []
+          ).map((candidate) => candidate.selector),
+        }));
+        expect(result.occlusions).toEqual([]);
+        expect(result.blocks).toEqual(["#escaped"]);
+      } finally {
+        await page.close();
+      }
+    });
+
+    it("keeps clip-path revealed text visible to craft sampling beneath a transparent overlay", async () => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<body style="margin:0">${stage(
+            `<h1 id="revealed" style="position:absolute;left:100px;top:300px;margin:0;font:72px Arial;clip-path:inset(0%)">Revealed headline</h1>
+             <h1 id="hidden" style="position:absolute;left:100px;top:500px;margin:0;font:72px Arial;clip-path:inset(0 100% 0 0)">Hidden headline</h1>
+             <div id="overlay" style="position:absolute;inset:0;pointer-events:none"></div>`,
+          )}</body>`,
+        );
+        await page.addScriptTag({ content: signatureScript });
+        await page.addScriptTag({ content: script });
+        const texts = await page.evaluate(() =>
+          window.__hyperframesCraftSample().parts.map((part) => part.text),
+        );
+        expect(texts).toEqual(["Revealed headline"]);
+      } finally {
+        await page.close();
+      }
     });
   });
 });

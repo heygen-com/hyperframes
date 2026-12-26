@@ -308,6 +308,13 @@ describe("missing_or_empty_sub_composition", () => {
     expect(finding?.message).toContain("does not exist");
   });
 
+  it("errors on a source longer than any file path, before resolving it", async () => {
+    const src = "a/".repeat(20_000) + "scene.html";
+    const { finding } = await lintSubComp(src);
+    expect(finding?.message).toContain("longer than any file path can be");
+    expect(finding?.message.length).toBeLessThan(400);
+  });
+
   it("errors, instead of crashing, when the referenced sub-composition is a folder", async () => {
     const project = makeProject(htmlWithSubComp("compositions/scene-title"), {});
     mkdirSync(join(project, "compositions", "scene-title"));
@@ -655,6 +662,68 @@ describe("local script files", () => {
     expect(codes).not.toContain("missing_timeline_registry");
   });
 
+  it.each([
+    ['<script type="module" src="main.js"></script>', 1],
+    ['<script type="module">import "./lookup.js"</script>', 1],
+    ['<template><script type="module" src="main.js"></script></template>', 0],
+    [
+      '<template><script src="lookup.js"></script></template><script type="module" src="main.js"></script>',
+      1,
+    ],
+    ['<noscript><script src="lookup.js"></script></noscript>', 0],
+    ['<iframe><script src="lookup.js"></script></iframe>', 0],
+    ['<template><script src="lookup.js"></script></template>', 0],
+    ['<template><script src="lookup.js"></script></template><script src="lookup.js"></script>', 1],
+    [
+      '<script type="text/plain" src="lookup.js"></script><script src="./lookup.js?v=2"></script>',
+      1,
+    ],
+  ])("checks a linked script only when live: %s", async (scripts, count) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</body>",
+        `<div id="b2"></div><svg><path id="b2"/></svg>${scripts}</body>`,
+      ),
+    );
+    writeFileSync(join(project, "main.js"), 'import "./lookup.js";');
+    writeFileSync(join(project, "lookup.js"), 'document.getElementById("b2");');
+    const findings = (await lintProject(project)).results
+      .flatMap((entry) => entry.result.findings)
+      .filter((finding) => finding.code === "duplicate_script_id");
+    expect(findings).toHaveLength(count);
+  });
+
+  it("reads a root-relative import from the project even when a sibling shares its name", async () => {
+    const project = makeProject(
+      validHtml().replace(
+        "</body>",
+        '<div id="b2"></div><div id="b2"></div><script type="module" src="scripts/main.js"></script></body>',
+      ),
+    );
+    mkdirSync(join(project, "scripts"), { recursive: true });
+    writeFileSync(join(project, "scripts/main.js"), 'import "/lookup.js";');
+    writeFileSync(join(project, "scripts/lookup.js"), 'document.querySelector("#other");');
+    writeFileSync(join(project, "lookup.js"), 'document.querySelector("#b2");');
+    const result = await lintProject(project);
+    expect(result.results.flatMap((entry) => entry.result.findings.map((f) => f.code))).toContain(
+      "duplicate_script_id",
+    );
+  });
+
+  it("follows imports in a composition whose root is inside a template", async () => {
+    const html = validHtml().replace(
+      "</body>",
+      '<div id="b2"></div><div id="b2"></div><script type="module" src="main.js"></script></body>',
+    );
+    const project = makeProject(`<template>${html}</template>`);
+    writeFileSync(join(project, "main.js"), 'import "./lookup.js";');
+    writeFileSync(join(project, "lookup.js"), 'document.querySelector("#b2");');
+    const result = await lintProject(project);
+    expect(result.results.flatMap((entry) => entry.result.findings.map((f) => f.code))).toContain(
+      "duplicate_script_id",
+    );
+  });
+
   it("reads a module script file as a module", async () => {
     const project = projectWithScript(
       'import { gsap } from "gsap";\nwindow.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
@@ -667,6 +736,36 @@ describe("local script files", () => {
 
     expect(codes).not.toContain("invalid_inline_script_syntax");
     expect(codes).not.toContain("missing_timeline_registry");
+  });
+
+  it("follows local dynamic and static ES module imports when checking timeline registration", async () => {
+    const dynamicProject = makeProject(
+      `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script type="module">await import("./scene.js");</script>
+</body></html>`,
+    );
+    writeFileSync(
+      join(dynamicProject, "scene.js"),
+      'window.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
+    );
+    expect(await registryFindings(dynamicProject)).toEqual([]);
+
+    const staticProject = makeProject(
+      `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script type="module">import "./nested/scene.js";</script>
+</body></html>`,
+    );
+    mkdirSync(join(staticProject, "nested"), { recursive: true });
+    writeFileSync(join(staticProject, "nested", "scene.js"), 'import "./register.js";');
+    writeFileSync(
+      join(staticProject, "nested", "register.js"),
+      'window.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
+    );
+    expect(await registryFindings(staticProject)).toEqual([]);
   });
 });
 
@@ -962,7 +1061,10 @@ describe("hevc_preview_codec", () => {
     const findings = await hevcFindings(project);
 
     expect(findings).toHaveLength(1);
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    const codecProbes = mockExecFile.mock.calls.filter(([, args]) =>
+      args?.includes("stream=codec_name"),
+    );
+    expect(codecProbes).toHaveLength(1);
   });
 });
 
@@ -1066,6 +1168,58 @@ describe("video_media_start_at_or_past_eof", () => {
     mockDurationProbe(2);
 
     expect(await mediaStartFindings(project)).toEqual([]);
+  });
+
+  async function outlastsFindings(project: string): Promise<HyperframeLintFinding[]> {
+    const { results } = await lintProject(project);
+    return results
+      .flatMap((entry) => entry.result.findings)
+      .filter((finding) => finding.code === "video_slot_outlasts_source");
+  }
+
+  it("warns when a slot outlasts the source it plays from the start", async () => {
+    const { project } = videoProject(
+      '<video id="clip" src="clip.mp4" data-start="0" data-duration="9.019" muted></video>',
+    );
+    mockDurationProbe(1.9);
+
+    const findings = await outlastsFindings(project);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      severity: "warning",
+      file: "index.html",
+      elementId: "clip",
+    });
+    expect(findings[0]?.message).toContain("runs out after 1.9s of its 9.02s slot");
+    expect(findings[0]?.message).toContain("holds its final frame for the last 7.12s");
+    expect(findings[0]?.fixHint).toContain("Shorten data-duration to 1.9s");
+  });
+
+  it("counts data-media-start and data-playback-rate against the source", async () => {
+    const { project } = videoProject(`
+      <video id="late" src="clip.mp4" data-start="0" data-duration="4" data-media-start="3" muted></video>
+      <video id="fast" src="clip.mp4" data-start="0" data-duration="4" data-playback-rate="2" muted></video>
+      <video id="fits" src="clip.mp4" data-start="0" data-duration="3" data-playback-rate="2" muted></video>
+    `);
+    mockDurationProbe(6);
+
+    const ids = (await outlastsFindings(project)).map((finding) => finding.elementId);
+
+    expect(ids).toEqual(["late", "fast"]);
+  });
+
+  it("stays quiet for a hold inside rounding, a loop, a rate lane, or a start past EOF", async () => {
+    const { project } = videoProject(`
+      <video src="clip.mp4" data-start="0" data-duration="2.05" muted></video>
+      <video src="clip.mp4" data-start="0" data-duration="9" loop muted></video>
+      <video src="clip.mp4" data-start="0" data-duration="9" data-automation='{"lanes":[{"target":"rate","points":[[0,1],[1,0.5]]}]}' muted></video>
+      <video src="clip.mp4" data-start="0" data-duration="9" data-media-start="3" muted></video>
+    `);
+    mockDurationProbe(2);
+
+    expect(await outlastsFindings(project)).toEqual([]);
+    expect(await mediaStartFindings(project)).toHaveLength(1);
   });
 });
 
@@ -1343,6 +1497,23 @@ describe("audio-aware project rules", () => {
       );
     });
 
+    it.each([
+      ["2.6334", "2.6333", 0],
+      ["0.3", "0.298", 0],
+      ["2.02", "2", 1],
+    ])(
+      "reads a clip ending at %s before one starting at %s as %i overlaps",
+      async (end, start, count) => {
+        const clip = (id: string, at: string, duration: string) =>
+          `<audio id="${id}" src="${id}.wav" data-start="${at}" data-duration="${duration}" data-track-index="6"></audio>`;
+        const codes = await codesFor(composition(clip("a", "0", end) + clip("b", start, "3.3")), [
+          "a.wav",
+          "b.wav",
+        ]);
+        expect(codes.filter((code) => code === "duplicate_audio_track")).toHaveLength(count);
+      },
+    );
+
     it("stays quiet when one of the overlapping videos is muted", async () => {
       const codes = await codesFor(
         composition(video('data-has-audio="true"', 0) + video("muted", 2)),
@@ -1594,6 +1765,20 @@ describe("compositions the entry never mounts", () => {
     expect(result.unmountedCompositions).toEqual([]);
   });
 
+  it.each([
+    ["a leading slash", "/compositions/a.html", "a.html"],
+    ["a percent escape", "compositions/c%20d.html", "c d.html"],
+    ["a query string", "compositions/e.html?v=2", "e.html"],
+    ["a leading ./", "./compositions/b.html", "b.html"],
+  ])("count a mount spelled with %s as mounted", async (_name, src, file) => {
+    const project = makeProject(mounting(src), { [file]: validHtml("scene") });
+
+    const result = await lintProject(project);
+
+    expect(result.results.map((entry) => entry.file)).toContain(`compositions/${file}`);
+    expect(result.unmountedCompositions).toEqual([]);
+  });
+
   it("follows mounts made by a mounted composition", async () => {
     const project = makeProject(mounting("compositions/outer.html"), {
       "outer.html": `<div data-composition-id="scene"><div data-composition-id="inner" data-composition-src="compositions/inner.html"></div></div>`,
@@ -1677,6 +1862,69 @@ describe("references that leave the project", () => {
       ),
     );
     expect(JSON.stringify(await findingsOf(project))).not.toContain("TOP-SECRET-VALUE");
+  });
+});
+
+describe("linked private project files", () => {
+  const PRIVATE = [".env", ".npmrc", ".git/config", "cert.pem", ".hyperframes/app-history.jsonl"];
+
+  it.each(PRIVATE)("never quotes %s, whatever kind of link names it", async (path) => {
+    const project = makeProject("");
+    mkdirSync(dirname(join(project, path)), { recursive: true });
+    writeFileSync(join(project, path), "TOP-SECRET-VALUE not json {#main{}");
+    writeFileSync(
+      join(project, "index.html"),
+      validHtml().replace(
+        "</body>",
+        `<script type="importmap" src="${path}"></script>\n<link rel="stylesheet" href="${path}">\n` +
+          `<script src="${path}"></script>\n<div data-composition-src="${path}"></div>\n</body>`,
+      ),
+    );
+    expect(JSON.stringify(await lintProject(project))).not.toContain("TOP-SECRET-VALUE");
+  });
+
+  // The kind check alone lets these through: they are JSON, as an import map is.
+  it.each([".git/m.json", ".mcp.json", ".hyperframes/share.json"])(
+    "never reads %s as an import map",
+    async (path) => {
+      const project = makeProject("");
+      mkdirSync(dirname(join(project, path)), { recursive: true });
+      writeFileSync(join(project, path), "TOP-SECRET-VALUE not json");
+      writeFileSync(
+        join(project, "index.html"),
+        validHtml().replace("</body>", `<script type="importmap" src="${path}"></script></body>`),
+      );
+      expect(JSON.stringify(await lintProject(project))).not.toContain("TOP-SECRET-VALUE");
+    },
+  );
+
+  it("lints no composition in a hidden folder, and refuses a private entry", async () => {
+    const project = makeProject(validHtml(), {
+      ".cache/stale.html": "<div>TOP-SECRET-VALUE</div>",
+    });
+    expect(
+      JSON.stringify(await lintProject(project, undefined, {}, { includeUnmounted: true })),
+    ).not.toContain(".cache");
+    await expect(
+      lintProject(project, join(project, "compositions/.cache/stale.html")),
+    ).rejects.toThrow("private project file");
+  });
+
+  it("reads a linked file only when it is the kind its link names", async () => {
+    const project = makeProject("");
+    writeFileSync(join(project, "notes.txt"), "TOP-SECRET-VALUE not json {#main{}");
+    writeFileSync(join(project, "map.json"), "TOP-SECRET-MAP not json");
+    writeFileSync(
+      join(project, "index.html"),
+      validHtml().replace(
+        "</body>",
+        `<link rel="stylesheet" href="notes.txt">\n<script type="importmap" src="notes.txt"></script>\n` +
+          `<script type="importmap" src="map.json"></script>\n</body>`,
+      ),
+    );
+    const linted = JSON.stringify(await lintProject(project));
+    expect(linted).not.toContain("TOP-SECRET-VALUE");
+    expect(linted, "an import map file is still checked").toContain("TOP-SECRET-MAP");
   });
 });
 

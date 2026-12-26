@@ -1,7 +1,8 @@
 import { emptyStyleBlocks, hasScriptWithSrc, replaceBlockComments } from "../linearScans";
 import type { LintContext, HyperframeLintFinding, ExtractedBlock, OpenTag } from "../context";
 import selectorParser from "postcss-selector-parser";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { subcompositionDimensionFindings } from "./subcompositionDimensions";
 import {
   findHtmlTag,
   extractTimelineRegistryKeys,
@@ -13,6 +14,7 @@ import {
   stripHtmlComments,
   stripJsComments,
   stripJsCode,
+  blankInlinedLibraries,
   truncateSnippet,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
 } from "../utils";
@@ -22,6 +24,7 @@ import {
   isSafeMediaUrl,
 } from "@hyperframes/parsers/composition";
 import { readClipTiming } from "@hyperframes/parsers/composition-contract";
+import { isHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
 import { rawCssUrlMatches } from "@hyperframes/parsers/css-url-scans";
 import { resolveCompositionDuration } from "@hyperframes/parsers/composition-duration";
 import {
@@ -82,6 +85,8 @@ const HEAVY_OVERLAY_EXEMPT_TAGS = new Set([
 const HEAVY_OVERLAY_CSS_PATTERN =
   /(?:filter\s*:[^;}]*\bblur\s*\()|(?:clip-path\s*:(?!\s*(?:none|inherit|initial|unset)\b)\s*[^;}]+)|(?:radial-gradient\s*\()/i;
 const INLINE_STYLE_DISPLAY_NONE_PATTERN = /(?:^|;)\s*display\s*:\s*none\b/i;
+const TIMER_CALL_PATTERN =
+  /(?<![\w$.])(?:(?:window|globalThis|self)\??\.)?set(?:Timeout|Interval)\s*(?:\?\.\s*)?\(/;
 const COMPUTED_TIMELINE_REGISTRATION_PATTERN =
   /window\.__timelines\s*\[(?!\s*["'])(?:[^\r\n[\]]|\[[^\r\n\]]*\])+\]\s*(?:\?\?|\|\||&&)?=/;
 
@@ -1044,7 +1049,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     return [
       {
         code: "timeline_track_too_dense",
-        severity: "warning",
+        severity: "info",
         message: `This HTML file has ${count} timed elements. Smaller sub-compositions keep timelines easier to read, iterate on, and diff.`,
         fixHint: `${splitTarget} and mount them from the parent with data-composition-src so the timeline stays easier to inspect, revise, and validate.`,
       },
@@ -1095,6 +1100,41 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     return findings;
   },
 
+  // invalid_data_duration + invalid_data_track_index
+  ({ tags }) => {
+    const findings: HyperframeLintFinding[] = [];
+    for (const tag of tags) {
+      const timing = readTagTiming(tag.raw);
+      const elementId = readAttr(tag.raw, "id") || undefined;
+      const element = `<${tag.name}${elementId ? ` id="${elementId}"` : ""}>`;
+      const invalidDuration = timing.diagnostics.find(({ code }) => code === "invalid-duration");
+      if (invalidDuration) {
+        findings.push({
+          code: "invalid_data_duration",
+          severity: "error",
+          message: `${element} has data-duration="${invalidDuration.value ?? ""}", which is not a valid number of seconds. The clip gets a different duration than written.`,
+          elementId,
+          fixHint: 'Use a plain number of seconds for data-duration, e.g. data-duration="2".',
+          snippet: truncateSnippet(tag.raw),
+        });
+      }
+      const invalidTrackIndex = timing.diagnostics.find(
+        ({ code }) => code === "invalid-track-index",
+      );
+      if (invalidTrackIndex) {
+        findings.push({
+          code: "invalid_data_track_index",
+          severity: "error",
+          message: `${element} has ${invalidTrackIndex.attribute}="${invalidTrackIndex.value ?? ""}", which is not a whole number. The clip lands on track 0 instead of the track written.`,
+          elementId,
+          fixHint: 'Use a whole number for the track index, e.g. data-track-index="1".',
+          snippet: truncateSnippet(tag.raw),
+        });
+      }
+    }
+    return findings;
+  },
+
   // split_data_attribute_selector
   ({ scripts, styles }) => {
     const findings: HyperframeLintFinding[] = [];
@@ -1128,6 +1168,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
+      if (!script.content.includes("querySelector")) continue;
       const templateLiteralSelectorPattern =
         /(?:querySelector|querySelectorAll)\s*\(\s*`[^`]*\$\{[^}]+\}[^`]*`\s*\)/g;
       const scanned = stripJsCode(script.content);
@@ -1333,7 +1374,8 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
-      const stripped = stripJsCode(script.content);
+      if (!script.content.includes("requestAnimationFrame")) continue;
+      const stripped = stripJsCode(blankInlinedLibraries(script.content));
       if (/requestAnimationFrame\s*\(/.test(stripped)) {
         findings.push({
           code: "requestanimationframe_in_composition",
@@ -1345,6 +1387,30 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
           snippet: truncateSnippet(script.content),
         });
       }
+    }
+    return findings;
+  },
+
+  // timer_in_composition
+  ({ scripts, rawSource, options, locate }) => {
+    if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      if (!script.content.includes("setTimeout") && !script.content.includes("setInterval")) {
+        continue;
+      }
+      const match = TIMER_CALL_PATTERN.exec(stripJsCode(blankInlinedLibraries(script.content)));
+      if (!match) continue;
+      findings.push({
+        ...locate(script, match.index),
+        code: "timer_in_composition",
+        severity: "warning",
+        message:
+          "`setTimeout`/`setInterval` run on wall-clock time, not the GSAP timeline, so a callback fires at an unpredictable frame in a render, or not at all.",
+        fixHint:
+          "Put timed changes on the GSAP timeline (`tl.call(fn, null, t)`, `tl.set`, tweens). A timer is only safe for load-time setup that finishes before the timeline is built.",
+        snippet: truncateSnippet(script.content),
+      });
     }
     return findings;
   },
@@ -1461,11 +1527,11 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     const timed = tags
       .filter((tag) => tag.index !== rootTag.index && readAttr(tag.raw, "data-start") !== null)
       .map((tag) => {
-        const start = Number(readAttr(tag.raw, "data-start")) || 0;
-        const dur = Number(readAttr(tag.raw, "data-duration"));
-        const end = Number.isFinite(dur) && dur > 0 ? start + dur : Infinity;
-        return { tag, start, end };
-      });
+        const timing = readTagTiming(tag.raw);
+        if (timing.start === null) return null;
+        return { tag, start: timing.start, end: timing.end ?? Infinity };
+      })
+      .filter((row): row is { tag: OpenTag; start: number; end: number } => row !== null);
 
     // `tags` is a flat list (no nesting depth), so a timed element nested
     // *inside* a candidate slot is treated as a tail-covering sibling rather
@@ -1942,9 +2008,11 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
 
   // multiple_scene_templates: the renderer takes the first scene template of a file with no live root.
   ({ rawSource }) => {
+    if (!/<template\b/i.test(rawSource)) return [];
     const { document } = parseHTML(rawSource);
     if (document.querySelector("[data-composition-id]")) return [];
-    const scenes = Array.from(document.querySelectorAll("template")).flatMap((template, index) => {
+    const templates = Array.from(document.querySelectorAll("template")).filter(isHtmlTemplate);
+    const scenes = templates.flatMap((template, index) => {
       const compositionId = parseHTML(template.innerHTML)
         .document.querySelector("[data-composition-id]")
         ?.getAttribute("data-composition-id");
@@ -1965,6 +2033,8 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
       },
     ];
   },
+
+  subcompositionDimensionFindings,
 ];
 
 const CLIP_MEDIA_TAGS = new Set<string>(["img", "video", "audio"]);
@@ -1975,15 +2045,15 @@ function deriveDurationFromClips(tags: OpenTag[], rootTag: OpenTag) {
   const clipEnds: Array<number | null> = [];
   for (const tag of tags) {
     if (tag === rootTag) continue;
-    const startRaw = readAttr(tag.raw, "data-start");
-    if (startRaw === null) continue;
-    const start = Number(startRaw);
-    // A reference start ("intro+2") is resolved by the runtime; here it is a clip of unknown end.
-    if (!Number.isFinite(start)) {
+    const getAttr = (name: string) => readAttr(tag.raw, name);
+    if (getAttr("data-start") === null) continue;
+    const timing = readTagTiming(tag.raw);
+    // A reference start is resolved by the runtime; here it is a clip of unknown end.
+    if (timing.start === null) {
       clipEnds.push(null);
       continue;
     }
-    const getAttr = (name: string) => readAttr(tag.raw, name);
+    const start = timing.start;
     const authored = readAuthoredDurationSeconds(getAttr, start);
     if (CLIP_MEDIA_TAGS.has(tag.name)) {
       const { seconds } = resolveMediaDuration({

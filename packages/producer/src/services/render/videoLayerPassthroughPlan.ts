@@ -74,7 +74,7 @@ export function inspectVideoLayout(
   return { fit: fitStyle === "cover" ? "cover" : "fill" };
 }
 
-/** Checks, at sampled times, that the video fills the canvas with nothing painting under or around it. */
+/** Checks, on a page that never renders, that the video fills the canvas with nothing painting under or around it. */
 async function probeVideoLayout(
   page: ProbePage,
   videoId: string,
@@ -88,9 +88,6 @@ async function probeVideoLayout(
     if ("reason" in seen) return seen;
     if (seen.fit === "cover") fit = "cover";
   }
-  await page.evaluate(() =>
-    (window as unknown as { __hf?: { seek?: (t: number) => void } }).__hf?.seek?.(0),
-  );
   return { fit };
 }
 
@@ -102,6 +99,7 @@ export async function planVideoLayerPassthrough(input: {
   page: ProbePage;
   projectDir: string;
   compiledDir: string;
+  signal?: AbortSignal;
 }): Promise<VideoLayerPlan> {
   const q = qualifyVideoLayer(input.videos, input.duration);
   if (!q.qualifies) return { reason: q.reason };
@@ -118,6 +116,7 @@ export async function planVideoLayerPassthrough(input: {
     input.fps,
     input.canvas,
     layout.fit,
+    input.signal,
   );
   return layer ? { videoId: video.id, layer } : { reason: "source_unsupported" };
 }

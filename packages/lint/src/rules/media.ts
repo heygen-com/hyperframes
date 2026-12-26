@@ -17,7 +17,10 @@ import {
   validateColorGradingContract,
 } from "@hyperframes/parsers/color-grading-contract";
 import { extractMediaSrcMutations } from "@hyperframes/parsers/composition";
-import { parseHTML } from "linkedom";
+import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
+import { readClipTiming } from "@hyperframes/parsers/composition-contract";
+import { spansShareTime } from "@hyperframes/parsers/time-spans";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { findLinkedClipFindings } from "./linkedClips";
 import { findUnreadableAudioAttributeFindings } from "./audioAttributes";
 
@@ -166,7 +169,7 @@ function findNestedMediaStartBasisFindings(ctx: LintContext): HyperframeLintFind
       severity: "warning",
       message: `<${tag.name}${elementId ? ` id="${elementId}"` : ""}> has data-start="${rawStart}" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.`,
       elementId,
-      fixHint: `Keep data-start="${rawStart}" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis="global"; otherwise convert it to local time by subtracting the host start.`,
+      fixHint: `Add data-hf-media-start-basis="local" to mark data-start="${rawStart}" as composition-local and clear this warning, or add data-hf-media-start-basis="global" if it is a legacy root-global timestamp.`,
       snippet: truncateSnippet(tag.raw),
     });
   }
@@ -236,7 +239,9 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
 
   if (mediaTags.length === 0 || ctx.scripts.length === 0) return findings;
 
+  const imperativeHint = /\b(?:play|pause|currentTime|muted)\b/;
   for (const script of ctx.scripts) {
+    if (!imperativeHint.test(script.content)) continue;
     const code = stripJsCode(script.content);
     const mediaVars = new Map<string, string | undefined>();
     const assignmentPatterns = [
@@ -387,10 +392,13 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
 }
 
 function findRuntimeMediaSrcMutationFindings(ctx: LintContext): HyperframeLintFinding[] {
-  const { document } = parseHTML(ctx.source);
+  let document: Document | null = null;
   const findings: HyperframeLintFinding[] = [];
   for (const script of ctx.scripts) {
-    for (const mutation of extractMediaSrcMutations(script.content)) {
+    const mutations = extractMediaSrcMutations(script.content);
+    if (mutations.length === 0) continue;
+    document ??= parseHTML(ctx.source).document;
+    for (const mutation of mutations) {
       let targets: Element[];
       try {
         const id = /^#[A-Za-z_][\w-]*$/.test(mutation.selector) ? mutation.selector.slice(1) : null;
@@ -445,45 +453,43 @@ const VOID_ELEMENTS = new Set([
   "wbr",
 ]);
 
-const closeTag = (name: string) => new RegExp(`</${name}>`, "gi");
+type TimedWrapper = { name: string; id?: string; start: string; duration: string | null };
 
-function innermostTimedWrapper(
-  source: string,
-  tags: OpenTag[],
-  media: OpenTag,
-): { name: string; id?: string; start: string; duration: string | null } | null {
-  let found: ReturnType<typeof innermostTimedWrapper> = null;
-  for (const parent of tags) {
-    if (parent.index >= media.index) break;
-    if (parent.name === "video" || parent.name === "audio" || VOID_ELEMENTS.has(parent.name))
-      continue;
-    // The composition root uses data-start as a playback anchor, not as a clip timer
-    if (readDecodedAttr(parent.raw, "data-composition-id")) continue;
-    const start = readAttr(parent.raw, "data-start");
-    if (!start) continue;
-    const events: Array<[at: number, delta: 1 | -1]> = [
-      ...tags
-        .filter((t) => t.name === parent.name && t.index > parent.index && t.index < media.index)
-        .map((t): [number, 1] => [t.index, 1]),
-      ...[...source.substring(parent.index, media.index).matchAll(closeTag(parent.name))].map(
-        (m): [number, -1] => [parent.index + m.index, -1],
-      ),
-    ];
-    let depth = 1;
-    for (const [, delta] of events.sort((x, y) => x[0] - y[0])) {
-      depth += delta;
-      if (depth === 0) break;
+function timedWrapper(tag: OpenTag): TimedWrapper | null {
+  if (tag.name === "video" || tag.name === "audio" || VOID_ELEMENTS.has(tag.name)) return null;
+  // The composition root uses data-start as a playback anchor, not as a clip timer
+  if (readDecodedAttr(tag.raw, "data-composition-id")) return null;
+  const start = readAttr(tag.raw, "data-start");
+  if (!start) return null;
+  return {
+    name: tag.name,
+    id: readAttr(tag.raw, "id") || undefined,
+    start,
+    duration: readAttr(tag.raw, "data-duration"),
+  };
+}
+
+function timedWrappersOfVideos(source: string, tags: OpenTag[]): Map<OpenTag, TimedWrapper> {
+  const wrappers = new Map<OpenTag, TimedWrapper>();
+  if (!tags.some((tag) => tag.name === "video")) return wrappers;
+  const openByName = new Map<string, OpenTag[]>();
+  const openTimed = new Map<OpenTag, TimedWrapper>();
+  const closes = [...source.matchAll(/<\/([^\t\n\f\r />]+)>/g)];
+  let nextClose = 0;
+  for (const tag of tags) {
+    for (; nextClose < closes.length && closes[nextClose]!.index < tag.index; nextClose += 1) {
+      const closed = openByName.get(closes[nextClose]![1]!.toLowerCase())?.pop();
+      if (closed) openTimed.delete(closed);
     }
-    if (depth > 0) {
-      found = {
-        name: parent.name,
-        id: readAttr(parent.raw, "id") || undefined,
-        start,
-        duration: readAttr(parent.raw, "data-duration"),
-      };
-    }
+    const innermost = tag.name === "video" ? [...openTimed.values()].at(-1) : undefined;
+    if (innermost) wrappers.set(tag, innermost);
+    const open = openByName.get(tag.name);
+    if (open) open.push(tag);
+    else openByName.set(tag.name, [tag]);
+    const timed = timedWrapper(tag);
+    if (timed) openTimed.set(tag, timed);
   }
-  return found;
+  return wrappers;
 }
 
 export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
@@ -503,6 +509,8 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
         existing.push(tag);
         mediaById.set(elementId, existing);
       }
+      const timedByEnclosingScene = !readAttr(tag.raw, "data-start");
+      if (timedByEnclosingScene) continue;
       const fingerprint = [
         tag.name,
         readAttr(tag.raw, "src") || "",
@@ -531,7 +539,7 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
       findings.push({
         code: "duplicate_media_discovery_risk",
         severity: "warning",
-        message: `Detected ${count} matching ${tagName} entries with the same source/start/duration.`,
+        message: `Detected ${count} matching ${tagName} entries with the same source/start/duration (src="${src}", data-start="${dataStart}", data-duration="${dataDuration}").`,
         fixHint: "Avoid duplicated media nodes that can be discovered twice during compilation.",
         snippet: truncateSnippet(
           `${tagName} src=${src} data-start=${dataStart} data-duration=${dataDuration}`,
@@ -636,10 +644,11 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // video_nested_in_timed_element
   ({ source, tags }) => {
     const findings: HyperframeLintFinding[] = [];
+    const wrappers = timedWrappersOfVideos(source, tags);
     for (const tag of tags) {
       if (tag.name !== "video") continue;
       if (!readAttr(tag.raw, "data-start")) continue;
-      const parent = innermostTimedWrapper(source, tags, tag);
+      const parent = wrappers.get(tag);
       if (!parent) continue;
       findings.push({
         code: "video_nested_in_timed_element",
@@ -704,13 +713,18 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // base64_media_prohibited
   ({ source }) => {
     const findings: HyperframeLintFinding[] = [];
-    const base64MediaRe =
-      /src\s*=\s*["'](data:(?:audio|video)\/[^;]+;base64,([A-Za-z0-9+/=]{20,}))["']/gi;
+    const base64MediaSrcRe = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    const base64MediaValueRe = /^data:(?:audio|video)\/[^,]*?;base64,([A-Za-z0-9+/=\t\n\f\r ]*)$/i;
     let b64Match: RegExpExecArray | null;
-    while ((b64Match = base64MediaRe.exec(source)) !== null) {
-      const sample = (b64Match[2] || "").slice(0, 200);
+    while ((b64Match = base64MediaSrcRe.exec(source)) !== null) {
+      const src = b64Match[1] ?? b64Match[2] ?? "";
+      const dataMatch = base64MediaValueRe.exec(src);
+      if (!dataMatch) continue;
+      const payload = (dataMatch[1] ?? "").replace(/[\t\n\f\r ]/g, "");
+      if (payload.length < 20) continue;
+      const sample = payload.slice(0, 200);
       const uniqueChars = new Set(sample.replace(/[A-Za-z0-9+/=]/g, (c) => c)).size;
-      const dataSize = Math.round(((b64Match[2] || "").length * 3) / 4);
+      const dataSize = Math.round((payload.length * 3) / 4);
       const isSuspicious = uniqueChars < 15 || (dataSize > 1000 && dataSize < 50000);
       findings.push({
         code: "base64_media_prohibited",
@@ -718,7 +732,7 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
         message: `Inline base64 audio/video detected (${(dataSize / 1024).toFixed(0)} KB)${isSuspicious ? ", likely fabricated data" : ""}. Base64 media is prohibited: it bloats file size and breaks rendering.`,
         fixHint:
           "Use a relative path (assets/music.mp3) or HTTPS URL for the audio/video src. Never embed media as base64.",
-        snippet: truncateSnippet((b64Match[1] ?? "").slice(0, 80) + "..."),
+        snippet: truncateSnippet(src.slice(0, 80) + "..."),
       });
     }
     return findings;
@@ -727,13 +741,14 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // media_missing_data_start + media_missing_id + media_missing_src + media_preload_none
   ({ source, tags }) => {
     const findings: HyperframeLintFinding[] = [];
+    const wrappers = timedWrappersOfVideos(source, tags);
     for (const tag of tags) {
       if (tag.name !== "video" && tag.name !== "audio") continue;
       const hasDataStart = readAttr(tag.raw, "data-start");
       const hasId = readAttr(tag.raw, "id");
       const hasSrc = mediaHasResolvableSrc(tag, tags);
       if (hasSrc && !hasDataStart) {
-        const wrapper = tag.name === "video" ? innermostTimedWrapper(source, tags, tag) : null;
+        const wrapper = wrappers.get(tag);
         findings.push({
           code: "media_missing_data_start",
           severity: "error",
@@ -821,8 +836,7 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
     return findings;
   },
 
-  // video_audio_double_source — catches audible <video> paired with a separate
-  // <audio> pointing to the same file, which causes double playback at runtime
+  // An audible video and a separate audio clip can play the same passage twice.
   ({ tags }) => {
     const findings: HyperframeLintFinding[] = [];
     type Source = { id?: string; raw: string };
@@ -846,7 +860,8 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
       const match = videos.find(
         ([videoSrc, video]) =>
           videoSrc === src &&
-          mediaWindowsOverlap(mediaTimeWindow(video.raw), mediaTimeWindow(audioInfo.raw)),
+          mediaWindowsOverlap(mediaTimeWindow(video.raw), mediaTimeWindow(audioInfo.raw)) &&
+          sourceRangesOverlap(video.raw, audioInfo.raw),
       );
       if (!match) continue;
       const videoInfo = match[1];
@@ -872,6 +887,9 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
 
   // audio_volume_tween_overrides_gain
   findVolumeTweenOverridesGainFindings,
+
+  // media_invalid_data_volume
+  findInvalidDataVolumeFindings,
   // audio_carve_ungrouped_sources
   findCarveUngroupedSourcesFindings,
 
@@ -927,7 +945,48 @@ function findVolumeTweenOverridesGainFindings(ctx: LintContext): HyperframeLintF
       message: `#${id} has data-volume="${volume}" (${db}) and a GSAP tween on \`volume\`. Tween values are absolute: they REPLACE this gain rather than scale it, so wherever the tween names a value the clip plays at that value, not at ${db}.`,
       elementId: id,
       fixHint:
-        "Write the tween's targets in the same absolute gain (e.g. `volume: 1.95`, not `volume: 1`), or reset data-volume to 1 and let the tween carry the level on its own.",
+        (volume === 0
+          ? 'This clip is authored silent (`data-volume="0"`). To keep it silent, drop the volume tween; to let the tween carry the level, set `data-volume="1"` and choose its absolute volume targets deliberately. '
+          : `Keep the level you set: use an absolute gain for each level the tween should reach. Use \`volume: ${volume}\` where it should reach this clip's authored level; keep \`volume: 0\` at endpoints intended to be silent. `) +
+        "If the level is in doubt, measure the rendered file with `hyperframes audio render.mp4` (replace render.mp4 with your output file) before changing it.",
+      snippet: truncateSnippet(tag.raw),
+    });
+  }
+  return findings;
+}
+
+/** +12 dB as Studio's fader writes it; core's audio gain test keeps it equal to `MAX_AUDIO_GAIN`, which lint cannot import. */
+export const MAX_DATA_VOLUME = 3.981072;
+
+function gainText(gain: number): string {
+  if (gain === 0) return "0 (silence)";
+  const db = 20 * Math.log10(gain);
+  const dbText = Math.abs(db) < 0.05 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
+  return `${Number(gain.toFixed(2))} (${dbText})`;
+}
+
+/** The runtime clamps `data-volume` to 0..+12 dB and plays a non-number at 1, silently: "80" meant as 80% is +12 dB. */
+function findInvalidDataVolumeFindings(ctx: LintContext): HyperframeLintFinding[] {
+  const findings: HyperframeLintFinding[] = [];
+  for (const tag of ctx.tags) {
+    if (tag.name !== "video" && tag.name !== "audio" && tag.name !== "hf-audio-group") continue;
+    const raw = readAttr(tag.raw, "data-volume");
+    if (raw === null) continue;
+    const parsed = Number.parseFloat(raw);
+    const value = raw.trim() !== "" && Number(raw) === parsed ? parsed : Number.NaN;
+    if (value >= 0 && value <= MAX_DATA_VOLUME) continue;
+    const plays = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_DATA_VOLUME, parsed)) : 1;
+    const id = readAttr(tag.raw, "id");
+    const problem = Number.isNaN(value)
+      ? "is not a number"
+      : "is outside the supported range of 0 to 3.98 (+12 dB)";
+    findings.push({
+      code: "media_invalid_data_volume",
+      severity: "warning",
+      message: `${id ? `#${id}` : `<${tag.name}>`} has data-volume="${raw}", which ${problem}, so it plays at ${gainText(plays)}.`,
+      elementId: id || undefined,
+      fixHint:
+        'Write a linear gain from 0 (silence) to 3.98 (+12 dB), where 1 is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.',
       snippet: truncateSnippet(tag.raw),
     });
   }
@@ -979,13 +1038,31 @@ function findVolumeDoubleAutomationFindings(ctx: LintContext): HyperframeLintFin
   return findings;
 }
 
+function hasRateLane(raw: string) {
+  return /"target"\s*:\s*"rate"/.test(readDecodedAttr(raw, "data-automation") ?? "");
+}
+
+function sourceRange(raw: string) {
+  const attr = (name: string) => readDecodedAttr(raw, name);
+  const { duration } = readClipTiming({ getAttribute: attr });
+  // A loop can wrap, and a rate lane changes how much of the source plays.
+  if (duration === null || duration <= 0 || hasAttrName(raw, "loop") || hasRateLane(raw))
+    return null;
+  const start = readMediaOffsetSeconds(attr);
+  return { start, end: start + duration * readPlaybackRate(attr) };
+}
+
+function sourceRangesOverlap(video: string, audio: string) {
+  const a = sourceRange(video);
+  const b = sourceRange(audio);
+  return !a || !b || spansShareTime(a.start, a.end, b.start, b.end);
+}
+
 /** A `rate` lane only retimes video and audio; anywhere else it is silently inert. */
 function findSpeedRampOnNonMediaFindings(ctx: LintContext): HyperframeLintFinding[] {
   return ctx.tags
     .filter((tag) => tag.name !== "video" && tag.name !== "audio")
-    .filter((tag) =>
-      /"target"\s*:\s*"rate"/.test(readDecodedAttr(tag.raw, "data-automation") ?? ""),
-    )
+    .filter((tag) => hasRateLane(tag.raw))
     .map((tag) => ({
       code: "speed_ramp_on_non_media",
       severity: "warning",

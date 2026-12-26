@@ -1,5 +1,8 @@
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import type { Plugin, ViteDevServer } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import config from "./vite.config";
@@ -10,6 +13,7 @@ type Middleware = (req: IncomingMessage, res: ServerResponse, next: () => void) 
 
 interface Reply {
   status: number | undefined;
+  headers: Record<string, string>;
   body: string;
 }
 
@@ -22,7 +26,8 @@ afterEach(() => {
 });
 
 function devApiPlugin(): Plugin {
-  const plugin = (config.plugins ?? [])
+  // Vite's plugin type nests without bound; the guard below checks each entry's shape itself.
+  const plugin = ((config.plugins ?? []) as unknown[])
     .flat(Infinity)
     .find(
       (p): p is Plugin =>
@@ -35,7 +40,10 @@ function devApiPlugin(): Plugin {
 // Stands in for the studio-server module so an allowed /api/ request has something to reach.
 function fakeStudioServerModule(): Record<string, unknown> {
   return {
-    createStudioApi: () => ({ fetch: async () => Response.json({ ok: true }) }),
+    createStudioApi: (adapter: { listProjects(): { id: string }[] }) => ({
+      fetch: async () => Response.json({ ids: adapter.listProjects().map(({ id }) => id) }),
+      onError: () => {},
+    }),
     previewAllowedHostsFromEnv: () => [],
     identifyFileWrite: () => null,
     fileContentVersion: () => "v",
@@ -64,11 +72,12 @@ function startPlugin(): Middleware[] {
 // Runs the request down the plugin's middlewares the way connect would; `undefined` status means every one passed it on.
 function request(middlewares: Middleware[], url: string, host: string): Promise<Reply> {
   return new Promise((resolve) => {
-    const reply: Reply = { status: undefined, body: "" };
+    const reply: Reply = { status: undefined, headers: {}, body: "" };
     const res = Object.assign(new EventEmitter(), {
       headersSent: false,
-      writeHead(status: number) {
+      writeHead(status: number, headers?: Record<string, string>) {
         reply.status = status;
+        reply.headers = headers ?? {};
         res.headersSent = true;
         return res;
       },
@@ -116,6 +125,22 @@ describe("studio dev server host check", () => {
     expect((await request(middlewares, "/api/projects", "[fe80::1]:5190")).status).toBe(200);
   });
 
+  it("knows the project it was started for, though nothing links to it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-own-project-"));
+    writeFileSync(join(dir, "index.html"), "own");
+    vi.stubEnv("HYPERFRAMES_PREVIEW_PROJECT_DIR", dir);
+    vi.stubEnv("HYPERFRAMES_PREVIEW_PROJECT_NAME", basename(dir));
+    try {
+      const middlewares = startPlugin();
+      const listed = await request(middlewares, "/api/projects", "localhost:5190");
+      expect(JSON.parse(listed.body).ids).toContain(basename(dir));
+      const file = `/@fs/${join(dir, "index.html").replace(/\\/g, "/").replace(/^\/+/, "")}`;
+      expect((await request(middlewares, file, "localhost:5190")).status).toBe(404);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it(`serves a host listed in ${ENV}`, async () => {
     vi.stubEnv(ENV, "studio.tunnel.example, other.tunnel.example");
     const middlewares = startPlugin();
@@ -144,5 +169,34 @@ describe("studio dev server host check", () => {
     vi.resetModules();
     const { default: fresh } = await import("./vite.config");
     expect(fresh.server?.allowedHosts).toEqual(["studio.tunnel.example"]);
+  });
+
+  it("gives the frames Studio embeds only its origin as referrer, never its path or query", () => {
+    expect(config.server?.headers).toMatchObject({ "Referrer-Policy": "strict-origin" });
+  });
+});
+
+// Dev and local-studio `preview` run this Vite server, whose SPA fallback serves the shell anywhere.
+describe("studio dev server OAuth returns", () => {
+  it.each([
+    "/oauth/callback?code=SECRET&state=s",
+    "/callback?code=SECRET",
+    "/?code=SECRET",
+    "/index.html?state=s",
+    "/api/projects/project/preview?code=SECRET",
+  ])("refuses %s inertly before any route or the SPA fallback", async (url) => {
+    const reply = await request(startPlugin(), url, "127.0.0.1:5190");
+    expect(reply.status).toBe(400);
+    expect(reply.headers["content-type"]).toMatch(/^text\/plain/);
+    expect(reply.headers["cross-origin-opener-policy"]).toBe("same-origin");
+    expect(reply.headers["content-security-policy"]).toMatch(/(^|;\s*)sandbox(;|$)/);
+    expect(reply.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+    expect(reply.headers["x-content-type-options"]).toBe("nosniff");
+    expect(reply.body).not.toContain("SECRET");
+  });
+
+  it("leaves the entry route without a return to Vite", async () => {
+    const reply = await request(startPlugin(), "/?hf_canary_x=on", "127.0.0.1:5190");
+    expect(reply.status).toBeUndefined();
   });
 });

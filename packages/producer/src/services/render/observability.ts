@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { createStallClock } from "./stallClock.js";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, classifyCaptureFailure, createStallClock } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
+import type { MissingFrame } from "./missingFrame.js";
 
 export type RenderObservationStatus = "start" | "end" | "error" | "checkpoint";
 export type RenderObservationValue = string | number | boolean | null;
@@ -191,6 +191,9 @@ export interface RenderCaptureObservability {
    * out-of-memory exhaustion (`Set maximum size exceeded` and friends).
    */
   transientRetries?: number;
+  missingFrame?: MissingFrame;
+  missingFrameEncoder?: string;
+  screenshotRetries?: number;
   memoryExhaustionDetected?: boolean;
   /**
    * Chrome process memory from the engine's per-session sampler (Phase −1 of
@@ -224,6 +227,7 @@ export interface RenderExtractionObservability {
   vfrPreflightCount?: number;
   cacheHits?: number;
   cacheMisses?: number;
+  cachePublishFailures?: number;
   /** Per-source transient download/metadata/FFmpeg retries performed during extraction. */
   transientRetries?: number;
   /**
@@ -284,7 +288,7 @@ export interface RenderObservabilitySummary {
 }
 
 const MAX_EVENTS = 160;
-/** Allow-list of non-sensitive string fields accepted into structured render trace data. */
+/** String fields accepted into render trace data: fixed words, ids or hashes, never free text or a file's name. */
 const ALLOWED_STRING_DATA_KEYS = new Set([
   "browserGpuMode",
   "captureMode",
@@ -630,6 +634,7 @@ export class RenderStageStalledError extends CaptureFailure {
   readonly code = "RENDER_STAGE_STALLED";
   readonly owner = "system" as const;
   readonly retryable = false as const;
+  readonly stallMs: number;
 
   constructor(phase: string, silentMs: number, progress: number, detail?: string) {
     super({
@@ -637,6 +642,7 @@ export class RenderStageStalledError extends CaptureFailure {
       message: `[Render] ${phase} stalled: no progress for ${silentMs}ms (stuck at ${progress}).${detail ? ` ${detail}` : ""}`,
     });
     this.name = "RenderStageStalledError";
+    this.stallMs = silentMs;
   }
 }
 
@@ -657,6 +663,8 @@ function watchStall(phase: string, rule: StageStallRule) {
   let attempt: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let inTail = false;
+  let failedWith: unknown;
+  let stall: RenderStageStalledError | undefined;
   const activityMoved = (): boolean => {
     const activity = rule.activity?.();
     if (activity === lastActivity) return false;
@@ -671,11 +679,13 @@ function watchStall(phase: string, rule: StageStallRule) {
   const tripped = new Promise<never>((_, reject) => {
     const trip = (current: number) => {
       const error = new RenderStageStalledError(phase, budgetMs, current, detail());
-      if (attempt && !attempt.signal.aborted) {
-        attempt.abort(error);
+      if (attempt && !stall) {
+        stall = error;
+        if (!attempt.signal.aborted) attempt.abort(error);
         return restartWindow(rule.noProgressMs);
       }
       clearInterval(timer);
+      failedWith = stall ?? error;
       reject(error);
     };
     timer = setInterval(() => {
@@ -684,19 +694,24 @@ function watchStall(phase: string, rule: StageStallRule) {
         inTail = true;
         return restartWindow(rule.tailMs ?? rule.noProgressMs);
       }
-      if (current !== last) return restartWindow(rule.noProgressMs);
+      if (current !== last) {
+        stall = undefined;
+        return restartWindow(rule.noProgressMs);
+      }
       if (activityMoved()) return silence.reset();
       if (silence.idle(pollMs) >= budgetMs) trip(current);
     }, pollMs);
   });
   const openAttempt: OpenStallAttempt = (parent) => {
+    if (failedWith !== undefined) return AbortSignal.abort(failedWith);
     attempt = new AbortController();
+    stall = undefined;
     inTail = false;
     rule.attemptOpened?.();
     restartWindow(rule.firstProgressMs);
     return parent ? AbortSignal.any([parent, attempt.signal]) : attempt.signal;
   };
-  const stalledBy = (): unknown => (attempt?.signal.aborted ? attempt.signal.reason : undefined);
+  const stalledBy = (): unknown => stall;
   return { tripped, openAttempt, stalledBy, stop: () => clearInterval(timer) };
 }
 
@@ -741,7 +756,12 @@ export async function observeRenderStage<T>(
     recorder.stageEnd(phase, startedAt, data);
     return result;
   } catch (caught) {
-    const error = stall?.stalledBy() ?? caught;
+    // A failure the composition caused explains its stall better than the stall does.
+    const stalled = stall?.stalledBy();
+    const error =
+      stalled !== undefined && classifyCaptureFailure(caught).kind !== "authoring"
+        ? stalled
+        : caught;
     clearHeartbeats();
     recorder.stageError(phase, startedAt, error, data);
     throw error;

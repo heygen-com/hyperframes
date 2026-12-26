@@ -25,7 +25,12 @@ async function render(url: string, bins: number[], gain: number) {
       isSelected={false}
       isHovered={false}
       hasCustomContent
-      capabilities={{ canMove: true, canTrimStart: true, canTrimEnd: true }}
+      capabilities={{
+        canMove: true,
+        canTrimStart: true,
+        canTrimEnd: true,
+        canWrite: true,
+      }}
       isComposition={false}
       tabIndex={0}
       onHoverStart={() => {}}

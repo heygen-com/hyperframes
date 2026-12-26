@@ -1,6 +1,8 @@
+import { timeAtSourceTime } from "@hyperframes/core/speed-ramp";
 import { resolveTimelineMove, resolveTimelineResize } from "./timelineEditing";
 import {
   applyClipStartTrimDelta,
+  clipRateSpec,
   clipStartTrimDeltaBounds,
   resolveTimelineMinDuration,
 } from "./timelineGroupEditing";
@@ -280,6 +282,7 @@ export function computeDragPreview(
     pointerClientX: clientX - (floored - previewStart) * pps,
     pointerClientY: clientY,
     previewStart: placement.start,
+    aimStart: previewStart,
     previewTrack,
     // The lane the POINTER aims at (before the zone clamp): the commit reads it to
     // tell a deliberate vertical lane change from a horizontal drag.
@@ -347,12 +350,15 @@ export function computeResizePreview(
   const originScrollLeft = resize.originScrollLeft ?? scroll?.scrollLeft ?? 0;
   const effectiveClientX = clientX + ((scroll?.scrollLeft ?? originScrollLeft) - originScrollLeft);
 
+  const limitingSourceDuration = resize.element.loop ? undefined : resize.element.sourceDuration;
   const sourceRemaining =
-    resize.element.sourceDuration != null
+    limitingSourceDuration != null
       ? Math.max(
           0,
-          (resize.element.sourceDuration - (resize.element.playbackStart ?? 0)) /
-            Math.max(resize.element.playbackRate ?? 1, 0.1),
+          timeAtSourceTime(
+            clipRateSpec(resize.element),
+            limitingSourceDuration - (resize.element.playbackStart ?? 0),
+          ),
         )
       : Number.POSITIVE_INFINITY;
   const normalizedTag = resize.element.tag.toLowerCase();
@@ -368,21 +374,21 @@ export function computeResizePreview(
     ? heldPartnerVideoBounds(resize.element, ctx.elements, ctx.gestureKeys ?? new Set())
     : null;
   const minStart = Math.max(clampToHostStart(resize.element, 0), video?.start ?? 0);
-  const maxEnd = Math.min(resize.element.start + sourceRemaining, video?.end ?? Infinity);
+  const growthLimit = Math.min(resize.element.start + sourceRemaining, video?.end ?? Infinity);
+  const currentEnd = resize.element.start + resize.element.duration;
+  const maxEnd = Math.max(currentEnd, growthLimit);
+  const clip = {
+    start: resize.element.start,
+    duration: resize.element.duration,
+    playbackStart:
+      resize.edge === "start" && canSeedPlaybackStart
+        ? (resize.element.playbackStart ?? 0)
+        : resize.element.playbackStart,
+    playbackRate: resize.element.playbackRate,
+    automation: resize.element.automation,
+  };
   let nextResize = resolveTimelineResize(
-    {
-      start: resize.element.start,
-      duration: resize.element.duration,
-      originClientX: resize.originClientX,
-      pixelsPerSecond: pps,
-      minStart,
-      maxEnd,
-      playbackStart:
-        resize.edge === "start" && canSeedPlaybackStart
-          ? (resize.element.playbackStart ?? 0)
-          : resize.element.playbackStart,
-      playbackRate: resize.element.playbackRate,
-    },
+    { ...clip, originClientX: resize.originClientX, pixelsPerSecond: pps, minStart, maxEnd },
     resize.edge,
     effectiveClientX,
   );
@@ -419,8 +425,7 @@ export function computeResizePreview(
       snapSecs,
       gridStep,
     );
-    const clip = { ...nextResize, playbackRate: resize.element.playbackRate };
-    const delta = snapped - nextResize.start;
+    const delta = snapped - clip.start;
     const bounds = clipStartTrimDeltaBounds(clip, minStart, resolveTimelineMinDuration());
     if (target && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
       const onTarget =

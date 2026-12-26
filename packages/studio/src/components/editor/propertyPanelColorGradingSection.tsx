@@ -10,6 +10,7 @@ import {
   type RuntimeColorGradingStatus,
 } from "./useColorGradingController";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
+import { focusMovedIntoAFrameOnThePage } from "../../utils/focusMovedIntoAFrame";
 
 function StatusPill({ status }: { status: RuntimeColorGradingStatus }) {
   const dotClass =
@@ -80,11 +81,12 @@ function HoldBeforeButton({
       onHoldChange(false);
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
-      window.removeEventListener("blur", release);
+      window.removeEventListener("blur", releaseOnBlur);
     };
+    const releaseOnBlur = () => !focusMovedIntoAFrameOnThePage() && release();
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
-    window.addEventListener("blur", release);
+    window.addEventListener("blur", releaseOnBlur);
   };
   const stopHold = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (disabled) return;
@@ -136,7 +138,7 @@ export function ColorGradingSection({
   assets,
   previewIframeRef,
   onImportAssets,
-  onSetAttributeLive,
+  onSetAttributeQuiet,
   onApplyScope,
 }: {
   projectId: string;
@@ -144,7 +146,7 @@ export function ColorGradingSection({
   assets: string[];
   previewIframeRef?: RefObject<HTMLIFrameElement | null>;
   onImportAssets?: (files: FileList, dir?: string) => Promise<string[]>;
-  onSetAttributeLive: (
+  onSetAttributeQuiet: (
     attr: string,
     value: string | null,
     onSettled?: (ok: boolean) => void,
@@ -171,7 +173,7 @@ export function ColorGradingSection({
     projectId,
     element,
     previewIframeRef,
-    onSetAttributeLive,
+    onSetAttributeQuiet,
     onApplyScope,
   });
 

@@ -1,29 +1,33 @@
+import { answerFailedRoute } from "../core/src/failedResponse";
+import { terminalFailure, terminalText } from "../core/src/terminalText";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import {
-  copyFileSync,
-  readFileSync,
-  readdirSync,
-  existsSync,
-  lstatSync,
-  realpathSync,
-} from "node:fs";
+import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { join, resolve } from "node:path";
 import { readNodeRequestBody } from "./vite.request-body.js";
 import { bindNodeRequestSignal } from "./vite.request-signal.js";
-import { watch } from "chokidar";
+import { type FSWatcher, watch } from "chokidar";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
-import { previewConfigPayload } from "./vite.preview-config";
+import { closeSharedBrowser } from "./vite.browser";
+import { previewConfigPayload, previewedProject } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
-import type { openProjectHistory } from "@hyperframes/studio-server";
-import { previewChangeOwner } from "./vite.preview-watch";
+import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
+import { previewChangeOwner, projectsToWatch } from "./vite.preview-watch";
+import {
+  carriesOAuthReturn,
+  inertRefusal,
+  refuseOAuthReturn,
+} from "../studio-server/src/helpers/inertRefusal";
+import { devServesUrl } from "./vite.private-files";
+import { SAME_ORIGIN_FRAMING_HEADERS } from "../engine/src/utils/loopbackOnly";
 import {
   hostHeaderAllowed,
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
 } from "../studio-server/src/helpers/requestIdentity";
+import { TELEMETRY_OPT_OUT_DEFINE } from "./vite.telemetry";
 
 async function loadRuntimeSourceForDev(
   server: import("vite").ViteDevServer,
@@ -36,7 +40,7 @@ async function loadRuntimeSourceForDev(
       return mod.loadHyperframeRuntimeSource();
     }
   } catch (err) {
-    console.warn("[Studio] Failed to load runtime source from core:", err);
+    console.warn("[Studio] Failed to load runtime source from core:", terminalFailure(err));
   }
   return null;
 }
@@ -110,40 +114,27 @@ function viteAllowsHost(host: string, allowedHosts: readonly string[]): boolean 
 
 // ── Vite plugin ──────────────────────────────────────────────────────────────
 
-function devProjectApi(): Plugin {
+export function devProjectApi(): Plugin {
   const dataDir = resolve(__dirname, "data/projects");
   const runtimePath = resolve(__dirname, "../core/dist/hyperframe.runtime.iife.js");
+  let watching: FSWatcher | undefined;
 
   return {
     name: "studio-dev-api",
     configureServer(server): void {
+      const previewed = previewedProject(process.env);
       // Watch project directories on a watcher of our own. Vite's is told to
       // ignore them (see `server.watch.ignored`), because it answers an html
       // change with a full page reload; this one only announces the change and
       // lets Studio decide what to do with it.
-      const watchedProjects = new Map<string, string>();
-      try {
-        for (const entry of readdirSync(dataDir, { withFileTypes: true })) {
-          const full = join(dataDir, entry.name);
-          try {
-            watchedProjects.set(
-              lstatSync(full).isSymbolicLink() ? realpathSync(full) : full,
-              entry.name,
-            );
-          } catch {
-            /* skip broken symlinks */
-          }
-        }
-      } catch {
-        /* dataDir doesn't exist yet */
-      }
+      const watchedProjects = projectsToWatch(dataDir, previewed);
 
-      const projectWatcher = watch([...watchedProjects.keys()], {
+      const projectWatcher = (watching = watch([...watchedProjects.keys()], {
         ignoreInitial: true,
         // A project write is a whole-file replace; wait for it to settle so a
         // half-written composition is never announced.
         awaitWriteFinish: { stabilityThreshold: 40, pollInterval: 10 },
-      });
+      }));
 
       // This watcher, and not Vite's, is what clears the preview signature.
       // Vite's ignores `data/projects/**`, so subscribing the cache to it left
@@ -154,17 +145,20 @@ function devProjectApi(): Plugin {
       const signatureCache = createProjectSignatureCache({
         watch: (projectDir) => void projectWatcher.add(projectDir),
       });
-      for (const event of ["add", "change", "unlink", "addDir", "unlinkDir"] as const) {
-        projectWatcher.on(event, (filePath: string) => signatureCache.invalidate(filePath));
-      }
+      const followChanges = (onChange: (filePath: string) => void) => {
+        for (const event of ["add", "change", "unlink", "addDir", "unlinkDir"] as const)
+          projectWatcher.on(event, onChange);
+      };
+      followChanges((filePath) => signatureCache.invalidate(filePath));
 
       let _api: { fetch: (req: Request) => Promise<Response> } | null = null;
       let _studioServerModule: {
         createStudioApi: (
           adapter: ReturnType<typeof createViteAdapter>,
-          options?: { allowedHosts?: readonly string[] },
+          options?: StudioApiOptions,
         ) => {
           fetch: (req: Request) => Promise<Response>;
+          onError: (answer: typeof answerFailedRoute) => unknown;
         };
         previewAllowedHostsFromEnv: () => string[];
         identifyFileWrite: (
@@ -204,13 +198,19 @@ function devProjectApi(): Plugin {
             // Projects can be created or imported after startup. Keep the canonical
             // id and real root before the signature cache starts watching them.
             onResolveProject: (project) => watchedProjects.set(project.dir, project.id),
+            followChanges,
+            previewed,
           });
           // Same env var as the CLI preview server: extra hosts whose
           // writes the API accepts (Codespaces, tunnels).
-          _api = mod.createStudioApi(adapter, {
+          const api = mod.createStudioApi(adapter, {
             allowedHosts: mod.previewAllowedHostsFromEnv(),
             sandboxThumbnailCaptures: true,
+            sandboxDirectOpens: true,
+            refuseOtherSitesPlainFileLoads: true,
           });
+          api.onError(answerFailedRoute);
+          _api = api;
         }
         return _api;
       };
@@ -220,6 +220,23 @@ function devProjectApi(): Plugin {
       const allowedHosts = [...previewAllowedHostsFromEnv()];
       if (typeof server.config.server.host === "string")
         allowedHosts.push(server.config.server.host);
+      // Refuse an OAuth return first, before every route and Vite's own SPA fallback.
+      server.middlewares.use((req, res, next) => {
+        if (!carriesOAuthReturn(req.url ?? "/")) return next();
+        void bridgeHonoResponse(refuseOAuthReturn(), res);
+      });
+      // Plugin middlewares run before Vite's file serving; project files reach the page only through /api, as built.
+      const servedRoots = {
+        studio: __dirname,
+        checkout: resolve(__dirname, "../.."),
+        project: previewed?.dir,
+      };
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? "/";
+        if (url === "/__hyperframes_config" || url.startsWith("/api/")) return next();
+        if (devServesUrl(url, servedRoots)) return next();
+        void bridgeHonoResponse(inertRefusal(404, "Not found."), res);
+      });
       server.middlewares.use((req, res, next) => {
         const url = req.url ?? "";
         if (url !== "/__hyperframes_config" && !url.startsWith("/api/")) return next();
@@ -265,7 +282,7 @@ function devProjectApi(): Plugin {
           res.end(runtimeSource);
         };
         void serve().catch((err) => {
-          console.error("[Studio runtime] Failed to serve runtime", err);
+          console.error("[Studio runtime] Failed to serve runtime", terminalFailure(err));
           if (!res.headersSent) {
             res.writeHead(500);
             res.end("failed to serve runtime");
@@ -281,7 +298,7 @@ function devProjectApi(): Plugin {
           const api = await getApi();
           const url = new URL(req.url, `http://${req.headers.host}`);
           url.pathname = url.pathname.slice(4);
-          let body: Buffer | undefined;
+          let body: Buffer<ArrayBuffer> | undefined;
           if (req.method !== "GET" && req.method !== "HEAD") {
             const bytes = await readNodeRequestBody(req);
             body = bytes.byteLength > 0 ? bytes : undefined;
@@ -299,7 +316,7 @@ function devProjectApi(): Plugin {
           const response = await api.fetch(fetchReq);
           await bridgeHonoResponse(response, res);
         } catch (err) {
-          console.error("[Studio API] Error:", err);
+          console.error("[Studio API] Error:", terminalFailure(err));
           if (!res.headersSent) {
             res.writeHead(500, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: "Internal server error" }));
@@ -319,7 +336,7 @@ function devProjectApi(): Plugin {
           !filePath.endsWith(".json")
         )
           return;
-        console.log(`[Studio] File changed: ${filePath}`);
+        console.log(`[Studio] File changed: ${terminalText(filePath)}`);
         // The receipt is matched on the file's current bytes, not just its path,
         // so a write is only recognised as ours when the version agrees. Calling
         // this without the version could never match, which left every Studio
@@ -349,7 +366,10 @@ function devProjectApi(): Plugin {
           },
         });
       });
-      server.httpServer?.on("close", () => void projectWatcher.close());
+    },
+    async closeBundle() {
+      watching?.close();
+      await closeSharedBrowser();
     },
   };
 }
@@ -358,6 +378,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), devProjectApi()],
   define: {
     __STUDIO_VERSION__: JSON.stringify(studioPkg.version),
+    ...TELEMETRY_OPT_OUT_DEFINE,
   },
   resolve: {
     alias: {
@@ -368,7 +389,13 @@ export default defineConfig({
       // undefined — every composition containing a <canvas> then throws inside
       // openComposition and silently loses its SDK session. See the stub.
       canvas: resolve(__dirname, "src/shims/canvasBrowserStub.js"),
+      "@hyperframes/player/load-limit": resolve(__dirname, "../player/src/load-limit.ts"),
       "@hyperframes/player": resolve(__dirname, "../player/src/hyperframes-player.ts"),
+      // Studio serves the runtime itself, so the player it bundles carries no second copy.
+      "@hyperframes/core/runtime-script": resolve(
+        __dirname,
+        "src/shims/runtimeScriptFromStudio.ts",
+      ),
       "@hyperframes/studio-server/source-mutation": resolve(
         __dirname,
         "../studio-server/src/helpers/sourceMutation.ts",
@@ -387,6 +414,10 @@ export default defineConfig({
   },
   server: {
     port: 5190,
+    // The built Studio answers no other origin; Vite's default would let any loopback page read what it serves.
+    cors: false,
+    // The same framing rule as the CLI Studio's shell, so another site cannot frame this one.
+    headers: { ...SAME_ORIGIN_FRAMING_HEADERS, "Referrer-Policy": "strict-origin" },
     // Vite's defaults (localhost, IP literals) still apply on top of this list.
     allowedHosts: previewAllowedHostsFromEnv(),
     watch: {
@@ -410,7 +441,7 @@ export default defineConfig({
   },
   test: {
     exclude: ["data/**", "node_modules/**"],
-    setupFiles: ["src/test-setup.ts"],
+    setupFiles: ["src/test-setup.ts", "../core/vitest.mediaHeader.ts"],
     environmentOptions: {
       happyDOM: { settings: { enableIframePageLoading: true } },
     },

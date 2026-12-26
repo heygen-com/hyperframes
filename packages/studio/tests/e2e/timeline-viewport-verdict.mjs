@@ -123,6 +123,11 @@ export function describeAgainstBase({ head, base, interactions, frameIntervals, 
   ].join(", ");
 }
 
+/** Which build is measured: a row-virtualized timeline mounts only the rows in view, an unvirtualized one every row. */
+export function rowVirtualizationOf({ mountedRows }, budgets) {
+  return mountedRows <= budgets.maxMountedRows ? "on" : "off";
+}
+
 /** A failed timing attempt is measured once more, so one bad stretch of a shared runner cannot fail the gate alone. */
 export const TIMING_ATTEMPTS = 2;
 
@@ -148,4 +153,30 @@ export function timingPassed(attempts, againstBase) {
 
 export function gatePassed({ directScrollApproved, attempts, againstBase, memoryReturned }) {
   return directScrollApproved && timingPassed(attempts, againstBase) && memoryReturned;
+}
+
+/** Merges a lazy base comparison into Phase-1 evidence and recomputes timingPassed and the gate verdict. */
+export function applyBaseComparison(evidence, againstBase) {
+  const attempts = evidence.attempts ?? [];
+  const memoryReturned = Boolean(evidence.aggregate?.memoryReturned);
+  const directScrollApproved = evidence.directScrollGate?.decision === "approved";
+  const next = {
+    ...evidence,
+    againstBase,
+    aggregate: {
+      ...evidence.aggregate,
+      timingPassed: timingPassed(attempts, againstBase),
+    },
+  };
+  return {
+    evidence: next,
+    passed: gatePassed({ directScrollApproved, attempts, againstBase, memoryReturned }),
+  };
+}
+
+/** Flush the entire payload to a piped stream before process.exit so >64 KiB JSON never truncates. */
+export function writeAllToStream(stream, text) {
+  return new Promise((resolve, reject) => {
+    stream.write(text, (error) => (error ? reject(error) : resolve()));
+  });
 }

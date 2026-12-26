@@ -11,16 +11,17 @@
  * where `siteId` is derived from a SHA-256 over the project files.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { S3Client } from "@aws-sdk/client-s3";
+import { pinBucketOwner } from "./bucketOwner.js";
 import { CONTENT_STORE_RETENTION_DAYS, audioSidecarUri, probeFactsUri } from "../contentStore.js";
 import {
   buildAudioSidecar,
   buildProbeFacts,
   hashProjectDir,
-  isPrivateSitePath,
+  siteSelectsFile,
   listSiteFilesForUpload,
   wantsAudioSidecar,
   wantsProbeFacts,
@@ -63,6 +64,8 @@ export interface DeploySiteOptions {
   siteId?: string;
   /** Called with a line a user should see, such as audio sidecars skipped for want of ffmpeg. */
   onNotice?: (message: string) => void;
+  includeOutsideFiles?: boolean;
+  expectedBucketOwner?: string;
   /** Injection seam for tests. Production callers leave unset. */
   s3?: S3Client;
 }
@@ -97,6 +100,7 @@ export async function ensureSiteStored(
   site: SiteHandle,
   s3: S3Client,
   projectDir?: string,
+  includeOutsideFiles = false,
 ): Promise<SiteHandle> {
   if (!isSiteManifestUri(site.projectS3Uri)) return site;
   const { bucket } = parseS3Uri(site.projectS3Uri);
@@ -116,11 +120,10 @@ export async function ensureSiteStored(
         await ensureContentStoreObject(s3, bucket, sha256, sizeBytes);
       } catch (error) {
         if ((error as Error).name !== "PLAN_ARTIFACT_MISSING") throw error;
-        const localPath = projectDir && join(projectDir, path);
-        const reupload =
-          localPath && !isPrivateSitePath(path) && (await hasContent(localPath, sha256));
-        if (!reupload) return void missing.push(path);
-        await putContentStoreFile(s3, localPath, bucket, sha256);
+        const outside = includeOutsideFiles === true ? "include" : "exclude";
+        if (!projectDir || !(await restorable(projectDir, path, sha256, outside)))
+          return void missing.push(path);
+        await putContentStoreFile(s3, join(projectDir, path), bucket, sha256);
       }
     });
     if (missing.length > 0) {
@@ -138,8 +141,14 @@ export async function ensureSiteStored(
   }
 }
 
-async function hasContent(localPath: string, sha256: string): Promise<boolean> {
-  return existsSync(localPath) && (await sha256File(localPath)) === sha256;
+async function restorable(
+  projectDir: string,
+  path: string,
+  sha256: string,
+  outside: "include" | "exclude",
+): Promise<boolean> {
+  if (!siteSelectsFile(projectDir, path, outside)) return false;
+  return (await sha256File(join(projectDir, path))) === sha256;
 }
 
 async function tarballSite(site: SiteHandle, s3: S3Client, bucket: string): Promise<SiteHandle> {
@@ -155,11 +164,12 @@ async function tarballSite(site: SiteHandle, s3: S3Client, bucket: string): Prom
 
 /** Upload `projectDir`'s files to the content store and write the site manifest. */
 export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
-  const s3 = opts.s3 ?? new S3Client({ region: opts.region });
+  const client = opts.s3 ?? new S3Client({ region: opts.region });
+  const s3 = opts.expectedBucketOwner ? pinBucketOwner(client, opts.expectedBucketOwner) : client;
   if (!statSync(opts.projectDir).isDirectory()) {
     throw new Error(`[deploySite] projectDir is not a directory: ${opts.projectDir}`);
   }
-  const files = listSiteFilesForUpload(opts.projectDir, opts.onNotice);
+  const files = listSiteFilesForUpload(opts.projectDir, opts.onNotice, opts.includeOutsideFiles);
   const siteId = opts.siteId ?? hashProjectDir(opts.projectDir, files);
   const projectS3Uri = siteManifestUri(opts.bucketName, siteId);
 

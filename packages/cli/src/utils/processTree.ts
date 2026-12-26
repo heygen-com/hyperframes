@@ -19,13 +19,27 @@ export interface ProcessTreeTerminationOptions {
   spawnProcess?: SpawnProcess;
 }
 
+export function isLinuxZombieState(stat: string): boolean {
+  const closeParen = stat.lastIndexOf(") ");
+  if (closeParen === -1) return false;
+  const state = stat.slice(closeParen + 2).split(/\s+/)[0];
+  return state === "Z" || state === "X";
+}
+
 export function processIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH";
   }
+  if (process.platform === "linux" && pid > 0) {
+    try {
+      if (isLinuxZombieState(readFileSync(`/proc/${pid}/stat`, "utf8"))) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    }
+  }
+  return true;
 }
 
 function processGroupIsAlive(pid: number): boolean {
@@ -81,7 +95,36 @@ function signalProcessGroup(pid: number, signal: NodeJS.Signals): void {
   } catch {}
 }
 
+function childrenFromProc(): Map<number, number[]> | undefined {
+  try {
+    const children = new Map<number, number[]>();
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      let stat: string;
+      try {
+        stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      } catch {
+        continue;
+      }
+      const parent = Number(stat.slice(stat.lastIndexOf(") ") + 2).split(/\s+/)[1]);
+      children.set(parent, [...(children.get(parent) ?? []), Number(entry)]);
+    }
+    return children;
+  } catch {
+    return undefined;
+  }
+}
+
+function descendantsIn(tree: Map<number, number[]>, pid: number): number[] {
+  return (tree.get(pid) ?? []).flatMap((child) => [child, ...descendantsIn(tree, child)]);
+}
+
 function getDescendants(pid: number): number[] {
+  const tree = process.platform === "linux" ? childrenFromProc() : undefined;
+  return tree ? descendantsIn(tree, pid) : pgrepDescendants(pid);
+}
+
+function pgrepDescendants(pid: number): number[] {
   let children: number[];
   try {
     const raw = execFileSync("pgrep", ["-P", String(pid)], {
@@ -95,7 +138,7 @@ function getDescendants(pid: number): number[] {
   } catch {
     return [];
   }
-  return children.flatMap((childPid) => [childPid, ...getDescendants(childPid)]);
+  return children.flatMap((childPid) => [childPid, ...pgrepDescendants(childPid)]);
 }
 
 function signalProcesses(pids: readonly number[], signal: NodeJS.Signals): void {

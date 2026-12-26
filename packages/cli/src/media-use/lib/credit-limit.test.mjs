@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { heygenTtsGenerate } from "./voice-provider.mjs";
 import { creditLimit, creditsSpent } from "./credit-limit.mjs";
 
 function project(files) {
@@ -30,10 +29,21 @@ test("spent is the last credits each job key logged", () => {
   const dir = project({ "heygen-jobs.jsonl": rows.map((r) => JSON.stringify(r)).join("\n") });
   const spent = creditsSpent(dir);
   assert.equal(spent.total, 30);
-  assert.deepEqual([...spent.keys], ["b"]);
+  assert.deepEqual([...spent.keys], [["b", 30]]);
 });
 
-test("resolve's HeyGen voice is refused under a limit before the heygen CLI runs", async () => {
-  const dir = project({ "credit-limit.json": '{"credits": 10}' });
-  await assert.rejects(heygenTtsGenerate("hello", { projectDir: dir }), /credit limit of 10/);
+test("a malformed or null job log line is skipped", () => {
+  const rows = ['{"key":"a","credits":5}', "{not json", "null", '{"key":"b","credits":7}'];
+  assert.equal(creditsSpent(project({ "heygen-jobs.jsonl": rows.join("\n") })).total, 12);
+});
+
+test("a logged amount that is negative or not finite holds nothing", () => {
+  const rows = [
+    '{"key":"a","credits":-500}',
+    '{"key":"b","credits":-1e999}',
+    '{"key":"c","credits":20}',
+  ];
+  const spent = creditsSpent(project({ "heygen-jobs.jsonl": rows.join("\n") }));
+  assert.equal(spent.total, 20);
+  assert.deepEqual([...spent.keys.keys()], ["c"]);
 });

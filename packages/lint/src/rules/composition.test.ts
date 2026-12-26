@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication
+// @vitest-environment jsdom
 import { describe, it, expect } from "vitest";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 import { parseCompositionVariables } from "@hyperframes/parsers/composition";
@@ -25,6 +25,7 @@ describe("composition rules", () => {
       `<template>${scene("a")}</template>`,
       `<template><svg></svg></template><template>${scene("a")}</template>`,
       `<template>${scene("a")}</template><template>${scene("b")}</template>${scene("live")}`,
+      `<svg><template>${scene("a")}</template></svg><template>${scene("b")}</template>`,
     ])("is quiet for %s", async (html) => {
       expect(await find(html)).toBeUndefined();
     });
@@ -90,6 +91,36 @@ describe("composition rules", () => {
       const deprecatedEnd = result.findings.find(({ code }) => code === "deprecated_data_end");
       expect(deprecatedEnd).toBeDefined();
       expect(deprecatedEnd?.message).toMatch(/disagrees with data-duration/);
+    });
+
+    it("reports invalid_data_duration for values the parser rejects", async () => {
+      const result = await lintHyperframeHtml(`<!doctype html><html><body>
+        <div data-composition-id="main" data-start="0" data-duration="5">
+          <div id="a" class="clip" data-start="0" data-duration="2s" data-track-index="1"></div>
+          <div id="b" class="clip" data-start="2" data-duration="-3" data-track-index="1"></div>
+          <div id="c" class="clip" data-start="4" data-duration="1" data-track-index="1"></div>
+        </div>
+      </body></html>`);
+
+      const invalid = result.findings.filter(({ code }) => code === "invalid_data_duration");
+      expect(invalid.map(({ elementId }) => elementId)).toEqual(["a", "b"]);
+      expect(invalid[0]?.message).toMatch(/data-duration="2s"/);
+      expect(invalid[1]?.message).toMatch(/data-duration="-3"/);
+      expect(invalid.every(({ severity }) => severity === "error")).toBe(true);
+    });
+
+    it("reports invalid_data_track_index for a non-integer track index", async () => {
+      const result = await lintHyperframeHtml(`<!doctype html><html><body>
+        <div data-composition-id="main" data-start="0" data-duration="5">
+          <div id="a" class="clip" data-start="0" data-duration="2" data-track-index="1.5"></div>
+          <div id="b" class="clip" data-start="2" data-duration="2" data-track-index="1"></div>
+        </div>
+      </body></html>`);
+
+      const invalid = result.findings.filter(({ code }) => code === "invalid_data_track_index");
+      expect(invalid.map(({ elementId }) => elementId)).toEqual(["a"]);
+      expect(invalid[0]?.message).toMatch(/data-track-index="1\.5"/);
+      expect(invalid[0]?.severity).toBe("error");
     });
   });
 
@@ -211,7 +242,7 @@ describe("composition rules", () => {
       });
       const finding = result.findings.find((f) => f.code === "timeline_track_too_dense");
       expect(finding).toBeDefined();
-      expect(finding?.severity).toBe("warning");
+      expect(finding?.severity).toBe("info");
       expect(finding?.message).toContain("4 timed elements");
     });
 
@@ -976,6 +1007,70 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(
         result.findings.find((f) => f.code === "requestanimationframe_in_composition")?.severity,
       ).toBe("error");
+    });
+  });
+
+  describe("timer_in_composition", () => {
+    const compositionWithScript = (script: string) => `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    ${script}
+    window.__timelines["c1"] = gsap.timeline({ paused: true });
+  </script>
+</body></html>`;
+    const timerFinding = async (html: string, filePath?: string) =>
+      (await lintHyperframeHtml(html, { filePath })).findings.find(
+        (f) => f.code === "timer_in_composition",
+      );
+
+    it.each([
+      'setTimeout(() => { document.body.classList.add("late"); }, 2000);',
+      "const id = setInterval(tick, 100);",
+      "window.setTimeout(reveal, 500);",
+      "globalThis.setInterval (tick, 16);",
+      "window?.setTimeout(reveal, 500);",
+      "setTimeout?.(reveal, 500);",
+    ])("warns on %s", async (call) => {
+      expect((await timerFinding(compositionWithScript(call)))?.severity).toBe("warning");
+    });
+
+    it.each([
+      "// setTimeout(reveal, 500);",
+      'document.title = "setTimeout(reveal, 500)";',
+      "clearTimeout(id); clearInterval(id);",
+      "socket.setTimeout(1000);",
+      "mySetTimeout(reveal);",
+    ])("does not warn on %s", async (code) => {
+      expect(await timerFinding(compositionWithScript(code))).toBeUndefined();
+    });
+
+    it("reports the line of the timer call", async () => {
+      const finding = await timerFinding(
+        compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);"),
+      );
+      const html = compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);");
+      expect(finding?.line).toBe(html.split("\n").findIndex((l) => l.startsWith("setTimeout")) + 1);
+    });
+
+    it("does not warn on a timer inside an inlined GSAP library", async () => {
+      const gsapUmd =
+        '!function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):' +
+        '"function"==typeof define&&define.amd?define(["exports"],e):e((t=t||self).window=t.window||{})}' +
+        '(this,function(e){"use strict";function f(){setTimeout(function(){},1)}});';
+      const library = `/*! GSAP 3.14.2 | @license Copyright 2025, GreenSock. All rights reserved. */\n${gsapUmd}`;
+      expect(await timerFinding(compositionWithScript(library))).toBeUndefined();
+    });
+
+    it("does not warn on registry block sources or installed registry items", async () => {
+      const html = compositionWithScript("setTimeout(reveal, 500);");
+      expect(
+        await timerFinding(html, "registry/blocks/cuboid-carousel/cuboid-carousel.html"),
+      ).toBeUndefined();
+      expect(
+        await timerFinding(`<!-- hyperframes-registry-item: cuboid-carousel -->\n${html}`),
+      ).toBeUndefined();
     });
   });
 
@@ -1836,6 +1931,30 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(find(result.findings)).toBeDefined();
     });
 
+    it("stays silent when the mount resolves its start at runtime", async () => {
+      const html = `<html><body>
+        <div id="root" data-composition-id="main" data-start="0" data-duration="20">
+          <div class="clip" id="intro" data-start="0" data-duration="15"></div>
+          <div data-composition-id="sub" data-composition-src="compositions/sub.html" data-start="intro + 0.5" data-duration="5"></div>
+        </div>
+      </body></html>`;
+      const result = await lintHyperframeHtml(html, { filePath: "/project/index.html" });
+      expect(find(result.findings)).toBeUndefined();
+    });
+
+    it("measures a negative start from zero, as the renderer does", async () => {
+      const html = `<html><body>
+        <div id="root" data-composition-id="main" data-start="0" data-duration="10">
+          <div data-composition-id="sub" data-composition-src="compositions/sub.html" data-start="-2" data-duration="3"></div>
+        </div>
+      </body></html>`;
+      const result = await lintHyperframeHtml(html, { filePath: "/project/index.html" });
+      const finding = find(result.findings);
+      expect(finding?.message).toContain("ends at 3s");
+      expect(finding?.message).toContain("~7s");
+      expect(finding?.fixHint).toContain("data-duration to 10");
+    });
+
     it("stays silent on an intentional short intro followed by another clip", async () => {
       const html = `<html><body>
         <div id="root" data-composition-id="main" data-start="0" data-duration="60">
@@ -1952,6 +2071,32 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       const derived = result.findings.find((f) => f.code === "root_composition_duration_derived");
       expect(derived?.message).toContain("at least 3s");
       expect(derived?.message).toContain("2 clip(s) whose length is only known at runtime");
+    });
+
+    it("falls back to a valid data-end when data-duration is not numeric", async () => {
+      const html = `<html><body>
+        <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080">
+          <div class="clip" data-start="0" data-duration="abc" data-end="4"></div>
+        </div>
+      </body></html>`;
+      const result = await lintHyperframeHtml(html);
+      expect(find(result.findings)).toBeUndefined();
+      expect(
+        result.findings.find((f) => f.code === "root_composition_duration_derived")?.message,
+      ).toContain("at least 4s");
+    });
+
+    it("derives from a negative start like the parser does", async () => {
+      const html = `<html><body>
+        <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080">
+          <div class="clip" data-start="-2" data-duration="1"></div>
+        </div>
+      </body></html>`;
+      const result = await lintHyperframeHtml(html);
+      expect(find(result.findings)).toBeUndefined();
+      expect(
+        result.findings.find((f) => f.code === "root_composition_duration_derived")?.message,
+      ).toContain("at least 1s");
     });
 
     it("does not count a clip whose data-end is before its start", async () => {

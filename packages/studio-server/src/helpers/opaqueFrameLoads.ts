@@ -1,11 +1,17 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono, Next } from "hono";
 import { getMimeType } from "./mime.js";
+import { fetchAgain } from "./fetchAgain.js";
+import { insertBeforeCloseTag } from "@hyperframes/core/compiler";
+import { createSealedPreviewSeekReapplyScript } from "./manualEditsRenderScript.js";
 import {
   isProxyWait,
   PREVIEW_EXPOSED_HEADERS,
   PROXY_WAIT_ALLOWED_HEADERS,
 } from "./captureLoads.js";
+import { namesPage } from "./requestIdentity.js";
+import { searchWithoutStudioKey } from "./searchWithoutStudioKey.js";
+import { PREVIEW_STREAM_HEADER, transformStreamedPreviewTail } from "./streamPreviewShell.js";
 
 const ANY_FILE_THE_PREVIEW_SERVES = /./;
 const GRANTED_TYPES = new Map([
@@ -79,13 +85,50 @@ const PROXY_PREFLIGHT_ANSWER = {
   Vary: "Origin",
 };
 
+function withSeekReapplyArmedForAnyEdit(html: string): string {
+  const tag = `<script>${createSealedPreviewSeekReapplyScript()}\n//# sourceURL=hyperframes://position-seek-reapply</script>`;
+  return insertBeforeCloseTag(html, "body", tag) ?? `${html}${tag}`;
+}
+
 async function underToken(res: Response, headers: Headers, projectId: string, token: string) {
-  if (res.status !== 200 || !headers.get("content-type")?.startsWith("text/html"))
+  if (res.status !== 200 || !namesPage(headers.get("content-type")))
     return new Response(res.body, { status: res.status, headers });
   const base = previewBase(projectId);
+  const rewrite = (html: string) =>
+    withSeekReapplyArmedForAnyEdit(html.replaceAll(base, `${base}~${token}/`));
   headers.delete("content-length");
-  const html = (await res.text()).replaceAll(base, `${base}~${token}/`);
-  return new Response(html, { status: res.status, headers });
+  if (headers.get(PREVIEW_STREAM_HEADER) === "1" && res.body) {
+    return new Response(transformStreamedPreviewTail(res.body, rewrite), {
+      status: res.status,
+      headers,
+    });
+  }
+  return new Response(rewrite(await res.text()), { status: res.status, headers });
+}
+
+export function relativeTokenPath(url: URL, token: string): string {
+  const rest = url.pathname.split("/").slice(4);
+  const search = searchWithoutStudioKey(url);
+  if (rest.length === 0) return `preview/~${token}${search}`;
+  return `${"../".repeat(rest.length - 1)}~${token}/${rest.join("/")}${search}`;
+}
+
+function relativePlainPath(segments: readonly string[], search: string): string {
+  const rest = segments.slice(5);
+  if (rest.length === 0) return `../preview${search}`;
+  return `${"../".repeat(rest.length)}${rest.join("/")}${search}`;
+}
+
+const tabOutlivedItsToken = (c: Context) =>
+  c.req.method === "GET" && c.req.header("sec-fetch-site") === "none";
+
+const frameTokenLoads = new WeakSet<Request>();
+
+export const loadedThroughFrameToken = (request: Request) => frameTokenLoads.has(request);
+
+export function asSameFrameTokenLoad(from: Request, copy: Request): Request {
+  if (frameTokenLoads.has(from)) frameTokenLoads.add(copy);
+  return copy;
 }
 
 // Every opaque frame sends `Origin: null`, so the grant goes only to `preview/~<token>/` paths, which only the
@@ -101,13 +144,19 @@ export function serveTokenPreviewPaths(
     const token = TOKEN_SEGMENT.exec(segments[4] ?? "")?.[1];
     if (!token) return next();
     const projectId = await resolveProjectId(c.req.param("id") ?? "");
-    if (!projectId || !tokens.matches(projectId, token)) return c.text("not found", 404);
+    if (!projectId || !tokens.matches(projectId, token)) {
+      if (!tabOutlivedItsToken(c)) return c.text("not found", 404);
+      c.header("Vary", "Sec-Fetch-Site");
+      c.header("Cache-Control", "no-store");
+      return c.redirect(relativePlainPath(segments, searchWithoutStudioKey(url)), 302);
+    }
     segments.splice(4, 1);
     url.pathname = segments.join("/");
     if (answersProxyPreflight(c, url))
       return new Response(null, { status: 204, headers: PROXY_PREFLIGHT_ANSWER });
     const req = new Request(url, { method: c.req.method, headers: c.req.raw.headers });
-    const res = await api.fetch(req);
+    frameTokenLoads.add(req);
+    const res = await fetchAgain(api, req);
     return underToken(res, tokenPathHeaders(c, res, url.pathname), projectId, token);
   };
 }

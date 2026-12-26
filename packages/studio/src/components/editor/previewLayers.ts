@@ -3,11 +3,14 @@ import { MAX_DESCRIBE_HANDLES, type EditingLayer } from "@hyperframes/core/runti
 import {
   describePreviewElements,
   previewLayers,
+  previewStackingSiblings,
   queryPreviewElements,
   type PreviewElement,
 } from "../../player/lib/previewElements";
+import type { ReadPriority } from "../../player/lib/previewChannel";
 import type { Rect } from "../../utils/marqueeGeometry";
 import { coversComposition } from "../../utils/studioPreviewHelpers";
+import type { RenderEntry } from "./canvasContextMenuZOrder";
 import { buildElementLabel, getDataAttributes } from "./domEditingDom";
 import { getDomEditLayerKey } from "./domEditingLayers";
 import type { DomEditContextOptions, DomEditLayerItem, DomEditSelection } from "./domEditingTypes";
@@ -20,12 +23,17 @@ import {
   standInHandle,
 } from "./previewSelection";
 
-async function describeAll(iframe: HTMLIFrameElement, handles: readonly string[]) {
+export async function describeAll(
+  iframe: HTMLIFrameElement,
+  handles: readonly string[],
+  priority: ReadPriority = "now",
+) {
   const described: Array<PreviewElement | null> = [];
   for (let at = 0; at < handles.length; at += MAX_DESCRIBE_HANDLES) {
     const part = await describePreviewElements(
       iframe,
       handles.slice(at, at + MAX_DESCRIBE_HANDLES),
+      priority,
     );
     if (!part) return null;
     described.push(...part);
@@ -59,44 +67,95 @@ function layerItem(
 }
 
 /**
- * `collectDomEditLayerItems` over the frame's runtime; null when it cannot answer. `missingGroup`
- * says the drilled-into group is gone from the frame, as after a reload, and lists nothing.
+ * `collectDomEditLayerItems` over the frame's runtime; null when it cannot answer. `missingGroup`: the
+ * drilled-into group left the frame, as on a reload. `incomplete`: the read hit its page limit with layers left.
  */
 export async function collectPreviewLayerItems(
   iframe: HTMLIFrameElement,
   options: Pick<DomEditContextOptions, "activeCompositionPath" | "activeGroupElement">,
   maxItems = Number.POSITIVE_INFINITY,
-): Promise<{ items: DomEditLayerItem[]; missingGroup: boolean } | null> {
+  priority: ReadPriority = "now",
+): Promise<{ items: DomEditLayerItem[]; missingGroup: boolean; incomplete: boolean } | null> {
   const group = options.activeGroupElement && standInHandle(options.activeGroupElement);
-  const reply = await previewLayers(iframe, group ?? undefined);
-  const layers = reply?.layers.slice(0, maxItems) ?? [];
+  const reply = await pagedPreviewLayers(iframe, group ?? undefined, maxItems, priority);
+  const layers = reply?.layers ?? [];
   const described =
     reply &&
     (await describeAll(
       iframe,
       layers.map((layer) => layer.handle),
+      priority,
     ));
   if (!reply || !described) return null;
   const items = layers.flatMap((layer, index) => {
     const element = described[index];
     return element ? [layerItem(iframe, layer, element, options.activeCompositionPath)] : [];
   });
-  return { items, missingGroup: reply.missingGroup };
+  return { items, missingGroup: reply.missingGroup, incomplete: reply.incomplete };
 }
+
+export const collectPreviewLayerRows = (
+  iframe: HTMLIFrameElement,
+  options: Pick<DomEditContextOptions, "activeCompositionPath" | "activeGroupElement">,
+  maxItems: number,
+) => collectPreviewLayerItems(iframe, options, maxItems, "behind-drafts");
 
 // A bound on the pages one read follows, so a frame that never stops paging cannot hold it open.
 const MAX_LAYER_PAGES = 64;
 
-/** Every layer the frame lists, page by page past its per-reply cap; null when it cannot answer. */
-async function allPreviewLayers(iframe: HTMLIFrameElement): Promise<EditingLayer[] | null> {
+/** Up to `maxItems` of the layers the frame lists, page by page past its per-reply cap; null when it cannot answer. */
+async function pagedPreviewLayers(
+  iframe: HTMLIFrameElement,
+  group: string | undefined,
+  maxItems: number,
+  priority: ReadPriority,
+): Promise<{ layers: EditingLayer[]; missingGroup: boolean; incomplete: boolean } | null> {
   const layers: EditingLayer[] = [];
-  for (let page = 0; page < MAX_LAYER_PAGES; page += 1) {
-    const reply = await previewLayers(iframe, undefined, layers.length);
+  let missingGroup = false;
+  let more = false;
+  for (let page = 0; page < MAX_LAYER_PAGES && layers.length < maxItems; page += 1) {
+    const reply = await previewLayers(iframe, group, layers.length, priority);
     if (!reply) return null;
+    missingGroup ||= reply.missingGroup;
     layers.push(...reply.layers);
-    if (!reply.truncated || !reply.layers.length) break;
+    more = reply.truncated && reply.layers.length > 0;
+    if (!more) break;
   }
-  return layers;
+  const incomplete = more && layers.length < maxItems;
+  return { layers: layers.slice(0, maxItems), missingGroup, incomplete };
+}
+
+export const allPreviewLayers = async (iframe: HTMLIFrameElement, priority: ReadPriority = "now") =>
+  (await pagedPreviewLayers(iframe, undefined, Number.POSITIVE_INFINITY, priority))?.layers ?? null;
+
+/** `getFamily` for a stand-in, read from its frame; null when the frame cannot say. */
+export async function previewStackingFamily(
+  iframe: HTMLIFrameElement,
+  handle: string,
+  path: string | null,
+) {
+  const reply = await previewStackingSiblings(iframe, handle);
+  const siblings = reply?.family;
+  const described =
+    siblings &&
+    (await describeAll(
+      iframe,
+      siblings.map((s) => s.handle),
+    ));
+  if (!reply || !siblings || !described) return null;
+  const identities = new Map<
+    HTMLElement,
+    ReturnType<typeof previewIdentity> & { handle: string }
+  >();
+  const entries: RenderEntry[] = [];
+  for (const [domIndex, sibling] of siblings.entries()) {
+    const element = described[domIndex];
+    if (!element) return null;
+    const standIn = standInFor(iframe, element);
+    identities.set(standIn, { ...previewIdentity(element, path), handle: sibling.handle });
+    entries.push({ element: standIn, zIndex: sibling.zIndex, domIndex });
+  }
+  return { entries, identities, locked: reply.locked };
 }
 
 /** A layer's `data-` attribute; a stand-in's comes from its description. */

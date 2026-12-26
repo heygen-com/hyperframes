@@ -27,6 +27,16 @@
       "type": "string",
       "minLength": 1
     },
+    "seoTitle": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Search-result title for the item's docs page, when it should differ from title (the H1 and nav label)."
+    },
+    "seoDescription": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Meta description for the item's docs page, when it should differ from description (the standfirst)."
+    },
     "tags": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 }

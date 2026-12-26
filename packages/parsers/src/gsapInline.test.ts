@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "acorn";
-import { simple } from "acorn-walk";
+import { full, simple } from "acorn-walk";
 import {
   cloneNode,
+  expansionBudget,
   inlineComputedTimelines,
   numericLiteral,
   readProvenance,
@@ -322,6 +323,33 @@ describe("inlineComputedTimelines — expansion budget", () => {
     const ast = fresh(code);
     inlineComputedTimelines(ast, "tl", litResolve);
     expect(ast).toEqual(fresh(code));
+  });
+
+  it("lets one budget cap the clones of several timelines inlined into the same AST", () => {
+    // Each helper unrolls to 10,000 tweens, over 100,000 nodes: three of them overrun one budget.
+    const names = ["a", "b", "c"];
+    const code = names
+      .map(
+        (t) => `const ${t} = gsap.timeline();
+          function build_${t}() {
+            for (let i = 0; i < 100; i++) { for (let j = 0; j < 100; j++) { ${t}.to("#x", { x: i }, j); } }
+          }
+          build_${t}();`,
+      )
+      .join("\n");
+    const nodes = (ast: any): number => {
+      let n = 0;
+      full(ast, () => n++);
+      return n;
+    };
+    const ast = fresh(code);
+    const before = nodes(ast);
+    const budget = expansionBudget();
+    const cap = budget.left;
+    for (const t of names) inlineComputedTimelines(ast, t, litResolve, budget);
+    const grown = nodes(ast) - before;
+    expect(grown).toBeGreaterThan(100_000);
+    expect(grown).toBeLessThanOrEqual(cap);
   });
 
   it.each([

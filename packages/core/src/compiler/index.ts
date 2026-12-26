@@ -27,7 +27,7 @@ export {
 // HTML compiler (Node.js — requires fs)
 export { compileHtml, type MediaDurationProber } from "./htmlCompiler";
 
-// HTML bundler (Node.js — requires fs, linkedom, esbuild)
+// HTML bundler (Node.js — requires fs, linkedom, acorn)
 export {
   assignBundledRuntimeCompositionIds,
   type BundledHostCompositionIdentity,
@@ -38,9 +38,12 @@ export {
   prepareFlattenedInnerRoot,
   FLATTENED_INNER_ROOT_STRIP_ATTRS,
   emitRootCompositionVariableStyles,
+  MAX_COMPOSITION_VARIABLE_STYLE_BYTES,
   parsesAsScript,
 } from "./htmlBundler";
 export { readDeclaredDefaults, parseHostVariableValues } from "../runtime/getVariables";
+export { loadsCompositionFile } from "./compositionAssembly";
+export { dropAuthoredCompositionFiles } from "../compositionSource";
 export { boundMediaSrc } from "../runtime/applyVariableBindings";
 
 export {
@@ -68,11 +71,13 @@ export { addScenePartsManifest } from "./scenePartsManifest";
 // Script ordering shared by the bundler and the producer coalescers
 export {
   AFTER_FONTS_SCRIPT_TYPE,
+  AFTER_MODULES_SCRIPT,
   compositionStyle,
   cssStyleMergeKey,
   isAlwaysAppliedStyle,
   deferScriptsUntilFonts,
   headStyleRuns,
+  INLINED_FILE_ATTR,
   inlineScriptRuns,
   styleElementsFor,
   type CompositionStyle,
@@ -89,12 +94,28 @@ export {
 
 // Composition isolation helpers
 export {
+  buildScopedCompositionRuntimeScript,
   buildVariablesByCompScript,
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   dedupeFontFaceRules,
   scopeCssToComposition,
   wrapScopedCompositionScript,
+  type WrapScopedScriptOptions,
 } from "./compositionScoping";
+
+// Size limits on one compile's expansion (shared between bundler and producer)
+export {
+  assertCompositionFileSize,
+  CompositionExpansionBudget,
+  ENTRY_PAGE,
+  isCompositionTooLargeError,
+  MAX_COMPOSITION_HTML_BYTES,
+  MAX_EXPANDED_COMPOSITION_BYTES,
+  MAX_EXPANDED_ELEMENTS,
+  REMOTE_SCRIPTS,
+  REMOTE_STYLESHEETS,
+} from "./compositionSizeLimit";
 
 // Sub-composition inlining (shared between bundler and producer)
 export {
@@ -125,4 +146,5 @@ export {
 } from "./mediaRenderIds";
 
 export { ensureExternalScriptTag } from "./externalScripts";
+export { dropAuthoredSvgReferenceAliases } from "./svgSelectorAliases";
 export { emitMountedModuleScripts } from "./importMaps";

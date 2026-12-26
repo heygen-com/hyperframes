@@ -1,4 +1,5 @@
 import { Parser } from "htmlparser2";
+import { sourcePositions } from "./sourceCoordinates";
 import type { HyperframeLintFinding } from "./types";
 import { parseHtmlStructure, readDecodedAttr } from "./utils";
 
@@ -19,10 +20,19 @@ function normalized(source: string): { text: string; offsets: number[] } {
   return { text: chars.join(""), offsets };
 }
 
+function uniqueIdOffsets(source: string) {
+  const offsets = new Map<string, number | undefined>();
+  for (const tag of parseHtmlStructure(source).tags) {
+    const id = readDecodedAttr(tag.raw, "id");
+    if (id) offsets.set(id, offsets.has(id) ? undefined : tag.index);
+  }
+  return offsets;
+}
+
 /** Resolve against original bytes, not the comment-stripped/template-unwrapped rule input.
  * Ambiguous snippets/IDs deliberately have no coordinates rather than pointing at the wrong copy. */
 export function createSourceLocator(source: string): (finding: HyperframeLintFinding) => Location {
-  const tags = parseHtmlStructure(source).tags;
+  let offsetsById: ReturnType<typeof uniqueIdOffsets> | undefined;
   const searchable = source.split("");
   const parser = new Parser({
     oncomment() {
@@ -32,23 +42,21 @@ export function createSourceLocator(source: string): (finding: HyperframeLintFin
   parser.write(source);
   parser.end();
   const normalizedSource = normalized(searchable.join(""));
-  const at = (offset: number): Location => {
-    const before = source.slice(0, offset);
-    return {
-      line: before.split(/\r\n|\r|\n/).length,
-      column: offset - Math.max(before.lastIndexOf("\n"), before.lastIndexOf("\r")),
-    };
+  const position = sourcePositions(source);
+  const at = (offset: number | undefined): Location => {
+    if (offset === undefined) return {};
+    const { line, column } = position(offset);
+    return { line, column };
   };
   return (finding) => {
     if (finding.line !== undefined) return { line: finding.line, column: finding.column };
     if (finding.snippet) {
-      const offset = snippetOffset(normalizedSource, finding.snippet);
-      return offset === undefined ? {} : at(offset);
+      return at(snippetOffset(normalizedSource, finding.snippet));
     }
     const id = finding.elementId ?? /^#([\w-]+)$/.exec(finding.selector ?? "")?.[1];
     if (!id) return {};
-    const matches = tags.filter((tag) => readDecodedAttr(tag.raw, "id") === id);
-    return matches.length === 1 ? at(matches[0]!.index) : {};
+    offsetsById ??= uniqueIdOffsets(source);
+    return at(offsetsById.get(id));
   };
 }
 

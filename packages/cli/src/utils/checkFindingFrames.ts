@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { longestContiguousRun } from "./layoutAudit.js";
 import type {
+  CheckAnchor,
   CheckBbox,
   CheckFinding,
   CheckFindingFrameRequest,
@@ -10,6 +11,8 @@ import type {
 } from "./checkTypes.js";
 
 export const MAX_FINDING_FRAME_TIMES = 60;
+export const MAX_CONTRAST_TIMES = 5;
+export const MAX_FINDING_INSPECTIONS = 300;
 
 type FramedSection = "layout" | "contrast";
 const FRAMED_SECTIONS: readonly FramedSection[] = ["layout", "contrast"];
@@ -26,8 +29,11 @@ export interface FindingFramePlan {
   skipped: number;
 }
 
-/** Errors then warnings with a real bbox; one frame per distinct time, at most MAX_FINDING_FRAME_TIMES. */
-export function selectFindingFrames(report: CheckReport): FindingFramePlan {
+/** Every contrast candidate is framed whether or not it failed, so measured pixels change no page request. */
+export function selectFindingFrames(
+  report: CheckReport,
+  contrastCandidates: CheckAnchor[] = [],
+): FindingFramePlan {
   const candidates = FRAMED_SECTIONS.flatMap((section) =>
     report[section].findings.flatMap((finding, index) =>
       (finding.severity === "error" || finding.severity === "warning") && hasRealBbox(finding.bbox)
@@ -35,22 +41,29 @@ export function selectFindingFrames(report: CheckReport): FindingFramePlan {
         : [],
     ),
   ).sort((a, b) => severityRank(a.finding) - severityRank(b.finding));
-  const times = new Set<number>();
+  const sampled = new Set(contrastCandidates.map((candidate) => candidate.time));
+  const contrastTimes = new Set([...sampled].slice(0, MAX_CONTRAST_TIMES));
+  const layoutTimes = new Set<number>();
   const findings: FramedFinding[] = [];
   let skipped = 0;
   for (const { section, index, finding } of candidates) {
     const time = middleOfLongestRun(finding.times ?? [finding.time]);
     if (time === undefined) continue;
-    if (!times.has(time) && times.size >= MAX_FINDING_FRAME_TIMES) {
+    if (section === "layout" && layoutTimes.size < MAX_FINDING_FRAME_TIMES) layoutTimes.add(time);
+    if (!(section === "layout" ? layoutTimes : contrastTimes).has(time)) {
       skipped += 1;
       continue;
     }
-    times.add(time);
     findings.push({ section, index, time });
   }
-  const requests = [...times]
+  const framed = new Set(findings.map((entry) => entry.time));
+  const requests = [...new Set([...layoutTimes, ...contrastTimes])]
     .sort((a, b) => a - b)
-    .map((time, order) => ({ time, filename: findingFrameFilename(order, time) }));
+    .map((time, order) => ({
+      time,
+      filename: findingFrameFilename(order, time),
+      ...(framed.has(time) ? {} : ({ unused: true } as const)),
+    }));
   return { requests, findings, skipped };
 }
 
@@ -72,9 +85,9 @@ function findingFrameFilename(order: number, time: number): string {
   return `finding-frame-${String(order).padStart(2, "0")}-at-${time.toFixed(3)}s.png`;
 }
 
-function inspectTargetOf(finding: CheckFinding): CheckInspectTarget {
-  const hfId = finding.dataAttributes["data-hf-id"];
-  return hfId ? { hfId } : { selector: finding.selector };
+function inspectTargetOf(anchor: CheckAnchor): CheckInspectTarget {
+  const hfId = anchor.dataAttributes["data-hf-id"];
+  return hfId ? { hfId } : { selector: anchor.selector };
 }
 
 const inspectionKey = (time: number, target: CheckInspectTarget) =>
@@ -84,18 +97,30 @@ export function findingFrameRequests(
   report: CheckReport,
   plan: FindingFramePlan,
   inspect: boolean | undefined,
+  contrastCandidates: CheckAnchor[] = [],
 ): CheckFindingFrameRequest[] {
   if (!inspect) return plan.requests;
-  return plan.requests.map((request) => {
-    const targets = new Map<string, CheckInspectTarget>();
-    for (const entry of plan.findings) {
-      const finding = report[entry.section].findings[entry.index];
-      if (entry.time !== request.time || !finding) continue;
-      const target = inspectTargetOf(finding);
-      targets.set(inspectionKey(entry.time, target), target);
-    }
-    return { ...request, inspect: [...targets.values()] };
-  });
+  const anchors = [
+    ...plan.findings.flatMap(({ section, index, time }) => {
+      const finding = section === "layout" ? report.layout.findings[index] : undefined;
+      return finding ? [{ ...finding, time }] : [];
+    }),
+    ...contrastCandidates,
+  ];
+  const requested = new Set(plan.requests.map((request) => request.time));
+  const targets = new Map<string, { time: number; target: CheckInspectTarget }>();
+  for (const anchor of anchors) {
+    if (targets.size >= MAX_FINDING_INSPECTIONS) break;
+    if (!requested.has(anchor.time)) continue;
+    const target = inspectTargetOf(anchor);
+    targets.set(inspectionKey(anchor.time, target), { time: anchor.time, target });
+  }
+  return plan.requests.map((request) => ({
+    ...request,
+    inspect: [...targets.values()].flatMap(({ time, target }) =>
+      time === request.time ? [target] : [],
+    ),
+  }));
 }
 
 /** Copies each framed finding with its frame path, time and any inspection; every other field is untouched. */

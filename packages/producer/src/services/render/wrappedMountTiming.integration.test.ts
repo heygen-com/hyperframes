@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { HAS_FFMPEG, frameLevels } from "./frameLevelsTestFixtures.js";
+import { frameLevels } from "./frameLevelsTestFixtures.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -49,7 +50,7 @@ const INDEX = `<!DOCTYPE html>
 
 let root: string;
 
-describe.skipIf(!HAS_FFMPEG)("a composition behind a wrapper — real render (#4334)", () => {
+describe.skipIf(NO_FFMPEG)("a composition behind a wrapper — real render (#4334)", () => {
   let levels: number[];
 
   beforeAll(async () => {

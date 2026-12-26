@@ -55,6 +55,9 @@ function responseFailure(reply, what, data) {
 /** The server's own "no" to the sharing read: signed out, not allowed, or no such route. */
 export const SHARING_REFUSALS = [401, 403, 404];
 
+/** The server's own "no" to the storyboard read: the project has no storyboard. */
+const NO_STORYBOARD = [404];
+
 /** @param {{ access: import("./types/access.js").ApiAccess, fetchImpl?: typeof fetch,
  *   signedInEmail?: () => Promise<string | null> }} deps */
 export function reviewClient({ access, fetchImpl = fetch, signedInEmail = async () => null }) {
@@ -99,11 +102,20 @@ export function reviewClient({ access, fetchImpl = fetch, signedInEmail = async 
         shareFiles: data?.share_files === true,
       };
     },
-    /** Registers into `spaceId`; without one the server uses the caller's default space.
+    /** Registers into `spaceId`; without one the server uses the caller's default space. `created` is true only for
+     * a 201: a 200 answers a project that was already bound to this `studio_project_id`.
      * @param {import("./types/reviewWire.js").RegisterProjectRequest} body @param {string | null} [spaceId]
-     * @returns {Promise<ProjectDTO>} */
-    register: (body, spaceId) =>
-      call("POST", PROJECTS, body, spaceId ? { "x-space-id": spaceId } : {}),
+     * @returns {Promise<ProjectDTO & { created: boolean }>} */
+    register: async (body, spaceId) => {
+      const { reply } = await request(
+        "POST",
+        PROJECTS,
+        body,
+        spaceId ? { "x-space-id": spaceId } : {},
+        null,
+      );
+      return { ...(await dataOf(reply, `POST ${PROJECTS}`)), created: reply.status === 201 };
+    },
     /** @param {string} id @returns {Promise<ShareDTO>} */
     share: (id) => call("GET", `${project(id)}/share`),
     /** @param {string} id @param {import("./types/reviewWire.js").UpdateProjectShareRequest} body
@@ -117,7 +129,13 @@ export function reviewClient({ access, fetchImpl = fetch, signedInEmail = async 
     project: (id) => call("GET", project(id)),
     /** @param {string} id @returns {Promise<{frames: unknown[]}>} */
     storyboard: (id) =>
-      call("GET", `/v1/hyperframes/projects/${encodeURIComponent(id)}/storyboard`),
+      call(
+        "GET",
+        `/v1/hyperframes/projects/${encodeURIComponent(id)}/storyboard`,
+        undefined,
+        {},
+        NO_STORYBOARD,
+      ),
     /** @param {string} id @param {string} compositionId @returns {Promise<{composition_id: string}>} */
     bindComposition: (id, compositionId) =>
       call("PUT", `${project(id)}/composition`, { composition_id: compositionId }),

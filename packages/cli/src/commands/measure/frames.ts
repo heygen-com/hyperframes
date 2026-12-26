@@ -19,16 +19,15 @@ import {
   outDir,
   parseNumbers,
   parseRange,
-  readClip,
+  readPicked,
   round,
   runFfmpeg,
-  sumOf,
-  videoClip,
   type Frames,
   type Roi,
   type VideoInfo,
 } from "../../measure/media.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 
 export const examples: Example[] = [
   ["An overview sheet, one frame a second", "hyperframes measure frames ref.mp4 --every 1"],
@@ -51,29 +50,10 @@ const SHEET_TILES = 24;
 const STRIP_MAX = 12;
 const WINDOWS_MAX = 60;
 
-/** Runs of consecutive indexes, for a short select expression. */
-function runsOf(ks: number[]): [number, number][] {
-  const out: [number, number][] = [];
-  for (const k of ks) {
-    const last = out.at(-1);
-    if (last && k === last[1] + 1) last[1] = k;
-    else out.push([k, k]);
-  }
-  return out;
-}
-
-/** The frames at these indexes (sorted, unique), in order, from one decode pass. */
+/** The frames at these indexes (sorted, unique), in order. */
 function framesAt(info: VideoInfo, ks: number[], roi: Roi, width: number): Frames {
-  const expr = sumOf(
-    runsOf(ks).map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)),
-  );
-  // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
-  const clip = {
-    ...videoClip(info.path, 0, undefined, info),
-    filters: [`select=${expr}`, `setpts=N/(${info.fpsText})/TB`],
-  };
   const full = roi[0] === 0 && roi[1] === 0 && roi[2] === info.width && roi[3] === info.height;
-  return readClip(clip, { ...(full ? {} : { roi }), width: width || roi[2] });
+  return readPicked(info, ks, { ...(full ? {} : { roi }), width: width || roi[2] });
 }
 
 /** Writes frames as numbered PNGs in one ffmpeg call; returns their paths in order. */
@@ -197,7 +177,7 @@ export default defineCommand({
     },
     width: {
       type: "string",
-      description: `Picture width in pixels (default ${TILE_W}; 0 keeps the ROI's size)`,
+      description: `Picture width in pixels (default ${TILE_W}, with --at the ROI's size; 0 keeps the ROI's size)`,
     },
     roi: roiArg,
     out: outArg,
@@ -216,6 +196,7 @@ export default defineCommand({
         );
       const { info, roi } = videoAndRoi(args.video, args.roi);
       const dir = outDir(args.out, "measure/frames");
+      assertLiteralMediaOutput(dir);
       const width = num(args.width, "--width", TILE_W);
       const max = num(args.max, "--max", STRIP_MAX);
       const last = info.frames - 1;

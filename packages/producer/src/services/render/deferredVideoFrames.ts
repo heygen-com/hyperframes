@@ -1,7 +1,7 @@
-import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   createFrameLookupTable,
+  type DeferredFrameRange,
   type EngineConfig,
   type ExtractedFrames,
   extractVideoFramesRange,
@@ -12,6 +12,7 @@ import {
   type VideoElement,
 } from "@hyperframes/engine";
 import { resolveRenderFpsConfig } from "../fileServer.js";
+import { emptyFolderOrThrow } from "./cleanup.js";
 
 function contiguousRuns(sortedIndexes: readonly number[]): FrameRange[] {
   const runs: FrameRange[] = [];
@@ -22,6 +23,12 @@ function contiguousRuns(sortedIndexes: readonly number[]): FrameRange[] {
   }
   return runs;
 }
+
+const frameLook = ({ format, toneMapFrom }: DeferredFrameRange) => ({
+  format,
+  toneMapHdrToSdr: toneMapFrom !== undefined,
+  toneMapFrom,
+});
 
 /** The frame indexes each deferred video shows across `frames`, by video id. */
 export function shownDeferredFrameIndexes(
@@ -66,6 +73,7 @@ export async function extractDeferredFrames(input: {
   shownBoxes?: ReadonlyMap<string, ShownBox>;
   /** The error to throw when the extractor returns no frame for an index the video shows. */
   onMissingFrame: (video: ExtractedFrames, index: number) => Error;
+  onProgress?: () => void;
 }): Promise<ExtractedFrames[]> {
   const deferred = input.extracted.filter((video) => video.deferredRange);
   if (deferred.length === 0) return [];
@@ -86,9 +94,10 @@ export async function extractDeferredFrames(input: {
         {
           fps: input.fps,
           outputDir: input.outputRoot,
-          format: range.format,
+          ...frameLook(range),
           frameRanges: contiguousRuns(indexes),
           shownBox: input.shownBoxes?.get(video.videoId),
+          ...(input.onProgress && { onProgress: input.onProgress }),
         },
         input.signal,
         input.cfg,
@@ -134,7 +143,7 @@ export async function extractAllDeferredFrames(
           {
             fps: input.fps,
             outputDir: dirname(video.outputDir),
-            format: range.format,
+            ...frameLook(range),
             shownBox: input.shownBoxes?.get(video.videoId),
           },
           input.signal,
@@ -144,8 +153,7 @@ export async function extractAllDeferredFrames(
         signal: input.signal,
         maxTransientRetries: input.maxTransientRetries,
         onRetry: () => {
-          rmSync(video.outputDir, { recursive: true, force: true });
-          mkdirSync(video.outputDir, { recursive: true });
+          emptyFolderOrThrow(video.outputDir);
         },
       },
     );

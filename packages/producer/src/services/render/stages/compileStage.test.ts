@@ -5,8 +5,8 @@
  * resolves `cfg.forceScreenshot`. The decision folds three inputs:
  *
  *   1. `cfg.forceScreenshot` (whatever the caller passed in)
- *   2. `needsAlpha` (webm / mov / png-sequence require screenshot mode
- *      because BeginFrame doesn't preserve alpha on headless-shell)
+ *   2. `needsAlpha` (alpha output no longer forces screenshot — BeginFrame
+ *      preserves 8-bit PNG alpha on modern headless-shell)
  *   3. `compiled.renderModeHints.recommendScreenshot` (iframes or raw
  *      `requestAnimationFrame` in inline scripts)
  *
@@ -30,6 +30,7 @@ import {
   type CompileStageResult,
 } from "./compileStage.js";
 import type { RenderJob } from "../../renderOrchestrator.js";
+import { MAX_COMPOSITION_HTML_BYTES } from "@hyperframes/core/compiler";
 
 const noopLog = {
   error: () => {},
@@ -192,12 +193,12 @@ describe("runCompileStage — forceScreenshot snapshot", () => {
     expect(cfgPost).toBe(false);
   });
 
-  it("returns true when needsAlpha=true is the only signal", async () => {
+  it("keeps forceScreenshot false when needsAlpha=true is the only signal", async () => {
     fixture = setupFixture(PLAIN_HTML);
     const cfg = createCfg();
     const { resolved, cfgPost } = await runWith(fixture, cfg, true);
-    expect(resolved).toBe(true);
-    expect(cfgPost).toBe(true);
+    expect(resolved).toBe(false);
+    expect(cfgPost).toBe(false);
   });
 
   it("returns true when the render-mode hint is the only signal (iframe)", async () => {
@@ -228,7 +229,7 @@ describe("runCompileStage — forceScreenshot snapshot", () => {
           fixture = setupFixture(html);
           const cfg = createCfg({ forceScreenshot: initial });
           const { resolved, cfgPost } = await runWith(fixture, cfg, needsAlpha);
-          const expected = initial || needsAlpha || html === IFRAME_HTML;
+          const expected = initial || html === IFRAME_HTML;
           expect(resolved).toBe(expected);
           // The returned snapshot must match the cfg value the stage
           // left behind — otherwise the engine and downstream stages
@@ -495,6 +496,13 @@ describe("resolveEntryHtmlPath", () => {
     expect(existsSync(join(fixture.workDir, "standalone-entry.html"))).toBe(false);
   });
 
+  it("refuses an entry file over the composition size limit before reading it", () => {
+    fixture = setupFixture(PLAIN_HTML);
+    const bigPath = join(fixture.workDir, "project", "big.html");
+    writeFileSync(bigPath, " ".repeat(MAX_COMPOSITION_HTML_BYTES + 1), "utf-8");
+    expect(() => resolve("big.html")).toThrow(/over the 16\.0 MB limit/);
+  });
+
   it("returns a non-template sub-composition file untouched", () => {
     fixture = setupFixture(PLAIN_HTML);
     const subPath = join(fixture.workDir, "project", "full.html");
@@ -648,6 +656,39 @@ describe("runCompileStage — chromaSubsampling 444 drawElement gate", () => {
       expect(result.deCompileGate).toBeUndefined();
       fixture?.cleanup();
       fixture = null;
+    }
+  });
+});
+
+describe("compiled output dimension contract", () => {
+  it.each([
+    [1920, 1080, true],
+    [1280, 720, false],
+    [8000, 8000, false],
+  ])("checks actual HTML size %i by %i before capture", async (width, height, accepted) => {
+    const fixture = setupFixture(orientedHtml(width, height));
+    const job = createJob();
+    job.config.expectedOutputDimensions = { width: 1920, height: 1080 };
+    try {
+      const result = runCompileStage({
+        projectDir: join(fixture.workDir, "project"),
+        workDir: fixture.workDir,
+        entryFile: "index.html",
+        job,
+        cfg: createCfg(),
+        needsAlpha: false,
+        log: noopLog,
+        assertNotAborted: () => {},
+      });
+      if (accepted) {
+        await expect(result).resolves.toMatchObject({ outputWidth: 1920, outputHeight: 1080 });
+        expect(job.outputDimensionsChecked).toBe(true);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "OUTPUT_DIMENSIONS_MISMATCH" });
+        expect(job.outputDimensionsChecked).toBeUndefined();
+      }
+    } finally {
+      fixture.cleanup();
     }
   });
 });

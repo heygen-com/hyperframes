@@ -18,9 +18,11 @@ cloud rendering, bill through their own accounts. See
 [Make videos with a free agent](/guides/free-agents) for an agent that costs nothing.
 
 The [Studio app](/studio-app) is free to use too. Its Free plan includes AI voiceovers, captions, music and
-sound effects, 3 AI video clips and 5 cloud exports a month. The Pro plan, $25 a month, adds HeyGen's top
+sound effects, and 3 AI video clips a month. The Pro plan, $25 a month, adds HeyGen's top
 video, image, voice and music models, making a video in the style of one you upload, and unlimited cloud exports.
 [See plans](https://hyperframes.studio/pricing).
+
+Exports that render on your computer are unlimited on every plan; cloud exports are not included on Free.
 
 ## Can I use HyperFrames commercially?
 
@@ -74,7 +76,7 @@ rendering tips, see [The render is slow under WSL2](/help#the-render-is-slow-und
 
 ## What is the difference between the Studio app and the browser editor?
 
-The **Studio app** is a desktop app for Mac, Windows and Linux: a chat with your agent, a
+The **[HyperFrames Studio app](https://hyperframes.studio/download)** is a desktop app for Mac, Windows and Linux: a chat with your agent, a
 preview, and an editor in one window, with no terminal needed. The **browser
 editor** is the editor that opens from any project when you run
 `npx hyperframes preview`. Both edit the same project files. See
@@ -129,8 +131,11 @@ footage. See [Add captions to a video with AI](/guides/captions-and-recuts).
 
 ## Can I use my own fonts?
 
-Yes. Put the font file in the project and declare it with `@font-face`. A font
-the project does not declare can fall back to a default face in the render, and
+Yes. Put the font file in the project and declare it with `@font-face`. You can
+name the family in `font-family` or in the `font` shorthand, even if you split
+a `clamp()` or `var()` size across lines.
+
+A font the project does not declare can fall back to a default face in the render, and
 `npx hyperframes lint` reports it. See the
 [font lint rules](/reference/lint-rules#fonts).
 
@@ -145,10 +150,11 @@ Run, or in Docker. See [Choose a rendering path](/deploy/overview).
 Not when you preview and render locally: the project stays on your computer.
 Cloud rendering uploads the project to HeyGen, and the hosted connector builds it
 in your HeyGen account. The CLI sends usage data, such as command names and
-render performance, which stays anonymous until you sign in. It never sends
-project names or video content. Turn it off with `npx hyperframes telemetry disable`. Your
+render performance, which stays pseudonymous until you sign in (a random id, no name or email). It never sends
+project names or video content. Turn it off with `npx hyperframes telemetry disable`. In the
+EU, EEA, UK and Switzerland it stays off until you run `npx hyperframes telemetry enable`. Your
 AI agent sends your prompts to its own provider. See
-[the telemetry reference](/packages/cli#telemetry).
+[Privacy and telemetry](/privacy).
 
 ## Something failed. What do I check first?
 

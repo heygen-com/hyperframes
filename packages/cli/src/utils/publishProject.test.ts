@@ -25,7 +25,8 @@ const linkMocks = vi.hoisted(() => ({
   writeProjectLink: vi.fn(),
 }));
 
-vi.mock("./projectLink.js", () => ({
+vi.mock("./projectLink.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./projectLink.js")>()),
   writeProjectLink: linkMocks.writeProjectLink,
 }));
 
@@ -356,6 +357,34 @@ describe("createPublishArchive", () => {
     }
   });
 
+  it("leaves the root's agent instruction files out of the upload", () => {
+    const dir = makeProjectDir();
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>", "utf-8");
+      writeFileSync(join(dir, "AGENTS.md"), "# agents", "utf-8");
+      writeFileSync(join(dir, "CLAUDE.md"), "# claude", "utf-8");
+      mkdirSync(join(dir, "notes"));
+      writeFileSync(join(dir, "notes", "CLAUDE.md"), "kept: not at the root", "utf-8");
+
+      const entries = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(entries).toContain("index.html");
+      expect(entries).toContain("notes/CLAUDE.md");
+      expect(entries).not.toContain("AGENTS.md");
+      expect(entries).not.toContain("CLAUDE.md");
+
+      writeFileSync(join(dir, ".hyperframesignore"), "!/AGENTS.md\n", "utf-8");
+      const reIncluded = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(reIncluded).toContain("AGENTS.md");
+      expect(reIncluded).not.toContain("CLAUDE.md");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("skips root render outputs but keeps same-named nested source directories", () => {
     const dir = makeProjectDir();
     try {
@@ -464,12 +493,9 @@ describe("createPublishArchive", () => {
   });
 });
 
-describe("createPublishArchive (U6 cloud-render regression guard)", () => {
-  // `cloud/render.ts` (`maybeUploadProject`) calls `createPublishArchive`
-  // directly and must never see baked proxies (R2): this pins that
-  // `createPublishArchive` is exactly the thin composition of
-  // `buildPublishFileMap` + `zipPublishFileMap` with no baking hook, and that
-  // a local video asset's original bytes/HTML pass through unmodified.
+describe("createPublishArchive without proxies", () => {
+  // Proxies are baked by `publish.ts` alone: a project with no location metadata zips here to the
+  // same bytes as through `zipPublishFileMap`, which `cloud render` uses.
   it("zips the same files to the same bytes across a two-second boundary", () => {
     // The flake this pins: adm-zip stamps each entry with `new Date()` as it is
     // constructed, and a ZIP timestamp resolves to two seconds — so two runs
@@ -497,7 +523,7 @@ describe("createPublishArchive (U6 cloud-render regression guard)", () => {
     }
   });
 
-  it("keeps a source video byte-identical and excludes proxies from the cloud-render archive", () => {
+  it("keeps a source video byte-identical and excludes proxies", () => {
     const dir = makeProjectDir();
     try {
       writeFileSync(
@@ -751,6 +777,31 @@ const signedStagedS3Url =
   "https://s3.example.com/upload?X-Amz-SignedHeaders=content-length;content-type;host;x-amz-server-side-encryption";
 
 describe("publishProjectArchive", () => {
+  // fails without the fix: with no archive passed in, files from outside the project were uploaded unasked.
+  it("leaves files from outside the project out of an archive it builds itself", async () => {
+    const dir = makeProjectDir();
+    const outside = mkdtempSync(join(tmpdir(), "hf-outside-"));
+    const fetchMock = directFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      writeFileSync(join(outside, "logo.png"), "png", "utf-8");
+      writeFileSync(join(dir, "index.html"), `<img src="${join(outside, "logo.png")}">`, "utf-8");
+      writeFileSync(join(dir, "styles.css"), "body {}", "utf-8");
+
+      await publishProjectArchive(dir);
+
+      const file = (fetchMock.mock.calls[1]![1].body as FormData).get("file") as File;
+      const entries = new AdmZip(Buffer.from(await file.arrayBuffer()))
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(entries).toContain("styles.css");
+      expect(entries.filter((name) => name.includes("logo.png"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("takes the publish service from the environment under HYPERFRAMES_ENV=dev", () => {
     vi.stubEnv("HYPERFRAMES_ENV", "dev");
     expect(getPublishApiBaseUrl()).toBe("https://api2.heygen.com");
@@ -1180,6 +1231,7 @@ describe("publishProjectArchive", () => {
       expect(linkMocks.writeProjectLink).toHaveBeenCalledWith(dir, {
         projectId: "hfp_stable",
         url: "https://hyperframes.dev/p/hfp_stable",
+        spaceId: "",
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1555,6 +1607,47 @@ describe("createPublishArchive referenced dot-paths", () => {
     }
   });
 
+  it("carries a script and stylesheet the film loads from a vendored dist or node_modules folder", () => {
+    const katex = "assets/vendor/katex/dist/katex.min.js";
+    const css = "assets/vendor/katex/dist/katex.min.css";
+    const font = "assets/vendor/katex/dist/fonts/KaTeX_Main-Regular.woff2";
+    const gsap = "node_modules/gsap/dist/gsap.min.js";
+    const dir = projectWith(
+      `<link rel="stylesheet" href="${css}"><script src="${katex}"></script><script src="${gsap}"></script>`,
+      {
+        [katex]: "k",
+        [css]: "@font-face{font-family:K;src:url(fonts/KaTeX_Main-Regular.woff2)}",
+        [font]: "w",
+        [gsap]: "g",
+        "dist/unused.js": "u",
+        "node_modules/x/y.js": "y",
+      },
+    );
+    const shipped = names(dir);
+    expect(shipped).toEqual(expect.arrayContaining([katex, css, font, gsap]));
+    expect(shipped).not.toContain("dist/unused.js");
+    expect(shipped).not.toContain("node_modules/x/y.js");
+  });
+
+  it("says a referenced Git, env or key file is left out instead of dropping it silently", () => {
+    const dir = projectWith(
+      `<img src=".git/logo.png"><link href=".env"><img src="certs/site.pem">`,
+      {
+        ".git/logo.png": "p",
+        ".env": "SECRET=1",
+        "certs/site.pem": "k",
+      },
+    );
+    const leftOut: string[] = [];
+    const shipped = new AdmZip(createPublishArchive(dir, (warning) => leftOut.push(warning)).buffer)
+      .getEntries()
+      .map((e) => e.entryName);
+    expect(shipped).toEqual(["index.html"]);
+    for (const name of [".git/logo.png", ".env", "certs/site.pem"]) {
+      expect(leftOut.join("\n")).toContain(name);
+    }
+  });
+
   it("leaves out an unreferenced .env", () => {
     const dir = projectWith(`<video src="${clip}"></video>`, { [clip]: "v", ".env": "SECRET=1" });
     expect(names(dir)).not.toContain(".env");
@@ -1566,6 +1659,36 @@ describe("createPublishArchive referenced dot-paths", () => {
       { ".env": "SECRET=1", ".env.local": "SECRET=1", ".hyperframes/history-turn.json": "{}" },
     );
     expect(names(dir)).toEqual(["index.html"]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a file name holding backslashes", () => {
+  // The default ".*" rule drops a "/../" key unless the project's ignore file re-includes dot names, as here.
+  it("never stages the file outside the project that the name spells, even when outside files are approved", () => {
+    const base = mkdtempSync(join(tmpdir(), "hf-backslash-"));
+    try {
+      const dir = join(base, "proj");
+      mkdirSync(join(dir, "a"), { recursive: true });
+      mkdirSync(join(base, "Documents"));
+      writeFileSync(join(base, "Documents", "notes.txt"), "SECRET-NOTES");
+      writeFileSync(join(dir, "a\\..\\..\\Documents\\notes.txt"), "planted");
+      writeFileSync(join(dir, "a", "b.txt"), "nested");
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      writeFileSync(join(dir, ".hyperframesignore"), "!.*\n");
+
+      for (const map of [
+        stagePublishFiles(dir, Infinity),
+        buildPublishFileMap(dir, undefined, () => true),
+      ]) {
+        expect([...map.keys()].sort()).toEqual(["a/b.txt", "index.html"]);
+        const zipped = new AdmZip(zipPublishFileMap(map as Map<string, Buffer>).buffer);
+        expect(zipped.getEntries().map((e) => e.getData().toString())).not.toContain(
+          "SECRET-NOTES",
+        );
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

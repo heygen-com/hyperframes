@@ -1,3 +1,4 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import {
   createReadStream,
   readdirSync,
@@ -7,14 +8,18 @@ import {
   type Dirent,
 } from "node:fs";
 import { writeCaptureFileSync } from "./captureFile.js";
+import {
+  refusedPageLoadFromAnotherOrigin,
+  refusedSignInReturn,
+} from "../utils/strayRequestRefusal.js";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isOwnLoopbackHost, listenOnBrowserSafePort } from "@hyperframes/engine";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import { serviceWorkerScriptFetch } from "@hyperframes/core/studio-preview-mark";
 
 export interface LocalCaptureTarget {
   /** Real path of the directory the page may read from. */
@@ -181,12 +186,16 @@ export async function startLocalPageServer(target: LocalCaptureTarget): Promise<
   const sockets = new Set<Socket>();
   let port = -1;
   const server = createServer((request, response) => {
+    if (refusedSignInReturn(request.url, response)) return;
     if (!isOwnLoopbackHost(request.headers.host, port)) return end(response, 403);
+    const { "service-worker": serviceWorker, "sec-fetch-dest": fetchDest } = request.headers;
+    if (serviceWorkerScriptFetch({ serviceWorker, fetchDest })) return end(response, 403);
     void (async () => {
       if (request.method !== "GET" && request.method !== "HEAD") return end(response, 405);
       const pathname = new URL(request.url ?? "/", "http://local").pathname;
       const file = await servedFile(target.root, pathname);
       if (!file) return end(response, 404);
+      if (refusedPageLoadFromAnotherOrigin(request, response, contentType(file))) return;
       response.writeHead(200, { ...typeHeaders(file), "Cache-Control": "no-store" });
       if (request.method === "HEAD") return response.end();
       const stream = createReadStream(file);
@@ -224,10 +233,7 @@ async function localResponse(root: string, pathname: string, method: string): Pr
   if (method !== "GET" && method !== "HEAD") return new Response(null, { status: 405 });
   const file = await servedFile(root, pathname);
   if (!file) return new Response(null, { status: 404 });
-  const body =
-    method === "HEAD"
-      ? null
-      : (Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>);
+  const body = method === "HEAD" ? null : responseBody(createReadStream(file));
   return new Response(body, { status: 200, headers: { "Content-Type": contentType(file) } });
 }
 

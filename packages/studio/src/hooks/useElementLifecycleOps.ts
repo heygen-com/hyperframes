@@ -1,18 +1,25 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { usePlayerStore } from "../player";
 import {
   readProjectFileContent,
   saveServerRewriteWithHistory,
   type DomEditCommitBaseParams,
 } from "../utils/studioFileHistory";
-import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import { createStudioSaveHttpError, toastFailure } from "../utils/studioSaveDiagnostics";
 import {
   buildDomEditPatchTarget,
   readHfId,
   type DomEditSelection,
 } from "../components/editor/domEditing";
 import { LAYER_REVEAL_PRIOR_POSITION_ATTR } from "../player/lib/timelineElementHelpers";
+import { previewComputedStyles } from "../player/lib/previewChannel";
+import {
+  afterSealedDraw,
+  editPreviewElement,
+  type PreviewElementEdit,
+} from "../player/lib/previewElements";
+import { previewStandIn } from "../components/editor/previewDrafts";
 import {
   beginLayerRevealCommit,
   beginLayerZPersist,
@@ -25,6 +32,12 @@ import { domEditCommitDeclined, type DomEditCommitOutcome } from "./domEditCommi
 import { cutoverCommittedOrThrow, type CutoverResult } from "../utils/sdkCutover";
 import { studioWriteHeaders } from "../utils/studioFileVersion";
 import { studioApiFetch } from "../utils/studioApiFetch";
+import { deletedNotice } from "../utils/studioHelpers";
+import {
+  inCapturedStudioEdit,
+  openingStudioEdit,
+  type StudioEditIds,
+} from "../utils/studioPendingEdits";
 
 interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
   /** Route delete through SDK when session resolves the hf-id. */
@@ -32,6 +45,7 @@ interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
     hfId: string,
     originalContent: string,
     targetPath: string,
+    editIds: StudioEditIds,
   ) => Promise<CutoverResult>;
   /** Resolver-shadow tripwire for the reordered targets (telemetry-only, decoupled from cutover). */
   onReorderShadow?: (targets: string[]) => void;
@@ -87,9 +101,12 @@ export function useElementLifecycleOps({
   onElementDeleted,
 }: UseElementLifecycleOpsParams) {
   // fallow-ignore-next-line complexity
-  const handleDomEditElementsDelete = useCallback(
+  const handleDomEditElementsDeleteInEdit = useCallback(
     // fallow-ignore-next-line complexity
-    async (selections: DomEditSelection[]): Promise<DomEditCommitOutcome> => {
+    async (
+      editIds: StudioEditIds,
+      selections: DomEditSelection[],
+    ): Promise<DomEditCommitOutcome> => {
       const pid = projectIdRef.current;
       if (!pid) return domEditCommitDeclined("no-project");
       const [selection] = selections;
@@ -129,7 +146,7 @@ export function useElementLifecycleOps({
           for (const hfId of hfIds) {
             // The SDK owns the document it edits, so every member is removed
             // against the same starting content rather than a threaded copy.
-            const handled = await onTrySdkDelete(hfId, originalContent, targetPath);
+            const handled = await onTrySdkDelete(hfId, originalContent, targetPath, editIds);
             if (!cutoverCommittedOrThrow(handled)) {
               allHandled = false;
               break;
@@ -138,10 +155,7 @@ export function useElementLifecycleOps({
           if (allHandled) {
             clearDomSelection();
             usePlayerStore.getState().setSelectedElementId(null);
-            showToast(
-              `Deleted ${label}. Use Undo to restore ${sameFile.length === 1 ? "it" : "them"}.`,
-              "info",
-            );
+            showToast(deletedNotice(label, sameFile.length), "info");
             return { ok: true } as const;
           }
         }
@@ -156,6 +170,7 @@ export function useElementLifecycleOps({
           label: "Delete element",
           writeFile: writeProjectFile,
           recordEdit: editHistory.recordEdit,
+          editIds,
           rewrite: async (originalContent) => {
             const removeResponse = await studioApiFetch(
               buildProjectApiPath(
@@ -202,14 +217,11 @@ export function useElementLifecycleOps({
         forceReloadSdkSession?.();
         reloadPreview();
         for (const member of sameFile) onElementDeleted?.(member);
-        showToast(
-          `Deleted ${label}. Use Undo to restore ${sameFile.length === 1 ? "it" : "them"}.`,
-          "info",
-        );
+        showToast(deletedNotice(label, sameFile.length), "info");
         return { ok: true } as const;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to delete element";
-        showToast(message);
+        showToast(message, undefined, toastFailure("delete", error));
         // The toast is what tells the human. The returned outcome is what tells
         // a caller that has no screen to read.
         return domEditCommitDeclined("persist-failed");
@@ -227,6 +239,10 @@ export function useElementLifecycleOps({
       showToast,
       writeProjectFile,
     ],
+  );
+  const handleDomEditElementsDelete = useMemo(
+    () => openingStudioEdit(handleDomEditElementsDeleteInEdit),
+    [handleDomEditElementsDeleteInEdit],
   );
 
   // Z-index reorder folds patches by source file, then sends one aggregate cross-file
@@ -248,6 +264,7 @@ export function useElementLifecycleOps({
       actionKind?: string,
     ) => {
       if (entries.length === 0) return Promise.resolve();
+      const commitBatches = inCapturedStudioEdit(commitDomEditPatchBatches);
       // One async owner must bracket reveal tokens, optimistic DOM/store state,
       // atomic persistence, rollback, and the final persistence-count release.
       // Splitting those phases would make transaction ownership less explicit.
@@ -255,6 +272,15 @@ export function useElementLifecycleOps({
       return (async () => {
         const releaseZPersists = entries.map((entry) => beginLayerZPersist(entry.element));
         try {
+          const sealed = entries.map((entry) => previewStandIn(entry.element));
+          const sealedPositions = sealed.some(Boolean)
+            ? await Promise.all(
+                sealed.map(
+                  (frame) => frame && previewComputedStyles(frame.iframe, frame, ["position"]),
+                ),
+              )
+            : [];
+          const sealedEdits: PreviewElementEdit[] = [];
           // Resolver shadow (telemetry-only, decoupled from cutover): record whether
           // the SDK resolves each reordered element — the reorderElements op's targets.
           onReorderShadow?.(
@@ -271,7 +297,8 @@ export function useElementLifecycleOps({
             element: HTMLElement;
             ownership: LayerRevealCommitOwnership;
           }> = [];
-          for (const entry of entries) {
+          for (const [index, entry] of entries.entries()) {
+            const frame = sealed[index];
             const priorZIndex = entry.element.style.zIndex;
             const priorPosition = entry.element.style.position;
             const priorStoreEntry = entry.key
@@ -297,7 +324,11 @@ export function useElementLifecycleOps({
               const win = entry.element.ownerDocument?.defaultView;
               const effectivePosition =
                 liftPriorPosition ??
-                (win ? win.getComputedStyle(entry.element).position : undefined);
+                (frame
+                  ? sealedPositions[index]?.position
+                  : win
+                    ? win.getComputedStyle(entry.element).position
+                    : undefined);
               if (effectivePosition === "static") {
                 entry.element.style.position = "relative";
                 positionChanged = true;
@@ -311,7 +342,14 @@ export function useElementLifecycleOps({
                 .getState()
                 .updateElement(entry.key, { zIndex: entry.zIndex, hasExplicitZIndex: true });
             }
+            const sealedEdit =
+              frame &&
+              editPreviewElement(frame.iframe, frame.handle, {
+                styles: patches.map((patch): [string, string] => [patch.property, patch.value]),
+              });
+            if (sealedEdit) sealedEdits.push(sealedEdit);
             rollbacks.push(() => {
+              sealedEdit?.restore();
               if (revealOwnership) {
                 rollbackLayerRevealCommit(entry.element, revealOwnership);
               } else {
@@ -349,7 +387,7 @@ export function useElementLifecycleOps({
             usePlayerStore.getState().bumpZEditVersion();
           };
           // Resolves once every source-file batch is persisted so a same-file timing write
-          // can be ordered after it (see applyTimelineStackingReorder callers).
+          // can be ordered after it.
           //
           // skipReload: the live iframe DOM and the player store already hold the
           // final z state (applied synchronously above), and the persisted patch is
@@ -357,18 +395,19 @@ export function useElementLifecycleOps({
           // commitDomEditPatchBatches still falls back to reloading whenever the
           // server reports an unmatched patch target (live DOM ≠ disk).
           try {
-            const result = await commitDomEditPatchBatches(batches, {
-              label: "Reorder layers",
-              coalesceKey,
-              // Unbounded window: every key this commit records under is unique per
-              // gesture (zReorderCoalesceKey's gesture seq, or the lane drag's
-              // clip-lane-move:<seq>), so the fold can only merge records of the SAME
-              // gesture — and those records are separated by a server round-trip
-              // (move→z on a lane drag, z→lane-mirror on a canvas action), which
-              // under real network latency exceeds the 300ms default window.
-              coalesceMs: Number.POSITIVE_INFINITY,
-              skipReload: true,
-            });
+            const drawn = sealedEdits.length
+              ? Promise.all(sealedEdits.map((edit) => edit.drawn)).then((all) => all.every(Boolean))
+              : null;
+            const result = await afterSealedDraw(drawn && { drawn }, (allDrawn) =>
+              commitBatches(batches, {
+                label: "Reorder layers",
+                coalesceKey,
+                // Unbounded: each key is unique per gesture, and one gesture's records sit a
+                // server round-trip apart, longer than the 300ms default window.
+                coalesceMs: Number.POSITIVE_INFINITY,
+                skipReload: allDrawn,
+              }),
+            );
             if (!result.durable) {
               rollbackOptimisticState();
               return result;

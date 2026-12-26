@@ -101,7 +101,8 @@ export function usePreviewInteraction({
           downTs - lastDown.t < DOUBLE_CLICK_MS &&
           Math.hypot(e.clientX - lastDown.x, e.clientY - lastDown.y) < DOUBLE_CLICK_RADIUS_PX);
       lastDownRef.current = { t: downTs, x: e.clientX, y: e.clientY };
-      const wasPlaying = usePlayerStore.getState().isPlaying;
+      const { isPlaying, playWhenReady } = usePlayerStore.getState();
+      const wasPlaying = isPlaying || playWhenReady;
       pausePreviewPlayback();
       // A click that resolves to nothing (dead-zone / deselect) shouldn't leave
       // playback paused; the pause only keeps the hit target stable while resolving.

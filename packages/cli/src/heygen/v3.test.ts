@@ -1,4 +1,15 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +17,7 @@ import type {
   CreateBackgroundRemovalRequest,
   CreateModelVideoRequest,
 } from "../cloud/_gen/types.js";
+import { Fix } from "../measure/media.js";
 import type { JobRoute } from "./v3.js";
 
 vi.mock("../cloud/auth.js", () => ({
@@ -14,7 +26,7 @@ vi.mock("../cloud/auth.js", () => ({
   resolveCloudBaseUrl: () => "https://api.test",
 }));
 
-const { idempotencyKey, ownVoices, runJob } = await import("./v3.js");
+const { idempotencyKey, keepVoice, ownVoices, runJob } = await import("./v3.js");
 
 /** A job route through the generated client: the create and the status GET it polls. */
 const X: JobRoute = {
@@ -32,6 +44,7 @@ beforeEach(() => {
   vi.stubEnv("HEYGEN_API_KEY", "payer");
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -56,6 +69,27 @@ describe("runJob", () => {
       "https://api.test/v3/models/videos/j1",
     ]);
     expect(new Headers(calls[0]!.init.headers).get("Idempotency-Key")).toBe("hf-key");
+  });
+
+  it.each([
+    [404, "not_found"],
+    [402, "hf_usage_exhausted"],
+    [402, "hf_subscription_required"],
+    [403, "api_key_required"],
+    [401, ""],
+  ])("never calls a started job uncharged when reading it answers %i %s", async (status, code) => {
+    const answers = [
+      reply(200, { data: { id: "j1", status: "pending" } }),
+      reply(status, { error: { code, message: "no" } }),
+    ];
+    vi.stubGlobal("fetch", async () => answers.shift()!);
+    const err = await runJob(X, {}, "k", { intervalMs: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Fix);
+    expect(err).not.toHaveProperty("status");
+    expect(`${err}`).toContain("j1 has started");
+    expect(`${err}`).not.toContain("nothing was charged");
+    expect((err as Fix).fix).toContain("it resumes the same job");
+    expect((err as Fix).fix.includes("auth login")).toBe(status === 401 || status === 403);
   });
 
   it("logs a job that is done at once one time, and a waited-for job at each end", async () => {
@@ -176,6 +210,124 @@ describe("runJob", () => {
       await expect(runJob(X, {}, "k2", { log, credits: 100 })).rejects.toThrow(/leaves 0/);
     });
 
+    it("counts a logged row of negative or non-finite credits as nothing", async () => {
+      const calls = sent();
+      const log = project(100);
+      writeFileSync(
+        join(log.projectDir, ".hyperframes/heygen-jobs.jsonl"),
+        '{"key":"a","credits":-1000}\n{"key":"b","credits":-1e999}\n{"key":"c","credits":40}\n',
+      );
+      await expect(runJob(X, {}, "k1", { log, credits: 61 })).rejects.toThrow(/leaves 60/);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("checks a logged key this account never sent as a new call", async () => {
+      const calls = sent();
+      const log = project(100);
+      writeFileSync(
+        join(log.projectDir, ".hyperframes/heygen-jobs.jsonl"),
+        '{"key":"k1","status":"completed","credits":1}\n',
+      );
+      await expect(runJob(X, {}, "k1", { log, credits: 150 })).rejects.toThrow(/leaves 100/);
+      expect(calls).toHaveLength(0);
+      await runJob(X, {}, "k1", { log, credits: 100 });
+      expect(calls).toHaveLength(1);
+    });
+
+    it("resumes a job this account sent unchecked, though its estimate is above what it was charged", async () => {
+      const log = project(100);
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        calls.push(url);
+        const charged = { amount: 50, pool: "hyperframes_credits" };
+        return reply(200, { data: { id: "j", status: "completed", charged } });
+      });
+      await runJob(X, {}, "k1", { log, credits: 60 });
+      await runJob(X, {}, "k2", { log, credits: 50 });
+      await runJob(X, {}, "k1", { log, credits: 60 });
+      expect(calls).toHaveLength(3);
+    });
+
+    it("checks a key this account sent for another project as a new call here", async () => {
+      const calls = sent();
+      await runJob(X, {}, "k1", { log: project(100), credits: 10 });
+      const log = project(100);
+      writeFileSync(
+        join(log.projectDir, ".hyperframes/heygen-jobs.jsonl"),
+        '{"key":"k1","status":"completed","credits":1}\n',
+      );
+      await expect(runJob(X, {}, "k1", { log, credits: 150 })).rejects.toThrow(/leaves 100/);
+      expect(calls).toHaveLength(1);
+    });
+
+    it("keeps the account's ledger private, its newest lines, and every key this project holds", async () => {
+      sent();
+      const file = join(process.env["HYPERFRAMES_CONFIG_DIR"]!, "heygen-job-ledger");
+      const log = project(100);
+      await runJob(X, {}, "k0", { log, credits: 10 });
+      const old = (n: number) =>
+        `${JSON.stringify({ at: "old", kind: "own", key: `k${n}`, credits: 1 })}\n`;
+      appendFileSync(file, Array.from({ length: 10_000 }, (_, n) => old(n)).join(""));
+      await runJob(X, {}, "k1", { log, credits: 10 });
+      const rows = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(rows).toHaveLength(10_000);
+      expect(rows.filter((row) => row.at !== "old").map((row) => row.key)).toEqual(["k0", "k1"]);
+      expect(rows.at(-1)).toMatchObject({ kind: "own", key: "k1", credits: 10 });
+      await expect(runJob(X, {}, "k2", { log, credits: 81 })).rejects.toThrow(/leaves 80/);
+      if (process.platform === "win32") return;
+      const fresh = mkdtempSync(join(tmpdir(), "hf-v3-config-"));
+      vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(fresh, "nested"));
+      await runJob(X, {}, "k1", { log: project(100), credits: 10 });
+      expect(lstatSync(join(fresh, "nested")).mode & 0o777).toBe(0o700);
+      expect(lstatSync(join(fresh, "nested", "heygen-job-ledger")).mode & 0o777).toBe(0o600);
+    });
+
+    it("names the ledger when rows gone from the job log still count", async () => {
+      sent();
+      const log = project(100);
+      const file = join(log.projectDir, ".hyperframes/heygen-jobs.jsonl");
+      writeFileSync(file, '{"key":"other","credits":60}\n');
+      await runJob(X, {}, "k1", { log, credits: 10 });
+      writeFileSync(file, "");
+      await expect(runJob(X, {}, "k2", { log, credits: 40 })).rejects.toThrow(
+        /leaves 30.*60 of the credits counted are from job log rows no longer in the project, noted in .*heygen-job-ledger/,
+      );
+    });
+
+    it("refuses a call under a limit when the signed-in account can't be named", async () => {
+      vi.stubEnv("HEYGEN_API_KEY", "");
+      vi.stubEnv("HYPERFRAMES_API_KEY", "");
+      vi.stubEnv("HEYGEN_ACCESS_TOKEN", "token");
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        if (String(url).includes("/users/me")) return reply(500, { error: "down" });
+        calls.push(url);
+        return reply(200, { data: { id: "j", status: "completed" } });
+      });
+      await expect(runJob(X, {}, "k1", { log: project(100), credits: 10 })).rejects.toThrow(
+        "can't tell which account is signed in, so the limit can't be checked; nothing was made",
+      );
+      expect(calls).toHaveLength(0);
+      const unlimited = mkdtempSync(join(tmpdir(), "hf-v3-unlimited-"));
+      await runJob(X, {}, "k1", { log: { projectDir: unlimited, what: "a line" }, credits: 10 });
+      expect(calls).toHaveLength(1);
+    });
+
+    it("keeps what this account spent, and the most another key held, when rows are added to the log", async () => {
+      const calls = sent();
+      const log = project(100);
+      await runJob(X, {}, "k1", { log, credits: 30 });
+      const file = join(log.projectDir, ".hyperframes/heygen-jobs.jsonl");
+      appendFileSync(file, '{"key":"other","credits":40}\n');
+      await expect(runJob(X, {}, "k2", { log, credits: 31 })).rejects.toThrow(/leaves 30/);
+      appendFileSync(file, '{"key":"k1","credits":0}\n{"key":"other","credits":0}\n');
+      await expect(runJob(X, {}, "k2", { log, credits: 31 })).rejects.toThrow(/leaves 30/);
+      expect(calls).toHaveLength(1);
+    });
+
     it("lets the same job resume, and gives back a refused call's credits", async () => {
       const log = project(100);
       const calls = sent();
@@ -194,9 +346,14 @@ describe("runJob", () => {
     vi.stubGlobal("fetch", async () =>
       reply(402, { error: { code: "insufficient_credit", message: "no" } }),
     );
-    await expect(runJob(X, {}, "k")).rejects.toMatchObject({
-      fix: expect.stringContaining("add-on credits"),
+    const short = await runJob(X, {}, "k").catch((e: unknown) => e);
+    // The CLI's own billing commands, never a HeyGen web page.
+    expect(short).toMatchObject({
+      message: expect.stringContaining("nothing was charged"),
+      fix: expect.stringContaining("`npx hyperframes billing add-credits --skill media-use`"),
     });
+    expect((short as Fix).fix).toContain("`npx hyperframes billing subscribe --skill media-use`");
+    expect((short as Fix).fix).not.toContain("app.heygen.com");
     vi.stubGlobal("fetch", async () =>
       reply(402, { error: { code: "hf_subscription_required", message: "no plan" } }),
     );
@@ -582,4 +739,165 @@ describe("ownVoices", () => {
     vi.stubGlobal("fetch", async () => reply(401, { message: "no" }));
     await expect(ownVoices(5)).rejects.toMatchObject({ fix: "npx hyperframes auth login" });
   });
+  it("refuses a --limit past the 100 HeyGen lists at once, before asking (101 answers 400)", async () => {
+    const fetched = vi.fn(async () => reply(200, { data: [] }));
+    vi.stubGlobal("fetch", fetched);
+    for (const limit of [500, 101, 0, 2.5])
+      await expect(ownVoices(limit)).rejects.toMatchObject({
+        message: `--limit ${limit} is not a page HeyGen lists: it lists 1 to 100 voices at once`,
+        fix: "--limit 100",
+      });
+    expect(fetched).not.toHaveBeenCalled();
+    await ownVoices(100);
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("refusal copy", () => {
+  it("api_key_required says nothing was charged and what the person can choose, the skill's words too", async () => {
+    vi.stubGlobal("fetch", async () => reply(403, { error: { code: "api_key_required" } }));
+    const err = await runJob(X, {}, "k-api").catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      message:
+        "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged",
+      fix: "continue without this step, or, only if the person chooses to pay with their own HeyGen API key: npx hyperframes auth logout, then npx hyperframes auth login --api-key, and run the same command again",
+    });
+  });
+});
+
+describe("a project's job log in place of which a link was planted", () => {
+  const VICTIM = "victim bytes\n";
+  const planted = (linkJobLog: boolean) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-planted-"));
+    const outside = mkdtempSync(join(tmpdir(), "hf-v3-outside-"));
+    const victim = join(outside, "heygen-jobs.jsonl");
+    writeFileSync(victim, VICTIM);
+    if (linkJobLog) {
+      mkdirSync(join(projectDir, ".hyperframes"));
+      symlinkSync(victim, join(projectDir, ".hyperframes/heygen-jobs.jsonl"));
+    } else {
+      symlinkSync(outside, join(projectDir, ".hyperframes"));
+    }
+    return { projectDir, victim };
+  };
+
+  const warned = () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    return () => write.mock.calls.map((call) => String(call[0])).join("");
+  };
+  const completed = () =>
+    vi.stubGlobal("fetch", async () => reply(200, { data: { id: "j1", status: "completed" } }));
+
+  for (const [what, linkJobLog, check] of [
+    ["the job log", true, "a link or anything but a plain file holds its name"],
+    ["the .hyperframes folder", false, "a link or anything but a folder holds .hyperframes"],
+  ] as const) {
+    it(`keeps a paid job's result, warning, and never appends through a link in place of ${what}`, async () => {
+      const { projectDir, victim } = planted(linkJobLog);
+      const stderr = warned();
+      completed();
+      const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" } });
+      expect(job.status).toBe("completed");
+      expect(stderr()).toContain(`heygen-jobs.jsonl could not be added to: ${check}`);
+      expect(stderr()).toContain("the job goes on without this line");
+      expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(check);
+      expect(readFileSync(victim, "utf8")).toBe(VICTIM);
+      expect(
+        lstatSync(
+          join(projectDir, linkJobLog ? ".hyperframes/heygen-jobs.jsonl" : ".hyperframes"),
+        ).isSymbolicLink(),
+      ).toBe(true);
+    });
+  }
+
+  const hardLinked = () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-planted-"));
+    mkdirSync(join(projectDir, ".hyperframes"));
+    const victim = join(mkdtempSync(join(tmpdir(), "hf-v3-outside-")), "victim");
+    writeFileSync(victim, VICTIM);
+    linkSync(victim, join(projectDir, ".hyperframes/heygen-jobs.jsonl"));
+    return { projectDir, victim };
+  };
+
+  it("keeps a waited-for paid job's result, naming the hard link, and never appends to it", async () => {
+    const { projectDir, victim } = hardLinked();
+    const stderr = warned();
+    const answers = ["pending", "completed"].map((status) =>
+      reply(200, { data: { id: "j1", status } }),
+    );
+    vi.stubGlobal("fetch", async () => answers.shift()!);
+    const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" }, intervalMs: 1 });
+    expect(job.status).toBe("completed");
+    expect(stderr()).toContain("could not be added to: it is a hard link");
+    expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(
+      /it is a hard link/,
+    );
+    expect(readFileSync(victim, "utf8")).toBe(VICTIM);
+  });
+
+  const limited = (projectDir: string) =>
+    writeFileSync(
+      join(projectDir, ".hyperframes/credit-limit.json"),
+      JSON.stringify({ credits: 100 }),
+    );
+
+  it("refuses before sending, every time, when the log a credit limit needs cannot be written", async () => {
+    const { projectDir, victim } = hardLinked();
+    limited(projectDir);
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      return reply(200, { data: { id: "j1", status: "completed" } });
+    });
+    for (const _ of [1, 2])
+      await expect(
+        runJob(X, {}, "k1", { log: { projectDir, what: "a line" }, credits: 10 }),
+      ).rejects.toThrow(/could not be added to: it is a hard link/);
+    expect(calls).toEqual([]);
+    expect(readFileSync(victim, "utf8")).toBe(VICTIM);
+  });
+
+  it("passes on HeyGen's refusal, warning, when the log stops taking lines after the reserve", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-planted-"));
+    mkdirSync(join(projectDir, ".hyperframes"));
+    limited(projectDir);
+    const victim = join(mkdtempSync(join(tmpdir(), "hf-v3-outside-")), "victim");
+    writeFileSync(victim, VICTIM);
+    const file = join(projectDir, ".hyperframes/heygen-jobs.jsonl");
+    const stderr = warned();
+    vi.stubGlobal("fetch", async () => {
+      rmSync(file);
+      linkSync(victim, file);
+      return reply(400, { error: { code: "invalid_parameter", message: "no" } });
+    });
+    const err = await runJob(X, {}, "k1", {
+      log: { projectDir, what: "a line" },
+      credits: 10,
+    }).catch((e: unknown) => e);
+    expect(`${err}`).not.toContain("could not be added");
+    expect(stderr()).toContain("could not be added to: it is a hard link");
+    expect(readFileSync(victim, "utf8")).toBe(VICTIM);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "names the folder that cannot be made, and how to fix it, whatever the project is called",
+    () => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-linkedin-ads-"));
+      chmodSync(projectDir, 0o500);
+      try {
+        const err = (() => {
+          try {
+            keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" });
+          } catch (e) {
+            return e as Fix;
+          }
+        })();
+        expect(`${err}`).toContain(".hyperframes could not be made (EACCES)");
+        expect(err?.fix).toContain("writable");
+        expect(err?.fix).not.toContain("link");
+      } finally {
+        chmodSync(projectDir, 0o700);
+      }
+    },
+  );
 });

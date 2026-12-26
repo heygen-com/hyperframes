@@ -65,6 +65,8 @@ caption track under the preview.
   />
 </Frame>
 
+The caption editor reads static `TRANSCRIPT` or `script` arrays from the composition source without executing them. JavaScript declarations with explicit semicolons or automatic semicolon insertion are both supported.
+
 ### What you can change here
 
 Select a word (Shift-click for more), then drag, resize or rotate it on the frame. Arrow keys nudge it by 1 pixel,
@@ -124,7 +126,9 @@ Use **Edit** to change a variable's label, description, or saved default. For fo
 At the bottom of the panel, **Use this template** can copy either:
 
 - the effective values as JSON;
-- a ready-to-run `npx hyperframes render ... --variables ...` command.
+- a ready-to-run `npx hyperframes render -c <composition> --variables-file .hyperframes/render-variables.json` command.
+
+Copying the command also saves the values you are previewing to `.hyperframes/render-variables.json`, so run it from the project folder. The values travel in that file rather than in the command, so no value can be read as shell syntax in bash, zsh, fish, PowerShell or Command Prompt. If the composition's file name has characters other than letters, digits, `_`, `.`, `/` and `-`, the browser editor offers only the JSON; rename the file to get the command.
 
 This keeps the values you just reviewed attached to the render request instead of asking the next person to reconstruct them.
 

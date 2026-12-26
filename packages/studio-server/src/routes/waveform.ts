@@ -1,27 +1,37 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
+import { stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
+import { servesProjectMedia } from "../helpers/outsideFile.js";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
 import {
   decodeAudioPeaks,
   buildWaveformCacheKey,
-  writeWaveformCache,
-  isWaveformCacheDirectory,
+  readCachedPeaks,
+  scheduleWaveformCacheWrite,
+  type WriteWaveformCacheOptions,
 } from "../helpers/waveform.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
+import { decodeShared } from "../helpers/audioDecodes.js";
+import { registerPcmRoutes } from "./pcm.js";
 
-export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): void {
+export function registerWaveformRoutes(
+  api: Hono,
+  adapter: StudioApiAdapter,
+  cacheOptions?: WriteWaveformCacheOptions,
+): void {
+  registerPcmRoutes(api, adapter);
   api.get("/projects/:id/waveform/*", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
 
     const assetPath = requestSubPath(c.req.url, "projects/:id/waveform");
-    const audioPath = resolve(project.dir, assetPath);
-    if (!isWithinProjectRoot(project.dir, audioPath)) {
+    if (assetPath === null) return c.json({ error: "file not found" }, 404);
+    const audioPath = await fileInAnyUnicodeFormOff(project.dir, resolve(project.dir, assetPath));
+    if (!(await servesProjectMedia(adapter, project.dir, audioPath))) {
       return c.json({ error: "file not found" }, 404);
     }
-    const stats = statSync(audioPath, { throwIfNoEntry: false });
+    const stats = await stat(audioPath).catch(() => undefined);
     if (!stats) return c.json({ error: "file not found" }, 404);
 
     const cacheDir = join(project.dir, ".waveform-cache");
@@ -32,28 +42,17 @@ export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): vo
       buildWaveformCacheKey(relative(project.dir, audioPath), stats),
     );
 
-    try {
-      if (isWaveformCacheDirectory(cacheDir) && existsSync(cachePath)) {
-        const peaks = JSON.parse(readFileSync(cachePath, "utf-8")) as number[];
-        return c.json({ peaks });
-      }
-    } catch {
-      // corrupt or inaccessible cache — regenerate
-    }
+    const cached = await readCachedPeaks(project.dir, cachePath);
+    if (cached) return c.json({ peaks: cached });
 
     let peaks: number[];
     try {
-      peaks = await decodeAudioPeaks(audioPath);
+      peaks = await decodeShared(cachePath, audioPath, decodeAudioPeaks, c.req.raw.signal);
     } catch {
       return c.json({ error: "failed to decode audio" }, 500);
     }
 
-    try {
-      writeWaveformCache(cachePath, peaks);
-    } catch {
-      // cache write failure is non-fatal
-    }
-
+    scheduleWaveformCacheWrite(cachePath, peaks, cacheOptions);
     return c.json({ peaks });
   });
 }

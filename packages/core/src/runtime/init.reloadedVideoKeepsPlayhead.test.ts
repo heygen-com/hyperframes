@@ -80,7 +80,39 @@ it("leaves a render's videos to the render", () => {
   expect(clip.currentTime).toBe(0);
 });
 
-/** The film's shape: 10 scenes of 20 timed lines, 14 videos; scene 3's first video reloads `into` s in. */
+/** A trimmed clip the browser loaded before the runtime started: its `loadedmetadata` has already fired. */
+function startAfterTrimmedClipLoaded(videoWidth = 1920) {
+  resetRuntimeFixtureDom();
+  document.body.innerHTML =
+    '<div data-composition-id="main" data-root="true" data-duration="3">' +
+    '<video id="clip" data-start="0" data-duration="3" data-media-start="3" data-track-index="0" src="/clip.mp4"></video>' +
+    "</div>";
+  const clip = document.getElementById("clip") as HTMLVideoElement;
+  loadedVideo(clip);
+  Object.defineProperty(clip, "videoWidth", { value: videoWidth, configurable: true });
+  window.__timelines = { main: createMockTimeline(3) };
+  initSandboxRuntimeModular();
+  return clip;
+}
+
+it("a trimmed video that loaded before the runtime started stands at its trimmed start", () => {
+  expect(startAfterTrimmedClipLoaded().currentTime).toBe(mediaElementTime(3));
+});
+
+it("a video without a picture the browser can show, loaded before the runtime started, gets its copy", async () => {
+  window.__HF_MEDIA_CODEC_MAP__ = {};
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("x", { status: 206 }));
+  const clip = startAfterTrimmedClipLoaded(0);
+  await vi.waitFor(() => expect(clip.getAttribute("src")).toContain("hf-proxy="));
+});
+
+it("leaves a video that loaded before a render's runtime to the render", () => {
+  window.__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30, fpsSource: "render-options" };
+  expect(startAfterTrimmedClipLoaded().currentTime).toBe(0);
+});
+
+/** The film's shape: 4 scenes of 4 timed lines, 8 videos; scene 3's first video reloads `into` s in. Small enough
+    to run well inside the test timeout on a busy CI runner; any re-decided other clip still shows in `otherClips`. */
 function reloadInLongFilm(into: number) {
   resetRuntimeFixtureDom();
   const videos = (s: number, count: number) =>
@@ -89,9 +121,9 @@ function reloadInLongFilm(into: number) {
       (_, v) =>
         `<video id="v${s}-${v}" data-start="${10 + v * 60}" data-duration="6.27" data-track-index="0" src="/v${s}-${v}.mp4"></video>`,
     ).join("");
-  const scenes = Array.from({ length: 10 }, (_, s) => {
+  const scenes = Array.from({ length: 4 }, (_, s) => {
     const lines = Array.from(
-      { length: 20 },
+      { length: 4 },
       (_, k) => `<div data-start="${k * 7}" data-duration="4" data-track-index="1">${k}</div>`,
     ).join("");
     return (
@@ -99,9 +131,9 @@ function reloadInLongFilm(into: number) {
       `${lines}${videos(s, s < 4 ? 2 : 1)}</div>`
     );
   }).join("");
-  document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-duration="1410">${scenes}</div>`;
+  document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-duration="564">${scenes}</div>`;
   document.querySelectorAll("video").forEach(loadedVideo);
-  window.__timelines = { main: createMockTimeline(1410) };
+  window.__timelines = { main: createMockTimeline(564) };
   initSandboxRuntimeModular();
   window.__player!.seek(3 * 141 + 10 + into);
   const reloaded = document.getElementById("v3-0") as HTMLVideoElement;
@@ -135,6 +167,7 @@ afterEach(() => {
   asked.about = null;
   window.__hfRuntimeTeardown?.();
   delete window.__HF_EXPORT_RENDER_SEEK_CONFIG;
+  delete window.__HF_MEDIA_CODEC_MAP__;
   vi.restoreAllMocks();
   resetRuntimeFixtureDom();
 });

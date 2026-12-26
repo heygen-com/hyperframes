@@ -112,6 +112,45 @@ describe("startLocalPageServer", () => {
     expect(await (await fetch(`${server.origin}/logo.png`)).text()).toBe("png-bytes");
   });
 
+  // fails without the fix: a capture page could make a file of the folder its origin's service worker.
+  it("refuses a file asked for as a service worker's script, and serves it otherwise", async () => {
+    const get = (headers: Record<string, string>) =>
+      fetch(`${server.origin}/logo.png`, { headers });
+    expect((await get({ "service-worker": "script" })).status).toBe(403);
+    expect((await get({ "sec-fetch-dest": "serviceworker" })).status).toBe(403);
+    expect((await get({ "sec-fetch-dest": "image" })).status).toBe(200);
+  });
+
+  // fails without the fix: the page and its files were served whatever the query carried.
+  it.each([
+    "/index.html?code=c&state=s",
+    "/pages/about%20page.html?code=c",
+    "/logo.png?state=s",
+    "/missing.png?code=c",
+  ])("refuses %s as play and present do", async (path) => {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetch(`${server.origin}${path}`, { method });
+      expect(response.status).toBe(404);
+      expect(Object.fromEntries(response.headers)).toMatchObject({
+        "content-type": "text/plain; charset=utf-8",
+        "x-content-type-options": "nosniff",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        "cross-origin-opener-policy": "same-origin",
+        "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+        "x-frame-options": "DENY",
+      });
+      expect(await response.text()).toBe(method === "GET" ? "Not found" : "");
+    }
+  });
+
+  it.each(["/index.html?codec=h264&statement=1", "/logo.png?v=2", "/index.html?CODE=c"])(
+    "still serves %s",
+    async (path) => {
+      expect((await fetch(`${server.origin}${path}`)).status).toBe(200);
+    },
+  );
+
   it.each([
     "/%2e%2e/secret.txt",
     "/..%2fsecret.txt",

@@ -294,11 +294,10 @@ describe.skipIf(process.platform === "win32")("prepareWav", () => {
     const ffmpeg = join(dir, "ffmpeg");
     writeFileSync(
       ffmpeg,
-      `#!${process.execPath}\nrequire("fs").writeFileSync(process.argv.at(-1), "partial");\nprocess.exit(255);\n`,
+      `#!${process.execPath}\nif (process.argv.includes("-demuxers")) process.exit(0);\nrequire("fs").writeFileSync(process.argv.at(-1), "partial");\nprocess.exit(255);\n`,
     );
     chmodSync(ffmpeg, 0o755);
-    const leftovers = () =>
-      readdirSync(tmpdir()).filter((f) => f.startsWith(`hyperframes-audio-${process.pid}-`));
+    const leftovers = () => readdirSync(tmpdir()).filter((f) => f.startsWith("hyperframes-audio-"));
     const saved = process.env.HYPERFRAMES_FFMPEG_PATH;
     process.env.HYPERFRAMES_FFMPEG_PATH = ffmpeg;
     try {

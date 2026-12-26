@@ -29,13 +29,10 @@ import {
 } from "./previewZoom";
 import { RULER_GUTTER_PX, usePreviewGuidesStore } from "../editor/previewGuidesStore";
 import { PreviewZoomOverlay, usePreviewZoomOverlay } from "./PreviewZoomOverlay";
-import {
-  PREVIEW_STAGE_INSET_PX,
-  resolvePreviewStageSize,
-  SHADOW_IFRAME_STYLE,
-} from "./previewStage";
+import { PREVIEW_STAGE_INSET_PX, resolvePreviewStageSize, shadowIframeStyle } from "./previewStage";
 import { usePreviewFirstFrameTelemetry } from "../../player/hooks/usePreviewFirstFrameTelemetry";
 import { PreviewPoster, usePreviewPoster } from "./PreviewPoster";
+import { usePlayerStore } from "../../player/store/playerStore";
 interface NLEPreviewProps extends Pick<
   NLEContextValue,
   | "projectId"
@@ -60,6 +57,7 @@ interface NLEPreviewProps extends Pick<
   fillBox?: boolean;
   compositionSizeHint?: PreviewCompositionSize;
   sandboxOrigin?: "opaque";
+  noLoadTimeout?: boolean;
 }
 
 export function getPreviewPlayerKey({
@@ -95,6 +93,7 @@ export const NLEPreview = memo(function NLEPreview({
   fillBox,
   compositionSizeHint,
   sandboxOrigin,
+  noLoadTimeout,
 }: NLEPreviewProps) {
   const activeKey = getPreviewPlayerKey({ projectId, directUrl });
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -103,6 +102,8 @@ export const NLEPreview = memo(function NLEPreview({
   useEffect(() => {
     onStageRef?.(stageRef);
   }, [onStageRef]);
+
+  useEffect(() => () => usePlayerStore.getState().setPlayWhenReady(false), []);
 
   // Composition switch: drop any in-flight shadow reload (skipped on first mount).
   const previousActiveKeyRef = useRef(activeKey);
@@ -183,6 +184,22 @@ export const NLEPreview = memo(function NLEPreview({
   useEffect(() => {
     onCompositionSizeChangeRef.current?.(compositionSize);
   }, [compositionSize]);
+
+  const showLive = poster.onLiveReadyToShowChange;
+  const onLiveReadyToShowChange = useCallback(
+    (ready: boolean) => {
+      showLive(ready);
+      if (!ready) return;
+      usePlayerStore.getState().setPreviewFailed(false);
+      updateCompositionSizeFromPreview();
+    },
+    [showLive, updateCompositionSizeFromPreview],
+  );
+  const posterError = poster.onPreviewError;
+  const onLivePreviewError = useCallback(() => {
+    posterError();
+    usePlayerStore.getState().setPreviewFailed(true);
+  }, [posterError]);
 
   const setPreviewIframeRef = useCallback(
     (node: HTMLIFrameElement | null) => {
@@ -507,12 +524,14 @@ export const NLEPreview = memo(function NLEPreview({
                     applyInitialZoom();
                   }}
                   onCompositionLoadingChange={onCompositionLoadingChange}
-                  onReadyToShowChange={poster.onLiveReadyToShowChange}
-                  onPreviewError={poster.onPreviewError}
+                  isPlayTarget
+                  onReadyToShowChange={onLiveReadyToShowChange}
+                  onPreviewError={onLivePreviewError}
                   onPainted={(details) => reportPreviewFirstFrame(slot, details)}
                   portrait={portrait}
                   suppressLoadingOverlay={suppressLoadingOverlay}
                   loadingUi={loadingUi}
+                  noLoadTimeout={noLoadTimeout}
                   sandboxOrigin={sandboxOrigin}
                   style={
                     directUrl?.includes("/components/")
@@ -524,17 +543,18 @@ export const NLEPreview = memo(function NLEPreview({
                 // Loads hidden behind the live slot until promoted.
                 <Player
                   key={`${activeKey}-${slot.gen}`}
-                  ref={setShadowIframeNode}
+                  ref={(node) => setShadowIframeNode(node, slot.gen)}
                   directUrl={slot.url}
                   onLoad={() => onShadowIframeLoad(slot.gen)}
                   onReadyToShowChange={(ready) => onShadowReadyChange(slot.gen, ready)}
+                  readyWhileShaderWarms
                   onPainted={(details) => reportPreviewFirstFrame(slot, details)}
                   onPreviewError={(message) => onShadowError(slot.gen, message)}
                   portrait={portrait}
                   suppressLoadingOverlay
                   noLoadTimeout
                   sandboxOrigin={sandboxOrigin}
-                  style={SHADOW_IFRAME_STYLE}
+                  style={shadowIframeStyle(sandboxOrigin)}
                 />
               ),
             )}

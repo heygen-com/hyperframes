@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Spring Pop</h1>
   <p>A badge pops in from a visible near-rest scale, overshoots full size once, and settles cleanly.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-spring-pop&amp;prompt=Make%20a%20video%20with%20the%20Spring%20Pop%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -37,7 +41,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 
   Compiled-from evidence: Video Primitives v1 build contract, Easing
   vocabulary (--ease-overshoot = GSAP back.out(1.7), taste rules 4 and 5),
-  plus hyperframes-animation rules/spring-pop-entrance.md's playful
+  plus hyperframes/animation rules/spring-pop-entrance.md's playful
   overshoot variation. This fills the gap left by spring-scale-in, whose
   power3.out curve never overshoots.
 

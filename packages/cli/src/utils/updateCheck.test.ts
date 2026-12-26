@@ -1,3 +1,4 @@
+import { homeCliCommand } from "./homeCliCommand.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -96,6 +97,26 @@ async function noticeWith(opts: {
   return writes.join("");
 }
 
+describe("manual CLI update commands", () => {
+  it("starts npm in the home folder on both shell families", () => {
+    expect(homeCliCommand("beta", "update", "linux")).toBe("(cd ~ && npx hyperframes@beta update)");
+    expect(homeCliCommand("0.9.63", "", "win32", "C:\\Users\\o'neil")).toBe(
+      'powershell.exe -NoProfile -Command "Set-Location ~ -ErrorAction Stop; ' +
+        "if (Get-Item -Force -ErrorAction Ignore -LiteralPath " +
+        "'C:\\Users\\node_modules','C:\\Users\\package.json','C:\\Users\\.npmrc'," +
+        "'C:\\node_modules','C:\\package.json','C:\\.npmrc') " +
+        "{ throw 'Remove the node_modules, package.json or .npmrc above your home folder first.' }; " +
+        'npx.cmd hyperframes@0.9.63"',
+    );
+  });
+
+  it("checks no folder on Windows when home is a drive root", () => {
+    expect(homeCliCommand("latest", "update", "win32", "D:\\")).toBe(
+      'powershell.exe -NoProfile -Command "Set-Location ~ -ErrorAction Stop; npx.cmd hyperframes@latest update"',
+    );
+  });
+});
+
 describe("printUpdateNotice — install-method-aware command", () => {
   afterEach(() => {
     vi.doUnmock("./env.js");
@@ -109,12 +130,12 @@ describe("printUpdateNotice — install-method-aware command", () => {
     const out = await noticeWith({ installerCommand: "brew upgrade hyperframes" });
     expect(out).toContain("Update available");
     expect(out).toContain("brew upgrade hyperframes");
-    expect(out).not.toContain("npx hyperframes@latest");
+    expect(out).not.toContain(homeCliCommand("latest"));
   });
 
   it("falls back to npx hyperframes@latest when the install method is skip/unknown", async () => {
     const out = await noticeWith({ installerCommand: null });
-    expect(out).toContain("npx hyperframes@latest");
+    expect(out).toContain(homeCliCommand("latest"));
   });
 
   it("is suppressed on a non-TTY stderr", async () => {
@@ -642,8 +663,8 @@ describe("updateCheckDue / cachedUpdateCheck — what the parent reads without f
       [
         "npx",
         undefined,
-        "npx hyperframes@latest update",
-        "npx hyperframes@latest update",
+        homeCliCommand("latest", "update"),
+        homeCliCommand("latest", "update"),
         "npx hyperframes update",
       ],
       [
@@ -663,8 +684,8 @@ describe("updateCheckDue / cachedUpdateCheck — what the parent reads without f
         ];
         for (const [config, command] of cases) {
           const mod = await loadNotice(config, channel, path);
-          expect(mod.withMeta({ ok: true })._meta.updateNotice).toMatch(
-            new RegExp(`run: ${command.replaceAll(".", "\\.")}$`),
+          expect(mod.withMeta({ ok: true })._meta.updateNotice?.endsWith(`run: ${command}`)).toBe(
+            true,
           );
         }
       },

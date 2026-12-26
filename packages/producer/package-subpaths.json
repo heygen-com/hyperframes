@@ -10,7 +10,7 @@
     "./server": {
       "source": "./src/server.ts",
       "runtime": "./dist/public-server.js",
-      "types": null,
+      "types": "./dist/server.d.ts",
       "environments": ["bun", "node"]
     },
     "./distributed": {
@@ -18,6 +18,18 @@
       "runtime": "./dist/distributed.js",
       "types": "./dist/distributed.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./s3": {
+      "source": "./src/s3.ts",
+      "runtime": "./dist/s3.js",
+      "types": "./dist/s3.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./bridge": {
+      "source": "./src/bridge.ts",
+      "runtime": "./dist/bridge.js",
+      "types": "./dist/bridge.d.ts",
+      "environments": ["browser", "bun", "node"]
     }
   }
 }

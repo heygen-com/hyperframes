@@ -12,10 +12,14 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveProject, type ProjectDir } from "../utils/project.js";
-import { normalizeErrorMessage } from "../utils/errorMessage.js";
+import { normalizeErrorMessage, splitStepsWrittenByCli } from "../utils/errorMessage.js";
 import type { ProjectLintResult } from "../utils/lintProject.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
-import { resolveNaturalMediaTimelineDuration } from "@hyperframes/core";
+import {
+  resolveNaturalMediaTimelineDuration,
+  terminalText,
+  terminalTextDeep,
+} from "@hyperframes/core";
 import { c } from "../ui/colors.js";
 import { decodeWellFormedEscapes } from "@hyperframes/studio-server";
 import { printDeprecationNotice, withMeta } from "../utils/updateCheck.js";
@@ -27,6 +31,11 @@ import {
   waitForRuntimeReady,
 } from "../capture/captureCompositionFrame.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { framePixels } from "../utils/framePixels.js";
+import type { Example } from "./_examples.js";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
+import { contrastFailureHeld } from "../utils/contrastSeverity.js";
+import { findingElementKey } from "../utils/checkFindings.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -41,6 +50,7 @@ interface ConsoleEntry {
 interface ContrastEntry {
   time: number;
   selector: string;
+  sourceFile: string;
   text: string;
   ratio: number;
   wcagAA: boolean;
@@ -140,6 +150,29 @@ export function raceMediaReady(
   });
 }
 
+function unmeasuredClipWarnings(unreadable: string[], unloadable: string[]): ConsoleEntry[] {
+  const warnings: ConsoleEntry[] = [];
+  if (unreadable.length > 0) {
+    warnings.push({
+      level: "warning",
+      text:
+        `Could not read the duration of ${unreadable.length} media element(s) within the ` +
+        `validate timeout (${unreadable.join(", ")}); their slot vs. source fit was not checked. ` +
+        `Re-run with a longer --timeout if the source is slow to load.`,
+    });
+  }
+  if (unloadable.length > 0) {
+    warnings.push({
+      level: "warning",
+      text:
+        `${unloadable.length} media element(s) failed to load (${unloadable.join(", ")}), so ` +
+        `their slot vs. source fit was not checked. A longer --timeout will not help: check ` +
+        `that the source exists and plays in Chrome.`,
+    });
+  }
+  return warnings;
+}
+
 /**
  * Flag `<audio>` clips whose source is meaningfully shorter than their
  * `data-duration` slot (the slot gets silently shortened in renders). Videos
@@ -205,6 +238,7 @@ export async function auditClipDurations(
       attributes: Record<string, string | null>;
       duration: number;
       loop: boolean;
+      failed: boolean;
     }> = [];
     for (const el of nodes) {
       const slot = parseFloat(el.getAttribute("data-duration") ?? "");
@@ -223,6 +257,7 @@ export async function auditClipDurations(
           ? el.duration
           : (reads.get(el)?.duration ?? Number.NaN),
         loop: el.loop || el.getAttribute("data-loop") === "true",
+        failed: Boolean(el.error ?? reads.get(el)?.error),
       });
     }
     return rows;
@@ -230,11 +265,12 @@ export async function auditClipDurations(
 
   const warnings: ConsoleEntry[] = [];
   const unreadable: string[] = [];
+  const unloadable: string[] = [];
   for (const clip of clips) {
     if (!Number.isFinite(clip.duration) || clip.duration <= 0) {
       // Metadata never loaded (e.g. slow remote source) — record so the gap in
       // coverage isn't silent, rather than dropping it.
-      unreadable.push(clip.id);
+      (clip.failed ? unloadable : unreadable).push(clip.id);
       continue;
     }
     const mediaSeconds = resolveNaturalMediaTimelineDuration(
@@ -252,29 +288,13 @@ export async function auditClipDurations(
         `Set data-duration to ~${mediaSeconds.toFixed(2)}s if that isn't intended.`,
     });
   }
-  if (unreadable.length > 0) {
-    warnings.push({
-      level: "warning",
-      text:
-        `Could not read the duration of ${unreadable.length} media element(s) within the ` +
-        `validate timeout (${unreadable.join(", ")}); their slot vs. source fit was not checked. ` +
-        `Re-run with a longer --timeout if the source is slow to load.`,
-    });
-  }
+  warnings.push(...unmeasuredClipWarnings(unreadable, unloadable));
   return warnings;
 }
 
-interface ContrastCandidate {
-  selector: string;
-  text: string;
-  fg: [number, number, number, number];
-  fontSize: number;
-  fontWeight: number;
-  large: boolean;
-  bbox: { x: number; y: number; w: number; h: number };
-}
-
-async function runContrastAudit(page: import("puppeteer-core").Page): Promise<ContrastEntry[]> {
+export async function runContrastAudit(
+  page: import("puppeteer-core").Page,
+): Promise<ContrastEntry[]> {
   const duration = await getCompositionDuration(page);
   if (duration <= 0) return [];
 
@@ -291,54 +311,41 @@ async function runContrastAudit(page: import("puppeteer-core").Page): Promise<Co
     });
 
     try {
-      // __contrastAuditPrepare() hides each candidate text element's own
-      // paint (color/fill → transparent, layout-neutral) so this screenshot
-      // captures the real pixels behind the glyphs — that's what
-      // __contrastAuditFinish samples directly instead of a proximity-based
-      // ring outside the text's bbox. See contrast-audit.browser.js for why:
-      // it's robust to rounded pills, cross-component panel edges,
-      // backdrop-filter blur, and partially-overlapping translucent
-      // decoration in ways a ring isn't.
-      //
-      // This call is the FIRST statement inside the try — not before it —
-      // so if prepare() itself throws partway through hiding elements, the
-      // finally below still runs and restores whatever it managed to hide.
-      const candidates = (await page.evaluate(() =>
-        typeof (window as unknown as Record<string, unknown>).__contrastAuditPrepare === "function"
-          ? (
-              (window as unknown as Record<string, unknown>).__contrastAuditPrepare as () => unknown
-            )()
-          : [],
-      )) as ContrastCandidate[];
-
-      const screenshot = (await page.screenshot({
+      // First inside the try: if it throws partway through hiding text, the finally still restores it.
+      const prepared = await page.evaluate(() => {
+        const prepare = Reflect.get(window, "__contrastAuditPrepare");
+        const values: unknown =
+          typeof prepare === "function" ? Reflect.apply(prepare, window, []) : [];
+        const restores: unknown = Reflect.get(window, "__contrastAuditRestores");
+        return (Array.isArray(values) ? values : []).map((value: unknown, index: number) => {
+          const restore: unknown = Array.isArray(restores) ? restores[index] : null;
+          const el = typeof restore === "object" && restore ? Reflect.get(restore, "el") : null;
+          const source =
+            el instanceof Element
+              ? el.closest("[data-composition-file]")?.getAttribute("data-composition-file")
+              : null;
+          return { value, sourceFile: source || "index.html" };
+        });
+      });
+      const candidates = prepared.flatMap(({ value, sourceFile }) => {
+        const candidate = parseContrastCandidate(value);
+        return candidate ? [{ candidate, sourceFile }] : [];
+      });
+      const screenshot = await page.screenshot({
         encoding: "base64",
         type: "png",
         omitBackground: true,
-      })) as string;
-      const entries = await page.evaluate(
-        (b64: string, time: number, cands: ContrastCandidate[]) =>
-          typeof (window as unknown as Record<string, unknown>).__contrastAuditFinish === "function"
-            ? ((window as unknown as Record<string, unknown>).__contrastAuditFinish as Function)(
-                b64,
-                time,
-                cands,
-              )
-            : [],
-        screenshot,
-        t,
-        candidates,
-      );
-      results.push(...(entries as ContrastEntry[]));
+      });
+      const pixels = framePixels(screenshot);
+      for (const { candidate, sourceFile } of candidates) {
+        const measured = measureContrast(candidate, pixels);
+        const { selector, text } = candidate;
+        if (measured) results.push({ time: t, selector, sourceFile, text, ...measured });
+      }
     } finally {
-      // If prepare(), the screenshot, or finish() above throws, this restores
-      // any still-hidden text paint so the NEXT sample in the loop doesn't
-      // audit a page with stale invisible elements. No-op after a normal
-      // finish() call.
       await page.evaluate(() => {
-        const restore = (window as unknown as Record<string, unknown>)
-          .__contrastAuditRestoreIfPending;
-        if (typeof restore === "function") (restore as () => void)();
+        const restore = Reflect.get(window, "__contrastAuditRestoreIfPending");
+        if (typeof restore === "function") Reflect.apply(restore, window, []);
       });
     }
   }
@@ -549,32 +556,55 @@ async function validateInBrowser(
   return { errors, warnings, contrast };
 }
 
-function printContrastFailures(failures: ContrastEntry[]) {
-  console.log();
-  console.log(`  ${c.warn("⚠")} WCAG AA contrast warnings (${failures.length}):`);
-  for (const cf of failures) {
-    const threshold = cf.large ? "3" : "4.5";
+/** A contrast failure graded the way `check` grades it: held across samples is an error, one moment is a warning. */
+type GradedContrastEntry = ContrastEntry & { severity: "error" | "warning" };
+
+export function gradeContrastFailures(contrast: readonly ContrastEntry[]): GradedContrastEntry[] {
+  const held = contrastFailureHeld(contrast, findingElementKey);
+  return contrast
+    .filter((entry) => !entry.wcagAA)
+    .map((entry) => ({ ...entry, severity: held(entry) ? "error" : "warning" }));
+}
+
+function printContrastFailures(failures: GradedContrastEntry[]) {
+  for (const severity of ["error", "warning"] as const) {
+    const shown = failures.filter((failure) => failure.severity === severity);
+    if (shown.length === 0) continue;
+    const paint = severity === "error" ? c.error : c.warn;
+    console.log();
     console.log(
-      `    ${c.warn("·")} ${cf.selector} ${c.dim(`"${cf.text}"`)} — ${c.warn(cf.ratio + ":1")} ${c.dim(`(need ${threshold}:1, t=${cf.time}s)`)}`,
+      `  ${paint(severity === "error" ? "✗" : "⚠")} WCAG AA contrast ${severity}s (${shown.length}):`,
     );
+    for (const cf of shown) {
+      const threshold = cf.large ? "3" : "4.5";
+      console.log(
+        `    ${paint("·")} ${terminalText(cf.selector)} ${c.dim(`"${terminalText(cf.text)}"`)} — ${paint(cf.ratio + ":1")} ${c.dim(`(need ${threshold}:1, t=${cf.time}s)`)}`,
+      );
+    }
   }
 }
+
+const contrastErrorCount = (failures: readonly GradedContrastEntry[]) =>
+  failures.filter((failure) => failure.severity === "error").length;
 
 function emitJsonReport(
   errors: ConsoleEntry[],
   warnings: ConsoleEntry[],
   contrast: ContrastEntry[] | undefined,
-  contrastFailures: ContrastEntry[],
+  contrastFailures: GradedContrastEntry[],
 ): void {
+  const contrastErrors = contrastErrorCount(contrastFailures);
   console.log(
     JSON.stringify(
       withMeta(
         {
-          ok: errors.length === 0,
+          ok: errors.length === 0 && contrastErrors === 0,
           errors,
           warnings,
           contrast,
           contrastFailures: contrastFailures.length,
+          contrastErrors,
+          contrastWarnings: contrastFailures.length - contrastErrors,
         },
         { deprecated: true },
       ),
@@ -591,17 +621,20 @@ function formatConsoleEntry(prefix: string, e: ConsoleEntry): string {
 function formatTotals(
   errors: ConsoleEntry[],
   warnings: ConsoleEntry[],
-  contrastFailures: ContrastEntry[],
+  contrastFailures: GradedContrastEntry[],
 ): string {
   const parts = [`${errors.length} error(s)`, `${warnings.length} warning(s)`];
-  if (contrastFailures.length > 0) parts.push(`${contrastFailures.length} contrast warning(s)`);
+  const contrastErrors = contrastErrorCount(contrastFailures);
+  const contrastWarnings = contrastFailures.length - contrastErrors;
+  if (contrastErrors > 0) parts.push(`${contrastErrors} contrast error(s)`);
+  if (contrastWarnings > 0) parts.push(`${contrastWarnings} contrast warning(s)`);
   return parts.join(", ");
 }
 
 function emitTextReport(
   errors: ConsoleEntry[],
   warnings: ConsoleEntry[],
-  contrastFailures: ContrastEntry[],
+  contrastFailures: GradedContrastEntry[],
   contrastPassed: ContrastEntry[],
 ): void {
   const hasIssues = errors.length > 0 || warnings.length > 0 || contrastFailures.length > 0;
@@ -621,7 +654,7 @@ function emitTextReport(
   console.log(`${c.accent("◇")}  ${formatTotals(errors, warnings, contrastFailures)}`);
 }
 
-function emitFailureReport(message: string, asJson: boolean): void {
+export function emitFailureReport(message: string, asJson: boolean): void {
   if (asJson) {
     console.log(
       JSON.stringify(
@@ -635,32 +668,38 @@ function emitFailureReport(message: string, asJson: boolean): void {
     );
     return;
   }
-  console.error(`${c.error("✗")} ${message}`);
+  const { summary, stepsWrittenByCli } = splitStepsWrittenByCli(message);
+  console.error(`${c.error("✗")} ${terminalText(summary)}`);
+  if (stepsWrittenByCli) console.error(`\n${stepsWrittenByCli}\n`);
 }
+
+export const examples: Example[] = [
+  ["The same check, and lint and layout with it (replaces validate)", "hyperframes check"],
+  ["Validate the current project", "hyperframes validate"],
+  ["Validate a specific project", "hyperframes validate ./my-project"],
+  ["Output as JSON", "hyperframes validate --json"],
+  ["Wait longer for scripts and media to settle", "hyperframes validate --timeout 5000"],
+];
 
 export default defineCommand({
   meta: {
     name: "validate",
-    description: `Load a composition in headless Chrome and report console errors (deprecated, use check)
-
-Examples:
-  hyperframes validate
-  hyperframes validate ./my-project
-  hyperframes validate --json
-  hyperframes validate --timeout 5000`,
+    description:
+      "Load a composition in headless Chrome and report console errors (deprecated, use check)",
   },
   args: {
     dir: { type: "positional", description: "Project directory", required: false },
     json: { type: "boolean", description: "Output as JSON", default: false },
     contrast: {
       type: "boolean",
-      description: "WCAG contrast audit (enabled by default)",
+      description:
+        "WCAG contrast audit (enabled by default). Text failing at two or more samples exits 1, as in check; --no-contrast skips it",
       default: true,
     },
     timeout: {
       type: "string",
       description:
-        "Ms to wait for scripts to settle and media to load (default: 3000). Also raises the " +
+        "Ms to wait for scripts to settle and media to load. Also raises the " +
         "page-navigation budget above its 10s floor when a slow external <script> needs longer.",
       default: "3000",
     },
@@ -673,7 +712,9 @@ Examples:
     const asJson = Boolean(args.json);
 
     if (!asJson) {
-      console.log(`${c.accent("◆")}  Validating ${c.accent(project.name)} in headless Chrome`);
+      console.log(
+        `${c.accent("◆")}  Validating ${c.accent(terminalText(project.name))} in headless Chrome`,
+      );
     }
 
     try {
@@ -689,18 +730,19 @@ Examples:
   },
 });
 
-function printValidationResult(
+export function printValidationResult(
   result: { errors: ConsoleEntry[]; warnings: ConsoleEntry[]; contrast?: ContrastEntry[] },
   asJson: boolean,
 ): number {
   const { errors, warnings, contrast } = result;
-  const contrastFailures = (contrast ?? []).filter((e) => !e.wcagAA);
+  const contrastFailures = gradeContrastFailures(contrast ?? []);
   const contrastPassed = (contrast ?? []).filter((e) => e.wcagAA);
 
   if (asJson) {
     emitJsonReport(errors, warnings, contrast, contrastFailures);
   } else {
-    emitTextReport(errors, warnings, contrastFailures, contrastPassed);
+    const shown = terminalTextDeep({ errors, warnings, contrastFailures, contrastPassed });
+    emitTextReport(shown.errors, shown.warnings, shown.contrastFailures, shown.contrastPassed);
   }
-  return errors.length > 0 ? 1 : 0;
+  return errors.length > 0 || contrastErrorCount(contrastFailures) > 0 ? 1 : 0;
 }

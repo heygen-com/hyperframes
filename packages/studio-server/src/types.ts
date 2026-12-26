@@ -1,6 +1,8 @@
 import type { CanvasResolution } from "@hyperframes/parsers";
 import type { RegistryItem } from "@hyperframes/core";
 import type { BundleOptions } from "@hyperframes/core/compiler";
+import type { HistoryHeldElsewhere } from "./history/heldElsewhere.js";
+import type { HistoryState } from "./history/heldHistory.js";
 import type { ProjectHistory } from "./history/projectHistory.js";
 
 /** Resolved info about a single project. */
@@ -97,6 +99,21 @@ export interface StudioSelectionResponse {
   updatedAt: string | null;
 }
 
+export type StudioRefusalWhy =
+  | "nul"
+  | "outside_project"
+  | "protected_path"
+  | "another_site"
+  | "cross_origin_write"
+  | "other";
+
+export interface StudioRefusal {
+  route: string;
+  why: StudioRefusalWhy;
+}
+
+type HostHistory = ProjectHistory | HistoryHeldElsewhere | null;
+
 /**
  * Adapter interface — injected by each consumer to handle host-specific behavior.
  * The shared API module calls these methods; each host (vite dev, CLI embedded)
@@ -113,7 +130,12 @@ export interface StudioApiAdapter {
    * Optional: the project's current history. A history refuses every call once its folder is replaced (a
    * deleted `.hyperframes`, a new project there), so keep them in `historyCache`, which reopens. Else routes 404.
    */
-  history?: (project: ResolvedProject) => Promise<ProjectHistory | null> | ProjectHistory | null;
+  history?: (project: ResolvedProject) => Promise<HostHistory> | HostHistory;
+
+  beginWrite?: (kind: "write" | "claim") => Promise<() => void>;
+
+  /** Optional: whether the history is held by another app, free or open, found without opening it. Else routes use `history`. */
+  historyState?: (project: ResolvedProject) => Promise<HistoryState | null> | HistoryState | null;
 
   /** Bundle a project directory into a single HTML string, forwarding `options` over the host's own. */
   bundle(
@@ -126,6 +148,8 @@ export interface StudioApiAdapter {
   invalidateProjectSignature?: (projectDir: string) => void;
 
   loadSharp?: () => Promise<typeof import("sharp").default>;
+
+  outsideAssetsAllowed?: (projectDir: string) => boolean | Promise<boolean>;
 
   /** Lint a single HTML string. */
   lint(
@@ -145,6 +169,9 @@ export interface StudioApiAdapter {
 
   /** URL to the hyperframe runtime JS (injected into preview HTML). */
   runtimeUrl: string;
+
+  /** Hears each 403 as the endpoint's route pattern and the server's reason code (`other` if none); never a path. */
+  onRefusal?: (refusal: StudioRefusal) => void;
 
   gsapLocalRoot?: `/${string}`;
 
@@ -199,7 +226,7 @@ export interface StudioApiAdapter {
     pageMotionBlur?: "off";
     /**
      * Optional output resolution preset. See `resolveDeviceScaleFactor` in
-     * the producer for the integer-scale + aspect + HDR constraints.
+     * the producer for the aspect + HDR constraints.
      */
     outputResolution?: CanvasResolution;
     /** Entry file relative to projectDir (e.g. "compositions/intro.html"). Defaults to index.html. */
@@ -210,6 +237,7 @@ export interface StudioApiAdapter {
      * the same channel `hyperframes render --variables` uses.
      */
     variables?: Record<string, unknown>;
+    range?: import("./helpers/renderRange.js").RenderRange;
     useGpu?: boolean;
     /**
      * Telemetry id of the browser user who triggered the render. Lets the

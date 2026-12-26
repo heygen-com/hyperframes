@@ -41,11 +41,14 @@ export interface TimelineLike {
 }
 
 export interface ClipManifestClip extends RuntimeTimelineClipIdentity {
+  text?: unknown;
   zIndex?: number;
   stackingContextId?: string | null;
   compositionAncestors?: string[];
   playbackStart?: number;
   playbackRate?: number;
+  transitionLabel?: string;
+  timelineDuration?: number | null;
 }
 
 export interface ClipManifest {
@@ -61,6 +64,8 @@ export interface ClipManifest {
   compositionHeight?: number;
 }
 
+export type OffScreenCopies = boolean | "due";
+
 export type IframeWindow = Window & {
   __HF_MEDIA_SOURCE_FACTS__?: Record<string, PreviewSourceFacts>;
   __player?: RuntimePlaybackAdapter;
@@ -68,13 +73,11 @@ export type IframeWindow = Window & {
   __timeline?: TimelineLike;
   __timelines?: Record<string, TimelineLike>;
   __clipManifest?: ClipManifest;
-  __hfWaitForSeekCompletion?: () => Promise<void>;
+  __hfWaitForSeekCompletion?: (options?: { offScreenCopies?: OffScreenCopies }) => Promise<void>;
   /** Declared runtime-side in core's window.d.ts, which this package cannot see.
    *  Every member stays optional and is optional-called, so a runtime that
    *  predates the hook degrades to a no-op instead of throwing. */
   __hf?: {
-    leasePausedMedia?: (el: HTMLMediaElement) => void;
-    releasePausedMedia?: (el: HTMLMediaElement) => void;
     setPausedVideoFrameProvider?: (provider: PausedVideoFrameProvider | null) => void;
     setLoopStart?: (seconds: number | null) => void;
   };

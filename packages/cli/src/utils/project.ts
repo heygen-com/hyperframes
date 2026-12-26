@@ -1,8 +1,11 @@
 import { failCommand } from "./commandResult.js";
 import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { errorBox } from "../ui/format.js";
 import { trackCommandFailure } from "../telemetry/events.js";
+import { pathArg } from "./shellArg.js";
 
 export interface ProjectDir {
   dir: string;
@@ -12,6 +15,8 @@ export interface ProjectDir {
 
 export interface ResolveProjectOptions {
   requireIndex?: boolean;
+  allowEmptyIndex?: boolean;
+  entry?: string;
   searchParents?: boolean;
 }
 
@@ -67,8 +72,35 @@ export function resolveProjectOrThrow(
       "Run npx hyperframes init to create a new composition.",
     );
   }
+  const readsIndex =
+    options.entry === undefined
+      ? options.requireIndex !== false
+      : resolve(dir, options.entry) === indexPath;
+  if (readsIndex && !options.allowEmptyIndex && isEmptyFile(indexPath)) {
+    throw new InvalidProjectError(
+      "index.html is empty: " + indexPath,
+      "There is no composition in it to read.",
+      emptyIndexHint(dir),
+    );
+  }
 
   return { dir, name, indexPath };
+}
+
+function emptyIndexHint(dir: string): string {
+  const shown = pathArg(dir);
+  const at = dir === process.cwd() || shown === null ? "" : ` --dir ${shown}`;
+  const from = shown === null ? "from the project folder, " : "";
+  return (
+    "Write the composition into it. If this project has a recorded history, " +
+    `${from}npx hyperframes history${at} lists the change that emptied it, and ` +
+    `npx hyperframes history undo <its id>${at} takes it back.`
+  );
+}
+
+function isEmptyFile(path: string): boolean {
+  const read = readProjectFile(path);
+  return read.kind === "file" && read.text.trim() === "";
 }
 
 export function resolveProject(
@@ -100,13 +132,24 @@ function projectHolding(file: string): string {
   }
 }
 
+export function projectRootForFile(file: string, home: string = homedir()): string {
+  const own = dirname(file);
+  for (let dir = own; dir !== home || dir === own; dir = dirname(dir)) {
+    if (existsSync(join(dir, "index.html")) || existsSync(join(dir, "hyperframes.json"))) {
+      return dir;
+    }
+    if (dir === home || existsSync(join(dir, ".git")) || dirname(dir) === dir) break;
+  }
+  return own;
+}
+
 export function resolveLintTarget(arg: string | undefined): LintTarget {
   const file = arg === undefined ? undefined : resolve(arg);
   if (file === undefined || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
     return { project: resolveProject(arg) };
   }
-  const dir = projectHolding(file);
-  const project = resolveProject(dir, { requireIndex: false });
+  const dir = projectRootForFile(file);
+  const project = resolveProject(dir, { requireIndex: file === join(dir, "index.html") });
   return file === project.indexPath ? { project } : { project, entryFile: file };
 }
 

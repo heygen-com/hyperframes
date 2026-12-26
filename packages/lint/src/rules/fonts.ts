@@ -33,6 +33,7 @@ const GENERIC_FAMILIES = new Set([
   "initial",
   "unset",
   "revert",
+  "revert-layer",
 ]);
 
 function parseFontCss(style: { content: string }): postcss.Root | null {
@@ -75,7 +76,8 @@ function declaredFontFamilies(
 function normalizeUsedFontName(part: string): string | null {
   const name = part
     .trim()
-    .replace(/\s*!important\s*$/i, "")
+    .replace(/!important$/i, "")
+    .trim()
     .replace(/^['"]|['"]$/g, "")
     .trim()
     .toLowerCase();

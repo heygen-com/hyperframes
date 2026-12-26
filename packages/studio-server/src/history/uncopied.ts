@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import type { HistoryLog } from "./historyLog.js";
+import { standingFiles, type HistoryLog } from "./historyLog.js";
 
 const MEDIA_EXTENSIONS = new Set([
   ".mp4",
@@ -27,7 +27,7 @@ export const isUncopiedMedia = (path: string): boolean =>
 export const isUncopied = (path: string, size: number): boolean =>
   size > COPY_NOTHING_ABOVE_BYTES || isUncopiedMedia(path);
 
-/** Hashes whose every reference in the log is a file that is no longer copied: their old blobs can go. */
+/** Hashes only files that are no longer copied refer to, and that the folder still holds: their old blobs can go. */
 export function uncopiedOnlyHashes(log: HistoryLog, sizeOf: (hash: string) => number): string[] {
   const copied = new Set<string>();
   const uncopied = new Set<string>();
@@ -40,5 +40,6 @@ export function uncopiedOnlyHashes(log: HistoryLog, sizeOf: (hash: string) => nu
       note(file.path, file.before);
       note(file.path, file.after);
     }
-  return [...uncopied].filter((hash) => !copied.has(hash));
+  const inFolder = new Set(standingFiles(log).values());
+  return [...uncopied].filter((hash) => !copied.has(hash) && inFolder.has(hash));
 }

@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { HistoryListItem, HistoryResult } from "@hyperframes/studio-server";
-import { studioFileContentVersion, studioWriteHeaders } from "../utils/studioFileVersion";
+import type { HistoryListItem, HistoryResult, HistoryWho } from "@hyperframes/studio-server";
+import { writerDisplayName } from "../utils/writerName";
+import {
+  studioFileContentVersion,
+  studioFileRevision,
+  studioWriteHeaders,
+} from "../utils/studioFileVersion";
 import type { RestoreFiles } from "../utils/gsapUndoRestore";
 import { studioApiFetch } from "../utils/studioApiFetch";
-import { setStudioPendingEditClaimClock } from "../utils/studioPendingEdits";
+import {
+  setStudioPendingEditClaimClock,
+  setStudioPendingEditsSettled,
+} from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { generateId } from "../utils/generateId";
+import { trackStudioEvent } from "../utils/studioTelemetry";
 
 interface ApplyCallbacks {
   readFile: (path: string) => Promise<string>;
@@ -19,13 +28,15 @@ export interface UsePersistentEditHistoryOptions {
 
 interface ApplyResult {
   ok: boolean;
-  /** content-mismatch: `paths` changed after the step's entry. failed: `message` says why. */
-  reason?: "empty" | "content-mismatch" | "failed";
+  /** content-mismatch: `paths` changed after the step's entry, by `writer` when one named writer did. */
+  reason?: "empty" | "content-mismatch" | "failed" | "held-elsewhere";
   message?: string;
+  writer?: string | null;
   label?: string;
   paths?: string[];
   undoes?: string;
   files?: RestoreFiles;
+  revision?: number;
 }
 
 interface NextStep {
@@ -41,6 +52,10 @@ interface HistoryView {
   forward: NextStep | null;
 }
 
+/** What the history is, read without opening it: another app has it, it is free but not yet open, or open here. */
+type HistoryState = ({ state: "free" | "open" } & HistoryView) | { state: "held" };
+
+const APP_KEEPS_NO_HISTORY = 404;
 const EMPTY: HistoryView = { entries: [], back: null, forward: null };
 /** ponytail: the newest entries' content is kept; older ones step through the server only. */
 const OWN_ENTRIES_KEPT = 100;
@@ -118,13 +133,50 @@ function createOwnHistory() {
   };
 }
 const DEFAULT_COALESCE_MS = 300;
+const HELD_RECHECK_MS = 3_000;
+
+const saysHeldElsewhere = (reply: unknown) =>
+  typeof reply === "object" &&
+  reply !== null &&
+  "heldElsewhere" in reply &&
+  reply.heldElsewhere === true;
+
+const viewOf = ({ entries, back, forward }: HistoryView): HistoryView => ({
+  entries,
+  back,
+  forward,
+});
+const sameView = (a: HistoryView, b: HistoryView) => JSON.stringify(a) === JSON.stringify(b);
+
+const isHistoryState = (reply: unknown): reply is HistoryState =>
+  typeof reply === "object" &&
+  reply !== null &&
+  "state" in reply &&
+  (reply.state === "held" || reply.state === "free" || reply.state === "open");
 
 function historyUrl(projectId: string, path = ""): string {
   return `/api/projects/${encodeURIComponent(projectId)}/history${path}`;
 }
 
-async function cantUndo(paths: string[] | undefined): Promise<ApplyResult> {
-  return { ok: false, reason: "content-mismatch", paths: paths ?? [] };
+function refusedStep(
+  posted: { status: number; error: string; heldElsewhere: boolean },
+  direction: "undo" | "redo",
+): ApplyResult {
+  if (posted.heldElsewhere) {
+    trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
+    return { ok: false, reason: "held-elsewhere", message: posted.error };
+  }
+  if (posted.status === APP_KEEPS_NO_HISTORY) return { ok: false, reason: "empty" };
+  return { ok: false, reason: "failed", message: posted.error };
+}
+
+async function cantUndo(
+  paths: string[] | undefined,
+  writers: HistoryWho[] = [],
+): Promise<ApplyResult> {
+  const named = writers.filter((who) => who.kind !== "outside");
+  const writer = writers.length === 1 && named[0] ? writerDisplayName(named[0]) : null;
+  return { ok: false, reason: "content-mismatch", paths: paths ?? [], writer };
 }
 
 function unionPaths(...lists: Array<readonly string[] | undefined>): string[] {
@@ -135,18 +187,36 @@ async function post(
   url: string,
   body: object,
   headers: Record<string, string> = {},
-): Promise<{ ok: true; body: unknown } | { ok: false; status: number; error: string }> {
+): Promise<
+  { ok: true; body: unknown } | { ok: false; status: number; error: string; heldElsewhere: boolean }
+> {
   const response = await studioApiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   }).catch(() => null);
-  if (!response) return { ok: false, status: 0, error: "Studio could not reach its server." };
+  if (!response)
+    return {
+      ok: false,
+      status: 0,
+      error: "Studio could not reach its server.",
+      heldElsewhere: false,
+    };
   const reply = (await response.json().catch(() => null)) as { error?: string } | null;
   if (response.ok && reply) return { ok: true, body: reply };
   if (response.ok)
-    return { ok: false, status: response.status, error: "The history's reply was unreadable." };
-  return { ok: false, status: response.status, error: reply?.error ?? `HTTP ${response.status}` };
+    return {
+      ok: false,
+      status: response.status,
+      error: "The history's reply was unreadable.",
+      heldElsewhere: false,
+    };
+  return {
+    ok: false,
+    status: response.status,
+    error: reply?.error ?? `HTTP ${response.status}`,
+    heldElsewhere: saysHeldElsewhere(reply),
+  };
 }
 
 /** The entry id a claim took, or null; a failed one is logged (its write lands as an outside change; 404: none). */
@@ -201,65 +271,145 @@ function redoneAt(view: HistoryView): number | null {
   return view.entries.find((entry) => entry.id === undo?.undoes)?.endedAt ?? null;
 }
 
+function closeHeldClaimWithAClaimOfNothing(
+  projectId: string,
+  heldClaimRef: { current: { paths: string[]; at: number } | null },
+  refresh: () => Promise<unknown>,
+): Promise<void> {
+  if (!heldClaimRef.current) return Promise.resolve();
+  heldClaimRef.current = null;
+  return post(historyUrl(projectId, "/claim"), { label: "Edited in Studio", paths: [] }).then(
+    (reply) => {
+      if (reply.ok) void refresh();
+    },
+  );
+}
+
 /** Studio's undo over the server's project history: an edit claims what it wrote; Cmd+Z steps the person's. */
+// fallow-ignore-next-line complexity
 export function usePersistentEditHistory({ projectId }: UsePersistentEditHistoryOptions) {
   const [view, setView] = useState<HistoryView>(EMPTY);
   const [loaded, setLoaded] = useState(false);
+  const [heldElsewhere, setHeldElsewhere] = useState(false);
+  const [unopened, setUnopened] = useState(false);
   // A coalescing claim the server just took, until `refresh()` brings its entry into `view`.
   const heldClaimRef = useRef<{ paths: string[]; at: number } | null>(null);
+  const claimsAfterTheClose = useRef<Promise<void>>(Promise.resolve());
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
   const [own] = useState(createOwnHistory);
   const [pageKeyScope] = useState(generateId);
   const claimKey = useCallback((key: string) => `${pageKeyScope}:${key}`, [pageKeyScope]);
 
-  const refresh = useCallback(async () => {
-    if (!projectId) return;
+  const latestRead = useRef(0);
+
+  const readIsStale = useCallback(
+    (read: number) => projectIdRef.current !== projectId || latestRead.current !== read,
+    [projectId],
+  );
+
+  const refresh = useCallback(async (): Promise<HistoryState["state"] | null> => {
+    if (!projectId) return null;
+    const read = ++latestRead.current;
     const seen = own.changes();
-    const response = await studioApiFetch(historyUrl(projectId)).catch(() => null);
-    const next = response?.ok
-      ? ((await response.json().catch(() => null)) as HistoryView | null)
-      : EMPTY;
-    if (projectIdRef.current !== projectId) return;
-    if (!next) return console.error("The history's reply was unreadable.");
-    setView(next);
-    own.offered(seen, next);
-  }, [projectId, own]);
+    const response = await studioApiFetch(historyUrl(projectId, "/state")).catch(() => null);
+    const reply: unknown = await response?.json().catch(() => null);
+    if (readIsStale(read) || !response) return null;
+    if (response.status === APP_KEEPS_NO_HISTORY) {
+      setHeldElsewhere(false);
+      setUnopened(false);
+      setView(EMPTY);
+      own.offered(seen, EMPTY);
+      return null;
+    }
+    if (!response.ok || !isHistoryState(reply)) {
+      console.error("The history's reply was unreadable.");
+      return null;
+    }
+    setHeldElsewhere(reply.state === "held");
+    setUnopened(reply.state === "free");
+    const next = reply.state === "held" ? EMPTY : viewOf(reply);
+    setView((shown) => (sameView(shown, next) ? shown : next));
+    if (reply.state !== "free") own.offered(seen, next);
+    return reply.state;
+  }, [projectId, own, readIsStale]);
 
   useEffect(() => {
     setView(EMPTY);
     setLoaded(false);
+    setHeldElsewhere(false);
+    setUnopened(false);
     heldClaimRef.current = null;
     own.clear();
-    void refresh().finally(() => setLoaded(true));
-  }, [refresh, own]);
+    const opening = projectId;
+    const load = async () => {
+      if ((await refresh()) !== "free" || !opening) return;
+      await studioApiFetch(historyUrl(opening)).catch(() => null);
+      await refresh();
+    };
+    void load().finally(() => setLoaded(true));
+  }, [refresh, own, projectId]);
+
+  useEffect(() => {
+    const onAway = () => {
+      latestRead.current += 1;
+      setView(EMPTY);
+      setHeldElsewhere(true);
+      void refresh();
+    };
+    addEventListener("history-away", onAway);
+    return () => removeEventListener("history-away", onAway);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!heldElsewhere && !unopened) return;
+    const recheck = () => {
+      if (!document.hidden) void refresh();
+    };
+    const timer = setInterval(recheck, HELD_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [heldElsewhere, unopened, refresh]);
 
   useEffect(() => {
     setStudioPendingEditClaimClock(own.claimCount);
     return () => setStudioPendingEditClaimClock(null);
   }, [own]);
 
+  useEffect(() => {
+    if (!projectId) return;
+    setStudioPendingEditsSettled(() => {
+      claimsAfterTheClose.current = closeHeldClaimWithAClaimOfNothing(
+        projectId,
+        heldClaimRef,
+        refresh,
+      );
+    });
+    return () => setStudioPendingEditsSettled(null);
+  }, [projectId, refresh]);
+
   const recordEdit = useCallback(
-    async ({ label, coalesceKey, coalesceMs, files, targets, created = [] }: RecordEditInput) => {
+    async ({ files, created = [], ...edit }: RecordEditInput) => {
       if (!projectId) return;
       const paths = [...Object.keys(files), ...created];
       own.overtake();
+      await claimsAfterTheClose.current;
       const reply = await post(historyUrl(projectId, "/claim"), {
-        label,
+        label: edit.label,
         paths,
-        ...(targets?.length && { targets }),
+        editIds: edit.editIds,
+        ...(edit.targets?.length && { targets: edit.targets }),
         overwrote: await overwroteVersions(files),
-        ...(coalesceKey && {
-          coalesceKey: claimKey(coalesceKey),
-          idleMs: coalesceMs ?? DEFAULT_COALESCE_MS,
+        ...(edit.coalesceKey && {
+          coalesceKey: claimKey(edit.coalesceKey),
+          idleMs: edit.coalesceMs ?? DEFAULT_COALESCE_MS,
         }),
       });
-      const claimed = claimHeld(reply, label);
+      const claimed = claimHeld(reply, edit.label);
       if (claimed) {
         own.remember(claimed, files);
         own.noteClaim(claimed);
       }
-      heldClaimRef.current = claimed && coalesceKey ? { paths, at: Date.now() } : null;
+      heldClaimRef.current = claimed && edit.coalesceKey ? { paths, at: Date.now() } : null;
       await refresh();
     },
     [projectId, refresh, own, claimKey],
@@ -279,26 +429,30 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
       own.overtake();
       const attempt = async (target: string | null): Promise<ApplyResult> => {
         const previous = await readAll(paths, callbacks.readFile);
-        const posted = await post(
+        const pending = post(
           historyUrl(projectId, target ? "/undo" : "/step"),
           target ? { entryId: target } : { direction: direction === "undo" ? "back" : "forward" },
           studioWriteHeaders(),
         );
+        const revision = studioFileRevision();
+        const posted = await pending;
         heldClaimRef.current = null;
         void refresh();
-        // 404: this app keeps no history, so there is nothing to step.
-        if (!posted.ok && posted.status === 404) return { ok: false, reason: "empty" };
-        if (!posted.ok) return { ok: false, reason: "failed", message: posted.error };
-        const reply = posted.body as HistoryResult;
-        if (!reply.ok) {
-          const { files } = reply.conflict;
-          return { ok: false, reason: "content-mismatch", paths: files };
+        if (!posted.ok) {
+          if (posted.heldElsewhere && projectIdRef.current === projectId) {
+            setHeldElsewhere(true);
+            setView(EMPTY);
+          }
+          return refusedStep(posted, direction);
         }
+        const reply = posted.body as HistoryResult;
+        if (!reply.ok) return cantUndo(reply.conflict.files, reply.conflict.writers);
         if (!reply.entry) return { ok: false, reason: "empty" };
         own.stepped(reply.entry);
         const changed = reply.entry.files.map((file) => file.path);
         return {
           ok: true,
+          revision,
           label: reply.entry.label,
           undoes: reply.entry.undoes,
           paths: changed,
@@ -339,8 +493,8 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     loaded,
     canUndo: Boolean(view.back),
     canRedo: Boolean(view.forward),
-    undoLabel: view.back?.label,
-    redoLabel: view.forward?.label,
+    undoLabel: unopened ? undefined : view.back?.label,
+    redoLabel: unopened ? undefined : view.forward?.label,
     undoPaths: view.back?.paths ?? [],
     redoPaths: view.forward?.paths ?? [],
     state,

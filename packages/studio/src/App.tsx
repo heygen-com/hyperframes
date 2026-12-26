@@ -18,9 +18,8 @@ import { usePanelLayout } from "./hooks/usePanelLayout";
 import { useFileManager } from "./hooks/useFileManager";
 import { usePreviewPersistence } from "./hooks/usePreviewPersistence";
 import { usePreviewDocumentVersion } from "./hooks/usePreviewDocumentVersion";
-import { useTimelineEditing } from "./hooks/useTimelineEditing";
+import { useTimelineEditing, type ApplyMarqueeSelection } from "./hooks/useTimelineEditing";
 import { useTimelineMoveEditsHandler } from "./hooks/timelineMoveAdapter";
-import type { TimelineZIndexReorderCommit } from "./hooks/useTimelineEditingTypes";
 import type { BlockPreviewInfo } from "./components/sidebar/BlocksTab";
 import { useDomEditSession } from "./hooks/useDomEditSession";
 import { useSdkSelectionSync } from "./hooks/useSdkSelectionSync";
@@ -46,6 +45,7 @@ import {
   useInspectorState,
 } from "./hooks/useStudioContextValue";
 import type { DomEditSelection } from "./components/editor/domEditing";
+import { exportOnceSaved } from "./components/renders/exportOnceSaved";
 import { StudioHeader } from "./components/StudioHeader";
 import { useGestureCommit } from "./hooks/useGestureCommit";
 import { useGestureTrailOverlay } from "./hooks/useGestureTrailOverlay";
@@ -86,7 +86,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const captionEditMode = useCaptionStore((s) => s.isEditMode);
   const captionHasSelection = useCaptionStore((s) => s.selectedSegmentIds.size > 0);
-  const captionSync = useCaptionSync(projectId);
   const timelineElements = usePlayerStore((s) => s.elements);
   const setSelectedTimelineElementId = usePlayerStore((s) => s.setSelectedElementId);
   const setTimelineSelectionSet = usePlayerStore((s) => s.setSelectedElementIds);
@@ -96,13 +95,12 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     timelineDuration,
     timelineElements,
   );
-  const { toasts, showToast, dismissToast } = useToast();
+  const { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying } = useToast();
   const panelLayout = usePanelLayout({
     rightCollapsed: initialUrlStateRef.current.rightCollapsed,
     rightPanelTab: initialUrlStateRef.current.rightPanelTab,
   });
   const editHistory = useStableHandlers(usePersistentEditHistory({ projectId }), projectId);
-  const handleDomZIndexReorderCommitRef = useRef<TimelineZIndexReorderCommit | null>(null);
   const pendingTimelineEditPathRef = useRef(new Set<string>());
   const isGestureRecordingRef = useRef(false);
   const setRefreshKey = useCallback((next: SetStateAction<number>) => {
@@ -117,6 +115,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     setRefreshKey,
   });
   const fileManager = useStableHandlers(fileManagerResult, projectId);
+  const captionSync = useCaptionSync(fileManager);
   const masterCompPath = useMemo(
     () => resolveMasterCompositionPath(fileManager.compositions),
     [fileManager.compositions],
@@ -125,7 +124,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     useActiveComposition({
       projectId,
       initialUrlStateRef,
-      fileTree: fileManager.fileTree,
+      compositions: fileManager.compositions,
       fileTreeLoaded: fileManager.fileTreeLoaded,
       masterCompPath,
       setEditingFile: fileManager.setEditingFile,
@@ -164,6 +163,8 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
   });
   const invalidateGsapCacheRef = useRef<() => void>(() => {});
   const invalidateGsapCache = useCallback(() => invalidateGsapCacheRef.current(), []);
+  const canvasSelectionsRef = useRef<readonly DomEditSelection[]>([]);
+  const applyMarqueeSelectionRef = useRef<ApplyMarqueeSelection>(() => {});
   const timelineEditing = useTimelineEditing({
     projectId,
     activeCompPath,
@@ -174,6 +175,8 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     recordEdit: editHistory.recordEdit,
     reloadPreview,
     previewIframeRef,
+    canvasSelectionsRef,
+    applyMarqueeSelectionRef,
     pendingTimelineEditPathRef,
     uploadProjectFiles: fileManager.uploadProjectFiles,
     isRecordingRef: isGestureRecordingRef,
@@ -181,7 +184,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     publishSdkSession: sdkHandle.publish,
     forceReloadSdkSession: sdkHandle.forceReload,
     invalidateGsapCache,
-    handleDomZIndexReorderCommitRef,
   });
   const handleTimelineElementsMove = useTimelineMoveEditsHandler(
     timelineEditing.handleTimelineGroupMove,
@@ -225,7 +227,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     () => ({ ...panelLayout, setRightPanelTab }),
     [panelLayout, setRightPanelTab],
   );
-
   const clearDomSelectionRef = useRef<() => void>(() => {});
   const domEditSelectionBridgeRef = useRef<DomEditSelection | null>(null);
   type DomEditDelete = (s: DomEditSelection, o?: { expandGroup?: boolean }) => Promise<void>;
@@ -244,7 +245,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     handleTimelineElementsDelete: timelineEditing.handleTimelineElementsDelete,
     handleDomEditElementDelete: domEditDeleteBridge,
     previewIframeRef,
-    waitForPendingDomEditSaves: previewPersistence.waitForPendingDomEditSaves,
   });
   const appHotkeys = useAppHotkeys({
     projectId,
@@ -260,6 +260,8 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     readProjectFile: fileManager.readProjectFile,
     writeProjectFile: fileManager.writeProjectFile,
     showToast,
+    replaceToast,
+    dismissToastsSaying,
     syncHistoryPreviewAfterApply: previewPersistence.syncHistoryPreviewAfterApply,
     showHistoryRestoreNow: previewPersistence.showHistoryRestoreNow,
     settlePendingEdits: previewPersistence.settlePendingEdits,
@@ -322,9 +324,13 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
   });
   const domEditSession = useStableHandlers(domEditSessionResult, projectId);
   domEditSelectionBridgeRef.current = domEditSession.domEditSelection;
-  const { handleDomZIndexReorderCommit: zCommit, handleDomEditElementDelete: del } = domEditSession;
-  handleDomZIndexReorderCommitRef.current = trackedStudioEdit(zCommit);
+  canvasSelectionsRef.current = [
+    ...(domEditSession.domEditSelection ? [domEditSession.domEditSelection] : []),
+    ...domEditSession.domEditGroupSelections,
+  ];
+  const { handleDomEditElementDelete: del } = domEditSession;
   clearDomSelectionRef.current = domEditSession.clearDomSelection;
+  applyMarqueeSelectionRef.current = domEditSession.applyMarqueeSelection;
   handleDomEditElementDeleteRef.current = trackedStudioEdit(del);
   resetKeyframesRef.current = domEditSession.handleResetSelectedElementKeyframes;
   invalidateGsapCacheRef.current = domEditSession.invalidateGsapCache;
@@ -398,9 +404,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
       domEditSession.domEditSelection,
       gestureState === "recording",
     );
-  // The dock has no separate "railed by window width" state (it shrinks
-  // panels, never auto-hides the group), so rightCollapsed is already the
-  // value that decides whether the panel is actually showing.
+  // The dock never auto-hides panels, so rightCollapsed alone decides whether the panel shows.
   const inspectorButtonActive = !panelLayout.rightCollapsed && inspectorPanelActive;
   useStudioUrlState({
     projectId,
@@ -456,10 +460,10 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     [toolbarSession, timelineEditing.handleTimelineElementSplit],
   );
   const handleExport = useCallback(() => {
-    void previewPersistence
-      .waitForPendingDomEditSaves()
-      .then(() => renderQueue.startRender(undefined));
-  }, [previewPersistence, renderQueue]);
+    void exportOnceSaved(previewPersistence.waitForPendingDomEditSaves, showToast, () =>
+      renderQueue.startRender(undefined),
+    );
+  }, [previewPersistence, renderQueue, showToast]);
   const clearConsoleErrors = useCallback(() => setConsoleErrors(null), [setConsoleErrors]);
   const panels = useStudioSidePanels(
     {

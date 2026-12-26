@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { HTML_BOOLEAN_ATTRIBUTES, type PatchOperation } from "../utils/sourcePatcher";
 import {
   findElementForSelection,
@@ -11,9 +12,11 @@ import {
   reportDomEditPersistFailure,
 } from "./domEditPersistFailure";
 import { bumpDomEditCommitMapVersion, runDomEditCommit } from "./domEditCommitRunner";
-import { syncStoredAutomationFromPreview } from "../player/lib/automationStoreSync";
+import { syncStoredAutomationFromFrame } from "../player/lib/automationStoreSync";
 import { HF_AUDIO_GROUP_ATTR, HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { invalidateGroupInfoCache } from "../player/lib/timelineGroupInfo";
+import { editSealedSelection } from "../components/editor/previewSelection";
+import { afterSealedDraw, type PreviewElementEdit } from "../player/lib/previewElements";
 
 // ── Types ──
 
@@ -150,6 +153,7 @@ export function useDomEditAttributeCommits({
 
   const commitDataAttribute = useCallback(
     async (attr: string, value: string | null, options: DataAttributeCommitOptions) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       if (!domEditSelection) return;
       const iframe = previewIframeRef.current;
       const fullAttr = resolveFullAttrName(attr, true);
@@ -161,6 +165,7 @@ export function useDomEditAttributeCommits({
       const op: PatchOperation = { type: "attribute", property: attr, value };
       let editedElement: HTMLElement | null = null;
       let previousValue: string | null = null;
+      let sealedEdit: PreviewElementEdit | null = null;
 
       await runDomEditCommit({
         capture: () => {
@@ -175,20 +180,27 @@ export function useDomEditAttributeCommits({
           previousValue = captured.previousValue;
         },
         apply: () => {
-          if (!editedElement) return;
           const nextValue = value === null || value === "" ? null : value;
+          if (!editedElement) {
+            const attributes: Array<[string, string | null]> = [[fullAttr, nextValue]];
+            sealedEdit = editSealedSelection(iframe, domEditSelection, { attributes });
+            return;
+          }
           setOrRemovePreviewAttribute(editedElement, fullAttr, nextValue);
         },
         persist: options.previewOnly
           ? async () => {}
           : () =>
-              persistDomEditOperations(domEditSelection, [op], {
-                label: options.label,
-                coalesceKey: commitKey,
-                skipRefresh: options.skipRefresh,
-              }),
+              afterSealedDraw(sealedEdit, (drawn) =>
+                persist(domEditSelection, [op], {
+                  label: options.label,
+                  coalesceKey: commitKey,
+                  skipRefresh: options.skipRefresh && drawn,
+                }),
+              ),
         shouldRevert: () => isLatestCommit(),
         revert: () => {
+          sealedEdit?.restore();
           if (!editedElement) return;
           setOrRemovePreviewAttribute(editedElement, fullAttr, previousValue);
         },
@@ -205,7 +217,7 @@ export function useDomEditAttributeCommits({
           // the audio while the lane went on drawing what it had, until a reload.
           // One sink here rather than a sync in each writer, because three of them
           // shipped without one.
-          syncStoredAutomationFromPreview(previewIframeRef.current?.contentDocument ?? null);
+          syncStoredAutomationFromFrame(previewIframeRef.current);
         },
         onSettled: options.onSettled,
         onFinally: isLatestCommit.release,
@@ -242,6 +254,7 @@ export function useDomEditAttributeCommits({
         syncAutomation?: boolean;
       },
     ): Promise<boolean> => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       const iframe = previewIframeRef.current;
       const entries = ops.map((op) => ({
         fullAttr: previewAttributeName(op),
@@ -256,6 +269,7 @@ export function useDomEditAttributeCommits({
         commitKey,
       );
       let captured: CapturedMultiAttributeElement | null = null;
+      let sealedEdit: PreviewElementEdit | null = null;
       let landed = false;
 
       await runDomEditCommit({
@@ -268,21 +282,31 @@ export function useDomEditAttributeCommits({
           );
         },
         apply: () => {
-          if (!captured) return;
+          if (!captured) {
+            const attributes = entries.map(({ fullAttr, value }): [string, string | null] => [
+              fullAttr,
+              value,
+            ]);
+            sealedEdit = editSealedSelection(iframe, selection, { attributes });
+            return;
+          }
           for (const entry of entries) {
             setOrRemovePreviewAttribute(captured.element, entry.fullAttr, entry.value);
           }
         },
         persist: () =>
-          persistDomEditOperations(selection, ops, {
-            label: options.label,
-            coalesceKey: commitKey,
-            skipRefresh: options.skipRefresh,
-            prepareContent: options.prepareContent,
-          }),
+          afterSealedDraw(sealedEdit, (drawn) =>
+            persist(selection, ops, {
+              label: options.label,
+              coalesceKey: commitKey,
+              skipRefresh: options.skipRefresh && drawn,
+              prepareContent: options.prepareContent,
+            }),
+          ),
         shouldRevert: (error) =>
           isLatestCommit() && !(error instanceof DomEditPersistPreparedWriteError),
         revert: () => {
+          sealedEdit?.restore();
           if (!captured) return;
           for (const entry of entries) {
             setOrRemovePreviewAttribute(
@@ -297,7 +321,7 @@ export function useDomEditAttributeCommits({
         resync: () => {
           refreshDomEditSelectionFromPreview(selection);
           if (options.syncAutomation) {
-            syncStoredAutomationFromPreview(previewIframeRef.current?.contentDocument ?? null);
+            syncStoredAutomationFromFrame(previewIframeRef.current);
           }
         },
         onSettled: (ok) => {
@@ -390,12 +414,13 @@ export function useDomEditAttributeCommits({
    * edit computes from a pre-edit value and appears to do nothing.
    */
   const handleDomAttributeQuietCommit = useCallback(
-    async (attr: string, value: string | null) => {
+    async (attr: string, value: string | null, onSettled?: (ok: boolean) => void) => {
       await commitDataAttribute(attr, value, {
         label: `Edit ${attr.replace(/^(data-)?/, "").replace(/-/g, " ")}`,
         coalescePrefix: "attr-quiet",
         skipRefresh: true,
         refreshAfter: true,
+        onSettled,
       });
     },
     [commitDataAttribute],
@@ -403,6 +428,7 @@ export function useDomEditAttributeCommits({
 
   const handleDomHtmlAttributeCommit = useCallback(
     async (attr: string, value: string | null) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       if (!domEditSelection) return;
       const iframe = previewIframeRef.current;
       const commitKey = `html-attr:${attr}:${getDomEditTargetKey(domEditSelection)}`;
@@ -413,6 +439,7 @@ export function useDomEditAttributeCommits({
       const op: PatchOperation = { type: "html-attribute", property: attr, value };
       let editedElement: HTMLElement | null = null;
       let previousValue: string | null = null;
+      let sealedEdit: PreviewElementEdit | null = null;
 
       await runDomEditCommit({
         capture: () => {
@@ -427,21 +454,23 @@ export function useDomEditAttributeCommits({
           previousValue = captured.previousValue;
         },
         apply: () => {
-          if (!editedElement) return;
-          setOrRemovePreviewAttribute(
-            editedElement,
-            attr,
-            resolveOptimisticAttributeValue(attr, value),
-          );
+          const optimistic = resolveOptimisticAttributeValue(attr, value);
+          if (!editedElement) {
+            const attributes: Array<[string, string | null]> = [[attr, optimistic]];
+            sealedEdit = editSealedSelection(iframe, domEditSelection, { attributes });
+            return;
+          }
+          setOrRemovePreviewAttribute(editedElement, attr, optimistic);
         },
         persist: () =>
-          persistDomEditOperations(domEditSelection, [op], {
+          persist(domEditSelection, [op], {
             label: `Edit ${attr}`,
             coalesceKey: commitKey,
             skipRefresh: false,
           }),
         shouldRevert: () => isLatestCommit(),
         revert: () => {
+          sealedEdit?.restore();
           if (!editedElement) return;
           setOrRemovePreviewAttribute(editedElement, attr, previousValue);
         },
@@ -458,7 +487,7 @@ export function useDomEditAttributeCommits({
           // the audio while the lane went on drawing what it had, until a reload.
           // One sink here rather than a sync in each writer, because three of them
           // shipped without one.
-          syncStoredAutomationFromPreview(previewIframeRef.current?.contentDocument ?? null);
+          syncStoredAutomationFromFrame(previewIframeRef.current);
         },
         onFinally: isLatestCommit.release,
       });

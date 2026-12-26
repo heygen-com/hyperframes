@@ -1,4 +1,6 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import type { RightPanelTab } from "../utils/studioHelpers";
+import { clickOpensDesign, useDockLayoutStore } from "../components/dock/dockLayoutStore";
+import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import type { TimelineElement } from "../player";
 import {
   domEditSelectionsEqual,
@@ -8,13 +10,9 @@ import {
   replaceDomEditGroupSelection,
   seedDomEditGroupWithSelection,
 } from "../utils/domEditHelpers";
-import {
-  findElementForTimelineElement,
-  type DomEditSelection,
-} from "../components/editor/domEditing";
+import { type DomEditSelection } from "../components/editor/domEditing";
 import {
   elementWithin,
-  findOpaqueTimelineElement,
   findPointerTarget,
   findPointerTargets,
   findSelectionElement,
@@ -28,6 +26,7 @@ import { useStudioTestHooks } from "./useStudioTestHooks";
 import { logSelect } from "../utils/selectDebug";
 import type { MarqueeSelectionMode } from "../utils/marqueeGeometry";
 import { announceTimelineSelection as announceSelectionToTimeline } from "./domSelectionTimelineMirror";
+import { buildTimelineSelection, sharingRunningBuilds } from "./timelineSelectionBuild";
 import type {
   ApplyDomSelectionOptions,
   ResolveDomSelectionOptions,
@@ -49,6 +48,18 @@ function groupStillLive(
   next: DomEditSelection[],
 ): boolean {
   return next.length > 0 && live.current === refreshed;
+}
+
+function showDesignFor(
+  tab: RightPanelTab,
+  setRightCollapsed: UseDomSelectionParams["setRightCollapsed"],
+  setRightPanelTab: UseDomSelectionParams["setRightPanelTab"],
+) {
+  if (!clickOpensDesign(useDockLayoutStore.getState())) return;
+  setRightCollapsed(false);
+  // Keep the Variables tab in place — selecting elements is part of the bind
+  // flow there; yanking to Design would lose the context.
+  if (tab !== "variables") setRightPanelTab("design");
 }
 
 // ── Hook ──
@@ -152,8 +163,7 @@ export function useDomSelection({
       if (isUnchangedRefresh) return;
       if (isRepeatedSingleSelection) {
         if (options?.revealPanel !== false) {
-          setRightCollapsed(false);
-          if (rightPanelTabRef.current !== "variables") setRightPanelTab("design");
+          showDesignFor(rightPanelTabRef.current, setRightCollapsed, setRightPanelTab);
         }
         return;
       }
@@ -198,18 +208,15 @@ export function useDomSelection({
 
       if (nextSelection) {
         if (options?.revealPanel !== false) {
-          setRightCollapsed(false);
-          // Keep the Variables tab in place — selecting elements is part of the bind
-          // flow there; yanking to Design would lose the context.
-          if (rightPanelTabRef.current !== "variables") {
-            setRightPanelTab("design");
-          }
+          showDesignFor(rightPanelTabRef.current, setRightCollapsed, setRightPanelTab);
         }
-        announceTimelineSelection(nextGroup, nextSelection, isAdditiveSelection);
+        if (options?.announce !== false) {
+          announceTimelineSelection(nextGroup, nextSelection, isAdditiveSelection);
+        }
         return;
       }
 
-      announceTimelineSelection([], null);
+      if (options?.announce !== false) announceTimelineSelection([], null);
     },
     [announceTimelineSelection, setRightCollapsed, setRightPanelTab],
   );
@@ -319,35 +326,18 @@ export function useDomSelection({
     setDomEditHoverSelection(selection);
   }, []);
 
-  const buildDomSelectionForTimelineElement = useCallback(
-    // fallow-ignore-next-line complexity
-    async (element: TimelineElement): Promise<DomEditSelection | null> => {
-      const iframe = previewIframeRef.current;
-      const lookup = { activeCompositionPath: activeCompPath, compIdToSrc, isMasterView };
-      let doc: Document | null = null;
-      try {
-        doc = iframe?.contentDocument ?? null;
-      } catch {
-        return null;
-      }
-      if (!doc) {
-        const found = await findOpaqueTimelineElement(iframe, element, lookup);
-        return found
-          ? buildDomSelectionFromTarget(found, { preferClipAncestor: false }, iframe)
-          : null;
-      }
-
-      const held = holdScenesOf(iframe, element);
-      if (held) await held;
-      reapplyPositionEditsAfterSeek(doc);
-
-      const targetElement = findElementForTimelineElement(doc, element, lookup);
-      return targetElement
-        ? buildDomSelectionFromTarget(targetElement, {
-            preferClipAncestor: false,
-          })
-        : null;
-    },
+  const buildDomSelectionForTimelineElement = useMemo(
+    () =>
+      sharingRunningBuilds(
+        (element, iframe) =>
+          buildTimelineSelection(
+            element,
+            iframe,
+            { activeCompositionPath: activeCompPath, compIdToSrc, isMasterView },
+            buildDomSelectionFromTarget,
+          ),
+        previewIframeRef,
+      ),
     [activeCompPath, buildDomSelectionFromTarget, compIdToSrc, isMasterView, previewIframeRef],
   );
 
@@ -415,6 +405,7 @@ export function useDomSelection({
         applyDomSelection(nextSelection, {
           revealPanel: false,
           preserveGroup: true,
+          announce: false,
         });
       }
     },

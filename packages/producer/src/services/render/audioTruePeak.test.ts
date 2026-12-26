@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { getFfmpegBinary } from "@hyperframes/engine";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const RATE = 48_000;
 const SECONDS = 180; // three segments: cuts at 60 s and 120 s, each later one starting 4800 samples early
@@ -12,15 +13,6 @@ const CUT = 60 * RATE;
 const BLOCK = RATE / 10;
 // From silence, a scan that starts on this burst reads it 0.7 dB louder than a whole-file scan.
 const BURST = [-0.45, 0.9, -0.9];
-
-const hasFfmpeg = (() => {
-  try {
-    execFileSync(getFfmpegBinary(), ["-version"], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-})();
 
 const dir = mkdtempSync(join(tmpdir(), "hf-true-peak-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -59,7 +51,7 @@ async function bothWays(path: string): Promise<[number, number]> {
   return [whole === "-inf" ? Number.NEGATIVE_INFINITY : Number(whole), segmented];
 }
 
-describe.skipIf(!hasFfmpeg)("measureTruePeakDbfs in segments", () => {
+describe.skipIf(NO_FFMPEG)("measureTruePeakDbfs in segments", () => {
   it.each([
     ["ends on a segment cut", CUT - BURST.length],
     ["starts where a middle segment's scan starts", CUT - BLOCK],

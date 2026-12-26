@@ -43,6 +43,10 @@ describe("trackKindOf", () => {
     [n("div", { "data-track-kind": "Captions" }), "captions", "attribute"],
     [n("audio"), "audio", "tag"],
     [n("VIDEO"), "video", "tag"],
+    [n("narration"), "audio", "tag"],
+    [n("video", { src: "voice.mp3" }), "audio", "source-file"],
+    // Audio before hosts, as the timeline draws it: a host with an audio source sits in the audio zone.
+    [n("div", { "data-composition-id": "captions", src: "track.wav" }), "audio", "source-file"],
     [
       n("div", { class: "x caption-line", "data-composition-src": "a.html" }),
       "captions",

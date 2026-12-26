@@ -25,6 +25,7 @@ export interface DeliveryEncoderOptions {
   bufferSize?: string;
   lockGopForChunkConcat: boolean;
   gopSize: number | undefined;
+  sceneCutKeyframes?: boolean;
 }
 
 function validateProresProfile(

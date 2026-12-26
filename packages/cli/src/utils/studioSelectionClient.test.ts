@@ -12,6 +12,7 @@ import {
   PreviewServerPortMismatchError,
   studioSelectionUrl,
 } from "./studioSelectionClient";
+import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
 import type { ActiveServer } from "../server/portUtils";
 import { previewConfigPayload } from "../../../studio/vite.preview-config";
 
@@ -66,6 +67,23 @@ describe("studioSelectionClient", () => {
 
     expect(server?.port).toBe(3003);
     expect(scan).toHaveBeenCalledWith(3002);
+  });
+
+  it("probes a recorded port outside the scan range, so a preview on --port 8080 is found", async () => {
+    const scan = vi.fn(async () => servers.slice(0, 1));
+    const probe = vi.fn(async (port: number) =>
+      port === 8080 ? { ...servers[1]!, port: 8080 } : null,
+    );
+
+    const server = await findPreviewServerForProject(resolve("/tmp/demo"), 3002, scan, undefined, {
+      recordedPorts: [3002, 8080],
+      probe,
+    });
+
+    expect(server?.port).toBe(8080);
+    // A recorded port the scan already answered is not probed again.
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(8080);
   });
 
   it("matches by project directory when multiple projects are open", async () => {
@@ -249,7 +267,9 @@ describe("studioSelectionClient", () => {
 
     expect(result.selection?.target.hfId).toBe("cta");
     expect(result.updatedAt).toBe("2026-06-28T16:00:00.000Z");
-    expect(fetchImpl).toHaveBeenCalledWith(studioSelectionUrl(servers[1]!));
+    expect(fetchImpl).toHaveBeenCalledWith(studioSelectionUrl(servers[1]!), {
+      headers: studioKeyHeaders(),
+    });
   });
 
   it("throws when the preview server returns a failed response", async () => {
@@ -275,6 +295,8 @@ describe("studioSelectionClient", () => {
 
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.message).toBe("Missing timeline");
-    expect(fetchImpl).toHaveBeenCalledWith(studioApiUrl(servers[1]!, "lint"));
+    expect(fetchImpl).toHaveBeenCalledWith(studioApiUrl(servers[1]!, "lint"), {
+      headers: studioKeyHeaders(),
+    });
   });
 });

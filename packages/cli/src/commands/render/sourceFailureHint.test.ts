@@ -1,0 +1,87 @@
+import { NotMediaPayloadError, withOwnerPaths } from "@hyperframes/engine";
+import { describe, expect, it } from "vitest";
+import { sourceFailureHint } from "./sourceFailureHint.js";
+
+function stageError(code: string, kinds: string[]): Error {
+  return Object.assign(new Error(`Video extraction failed [${code}; ${kinds.join(",")}]`), {
+    code,
+    failures: kinds.map((kind) => ({ kind, count: 1 })),
+  });
+}
+
+describe("sourceFailureHint", () => {
+  it("names an unreadable audio file without printing a second terminal line", () => {
+    const cause = Object.assign(new Error("Media type mismatch"), {
+      code: "ASSET_MEDIA_TYPE_MISMATCH",
+      files: [{ expected: "audio", path: "music\ntrack.aac" }],
+    });
+    const hint = sourceFailureHint(new Error("Compile failed", { cause }));
+    expect(hint).toContain("track.aac");
+    expect(hint).toContain("extension");
+    expect(hint).toContain("rename");
+    expect(hint).toContain("audio");
+    expect(hint).not.toContain("\n");
+  });
+
+  it("tells the person to check a file FFmpeg could not read", () => {
+    const hint = sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media"]));
+    expect(hint).toContain("ffprobe");
+    expect(hint).toContain("still being written");
+    expect(hint).not.toContain("--docker");
+  });
+
+  it("names a missing file and a missing URL apart", () => {
+    expect(
+      sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["source_missing"])),
+    ).toContain("is not there");
+    expect(
+      sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["download_not_found"])),
+    ).toContain("404");
+  });
+
+  // Guards: a file damaged partway being answered with the generic "Try --docker" hint.
+  it("tells the person to export a file that is damaged partway again", () => {
+    const hint = sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["truncated_decode"]));
+    expect(hint).toContain("damaged partway");
+    expect(hint).not.toContain("--docker");
+  });
+
+  it("joins the hints when sources failed in different ways", () => {
+    const hint = sourceFailureHint(
+      stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media", "source_missing"]),
+    );
+    expect(hint).toContain("ffprobe");
+    expect(hint).toContain("is not there");
+  });
+
+  it("finds the stage error behind a wrapping error", () => {
+    const wrapped = new Error("Render failed", {
+      cause: stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media"]),
+    });
+    expect(sourceFailureHint(wrapped)).toContain("ffprobe");
+  });
+
+  it("names the project file that holds a web page instead of a video", () => {
+    const refused = withOwnerPaths(new NotMediaPayloadError(["0123456789abcdef"]), [
+      "assets/video/take.mp4",
+    ]);
+    const hint = sourceFailureHint(new Error("Render failed", { cause: refused }));
+    expect(hint).toContain("Not media: assets/video/take.mp4.");
+    expect(hint).not.toContain("--docker");
+  });
+
+  it("explains a text payload whose file is not in the project", () => {
+    const hint = sourceFailureHint(new NotMediaPayloadError(["0123456789abcdef"]));
+    expect(hint).toContain("Not media: a file the composition links.");
+  });
+
+  it("leaves other failures to the generic hint", () => {
+    expect(sourceFailureHint(new Error("Navigation timeout of 60000 ms exceeded"))).toBeNull();
+    expect(
+      sourceFailureHint(stageError("VIDEO_EXTRACTION_FAILED", ["ffmpeg_transient"])),
+    ).toBeNull();
+    expect(
+      sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media", "internal"])),
+    ).toBeNull();
+  });
+});

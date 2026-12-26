@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTimelinePlayer } from "../../player/hooks/useTimelinePlayer";
 import { NLEPreview, getPreviewPlayerKey } from "./NLEPreview";
+import { usePlayerStore } from "../../player/store/playerStore";
 import { resolvePreviewStageSize } from "./previewStage";
 import { readPreviewComplexity } from "../../player/hooks/usePreviewFirstFrameTelemetry";
 
@@ -28,21 +29,24 @@ vi.mock("../../player", async () => {
         onLoad?: () => void;
         onReadyToShowChange?: (ready: boolean) => void;
         suppressLoadingOverlay?: boolean;
+        readyWhileShaderWarms?: boolean;
         style?: React.CSSProperties;
         sandboxOrigin?: "opaque";
+        isPlayTarget?: boolean;
       },
       ref: React.ForwardedRef<HTMLIFrameElement>,
     ) {
       if (!props.suppressLoadingOverlay) livePlayerProps = props;
-      React.useEffect(() => {
-        props.onLoad?.();
-      }, [props]);
+      const onLoad = React.useRef(props.onLoad);
+      React.useEffect(() => onLoad.current?.(), []);
       React.useState(() => playerMounts.push(props.suppressLoadingOverlay ? "shadow" : "live"));
 
       return React.createElement("div", {
         ref: ref as React.ForwardedRef<HTMLDivElement>,
         "data-testid": "mock-player",
         "data-sandbox-origin": props.sandboxOrigin,
+        "data-play-target": props.isPlayTarget,
+        "data-ready-while-shader-warms": props.readyWhileShaderWarms,
         style: props.style,
       });
     }),
@@ -556,6 +560,22 @@ describe("NLEPreview", () => {
     }
   });
 
+  it("takes a sealed preview's size once its film is ready to show, after the frame has loaded", () => {
+    const box = { width: 800, height: 600 };
+    const sealed = renderPreview(undefined, { box, sandboxOrigin: "opaque" });
+    try {
+      expect([sealed.stage.style.width, sealed.stage.style.height]).toEqual(["784px", "441px"]);
+      measured.size = { width: 1080, height: 1920 };
+      act(() => livePlayerProps.onReadyToShowChange?.(true));
+      const shape = parseFloat(sealed.stage.style.width) / parseFloat(sealed.stage.style.height);
+      expect(shape).toBeCloseTo(1080 / 1920, 3);
+      expect(sealed.stage.style.height).toBe("584px");
+    } finally {
+      measured.size = null;
+      sealed.cleanup();
+    }
+  });
+
   it("clips a shadow reload so its own loading overlay cannot paint over the live frame", () => {
     const view = renderPreview([
       { gen: 0, role: "live" },
@@ -567,6 +587,20 @@ describe("NLEPreview", () => {
     expect(players[1].style.clipPath).toBe("inset(100%)");
     expect(players[1].style.visibility).toBe("hidden");
     expect(players[1].style.pointerEvents).toBe("none");
+    view.cleanup();
+  });
+
+  // fails without the fix: the reload's player held the old film until every shader transition had warmed.
+  it("lets only a reload's player show before its shader transitions warm", () => {
+    const view = renderPreview([
+      { gen: 0, role: "live" },
+      { gen: 1, role: "shadow", url: "/api/projects/p/preview?_t=1" },
+    ]);
+    const players = [...view.stage.querySelectorAll('[data-testid="mock-player"]')];
+    expect(players.map((p) => p.getAttribute("data-ready-while-shader-warms"))).toEqual([
+      null,
+      "true",
+    ]);
     view.cleanup();
   });
 
@@ -589,6 +623,50 @@ describe("NLEPreview", () => {
       view.cleanup();
     },
   );
+
+  // Chrome stops rendering a hidden or clipped cross-origin frame, and a sealed one is cross-origin.
+  it.each([
+    ["opaque" as const, ["opacity: 0"], ["visibility", "clip-path", "z-index"]],
+    [undefined, ["visibility: hidden", "clip-path: inset(100%)"], ["opacity"]],
+  ])(
+    "keeps a reload's preview out of sight, and a sealed one rendering (%s)",
+    (sandboxOrigin, present, absent) => {
+      const view = renderPreview(
+        [
+          { gen: 0, role: "live" },
+          { gen: 1, role: "shadow", url: "/api/projects/p/preview?_t=1" },
+        ],
+        { sandboxOrigin },
+      );
+      const shadow = [...view.stage.querySelectorAll('[data-testid="mock-player"]')]
+        .map((player) => player.getAttribute("style") ?? "")
+        .filter((style) => style.includes("pointer-events: none"));
+      expect(shadow).toHaveLength(1);
+      for (const rule of present) expect(shadow[0]).toContain(rule);
+      for (const rule of absent) expect(shadow[0]).not.toContain(rule);
+      view.cleanup();
+    },
+  );
+
+  it("lets Play act on the opened component, not on the film shown behind it", () => {
+    const view = renderPreview();
+    view.render("/api/projects/p/preview/components/card.html", "p");
+    const players = [...view.stage.querySelectorAll('[data-testid="mock-player"]')];
+    expect(players.map((player) => player.getAttribute("data-play-target"))).toEqual([
+      null,
+      "true",
+    ]);
+    view.cleanup();
+  });
+
+  it("drops a waiting Play when the panel closes, so the film does not start on its return", () => {
+    const store = usePlayerStore.getState;
+    const view = renderPreview();
+    store().setPlayWhenReady(true);
+    expect(store().playWhenReady).toBe(true);
+    view.cleanup();
+    expect(store().playWhenReady).toBe(false);
+  });
 
   it("covers the live preview with the cached frame-0 poster until it is ready to show", () => {
     const view = renderPreview();

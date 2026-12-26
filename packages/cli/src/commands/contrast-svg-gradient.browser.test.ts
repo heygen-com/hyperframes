@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
+import { framePixels } from "../utils/framePixels.js";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const TEXT = `x="20" font-family="sans-serif" font-weight="700" font-size="40"`;
 const HTML = `<!doctype html><html><body style="margin:0">
@@ -49,14 +51,13 @@ it("judges SVG gradient text by its stops and skips a pattern fill", async () =>
   });
   try {
     await page.addScriptTag({ content: SCRIPT });
-    const candidates = await page.evaluate("window.__contrastAuditPrepare()");
+    const candidates = (await page.evaluate("window.__contrastAuditPrepare()")) as unknown[];
     const shot = await page.screenshot({ encoding: "base64", omitBackground: true });
-    const entries = (await page.evaluate(
-      (png: string, items: unknown) =>
-        Reflect.apply(Reflect.get(window, "__contrastAuditFinish"), window, [png, 0, items, null]),
-      shot,
-      candidates,
-    )) as { selector: string; fg: string; wcagAA: boolean }[];
+    const entries = candidates.flatMap((value) => {
+      const candidate = parseContrastCandidate(value);
+      const measured = candidate && measureContrast(candidate, framePixels(shot));
+      return measured ? [{ selector: candidate.selector, ...measured }] : [];
+    });
     const bySelector = Object.fromEntries(
       entries.map(({ selector, fg, wcagAA }) => [selector, { fg, wcagAA }]),
     );

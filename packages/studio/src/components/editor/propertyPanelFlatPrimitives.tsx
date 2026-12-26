@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
 import { RotateCcw } from "../../icons/SystemIcons";
+import { useDelayedStudioEdit } from "../../hooks/useDelayedStudioEdit";
 import { CommitField } from "./propertyPanelPrimitives";
 import { FlatSliderReadout } from "./propertyPanelFlatSliderReadout";
 import {
@@ -304,7 +305,7 @@ export function FlatSlider({
   // the leading edge and on a trailing timer, so the preview keeps updating
   // while dragging, with an immediate flush on release for the final value.
   const [draft, setDraft] = useState(value);
-  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const delayedCommit = useDelayedStudioEdit("commit");
   const lastCommitAtRef = useRef(0);
   const pendingRef = useRef<number | null>(null);
   // True from pointerdown to pointerup/cancel. While dragging, the committed
@@ -355,19 +356,6 @@ export function FlatSlider({
     setDraft(value);
     lastCommittedRef.current = value;
   }, [value]);
-  useEffect(
-    () => () => {
-      if (commitTimerRef.current) {
-        clearTimeout(commitTimerRef.current);
-        // Flush rather than drop a still-queued edit — this only fires if the
-        // component unmounts mid-drag (e.g. selection changes away), and
-        // silently discarding the user's last dragged position would look
-        // like data loss.
-        if (pendingRef.current !== null) onCommitRef.current(pendingRef.current);
-      }
-    },
-    [],
-  );
 
   const clampedPct = Math.max(0, Math.min(100, ((draft - min) / Math.max(max - min, 1e-6)) * 100));
 
@@ -378,16 +366,13 @@ export function FlatSlider({
     return Math.max(min, Math.min(max, stepped));
   };
   const commitDraft = (nextDraft: number) => {
-    if (commitTimerRef.current) {
-      clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = null;
-    }
     pendingRef.current = null;
     lastCommitAtRef.current = Date.now();
-    if (nextDraft !== lastCommittedRef.current) {
+    return delayedCommit.commit(() => {
+      if (nextDraft === lastCommittedRef.current) return undefined;
       lastCommittedRef.current = nextDraft;
-      onCommitRef.current(nextDraft);
-    }
+      return onCommitRef.current(nextDraft);
+    });
   };
   const scheduleCommit = (nextDraft: number) => {
     const elapsed = Date.now() - lastCommitAtRef.current;
@@ -395,13 +380,13 @@ export function FlatSlider({
       commitDraft(nextDraft);
       return;
     }
+    const waiting = pendingRef.current !== null;
     pendingRef.current = nextDraft;
-    if (!commitTimerRef.current) {
-      commitTimerRef.current = setTimeout(() => {
-        commitTimerRef.current = null;
-        if (pendingRef.current !== null) commitDraft(pendingRef.current);
-      }, 40 - elapsed);
-    }
+    if (!waiting)
+      delayedCommit.schedule(
+        () => pendingRef.current !== null && commitDraft(pendingRef.current),
+        40 - elapsed,
+      );
   };
   // Reverts to the pre-drag value instead of leaving whatever position the
   // pointer last reached committed — the drag's own leading-edge commit (in

@@ -7,6 +7,7 @@ import { createRenderJob, isTransientCaptureRetryEligible } from "../../renderOr
 import { formatCaptureFrameName } from "../../../utils/paths.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { summarizeBrowserDiagnostics } from "../observability.js";
+import { ObservedCaptureModes } from "../perfSummary.js";
 
 // Mock only the engine session primitives; `classifyCaptureFailure` stays
 // real so the retry decision is exercised.
@@ -18,6 +19,8 @@ const verifyDiskDrawElementSamples = vi.fn(async () => {});
 const completeDeferredDrawElementInit = vi.fn(async () => {});
 const getCapturePerfSummary = vi.fn(() => ({}));
 const executeParallelCapture = vi.fn();
+const captureFrameToBufferPipelined = vi.fn();
+const writeCapturedFrame = vi.fn();
 
 vi.mock("@hyperframes/engine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hyperframes/engine")>();
@@ -32,6 +35,8 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
       completeDeferredDrawElementInit(...args),
     getCapturePerfSummary: (...args: unknown[]) => getCapturePerfSummary(...args),
     executeParallelCapture: (...args: unknown[]) => executeParallelCapture(...args),
+    captureFrameToBufferPipelined: (...args: unknown[]) => captureFrameToBufferPipelined(...args),
+    writeCapturedFrame: (...args: unknown[]) => writeCapturedFrame(...args),
     mergeWorkerFrames: async () => {},
   };
 });
@@ -135,13 +140,13 @@ describe("disk capture capacity", () => {
 });
 
 describe("diskCaptureRemedy", () => {
-  it("offers --workers 1 when one worker would stream this render", () => {
+  it("offers one worker when one worker would stream this render", () => {
     const remedy = diskCaptureRemedy(DEFAULT_CONFIG, "mp4", 60, 4);
     expect(remedy).toContain("captures with 4 workers");
-    expect(remedy).toContain("re-run this render with --workers 1");
+    expect(remedy).toContain("render it on one worker");
   });
 
-  it("never offers --workers 1 where one worker would still store every frame", () => {
+  it("never offers one worker where one worker would still store every frame", () => {
     const capped = { ...DEFAULT_CONFIG, streamingEncodeDurationCapEnabled: true };
     const cases = [
       [DEFAULT_CONFIG, "mp4", 60, 1, "Free up disk space."],
@@ -159,7 +164,7 @@ describe("diskCaptureRemedy", () => {
     for (const [cfg, format, duration, workers, condition] of cases) {
       const remedy = diskCaptureRemedy(cfg, format, duration, workers);
       expect(remedy).toContain(condition);
-      expect(remedy).not.toContain("--workers 1");
+      expect(remedy).not.toContain("render it on one worker");
     }
   });
 });
@@ -278,9 +283,8 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
       options: { captureBeyondViewport: false, format: "jpeg" },
       workerEncodeEnabled: false,
       outputDir: framesDir,
+      config: { captureOverrides: { drawElementOptIn: true } },
     };
-    const prevOptIn = process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
-    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = "true";
     vi.useFakeTimers();
     try {
       const state = { done: false, error: undefined as unknown, elapsedMs: 0 };
@@ -309,8 +313,6 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     } finally {
       vi.useRealTimers();
       completeDeferredDrawElementInit.mockReset().mockResolvedValue(undefined);
-      if (prevOptIn === undefined) delete process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE;
-      else process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE = prevOptIn;
     }
   });
 
@@ -331,7 +333,7 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
 
     const error = await runCaptureStage(makeInput(1, workDir, framesDir)).catch((e: Error) => e);
     expect(String(error)).toMatch(/measured from the first 10 frames.*Free up disk space\./s);
-    expect(String(error)).not.toContain("--workers 1");
+    expect(String(error)).not.toContain("render it on one worker");
     expect(captureFrame).toHaveBeenCalledTimes(10);
     expect(createCaptureSession).toHaveBeenCalledTimes(1);
   });
@@ -442,7 +444,7 @@ describe("runCaptureStage measured disk projection (both branches)", () => {
     );
 
     await expect(runCaptureStage(makeInput(2, workDir, framesDir))).rejects.toThrow(
-      /measured from the first 10 frames.*re-run this render with --workers 1/s,
+      /measured from the first 10 frames.*render it on one worker/s,
     );
   });
 });
@@ -518,6 +520,126 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
     }
   });
 
+  // fails without the fix at frame 0: a session that wrote nothing counted as a kept frame's mode.
+  it.each([
+    { diesAt: 2, frames: ["beginframe", "screenshot"] },
+    { diesAt: 0, frames: ["screenshot"] },
+  ])(
+    "names the modes of the frames kept when the first session dies at frame $diesAt",
+    async ({ diesAt, frames }) => {
+      const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-modes-"));
+      let sessionCount = 0;
+      createCaptureSession.mockImplementation(async () => {
+        sessionCount++;
+        // The replacement browser's BeginFrame check failed, so it captures in screenshot mode.
+        return {
+          isInitialized: false,
+          browserConsoleBuffer: [],
+          options: { captureBeyondViewport: false, format: "jpeg" },
+          workerEncodeEnabled: false,
+          outputDir: framesDir,
+          captureMode: sessionCount === 1 ? "beginframe" : "screenshot",
+        };
+      });
+      captureFrame.mockImplementation(async (_session: unknown, frameIndex: number) => {
+        if (sessionCount === 1 && frameIndex === diesAt) {
+          throw new Error("Protocol error (Page.captureScreenshot): Target closed");
+        }
+        writeFileSync(join(framesDir, formatCaptureFrameName(frameIndex, "jpg")), "captured-frame");
+      });
+      const observedModes = new ObservedCaptureModes();
+      try {
+        await runCaptureStage({
+          fileServer: { url: "http://localhost:0" } as never,
+          workDir: framesDir,
+          framesDir,
+          job: createRenderJob({ fps: { num: 30, den: 1 }, quality: "draft" }),
+          totalFrames: 4,
+          cfg: DEFAULT_CONFIG,
+          plan: { workerCount: 1, forceScreenshot: false },
+          log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } as never,
+          probeSession: null,
+          captureAttempts: [],
+          dedupPerfs: [],
+          observedModes,
+          buildCaptureOptions: () => ({
+            width: 64,
+            height: 64,
+            fps: { num: 30, den: 1 },
+            format: "jpeg",
+          }),
+          createRenderVideoFrameInjector: () => null,
+          abortSignal: undefined,
+          assertNotAborted: () => {},
+        });
+        expect(createCaptureSession).toHaveBeenCalledTimes(2);
+        expect([...observedModes.frames]).toEqual(frames);
+        expect([...observedModes.sessions].sort()).toEqual(["beginframe", "screenshot"]);
+      } finally {
+        rmSync(framesDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("pipelined: hands the engine film frames inside a frameRange and names files from 0", async () => {
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-pipelined-range-"));
+    createCaptureSession.mockResolvedValue({
+      isInitialized: false,
+      browserConsoleBuffer: [],
+      options: { captureBeyondViewport: false, format: "jpeg" },
+      workerEncodeEnabled: true,
+      outputDir: framesDir,
+    });
+    const captured: [number, number][] = [];
+    captureFrameToBufferPipelined.mockImplementation(
+      async (_s: unknown, frameIndex: number, time: number) => {
+        captured.push([frameIndex, time]);
+        return { encodeResult: Promise.resolve(Buffer.from("frame")), captureTimeMs: 1 };
+      },
+    );
+    const written: number[] = [];
+    writeCapturedFrame.mockImplementation((_s: unknown, fileIndex: number) => {
+      written.push(fileIndex);
+      writeFileSync(join(framesDir, formatCaptureFrameName(fileIndex, "jpg")), "captured-frame");
+    });
+    try {
+      await runCaptureStage({
+        fileServer: { url: "http://localhost:0" } as never,
+        workDir: framesDir,
+        framesDir,
+        job: createRenderJob({ fps: { num: 10, den: 1 }, quality: "draft" }),
+        totalFrames: 4,
+        cfg: DEFAULT_CONFIG,
+        plan: { workerCount: 1, forceScreenshot: false },
+        log: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } as never,
+        probeSession: null,
+        captureAttempts: [],
+        dedupPerfs: [],
+        buildCaptureOptions: () => ({
+          width: 64,
+          height: 64,
+          fps: { num: 10, den: 1 },
+          format: "jpeg",
+        }),
+        createRenderVideoFrameInjector: () => null,
+        abortSignal: undefined,
+        assertNotAborted: () => {},
+        frameRange: { startFrame: 10, endFrame: 14 },
+      });
+      expect(captured).toEqual([
+        [10, 1.0],
+        [11, 1.1],
+        [12, 1.2],
+        [13, 1.3],
+      ]);
+      expect(written).toEqual([0, 1, 2, 3]);
+    } finally {
+      captureFrameToBufferPipelined.mockReset();
+      writeCapturedFrame.mockReset();
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
+
   it("resumes from the first missing frame inside a frameRange and fails on a second death", async () => {
     const framesDir = mkdtempSync(join(tmpdir(), "hf-seq-transient-range-"));
     let sessionCount = 0;
@@ -532,16 +654,20 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
       };
     });
     const times: number[] = [];
-    captureFrame.mockImplementation(async (_s: unknown, frameIndex: number, time: number) => {
-      times.push(time);
-      if (sessionCount === 1 && frameIndex === 2) {
-        throw new Error("Protocol error (Runtime.callFunctionOn): Target closed");
-      }
-      if (sessionCount === 2 && frameIndex === 3) {
-        throw new Error("Protocol error (Runtime.callFunctionOn): Target closed");
-      }
-      writeFileSync(join(framesDir, formatCaptureFrameName(frameIndex, "jpg")), "captured-frame");
-    });
+    const indexes: [number, number][] = [];
+    captureFrame.mockImplementation(
+      async (_s: unknown, frameIndex: number, time: number, fileIndex: number) => {
+        times.push(time);
+        indexes.push([frameIndex, fileIndex]);
+        if (sessionCount === 1 && frameIndex === 12) {
+          throw new Error("Protocol error (Runtime.callFunctionOn): Target closed");
+        }
+        if (sessionCount === 2 && frameIndex === 13) {
+          throw new Error("Protocol error (Runtime.callFunctionOn): Target closed");
+        }
+        writeFileSync(join(framesDir, formatCaptureFrameName(fileIndex, "jpg")), "captured-frame");
+      },
+    );
     const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() };
     const job = createRenderJob({ fps: { num: 10, den: 1 }, quality: "draft" });
 
@@ -576,6 +702,15 @@ describe("runCaptureStage — sequential path transient Target-closed single ret
       // frame 2 ok, 3 dies; no third session.
       expect(createCaptureSession).toHaveBeenCalledTimes(2);
       expect(times).toEqual([1.0, 1.1, 1.2, 1.2, 1.3]);
+      // The engine gets the film frame (its dedup, risk and boundary sets are keyed by it); the
+      // file is named from 0 so the encoder reads the window as a whole video.
+      expect(indexes).toEqual([
+        [10, 0],
+        [11, 1],
+        [12, 2],
+        [12, 2],
+        [13, 3],
+      ]);
       expect(log.warn).toHaveBeenCalledTimes(1);
       expect(closeCaptureSession).toHaveBeenCalledTimes(2);
     } finally {

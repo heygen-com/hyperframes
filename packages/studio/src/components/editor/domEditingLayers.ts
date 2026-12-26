@@ -1,3 +1,5 @@
+import { keptChild, shownChildNames } from "@hyperframes/core/rich-text-sanitize";
+import { around } from "./unlistedChildren";
 import { isClipHiddenByRuntime, PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
 import { existsInSourceFile } from "./probeSourceElement";
 import { isAudibleVideoNode } from "../../player/lib/timelineElementHelpers";
@@ -56,14 +58,21 @@ function getTextFieldLabel(
   return `Text ${index + 1}`;
 }
 
-const NOT_COPIED_ATTRS = new Set<string>(["style", ...PREVIEW_ONLY_ATTRS]);
+const NOT_COPIED_ATTRS = new Set<string>(["style", "data-hf-keep", ...PREVIEW_ONLY_ATTRS]);
+
+const wholeInlineStyle = (el: HTMLElement) => ({
+  ...Object.fromEntries(
+    Array.from(el.style, (property) => [property, el.style.getPropertyValue(property)]),
+  ),
+  ...getInlineStyles(el),
+});
 
 function buildTextField(
   el: HTMLElement,
   index: number,
   total: number,
   source: "self" | "child",
-  sourceChildIndex?: number,
+  name?: string,
 ): DomEditTextField {
   const tagName = el.tagName.toLowerCase();
   const key = el.getAttribute("data-hf-text-key") ?? `${source}:${index}:${tagName}`;
@@ -78,10 +87,13 @@ function buildTextField(
         name: attribute.name,
         value: attribute.value,
       })),
-    inlineStyles: getInlineStyles(el),
+    inlineStyles: wholeInlineStyle(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
-    ...(sourceChildIndex == null ? {} : { sourceChildIndex }),
+    ...(source === "child" && {
+      sourceChildIndex: sameTagChildIndex(el),
+      untouched: keptChild(name) ?? undefined,
+    }),
   };
 }
 
@@ -90,6 +102,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   const childElements = Array.from(el.children).filter(isHtmlElement).filter(isEditableTextLeaf);
 
   if (childElements.length > 0) {
+    const names = shownChildNames(el);
     const hasMixedContent = Array.from(el.childNodes).some(
       (node) => node.nodeType === 3 && node.textContent?.trim(),
     );
@@ -110,21 +123,24 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
             inlineStyles: {},
             computedStyles: {},
             source: "text-node",
+            ...around(node, names),
           });
           childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
-          fields.push(
-            buildTextField(node, childIdx, childElements.length, "child", sameTagChildIndex(node)),
-          );
+          fields.push({
+            ...buildTextField(node, childIdx, childElements.length, "child", names.get(node)),
+            ...around(node, names),
+          });
           childIdx++;
         }
       }
       return fields;
     }
 
-    return childElements.map((child, index) =>
-      buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
-    );
+    return childElements.map((child, index) => ({
+      ...buildTextField(child, index, childElements.length, "child", names.get(child)),
+      ...around(child, names),
+    }));
   }
 
   if (isEditableTextLeaf(el)) {
@@ -134,34 +150,8 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   return [];
 }
 
-function escapeHtmlText(value: string): string {
+export function escapeHtmlText(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function serializeTextFieldStyle(field: DomEditTextField): string {
-  const entries = Object.entries(field.inlineStyles).filter(([, value]) => Boolean(value));
-  if (entries.length === 0) return "";
-  return entries.map(([key, value]) => `${key}: ${value}`).join("; ");
-}
-
-export function serializeDomEditTextFields(fields: DomEditTextField[]): string {
-  return fields
-    .filter((field) => field.source === "child" || field.source === "text-node")
-    .map((field) => {
-      if (field.source === "text-node") {
-        return escapeHtmlText(field.value);
-      }
-      const attrs = [
-        ...field.attributes.filter((attribute) => attribute.name !== "data-hf-text-key"),
-        { name: "data-hf-text-key", value: field.key },
-      ]
-        .map((attribute) => ` ${attribute.name}="${attribute.value.replace(/"/g, "&quot;")}"`)
-        .join("");
-      const style = serializeTextFieldStyle(field);
-      const styleAttr = style ? ` style="${style.replace(/"/g, "&quot;")}"` : "";
-      return `<${field.tagName}${attrs}${styleAttr}>${escapeHtmlText(field.value)}</${field.tagName}>`;
-    })
-    .join("");
 }
 
 export function buildDefaultDomEditTextField(base?: Partial<DomEditTextField>): DomEditTextField {
@@ -185,6 +175,7 @@ export function buildDefaultDomEditTextField(base?: Partial<DomEditTextField>): 
 export interface DomEditChildLocator {
   childSelector: string;
   childIndex: number;
+  childCount?: number;
 }
 
 export function buildTextFieldChildLocator(
@@ -199,6 +190,16 @@ export function buildTextFieldChildLocator(
   // the array is unreliable and can silently locate the wrong element — fail
   // closed instead so the caller falls back to the unsupported-structure path.
   if (field.sourceChildIndex == null) return null;
+
+  const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
+  if (hfId && field.untouched && !/["\\]/.test(hfId)) {
+    const [, at = "0", count = "1"] = /:(\d+):(\d+)(?::half)?"/.exec(field.untouched) ?? [];
+    return {
+      childSelector: `:scope > [data-hf-id="${hfId}"]`,
+      childIndex: Number(at),
+      childCount: Number(count),
+    };
+  }
 
   return {
     childSelector: `:scope > ${field.tagName}`,

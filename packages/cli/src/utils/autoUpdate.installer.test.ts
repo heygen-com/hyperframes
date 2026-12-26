@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -11,9 +12,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { installerScript } from "./autoUpdate.js";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { InstallerOptions } from "../autoInstall.js";
 
-// Runs the real detached-installer script; the "install" only writes a marker file.
+// Runs the real detached installer; the "install" only writes a marker file.
+const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+const INSTALLER = fileURLToPath(new URL("../autoInstall.ts", import.meta.url));
 const dirs: string[] = [];
 const children: ChildProcess[] = [];
 
@@ -28,21 +33,29 @@ function setup(staleMs = 60_000) {
   const runningDir = join(dir, "running");
   mkdirSync(runningDir);
   const marker = join(dir, "installed");
-  const script = installerScript({
+  const options: InstallerOptions = {
+    cwd: dir,
     configFile: join(dir, "config.json"),
     version: "9.9.9",
     bin: process.execPath,
-    args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`],
+    args: [
+      "-e",
+      `const fs = require("node:fs");
+       fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+         cwd: process.cwd(), localConfig: fs.existsSync("bunfig.toml")
+       }));`,
+    ],
     runningDir,
     pollMs: 50,
     maxWaitMs: 60_000,
     staleMs,
-  });
+  };
+  const script = ["--import", TSX, INSTALLER, JSON.stringify(options)];
   return { dir, runningDir, marker, script };
 }
 
-function start(args: string[]): ChildProcess {
-  const child = spawn(process.execPath, args, { stdio: "ignore" });
+function start(args: string[], cwd?: string): ChildProcess {
+  const child = spawn(process.execPath, args, { cwd, stdio: "ignore" });
   children.push(child);
   return child;
 }
@@ -62,8 +75,8 @@ function backdate(file: string): void {
   utimesSync(file, tenMinutesAgo, tenMinutesAgo);
 }
 
-async function expectInstalledAndRemoved(script: string, marker: string, file: string) {
-  await exited(start(["-e", script]));
+async function expectInstalledAndRemoved(script: string[], marker: string, file: string) {
+  await exited(start(script));
   expect(existsSync(marker)).toBe(true);
   expect(existsSync(file)).toBe(false);
 }
@@ -74,10 +87,24 @@ function registerCli(runningDir: string): ChildProcess {
   return cli;
 }
 
+it("runs the manager in the selected home even when the installer starts in a project", async () => {
+  const { dir, marker, script } = setup();
+  const project = join(dir, "project");
+  mkdirSync(project);
+  writeFileSync(join(project, "bunfig.toml"), "[install]\nexact = true\n");
+
+  await exited(start(script, project));
+
+  expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual({
+    cwd: realpathSync(dir),
+    localConfig: false,
+  });
+});
+
 it("never replaces package files while a CLI process is running, then installs once it exits", async () => {
   const { dir, runningDir, marker, script } = setup();
   const cli = registerCli(runningDir);
-  const installer = start(["-e", script]);
+  const installer = start(script);
 
   await sleep(1000);
   expect(existsSync(marker)).toBe(false);
@@ -105,7 +132,7 @@ it("keeps waiting on a live command whose file looks old after the machine slept
   const cli = registerCli(runningDir);
   const file = join(runningDir, String(cli.pid));
   backdate(file);
-  const installer = start(["-e", script]);
+  const installer = start(script);
 
   await sleep(1000);
   expect(existsSync(marker)).toBe(false);
@@ -129,10 +156,10 @@ it("drops a pid file whose pid belongs to another process once it stops changing
 it("lets only one installer wait: a later launch exits and installs nothing", async () => {
   const { dir, runningDir, marker, script } = setup();
   const cli = registerCli(runningDir);
-  const first = start(["-e", script]);
+  const first = start(script);
   await until(() => existsSync(join(dir, "config.json.install-lock")));
 
-  await exited(start(["-e", script]));
+  await exited(start(script));
   expect(existsSync(marker)).toBe(false);
 
   cli.kill();
@@ -147,6 +174,6 @@ it("takes over an install lock whose pid belongs to another process once it stop
   writeFileSync(lock, String(other.pid));
   backdate(lock);
 
-  await exited(start(["-e", script]));
+  await exited(start(script));
   expect(existsSync(marker)).toBe(true);
 });

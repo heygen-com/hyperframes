@@ -1,12 +1,14 @@
 import type { Hono } from "hono";
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LintResult, StudioApiAdapter } from "../types.js";
-import { isInHiddenOrVendorDir, walkDir } from "../helpers/safePath.js";
+import { isInHiddenOrVendorDir, walkDirAsync } from "../helpers/safePath.js";
 import { resolveProjectSignature } from "../helpers/projectSignature.js";
 import { ThumbnailGenerationCoordinator } from "./thumbnailGenerationCoordinator.js";
 
 type LintFinding = LintResult["findings"][number];
+
+const UNCOVERED_READ_CONCURRENCY = 8;
 
 async function collectProjectFindings(
   adapter: StudioApiAdapter,
@@ -27,17 +29,35 @@ async function collectProjectFindings(
   return { findings, coveredFiles };
 }
 
+async function readFilesInOrder(projectDir: string, files: string[]): Promise<string[]> {
+  const contents = new Array<string>(files.length);
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(UNCOVERED_READ_CONCURRENCY, files.length) },
+    async () => {
+      while (next < files.length) {
+        const idx = next++;
+        contents[idx] = await readFile(join(projectDir, files[idx]!), "utf-8");
+      }
+    },
+  );
+  await Promise.all(workers);
+  return contents;
+}
+
 async function lintUncoveredHtml(
   adapter: StudioApiAdapter,
   projectDir: string,
   htmlFiles: string[],
   coveredFiles: Set<string>,
 ): Promise<LintFinding[]> {
+  const uncovered = htmlFiles.filter((file) => !coveredFiles.has(file));
+  if (uncovered.length === 0) return [];
+  const contents = await readFilesInOrder(projectDir, uncovered);
   const findings: LintFinding[] = [];
-  for (const file of htmlFiles) {
-    if (coveredFiles.has(file)) continue;
-    const content = readFileSync(join(projectDir, file), "utf-8");
-    const result = await adapter.lint(content, {
+  for (let i = 0; i < uncovered.length; i++) {
+    const file = uncovered[i]!;
+    const result = await adapter.lint(contents[i]!, {
       filePath: file,
       isSubComposition: true,
       compSrcPath: file,
@@ -54,10 +74,15 @@ async function lintProjectDir(
   projectDir: string,
   signal: AbortSignal,
 ): Promise<LintFinding[]> {
-  const htmlFiles = walkDir(projectDir).filter(
-    (f) => f.endsWith(".html") && !isInHiddenOrVendorDir(f),
-  );
-  const projectLint = await collectProjectFindings(adapter, projectDir, signal);
+  const [walkResult, projectResult] = await Promise.allSettled([
+    walkDirAsync(projectDir),
+    collectProjectFindings(adapter, projectDir, signal),
+  ]);
+  if (walkResult.status === "rejected") throw walkResult.reason;
+  if (projectResult.status === "rejected") throw projectResult.reason;
+  const allFiles = walkResult.value;
+  const projectLint = projectResult.value;
+  const htmlFiles = allFiles.filter((f) => f.endsWith(".html") && !isInHiddenOrVendorDir(f));
   const extraFindings = await lintUncoveredHtml(
     adapter,
     projectDir,

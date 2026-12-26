@@ -9,13 +9,24 @@
 
 import type { TimelineElement } from "../store/playerStore";
 import { readTimelineText } from "./timelineText";
+import { indexTimelineNodes, matchTimelineNode, nodeMatchesClipTag } from "./timelineNodeIndex";
 import type { ClipManifestClip } from "./playbackTypes";
+import {
+  previewElementFinder,
+  previewElementSourceFile as getTimelineElementSourceFile,
+} from "@hyperframes/core/studio-preview-mark";
+
+export type { PreviewTarget } from "@hyperframes/core/studio-preview-mark";
+export { getTimelineElementSourceFile, previewElementFinder };
 import { isFinitePositive } from "./playbackAdapter";
 import { getSourceScopedSelectorIndex } from "../../utils/sourceScopedSelectorIndex";
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { readElementFades } from "@hyperframes/core/audio-fade";
 import { isHtmlElement, isImageElement, isMediaElement } from "@hyperframes/core/runtime/dom-realm";
 import { elementVolume } from "./storedVolume";
+import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core/color-grading";
+import { HF_AUDIO_CARVE_ATTR } from "@hyperframes/core/audio-carve";
+import { committedClipPath } from "../../components/editor/committedClipPath";
 import {
   type AttrReader,
   clampPlaybackRate,
@@ -121,6 +132,10 @@ export function furthestClipEndFromDocument(doc: Document | null | undefined): n
     maxEnd = Math.max(maxEnd, start + duration);
   }
   return maxEnd;
+}
+
+export function readRootDeclaredDuration(doc: Document | null | undefined): number {
+  return readDurationAttribute(doc?.querySelector("[data-composition-id]"));
 }
 
 export function readTimelineDurationFromDocument(doc: Document | null | undefined): number {
@@ -235,8 +250,20 @@ function applyFadeMetadataFromElement(entry: TimelineElement, el: Element): void
   setOptional(entry, "fadeOut", fades.fadeOut > 0 ? fades.fadeOut : undefined);
 }
 
+export function readBadgeFields(el: Element) {
+  return {
+    colorGrading: el.getAttribute(HF_COLOR_GRADING_ATTR) ?? undefined,
+    clipPath: committedClipPath(el) ?? undefined,
+    carve: el.getAttribute(HF_AUDIO_CARVE_ATTR) ?? undefined,
+  };
+}
+
 export function applyMediaMetadataFromElement(entry: TimelineElement, el: Element): void {
   setOptional(entry, "text", readTimelineText(el));
+  const badge = readBadgeFields(el);
+  setOptional(entry, "colorGrading", badge.colorGrading);
+  setOptional(entry, "clipPath", badge.clipPath);
+  setOptional(entry, "carve", badge.carve);
   applyPlaybackMetadataFromElement(entry, el);
   applyAudioMetadataFromElement(entry, el);
   applyFadeMetadataFromElement(entry, el);
@@ -256,6 +283,7 @@ export function applyMediaMetadataFromElement(entry: TimelineElement, el: Elemen
   if (Number.isFinite(sourceDuration) && sourceDuration > 0) {
     entry.sourceDuration = sourceDuration;
   }
+  setOptional(entry, "loop", mediaEl.hasAttribute("loop") ? true : undefined);
 
   const playbackRate = mediaEl.defaultPlaybackRate;
   if (entry.playbackRate == null && Number.isFinite(playbackRate) && playbackRate > 0) {
@@ -294,15 +322,6 @@ export function getTimelineElementSelector(el: Element): string | undefined {
     if (firstClass) return `.${CSS.escape(firstClass)}`;
   }
   return undefined;
-}
-
-export function getTimelineElementSourceFile(el: Element): string | undefined {
-  const ownerRoot = el.parentElement?.closest("[data-composition-id]");
-  return (
-    ownerRoot?.getAttribute("data-composition-file") ??
-    ownerRoot?.getAttribute("data-composition-src") ??
-    undefined
-  );
 }
 
 export function getTimelineElementSelectorIndex(
@@ -410,12 +429,14 @@ export function runtimeAudioId(element: { domId?: string | null }): string | nul
  */
 export function deriveTimelineStoreKey(params: {
   domId?: string;
+  hfId?: string;
   selector?: string;
   selectorIndex?: number;
   sourceFile?: string;
 }): string | undefined {
-  if (!params.domId && !params.selector) return undefined;
-  return buildTimelineElementKey({ id: "", fallbackIndex: 0, ...params });
+  const domId = params.domId || params.hfId;
+  if (!domId && !params.selector) return undefined;
+  return buildTimelineElementKey({ id: "", fallbackIndex: 0, ...params, domId });
 }
 
 /**
@@ -435,30 +456,6 @@ function getTimelineDomNodes(doc: Document): Element[] {
   return Array.from(doc.querySelectorAll("[data-start]")).filter(
     (node) => node !== rootComp && !isTimelineIgnoredElement(node),
   );
-}
-
-function numbersNearlyEqual(a: number, b: number): boolean {
-  return Math.abs(a - b) < 0.001;
-}
-
-const MANIFEST_CLIP_ATTRS: ReadonlyArray<[string, (clip: ClipManifestClip) => number]> = [
-  ["data-start", (clip) => clip.start],
-  ["data-duration", (clip) => clip.duration],
-  ["data-track-index", (clip) => clip.track],
-];
-
-function nodeMatchesClipTag(node: Element, clip: ClipManifestClip): boolean {
-  return !clip.tagName || node.tagName.toLowerCase() === clip.tagName.toLowerCase();
-}
-
-function nodeMatchesManifestClip(node: Element, clip: ClipManifestClip): boolean {
-  if (!nodeMatchesClipTag(node, clip)) return false;
-  // An attribute only constrains the match when it parses to a finite number:
-  // missing or garbled reads as "unknown", not "mismatch".
-  return MANIFEST_CLIP_ATTRS.every(([attr, expected]) => {
-    const actual = Number.parseFloat(node.getAttribute(attr) ?? "");
-    return !Number.isFinite(actual) || numbersNearlyEqual(actual, expected(clip));
-  });
 }
 
 /** Whether `node` sits in the composition the clip was read from, the chain the runtime records outermost first
@@ -491,39 +488,6 @@ function findInClipScope(
   return lone;
 }
 
-export type PreviewTarget = Pick<TimelineElement, "hfId" | "domId" | "id" | "sourceFile">;
-
-/** Finds a row's preview element by `data-hf-id`, then id, preferring one in the row's own file: both repeat across
- * files. Indexes the document once, so a pass over every row costs one scan. */
-export function previewElementFinder(
-  doc: Document,
-  selector = "[data-hf-id], [id]",
-): (target: PreviewTarget) => Element | null {
-  const byKey = new Map<string, Element[]>();
-  const add = (key: string, node: Element) => {
-    const nodes = byKey.get(key);
-    if (nodes) nodes.push(node);
-    else byKey.set(key, [node]);
-  };
-  for (const node of doc.querySelectorAll(selector)) {
-    const hfId = node.getAttribute("data-hf-id");
-    const id = node.getAttribute("id");
-    if (hfId) add(`hf:${hfId}`, node);
-    if (id) add(`id:${id}`, node);
-  }
-  return (target) => {
-    const matches = [
-      ...((target.hfId && byKey.get(`hf:${target.hfId}`)) || []),
-      ...(byKey.get(`id:${target.domId ?? target.id}`) ?? []),
-    ];
-    return (
-      matches.find((node) => getTimelineElementSourceFile(node) === target.sourceFile) ??
-      matches[0] ??
-      null
-    );
-  };
-}
-
 export function findClipElementById(doc: Document, clip: ClipManifestClip): Element | null {
   if (!clip.id) return null;
   const first = doc.getElementById(clip.id);
@@ -545,25 +509,20 @@ export function findTimelineDomNodeForClip(
   clip: ClipManifestClip,
   fallbackIndex: number,
   usedNodes = new Set<Element>(),
-  getCandidates = () => getTimelineDomNodes(doc),
+  getCandidates = () => indexTimelineNodes(getTimelineDomNodes(doc)),
 ): Element | null {
   const byIdentity = findTimelineDomNode(doc, clip);
   if (byIdentity && !usedNodes.has(byIdentity) && nodeMatchesClipTag(byIdentity, clip))
     return byIdentity;
 
-  const candidates = getCandidates().filter((node) => !usedNodes.has(node));
-  const exact = candidates.find((node) => nodeMatchesManifestClip(node, clip));
-  if (exact) return exact;
-
-  const positional = candidates[fallbackIndex];
-  return positional && nodeMatchesClipTag(positional, clip) ? positional : null;
+  return matchTimelineNode(getCandidates(), clip, usedNodes, fallbackIndex);
 }
 
 /** One synchronous hydration pass: snapshot only on a miss, never across reloads. */
 export function createTimelineDomNodeResolver(doc: Document) {
-  let candidates: Element[] | undefined;
+  let candidates: ReturnType<typeof indexTimelineNodes> | undefined;
   const usedNodes = new Set<Element>();
-  const getCandidates = () => (candidates ??= getTimelineDomNodes(doc));
+  const getCandidates = () => (candidates ??= indexTimelineNodes(getTimelineDomNodes(doc)));
   return (clip: ClipManifestClip, index: number): Element | null => {
     const node = findTimelineDomNodeForClip(doc, clip, index, usedNodes, getCandidates);
     if (node) usedNodes.add(node);

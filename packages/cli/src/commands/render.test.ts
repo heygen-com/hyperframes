@@ -1,10 +1,11 @@
-// fallow-ignore-file code-duplication
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
+import { hyperframesConfigDir } from "../utils/configDir.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 
 const producerState = vi.hoisted(() => ({
   createdJobs: [] as Array<Record<string, unknown>>,
@@ -17,6 +18,7 @@ const producerState = vi.hoisted(() => ({
     _job: Record<string, unknown>,
     _abortSignal?: AbortSignal,
     _assertRenderActive?: () => void,
+    _onProgress?: (job: { progress: number }, message: string) => void,
   ): Promise<void> => undefined,
 }));
 
@@ -146,10 +148,10 @@ vi.mock("../utils/producer.js", () => ({
         job: Record<string, unknown>,
         _projectDir: string,
         _outputPath: string,
-        _onProgress: unknown,
+        onProgress: ((job: { progress: number }, message: string) => void) | undefined,
         abortSignal?: AbortSignal,
         assertRenderActive?: () => void,
-      ) => producerState.executeImpl(job, abortSignal, assertRenderActive),
+      ) => producerState.executeImpl(job, abortSignal, assertRenderActive, onProgress),
     ),
   })),
 }));
@@ -317,13 +319,129 @@ describe("renderLocal browser GPU config", () => {
     __resetDeParallelRouterTrialStateForTests: resetTrialState,
   } = renderModule;
 
-  it("points strict warning-only renders to --strict-all", () => {
-    expect(renderLintContinuationHint(true)).toContain("--strict-all");
-    expect(renderLintContinuationHint(true)).not.toContain("Use --strict to block");
+  it("points warning-only renders to --strict-all", () => {
+    expect(renderLintContinuationHint(0)).toContain("--strict-all");
+    expect(renderLintContinuationHint(0)).not.toContain("Use --strict to block");
   });
 
-  it("points non-strict renders to --strict for lint errors", () => {
-    expect(renderLintContinuationHint(false)).toContain("Use --strict to block errors");
+  // fails without the fix: a failure reported as progress was written as it arrived, over several lines.
+  it("writes a progress update whose text has line breaks as one line", async () => {
+    const written: string[] = [];
+    const isTTY = process.stdout.isTTY;
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+    const out = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+      written.push(String(chunk));
+      return true;
+    }) as never);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    producerState.executeImpl = async (_job, _signal, _active, onProgress) => {
+      onProgress?.({ progress: 40 }, "Failed: encoder said\nno such filter\r\nexit 1");
+    };
+    try {
+      await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: false,
+        throwOnError: true,
+      });
+    } finally {
+      out.mockRestore();
+      Object.defineProperty(process.stdout, "isTTY", { value: isTTY, configurable: true });
+    }
+    const update = written.find((chunk) => chunk.includes("Failed: encoder said"));
+    expect(update).toContain("Failed: encoder said\\x0ano such filter\\x0d\\x0aexit 1");
+    expect(update?.trimEnd()).not.toMatch(/[\r\n]/);
+  });
+
+  // fails without the fix: the check's detail and hint, the probe failure and the job's warning are printed as they arrived.
+  it("shows control characters in a preflight warning, a probe failure and a job warning as text", async () => {
+    const esc = String.fromCharCode(27);
+    const odd = `od${esc}[2Jd${String.fromCharCode(7)}`;
+    const shown = "od\\x1b[2Jd\\x07";
+    const warned: string[] = [];
+    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warned.push(args.join(" "));
+    });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const outcomes = preflightState.result.outcomes as Array<Record<string, unknown>>;
+    outcomes.push({
+      name: "Disk",
+      ok: true,
+      level: "warn",
+      detail: `low ${odd}`,
+      hint: `free ${odd}`,
+    });
+    ffmpegEncoderState.error = new Error(`probe ${odd}`);
+    producerState.executeImpl = async (job) => {
+      job.outcome = "completed_with_warnings";
+      job.warnings = [{ code: "late_media", message: `late ${odd}\nsecond line` }];
+    };
+    try {
+      await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: false,
+        throwOnError: true,
+      });
+    } finally {
+      outcomes.pop();
+    }
+    const said = warned.join("\n").replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "");
+    expect(said).toContain(`Disk: low ${shown}`);
+    expect(said).toContain(`free ${shown}`);
+    expect(said).toContain(`Unable to probe H.264 encoder capabilities: probe ${shown}`);
+    expect(said).toContain(`[late_media] late ${shown}\nsecond line`);
+    expect(said).not.toContain(esc);
+  });
+
+  it("points renders that continue past lint errors to --strict", () => {
+    expect(renderLintContinuationHint(2)).toContain("Use --strict to block errors");
+  });
+
+  // fails without the fix: a render with warnings and no error was told --strict blocks errors
+  it("names --strict-all after a preflight that found warnings and no error", async () => {
+    const warning = { code: "duplicate_audio_track", severity: "warning" as const, message: "x" };
+    const lintResult = {
+      results: [
+        {
+          file: "index.html",
+          contentHash: "abc",
+          result: { ok: true, errorCount: 0, warningCount: 1, infoCount: 0, findings: [warning] },
+        },
+      ],
+      totalErrors: 0,
+      totalWarnings: 1,
+      totalInfos: 0,
+    };
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runRenderLint(
+        {
+          project: { dir: PROJECT_DIR },
+          entryFile: undefined,
+          renderTarget: join(PROJECT_DIR, "index.html"),
+          strictErrors: false,
+          strictAll: false,
+          effectiveQuiet: false,
+        } as never,
+        async () => lintResult,
+      );
+      const said = log.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(said).toContain("0 error(s), 1 warning(s)");
+      expect(said).toContain("Use --strict-all to block warnings");
+      expect(said).not.toContain("Use --strict to block errors");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("aborts the real render lint preflight on a default-entry mismatch without --strict", async () => {
@@ -543,6 +661,93 @@ describe("renderLocal browser GPU config", () => {
     expect(cpuSamplerState.samplers.map((s) => s.stopped)).toEqual([true, true]);
   });
 
+  it("shows control characters in a failed render's message as escapes, one line each", async () => {
+    producerState.executeImpl = async () => {
+      throw new Error("FFmpeg could not read clip\u009b\b\r.mp4\nsecond\u0007 line");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+          fps: { num: 30, den: 1 },
+          quality: "standard",
+          format: "mp4",
+          gpu: false,
+          browserGpuMode: "software",
+          hdrMode: "auto",
+          quiet: true,
+        }),
+      ).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("clip\\x9b\\x08\\x0d.mp4");
+      expect(output).toMatch(/\n\s*.*second\\x07 line/);
+      for (const control of ["\u009b", "\b", "\r", "\u0007"]) expect(output).not.toContain(control);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("does not suggest --docker when the render was cancelled", async () => {
+    let markExecutionStarted!: () => void;
+    const executionStarted = new Promise<void>((resolve) => {
+      markExecutionStarted = resolve;
+    });
+    producerState.executeImpl = async (_job, abortSignal) => {
+      markExecutionStarted();
+      await new Promise<void>((_resolve, reject) => {
+        abortSignal?.addEventListener("abort", () => reject(new Error("render_cancelled")), {
+          once: true,
+        });
+      });
+    };
+    const priorListeners = new Set(process.listeners("SIGTERM"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const render = renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: true,
+      });
+      await executionStarted;
+      process.listeners("SIGTERM").find((listener) => !priorListeners.has(listener))?.("SIGTERM");
+
+      await expect(render).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("render_cancelled");
+      expect(output).not.toContain("--docker");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("still suggests --docker when a render fails on its own", async () => {
+    producerState.executeImpl = async () => {
+      throw new Error("Chrome crashed during capture");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+          fps: { num: 30, den: 1 },
+          quality: "standard",
+          format: "mp4",
+          gpu: false,
+          browserGpuMode: "software",
+          hdrMode: "auto",
+          quiet: true,
+        }),
+      ).rejects.toMatchObject({ name: "CliRuntimeError" });
+      const output = errors.mock.calls.map((call) => String(call[0])).join("\n");
+      expect(output).toContain("Try --docker for containerized rendering");
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it.each([
     { kind: "solid", rgb: [10, 46, 138] },
     { kind: "none" },
@@ -590,12 +795,28 @@ describe("renderLocal browser GPU config", () => {
 
   it.each([
     { name: "a received entry", files: ["index.html"], allowed: false },
-    { name: "a record listing only an image", files: ["assets/in.png"], allowed: true },
+    { name: "a record listing only an image", files: ["assets/in.png"], allowed: false },
+    {
+      name: "a record listing only an image, own",
+      files: ["assets/in.png"],
+      own: true,
+      allowed: true,
+    },
     { name: "a record listing a received stylesheet", files: ["style.css"], allowed: false },
-    { name: "a record listing no files", files: [], allowed: true },
-    { name: "no received-files record", files: undefined, allowed: true },
-  ])("brings in outside files for $name: $allowed", async ({ files, allowed }) => {
+    { name: "a record listing no files", files: [], allowed: false },
+    { name: "a record listing no files, own", files: [], own: true, allowed: true },
+    { name: "no received-files record, not the person's own", files: undefined, allowed: false },
+    { name: "no received-files record, own", files: undefined, own: true, allowed: true },
+    {
+      name: "no received-files record, with --include-outside-files",
+      files: undefined,
+      include: true,
+      allowed: true,
+    },
+  ])("brings in outside files for $name: $allowed", async ({ files, own, include, allowed }) => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-received-"));
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(projectDir, ".config-home"));
+    if (own) addOwnProject(projectDir);
     writeFileSync(join(projectDir, "index.html"), "<div></div>");
     mkdirSync(join(projectDir, "assets"));
     writeFileSync(
@@ -619,11 +840,28 @@ describe("renderLocal browser GPU config", () => {
         hdrMode: "auto",
         quiet: true,
         throwOnError: true,
+        includeOutsideScripts: include,
       });
       expect(producerState.createdJobs.at(-1)?.allowOutsideProjectAssets).toBe(allowed);
     } finally {
+      vi.unstubAllEnvs();
       rmSync(projectDir, { recursive: true, force: true });
     }
+  });
+
+  it("brings in no outside file when the render is told to refuse them", async () => {
+    await renderLocal(PROJECT_DIR, join(PROJECT_DIR, "out.mp4"), {
+      fps: { num: 30, den: 1 },
+      quality: "standard",
+      format: "mp4",
+      gpu: false,
+      browserGpuMode: "software",
+      hdrMode: "auto",
+      quiet: true,
+      throwOnError: true,
+      refuseOutsideFiles: true,
+    });
+    expect(producerState.createdJobs.at(-1)?.allowOutsideProjectAssets).toBe(false);
   });
 
   it("cleans orphaned browser trees before starting a local render", async () => {
@@ -835,7 +1073,8 @@ describe("renderLocal browser GPU config", () => {
     }
   });
 
-  it("logs only warnings and errors from the producer under --quiet", async () => {
+  it("logs info lines from the producer unless --quiet, and everything under --debug", async () => {
+    vi.stubEnv("HF_DEBUG_RENDER", "");
     const options = {
       fps: { num: 30, den: 1 },
       quality: "standard",
@@ -847,8 +1086,66 @@ describe("renderLocal browser GPU config", () => {
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: false });
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", { ...options, quiet: true, debug: true });
+    vi.unstubAllEnvs();
 
     expect(producerState.loggerLevels).toEqual(["warn", "info", "debug"]);
+  });
+
+  it("prints an output path with control characters as visible escapes", async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await renderLocal(PROJECT_DIR, `/tmp/video${esc}]0;x${String.fromCharCode(7)}.mp4`, {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: false,
+      });
+      const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+      expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+      expect(human).toContain("/tmp/video\\x1b]0;x\\x07.mp4");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("reports the length of a --start/--end window, not the whole film", async () => {
+    // A 24 s film rendered from 11 s to 12 s at 30 fps writes 30 frames.
+    producerState.executeImpl = async (job) => {
+      job.perfSummary = {
+        compositionDurationSeconds: 24,
+        totalFrames: 30,
+        fps: 30,
+        resolution: { width: 1080, height: 1920 },
+        stages: {},
+      };
+    };
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const result = await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        browserGpuMode: "software",
+        hdrMode: "auto",
+        quiet: false,
+        skipFeedback: true,
+        range: { startSeconds: 11, endSeconds: 12 },
+      });
+      const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+
+      expect(human).toContain("1.0s video");
+      expect(human).not.toContain("24.0s video");
+      expect(result.durationMs).toBe(1000);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("passes an explicit software override for --no-browser-gpu even when env requests hardware", async () => {
@@ -924,6 +1221,12 @@ describe("renderLocal browser GPU config", () => {
     ]);
   });
 
+  // Auto mode reuses the GPU choice measured on this machine, kept with the CLI's other state.
+  const AUTO_GPU_CHOICE = {
+    gpuChoiceFile: hyperframesConfigDir("gpu-choice.json"),
+    hyperframesVersion: VERSION,
+  };
+
   it("forwards browserGpuMode='auto' into producer config (probe-then-choose)", async () => {
     await renderLocal(PROJECT_DIR, "/tmp/out.mp4", {
       fps: { num: 30, den: 1 },
@@ -937,6 +1240,7 @@ describe("renderLocal browser GPU config", () => {
 
     expect(producerState.resolveConfigCalls).toContainEqual({
       browserGpuMode: "auto",
+      ...AUTO_GPU_CHOICE,
       forceScreenshot: false,
       beginFrameFirstFrameDeadlineMs: 20_000,
     });
@@ -959,7 +1263,10 @@ describe("renderLocal browser GPU config", () => {
         hdrMode: "auto",
         quiet: true,
       });
-      expect(producerState.resolveConfigCalls).toContainEqual({ browserGpuMode: "auto" });
+      expect(producerState.resolveConfigCalls).toContainEqual({
+        browserGpuMode: "auto",
+        ...AUTO_GPU_CHOICE,
+      });
       expect(producerState.resolveConfigCalls[0]).not.toHaveProperty("forceScreenshot");
     } finally {
       if (prev === undefined) delete process.env.PRODUCER_FORCE_SCREENSHOT;
@@ -979,7 +1286,10 @@ describe("renderLocal browser GPU config", () => {
       outputResolution: "landscape",
     });
 
-    expect(producerState.resolveConfigCalls).toContainEqual({ browserGpuMode: "auto" });
+    expect(producerState.resolveConfigCalls).toContainEqual({
+      browserGpuMode: "auto",
+      ...AUTO_GPU_CHOICE,
+    });
     expect(producerState.resolveConfigCalls[0]).not.toHaveProperty("forceScreenshot");
     expect(producerState.resolveConfigCalls[0]).not.toHaveProperty(
       "beginFrameFirstFrameDeadlineMs",
@@ -1191,6 +1501,24 @@ describe("renderLocal browser GPU config", () => {
     });
 
     expect(producerState.createdJobs[0]?.format).toBe("png-sequence");
+  });
+
+  it("renders --start/--end as a normal render job, at any format and frame rate", async () => {
+    await renderLocal(PROJECT_DIR, "/tmp/part.webm", {
+      fps: { num: 30000, den: 1001 },
+      quality: "standard",
+      format: "webm",
+      gpu: false,
+      browserGpuMode: "software",
+      hdrMode: "auto",
+      quiet: true,
+      range: { startSeconds: 2.5, endSeconds: 4 },
+    });
+
+    expect(producerState.createdJobs[0]).toMatchObject({
+      format: "webm",
+      range: { startSeconds: 2.5, endSeconds: 4 },
+    });
   });
 
   it("forwards format: hls and hlsSegmentSeconds through to createRenderJob", async () => {
@@ -2137,10 +2465,10 @@ describe("checkRenderResolutionPreflight", () => {
     expect(result).toBeUndefined();
   });
 
-  it("classifies a non-integer upscale as non-integer-scale", async () => {
+  it("passes an upscale that is not a whole number", async () => {
     // 1280×720 comp + landscape (1920×1080): same 16:9 aspect, 1.5× scale.
     const result = await checkRenderResolutionPreflight(comp(1280, 720), "landscape", noModes);
-    expect(result?.kind).toBe("non-integer-scale");
+    expect(result).toBeUndefined();
   });
 
   it("returns undefined when composition dimensions can't be determined (defers to the pipeline)", async () => {
@@ -2185,13 +2513,13 @@ describe("checkRenderResolutionPreflight", () => {
       ).toBeUndefined();
     });
 
-    it("refuses `--resolution 1440p` on a 1920×1080 composition: 4/3 is not an integer scale", async () => {
+    it("clears `--resolution 1440p` on a 1920×1080 composition at 4/3", async () => {
       const result = await checkRenderResolutionPreflight(
         landscapeHtml,
         "landscape-1440p",
         agnostic,
       );
-      expect(result?.kind).toBe("non-integer-scale");
+      expect(result).toBeUndefined();
     });
 
     it("clears a landscape preset on a square composition", async () => {
@@ -2270,14 +2598,9 @@ describe("checkRenderResolutionPreflight", () => {
       expect(result).toBeUndefined();
     });
 
-    it("blocks a portrait 720p comp + `1080p` non-integer upscale early (orientation-flip masks the fractional DPR)", async () => {
-      // 720×1280 (portrait 720p) + `--resolution 1080p` — remap `landscape`
-      // → `portrait` (1080×1920). widthRatio = 1080 / 720 = 1.5, which
-      // `resolveDeviceScaleFactor` rejects. Surfacing it in preflight beats
-      // failing after Chrome + ffmpeg spin up. Same class as Miga's
-      // important note on PR #2529.
+    it("clears a portrait 720p comp + `1080p` once remapped to portrait, at 1.5×", async () => {
       const result = await checkRenderResolutionPreflight(comp(720, 1280), "landscape", agnostic);
-      expect(result?.kind).toBe("non-integer-scale");
+      expect(result).toBeUndefined();
     });
   });
 });
@@ -2367,6 +2690,10 @@ describe("render command explicit composition", () => {
           String(line).includes("Render cancelled: render_cancelled_parent_exited"),
         ),
       ).toEqual([["Render cancelled: render_cancelled_parent_exited\n"]]);
+      const printed = stderr.mock.calls.map(([line]) => String(line));
+      expect(
+        printed[printed.indexOf("Render cancelled: render_cancelled_parent_exited\n") + 1],
+      ).toContain("HYPERFRAMES_RENDER_DETACHED=1");
     } finally {
       releasePreparation();
       const { consumeCommandResult } = await import("../utils/commandResult.js");
@@ -2410,9 +2737,69 @@ describe("render command explicit composition", () => {
       });
     } finally {
       vi.clearAllTimers();
+      vi.useRealTimers();
       rmSync(projectDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("render --background", () => {
+  const launch = vi.fn();
+  async function run(args = {}, rows?: string) {
+    const launcher = { startBackgroundRender: launch, stopRenderCommand: vi.fn() };
+    vi.doMock("../utils/backgroundRender.js", () => launcher);
+    const dir = mkdtempSync(join(tmpdir(), "hf-render-background-"));
+    const html = `<html data-composition-variables='[{"id":"title","type":"string","label":"T","default":""}]'>`;
+    writeFileSync(join(dir, "index.html"), html);
+    const batch = rows && join(dir, "rows.json");
+    if (batch) writeFileSync(batch, rows);
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const all = { dir, background: true, batch, ...args };
+      const ran = renderModule.default.run?.({ args: all } as never);
+      const error = await Promise.resolve(ran).catch((reason: unknown) => reason);
+      return { dir, error, out: stdout.mock.calls.join("\n"), err: stderr.mock.calls.join() };
+    } finally {
+      vi.doUnmock("../utils/backgroundRender.js");
+      stdout.mockRestore();
+      stderr.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("fails with the code and the reason of a render that died at once or was stopped", async () => {
+    const { CliRuntimeError, consumeCommandResult } = await import("../utils/commandResult.js");
+    launch.mockRejectedValue(new CliRuntimeError("no such composition", { exitCode: 3 }));
+    const { error, err } = await run();
+    expect(error).toMatchObject({ result: { exitCode: 3 } });
+    expect(err).toContain("no such composition");
+    const code = "background_render_stopped";
+    launch.mockRejectedValue(new CliRuntimeError("It was stopped", { exitCode: 130, code }));
+    expect(await run()).toMatchObject({ err: "It was stopped", error: undefined });
+    expect(consumeCommandResult().exitCode).toBe(130);
+    expect(JSON.parse((await run({ json: true })).out).error.code).toBe(code);
+  });
+
+  it("reports where the render writes, from the start time that both share", async () => {
+    launch.mockResolvedValue({ pid: 7, logPath: "l", finished: true });
+    vi.stubEnv("HYPERFRAMES_RENDER_DETACHED", "1");
+    vi.stubEnv("HYPERFRAMES_RENDER_STARTED_AT", "1700000000000");
+    const { out } = await run({ json: true });
+    expect(process.env.HYPERFRAMES_RENDER_STARTED_AT).toBeUndefined();
+    vi.unstubAllEnvs();
+    expect(JSON.parse(out).outputPath).toMatch(/renders.hf-render-.*_2023-11-1\d_.*\.mp4$/);
+    expect(launch.mock.lastCall?.[2]).toEqual(new Date(1700000000000));
+    const given = await run({ json: true, output: "a.mp4" });
+    expect(JSON.parse(given.out).outputPath).toBe(resolve("a.mp4"));
+    expect(launch.mock.lastCall?.[0]).toEqual([...process.execArgv, ...process.argv.slice(1)]);
+  });
+
+  it("reports a batch's manifest, and the variable that --strict-variables rejects", async () => {
+    const { dir, out } = await run({ json: true }, "[{}, {}]");
+    expect(JSON.parse(out).manifestPath).toBe(join(dir, "renders", "manifest.json"));
+    expect((await run({ "strict-variables": true }, '[{ "titel": "" }]')).out).toContain("titel");
+  });
 });
 
 describe("render command batch options", () => {
@@ -2450,6 +2837,25 @@ describe("render command batch options", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("dockerRenderOptions", () => {
+  const { dockerRenderOptions } = renderModule;
+  const options = {
+    fps: { num: 30, den: 1 },
+    quality: "standard",
+    format: "mp4",
+    gpu: false,
+    hdrMode: "auto",
+    quiet: true,
+  } as const;
+
+  it("always tells the container to leave out outside files, which it could reach only in the output folder", () => {
+    expect(dockerRenderOptions(options).refuseOutsideFiles).toBe(true);
+    expect(dockerRenderOptions({ ...options, refuseOutsideFiles: false }).refuseOutsideFiles).toBe(
+      true,
+    );
+  });
 });
 
 describe("normalizeStageCode", () => {
@@ -2495,3 +2901,16 @@ describe("normalizeStageCode", () => {
 });
 
 // Variables-helper tests live in `../utils/variables.test.ts`.
+
+describe("renderedDurationSeconds", () => {
+  // fails without the fix: `render --end 1` on a 4 s film printed "4.0s video".
+  it("reports the rendered range, not the whole film", () => {
+    const { renderedDurationSeconds } = renderModule;
+    expect(
+      renderedDurationSeconds({ totalFrames: 30, fps: 30, compositionDurationSeconds: 4 }),
+    ).toBe(1);
+    expect(
+      renderedDurationSeconds({ totalFrames: 0, fps: 30, compositionDurationSeconds: 4 }),
+    ).toBe(4);
+  });
+});

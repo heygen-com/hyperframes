@@ -1,11 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  errorBox,
   formatBytes,
   formatDuration,
+  formatGigabytes,
   formatRenderPipelineDetail,
   formatRenderSummaryDetail,
   formatScreenshotFallbackHint,
+  formatSizeOverLimit,
   resolvePrintedCaptureMode,
 } from "./format.js";
 
@@ -195,5 +198,75 @@ describe("formatBytes", () => {
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(1_048_575)).toBe("1.0 MB");
     expect(formatBytes(1_048_576)).toBe("1.0 MB");
+    expect(formatBytes(1023 * 1024 ** 2)).toBe("1023.0 MB");
+    expect(formatBytes(1024 ** 3 - 1)).toBe("1.0 GB");
+    expect(formatBytes(1024 ** 3)).toBe("1.0 GB");
+    expect(formatBytes(2.5 * 1024 ** 3)).toBe("2.5 GB");
+  });
+});
+
+describe("formatSizeOverLimit", () => {
+  it("prints both in GB when they differ there", () => {
+    expect(formatSizeOverLimit(2.5 * 1024 ** 3, 2 ** 31)).toEqual({
+      size: "2.5 GB",
+      limit: "2.0 GB",
+    });
+  });
+
+  it.each([1, 52_428])("shows exact bytes when %i bytes over rounds to the limit in MB", (over) => {
+    const limit = 2 ** 31;
+    expect(formatSizeOverLimit(limit + over, limit)).toEqual({
+      size: `${limit + over} B`,
+      limit: "2147483648 B",
+    });
+  });
+
+  it("keeps MB at the first distinguishable tenth", () => {
+    expect(formatSizeOverLimit(2 ** 31 + 52_429, 2 ** 31)).toEqual({
+      size: "2048.1 MB",
+      limit: "2048.0 MB",
+    });
+  });
+
+  it("prints both in MB when GB would show the same text", () => {
+    expect(formatSizeOverLimit(2049 * 1024 ** 2, 2048 * 1024 ** 2)).toEqual({
+      size: "2049.0 MB",
+      limit: "2048.0 MB",
+    });
+  });
+});
+
+describe("errorBox", () => {
+  it("prints control characters in its title, hint and suggestion as visible escapes", () => {
+    const said: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      said.push(args.map(String).join(" "));
+    });
+    try {
+      errorBox(
+        "Load \u001b]0;t\u0007",
+        "page threw \u001b[2J\u009b\nsecond line",
+        "run \u001b[9;9H",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const text = said.join("\n");
+    expect(text).toContain("Load \\x1b]0;t\\x07");
+    expect(text).toContain("page threw \\x1b[2J\\x9b");
+    expect(text).toContain("   second line");
+    expect(text).toContain("run \\x1b[9;9H");
+    for (const control of ["\u001b]", "\u0007", "\u009b", "\u001b[2J", "\u001b[9;9H"]) {
+      expect(text).not.toContain(control);
+    }
+  });
+});
+
+describe("formatGigabytes", () => {
+  it("rounds a size up and a limit down, counting GiB", () => {
+    expect(formatGigabytes(3_200_739_328, "up")).toBe("3.0 GB");
+    expect(formatGigabytes(3_200_739_328, "down")).toBe("2.9 GB");
+    expect(formatGigabytes(3 * 2 ** 30, "up")).toBe("3.0 GB");
+    expect(formatGigabytes(3 * 2 ** 30, "down")).toBe("3.0 GB");
   });
 });

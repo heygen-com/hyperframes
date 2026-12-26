@@ -20,6 +20,14 @@
       },
       "types": "./dist/slideshow/hyperframes-slideshow.d.ts",
       "environments": ["browser"]
+    },
+    "./load-limit": {
+      "source": "./dist/load-limit.js",
+      "runtime": {
+        "import": "./dist/load-limit.js"
+      },
+      "types": "./dist/load-limit.d.ts",
+      "environments": ["browser"]
     }
   }
 }

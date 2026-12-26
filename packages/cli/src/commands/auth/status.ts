@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+import { terminalLines, terminalText } from "@hyperframes/core";
 import { failCommand, setCommandExitCode } from "../../utils/commandResult.js";
 /**
  * `hyperframes auth status` — print the active credential's source,
@@ -30,6 +32,7 @@ import {
   type UserInfo,
 } from "../../auth/index.js";
 import { refreshIfNeeded } from "../../cloud/auth.js";
+import { isManagedCloudSandbox, isRemoteOrHeadless } from "../../utils/attendedTerminal.js";
 import { getSystemMeta } from "../../telemetry/system.js";
 import { c } from "../../ui/colors.js";
 import { MANAGE_LABEL, pageUrl, readPlan, type Plan } from "../../heygen/plan.js";
@@ -64,7 +67,7 @@ interface VerifiedStatus {
    */
   persistedUser: StoredUserInfo | null;
   apiError: string | null;
-  /** The HyperFrames plan and credits, when the server (or the mock) answers. */
+  /** The HyperFrames plan and credits, when the server answers. */
   plan?: Plan | null;
   planUrl?: string;
 }
@@ -114,7 +117,8 @@ function detectUnconfiguredContext(): UnconfiguredContext {
   const sys = getSystemMeta();
   return {
     interactive: !sys.is_ci && (sys.is_tty || sys.agent_runtime !== null),
-    agent: !sys.is_ci && sys.agent_runtime !== null,
+    agent: !sys.is_ci && (sys.agent_runtime !== null || isManagedCloudSandbox()),
+    remote: isRemoteOrHeadless(),
   };
 }
 
@@ -165,8 +169,8 @@ function handleResolveError(err: unknown, asJson: boolean): never {
       JSON.stringify({ configured: false, ...jsonFailure("auth_error", err.message, err.hint) }),
     );
   } else {
-    console.error(c.error(err.message));
-    if (err.hint) console.error(c.dim(err.hint));
+    console.error(c.error(terminalLines(err.message)));
+    if (err.hint) console.error(c.dim(terminalLines(err.hint)));
   }
   failCommand(1, new AuthStatusUnavailable(err.code));
 }
@@ -243,10 +247,10 @@ function printJsonStatus(s: VerifiedStatus): void {
     // unchanged. Lets callers read identity offline / on an API blip.
     persisted_user: persistedUserJson(s.persistedUser),
     api_error: s.apiError,
-    hyperframes: s.plan ?? null,
+    hyperframes: s.plan ? { plan: s.plan.plan, credits: s.plan.credits } : null,
   };
   if (s.credential.type === "oauth") {
-    payload["hyperframes_balance"] = null;
+    payload["hyperframes_balance"] = s.plan?.credits ?? null;
     if (product !== "hyperframes")
       payload["billing_notice"] =
         "OAuth billing product is not verified here; user billing fields describe the HeyGen account.";
@@ -257,7 +261,7 @@ function printJsonStatus(s: VerifiedStatus): void {
       payload["billing_notice"] =
         "`hyperframes` is the HyperFrames plan and credits. user.subscription is the HeyGen app's plan and does not unlock HyperFrames features.";
     payload["expires_at"] = s.credential.expires_at?.toISOString() ?? null;
-    payload["refreshable"] = s.credential.refreshable;
+    payload["refreshable"] = s.credential.refresh_token !== undefined;
     payload["scope"] = s.credential.scope ?? null;
   }
   console.log(JSON.stringify(payload, null, 2));
@@ -286,7 +290,13 @@ async function printHumanStatus(s: VerifiedStatus): Promise<void> {
     ...s,
     ...(s.plan ? { planUrl: await pageUrl(s.plan.plan === "none" ? "plans" : "manage") } : {}),
   });
-  for (const [label, value] of rows) console.log(`${c.bold(label)} ${value}`);
+  const labels = rows.map(([label]) => label.trimEnd());
+  const width = Math.max(...labels.map((label) => stripVTControlCharacters(label).length));
+  rows.forEach(([, value], i) => {
+    const label = labels[i]!;
+    const pad = " ".repeat(width - stripVTControlCharacters(label).length);
+    console.log(`${c.bold(label)}${pad} ${value}`);
+  });
 }
 
 // fallow-ignore-next-line complexity
@@ -297,24 +307,23 @@ function collectStatusRows(s: VerifiedStatus): [string, string][] {
   ];
   if (s.credential.type === "oauth") rows.push(...oauthRows(s.credential));
   if (s.apiError) {
-    rows.push([c.error("API check failed:"), s.apiError]);
+    rows.push([c.error("API check failed:"), terminalLines(s.apiError)]);
     // Fall back to the persisted identity so the user still sees who
     // they're logged in as when the live probe is unreachable.
     const cached = s.persistedUser && userDisplayName(s.persistedUser);
-    if (cached) rows.push(["Account:", `${cached} ${c.dim("(cached)")}`]);
+    if (cached) rows.push(["Account:", `${terminalText(cached)} ${c.dim("(cached)")}`]);
     return rows;
   }
   if (s.user) rows.push(...identityRows(s.user, billingProduct(s.credential), !!s.plan));
   const plan = s.plan;
   if (plan) {
-    const tag = plan.mock ? ` ${c.dim("(mock)")}` : "";
     rows.push([
       "HyperFrames:",
       plan.plan === "none"
-        ? `Free · Upgrade to Pro: ${s.planUrl}${tag}`
-        : `${plan.plan} plan, ${plan.credits.toLocaleString("en-US")} credits${tag}`,
+        ? `Free · Upgrade to Pro: ${terminalText(String(s.planUrl))}`
+        : `${terminalText(plan.plan)} plan, ${plan.credits.toLocaleString("en-US")} credits`,
     ]);
-    if (plan.plan !== "none" && s.planUrl) rows.push([MANAGE_LABEL, s.planUrl]);
+    if (plan.plan !== "none" && s.planUrl) rows.push([MANAGE_LABEL, terminalText(s.planUrl)]);
   }
   return rows;
 }
@@ -325,10 +334,10 @@ function oauthRows(credential: Extract<ResolvedCredential, { type: "oauth" }>): 
   if (credential.expires_at) {
     const fresh = credential.expires_at.getTime() > Date.now();
     const tag = fresh ? c.success("(valid)") : c.warn("(expired)");
-    const refresh = credential.refreshable ? c.dim(" · refreshable") : "";
+    const refresh = credential.refresh_token !== undefined ? c.dim(" · refreshable") : "";
     rows.push(["Expires:", `${credential.expires_at.toISOString()} ${tag}${refresh}`]);
   }
-  if (credential.scope) rows.push(["Scope: ", credential.scope]);
+  if (credential.scope) rows.push(["Scope: ", terminalText(credential.scope)]);
   return rows;
 }
 
@@ -339,7 +348,7 @@ function identityRows(
   hasPlan = false,
 ): [string, string][] {
   const identity = user.email ?? user.username ?? "(unknown user)";
-  const rows: [string, string][] = [["Account:", identity]];
+  const rows: [string, string][] = [["Account:", terminalText(identity)]];
   if (product === "hyperframes")
     return [
       ...rows,
@@ -366,14 +375,15 @@ const SOURCE_LABELS = {
 };
 
 function describeSource(source: ResolvedCredential["source"]): string {
-  if (source === "file_legacy") return `file (${credentialPath()} — legacy plaintext)`;
-  if (source === "file_json") return `file (${credentialPath()})`;
+  if (source === "file_legacy")
+    return `file (${terminalText(credentialPath())} — legacy plaintext)`;
+  if (source === "file_json") return `file (${terminalText(credentialPath())})`;
   return SOURCE_LABELS[source];
 }
 
 function billingRows(user: UserInfo): [string, string][] {
   const rows: [string, string][] = [];
-  if (user.billing_type) rows.push(["Billing:", user.billing_type]);
+  if (user.billing_type) rows.push(["Billing:", terminalText(user.billing_type)]);
   pushWalletRow(rows, user);
   pushSubscriptionRows(rows, user);
   pushUsageRow(rows, user);
@@ -385,12 +395,12 @@ function pushWalletRow(rows: [string, string][], user: UserInfo): void {
   const balance = user.wallet?.remaining_balance;
   if (balance === undefined) return;
   const currency = user.wallet?.currency ? ` ${user.wallet.currency}` : "";
-  rows.push(["Wallet: ", `${balance}${currency}`]);
+  rows.push(["Wallet: ", terminalText(`${balance}${currency}`)]);
 }
 
 // fallow-ignore-next-line complexity
 function pushSubscriptionRows(rows: [string, string][], user: UserInfo): void {
-  if (user.subscription?.plan) rows.push(["Plan:   ", user.subscription.plan]);
+  if (user.subscription?.plan) rows.push(["Plan:   ", terminalText(user.subscription.plan)]);
   pushCreditRow(rows, "Premium credits:", user.subscription?.credits?.premium_credits);
   pushCreditRow(rows, "Add-on credits: ", user.subscription?.credits?.add_on_credits);
 }
@@ -403,7 +413,7 @@ function pushCreditRow(
 ): void {
   if (!credit || credit.remaining === undefined) return;
   const resets = credit.resets_at ? ` (resets ${credit.resets_at.slice(0, 10)})` : "";
-  rows.push([label, `${credit.remaining}${resets}`]);
+  rows.push([label, terminalText(`${credit.remaining}${resets}`)]);
 }
 
 // fallow-ignore-next-line complexity
@@ -412,5 +422,5 @@ function pushUsageRow(rows: [string, string][], user: UserInfo): void {
   if (current === undefined) return;
   const cap = user.usage_based?.spending_cap_usd;
   const capPart = cap !== undefined ? ` / $${cap}` : "";
-  rows.push(["Usage:  ", `$${current}${capPart}`]);
+  rows.push(["Usage:  ", terminalText(`$${current}${capPart}`)]);
 }

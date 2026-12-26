@@ -1,6 +1,13 @@
-// fallow-ignore-file code-duplication
 import { vi, afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -361,6 +368,7 @@ describe("resolveVideoExtractionDuration", () => {
         const planned = { ...parsed, start };
         const runtimeDuration = resolveRuntimeMediaClipDuration({
           isVideo: true,
+          loops: loop,
           sourceDuration: 3,
           hostRemaining: 15 - start,
           explicitDuration: null,
@@ -656,8 +664,22 @@ describe("video extraction failure taxonomy and bounded retry", () => {
     );
   });
 
+  it.each([
+    ["x.mp4%3Fsig%3Da%2Fb", "x.mp4"],
+    ["x.mp4%253Fsig%253DS", "x.mp4"],
+    ["x.mp4;sig=S", "x.mp4"],
+    ["x.mp4%26sig%3DS", "x.mp4"],
+    ["%231.mp4", "remote video"],
+    ["https%3A%2F%2Fu%3Apw%40o.example%3Fsig%3Da%2Fb", "remote video"],
+    ["", "remote video"],
+  ])("names a remote clip /folder/%s only %s", (path, label) => {
+    expect(videoExtractionSourceLabel(`https://h.example/folder/${path}`, "/proj")).toBe(label);
+  });
+
   it("never prints a scheme payload, username or drive path for a source that is not a project file", () => {
     expect(videoExtractionSourceLabel("file:///Users/me/private/a.mp4", "/proj")).toBe("a.mp4");
+    expect(videoExtractionSourceLabel("file:///C:/f.mp4", "/proj")).toBe("f.mp4");
+    expect(videoExtractionSourceLabel("file:///C:%5CUsers%5Cme%5Cf.mp4", "/proj")).toBe("f.mp4");
     expect(videoExtractionSourceLabel("data:video/mp4;base64,AAAA", "/proj")).toBe("inline video");
     expect(videoExtractionSourceLabel("blob:https://cdn.example/1f3a", "/proj")).toBe(
       "inline video",
@@ -704,6 +726,29 @@ describe("video extraction failure taxonomy and bounded retry", () => {
       });
       await expect(extraction).rejects.toThrow(/text file, not a media container/);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("warns about a missing source with control characters shown as visible escapes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-extract-missing-"));
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const src = "missing\x1b[2J\x07\x9b.mp4";
+      const video = { id: "v1", src, start: 0, end: 1, mediaStart: 0, loop: false };
+      const result = await extractAllVideoFrames([{ ...video, hasAudio: false }], dir, {
+        fps: 30,
+        outputDir: join(dir, "out"),
+        assetRoots: [dir],
+      });
+      expect(result.errors).toEqual([expect.objectContaining({ kind: "source_missing" })]);
+      const warning = write.mock.calls
+        .map(([chunk]) => String(chunk))
+        .find((chunk) => chunk.includes("could not be resolved on disk"));
+      expect(warning).toContain('src="missing\\x1b[2J\\x07\\x9b.mp4"');
+      for (const control of ["\u001b", "\u0007", "\u009b"]) expect(warning).not.toContain(control);
+    } finally {
+      write.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -834,11 +879,11 @@ describe("resolveFrameFormat", () => {
   );
   function expectedFormat({ videoCodec, hasAlpha, alphaPlaneDecoded, requested }: FormatCase) {
     const sidecar = videoCodec === "vp9" || videoCodec === "vp8";
-    const keepsPng = hasAlpha || (sidecar && alphaPlaneDecoded !== false);
+    const keepsPng = sidecar ? alphaPlaneDecoded !== false : hasAlpha;
     return keepsPng || requested === "png" ? "png" : "jpg";
   }
 
-  it("lets VP8/VP9 leave png only when a decode probe found no alpha plane", () => {
+  it("lets VP8/VP9 leave png only when a decode probe found no alpha plane, whatever the tag says", () => {
     expect(formatCases).toHaveLength(72);
     for (const { requested, ...fields } of formatCases) {
       const actual = resolveFrameFormat(metadata(fields), requested);
@@ -850,6 +895,10 @@ describe("resolveFrameFormat", () => {
     expect(resolveFrameFormat(metadata({ videoCodec: "vp8", alphaPlaneDecoded: false }))).toBe(
       "jpg",
     );
+    const chromeRecording = { videoCodec: "vp9", hasAlpha: true, alphaPlaneDecoded: false };
+    expect(resolveFrameFormat(metadata(chromeRecording))).toBe("jpg");
+    expect(resolveFrameFormat(metadata(chromeRecording), "png")).toBe("png");
+    expect(resolveFrameFormat(metadata({ videoCodec: "vp9", hasAlpha: true }))).toBe("png");
   });
 });
 
@@ -1134,6 +1183,41 @@ describe("FrameLookupTable", () => {
       framePaths,
     };
   }
+
+  // A read-only folder refuses the removal of its files; root and Windows ignore the mode.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "cleanup removes the other videos' frames when one folder can't be removed",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "hf-lookup-cleanup-"));
+      const videos = ["held", "free"].map((id) => {
+        const outputDir = join(root, id);
+        mkdirSync(outputDir);
+        writeFileSync(join(outputDir, "frame-0.jpg"), "frame");
+        return { ...fakeExtracted(1, 30), videoId: id, outputDir };
+      });
+      const table = createFrameLookupTable(
+        videos.map(({ videoId }) => ({
+          id: videoId,
+          src: "clip.webm",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          loop: false,
+          hasAudio: false,
+        })),
+        videos,
+      );
+      chmodSync(join(root, "held"), 0o555);
+      try {
+        expect(() => table.cleanup()).not.toThrow();
+        expect(existsSync(join(root, "held"))).toBe(true);
+        expect(existsSync(join(root, "free"))).toBe(false);
+      } finally {
+        chmodSync(join(root, "held"), 0o755);
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("wraps active frame payloads for looped clips whose display window exceeds source frames", () => {
     const table = createFrameLookupTable(

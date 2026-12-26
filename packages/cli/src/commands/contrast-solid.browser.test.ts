@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
+import { framePixels } from "../utils/framePixels.js";
+import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const P = "position:absolute;margin:0;font:28px sans-serif;color:#9ab";
 const HTML = `<!doctype html><html><body style="margin:0;background:#0d1117">
@@ -52,17 +54,12 @@ it("reads a backdrop from styles only where pixels would give the same contrast"
       const prepared = (await page.evaluate("window.__contrastAuditPrepare()")) as Candidate[];
       const shot = await page.screenshot({ encoding: "base64", omitBackground: true });
       const candidates = dropSolid ? prepared.map((c) => ({ ...c, solidBg: null })) : prepared;
-      const entries = await page.evaluate(
-        (png: string, items: unknown[]) =>
-          Reflect.apply(Reflect.get(window, "__contrastAuditFinish"), window, [
-            png,
-            0,
-            items,
-            null,
-          ]),
-        shot,
-        candidates,
-      );
+      await page.evaluate("window.__contrastAuditRestoreIfPending()");
+      const entries = candidates.map((value) => {
+        const candidate = parseContrastCandidate(value);
+        return candidate && measureContrast(candidate, framePixels(shot));
+      });
+      expect(entries).not.toContain(null);
       return { prepared, entries };
     };
 

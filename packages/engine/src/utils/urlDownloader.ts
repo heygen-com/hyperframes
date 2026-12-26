@@ -18,8 +18,11 @@ import {
 } from "fs";
 import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readsRetryAfter, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { type LookupFunction } from "node:net";
+import type { buildConnector } from "undici";
 import { isBlockedNetworkHost } from "./networkPolicy.js";
 import { resolveRestrictPageNetwork } from "../config.js";
 import {
@@ -27,6 +30,10 @@ import {
   NonPublicHostError,
   resolvePublicAddress,
 } from "../services/publicNetwork/publicNetwork.js";
+import {
+  captureUpstreamProxy,
+  type UpstreamProxy,
+} from "../services/publicNetwork/upstreamProxy.js";
 import { dirname, extname, join } from "path";
 import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
@@ -90,7 +97,14 @@ export interface UrlDownloadTelemetry {
   localSize?: number;
   localSha256?: string;
   failureKind?: UrlDownloadFailureKind;
+  refusedBy?: string;
+  refusalCode?: string;
+  retryAfterMs?: number;
+  waitMs?: number;
 }
+
+const PROGRESS_LINE_EVERY_MS = 30_000;
+let progressSaidAt = 0;
 
 export interface UrlDownloadOptions {
   /** Optional strong checksum supplied by a trusted caller. */
@@ -166,6 +180,95 @@ export function isUrlNotPermittedError(error: unknown): boolean {
   return (
     error instanceof UrlDownloadError &&
     (error.message === URL_NOT_PERMITTED || error.message === REDIRECT_NOT_PERMITTED)
+  );
+}
+
+const REFUSAL_BODY_BYTES = 2048;
+const REFUSAL_BODY_MS = 500;
+const REFUSAL_SERVER = /^[A-Za-z0-9._-]{1,32}$/;
+const REFUSAL_CODE =
+  /<Code>\s*([A-Za-z][A-Za-z0-9._-]{0,47})\s*<\/Code>|"code"\s*:\s*"([A-Za-z][A-Za-z0-9._-]{0,47})"/i;
+
+function decodedOrNothing(written: string): string {
+  try {
+    return decodeURIComponent(written);
+  } catch {
+    return "";
+  }
+}
+
+function afterOrigin(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const written = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    return `${written}\n${decodedOrNothing(written)}`.toLowerCase();
+  } catch {
+    return url.toLowerCase();
+  }
+}
+
+async function readRefusalBody(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let stopWaiting = (): void => {};
+  const waited = new Promise<undefined>((resolve) => {
+    const waitId = setTimeout(resolve, REFUSAL_BODY_MS);
+    stopWaiting = () => clearTimeout(waitId);
+  });
+  const readPrefix = async (): Promise<void> => {
+    while (size < REFUSAL_BODY_BYTES) {
+      const read = await Promise.race([reader.read(), waited]);
+      if (!read || read.done || !read.value) break;
+      chunks.push(Buffer.from(read.value));
+      size += read.value.byteLength;
+    }
+  };
+  await readPrefix().catch(() => undefined);
+  stopWaiting();
+  await reader.cancel().catch(() => undefined);
+  return Buffer.concat(chunks).subarray(0, REFUSAL_BODY_BYTES).toString("latin1");
+}
+
+function refusalServer(response: Response): string | undefined {
+  const server = response.headers
+    .get("server")
+    ?.trim()
+    .split(/[\s/(]/, 1)[0];
+  return server && REFUSAL_SERVER.test(server) ? server : undefined;
+}
+
+async function refusalCode(response: Response): Promise<string | undefined> {
+  // A response that will be asked for again is not read, only let go, so its retry starts at once.
+  if (classifyHttpFailure(response.status).retryable) {
+    await cancelResponseBody(response);
+    return undefined;
+  }
+  const code = REFUSAL_CODE.exec(await readRefusalBody(response));
+  return code?.[1] ?? code?.[2];
+}
+
+// Both values are remote-controlled: none that the requested link's path or query contains is kept.
+async function describeRefusal(
+  response: Response,
+  urls: readonly string[],
+): Promise<Pick<UrlDownloadTelemetry, "refusedBy" | "refusalCode">> {
+  const requested = urls.map(afterOrigin);
+  const named = { refusedBy: refusalServer(response), refusalCode: await refusalCode(response) };
+  return Object.fromEntries(
+    Object.entries(named).filter(
+      ([, value]) => value && !requested.some((url) => url.includes(value.toLowerCase())),
+    ),
+  );
+}
+
+function isFinalHttpRefusal(error: unknown): error is UrlDownloadError {
+  return (
+    error instanceof UrlDownloadError &&
+    !error.retryable &&
+    error.status !== undefined &&
+    error.status >= 400
   );
 }
 
@@ -266,7 +369,7 @@ function getFilenameFromUrl(url: string, validationScope: string): string {
   const physicalIdentity = validationScope === "" ? url : `${url}\0${validationScope}`;
   const hash = createHash("md5").update(physicalIdentity).digest("hex").slice(0, 12);
   const urlObj = new URL(url);
-  const ext = extname(urlObj.pathname) || ".mp4";
+  const ext = /^\.[a-z0-9]{1,10}/i.exec(extname(urlObj.pathname))?.[0] ?? ".mp4";
   return `download_${hash}${ext}`;
 }
 
@@ -500,7 +603,7 @@ function undiciTransport(lookup: LookupFunction): Promise<DownloadFetch> {
   let transport = undiciTransports.get(lookup);
   if (!transport) {
     transport = importUndiciPackageEvenUnderBun().then(({ Agent, fetch: undiciFetch }) => {
-      const dispatcher = new Agent({ connect: { lookup } });
+      const dispatcher = new Agent({ allowH2: false, connect: { lookup } });
       return (target, options) =>
         undiciFetch(target, { ...(options as object), dispatcher }) as unknown as Promise<Response>;
     });
@@ -509,10 +612,84 @@ function undiciTransport(lookup: LookupFunction): Promise<DownloadFetch> {
   return transport;
 }
 
+const proxyTransports = new Map<string, Promise<DownloadFetch>>();
+
+/** undici 7 reopens a tunnel the proxy closed without a reply with no pause or limit; this fails the request. */
+function failRequestOnDroppedTunnel(connect: buildConnector.connector): buildConnector.connector {
+  return (options, callback) =>
+    connect(options, (...result) => {
+      const [error] = result;
+      if (error && "code" in error && error.code === "UND_ERR_SOCKET") {
+        const closed = new Error("The egress proxy closed the tunnel", { cause: error });
+        return callback(Object.assign(closed, { code: "ECONNRESET" }), null);
+      }
+      callback(...result);
+    });
+}
+
+function egressProxyTransport(proxy: UpstreamProxy): Promise<DownloadFetch> {
+  const uri = `http://${proxy.host.includes(":") ? `[${proxy.host}]` : proxy.host}:${proxy.port}`;
+  const key = `${uri} ${proxy.authorization ?? ""}`;
+  let transport = proxyTransports.get(key);
+  if (!transport) {
+    transport = importUndiciPackageEvenUnderBun().then(
+      ({ Pool, ProxyAgent, fetch: undiciFetch }) => {
+        const dispatcher = new ProxyAgent({
+          uri,
+          allowH2: false,
+          token: proxy.authorization,
+          factory: (origin, options) =>
+            new Pool(origin, {
+              ...options,
+              connect: failRequestOnDroppedTunnel(
+                (options as { connect: buildConnector.connector }).connect,
+              ),
+            }),
+        });
+        return (target, options) =>
+          undiciFetch(target, {
+            ...(options as object),
+            dispatcher,
+          }) as unknown as Promise<Response>;
+      },
+    );
+    proxyTransports.set(key, transport);
+  }
+  return transport;
+}
+
+const UNRESOLVED_HOST_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_FAIL"]);
+
+/** Behind an env proxy, refuses a host this machine resolves to a non-public address; the proxy resolves the rest. */
+function assertProxiedHostResolvesPublic(url: string, signal?: AbortSignal | null): Promise<void> {
+  const hostname = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  return new Promise((resolvePromise, reject) => {
+    const abort = () => reject(signal?.reason);
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    dns.lookup(hostname, { all: true }, (error, answers) => {
+      signal?.removeEventListener("abort", abort);
+      if (error) {
+        return UNRESOLVED_HOST_CODES.has(error.code ?? "") ? resolvePromise() : reject(error);
+      }
+      if (answers.some((a) => isBlockedNetworkHost(a.address.split("%")[0]!))) {
+        return reject(nonPublicAddressError());
+      }
+      resolvePromise();
+    });
+  });
+}
+
 const fetchPublic: DownloadFetch = async (url, init) => {
-  if (resolveRestrictPageNetwork()) return (await undiciTransport(capturePolicyLookup))(url, init);
-  // Behind an env proxy the proxy resolves the name; the URL and redirect checks are the guard then.
-  if (fetchGoesThroughEnvProxy()) return fetch(url, init);
+  if (resolveRestrictPageNetwork()) {
+    const upstream = captureUpstreamProxy();
+    if (upstream) return (await egressProxyTransport(upstream))(url, init);
+    return (await undiciTransport(capturePolicyLookup))(url, init);
+  }
+  if (fetchGoesThroughEnvProxy()) {
+    await assertProxiedHostResolvesPublic(url, init.signal);
+    return fetch(url, init);
+  }
   return (await undiciTransport(publicOnlyLookup))(url, init);
 };
 
@@ -776,9 +953,8 @@ function classifyRangeDisposition(response: Response): UrlDownloadTelemetry["ran
     Number.isSafeInteger(end) &&
     Number.isSafeInteger(total) &&
     Number.isSafeInteger(declaredLength) &&
-    start === 0 &&
-    total > 0 &&
-    end === total - 1 &&
+    start <= end &&
+    end < total &&
     declaredLength === total &&
     (!contentEncoding || contentEncoding === "identity")
     ? "full_object_200"
@@ -1038,20 +1214,23 @@ async function fetchToPartial(
     );
   }
   if (!response.ok) {
-    // Do not leave a streaming error response holding an Undici connection
-    // while the bounded retry starts.
-    try {
-      await response.body?.cancel();
-    } catch {
-      // The HTTP status remains the useful failure if teardown also fails.
-    }
+    const refusal = await describeRefusal(response, [url, finalUrl]);
     const classified = classifyHttpFailure(response.status);
+    const hostWait = readsRetryAfter(response.status)
+      ? retryAfterMs(response.headers.get("retry-after"))
+      : undefined;
     throw new UrlDownloadError(
       classified.kind,
       classified.retryable,
       classified.message,
       classified.status,
-      { finalHost: finalIdentity.host, status: response.status, rangeDisposition },
+      {
+        finalHost: finalIdentity.host,
+        status: response.status,
+        rangeDisposition,
+        ...refusal,
+        ...(hostWait !== undefined && { retryAfterMs: hostWait }),
+      },
     );
   }
   if (!response.body) {
@@ -1114,6 +1293,7 @@ async function fetchToPartial(
   const md5 = createHash("md5");
   const prefixChunks: Buffer[] = [];
   let prefixBytes = 0;
+  const startedAt = Date.now();
   const inspector = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -1138,6 +1318,10 @@ async function fetchToPartial(
           }),
         );
         return;
+      }
+      if (Date.now() - Math.max(startedAt, progressSaidAt) >= PROGRESS_LINE_EVERY_MS) {
+        progressSaidAt = Date.now();
+        process.stderr.write(`Downloading media: ${Math.round(receivedBytes / 1e6)} MB so far\n`);
       }
       sha256.update(bytes);
       md5.update(bytes);
@@ -1440,6 +1624,9 @@ async function runDownloadAttempt(
     let classified: UrlDownloadError;
     if (callerAborted) {
       classified = new UrlDownloadError("cancelled", false, "Download cancelled");
+    } else if (isFinalHttpRefusal(error)) {
+      // A time limit that ends while an answered refusal is read must not make it a retried timeout.
+      classified = error;
     } else if (pastDeadline) {
       classified = new UrlDownloadError(
         "timeout",
@@ -1483,6 +1670,61 @@ async function runDownloadAttempt(
   }
 }
 
+// A timer can wake early. Honor this download's deadline before following its redirects again.
+async function pause(ms: number, signal: AbortSignal | undefined): Promise<number> {
+  const start = performance.now();
+  const notBefore = start + ms;
+  let remaining = ms;
+  while (remaining > 0 && !signal?.aborted) {
+    await sleep(remaining, undefined, { signal }).catch((error) => {
+      if (!signal?.aborted) throw error;
+    });
+    remaining = Math.ceil(notBefore - performance.now());
+  }
+  return performance.now() - start;
+}
+
+function finalDownloadError(
+  url: string,
+  classified: UrlDownloadError,
+  attempt: number,
+): UrlDownloadError {
+  const identity = safeDownloadUrlIdentity(url);
+  return new UrlDownloadError(
+    classified.kind,
+    classified.retryable,
+    classified.message,
+    classified.status,
+    {
+      ...classified.telemetry,
+      urlFingerprint: identity.urlFingerprint,
+      initialHost: identity.host,
+      attempt,
+    },
+    classified.locallyRetryable,
+  );
+}
+
+function announceRetry(
+  identity: SafeDownloadUrlIdentity,
+  failure: UrlDownloadError,
+  attempt: number,
+  waitMs: number,
+  options: UrlDownloadOptions,
+  onTransientRetry?: (error: UrlDownloadError) => void,
+): void {
+  if (failure.retryable) onTransientRetry?.(failure);
+  emitDownloadTelemetry(options, {
+    urlFingerprint: identity.urlFingerprint,
+    initialHost: identity.host,
+    attempt,
+    outcome: "retrying",
+    failureKind: failure.kind,
+    ...failure.telemetry,
+    ...(waitMs > 0 && { waitMs }),
+  });
+}
+
 async function downloadWithRetry(
   url: string,
   localPath: string,
@@ -1491,38 +1733,18 @@ async function downloadWithRetry(
   onTransientRetry?: (error: UrlDownloadError) => void,
   options: UrlDownloadOptions = {},
 ): Promise<string> {
-  const maxTransientRetries = 1;
+  const identity = safeDownloadUrlIdentity(url);
+  let waitedMs = 0;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
     } catch (error) {
-      const classified = classifyDownloadFailure(error);
-      if (!classified.locallyRetryable || attempt >= maxTransientRetries) {
-        const identity = safeDownloadUrlIdentity(url);
-        throw new UrlDownloadError(
-          classified.kind,
-          classified.retryable,
-          classified.message,
-          classified.status,
-          {
-            ...classified.telemetry,
-            urlFingerprint: identity.urlFingerprint,
-            initialHost: identity.host,
-            attempt: attempt + 1,
-          },
-          classified.locallyRetryable,
-        );
-      }
-      if (classified.retryable) onTransientRetry?.(classified);
-      const identity = safeDownloadUrlIdentity(url);
-      emitDownloadTelemetry(options, {
-        urlFingerprint: identity.urlFingerprint,
-        initialHost: identity.host,
-        attempt: attempt + 1,
-        outcome: "retrying",
-        failureKind: classified.kind,
-        ...classified.telemetry,
-      });
+      const failure = classifyDownloadFailure(error);
+      const waitMs = retryWaitMs(failure, failure.telemetry?.retryAfterMs, attempt, waitedMs);
+      if (waitMs === undefined) throw finalDownloadError(url, failure, attempt + 1);
+      if (waitMs > 0) waitedMs += await pause(waitMs, signal);
+      if (signal?.aborted) continue;
+      announceRetry(identity, failure, attempt + 1, waitMs, options, onTransientRetry);
     }
   }
 }

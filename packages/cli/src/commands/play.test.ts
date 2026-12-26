@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runCommand } from "citty";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,6 +54,9 @@ const mocks = vi.hoisted(() => {
 });
 const FakeProxyTranscodeError = mocks.ProxyTranscodeError;
 
+/** What the page itself sends for its media; a proxy copy needs a same-site signal. */
+const OWN_PAGE = { headers: { "Sec-Fetch-Site": "same-origin" } };
+
 const mediaMocks = vi.hoisted(() => ({
   probeAssetCodec: vi.fn(async () => ({
     codecName: "hevc",
@@ -60,8 +64,11 @@ const mediaMocks = vi.hoisted(() => ({
     representativeMime: "video/mp4",
     hasAlpha: false,
   })),
-  decideMediaProxyEligibility: vi.fn((facts: { browserHostile: boolean } | null) =>
-    facts?.browserHostile ? { eligible: true } : { eligible: false, reason: "browser_safe_codec" },
+  decideMediaProxyEligibility: vi.fn(
+    (facts: { browserHostile: boolean } | null, lightBox?: { width: number; height: number }) =>
+      facts?.browserHostile || lightBox
+        ? { eligible: true }
+        : { eligible: false, reason: "browser_safe_codec" },
   ),
   isProxyVariant: (value: string) => value === "h264" || value === "vp8",
   isProxyVariantRequest: (value: string) => value === "auto" || value === "h264" || value === "vp8",
@@ -82,13 +89,13 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   ProxyTranscodeError: mocks.ProxyTranscodeError,
   ProxyCapacityError: mocks.ProxyCapacityError,
 }));
-vi.mock("@hyperframes/studio-server/media-codec-map", () => mediaMocks);
+vi.mock("@hyperframes/studio-server/media-codec-map", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...mediaMocks,
+}));
 
-// The shared injection helper ships as a self-contained dist bundle (its copy
-// of scanProjectMediaCodecMap is inlined), so it must be mocked wholesale —
-// mocking the media-codec-map subpath can't reach inside it. The fake mirrors
-// the real contract (scan → inject tag) via this file's scan mock so the
-// existing injection assertions stay meaningful.
+// The fake mirrors the real contract (scan → inject tag) via this file's scan
+// mock so the existing injection assertions stay meaningful.
 vi.mock("@hyperframes/studio-server/media-proxy-preview", () => ({
   injectMediaCodecMapIntoHtml: vi.fn(
     async (html: string, projectDir: string, htmlSources: unknown[]) => {
@@ -101,7 +108,25 @@ vi.mock("@hyperframes/studio-server/media-proxy-preview", () => ({
   ),
 }));
 
-const { registerCompositionRoute } = await import("./play.js");
+const server = vi.hoisted(() => ({
+  fetch: undefined as ((request: Request) => Response | Promise<Response>) | undefined,
+}));
+vi.mock("@hono/node-server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hono/node-server")>()),
+  createAdaptorServer: (options: { fetch: (request: Request) => Response | Promise<Response> }) => {
+    server.fetch = options.fetch;
+    return {};
+  },
+}));
+vi.mock("../utils/compositionServer.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/compositionServer.js")>()),
+  resolveRuntimePath: () => "/unused-runtime.js",
+  resolvePlayerPath: () => "/unused-player.js",
+  listenOnFreePort: async () => 3003,
+}));
+
+const { default: play, buildPlayApp, registerCompositionRoute } = await import("./play.js");
+const { INERT_REFUSAL_HEADERS } = await import("../utils/strayRequestRefusal.js");
 
 let dir: string | undefined;
 
@@ -135,7 +160,7 @@ it("serves direct VP8 proxy requests for alpha sources", async () => {
   mocks.resolveProxy.mockResolvedValueOnce(proxyPath);
   const app = await buildApp(project, true);
 
-  const res = await app.request("/composition/clip.mov?hf-proxy=auto");
+  const res = await app.request("/composition/clip.mov?hf-proxy=auto", OWN_PAGE);
 
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("video/webm");
@@ -143,6 +168,7 @@ it("serves direct VP8 proxy requests for alpha sources", async () => {
     project.dir,
     join(project.dir, "clip.mov"),
     "vp8",
+    undefined,
   );
 });
 
@@ -179,17 +205,21 @@ describe("registerCompositionRoute", () => {
 
     const etags: Record<string, string> = {};
     for (const path of ["/composition/index.html", "/composition/clip.mp4"]) {
-      const first = await app.request(path);
+      const own = { "Sec-Fetch-Site": "same-origin" };
+      const first = await app.request(path, { headers: own });
       etags[path] = first.headers.get("ETag") ?? "";
       expect(etags[path]).not.toBe("");
       expect(first.headers.get("Cache-Control")).toBe("no-cache");
-      const again = await app.request(path, { headers: { "If-None-Match": etags[path] } });
+      const again = await app.request(path, { headers: { ...own, "If-None-Match": etags[path] } });
       expect(again.status).toBe(304);
     }
 
     writeFileSync(join(project.dir, "clip.mp4"), Buffer.from("0123456789abc", "utf-8"));
     const edited = await app.request("/composition/clip.mp4", {
-      headers: { "If-None-Match": etags["/composition/clip.mp4"] ?? "" },
+      headers: {
+        "Sec-Fetch-Site": "same-origin",
+        "If-None-Match": etags["/composition/clip.mp4"] ?? "",
+      },
     });
     expect(edited.status).toBe(200);
   });
@@ -292,7 +322,7 @@ describe("registerCompositionRoute", () => {
     mocks.resolveProxy.mockResolvedValue(proxyPath);
     const app = await buildApp(project, true);
 
-    const res = await app.request("/composition/clip.mp4?hf-proxy=h264");
+    const res = await app.request("/composition/clip.mp4?hf-proxy=h264", OWN_PAGE);
 
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("transcoded-h264-bytes");
@@ -300,7 +330,81 @@ describe("registerCompositionRoute", () => {
       project.dir,
       join(project.dir, "clip.mp4"),
       "h264",
+      undefined,
     );
+  });
+
+  it("serves a light copy for a browser-safe clip that is heavy for its box", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "clip.mp4"), "original-h264-bytes");
+    mediaMocks.probeAssetCodec.mockResolvedValueOnce({
+      codecName: "h264",
+      browserHostile: false,
+      representativeMime: "video/mp4",
+      hasAlpha: false,
+    });
+    const proxyPath = join(project.dir, "proxy.mp4");
+    writeFileSync(proxyPath, "light-h264-bytes");
+    mocks.resolveProxy.mockResolvedValue(proxyPath);
+    const app = await buildApp(project, true);
+
+    const res = await app.request(
+      "/composition/clip.mp4?hf-proxy=auto&hf-proxy-box=2048x1218&hf-proxy-light=1",
+      OWN_PAGE,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("light-h264-bytes");
+    expect(mediaMocks.decideMediaProxyEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ codecName: "h264" }),
+      { width: 2048, height: 1218 },
+      "auto",
+    );
+    expect(mocks.resolveProxy).toHaveBeenCalledWith(
+      project.dir,
+      join(project.dir, "clip.mp4"),
+      "h264",
+      { width: 2048, height: 1218 },
+    );
+  });
+
+  it("answers 422 for a box-only request on a browser-safe clip", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "clip.mp4"), "original-h264-bytes");
+    mediaMocks.probeAssetCodec.mockResolvedValueOnce({
+      codecName: "h264",
+      browserHostile: false,
+      representativeMime: "video/mp4",
+      hasAlpha: false,
+    });
+    const proxyPath = join(project.dir, "proxy.mp4");
+    writeFileSync(proxyPath, "light-h264-bytes");
+    mocks.resolveProxy.mockResolvedValue(proxyPath);
+    const app = await buildApp(project, true);
+
+    const res = await app.request(
+      "/composition/clip.mp4?hf-proxy=auto&hf-proxy-box=2048x1218",
+      OWN_PAGE,
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.text()).toContain("browser_safe_codec");
+    expect(mediaMocks.decideMediaProxyEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ codecName: "h264" }),
+      undefined,
+      "auto",
+    );
+  });
+
+  it("answers 404 for a light request without a box, as the Studio preview does", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "clip.mp4"), "original-h264-bytes");
+    const app = await buildApp(project, true);
+
+    const res = await app.request("/composition/clip.mp4?hf-proxy=auto&hf-proxy-light=1", OWN_PAGE);
+
+    expect(res.status).toBe(404);
+    expect(mocks.resolveProxy).not.toHaveBeenCalled();
   });
 
   it("serves ?hf-proxy=h264 for a .mov hostile asset as Content-Type video/mp4 (the proxy IS mp4)", async () => {
@@ -311,7 +415,7 @@ describe("registerCompositionRoute", () => {
     mocks.resolveProxy.mockResolvedValue(proxyPath);
     const app = await buildApp(project, true);
 
-    const res = await app.request("/composition/clip.mov?hf-proxy=h264");
+    const res = await app.request("/composition/clip.mov?hf-proxy=h264", OWN_PAGE);
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("video/mp4");
@@ -328,7 +432,7 @@ describe("registerCompositionRoute", () => {
       mocks.resolveProxy.mockResolvedValue(proxyPath);
       const app = await buildApp(project, true);
 
-      const res = await app.request(`/composition/clip.${extension}?hf-proxy=h264`);
+      const res = await app.request(`/composition/clip.${extension}?hf-proxy=h264`, OWN_PAGE);
 
       expect(res.status).toBe(200);
       expect(await res.text()).toBe("transcoded-h264-bytes");
@@ -343,7 +447,7 @@ describe("registerCompositionRoute", () => {
     );
     const app = await buildApp(project, true);
 
-    const res = await app.request("/composition/clip.mp4?hf-proxy=h264");
+    const res = await app.request("/composition/clip.mp4?hf-proxy=h264", OWN_PAGE);
 
     expect(res.status).toBe(502);
   });
@@ -354,7 +458,7 @@ describe("registerCompositionRoute", () => {
     mocks.resolveProxy.mockRejectedValue(new mocks.ProxyCapacityError());
     const app = await buildApp(project, true);
 
-    const res = await app.request("/composition/clip.mp4?hf-proxy=h264");
+    const res = await app.request("/composition/clip.mp4?hf-proxy=h264", OWN_PAGE);
 
     expect(res.status).toBe(503);
     expect(res.headers.get("retry-after")).toBe("1");
@@ -365,10 +469,57 @@ describe("registerCompositionRoute", () => {
     writeFileSync(join(project.dir, "image.png"), "not-a-video");
     const app = await buildApp(project, true);
 
-    const res = await app.request("/composition/image.png?hf-proxy=h264");
+    const res = await app.request("/composition/image.png?hf-proxy=h264", OWN_PAGE);
 
     expect(res.status).toBe(404);
     expect(mocks.resolveProxy).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: another site's page could make this machine transcode the asset,
+  // and a request carrying neither fetch metadata nor a Referer counted as this site's.
+  it.each([
+    ["cross-site", { "Sec-Fetch-Site": "cross-site" }],
+    ["same-site", { "Sec-Fetch-Site": "same-site" }],
+    ["no fetch metadata and no Referer", {}],
+  ])(
+    "refuses ?hf-proxy for a request from another site (%s) without starting a transcode",
+    async (_label, headers: Record<string, string>) => {
+      const project = tmpProject();
+      writeFileSync(join(project.dir, "clip.mp4"), "original-hevc-bytes");
+      const app = await buildApp(project, true);
+
+      const res = await app.request("/composition/clip.mp4?hf-proxy=h264", { headers });
+
+      expect(res.status).toBe(403);
+      expect(mocks.resolveProxy).not.toHaveBeenCalled();
+      expect(mediaMocks.probeAssetCodec).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still serves ?hf-proxy to the play page itself and plain assets to another site", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "clip.mp4"), "original-hevc-bytes");
+    const proxyPath = join(project.dir, "proxy.mp4");
+    writeFileSync(proxyPath, "transcoded-h264-bytes");
+    mocks.resolveProxy.mockResolvedValue(proxyPath);
+    const app = await buildApp(project, true);
+
+    const own = await app.request("/composition/clip.mp4?hf-proxy=h264", {
+      headers: { "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(own.status).toBe(200);
+    expect(await own.text()).toBe("transcoded-h264-bytes");
+
+    const referred = await app.request("http://localhost/composition/clip.mp4?hf-proxy=h264", {
+      headers: { Referer: "http://localhost/" },
+    });
+    expect(referred.status).toBe(200);
+
+    const plain = await app.request("/composition/clip.mp4", {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(plain.status).toBe(200);
+    expect(await plain.text()).toBe("original-hevc-bytes");
   });
 
   it("serves the runtime script ahead of every author script", async () => {
@@ -428,7 +579,7 @@ describe("registerCompositionRoute", () => {
     expect(await htmlRes.text()).not.toContain("__HF_MEDIA_CODEC_MAP__");
     expect(mocks.scanProjectMediaCodecMap).not.toHaveBeenCalled();
 
-    const proxyRes = await app.request("/composition/clip.mp4?hf-proxy=h264");
+    const proxyRes = await app.request("/composition/clip.mp4?hf-proxy=h264", OWN_PAGE);
     expect(proxyRes.status).toBe(404);
     expect(mocks.resolveProxy).not.toHaveBeenCalled();
   });
@@ -487,5 +638,216 @@ describe("a composition document another site loads", () => {
       headers: { Referer: `${lan}/` },
     });
     expect(await own.text()).not.toContain(MARK);
+  });
+
+  // fails without the fix: a loopback load with no fetch metadata counted as the play page's own.
+  it("is marked on loopback with no fetch metadata unless the play page sent it", async () => {
+    const app = await setup();
+    const local = "http://localhost:3003";
+    const bare = await app.request(`${local}/composition/index.html`);
+    expect(await bare.text()).toContain(MARK);
+    expect(bare.headers.get("Content-Security-Policy")).toBe(SANDBOX);
+    const foreign = await app.request(`${local}/composition/index.html`, {
+      headers: { Referer: "http://elsewhere.example/page" },
+    });
+    expect(await foreign.text()).toContain(MARK);
+    const own = await app.request(`${local}/composition/index.html`, {
+      headers: { Referer: `${local}/` },
+    });
+    expect(await own.text()).not.toContain(MARK);
+    for (const res of [bare, own])
+      expect(res.headers.get("Vary")).toBe("Sec-Fetch-Site, Sec-Fetch-Dest, Referer");
+  });
+});
+
+describe("a project file another site loads as a sub-resource", () => {
+  const FILES = {
+    "app.js": "window.secret = 1;",
+    "style.css": "body{}",
+    "logo.png": "png-bytes",
+    "clip.mp4": "video-bytes",
+  };
+  const LOADS = [
+    ["app.js", "script"],
+    ["style.css", "style"],
+    ["logo.png", "image"],
+    ["clip.mp4", "video"],
+    ["clip.mp4", "audio"],
+  ] as const;
+
+  async function setup() {
+    const project = tmpProject();
+    for (const [name, body] of Object.entries(FILES)) writeFileSync(join(project.dir, name), body);
+    return buildApp(project, false);
+  }
+
+  // fails without the fix: the file was served to another site's script, style, image and media loads
+  it("is refused to a cross-site or same-site load", async () => {
+    const app = await setup();
+    for (const site of ["cross-site", "same-site"]) {
+      for (const [name, dest] of LOADS) {
+        const res = await app.request(`http://localhost:3003/composition/${name}`, {
+          headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+        });
+        expect(res.status, `${site} ${dest}`).toBe(403);
+        expect(await res.text()).not.toContain(FILES[name]);
+      }
+    }
+  });
+
+  it("is still served to the play page itself and to a LAN load with no fetch metadata", async () => {
+    const app = await setup();
+    for (const [name, dest] of LOADS) {
+      const own = await app.request(`http://localhost:3003/composition/${name}`, {
+        headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+      });
+      expect(await own.text()).toBe(FILES[name]);
+      const lan = await app.request(`http://192.168.1.20:3003/composition/${name}`, {
+        headers: { Referer: "http://192.168.1.20:3003/" },
+      });
+      expect(await lan.text()).toBe(FILES[name]);
+    }
+  });
+
+  // fails without the fix: with no fetch metadata the file was served on a LAN address to a load no page of this server made
+  it("is refused on a LAN address with no fetch metadata unless a page of this server asked", async () => {
+    const app = await setup();
+    const lan = "http://192.168.1.20:3003/composition";
+    for (const [name, body] of Object.entries(FILES)) {
+      for (const Referer of ["", "http://elsewhere.example/page.html"]) {
+        const headers: Record<string, string> = Referer ? { Referer } : {};
+        for (const base of [lan, "http://0.0.0.0:3003/composition"]) {
+          const res = await app.request(`${base}/${name}`, { headers });
+          expect(res.status, `${base}/${name}`).toBe(403);
+          expect(await res.text()).not.toContain(body);
+        }
+      }
+    }
+    const part = await app.request(`${lan}/clip.mp4`, { headers: { Range: "bytes=0-4" } });
+    expect(part.status).toBe(403);
+    const local = await app.request("http://localhost:3003/composition/app.js");
+    expect(await local.text()).toBe(FILES["app.js"]);
+    const opened = await app.request(`${lan}/logo.png`, {
+      headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+    });
+    expect(opened.status).toBe(403);
+    expect(await opened.text()).not.toContain(FILES["logo.png"]);
+  });
+});
+
+// fails without the fix: another site's <object> or <embed> load of a file that is not a page was served
+describe("a project file another site embeds", () => {
+  const embeds = ["object", "embed"].flatMap((dest) =>
+    ["cross-site", "same-site"].map((site) => [dest, site] as const),
+  );
+
+  async function setup() {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "index.html"), "<html><head></head><body></body></html>");
+    writeFileSync(join(project.dir, "logo.png"), "png-bytes");
+    return buildApp(project, false);
+  }
+
+  it.each(embeds)("is refused as %s from a %s page", async (dest, site) => {
+    const app = await setup();
+    const res = await app.request("http://localhost:3003/composition/logo.png", {
+      headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain("png-bytes");
+  });
+
+  it.each(embeds)("is still a sandboxed page when it is one: %s, %s", async (dest, site) => {
+    const app = await setup();
+    const res = await app.request("http://localhost:3003/composition/index.html", {
+      headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+  });
+
+  it("is served to the play page's own embed and to a page this server answered", async () => {
+    const app = await setup();
+    const file = "http://localhost:3003/composition/logo.png";
+    const own = await app.request(file, {
+      headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "object" },
+    });
+    expect(await own.text()).toBe("png-bytes");
+    const sandboxed = await app.request(file, {
+      headers: {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Dest": "embed",
+        Referer: "http://localhost:3003/composition/index.html",
+      },
+    });
+    expect(await sandboxed.text()).toBe("png-bytes");
+  });
+});
+
+// Windows refuses control characters in folder names.
+it.skipIf(process.platform === "win32")(
+  "shows a folder name with control characters as visible escapes and as HTML text",
+  async () => {
+    // Built rather than written: a literal control character in the source is a lint error.
+    const esc = String.fromCharCode(27);
+    dir = mkdtempSync(join(tmpdir(), "hf-play-test-"));
+    const project = join(dir, `video<b>${esc}]0;x${String.fromCharCode(7)}${esc}[2J`);
+    mkdirSync(project);
+    writeFileSync(join(project, "index.html"), "<html></html>");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      void runCommand(play, { rawArgs: [project, "--no-open"] });
+      await vi.waitFor(() => expect(log.mock.calls.flat().join("\n")).toContain("Project"));
+      const human = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      const page = await (await server.fetch!(new Request("http://localhost:3003/"))).text();
+
+      expect(human.replace(new RegExp(`${esc}\\[[0-9;]*m`, "g"), "")).not.toContain(esc);
+      expect(human).toContain("video<b>\\x1b]0;x\\x07\\x1b[2J");
+      expect(page).not.toContain("video<b>");
+      expect(page).toContain("<title>video&lt;b&gt;");
+    } finally {
+      log.mockRestore();
+    }
+  },
+);
+describe("a request the play server has no page for", () => {
+  async function playApp() {
+    const project = tmpProject();
+    writeFileSync(join(project.dir, "index.html"), "<html><head></head><body></body></html>");
+    writeFileSync(join(project.dir, "player.js"), "");
+    writeFileSync(join(project.dir, "runtime.js"), "");
+    return buildPlayApp(project, false, {
+      playerPath: join(project.dir, "player.js"),
+      runtimePath: join(project.dir, "runtime.js"),
+    });
+  }
+
+  // fails without the fix: these were a 404 document on the play page's own origin, readable by
+  // composition script in a frame or popup, or (for `/` and composition files) the page itself.
+  it.each([
+    "/oauth/callback?code=c0de&state=st4te",
+    "/callback?code=c0de&state=st4te",
+    "/?code=c0de&state=st4te",
+    "/composition/index.html?code=c0de",
+    "/no-such-page",
+    "/composition/missing.html",
+  ])("gets an inert plain-text refusal: %s", async (path) => {
+    const app = await playApp();
+    const res = await app.request(path, { headers: { "Sec-Fetch-Site": "cross-site" } });
+    expect(res.status).toBe(404);
+    expect(Object.fromEntries(res.headers)).toEqual(
+      Object.fromEntries(
+        Object.entries(INERT_REFUSAL_HEADERS).map(([name, value]) => [name.toLowerCase(), value]),
+      ),
+    );
+    expect(await res.text()).toBe("Not found");
+  });
+
+  it("leaves the player page and its bundles as they were", async () => {
+    const app = await playApp();
+    for (const path of ["/", "/player.js", "/runtime.js", "/composition/index.html"]) {
+      const res = await app.request(path, { headers: { "Sec-Fetch-Site": "same-origin" } });
+      expect(res.status).toBe(200);
+    }
   });
 });

@@ -1,4 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+  beginStudioPendingEdit,
+  currentStudioEditIds,
+  paintBackNewestStudioPendingEdit,
+  setStudioPendingEditsSettled,
+  startStudioPendingEdit,
+} from "../../utils/studioPendingEdits";
 import { runLaneZGesture, runZLaneGesture } from "./zLaneGesture";
 
 const durable = { durable: true, allMatched: true, changed: true };
@@ -172,5 +179,83 @@ describe("runZLaneGesture", () => {
       mirror: async () => true,
     });
     expect(next).toBe(true);
+  });
+});
+
+// fails without the fix: the z write settled before the lane mirror began, which closed the gesture's undo step.
+describe("one undo step per gesture", () => {
+  it.each([
+    [
+      "z then lanes",
+      (first: () => Promise<void>, second: () => Promise<boolean>) =>
+        runZLaneGesture({ commitZ: async () => void (await first()), mirror: second }),
+    ],
+    [
+      "lanes then z",
+      (first: () => Promise<void>, second: () => Promise<boolean>) =>
+        runLaneZGesture({
+          commitLane: async () => (await first(), true),
+          commitZ: async () => void (await second()),
+        }),
+    ],
+  ])(
+    "a layer reorder (%s) is one undo step: Studio's edits stay pending between its two writes",
+    async (_, gesture) => {
+      const settled = vi.fn();
+      setStudioPendingEditsSettled(settled);
+      const secondWrite = deferred<boolean>();
+      try {
+        const done = gesture(
+          () => startStudioPendingEdit(() => Promise.resolve()) as Promise<void>,
+          () => startStudioPendingEdit(() => secondWrite.promise) as Promise<boolean>,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(settled).not.toHaveBeenCalled();
+        secondWrite.resolve(true);
+        await done;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(settled).toHaveBeenCalledTimes(1);
+      } finally {
+        secondWrite.resolve(true);
+        setStudioPendingEditsSettled(null);
+      }
+    },
+  );
+
+  it("Cmd+Z during a lane drag's save still paints that drag back at once", async () => {
+    const revert = vi.fn(() => () => {});
+    const save = deferred<void>();
+    const done = runLaneZGesture({
+      commitLane: async () => {
+        beginStudioPendingEdit(revert).settle(save.promise);
+        await save.promise;
+        return true;
+      },
+      commitZ: async () => {},
+    });
+    try {
+      expect(paintBackNewestStudioPendingEdit()).not.toBeNull();
+      expect(revert).toHaveBeenCalledTimes(1);
+    } finally {
+      save.resolve();
+      await done;
+    }
+  });
+});
+
+describe("z-lane gesture edit ids", () => {
+  it("runs both phases under one edit id, even the one after an await", async () => {
+    const seen: string[][] = [];
+    await runZLaneGesture({
+      commitZ: async () => void seen.push(currentStudioEditIds()),
+      mirror: async () => (seen.push(currentStudioEditIds()), true),
+    });
+    await runLaneZGesture({
+      commitLane: async () => (seen.push(currentStudioEditIds()), true),
+      commitZ: async () => void seen.push(currentStudioEditIds()),
+    });
+    expect(seen.map((ids) => ids.length)).toEqual([1, 1, 1, 1]);
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[2]).toEqual(seen[3]);
   });
 });

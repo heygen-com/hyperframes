@@ -11,8 +11,16 @@ export interface PlaybackReadinessSlice {
   /** Latched when the project's first preview shows its first frame (or fails), kept through edit
    *  reloads, so work that must not compete with the boot waits for it once. */
   previewBooted: boolean;
+  previewFailed: boolean;
+  /** Error cards on the player that Play acts on, counted by the card: a Play pressed on one is dropped, not kept. */
+  errorCards: number;
+  showErrorCard: () => () => void;
   setTimelineReady: (ready: boolean) => void;
   markPreviewBooted: () => void;
+  setPreviewFailed: (failed: boolean) => void;
+  /** Play asked for before the timeline was ready. Any start or stop (setIsPlaying) settles it. */
+  playWhenReady: boolean;
+  setPlayWhenReady: (asked: boolean) => void;
   playLocked: boolean;
   setPlayLocked: (locked: boolean) => void;
   /** Sets timelineReady once doc's readiness inputs settle, or immediately
@@ -24,6 +32,9 @@ export interface PlaybackReadinessSlice {
   markPreviewLoadStep: (doc: Document) => void;
 }
 
+export const canPlay = (state: PlaybackReadinessSlice) =>
+  state.timelineReady && !state.previewFailed && !state.playLocked;
+
 let timelineReadyGeneration = 0;
 const loadStepDocs = new WeakSet<Document>();
 let awaitingLoadStep: { doc: Document; generation: number } | null = null;
@@ -32,10 +43,10 @@ let awaitingLoadStep: { doc: Document; generation: number } | null = null;
  * wait in flight can never resolve into what replaced it. */
 export function resetPlaybackReadinessState(): Pick<
   PlaybackReadinessSlice,
-  "timelineReady" | "previewBooted"
+  "timelineReady" | "previewBooted" | "previewFailed" | "playWhenReady"
 > {
   timelineReadyGeneration++;
-  return { timelineReady: false, previewBooted: false };
+  return { timelineReady: false, previewBooted: false, previewFailed: false, playWhenReady: false };
 }
 
 export function createPlaybackReadinessSlice(
@@ -48,12 +59,26 @@ export function createPlaybackReadinessSlice(
   return {
     timelineReady: false,
     previewBooted: false,
+    previewFailed: false,
+    errorCards: 0,
+    showErrorCard: () => {
+      set((state) => ({ errorCards: state.errorCards + 1, playWhenReady: false }));
+      return () => set((state) => ({ errorCards: state.errorCards - 1 }));
+    },
     markPreviewBooted: () => set({ previewBooted: true }),
+    setPreviewFailed: (failed) =>
+      set(failed ? { previewFailed: true, playWhenReady: false } : { previewFailed: false }),
+    playWhenReady: false,
+    setPlayWhenReady: (asked) =>
+      set((state) => ({
+        playWhenReady: asked && !state.playLocked && state.errorCards === 0,
+      })),
     playLocked: false,
-    setPlayLocked: (locked) => set({ playLocked: locked }),
+    setPlayLocked: (locked) =>
+      set(locked ? { playLocked: true, playWhenReady: false } : { playLocked: false }),
     setTimelineReady: (ready) => {
       timelineReadyGeneration++;
-      set({ timelineReady: ready });
+      set(ready ? { timelineReady: true } : { timelineReady: false, playWhenReady: false });
     },
     requestTimelineReady: (doc) => {
       const generation = ++timelineReadyGeneration;

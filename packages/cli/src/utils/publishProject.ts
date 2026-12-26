@@ -5,16 +5,18 @@ import {
   existsSync,
   fstatSync,
   openSync,
+  type Dirent,
   readdirSync,
   readFileSync,
   type Stats,
   statSync,
 } from "node:fs";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { queryIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
 import AdmZip from "adm-zip";
-import type { Ignore } from "ignore";
+import ignore, { type Ignore } from "ignore";
 import { projectIgnore } from "@hyperframes/lint";
-import { isNonRelativeUrl, isPathInside, rewriteSrcsetUrls } from "@hyperframes/core";
+import { isNonRelativeUrl, isPathInside, rewriteSrcsetUrls, terminalText } from "@hyperframes/core";
 import { cssUrlMatches, replaceMatches } from "@hyperframes/parsers/css-url-scans";
 import { decodeUrlPathVariants, encodeUrlPath } from "@hyperframes/parsers";
 import { buildAuthHeaders } from "../auth/client.js";
@@ -22,7 +24,7 @@ import { tryResolveCredential } from "../auth/index.js";
 import { isAuthError } from "../auth/errors.js";
 import { envCredentialVar, isTokenExpired, type ResolvedCredential } from "../auth/resolver.js";
 import { refreshIfNeeded } from "../cloud/auth.js";
-import { writeProjectLink } from "./projectLink.js";
+import { PERSONAL_SPACE, writeProjectLink } from "./projectLink.js";
 import {
   isHiddenProjectFile,
   isPrivateCompositionFile,
@@ -30,25 +32,38 @@ import {
   linksOutside,
   linksToPrivateOutsideFile,
   receivedFiles,
+  type ReceivedFiles,
 } from "./privateProjectFile.js";
 import {
+  INCLUDE_OUTSIDE_FILES_HINT,
   leftOutReference,
   leftOutWarning,
   type LeftOutReason,
   type OnLeftOut,
   type OnOutsideFile,
   outsideFileReference,
+  type UnreadableCause,
 } from "./leftOutReference.js";
+import { blankLocation } from "./mediaLocation.js";
 import { isCopiedOutsideFileType, isUploadedOutsideFileType } from "./outsideFileType.js";
 import {
   collectSubCompositionSrcs,
   decodeTextHonoringBom,
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
-import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  isUnresolvedAssetPath,
+  projectAssetExists,
+  namesAnotherNetworkRoot,
+} from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
+const AGENT_INSTRUCTION_FILES = ["/AGENTS.md", "/CLAUDE.md", "/GEMINI.md"];
+
+function publishIgnore(projectDir: string): Ignore {
+  return ignore().add(AGENT_INSTRUCTION_FILES).add(projectIgnore(projectDir));
+}
 const PUBLISH_CONTENT_TYPE = "application/zip";
 const PUBLISH_METADATA_TIMEOUT_MS = 30_000;
 const PUBLISH_UPLOAD_MIN_TIMEOUT_MS = 120_000;
@@ -61,6 +76,11 @@ const PUBLISH_UPLOAD_BYTES_PER_SECOND = 500_000;
 export interface PublishArchiveResult {
   buffer: Buffer;
   fileCount: number;
+}
+
+export interface PublishedArchive extends PublishArchiveResult {
+  /** Media that could not be read to its end and may still carry a location. */
+  locationUnread: string[];
 }
 
 export interface PublishedProjectResponse {
@@ -318,12 +338,55 @@ export function uploadTimeoutMs(byteLength: number): number {
   );
 }
 
-// Absolute, non-negotiable exclusions only — anything a `.hyperframesignore`
-// negation rule should be able to override (including dot-prefixed paths;
-// see projectIgnore) must go through the ignore matcher instead of
-// short-circuiting here.
+// Names the walk skips whole; a file the film names is judged by referencedFileLeftOut instead. A POSIX name
+// holding a backslash is one: its key would read it as "/" and climb out (Windows names never hold one).
+// Anything a `.hyperframesignore` negation should be able to override (dot-prefixed paths too; see
+// projectIgnore) must go through the ignore matcher instead of short-circuiting here.
 function shouldIgnoreSegment(segment: string): boolean {
-  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment);
+  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment) || segment.includes("\\");
+}
+
+const UNREADABLE_CODES = new Map<string, UnreadableCause>([
+  ["EBUSY", "locked"],
+  ["EPERM", "denied"],
+  ["EACCES", "denied"],
+  ["ENOENT", "missing"],
+  ["ELOOP", "missing"],
+  ["EIO", "drive"],
+  ["UNKNOWN", "drive"],
+]);
+
+const UNREADABLE_WORDS: Record<UnreadableCause, string> = {
+  locked: "another app has it open",
+  denied: "this computer does not allow reading it",
+  missing: "it was deleted or is a link to a file that is gone",
+  drive: "its drive could not read it",
+};
+
+/** A read the file system refused for one file, as its cause; any other error is thrown. */
+function readOrCause<T>(
+  read: () => T,
+): { ok: true; value: T } | { ok: false; cause: UnreadableCause } {
+  try {
+    return { ok: true, value: read() };
+  } catch (error) {
+    const cause = UNREADABLE_CODES.get(String((error as NodeJS.ErrnoException)?.code));
+    if (!cause) throw error;
+    return { ok: false, cause };
+  }
+}
+
+/** The project's own folder must list; a folder inside it that will not is noted in `unreadable`. */
+function listFolder(
+  rootDir: string,
+  dir: string,
+  unreadable: Map<string, UnreadableCause>,
+): Dirent[] {
+  if (dir === rootDir) return readdirSync(dir, { withFileTypes: true });
+  const listed = readOrCause(() => readdirSync(dir, { withFileTypes: true }));
+  if (listed.ok) return listed.value;
+  unreadable.set(archiveKey(relative(rootDir, dir).replaceAll("\\", "/")), listed.cause);
+  return [];
 }
 
 function collectProjectFiles(
@@ -331,8 +394,9 @@ function collectProjectFiles(
   currentDir: string,
   paths: string[],
   matcher: Ignore,
+  unreadable: Map<string, UnreadableCause>,
 ): void {
-  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+  for (const entry of listFolder(rootDir, currentDir, unreadable)) {
     if (shouldIgnoreSegment(entry.name)) continue;
     const absolutePath = join(currentDir, entry.name);
     const relativePath = relative(rootDir, absolutePath).replaceAll("\\", "/");
@@ -340,17 +404,50 @@ function collectProjectFiles(
 
     if (entry.isDirectory()) {
       if (matcher.ignores(`${relativePath}/`)) continue;
-      collectProjectFiles(rootDir, absolutePath, paths, matcher);
+      collectProjectFiles(rootDir, absolutePath, paths, matcher, unreadable);
       continue;
     }
 
-    if (!statSync(absolutePath).isFile()) continue;
     if (matcher.ignores(relativePath)) continue;
-    paths.push(relativePath);
+    const stat = readOrCause(() => statSync(absolutePath));
+    if (!stat.ok) unreadable.set(archiveKey(relativePath), stat.cause);
+    else if (stat.value.isFile()) paths.push(relativePath);
   }
 }
 
-const EXT_ASSETS_PREFIX = "_ext";
+/** Why `rel`, or a folder it is in, could not be read; null when it could. */
+function unreadableAt(
+  unreadable: ReadonlyMap<string, UnreadableCause>,
+  rel: string,
+): UnreadableCause | null {
+  for (let at = rel; at; at = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : "") {
+    const cause = unreadable.get(at);
+    if (cause) return cause;
+  }
+  return null;
+}
+
+/** The page the video starts from must be read; any other unreadable path is listed as left out. */
+function reportUnreadable(
+  absProjectDir: string,
+  unreadable: ReadonlyMap<string, UnreadableCause>,
+  entry: string,
+  onLeftOut: OnLeftOut | undefined,
+): void {
+  for (const page of new Set([entry, "index.html"])) {
+    const cause = unreadable.get(page);
+    if (cause) throw new Error(`${page} could not be read because ${UNREADABLE_WORDS[cause]}.`);
+  }
+  for (const [path, cause] of unreadable) {
+    const warning = `${path} could not be read because ${UNREADABLE_WORDS[cause]}; it was left out of the upload.`;
+    onLeftOut?.(terminalText(warning), {
+      ...leftOutReference(absProjectDir, path, path, join(absProjectDir, path), "unreadable"),
+      cause,
+    });
+  }
+}
+
+export const EXT_ASSETS_PREFIX = "_ext";
 
 /** Files whose text a reference rewrite or scan reads; they are always staged in memory. */
 export const TEXT_FILE_EXTS = /\.(html?|css|m?js|cjs|json|svg|xml|txt)$/i;
@@ -368,7 +465,7 @@ export function stagedSize(file: StagedFile): number {
   return Buffer.isBuffer(file) ? file.byteLength : file.size;
 }
 
-function assertSame(file: DiskFile, now: Stats | undefined): void {
+export function assertSame(file: DiskFile, now: Stats | undefined): void {
   if (now?.size !== file.size || now.mtimeMs !== file.mtimeMs) {
     throw new Error(`${file.absPath} changed on disk while it was being prepared. Run it again.`);
   }
@@ -413,12 +510,13 @@ interface ExternalAssetContext {
   fileContents: Map<string, StagedFile>;
   onDiskMinBytes: number;
   externalMap: Map<string, string>;
-  usedArchivePaths: Set<string>;
   leftOut: Set<string>;
+  notApproved: Set<string>;
   onLeftOut?: OnLeftOut;
   onOutsideFile?: OnOutsideFile;
-  received: (path: string) => boolean;
+  received: ReceivedFiles;
   walkedLeftOut: ReadonlySet<string>;
+  unreadable: Map<string, UnreadableCause>;
   filmPages: Set<string> | null;
 }
 
@@ -427,36 +525,42 @@ function addExternalAsset(
   absPath: string,
   entryPath: string,
   rawPath: string,
-): string {
+): string | null {
   const existing = ctx.externalMap.get(absPath);
   if (existing) return existing;
-  ctx.onOutsideFile?.(outsideFileReference(ctx.absProjectDir, entryPath, rawPath, absPath));
+  const reference = outsideFileReference(ctx.absProjectDir, entryPath, rawPath, absPath);
+  if (ctx.notApproved.has(absPath) || ctx.onOutsideFile?.(reference) === false) {
+    ctx.notApproved.add(absPath);
+    leaveOut(ctx, entryPath, rawPath, absPath, "not_approved");
+    return null;
+  }
 
   const rel = relative(ctx.absProjectDir, absPath).replaceAll("\\", "/");
   const stripped = rel.replace(/^(?:\.\.\/)+/, "");
   let archivePath = archiveKey(`${EXT_ASSETS_PREFIX}/${stripped}`);
 
-  if (ctx.usedArchivePaths.has(archivePath)) {
+  const onDisk = projectAssetExists(ctx.absProjectDir);
+  const occupied = (key: string) => ctx.fileContents.has(key) || onDisk(key);
+  if (occupied(archivePath)) {
     const ext = posix.extname(archivePath);
     const base = archivePath.slice(0, archivePath.length - ext.length);
     let i = 2;
-    while (ctx.usedArchivePaths.has(`${base}_${i}${ext}`)) i++;
+    while (occupied(`${base}_${i}${ext}`)) i++;
     archivePath = `${base}_${i}${ext}`;
   }
 
-  ctx.fileContents.set(archivePath, stageFile(absPath, ctx.onDiskMinBytes));
+  const staged = readOrCause(() => stageFile(absPath, ctx.onDiskMinBytes));
+  if (!staged.ok) {
+    leaveUnreadable(ctx, entryPath, rawPath, absPath, staged.cause);
+    return null;
+  }
+  ctx.fileContents.set(archivePath, staged.value);
   ctx.externalMap.set(absPath, archivePath);
-  ctx.usedArchivePaths.add(archivePath);
   return archivePath;
 }
 
 function staysOut(ctx: ExternalAssetContext, rel: string): boolean {
-  return (
-    !rel ||
-    ctx.fileContents.has(rel) ||
-    ctx.walkedLeftOut.has(rel) ||
-    rel.split("/").some(shouldIgnoreSegment)
-  );
+  return !rel || ctx.fileContents.has(rel) || ctx.walkedLeftOut.has(rel);
 }
 
 const loadableReference = (absProjectDir: string, absPath: string): boolean =>
@@ -465,52 +569,60 @@ const loadableReference = (absProjectDir: string, absPath: string): boolean =>
 function referencedFileLeftOut(
   ctx: ExternalAssetContext,
   entryPath: string,
+  rel: string,
   absPath: string,
 ): LeftOutReason | null {
   if (linksToPrivateOutsideFile(ctx.absProjectDir, absPath)) return "blocklisted";
   if (isPrivateCompositionFile(ctx.absProjectDir, absPath)) return "private";
-  if (ctx.received(entryPath) && linksOutside(ctx.absProjectDir, absPath)) return "received";
+  if (linksOutside(ctx.absProjectDir, absPath) && ctx.received(entryPath)) return "received";
   if (!loadableReference(ctx.absProjectDir, absPath)) return "private";
+  if (!linkOutsideApproved(ctx.absProjectDir, rel, absPath, ctx.onOutsideFile))
+    return "not_approved";
   return null;
 }
 
-function reportProjectLinkOutside(
+/** Whether a project file may be uploaded as far as where it links goes: false when it links outside, unapproved. */
+function linkOutsideApproved(
   absProjectDir: string,
   file: string,
   absPath: string,
   onOutsideFile: OnOutsideFile | undefined,
-): void {
-  if (onOutsideFile && linksOutside(absProjectDir, absPath)) {
-    onOutsideFile(outsideFileReference(absProjectDir, file, file, absPath));
-  }
+): boolean {
+  if (!onOutsideFile || !linksOutside(absProjectDir, absPath)) return true;
+  return onOutsideFile(outsideFileReference(absProjectDir, file, file, absPath)) !== false;
 }
 
-/** Ships a referenced in-project file the ignore rules skipped, resolved from its folder or the root. */
+function includeCandidateOnDisk(
+  ctx: ExternalAssetContext,
+  entryPath: string,
+  rawPath: string,
+  absPath: string,
+): boolean {
+  const rel = archiveKey(relative(ctx.absProjectDir, absPath).replaceAll("\\", "/"));
+  if (staysOutOrUnreadable(ctx, entryPath, rawPath, absPath, rel)) return true;
+  if (!existsSync(absPath)) return isPrivateCompositionFile(ctx.absProjectDir, absPath);
+  if (!statSync(absPath).isFile()) return true;
+  const reason = referencedFileLeftOut(ctx, entryPath, rel, absPath);
+  if (reason) leaveOut(ctx, entryPath, rawPath, absPath, reason);
+  else stageReferenced(ctx, entryPath, rawPath, absPath, rel);
+  return true;
+}
+
+/** Ships a referenced in-project file the ignore rules skipped, from its folder or the root; false if absent. */
 function includeReferencedProjectFile(
   ctx: ExternalAssetContext,
   resolvedPath: string,
+  name: string,
   rawPath: string,
   requireOnDisk: boolean,
   entryPath: string,
-): void {
-  const fromRoot = resolve(ctx.absProjectDir, rawPath);
-  for (const candidate of [resolvedPath, fromRoot]) {
-    const absPath = candidate.replace(/[?#].*$/, "");
-    if (!isPathInside(absPath, ctx.absProjectDir)) continue;
-    const rel = archiveKey(relative(ctx.absProjectDir, absPath).replaceAll("\\", "/"));
-    if (staysOut(ctx, rel)) return;
-    if (!existsSync(absPath)) {
-      if (isPrivateCompositionFile(ctx.absProjectDir, absPath)) return;
-      continue;
-    }
-    if (!statSync(absPath).isFile()) return;
-    const reason = referencedFileLeftOut(ctx, entryPath, absPath);
-    if (reason) return leaveOut(ctx, entryPath, rawPath, absPath, reason);
-    reportProjectLinkOutside(ctx.absProjectDir, rel, absPath, ctx.onOutsideFile);
-    ctx.fileContents.set(rel, stageFile(absPath, ctx.onDiskMinBytes));
-    return;
-  }
-  if (!requireOnDisk) return;
+): boolean {
+  const candidates = [resolvedPath, resolve(ctx.absProjectDir, name)].filter((absPath) =>
+    isPathInside(absPath, ctx.absProjectDir),
+  );
+  if (candidates.some((absPath) => includeCandidateOnDisk(ctx, entryPath, rawPath, absPath)))
+    return true;
+  if (!requireOnDisk) return false;
   throw new Error(`The composition references "${rawPath}", which is not in the project folder.`);
 }
 
@@ -520,6 +632,18 @@ const HARD_REFERENCES = new Set(["video[src]", "audio[src]", "img[src]", "video[
 const relativeToProject = (ctx: ExternalAssetContext, absPath: string) =>
   encodeUrlPath(relative(ctx.absProjectDir, absPath).replaceAll("\\", "/"));
 
+const UNCHECKED_NOTE =
+  " The project has too many folders to search them all for received-files records, so every file counts as received.";
+
+function strictNote(received: ReceivedFiles, reason: LeftOutReason): string {
+  if (reason !== "received") return "";
+  if (received.unchecked) return UNCHECKED_NOTE;
+  if (received.gone === undefined) return "";
+  return terminalText(
+    ` ${received.gone} is listed as received but is gone, so every page, stylesheet, script and SVG counts as received. To clear this, put the file back, or take its line out of .hyperframes/received-files.json once you know where its content went.`,
+  );
+}
+
 function leaveOut(
   ctx: ExternalAssetContext,
   entryPath: string,
@@ -527,13 +651,57 @@ function leaveOut(
   absPath: string,
   reason: LeftOutReason = "blocklisted",
 ): void {
-  const warning = leftOutWarning(entryPath, rawPath, reason);
+  const warning = `${leftOutWarning(entryPath, rawPath, reason)}${strictNote(ctx.received, reason)}`;
   if (ctx.leftOut.has(warning)) return;
   ctx.leftOut.add(warning);
   ctx.onLeftOut?.(
     warning,
     leftOutReference(ctx.absProjectDir, entryPath, rawPath, absPath, reason),
   );
+}
+
+function staysOutOrUnreadable(
+  ctx: ExternalAssetContext,
+  entryPath: string,
+  rawPath: string,
+  absPath: string,
+  rel: string,
+): boolean {
+  const cause = unreadableAt(ctx.unreadable, rel);
+  if (!cause) return staysOut(ctx, rel);
+  leaveUnreadable(ctx, entryPath, rawPath, absPath, cause);
+  return true;
+}
+
+function stageReferenced(
+  ctx: ExternalAssetContext,
+  entryPath: string,
+  rawPath: string,
+  absPath: string,
+  rel: string,
+): void {
+  const staged = readOrCause(() => stageFile(absPath, ctx.onDiskMinBytes));
+  if (staged.ok) return void ctx.fileContents.set(rel, staged.value);
+  ctx.unreadable.set(rel, staged.cause);
+  leaveUnreadable(ctx, entryPath, rawPath, absPath, staged.cause);
+}
+
+/** A file the video's page uses that could not be read: listed with that page, so the person can see it is used. */
+function leaveUnreadable(
+  ctx: ExternalAssetContext,
+  entryPath: string,
+  rawPath: string,
+  absPath: string,
+  cause: UnreadableCause,
+): void {
+  if (!(ctx.filmPages?.has(entryPath) ?? true)) return;
+  const warning = terminalText(
+    `${entryPath} uses ${rawPath}, which could not be read because ${UNREADABLE_WORDS[cause]}; it was left out of the upload.`,
+  );
+  if (ctx.leftOut.has(warning)) return;
+  ctx.leftOut.add(warning);
+  const reference = leftOutReference(ctx.absProjectDir, entryPath, rawPath, absPath, "unreadable");
+  ctx.onLeftOut?.(warning, { ...reference, cause });
 }
 
 function leftOnAnotherNetworkRoot(
@@ -555,17 +723,34 @@ function outsideFileLeftOutReason(
   return isUploadedOutsideFileType(absPath) ? null : "file_type";
 }
 
+type TargetOptions = {
+  name: string;
+  entryPath: string;
+  requireOnDisk: boolean;
+  filesystemPath: boolean;
+};
+
+/** An in-project path's target, or undefined when this spelling is not on disk and the next one should be tried. */
+function projectTargetOf(
+  ctx: ExternalAssetContext,
+  absPath: string,
+  rawPath: string,
+  { name, entryPath, requireOnDisk, filesystemPath }: TargetOptions,
+): string | null | undefined {
+  if (!includeReferencedProjectFile(ctx, absPath, name, rawPath, requireOnDisk, entryPath))
+    return undefined;
+  return filesystemPath ? relativeToProject(ctx, absPath) : null;
+}
+
 function archiveTargetOf(
   ctx: ExternalAssetContext,
   absPath: string,
   rawPath: string,
-  options: { entryPath: string; requireOnDisk: boolean; filesystemPath: boolean },
+  options: TargetOptions,
 ): string | null | undefined {
   if (leftOnAnotherNetworkRoot(ctx, options.entryPath, rawPath, absPath)) return null;
-  if (isPathInside(absPath, ctx.absProjectDir)) {
-    includeReferencedProjectFile(ctx, absPath, rawPath, options.requireOnDisk, options.entryPath);
-    return options.filesystemPath ? relativeToProject(ctx, absPath) : null;
-  }
+  if (isPathInside(absPath, ctx.absProjectDir))
+    return projectTargetOf(ctx, absPath, rawPath, options);
   if (ctx.received(options.entryPath)) {
     leaveOut(ctx, options.entryPath, rawPath, absPath, "received");
     return undefined;
@@ -580,7 +765,17 @@ function archiveTargetOf(
   } catch {
     return undefined;
   }
-  return encodeUrlPath(addExternalAsset(ctx, absPath, options.entryPath, rawPath));
+  return externalArchiveTarget(ctx, absPath, options.entryPath, rawPath);
+}
+
+function externalArchiveTarget(
+  ctx: ExternalAssetContext,
+  absPath: string,
+  entryPath: string,
+  rawPath: string,
+): string | undefined {
+  const archivePath = addExternalAsset(ctx, absPath, entryPath, rawPath);
+  return archivePath === null ? undefined : encodeUrlPath(archivePath);
 }
 
 // The ? of a \\?\ device path is part of the path, not a query.
@@ -598,14 +793,18 @@ function tryResolveExternal(
 ): string | null {
   const filesystemPath = isAbsolute(rawPath) && !rawPath.startsWith("//");
   if (isNonRelativeUrl(rawPath) && !filesystemPath) return null;
-  const [path, suffix] = filesystemPath ? splitPathSuffix(rawPath) : [rawPath, ""];
-  for (const variant of decodeUrlPathVariants(path)) {
-    const target = archiveTargetOf(ctx, resolve(referrerAbsDir, variant), rawPath, {
+  const [path, suffix] = splitPathSuffix(rawPath);
+  const spellings: [string, string][] = decodeUrlPathVariants(path).map((name) => [name, suffix]);
+  if (suffix)
+    spellings.push(...decodeUrlPathVariants(rawPath).map((name): [string, string] => [name, ""]));
+  for (const [i, [name, after]] of spellings.entries()) {
+    const target = archiveTargetOf(ctx, resolve(referrerAbsDir, name), rawPath, {
+      name,
       entryPath,
-      requireOnDisk,
+      requireOnDisk: requireOnDisk && i === spellings.length - 1,
       filesystemPath,
     });
-    if (target !== undefined) return target && target + suffix;
+    if (target !== undefined) return target && target + after;
   }
   return null;
 }
@@ -615,11 +814,13 @@ function tryResolveExternal(
 export type HtmlAttributeResolver = (
   rawValue: string,
   referrerAbsDir: string,
-  ref?: { attr: string; tag: string },
+  ref?: { attr: string; tag: string; inTemplate: boolean },
 ) => string | null;
 
 function referenceFrom(entryPath: string, target: string): string {
-  return isNonRelativeUrl(target) ? target : posix.relative(posix.dirname(entryPath), target);
+  if (isNonRelativeUrl(target)) return target;
+  const [path, suffix] = splitPathSuffix(target);
+  return posix.relative(posix.dirname(entryPath), path) + suffix;
 }
 
 export function rewriteCssUrls(
@@ -642,10 +843,18 @@ interface RewriteHtmlAttributesOptions {
   /** Attributes to inspect (default: src + href, matching the external-asset
    * localization use case below). */
   attrs?: string[];
-  /** CSS selector narrowing which elements are inspected (default: derived
-   * from `attrs`, e.g. `"[src], [href]"`). Callers that only care about one
-   * tag (e.g. `<video>`) pass something like `"video[src]"`. */
+  /** Narrow by tag only. Linkedom preserves authored attribute casing. */
   selector?: string;
+}
+
+// Linkedom preserves the spelling of HTML attributes, so CSS attribute selectors miss mixed-case names.
+export function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
+  for (const el of queryIncludingTemplates(document, selector)) {
+    for (const name of el.getAttributeNames()) {
+      const attr = name.toLowerCase();
+      if (attrs.includes(attr)) yield { el, name, attr, value: el.getAttribute(name) ?? "" };
+    }
+  }
 }
 
 /**
@@ -665,17 +874,22 @@ export function rewriteHtmlAttributes(
   options: RewriteHtmlAttributesOptions = {},
 ): boolean {
   const attrs = options.attrs ?? ["src", "href"];
-  const selector = options.selector ?? attrs.map((attr) => `[${attr}]`).join(", ");
   let modified = false;
-  for (const el of document.querySelectorAll(selector)) {
-    for (const attr of attrs) {
-      const val = (el.getAttribute(attr) || "").trim();
-      if (!val) continue;
-      const target = resolveTarget(val, referrerAbsDir, { attr, tag: el.localName });
-      if (!target) continue;
-      el.setAttribute(attr, referenceFrom(entryPath, target));
-      modified = true;
-    }
+  for (const { el, name, attr, value } of matchingHtmlAttributes(
+    document,
+    attrs,
+    options.selector,
+  )) {
+    const val = value.trim();
+    if (!val) continue;
+    const target = resolveTarget(val, referrerAbsDir, {
+      attr,
+      tag: el.localName,
+      inTemplate: !!el.closest("template"),
+    });
+    if (!target) continue;
+    el.setAttribute(name, referenceFrom(entryPath, target));
+    modified = true;
   }
   return modified;
 }
@@ -687,7 +901,7 @@ export function rewriteStyleBlocks(
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const styleEl of document.querySelectorAll("style")) {
+  for (const styleEl of queryIncludingTemplates(document, "style")) {
     const css = styleEl.textContent || "";
     if (!css.includes("url(")) continue;
     const result = rewriteCssUrls(css, referrerAbsDir, entryPath, resolveTarget);
@@ -696,34 +910,32 @@ export function rewriteStyleBlocks(
       modified = true;
     }
   }
-  for (const el of document.querySelectorAll("[style]")) {
-    const style = el.getAttribute("style") || "";
+  for (const { el, name, value: style } of matchingHtmlAttributes(document, ["style"])) {
     if (!style.includes("url(")) continue;
     const result = rewriteCssUrls(style, referrerAbsDir, entryPath, resolveTarget);
     if (result.modified) {
-      el.setAttribute("style", result.css);
+      el.setAttribute(name, result.css);
       modified = true;
     }
   }
   return modified;
 }
 
-function rewriteHtmlSrcsets(
+export function rewriteHtmlSrcsets(
   document: Document,
   referrerAbsDir: string,
   entryPath: string,
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const el of document.querySelectorAll("[srcset]")) {
-    const srcset = el.getAttribute("srcset");
+  for (const { el, name, value: srcset } of matchingHtmlAttributes(document, ["srcset"])) {
     if (!srcset) continue;
     const rewritten = rewriteSrcsetUrls(srcset, (url) => {
       const target = resolveTarget(url, referrerAbsDir);
       return target ? referenceFrom(entryPath, target) : url;
     });
     if (rewritten === srcset) continue;
-    el.setAttribute("srcset", rewritten);
+    el.setAttribute(name, rewritten);
     modified = true;
   }
   return modified;
@@ -740,6 +952,9 @@ function localizeHtmlEntry(ctx: ExternalAssetContext, entryPath: string, content
       entryPath,
       (ctx.filmPages?.has(entryPath) ?? true) &&
         ref !== undefined &&
+        // Inert markup can name draft files or placeholders supplied when the scene is mounted.
+        !ref.inTemplate &&
+        !isUnresolvedAssetPath(val) &&
         HARD_REFERENCES.has(`${ref.tag}[${ref.attr}]`),
     );
   const attrsChanged = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
@@ -798,22 +1013,24 @@ export function localizeExternalAssets(
   onOutsideFile?: OnOutsideFile,
   entry = "index.html",
   walkedLeftOut: ReadonlySet<string> = new Set(),
+  unreadable = new Map<string, UnreadableCause>(),
 ): number {
   const ctx: ExternalAssetContext = {
     absProjectDir,
     fileContents,
     onDiskMinBytes,
     externalMap: new Map(),
-    usedArchivePaths: new Set(),
     leftOut: new Set(),
+    notApproved: new Set(),
     onLeftOut,
     onOutsideFile,
     received: receivedFiles(absProjectDir),
     walkedLeftOut,
+    unreadable,
     filmPages: filmPagesOf(absProjectDir, fileContents, entry),
   };
 
-  for (const [entryPath, content] of [...fileContents.entries()]) {
+  for (const [entryPath, content] of fileContents) {
     if (entryPath.startsWith(EXT_ASSETS_PREFIX + "/") || !Buffer.isBuffer(content)) continue;
     if (entryPath.endsWith(".html") || entryPath.endsWith(".htm")) {
       localizeHtmlEntry(ctx, entryPath, content);
@@ -829,8 +1046,7 @@ export function localizeExternalAssets(
  * Walk the project dir, read every non-ignored file, and localize external
  * (out-of-project) asset references. Returns the in-memory archive file map —
  * the seam `publish.ts` hooks a proxy-baking transform into (U6) between this
- * and `zipPublishFileMap` below. `cloud render` never sees this seam: it
- * keeps calling `createPublishArchive` directly.
+ * and `zipForPublishing` below. `cloud render` packs through `zipPublishFileMap`.
  */
 export function buildPublishFileMap(
   projectDir: string,
@@ -860,13 +1076,17 @@ function composeNamesInText(fileContents: Map<string, StagedFile>, filePaths: st
   }
 }
 
-type WalkedLeftOutReason = Exclude<LeftOutReason, "file_type" | "network_share">;
+type WalkedLeftOutReason = Exclude<
+  LeftOutReason,
+  "file_type" | "network_share" | "script" | "unreadable"
+>;
 
 const WALKED_LEFT_OUT: Record<WalkedLeftOutReason, string> = {
   private:
     "holds secrets or tool data (an env file, Git data, credentials, agent or editor state, or Studio records)",
   blocklisted: "links to a file outside the project in a private location",
   received: "links to a file outside the project and came in with an imported project",
+  not_approved: "links to a file outside the project that was not approved for upload",
 };
 
 function walkedFileLeftOut(
@@ -877,7 +1097,7 @@ function walkedFileLeftOut(
 ): WalkedLeftOutReason | null {
   if (linksToPrivateOutsideFile(absProjectDir, absPath)) return "blocklisted";
   if (isPrivateCompositionFile(absProjectDir, absPath)) return "private";
-  if (received(filePath) && linksOutside(absProjectDir, absPath)) return "received";
+  if (linksOutside(absProjectDir, absPath) && received(filePath)) return "received";
   return null;
 }
 
@@ -894,8 +1114,15 @@ export function stagePublishFiles(
 ): Map<string, StagedFile> {
   const absProjectDir = resolve(projectDir);
   const filePaths: string[] = [];
-  collectProjectFiles(absProjectDir, absProjectDir, filePaths, projectIgnore(absProjectDir));
-  if (!filePaths.includes("index.html")) {
+  const unreadable = new Map<string, UnreadableCause>();
+  collectProjectFiles(
+    absProjectDir,
+    absProjectDir,
+    filePaths,
+    publishIgnore(absProjectDir),
+    unreadable,
+  );
+  if (!filePaths.includes("index.html") && !unreadable.has("index.html")) {
     throw new Error(
       "Project archive must include index.html at the root. Check that .hyperframesignore does not exclude it.",
     );
@@ -910,7 +1137,7 @@ export function stagePublishFiles(
     const reason = walkedFileLeftOut(absProjectDir, filePath, absPath, received);
     if (reason) {
       onLeftOut?.(
-        `${filePath} ${WALKED_LEFT_OUT[reason]}; it was left out of the upload.`,
+        `${filePath} ${WALKED_LEFT_OUT[reason]}; it was left out of the upload.${strictNote(received, reason)}`,
         leftOutReference(absProjectDir, filePath, filePath, absPath, reason),
       );
       walkedLeftOut.add(archiveKey(filePath));
@@ -924,9 +1151,19 @@ export function stagePublishFiles(
       );
     }
     diskPathOf.set(key, filePath);
-    reportProjectLinkOutside(absProjectDir, filePath, absPath, onOutsideFile);
-    fileContents.set(key, stageFile(absPath, onDiskMinBytes));
+    if (!linkOutsideApproved(absProjectDir, filePath, absPath, onOutsideFile)) {
+      onLeftOut?.(
+        `${filePath} ${WALKED_LEFT_OUT.not_approved}; it was left out of the upload. ${INCLUDE_OUTSIDE_FILES_HINT}`,
+        leftOutReference(absProjectDir, filePath, filePath, absPath, "not_approved"),
+      );
+      walkedLeftOut.add(key);
+      continue;
+    }
+    const staged = readOrCause(() => stageFile(absPath, onDiskMinBytes));
+    if (staged.ok) fileContents.set(key, staged.value);
+    else unreadable.set(key, staged.cause);
   }
+  reportUnreadable(absProjectDir, unreadable, entry, onLeftOut);
 
   composeNamesInText(fileContents, filePaths);
   localizeExternalAssets(
@@ -937,6 +1174,7 @@ export function stagePublishFiles(
     onOutsideFile,
     entry,
     walkedLeftOut,
+    unreadable,
   );
   return fileContents;
 }
@@ -961,7 +1199,7 @@ export function stagePublishFiles(
  */
 const ARCHIVE_ENTRY_TIME = new Date(1980, 0, 1, 0, 0, 0, 0);
 
-export function zipPublishFileMap(fileContents: Map<string, Buffer>): PublishArchiveResult {
+export function zipPublishFileMap(fileContents: ReadonlyMap<string, Buffer>): PublishArchiveResult {
   const archive = new AdmZip();
   for (const [filePath, content] of fileContents) {
     archive.addFile(filePath, content);
@@ -976,19 +1214,22 @@ export function zipPublishFileMap(fileContents: Map<string, Buffer>): PublishArc
   };
 }
 
-/**
- * Thin composition of `buildPublishFileMap` + `zipPublishFileMap` — signature
- * and behavior UNCHANGED from before the U6 split. `cloud render` composes the
- * same two functions without an intermediate transform and must stay
- * byte-identical (never see baked proxies); only `publish.ts` inserts a baking
- * transform between them.
- */
+/** The archive of a publish. Location metadata is blanked in the buffers given here, which are the caller's own read of
+ *  the files: the files on disk keep it. */
+export function zipForPublishing(fileContents: ReadonlyMap<string, Buffer>): PublishedArchive {
+  const locationUnread = [...fileContents]
+    .filter(([, file]) => blankLocation(file))
+    .map(([path]) => path);
+  return { ...zipPublishFileMap(fileContents), locationUnread };
+}
+
+/** `buildPublishFileMap` and `zipForPublishing` in one, without the proxies `publish.ts` bakes in between. */
 export function createPublishArchive(
   projectDir: string,
   onLeftOut?: OnLeftOut,
   onOutsideFile?: OnOutsideFile,
-): PublishArchiveResult {
-  return zipPublishFileMap(buildPublishFileMap(projectDir, onLeftOut, onOutsideFile));
+): PublishedArchive {
+  return zipForPublishing(buildPublishFileMap(projectDir, onLeftOut, onOutsideFile));
 }
 
 export function getPublishApiBaseUrl(): string {
@@ -1145,8 +1386,8 @@ export interface PublishOptions {
    * Pre-built archive to upload instead of building one fresh from
    * `projectDir` via `createPublishArchive`. `publish.ts` passes this so it
    * can bake proxies into the file map between `buildPublishFileMap` and
-   * `zipPublishFileMap` (U6); callers that omit it (e.g. `feedback`'s
-   * minimal-repro publish) keep today's behavior unchanged.
+   * `zipForPublishing` (U6). Without it, the archive built here leaves out
+   * every file from outside the project, since no one approved those.
    */
   archive?: PublishArchiveResult;
   /** The credential the caller already checked; `null` publishes anonymously. Resolved here when omitted. */
@@ -1159,7 +1400,7 @@ export async function publishProjectArchive(
 ): Promise<PublishedProjectResponse> {
   const isPublic = opts.public === true;
   const title = basename(projectDir);
-  const archive = opts.archive ?? createPublishArchive(projectDir);
+  const archive = opts.archive ?? createPublishArchive(projectDir, undefined, () => false);
   const apiBaseUrl = getPublishApiBaseUrl();
   const credential = await resolvePublishCredential(opts.credential);
   const authHeaders = credential ? buildAuthHeaders(credential) : {};
@@ -1200,8 +1441,18 @@ export async function publishProjectArchive(
     throw error;
   }
   // Remember the server's id + url so the next publish of this directory updates in place.
-  if (result.claimed) {
-    writeProjectLink(projectDir, { projectId: result.projectId, url: result.url });
-  }
+  if (result.claimed) rememberPublishedLink(projectDir, result, spaceId);
   return result;
+}
+
+function rememberPublishedLink(
+  projectDir: string,
+  result: PublishedProjectResponse,
+  spaceId: string | undefined,
+): void {
+  writeProjectLink(projectDir, {
+    projectId: result.projectId,
+    url: result.url,
+    spaceId: spaceId ?? PERSONAL_SPACE,
+  });
 }

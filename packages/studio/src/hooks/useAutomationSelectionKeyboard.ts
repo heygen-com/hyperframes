@@ -32,6 +32,7 @@ import {
 } from "@hyperframes/core/audio-automation";
 import { clampNumber } from "../utils/studioHelpers";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
+import { isModalDialogOpen } from "../utils/modalDialog";
 import { matchesKey } from "../player/components/studioShortcuts";
 import type { AutomationSelection } from "../player/store/automationSelectionSlice";
 import type {
@@ -323,7 +324,7 @@ export function useAutomationSelectionKeyboard({
 }): void {
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      if (isTypingTarget(document.activeElement)) return;
+      if (isTypingTarget(document.activeElement) || isModalDialogOpen()) return;
       // Somebody upstream already claimed this key. useAppHotkeys is on
       // window/capture so it always runs first, and it deliberately lets a
       // keyframe selection outrank an automation range on Delete — without
