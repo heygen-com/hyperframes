@@ -417,7 +417,7 @@ describe("copy order", () => {
     let history!: ReturnType<typeof useEditHistoryActions>;
     const reloadPreview = vi.fn();
     function History() {
-      const { syncHistoryPreviewAfterApply } = usePreviewPersistence({
+      const { syncHistoryPreviewAfterApply, settlePendingEdits } = usePreviewPersistence({
         previewIframeRef: { current: iframe },
         activeCompPathRef: { current: view.path },
         readOptionalProjectFile: async (path) => files[path]!,
@@ -436,7 +436,7 @@ describe("copy order", () => {
           if (outcome !== "draining") return;
           sent();
           await reply;
-          await flushStudioPendingEdits();
+          await settlePendingEdits();
         },
         editHistory: {
           undo: ({ serialize }) =>
@@ -468,6 +468,7 @@ describe("copy order", () => {
       const undone = history.undo();
       await started;
       const duplicated = clipboard().handleDuplicate();
+      const writesAtExport = flushStudioPendingEdits().then(() => writes.length);
       changeWhileWaiting(outcome, view, rerender);
       if (held) beginStudioManualEditGesture(held, "move");
       const again = outcome === "undo again" ? history.undo() : null;
@@ -481,6 +482,7 @@ describe("copy order", () => {
       expect(stepped).toHaveBeenCalledTimes(1);
       const copies = outcome === "refused" || outcome === "change";
       expect(await duplicated).toBe(copies);
+      expect(await writesAtExport).toBe(copies ? 1 : 0);
       expect(writes).toHaveLength(copies ? 1 : 0);
       expectDuplicateResult(outcome, writes, showToast);
     } finally {

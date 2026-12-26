@@ -1,4 +1,10 @@
-import { offerUndoOfHeldKeys, withdrawUndoOfHeldKeys } from "./studioPendingEdits";
+import {
+  holdDrainsUntilEditStarts,
+  openTrackedStudioEdit,
+  type StudioEditIds,
+  offerUndoOfHeldKeys,
+  withdrawUndoOfHeldKeys,
+} from "./studioPendingEdits";
 import type { StudioProjectFileWriter } from "./studioFileMutationCoordinator";
 
 // Undo releases the file before it removes a vanished clip from the selection.
@@ -13,7 +19,7 @@ export function trackHistoryStep(writer: StudioProjectFileWriter, step: Promise<
   return step;
 }
 
-export function waitToDuplicate(writer: StudioProjectFileWriter, signal: AbortSignal) {
+function waitToDuplicate(writer: StudioProjectFileWriter, signal: AbortSignal) {
   const steps = pending.get(writer);
   if (!steps?.size) return null;
   return new Promise<boolean>((resolve) => {
@@ -27,4 +33,21 @@ export function waitToDuplicate(writer: StudioProjectFileWriter, signal: AbortSi
     signal.addEventListener("abort", cancel);
     void Promise.allSettled(steps).then(() => finish(true));
   });
+}
+
+// Export needs the waiting copy too. Undo only drains edits that have already started.
+export async function duplicateAfterHistory(
+  writer: StudioProjectFileWriter,
+  signal: AbortSignal,
+  duplicate: (editIds: StudioEditIds) => Promise<boolean>,
+) {
+  const waiting = waitToDuplicate(writer, signal);
+  if (!waiting) return openTrackedStudioEdit(duplicate);
+  const release = holdDrainsUntilEditStarts();
+  try {
+    if (!(await waiting) || signal.aborted) return false;
+    return openTrackedStudioEdit(duplicate);
+  } finally {
+    release();
+  }
 }

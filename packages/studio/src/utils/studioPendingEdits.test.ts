@@ -706,3 +706,17 @@ it("waits for an edit still starting even after a gesture that was put back fail
   land();
   await expect(drained).resolves.toMatchObject({ status: "failed", error: refusal });
 });
+
+it("keeps a save failure that lands while Export waits for another edit to start", async () => {
+  const refusal = new Error("disk full");
+  let refuse!: () => void;
+  const save = trackedStudioEdit(
+    () => new Promise<void>((_, reject) => (refuse = () => reject(refusal))),
+  )();
+  const started = holdDrainsUntilEditStarts();
+  const exported = flushStudioPendingEdits();
+  refuse();
+  await expect(save).rejects.toBe(refusal);
+  started();
+  await expect(exported).resolves.toMatchObject({ status: "failed", error: refusal });
+});

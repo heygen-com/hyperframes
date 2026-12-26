@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import { waitToDuplicate } from "../utils/pendingHistory";
+import { duplicateAfterHistory } from "../utils/pendingHistory";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
@@ -451,10 +451,7 @@ export function useClipboard({
       const pid = projectIdRef.current;
       const signal = duplicateView.current?.signal;
       if (!pid || !signal || signal.aborted) return false;
-      const waiting = waitToDuplicate(writeProjectFile, signal);
-      if (waiting && !(await waiting)) return false;
-      if (signal.aborted) return false;
-      return openTrackedStudioEdit(async (editIds) => {
+      return duplicateAfterHistory(writeProjectFile, signal, async (editIds) => {
         const selected = getSelectedElements();
         if (!selected.length) return false;
         const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });

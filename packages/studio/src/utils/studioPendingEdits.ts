@@ -523,8 +523,11 @@ export async function flushStudioPendingEdits({
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
   const insideEdit = callersEdit !== null;
   const all = !onlyCurrent && !insideEdit;
-  if (all && startingEdits.size) await heldEditsStarted();
   const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
+  if (all && startingEdits.size) {
+    await heldEditsStarted();
+    countEdits(counted, [...pendingEdits.keys()]);
+  }
   const active = focusedField();
   if (active) {
     const giveBackFocus = onlyCurrent ? null : focusKeeper(active);
