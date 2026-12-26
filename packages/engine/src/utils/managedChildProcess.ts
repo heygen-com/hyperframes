@@ -22,6 +22,7 @@ export interface ManagedChildProcessOptions {
   signal?: AbortSignal;
   deadlineAtMs?: number;
   inactivityTimeoutMs?: number;
+  lastOutputWriteAtMs?: () => Promise<number | undefined>;
   terminationGraceMs?: number;
   stderrMaxBytes?: number;
   onStderr?: (chunk: string) => void;
@@ -29,6 +30,7 @@ export interface ManagedChildProcessOptions {
 }
 
 const DEFAULT_TERMINATION_GRACE_MS = 2_000;
+const HUNG_DISK_ANSWER_LIMIT_MS = 5_000;
 const DEFAULT_STDERR_MAX_BYTES = 64 * 1024;
 const RAW_STDERR_SLACK_FACTOR = 2;
 
@@ -47,6 +49,7 @@ export class ManagedChildProcess {
   private settled = false;
   private deadlineTimer: NodeJS.Timeout | null = null;
   private inactivityTimer: NodeJS.Timeout | null = null;
+  private seenWriteAtMs: number | undefined;
   private escalationTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -78,12 +81,32 @@ export class ManagedChildProcess {
 
   markActivity(): void {
     if (this.settled || this.options.inactivityTimeoutMs === undefined) return;
+    this.stopIfInactiveAfter(this.options.inactivityTimeoutMs, this.options.inactivityTimeoutMs);
+  }
+
+  private stopIfInactiveAfter(waitMs: number, timeoutMs: number): void {
     if (this.inactivityTimer) clearTimeout(this.inactivityTimer);
-    this.inactivityTimer = setTimeout(
-      () => this.requestTermination("inactivity"),
-      Math.max(0, this.options.inactivityTimeoutMs),
+    const timer = setTimeout(
+      () => {
+        const { lastOutputWriteAtMs } = this.options;
+        if (!lastOutputWriteAtMs) return this.requestTermination("inactivity");
+        void answerWithin(HUNG_DISK_ANSWER_LIMIT_MS, lastOutputWriteAtMs()).then((writeAtMs) => {
+          if (this.settled || this.inactivityTimer !== timer) return;
+          const leftMs = this.msLeftSinceNewWrite(writeAtMs, timeoutMs);
+          if (leftMs > 0) this.stopIfInactiveAfter(leftMs, timeoutMs);
+          else this.requestTermination("inactivity");
+        });
+      },
+      Math.max(0, waitMs),
     );
-    this.inactivityTimer.unref?.();
+    timer.unref?.();
+    this.inactivityTimer = timer;
+  }
+
+  private msLeftSinceNewWrite(writeAtMs: number | undefined, timeoutMs: number): number {
+    if (writeAtMs === undefined || writeAtMs === this.seenWriteAtMs) return 0;
+    this.seenWriteAtMs = writeAtMs;
+    return Math.min(timeoutMs, writeAtMs + timeoutMs - this.now());
   }
 
   private readonly onStderr = (data: Buffer | string): void => {
@@ -197,6 +220,14 @@ export class ManagedChildProcess {
     this.inactivityTimer = null;
     this.escalationTimer = null;
   }
+}
+
+function answerWithin<T>(limitMs: number, answer: Promise<T>): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const giveUp = setTimeout(() => resolve(undefined), limitMs);
+    giveUp.unref?.();
+    void answer.then(resolve, () => resolve(undefined)).finally(() => clearTimeout(giveUp));
+  });
 }
 
 function lastBytes(text: string, maxBytes: number): string {
