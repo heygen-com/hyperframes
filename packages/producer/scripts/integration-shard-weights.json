@@ -42,6 +42,7 @@
   "src/services/distributed/blurChunks.callbacksFilter.integration.test.ts": 6,
   "src/services/render/blurDifferential.once.integration.test.ts": 5,
   "src/services/distributed/assemble.test.ts": 5,
+  "src/services/render/stages/assembleFromSegments.integration.test.ts": 25,
   "src/services/render/stages/captureStreamingStage.pageBusy.integration.test.ts": 5,
   "src/regression-harness-audio.test.ts": 5,
   "src/services/distributed/plan.test.ts": 4

@@ -18,6 +18,9 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 vi.mock("@hyperframes/engine", () => ({
+  concatListInputArgs: (list: string) => ["-f", "concat", "-i", list],
+  writeVideoConcatList: (dir: string, paths: string[]) => `${dir}/list-of-${paths.length}.txt`,
+  mp4IndexRoom: (frames: number, audioSeconds: number) => frames * 1000 + audioSeconds,
   applyFaststart: applyFaststartMock,
   muxVideoWithAudio: muxVideoWithAudioMock,
   packageHls: packageHlsMock,
@@ -434,5 +437,99 @@ describe("runAssembleStage output directory recovery", () => {
 
     await runAssembleStage(makeInput({ hasAudio: false, format: "hls", outputPath }));
     expect(dirExistedDuringHls).toBe(true);
+  });
+});
+
+describe("runAssembleStage from unjoined segments", () => {
+  beforeEach(resetMocks);
+
+  const oneWrite = {
+    videoInputArgs: ["-f", "concat", "-i", "/tmp/segments/list-of-2.txt"],
+    ffmpegProcessTimeout: 1_234_000,
+  };
+  const unjoined = (join = vi.fn(async () => {})) => ({
+    segmentPaths: ["/tmp/segments/segment_00000.mp4", "/tmp/segments/segment_00001.mp4"],
+    frames: 60,
+    join,
+  });
+
+  it("writes a film with sound once, from the segments, without joining them first", async () => {
+    const parts = unjoined();
+    await runAssembleStage(makeInput({ unjoined: parts }));
+
+    expect(parts.join).not.toHaveBeenCalled();
+    expect(muxVideoWithAudioMock).toHaveBeenCalledTimes(1);
+    expect(muxVideoWithAudioMock.mock.calls[0][4]).toEqual({
+      ...oneWrite,
+      audioCodec: "aac",
+      indexRoomBytes: 60_002,
+    });
+    const { probeVideoFrameInfo } = padOrTrimAudioMock.mock.calls[0][0];
+    expect(await probeVideoFrameInfo()).toEqual({ frameCount: 60, fpsNum: 30, fpsDen: 1 });
+  });
+
+  it("writes a silent film once, from the segments", async () => {
+    const parts = unjoined();
+    await runAssembleStage(makeInput({ hasAudio: false, unjoined: parts }));
+
+    expect(parts.join).not.toHaveBeenCalled();
+    expect(applyFaststartMock.mock.calls.map((call) => call[3])).toEqual([
+      { ...oneWrite, consumeInput: true, indexRoomBytes: 60_000 },
+    ]);
+  });
+
+  it("joins first and writes from the join when the one write fails", async () => {
+    const order: string[] = [];
+    muxVideoWithAudioMock.mockImplementation(async (...args: unknown[]) => {
+      const fromSegments = "videoInputArgs" in (args[4] as object);
+      order.push(fromSegments ? "one write" : "from the join");
+      return fromSegments
+        ? { success: false, error: "reserved_moov_size is too small" }
+        : { success: true };
+    });
+    const parts = unjoined(vi.fn(async () => void order.push("join")));
+    await runAssembleStage(makeInput({ unjoined: parts }));
+
+    expect(order).toEqual(["one write", "join", "from the join"]);
+  });
+
+  it("fails as before when writing from the join fails too", async () => {
+    applyFaststartMock.mockResolvedValue({ success: false, error: "No space left on device" });
+
+    await expect(
+      runAssembleStage(makeInput({ hasAudio: false, unjoined: unjoined() })),
+    ).rejects.toThrow("Faststart failed: No space left on device");
+    expect(applyFaststartMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("never starts over after a stop", async () => {
+    let stopped = false;
+    applyFaststartMock.mockImplementation(async () => {
+      stopped = true;
+      return { success: false, error: "FFmpeg faststart cancelled" };
+    });
+    const assertNotAborted = () => {
+      if (stopped) throw new Error("render_cancelled");
+    };
+    const parts = unjoined();
+
+    await expect(
+      runAssembleStage(makeInput({ hasAudio: false, unjoined: parts, assertNotAborted })),
+    ).rejects.toThrow("render_cancelled");
+    expect(parts.join).not.toHaveBeenCalled();
+  });
+
+  it("an ffmpeg stopped from outside ends the stage at once, for the caller to retry", async () => {
+    muxVideoWithAudioMock.mockResolvedValue({
+      success: false,
+      error: "FFmpeg exited with code 255",
+      failureReason: "external_interruption",
+    });
+    const parts = unjoined();
+
+    await expect(runAssembleStage(makeInput({ unjoined: parts }))).rejects.toBeInstanceOf(
+      EncoderInterruptedError,
+    );
+    expect(parts.join).not.toHaveBeenCalled();
   });
 });
