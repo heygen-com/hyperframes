@@ -22,7 +22,12 @@ export const examples: Example[] = [
 ];
 import { resolve } from "node:path";
 import type { Hono } from "hono";
-import { terminalText } from "@hyperframes/core";
+import {
+  PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_LIGHT_PARAM,
+  parsePreviewProxyBox,
+  terminalText,
+} from "@hyperframes/core";
 import { requestSubPath } from "@hyperframes/studio-server";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
@@ -286,9 +291,17 @@ export async function registerCompositionRoute(
       // Opt-out (or a non-video asset) 404s the param without attempting a
       // transcode; a missing asset already 404'd above.
       if (!autoProxy || !contentType.startsWith("video/")) return ctx.text("Not found", 404);
+      const boxParam = ctx.req.query(PREVIEW_PROXY_BOX_PARAM);
+      const proxyBox = boxParam === undefined ? undefined : parsePreviewProxyBox(boxParam);
+      const lightRequested = ctx.req.query(PREVIEW_PROXY_LIGHT_PARAM) !== undefined;
+      if (proxyBox === null || (lightRequested && !proxyBox)) return ctx.text("Not found", 404);
       try {
         const facts = await probeAssetCodec(filePath);
-        const eligibility = decideMediaProxyEligibility(facts, undefined, proxyParam);
+        const eligibility = decideMediaProxyEligibility(
+          facts,
+          lightRequested ? proxyBox : undefined,
+          proxyParam,
+        );
         if (!eligibility.eligible) {
           return ctx.text(`Media proxy unavailable: ${eligibility.reason}`, 422);
         }
@@ -298,7 +311,7 @@ export async function registerCompositionRoute(
           return ctx.text("Media proxy variant does not match asset", 422);
         }
         recordProxyRequest();
-        const proxyPath = await resolveProxy(project.dir, filePath, proxyVariant);
+        const proxyPath = await resolveProxy(project.dir, filePath, proxyVariant, proxyBox);
         return buildRangeResponse(
           proxyPath,
           PROXY_VARIANT_CONFIG[proxyVariant].contentType,
