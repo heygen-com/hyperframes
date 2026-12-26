@@ -178,8 +178,8 @@ it("a text field with the caret in it takes a new text from outside, and writes 
   act(() => root.unmount());
 });
 
-// fails without the fix: the first of two quick saves came back late and replaced the newer words being typed.
-it("a text field keeps the words typed since when an older save of its own comes back", async () => {
+/** A mounted text field, and the person's typing in it. */
+function mountTextField() {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const onCommit = vi.fn();
@@ -194,6 +194,12 @@ it("a text field keeps the words typed since when an older save of its own comes
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
   act(() => field.focus());
+  return { field, onCommit, show, type, unmount: () => act(() => root.unmount()) };
+}
+
+// fails without the fix: the first of two quick saves came back late and replaced the newer words being typed.
+it("a text field keeps the words typed since when an older save of its own comes back", async () => {
+  const { field, onCommit, show, type, unmount } = mountTextField();
   type("a");
   await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
   type("ab");
@@ -205,5 +211,26 @@ it("a text field keeps the words typed since when an older save of its own comes
   type("ab");
   show("from outside");
   expect(field.value, "nothing typed is left unsaved, so the new text shows").toBe("from outside");
-  act(() => root.unmount());
+  unmount();
+});
+
+// fails without the fix: a letter taken back while its save was on its way came back with that save.
+it("a text field saves going back to the old text while a save is on its way", async () => {
+  const { field, onCommit, show, type, unmount } = mountTextField();
+  type("a");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith("a"));
+  type("");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenLastCalledWith(""));
+  show("a");
+  expect(field.value).toBe("");
+  unmount();
+});
+
+it("a text field sends a text whose save failed once more when it is left", async () => {
+  const { field, onCommit, type, unmount } = mountTextField();
+  type("a");
+  await vi.waitFor(() => expect(onCommit).toHaveBeenCalledOnce());
+  act(() => field.blur());
+  expect(onCommit.mock.calls).toEqual([["a"], ["a"]]);
+  unmount();
 });

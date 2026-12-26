@@ -103,6 +103,7 @@ export function TextAreaField({
     textareaRef.current?.focus();
   }, [autoFocus]);
 
+  const unsaved = (d: string) => d !== (sentRef.current.at(-1) ?? valueRef.current);
   const send = (d: string) => {
     sentRef.current.push(d);
     onCommit(d);
@@ -113,12 +114,12 @@ export function TextAreaField({
       interactionChangedRef.current = false;
       track("text", label);
     }
-    if (d !== valueRef.current) send(d);
+    if (unsaved(d) || d !== valueRef.current) send(d);
   };
   const scheduleCommit = (d: string) => {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
     commitTimerRef.current = setTimeout(() => {
-      if (d !== valueRef.current) {
+      if (unsaved(d)) {
         if (interactionChangedRef.current) {
           interactionChangedRef.current = false;
           track("text", label);
@@ -133,7 +134,7 @@ export function TextAreaField({
   };
   const handleChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     setDraft(e.target.value);
-    interactionChangedRef.current = e.target.value !== valueRef.current;
+    interactionChangedRef.current = unsaved(e.target.value);
     scheduleCommit(e.target.value);
   };
   const handleBlur = () => {
