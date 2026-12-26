@@ -96,8 +96,10 @@ import snapshotCommand, {
   resolveSnapshotVideoClipStart,
   resolveSnapshotVideoFrameTime,
   resolveSnapshotVideoRateSpec,
+  savedSnapshot,
   tailFrameTime,
 } from "./snapshot.js";
+import { parseFrameSelection } from "./snapshotSampling.js";
 import type { PlannedFrame } from "./snapshotFrameBank.js";
 import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
 
@@ -112,6 +114,12 @@ describe("formatSnapshotTimestamp", () => {
   ])("formats %s without discarding useful precision", (time, expected) => {
     expect(formatSnapshotTimestamp(time)).toBe(expected);
   });
+});
+
+it("keeps the selected frame and unrounded time when zoom skips the first target", () => {
+  const selection = parseFrameSelection("0,101", "30000/1001");
+  const path = "frame-101-at-3.37s.png";
+  expect(savedSnapshot(path, selection, 1)).toEqual({ path, frame: 101, time: 101101 / 30000 });
 });
 
 // --zoom's crop-region math (selector bbox + padding + clamp, exact region
@@ -2035,3 +2043,21 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+describe("snapshot frame selector usage", () => {
+  it.each(["at", "range", "composition", "review", "frames", "keep"])(
+    "rejects --at-frame with --%s before opening a project",
+    async (flag) => {
+      await expect(
+        snapshotCommand.run?.({
+          args: { "at-frame": "2", fps: "24", [flag]: "1" },
+        } as never),
+      ).rejects.toThrow(`--at-frame cannot be combined with --${flag}`);
+    },
+  );
+  it("rejects an unused frame rate", async () => {
+    await expect(snapshotCommand.run?.({ args: { fps: "24" } } as never)).rejects.toThrow(
+      "--fps requires --at-frame",
+    );
+  });
+});

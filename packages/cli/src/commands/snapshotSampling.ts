@@ -1,5 +1,5 @@
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { createRuntimeStartTimeResolver } from "@hyperframes/core";
+import { createRuntimeStartTimeResolver, parseFps } from "@hyperframes/core";
 import { CliUsageError } from "../utils/commandResult.js";
 export type SnapshotRange = [number, number];
 export function parseSnapshotRange(value: string): SnapshotRange {
@@ -20,6 +20,35 @@ export function parseSnapshotFrames(value: string): number {
     throw new CliUsageError("--frames must be a positive integer");
   return frames;
 }
+export interface FrameSelection {
+  fps: number;
+  samples: { frame: number; time: number }[];
+}
+
+export function parseFrameSelection(value: string, fps: string): FrameSelection {
+  const rate = parseFps(fps);
+  if (!rate.ok)
+    throw new CliUsageError(
+      "--at-frame requires --fps as an integer or fraction, e.g. 30 or 30000/1001",
+    );
+  const { num, den } = rate.value;
+  const parts = value.split(",");
+  if (parts.length > 100) throw new CliUsageError("--at-frame accepts at most 100 entries");
+  const frames = new Set<number>();
+  for (const part of parts) {
+    const frame = Number(part);
+    if (!/^\d+$/.test(part.trim()) || !Number.isSafeInteger(frame))
+      throw new CliUsageError(
+        "--at-frame requires comma-separated non-negative integer frame numbers",
+      );
+    frames.add(frame);
+  }
+  return {
+    fps: num / den,
+    samples: Array.from(frames, (frame) => ({ frame, time: (frame * den) / num })),
+  };
+}
+
 export function parseSnapshotAt(value: string): number[] {
   const times = value.split(",").map((part) => (part.trim() === "" ? NaN : Number(part)));
   if (!times.every((time) => Number.isFinite(time) && time >= 0))
