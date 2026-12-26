@@ -713,6 +713,54 @@ describe("runFfprobe concurrency cap", () => {
     return import("./ffprobe.js");
   }
 
+  it("checks a local track even after waiting longer than three seconds for a slot", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { probeMediaProfile, runFfprobe } = await importWithSpawn(spawn, 4);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // Native AbortSignal.timeout runs outside the fake clock.
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    try {
+      const profile = probeMediaProfile("/tmp/empty.mkv");
+      await nextSpawn(1);
+      const holders = [1, 2].map((i) =>
+        runFfprobe(`http://media.example/slow-${i}`, ["-show_format"]),
+      );
+      await nextSpawn(2);
+      children[0]!.finish('{"streams":[{"codec_type":"audio","codec_name":"aac"}],"format":{}}');
+      await nextSpawn(3);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(children).toHaveLength(3);
+      for (const child of children.slice(1)) child.finish("{}");
+      await Promise.all(holders);
+      await Promise.race([nextSpawn(4), profile]);
+      expect(children[3]?.args).toContain("packet=size");
+      children[3]!.finish('{"packets":[]}');
+      await expect(profile).resolves.toMatchObject({ hasUndecodableAudio: true });
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("stops the local packet read when the caller cancels", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { probeMediaProfile } = await importWithSpawn(spawn);
+    const caller = new AbortController();
+    const profile = probeMediaProfile("/tmp/music.wav", { signal: caller.signal });
+    await nextSpawn(1);
+    children[0]!.finish(
+      '{"streams":[{"codec_type":"audio","codec_name":"pcm_s16le"}],"format":{}}',
+    );
+    await nextSpawn(2);
+    expect(children[1]?.args).toContain("packet=size");
+    caller.abort(new Error("cancelled"));
+    await expect(profile).rejects.toBe(caller.signal.reason);
+    expect(children[1]?.killed).toBe(true);
+  });
+
   it("shares one ffprobe between two renders, keeps it when one stops and kills it when both have", async () => {
     const { spawn, children, nextSpawn } = createHeldSpawn();
     const { runFfprobe } = await importWithSpawn(spawn);

@@ -708,54 +708,21 @@ describe("probeMediaProfile", () => {
   };
   const emptyTrack = { kind: "exit" as const, code: 0, stdout: '{"packets":[]}' };
 
-  it.each(["deadline", "caller"])("ends a slow URL packet read on %s", async (source) => {
-    const deadline = new AbortController();
-    const caller = new AbortController();
-    const reason = new Error("cancelled");
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
-    const { spawn: baseSpawn, calls } = createSpawnSpy([remoteTrack, emptyTrack]);
-    const child = Object.assign(new EventEmitter(), {
-      stdout: new EventEmitter(),
-      stderr: new EventEmitter(),
-      kill: vi.fn((sig: string) => {
-        process.nextTick(() => child.emit("close", null, sig));
-        return true;
-      }),
-    });
-    let stalled = false;
-    const spawn = (command: string, args: readonly string[]) => {
-      if (!stalled && args.includes("packet=size")) {
-        stalled = true;
-        process.nextTick(() => (source === "caller" ? caller : deadline).abort(reason));
-        return child;
-      }
-      return baseSpawn(command, args);
-    };
+  it("uses stream metadata alone for a URL even if a packet read would drop", async () => {
+    const { spawn, calls } = createSpawnSpy([
+      remoteTrack,
+      {
+        ...emptyTrack,
+        stderr: "[http @ 0x1] Stream ends prematurely at 30000, should be 100000\nRead error\n",
+      },
+    ]);
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn }));
-    try {
-      const { probeMediaProfile, declareContentAddressedUrl } = await import("./ffprobe.js");
-      const url = "http://media.example/slow.mkv";
-      declareContentAddressedUrl(url, "a".repeat(64));
-      const pending = probeMediaProfile(url, { signal: caller.signal });
-      if (source === "caller") {
-        await expect(pending).rejects.toBe(reason);
-      } else {
-        await expect(pending).resolves.toMatchObject({
-          hasAudioStream: true,
-          visualKind: "moving",
-        });
-        expect(timeout).toHaveBeenCalledWith(3000);
-        timeout.mockRestore();
-        await expect(probeMediaProfile(url, { signal: caller.signal })).resolves.toMatchObject({
-          hasUndecodableAudio: true,
-        });
-        expect(calls[1]?.args).toContain("packet=size");
-      }
-      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
-    } finally {
-      timeout.mockRestore();
-    }
+    const { probeMediaProfile, declareContentAddressedUrl } = await import("./ffprobe.js");
+    const url = "http://media.example/interrupted.mp4";
+    declareContentAddressedUrl(url, "b".repeat(64));
+    await expect(probeMediaProfile(url)).resolves.toMatchObject({ hasAudioStream: true });
+    expect(calls).toHaveLength(1);
   });
 
   it.each([

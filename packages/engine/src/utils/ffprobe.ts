@@ -926,11 +926,11 @@ async function hasReadableAudio(
 ): Promise<boolean> {
   const index = decodableAudioStream(streams);
   if (index === null) return false;
+  // An in-place URL can drop mid-read and yield an empty list even on a successful exit.
+  if (/^https?:\/\//i.test(filePath)) return true;
   // Even an empty track can report a positive sample rate, duration and frame count.
   const known = audioPacketPresence.get(streams);
   if (known !== undefined) return known;
-  // A late or empty track can require reading the entire video over HTTP.
-  const deadline = AbortSignal.timeout(3_000);
   let packets: unknown;
   try {
     const stdout = await runFfprobe(
@@ -945,7 +945,7 @@ async function hasReadableAudio(
         "-of",
         "json",
       ],
-      signal ? AbortSignal.any([signal, deadline]) : deadline,
+      signal,
     );
     packets = JSON.parse(stdout).packets;
     if (!Array.isArray(packets)) return true;
