@@ -389,9 +389,12 @@ describe("renderWorkRoot", () => {
 
   it("stays in the temp folder when its own folder is on another drive", () => {
     const ours = join(local, "hyperframes");
-    mkdirSync(ours);
-    onAnotherDrive.add(ours);
-    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+    for (const folder of [ours, join(ours, "work")]) {
+      mkdirSync(folder);
+      onAnotherDrive.clear();
+      onAnotherDrive.add(folder);
+      expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(join(local, "Temp"));
+    }
   });
 
   it("keeps a temp folder it cannot tell from another", () => {

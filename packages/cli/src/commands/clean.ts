@@ -245,7 +245,10 @@ function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void
 function sweepExtractCacheWindowsKeptUpTo01074(sweep: Sweep, temp: string): void {
   const dir = defaultExtractCacheDir(temp);
   const isRealFolder = lstatSync(dir, { throwIfNoEntry: false })?.isDirectory();
-  if (process.platform === "win32" && isRealFolder) sweepExtractCache(sweep, dir);
+  const current = resolveExtractCacheDir().dir;
+  const isAlreadySwept = current !== undefined && realDir(current) === realDir(dir);
+  if (process.platform === "win32" && isRealFolder && !isAlreadySwept)
+    sweepExtractCache(sweep, dir);
 }
 
 /** What HyperFrames left in the project, or machine-wide with `global`, that nothing running uses. */

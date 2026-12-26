@@ -144,6 +144,10 @@ describe("cleanLeftovers", () => {
 
       rmSync(earlier);
       const left = plant(earlier, "hfcache-old.partial-1", undefined, true);
+      const inUse = process.env["HYPERFRAMES_EXTRACT_CACHE_DIR"];
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", earlier);
+      expect((await run({ dryRun: true, global: true })).removed).toHaveLength(1);
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", inUse);
       await run({ global: true });
       expect(existsSync(left)).toBe(false);
     } finally {

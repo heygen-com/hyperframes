@@ -107,9 +107,10 @@ export function renderWorkRoot(
   const used = folderAt(temp);
   const clearedByOtherPrograms = folderAt(join(localAppData, "Temp"));
   const isWindowsOwn = compareFiles(used, clearedByOtherPrograms) === "same";
-  const ours = folderAt(join(localAppData, "hyperframes")) ?? folderAt(localAppData);
+  const work = join(localAppData, "hyperframes", "work");
+  const ours = folderAt(work) ?? folderAt(dirname(work)) ?? folderAt(localAppData);
   const isOnThatDrive = used !== undefined && used.dev === ours?.dev;
-  return isWindowsOwn && isOnThatDrive ? join(localAppData, "hyperframes", "work") : temp;
+  return isWindowsOwn && isOnThatDrive ? work : temp;
 }
 
 export function foreignWritablePath(path: string, root: string): string | undefined {
