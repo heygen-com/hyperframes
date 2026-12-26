@@ -84,6 +84,7 @@ export interface GsapAnimation {
   hasPartialSelector?: boolean;
   /** Absolute start time computed by walking the timeline chain (handles +=, -=, <, >, labels). */
   resolvedStart?: number;
+  unclampedStart?: number;
   /** True when no position arg was authored — the tween is sequentially placed by GSAP. */
   implicitPosition?: boolean;
   /** Which property group this tween belongs to (position, scale, size, rotation, visual, other).
