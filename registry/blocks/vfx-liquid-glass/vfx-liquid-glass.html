@@ -138,6 +138,7 @@
       <canvas
         id="cap-text"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -150,7 +151,7 @@
           pointer-events: none;
         "
       >
-        <div class="text-source">
+        <div drawable class="text-source">
           <div class="badge">Write HTML → Render Video</div>
           <h1>Ship videos <span>10x faster</span></h1>
           <div class="subtitle">
@@ -277,8 +278,7 @@
       // ── Feature Detection ──────────────────────────────────────────────
       function canCapture() {
         var tc = document.createElement("canvas");
-        if (!("layoutSubtree" in tc)) return false;
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       }

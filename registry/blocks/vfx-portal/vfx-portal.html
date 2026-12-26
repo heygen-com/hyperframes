@@ -272,6 +272,7 @@
       <canvas
         id="cap-light"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -285,6 +286,7 @@
         "
       >
         <section
+          drawable
           class="panel light"
           id="panel-light"
           data-panel-start="0"
@@ -347,6 +349,7 @@
       <canvas
         id="cap-dark"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
         style="
@@ -360,6 +363,7 @@
         "
       >
         <section
+          drawable
           class="panel dark"
           id="panel-dark"
           data-panel-start="0"
@@ -453,9 +457,8 @@
 
       // ── Feature Detection ──────────────────────────────────────────────
       function isSupported() {
-        if (!("layoutSubtree" in document.createElement("canvas"))) return false;
         var tc = document.createElement("canvas");
-        tc.setAttribute("layoutsubtree", "");
+        if (!("requestPaint" in tc)) return false;
         var ctx = tc.getContext("2d");
         return ctx && typeof ctx.drawElementImage === "function";
       }
