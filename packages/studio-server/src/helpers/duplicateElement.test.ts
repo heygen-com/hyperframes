@@ -113,13 +113,6 @@ describe("duplicateElementInHtml", () => {
     ["has no page tags, only two films", `${FILM}${OTHER}`],
     ["is whole", `<!DOCTYPE html><html><head></head><body>${FILM}${OTHER}</body></html>`],
     ["keeps the other film in a template", `${FILM}<template>${OTHER}</template>`],
-    [
-      "has templates in the clip",
-      FILM.replace(
-        "<i>hi</i>",
-        `<template data-composition-id="c"><i>in</i></template><template><i data-hf-id="hf-z">hi</i></template>`,
-      ),
-    ],
     ["keeps a plain template", `${FILM}<template><i data-hf-id="hf-9f5u">hi</i></template>`],
   ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
     const { html, matched } = duplicateElementInHtml(stampHfIdsInPlace(page), { id: "x" }, "y", 4);

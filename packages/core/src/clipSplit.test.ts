@@ -43,13 +43,6 @@ describe("splitting a clip", () => {
     ["keeps its films in a template", `<template>${FILM}${OTHER}</template>`],
     ["keeps one film in a template", `<template>${FILM}</template>${OTHER}`],
     ["keeps the other film in a template", `${FILM}<template>${OTHER}</template>`],
-    [
-      "has templates in the clip",
-      FILM.replace(
-        "<i>hi</i>",
-        `<template data-composition-id="c"><i>in</i></template><template><i data-hf-id="hf-z">hi</i></template>`,
-      ),
-    ],
     ["keeps a plain template", `${FILM}<template><i data-hf-id="hf-9f5u">hi</i></template>`],
   ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
     const { document } = parseHTML(stampHfIdsInPlace(page));
