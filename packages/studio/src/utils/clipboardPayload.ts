@@ -1,20 +1,18 @@
-import { parse, type DefaultTreeAdapterMap } from "parse5";
-import { laneIsAbove } from "../player/components/timelineStackingSync";
-import { timeRangesOverlap } from "../player/components/timelineCollision";
+import {
+  tagsOutsideCommentsAndRawText,
+  type SourceTag,
+} from "@hyperframes/core/compiler/html-document";
 
 const CLIPBOARD_MARKER = "hyperframes-clipboard:v1";
 
-export interface PlacedClip {
-  track: number;
-  start: number;
-  duration: number;
-}
-
 /** One clip's copied markup plus the original placement needed to preserve
  *  relative offsets and tracks across a group paste. */
-export interface TimelineClipboardClip extends PlacedClip {
+export interface TimelineClipboardClip {
   html: string;
   readFrom?: string | null;
+  start: number;
+  duration: number;
+  track: number;
 }
 
 export type ClipboardPayload =
@@ -108,108 +106,45 @@ const VOID_TAGS = new Set([
   "track",
   "wbr",
 ]);
+const HF_ID_ATTRIBUTE = /\sdata-hf-id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 
-type ElementNode = DefaultTreeAdapterMap["element"];
-type Parent = DefaultTreeAdapterMap["parentNode"];
-type Anchor = { id?: string; hfId?: string };
+const tagText = (source: string, tag: SourceTag) => source.slice(tag.start, tag.endAfterBracket);
+const selfClosing = (source: string, tag: SourceTag) =>
+  source.charAt(tag.endAfterBracket - 2) === "/";
 
-const attr = (el: ElementNode, name: string) => el.attrs.find((a) => a.name === name)?.value;
-
-function* elements(parent: Parent): Generator<ElementNode> {
-  for (const child of parent.childNodes) {
-    if (!("tagName" in child)) continue;
-    yield child;
-    yield* elements("content" in child ? child.content : child);
+/** Just past the end of the element whose start tag is `tags[at]`, or -1 when it never closes. */
+function elementEnd(source: string, tags: SourceTag[], at: number): number {
+  const open = tags[at]!;
+  if (VOID_TAGS.has(open.lowercaseName) || selfClosing(source, open)) return open.endAfterBracket;
+  let depth = 0;
+  for (const tag of tags.slice(at)) {
+    if (tag.lowercaseName !== open.lowercaseName || (!tag.closing && selfClosing(source, tag)))
+      continue;
+    depth += tag.closing ? -1 : 1;
+    if (depth === 0) return tag.endAfterBracket;
   }
+  return -1;
 }
 
-function placementContext(source: string, target?: Anchor) {
-  const doc = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: false });
-  const nodes = Array.from(elements(doc)).filter((el) => el.sourceCodeLocation?.startTag);
-  const root = nodes.find(
-    (el) => el.tagName !== "template" && attr(el, "data-composition-id") !== undefined,
-  );
-  const anchor =
-    (target?.hfId && nodes.find((el) => attr(el, "data-hf-id") === target.hfId)) ||
-    (target?.id && nodes.find((el) => attr(el, "id") === target.id)) ||
-    undefined;
-  return { root, anchor };
-}
-
-function hasBoundaryAfter(el: ElementNode): boolean {
-  return (
-    Boolean(el.sourceCodeLocation?.endTag) ||
-    el.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
-    VOID_TAGS.has(el.tagName)
-  );
-}
-
-function insertAt(source: string, html: string, offset: number) {
-  return source.slice(0, offset) + "\n" + html + source.slice(offset);
-}
-
+/**
+ * Insert `newHtml` right after the element whose `data-hf-id` is `anchorHfId`, else just inside the composition
+ * root, else at the end. Only real tags count: text inside a script, style or comment never anchors it.
+ */
 export function insertAsSibling(source: string, newHtml: string, anchorHfId?: string): string {
-  const { root, anchor } = placementContext(source, { hfId: anchorHfId });
-  if (anchor) return insertAt(source, newHtml, anchor.sourceCodeLocation!.endOffset);
-  const start = root?.sourceCodeLocation?.startTag?.endOffset ?? source.length;
-  return source.slice(0, start) + newHtml + source.slice(start);
-}
-
-function childTrack(el: ElementNode): number | undefined {
-  if (el.tagName === "audio") return undefined;
-  const track = attr(el, "data-track-index");
-  if (track !== undefined) return Number(track);
-  if (el.tagName === "video" || attr(el, "data-start") !== undefined) return 0;
-  return undefined;
-}
-
-function overlapsPlacement(el: ElementNode, clip: PlacedClip): boolean {
-  const start = Number(attr(el, "data-start") ?? 0);
-  const duration = Number(attr(el, "data-duration"));
-  const end = duration > 0 ? start + duration : Infinity;
-  return (
-    !Number.isFinite(start) || timeRangesOverlap(start, end, clip.start, clip.start + clip.duration)
+  const tags = [...tagsOutsideCommentsAndRawText(source)];
+  if (anchorHfId) {
+    const hfIdOf = (tag: SourceTag) => {
+      const match = HF_ID_ATTRIBUTE.exec(tagText(source, tag));
+      return match && (match[1] ?? match[2] ?? match[3]);
+    };
+    const at = tags.findIndex((tag) => !tag.closing && hfIdOf(tag) === anchorHfId);
+    const end = at < 0 ? -1 : elementEnd(source, tags, at);
+    if (end > 0) return source.slice(0, end) + "\n" + newHtml + source.slice(end);
+  }
+  const root = tags.find(
+    (tag) => !tag.closing && /\sdata-composition-id\s*=/i.test(tagText(source, tag)),
   );
-}
-
-// An omitted end tag can make the next opening tag close the previous
-// element. Insert before that whole run so the copy stays a sibling.
-function* siblings(parent: Parent) {
-  let before: number | undefined;
-  for (const child of parent.childNodes) {
-    if (!("tagName" in child) || !child.sourceCodeLocation?.startTag) continue;
-    const location = child.sourceCodeLocation;
-    before ??= location.startOffset;
-    const after = hasBoundaryAfter(child) ? location.endOffset : undefined;
-    const track = childTrack(child);
-    if (track !== undefined) yield { child, track, before, after };
-    if (after !== undefined) before = undefined;
-  }
-}
-
-function placementBoundary(parent: Parent, clip: PlacedClip) {
-  let boundary: number | undefined;
-  for (const sibling of siblings(parent)) {
-    boundary ??= sibling.before;
-    if (!laneIsAbove(sibling, clip)) boundary = sibling.after ?? boundary;
-    else if (overlapsPlacement(sibling.child, clip)) break;
-  }
-  return boundary;
-}
-
-export function insertTimelineClip(
-  source: string,
-  html: string,
-  clip: PlacedClip,
-  original?: Anchor & { track: number },
-): string {
-  const { root, anchor } = placementContext(source, original);
-  if (anchor && original?.track === clip.track)
-    return insertAt(source, html, anchor.sourceCodeLocation!.endOffset);
-  const parent = anchor?.parentNode ?? root;
-  if (!parent) throw new Error("No composition root found in target source");
-  const fallback =
-    anchor?.sourceCodeLocation?.startOffset ?? root!.sourceCodeLocation!.startTag!.endOffset;
-  const position = placementBoundary(parent, clip) ?? fallback;
-  return insertAt(source, html, position);
+  return root
+    ? source.slice(0, root.endAfterBracket) + newHtml + source.slice(root.endAfterBracket)
+    : source + newHtml;
 }

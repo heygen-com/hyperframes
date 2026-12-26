@@ -1,3 +1,4 @@
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 import { parseHTMLContent } from "@hyperframes/core/compiler/html-document";
 import { markupOutsideAllowlist } from "@hyperframes/core/html-attr-safety";
 import { EXCLUDED_TAGS, mintHfId, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
@@ -20,6 +21,37 @@ export interface PreparedCopy {
   originalHfId: string | null;
   originalId: string;
   renames: Map<string, string>;
+}
+
+type ParsedElement = DefaultTreeAdapterMap["element"];
+
+function* elements(parent: DefaultTreeAdapterMap["parentNode"]): Generator<ParsedElement> {
+  for (const child of parent.childNodes) {
+    if (!("tagName" in child)) continue;
+    yield child;
+    yield* elements("content" in child ? child.content : child);
+  }
+}
+
+function explicitHtml(el: ParsedElement) {
+  return el.namespaceURI === HTML_NS && el.sourceCodeLocation?.endTag;
+}
+
+export function siblingOffset(source: string, copy: PreparedCopy): number | undefined {
+  if (copy.root.namespaceURI !== HTML_NS || (!copy.originalHfId && !copy.originalId))
+    return undefined;
+  const doc = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: false });
+  const nodes = Array.from(elements(doc));
+  const matching = (name: string, value: string | null) =>
+    value ? nodes.filter((el) => el.attrs.some((a) => a.name === name && a.value === value)) : [];
+  const stamped = matching("data-hf-id", copy.originalHfId);
+  const matches = stamped.length ? stamped : matching("id", copy.originalId);
+  if (matches.length !== 1) return undefined;
+  const original = matches[0]!;
+  const parent = original.parentNode;
+  if (!parent || !("tagName" in parent) || !explicitHtml(parent)) return undefined;
+  const end = explicitHtml(original);
+  return end && original.tagName === copy.root.localName ? end.endOffset : undefined;
 }
 
 function fragment(html: string): HTMLTemplateElement {

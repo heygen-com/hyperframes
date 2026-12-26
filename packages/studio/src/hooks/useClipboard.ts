@@ -5,13 +5,11 @@ import { toAuthoredStart } from "../player/store/timelineElement";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import {
   type ClipboardPayload,
-  type PlacedClip,
   type TimelineClipboardClip,
   insertAsSibling,
-  insertTimelineClip,
 } from "../utils/clipboardPayload";
 import { carryLook } from "../utils/clipboardLook";
-import { writtenTrackIndex } from "../utils/timelineAssetDrop";
+import { placeUnderCompositionRoot, writtenTrackIndex } from "../utils/timelineAssetDrop";
 import { extendRootDurationInSource } from "../utils/rootDuration";
 import { saveProjectFilesWithHistory } from "../utils/studioFileHistory";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
@@ -27,7 +25,13 @@ import {
   savedMarkupElseLive,
 } from "../utils/authoredSource";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
-import { copiedFile, idsInFile, prepareCopy, refuseAddedMarkup } from "../utils/clipboardMarkup";
+import {
+  copiedFile,
+  idsInFile,
+  prepareCopy,
+  refuseAddedMarkup,
+  siblingOffset,
+} from "../utils/clipboardMarkup";
 import { knownCompositionFile } from "../components/editor/domEditingDom";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import {
@@ -140,7 +144,11 @@ function copyFound<T>(
   return target === null ? null : copy(target);
 }
 
-export type { PlacedClip } from "../utils/clipboardPayload";
+export interface PlacedClip {
+  track: number;
+  start: number;
+  duration: number;
+}
 
 function tracksOverlap(a: PlacedClip, b: PlacedClip): boolean {
   return (
@@ -203,8 +211,7 @@ export function pasteTimelineClips(
       { track: sourceTrack, start: newStart, duration: clip.duration },
       taken,
     );
-    const placement = { track: newTrack, start: newStart, duration: clip.duration };
-    taken.push(placement);
+    taken.push({ track: newTrack, start: newStart, duration: clip.duration });
     requiredEnd = Math.max(requiredEnd, newStart + clip.duration);
     let authoredStart = clip.start;
     // Only the root moves: nested clips keep their own timing and track.
@@ -213,21 +220,26 @@ export function pasteTimelineClips(
       if (root.hasAttribute("data-start") && Number.isFinite(authored)) authoredStart = authored;
       if (root.hasAttribute("data-start"))
         root.setAttribute("data-start", formatTimelineAttributeNumber(newStart));
-      if (newTrack !== sourceTrack || root.hasAttribute("data-track-index"))
+      if (root.hasAttribute("data-track-index"))
         root.setAttribute("data-track-index", String(newTrack));
     });
-    const original =
-      fromThisFile && clip.readFrom && clip.readFrom === writeTo
-        ? { hfId: copy.originalHfId ?? undefined, id: copy.originalId, track: sourceTrack }
-        : undefined;
-    return { copy, placement, original, readFrom: clip.readFrom, delta: newStart - authoredStart };
+    const sameTrack = newTrack === sourceTrack;
+    return { copy, sameTrack, readFrom: clip.readFrom, delta: newStart - authoredStart };
   });
   const base = extendRootDurationInSource(content, requiredEnd);
   let result = base;
-  const written = placed.map(({ copy, placement, original, readFrom, delta }) => {
-    result = insertTimelineClip(result, copy.html, placement, original);
+  const written = placed.map(({ copy, sameTrack, readFrom, delta }) => {
+    const offset =
+      sameTrack && fromThisFile && readFrom && readFrom === writeTo
+        ? siblingOffset(result, copy)
+        : undefined;
+    const { insertAt, written: html } =
+      offset === undefined
+        ? placeUnderCompositionRoot(result, copy.html)
+        : { insertAt: offset, written: "\n" + copy.html };
+    result = result.slice(0, insertAt) + html + result.slice(insertAt);
     if (fromThisFile) result = carryLook(result, copy.renames, delta);
-    return { html: copy.html, readFrom };
+    return { html, readFrom };
   });
   refuseAddedMarkup(base, result, written, writeTo);
   const ids = placed.flatMap(({ copy }) => copy.root.getAttribute("id") ?? []);
