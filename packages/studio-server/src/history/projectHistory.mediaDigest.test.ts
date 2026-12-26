@@ -60,13 +60,14 @@ it("rehashes a replacement made while the first video is being read", async () =
 
 it("defers a moving video without dropping the rest of the step", async () => {
   let change: (() => void) | undefined;
-  const { history, write } = await project({}, { onHashProgress: () => change?.() });
+  const { history, projectDir, write } = await project({}, { onHashProgress: () => change?.() });
   const step = await history.beginWindow(agent, "Import");
   write("title.txt", "title");
   write("growing.mp4", "clip");
   let size = 10;
   change = () => {
-    if (size < 30) write("growing.mp4", Buffer.alloc(++size));
+    write(".swap", Buffer.alloc(++size));
+    renameSync(join(projectDir, ".swap"), join(projectDir, "growing.mp4"));
   };
   const entry = await step.close().finally(() => {
     change = undefined;
