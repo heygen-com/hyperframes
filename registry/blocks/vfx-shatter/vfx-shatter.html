@@ -1052,7 +1052,9 @@
         panelBOpacity: 0,
       };
 
+      var panelsReady = false;
       function renderFrame(time) {
+        if (!panelsReady) return;
         // Phase determination
         if (time < CRACK_START) {
           renderState.phase = 0;
@@ -1158,12 +1160,19 @@
       window.__timelines["glass-shatter"] = tl;
 
       // ── Deferred Init ──────────────────────────────────────────────────
-      setTimeout(function () {
-        capturePanels();
-        texA.needsUpdate = true;
-        texB.needsUpdate = true;
-        tl.seek(0);
-      }, 0);
+      function firstPaint(canvas) {
+        return new Promise(function (resolve) {
+          canvas.addEventListener("paint", resolve, { once: true });
+          canvas.requestPaint();
+        });
+      }
+
+      if (isSupported()) {
+        Promise.all([capA, capB].map(firstPaint)).then(function () {
+          panelsReady = true;
+          renderFrame(timeProxy.t);
+        });
+      }
     </script>
   </body>
 </html>
