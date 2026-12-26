@@ -131,8 +131,11 @@ footage. See [Add captions to a video with AI](/guides/captions-and-recuts).
 
 ## Can I use my own fonts?
 
-Yes. Put the font file in the project and declare it with `@font-face`. A font
-the project does not declare can fall back to a default face in the render, and
+Yes. Put the font file in the project and declare it with `@font-face`. You can
+name the family in `font-family` or in the `font` shorthand, even if you split
+a `clamp()` or `var()` size across lines.
+
+A font the project does not declare can fall back to a default face in the render, and
 `npx hyperframes lint` reports it. See the
 [font lint rules](/reference/lint-rules#fonts).
 

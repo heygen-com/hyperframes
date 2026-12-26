@@ -12,6 +12,8 @@ describe("parseFontShorthand", () => {
     ['500 16px/1 "PingFang SC", Inter, sans-serif', '"PingFang SC", Inter, sans-serif'],
     ["var(--weight) 16px Inter", "Inter"],
     ["var(--weight) calc(1rem + 2px) / var(--leading) Inter", "Inter"],
+    ["600 clamp(16px,\n  4vw, 48px)/1.1 Inter, sans-serif", "Inter, sans-serif"],
+    ['var(--size,\r\n  16px) / 1.2 "Brand Sans"', '"Brand Sans"'],
     ["oblique 10deg large Inter", "Inter"],
     ["16px var(--family)", "var(--family)"],
     ['700 var(--size)/1.1 "Inter"', '"Inter"'],
