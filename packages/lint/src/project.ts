@@ -560,8 +560,10 @@ export async function lintProject(
     for (const file of files) {
       const filePath = join(compositionsDir, file);
       if (filePath === indexPath) continue;
-      const html = readTextFile(filePath);
       const compSrcPath = `compositions/${file}`;
+      if (!includeUnmounted && hostOptions.isSubComposition && !mountedPaths.has(compSrcPath))
+        continue;
+      const html = readTextFile(filePath);
       if (!includeUnmounted && !mountedPaths.has(compSrcPath)) {
         unmountedSources.push({ html, compSrcPath });
         if (!isSnippetFragment(html)) unmountedCompositions.push(compSrcPath);

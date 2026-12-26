@@ -33,7 +33,7 @@ import { parseHostVariableValues, warnUnknownEnumValues } from "../runtime/getVa
 import { sanitizeCssValue } from "../runtime/applyVariableBindings";
 import { cssVariableName } from "../tokenSlug";
 import { AsyncLocalStorage } from "async_hooks";
-import { readFileSync, existsSync, statSync } from "fs";
+import { readFileSync, readdirSync, existsSync, statSync } from "fs";
 import { parse as parseJs } from "acorn";
 import { resolve, relative, dirname, isAbsolute, sep } from "path";
 import { extractStandaloneEntryFromIndex, isTemplateEntry } from "./standaloneEntry";
@@ -78,6 +78,7 @@ import { getHyperframeRuntimeScript } from "../generated/runtime-inline";
 import { readDeclaredDefaults } from "../runtime/getVariables";
 import {
   assertCompositionFileSize,
+  MAX_COMPOSITION_HTML_BYTES,
   CompositionExpansionBudget,
   LOCAL_SCRIPTS,
   LOCAL_STYLESHEETS,
@@ -1174,9 +1175,28 @@ function readMountedSceneShell(
 ): string | null {
   if (!isTemplateEntry(entryHtml)) return null;
   const indexHtml = safeReadFile(resolve(projectDir, "index.html"));
-  return indexHtml === null
-    ? null
-    : extractStandaloneEntryFromIndex(indexHtml, entryFile, entryHtml);
+  if (indexHtml !== null) {
+    const primary = extractStandaloneEntryFromIndex(indexHtml, entryFile, entryHtml);
+    if (primary) return primary;
+  }
+  if (resolve(projectDir, entryFile) === resolve(projectDir, "index.html")) return null;
+  const pages = readdirSync(projectDir, { withFileTypes: true })
+    .filter(
+      (entry) => entry.isFile() && !entry.name.startsWith(".") && entry.name.endsWith(".html"),
+    )
+    .map((entry) => entry.name)
+    .sort();
+  for (const file of pages) {
+    if (file === "index.html") continue;
+    const path = resolve(projectDir, file);
+    if (path === resolve(projectDir, entryFile) || !readAllowed(path)) continue;
+    if ((safeStatSize(path) ?? Infinity) > MAX_COMPOSITION_HTML_BYTES) continue;
+    const html = safeReadFile(path);
+    if (!html || !/data-composition-src/i.test(html)) continue;
+    const shell = extractStandaloneEntryFromIndex(html, entryFile, entryHtml);
+    if (shell) return shell;
+  }
+  return null;
 }
 
 async function bundleProject(projectDir: string, options?: BundleOptions): Promise<string> {

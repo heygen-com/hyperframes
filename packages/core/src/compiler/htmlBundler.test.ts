@@ -335,6 +335,38 @@ describe("bundleToSingleHtml", () => {
     expect(bundled).toContain(".direct-scene { color: rgb(1, 2, 3); }");
   });
 
+  it("keeps a template index as the default entry when another page mounts it", async () => {
+    const dir = makeTempProject({
+      "index.html": '<template><div data-composition-id="main">Index scene</div></template>',
+      "portrait.html": `<html><body><div data-composition-id="portrait">
+        <div data-composition-id="main" data-composition-src="index.html"></div>
+      </div></body></html>`,
+    });
+    const bundled = await bundleToSingleHtml(dir);
+    expect(bundled).toContain("Index scene");
+    expect(bundled).not.toContain('data-composition-id="portrait"');
+  });
+
+  it.each([
+    ["shared", "wide"],
+    ["tall", "portrait"],
+  ])("bundles the selected %s scene with its own page", async (scene, expected) => {
+    const page = (root: string, child: string) => `<!doctype html><html><body>
+      <div data-composition-id="${root}" data-width="320" data-height="180" data-duration="6">
+        <div data-composition-id="shared" data-composition-src="compositions/shared.html"></div>
+        <div data-composition-id="${child}" data-composition-src="compositions/${child}.html"></div>
+      </div></body></html>`;
+    const entryFile = `compositions/${scene}.html`;
+    const dir = makeTempProject({
+      "index.html": page("wide", "intro"),
+      "index.9x16.html": page("portrait", "tall"),
+      [entryFile]: `<template><div data-composition-id="${scene}" data-duration="6">Selected scene</div></template>`,
+    });
+    const bundled = await bundleToSingleHtml(dir, { entryFile });
+    expect(bundled).toContain(`data-composition-id="${expected}"`);
+    expect(bundled).toContain("Selected scene");
+  });
+
   it.each(["", "<!-- Scene author notes -->\n"])(
     "bundles a template scene entry with prefix %j inside the index that mounts it",
     async (prefix) => {

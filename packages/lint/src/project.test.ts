@@ -1971,4 +1971,15 @@ it("can traverse a selected page without changing single-file lint or counting i
     "compositions/part.html",
   ]);
   expect(result.unmountedCompositions).toEqual(["compositions/draft.html"]);
+  const scene = await lintProject(
+    project,
+    page,
+    { isSubComposition: true },
+    { includeMounted: true },
+  );
+  expect(scene.results.map(({ file }) => file)).toEqual([
+    "compositions/page.html",
+    "compositions/part.html",
+  ]);
+  expect(scene.unmountedCompositions).toEqual([]);
 });

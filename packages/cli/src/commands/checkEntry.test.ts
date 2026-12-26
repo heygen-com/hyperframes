@@ -74,7 +74,11 @@ it("checks a mounted template as a scene when selected directly", async () => {
     file,
     '<template id="scene-template"><div data-composition-id="scene" data-width="1920" data-height="1080" data-duration="5">Scene</div></template>',
   );
+  writeFileSync(join(dir, "compositions/other.html"), '<div data-composition-id="other"></div>');
   const report = await runCheckPipeline(resolveCheckProject(file), DEFAULT_CHECK_OPTIONS);
+  expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
+    "composition_unmounted",
+  );
   expect(report.lint.filesScanned).toBe(1);
   expect(report.lint.errorCount).toBe(0);
   expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
