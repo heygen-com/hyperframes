@@ -450,6 +450,27 @@ describe("ensureHfIds — edit lifecycle (R1 stability)", () => {
   });
 });
 
+describe("assignHfIds", () => {
+  it("gives ids inside an element that is not in the page, none of them one the page has", () => {
+    const { document } = parseHTML(doc("<i></i>"));
+    assignHfIds(document.body);
+    const loose = document.createElement("div");
+    loose.innerHTML = "<i></i>";
+    assignHfIds(loose);
+    const [own, other] = [document.body.firstElementChild!, loose.firstElementChild!];
+    expect(other.getAttribute("data-hf-id")).toMatch(/^hf-/);
+    expect(other.getAttribute("data-hf-id")).not.toBe(own.getAttribute("data-hf-id"));
+  });
+
+  it("reads a page nested 15,000 deep", () => {
+    const { document } = parseHTML(doc(""));
+    let el: Element = document.body;
+    for (let i = 0; i < 15_000; i++) el = el.appendChild(document.createElement("i"));
+    assignHfIds(document.body);
+    expect(el.getAttribute("data-hf-id")).toMatch(/^hf-/);
+  });
+});
+
 describe("isNonContentElement", () => {
   it("names script, style and the other excluded tags in either case, never a content element", () => {
     for (const tagName of ["script", "STYLE", "Template", "meta", "link", "noscript", "base"])

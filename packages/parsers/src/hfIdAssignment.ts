@@ -168,23 +168,36 @@ export function walkCompositionDescendants(
   walk(rootElement);
 }
 
-/** Every element of the file: under each top element of an unfinished page, and in every template. `editable`: under
- * `scope`, and not in a plain template's content. */
+/** Every element of the file in document order: under each top element of an unfinished page, and in every template.
+ * `editable`: under `scope`, and not in a plain template's content. A scope outside the file is walked after it. */
 function walkFile(
   document: Document,
   scope: Element | null,
   visit: (el: Element, editable: boolean) => void,
 ): void {
-  const walk = (children: ArrayLike<Element>, inScope: boolean): void => {
-    for (let i = 0; i < children.length; i++) {
-      const el = children[i]!;
-      const isTemplate = el.tagName.length === 8 && el.tagName.toLowerCase() === "template";
-      const editable = inScope && (!isTemplate || isCompositionTemplate(el));
-      visit(el, editable);
-      walk(childElementsOf(el), editable || el === scope);
+  const waiting: Element[] = [];
+  const inScope: boolean[] = [];
+  const add = (children: ArrayLike<Element>, editable: boolean): void => {
+    for (let i = children.length - 1; i >= 0; i--) {
+      waiting.push(children[i]!);
+      inScope.push(editable);
     }
   };
-  walk(document.children, false);
+  let hasMetScope = !scope;
+  const walk = (): void => {
+    for (let el = waiting.pop(); el; el = waiting.pop()) {
+      const isTemplate = el.tagName.length === 8 && el.tagName.toLowerCase() === "template";
+      const editable = inScope.pop()! && (!isTemplate || isCompositionTemplate(el));
+      visit(el, editable);
+      if (el === scope) hasMetScope = true;
+      add(childElementsOf(el), editable || el === scope);
+    }
+  };
+  add(document.children, false);
+  walk();
+  if (hasMetScope || !scope) return;
+  add(childElementsOf(scope), true);
+  walk();
 }
 
 /** Every data-hf-id in the file. */
@@ -197,7 +210,7 @@ export function hfIdsOf(document: Document): Set<string> {
   return ids;
 }
 
-// Internal DOM-only assignment: callers retain their parser and document identity. `scope` is in `document`.
+// Internal DOM-only assignment: callers retain their parser and document identity.
 export function assignHfIds(scope: Element, document: Document = scope.ownerDocument): void {
   const assigned = new Set<string>();
   const missing: Element[] = [];
