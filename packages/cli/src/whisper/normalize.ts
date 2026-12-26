@@ -1,10 +1,11 @@
 import { readFileSync, readdirSync } from "node:fs";
+import { isJavaScriptType } from "@hyperframes/core/compiler";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { readJsonFileText } from "../utils/jsonFlag.js";
 import { basename, extname, join, relative, sep } from "node:path";
 import { parseExpressionAt, tokenizer } from "acorn";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { Tokenizer, type Token } from "parse5";
+import { parseFragment, Tokenizer, type DefaultTreeAdapterMap, type Token } from "parse5";
 
 export interface Word {
   /** Stable identifier for referencing this word in overrides and compositions.
@@ -635,10 +636,16 @@ const CAPTION_ARRAYS: CaptionArray[] = [
   { keyword: "var", name: "TRANSCRIPT" },
 ];
 
-function findCaptionArray(source: string, { keyword, name }: CaptionArray): string | undefined {
+type ScriptBlock = { source: string; offset: number; declarations: number[] };
+type Span = { start: number; end: number };
+
+function findCaptionArray(
+  { source, offset, declarations }: ScriptBlock,
+  { keyword, name }: CaptionArray,
+): Span | undefined {
   const prefix = `${keyword} ${name} = `;
-  const start = source.indexOf(`${prefix}[`);
-  if (start < 0) return undefined;
+  const start = declarations.find((pos) => source.startsWith(`${prefix}[`, pos));
+  if (start === undefined) return undefined;
 
   try {
     const array = parseExpressionAt(source, start + prefix.length, { ecmaVersion: "latest" });
@@ -646,7 +653,7 @@ function findCaptionArray(source: string, { keyword, name }: CaptionArray): stri
     if (keyword === "var" && !isTimedWordList(array)) return undefined;
     const terminator = tokenizer(source.slice(array.end), { ecmaVersion: "latest" }).getToken();
     if (terminator.type.label !== ";") return undefined;
-    return source.slice(start, array.end + terminator.end);
+    return { start: offset + array.start, end: offset + array.end };
   } catch {
     return undefined;
   }
@@ -691,12 +698,16 @@ export function captionPatchLines(
   return lines;
 }
 
-/** Some components clamp every word to `var DURATION = 8;`: a longer transcript raises it to the last word's end. */
-function coverTranscript(source: string, words: Word[]): string {
-  const lastEnd = Math.ceil(Math.max(...words.map((w) => w.end)));
-  return source.replace(/\bvar DURATION = (\d+(?:\.\d+)?);/, (line, seconds) =>
-    Number(seconds) < lastEnd ? `var DURATION = ${lastEnd};` : line,
-  );
+function durationEdit({ source, offset, declarations }: ScriptBlock, span: Span, words: Word[]) {
+  for (const pos of declarations) {
+    if (offset + pos >= span.start && offset + pos < span.end) continue;
+    const match = /^var DURATION = (\d+(?:\.\d+)?);/.exec(source.slice(pos));
+    if (!match?.[1]) continue;
+    const lastEnd = Math.ceil(Math.max(...words.map((w) => w.end)));
+    if (Number(match[1]) >= lastEnd) return;
+    const start = offset + pos + "var DURATION = ".length;
+    return { start, end: start + match[1].length, text: String(lastEnd) };
+  }
 }
 
 function skipReason(source: string): string {
@@ -708,23 +719,37 @@ function skipReason(source: string): string {
 const isCaptionComponent = (file: string, source: string) =>
   basename(file).startsWith("caption-") || source.includes('data-composition-id="caption-');
 
-type DomNode = {
-  nodeName: string;
-  textContent: string | null;
-  childNodes?: Iterable<DomNode>;
-  content?: DomNode;
-};
-
-/** The text of every script in document order, including those inside `<template>` (the parser keeps them in `.content`). */
-function scriptBlocks(html: string): string[] {
-  const blocks: string[] = [];
-  const collect = (parent: DomNode) => {
-    for (const node of parent.childNodes ?? []) {
-      if (node.nodeName === "SCRIPT") blocks.push(node.textContent ?? "");
-      else collect(node.nodeName === "TEMPLATE" && node.content ? node.content : node);
+// A commented copy can be identical to the live list. Keep offsets in the original
+// HTML so neither a backup nor a normalized line ending can move the edit.
+function scriptBlocks(html: string): ScriptBlock[] {
+  const blocks: ScriptBlock[] = [];
+  function collect(node: DefaultTreeAdapterMap["node"]) {
+    if ("tagName" in node && node.tagName === "script") {
+      const getAttribute = (name: string) => node.attrs.find((a) => a.name === name)?.value ?? null;
+      const module = getAttribute("type")?.trim().toLowerCase() === "module";
+      if (getAttribute("src") !== null || (!module && !isJavaScriptType({ getAttribute }))) return;
+      const location = node.sourceCodeLocation;
+      if (!location?.startTag || !location.endTag) return;
+      const offset = location.startTag.endOffset;
+      const source = html.slice(offset, location.endTag.startOffset);
+      if (!source.includes(" = [") && !source.includes("var DURATION = ")) return;
+      const declarations: number[] = [];
+      try {
+        for (const token of tokenizer(source, { ecmaVersion: "latest" })) {
+          if (token.type.keyword === "const" || token.type.keyword === "var") {
+            declarations.push(token.start);
+          }
+        }
+        blocks.push({ source, offset, declarations });
+      } catch {
+        // Leave an unreadable script intact and keep looking in later scripts.
+      }
+      return;
     }
-  };
-  collect(parseHTML(html).document as unknown as DomNode);
+    if ("content" in node) collect(node.content);
+    if ("childNodes" in node) for (const child of node.childNodes) collect(child);
+  }
+  collect(parseFragment(html, { sourceCodeLocationInfo: true }));
   return blocks;
 }
 
@@ -762,20 +787,25 @@ export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
         result.skipped.push({ file: shown, reason: skipReason(content) });
       continue;
     }
-    const { keyword, name } = found.target;
-    const json = keyword === "const" ? wordsJson : timedJson;
-    const filled = content.replace(found.match, () => `${keyword} ${name} = ${json};`);
-    replaceFileAtomically(file, keyword === "var" ? coverTranscript(filled, words) : filled);
+    const timed = found.target.keyword === "var";
+    const edits = [{ ...found.span, text: timed ? timedJson : wordsJson }];
+    const duration = timed && durationEdit(found.block, found.span, words);
+    if (duration) edits.push(duration);
+    let filled = content;
+    for (const { start, end, text } of edits.sort((a, b) => b.start - a.start)) {
+      filled = filled.slice(0, start) + text + filled.slice(end);
+    }
+    replaceFileAtomically(file, filled);
     result.filled.push(shown);
   }
   return result;
 }
 
-function firstCaptionArray(blocks: string[]): { target: CaptionArray; match: string } | undefined {
+function firstCaptionArray(blocks: ScriptBlock[]) {
   for (const target of CAPTION_ARRAYS) {
     for (const block of blocks) {
-      const match = findCaptionArray(block, target);
-      if (match) return { target, match };
+      const span = findCaptionArray(block, target);
+      if (span) return { target, span, block };
     }
   }
   return undefined;
