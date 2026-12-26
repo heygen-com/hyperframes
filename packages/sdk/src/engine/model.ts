@@ -61,34 +61,18 @@ export function escapeHfId(id: string): string {
  * querySelectorAll does not, so template-based sub-comp content would be
  * unreachable for resolution/dispatch even though buildRoots models it.
  *
- * Implemented as a document-order DOM walk (not qsa + append) so duplicate-id
- * tiebreaks resolve in TRUE document order — appending template matches after
- * all top-level matches would make resolveScoped pick a different duplicate
- * than the preview's unwrapped DOM does. Plain templates (runtime clone
- * sources) are skipped, matching buildChildren and ensureHfIds.
- *
- * Throws like querySelectorAll on an invalid selector (Element.matches).
+ * Each composition template is replaced by its own matches, in place, so
+ * duplicate-id tiebreaks resolve in TRUE document order, as in the preview's
+ * unwrapped DOM. Plain templates (runtime clone sources) are skipped, matching
+ * buildChildren and ensureHfIds.
  */
 export function querySelectorAllDeep(root: Document | Element, selector: string): Element[] {
-  const out: Element[] = [];
-  const start: Element | null =
-    "body" in root ? ((root as Document).body ?? null) : (root as Element);
-  const walk = (parent: Element): void => {
-    for (const child of Array.from(parent.children)) {
-      if (child.tagName.toLowerCase() === "template") {
-        if (isCompositionTemplate(child)) walk(child);
-        continue;
-      }
-      if (child.matches(selector)) out.push(child);
-      walk(child);
-    }
-  };
-  if (start) {
-    // When rooted at an Element (scoped-path step), the root itself is the
-    // context, not a candidate — only descendants match, like querySelectorAll.
-    walk(start);
-  }
-  return out;
+  const start = "body" in root ? root.body : root;
+  if (!start) return [];
+  return Array.from(start.querySelectorAll(`template, ${selector}`)).flatMap((match) => {
+    if (match.localName !== "template") return [match];
+    return isCompositionTemplate(match) ? querySelectorAllDeep(match, selector) : [];
+  });
 }
 
 /**
