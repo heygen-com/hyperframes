@@ -990,7 +990,7 @@ describe("serializeGsapAnimations", () => {
   });
 
   it("stops media at data-duration when data-end is absent", () => {
-    const result = serializeGsapAnimations([], "tl", { includeMediaSync: true });
+    const result = serializeTimelineScript([], { includeMediaSync: true });
     let pauses = 0;
     const media = {
       dataset: { start: "1", duration: "1" },
