@@ -693,6 +693,180 @@ describe("local script files", () => {
     expect(findings).toHaveLength(count);
   });
 
+  const gradient = '<svg><linearGradient id="b2"/><rect fill="url(#b2)"/></svg>';
+  it.each([
+    ["head style", "<style>rect { fill: url(#b2) }</style>", "", 0],
+    [
+      "replaced fallback",
+      "",
+      '<div data-composition-src="compositions/child.html"><a href="#b2"></a></div>',
+      1,
+    ],
+  ] as const)(
+    "checks SVG references in the mounted scene: %s",
+    async (_, head, fallback, count) => {
+      const host =
+        '<div data-composition-id="scene" data-composition-src="compositions/scene.html"></div>';
+      const project = makeProject(
+        validHtml().replace(
+          "</div>",
+          `${host.repeat(2)}<script>document.getElementById("b2")</script></div>`,
+        ),
+        {
+          "scene.html": validHtml("scene")
+            .replace("<body>", `<head>${head}</head><body>`)
+            .replace("</div>", `<svg><pattern id="b2"/></svg>${fallback}</div>`),
+          "child.html": validHtml("child"),
+        },
+      );
+      const { results } = await lintProject(project);
+      expect(
+        results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+      ).toHaveLength(count);
+    },
+  );
+
+  const secondHost =
+    '<div data-composition-id="scene" data-composition-src="compositions/scene.html"></div>';
+  it.each([
+    ["page and mounted gradients", gradient, gradient, 0],
+    ["twice mounted gradient", secondHost, gradient, 0],
+    ["twice mounted use", secondHost, '<svg><path id="b2"/><use href="#b2"/></svg>', 0],
+    [
+      "scene styles",
+      secondHost,
+      '<style>rect { fill: url("#b2") }</style><svg><pattern id="b2"/></svg>',
+      0,
+    ],
+    [
+      "unused references",
+      secondHost,
+      '<template><use href="#b2"/></template><svg><path id="b2"/></svg>',
+      1,
+    ],
+    ["script-only SVG ids", secondHost, '<svg><path id="b2"/></svg>', 1],
+    ["HTML ids", secondHost, '<i id="b2"></i><a href="#b2">go</a>', 1],
+    ["page and scene", '<svg><path id="b2"/></svg>', '<div id="b2"></div>', 1],
+    ["scene only", "", '<div id="b2"></div><span id="b2"></span>', 1],
+    ["inert markup", '<i id="b2"></i>', '<template><div id="b2"></div></template>', 0],
+    [
+      "scene lookup",
+      '<i id="b2"></i>',
+      '<i id="b2"></i><script>document.getElementById("b2")</script>',
+      0,
+    ],
+  ] as const)("checks mounted ids for page lookups: %s", async (name, page, scene, count) => {
+    const lookup = name === "scene lookup" ? "" : '<script>document.getElementById("b2")</script>';
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `<div data-composition-id="scene" data-composition-src="compositions/scene.html"></div>${page}${lookup}</div>`,
+      ),
+      { "scene.html": validHtml("scene").replace("</div>", `${scene}</div>`) },
+    );
+    const { results } = await lintProject(project);
+    const warnings = results.flatMap(({ file, result }) =>
+      result.findings.filter((f) => f.code === "duplicate_script_id").map(() => file),
+    );
+    expect(warnings).toEqual(count ? ["index.html"] : []);
+  });
+
+  it.each([
+    ["two mounts", 2, "", 1],
+    ["replaced host content", 1, '<span id="b2"></span>', 0],
+    ["unused scene", 0, '<span id="b2"></span>', 0],
+  ] as const)("counts mounted scene instances: %s", async (_, copies, fallback, count) => {
+    const host = `<section data-composition-src="compositions/scene.html">${fallback}</section>`;
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `${host.repeat(copies) || fallback}<script>document.querySelector("#b2")</script></div>`,
+      ),
+      {
+        "scene.html": validHtml("scene").replace(
+          "</div>",
+          '<div data-composition-src="compositions/child.html"></div></div>',
+        ),
+        "child.html": `<template>${validHtml("child").replace("</div>", '<i id="b2"></i></div>')}</template>`,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
+  it.each([
+    [
+      "drawing",
+      '<svg data-composition-src="compositions/scene.html"><path id="b2"/></svg><i id="b2"></i>',
+      "",
+      1,
+    ],
+    [
+      "self-reference",
+      '<div data-composition-src="compositions/scene.html"></div>',
+      '<i id="b2"></i><div data-composition-src="compositions/scene.html"></div>',
+      0,
+    ],
+  ] as const)("skips non-mounts in page lookups: %s", async (_, page, scene, count) => {
+    const project = makeProject(
+      validHtml().replace("</div>", `${page}<script>document.getElementById("b2")</script></div>`),
+      { "scene.html": validHtml("scene").replace("</div>", `${scene}</div>`) },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
+  it.each([
+    ["matching", ["captions"], 0],
+    ["different", ["captions-comp"], 1],
+    ["different after two matches", ["captions", "captions", "other"], 1],
+  ] as const)("counts the root id left by %s host ids", async (_, names, count) => {
+    const hosts = names
+      .map(
+        (name) =>
+          `<section data-composition-id="${name}" data-composition-src="compositions/captions.html"></section>`,
+      )
+      .join("");
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `${hosts}<i id="b2"></i><script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "captions.html": '<template><div id="b2" data-composition-id="captions"></div></template>',
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
+  it.each([
+    ["intro", 0],
+    ["credits", 1],
+  ] as const)("checks only the named template mounted by %s", async (name, count) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</div>",
+        `<div data-composition-id="${name}" data-composition-src="compositions/scenes.html"></div>
+        <i id="b2"></i><script>document.getElementById("b2")</script></div>`,
+      ),
+      {
+        "scenes.html": `<template id="intro-template"><div data-composition-id="intro"></div></template>
+          <template id="credits-template"><div data-composition-id="credits"><b id="b2"></b></div></template>`,
+      },
+    );
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.filter((f) => f.code === "duplicate_script_id"),
+    ).toHaveLength(count);
+  });
+
   it("reads a root-relative import from the project even when a sibling shares its name", async () => {
     const project = makeProject(
       validHtml().replace(

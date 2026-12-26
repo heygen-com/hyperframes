@@ -452,13 +452,10 @@ function resolveCssAssetCandidates(
 const WINDOWS_LONG_PATH_LIMIT = 32_767;
 const longerThanAnyPath = (src: string) => src.length > WINDOWS_LONG_PATH_LIMIT;
 
-function mountedSources(
-  projectDir: string,
-  rootHtml: string,
-  rootCompSrcPath?: string,
-): HtmlSource[] {
+function mountedSources(projectDir: string, rootHtml: string, rootCompSrcPath?: string) {
   const sources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
-  const seen = new Set<string>();
+  const byPath = new Map<string, string | null>();
+  const sceneHtml = new Map<string, string>();
   for (const source of sources) {
     const { document } = parseLintHtml(source.html);
     for (const host of querySelectorAllIncludingTemplates(document, "[data-composition-src]")) {
@@ -466,17 +463,23 @@ function mountedSources(
       if (!src || longerThanAnyPath(src)) continue;
       if (isUnresolvedAssetPlaceholder(src) || isRemoteOrInlineUrl(src)) continue;
       const path = resolveCompositionSrc(projectDir, src);
-      if (!path || seen.has(path)) continue;
-      seen.add(path);
+      if (!path) continue;
+      const existing = byPath.get(path);
+      if (existing !== undefined) {
+        if (existing !== null) sceneHtml.set(src, existing);
+        continue;
+      }
       const read = readLinkedProjectFile(projectDir, path);
+      byPath.set(path, read.kind === "file" ? read.text : null);
       if (read.kind !== "file") continue;
+      sceneHtml.set(src, read.text);
       sources.push({
         html: read.text,
         compSrcPath: relative(resolve(projectDir), path).replace(/\\/g, "/"),
       });
     }
   }
-  return sources;
+  return { sources, sceneHtml };
 }
 
 function declaredProjectFontFamilies(projectDir: string, sources: HtmlSource[]): string[] {
@@ -516,7 +519,7 @@ export async function lintProject(
   let totalInfos = 0;
 
   const rootHtml = readTextFile(indexPath);
-  const mounted = mountedSources(projectDir, rootHtml, rootCompSrcPath);
+  const { sources: mounted, sceneHtml } = mountedSources(projectDir, rootHtml, rootCompSrcPath);
   const mountedPaths = new Set(mounted.map((source) => source.compSrcPath));
   const unmountedCompositions: string[] = [];
   const unmountedSources: HtmlSource[] = [];
@@ -524,6 +527,7 @@ export async function lintProject(
   const rootResult = await lintHyperframeHtml(rootHtml, {
     ...hostOptions,
     filePath: indexPath,
+    sceneHtml: hostOptions.isSubComposition ? undefined : sceneHtml,
     compSrcPath: rootFile,
     ...linkedSources(projectDir, rootHtml, rootCompSrcPath),
     projectFontFamilies,
