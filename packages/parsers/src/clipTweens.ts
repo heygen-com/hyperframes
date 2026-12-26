@@ -10,6 +10,7 @@ export function clipTweenMatcher(
   clipSelectors: string | readonly string[],
   root?: ParentNode,
   queries: Map<string, Element[]> = new Map(),
+  aims: "every" | "some" = "every",
 ): (tween: TweenTarget) => boolean {
   const own = typeof clipSelectors === "string" ? [clipSelectors] : clipSelectors;
   if (!root)
@@ -36,7 +37,7 @@ export function clipTweenMatcher(
     const targets = queryAll(targetSelector);
     return (
       targets.length > 0 &&
-      targets.every((target) => {
+      targets[aims]((target) => {
         const owner = target.closest("[data-start]");
         if (clips.includes(target) || (owner !== null && clips.includes(owner))) return true;
         if (owner !== null && !isCompositionRoot(owner)) return false;

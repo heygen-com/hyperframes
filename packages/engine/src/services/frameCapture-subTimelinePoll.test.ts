@@ -53,6 +53,31 @@ describe("pollSubCompositionTimelines fail-fast", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
+  it("names a failed script without its URL query when it cuts the wait short", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const page = makeMockPage((expr) =>
+        expr.includes("__hfForceTimelineRebind") ? undefined : false,
+      );
+      const outcome = await pollSubCompositionTimelines(page, 60_000, {
+        intervalMs: 1,
+        getScriptLoadFailures: () => [
+          "https://cdn.example.com/lib/scene.js?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR",
+        ],
+        scriptFailureGraceMs: 0,
+      });
+      expect(outcome).toBe("script_failure");
+      const cutShort = warn.mock.calls
+        .map(([message]) => String(message))
+        .filter((message) => message.includes("cut short"));
+      expect(cutShort).toHaveLength(1);
+      expect(cutShort[0]).toContain("https://cdn.example.com/lib/scene.js?…");
+      expect(cutShort[0]).not.toMatch(/Signature=SIGVALUE|Key-Pair-Id=K|Expires=1767/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("stops at once when the caller says so, without waiting out the timeout", async () => {
     const page = makeMockPage((expr) =>
       expr.includes("__hfForceTimelineRebind") ? undefined : false,

@@ -1,10 +1,11 @@
+import { RENDER_FOLDERS } from "@hyperframes/engine";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
 import type { ProducerLogger } from "../../../logger.js";
 
-export const RUNTIME_AUDIO_SUBDIR = "__hf_runtime_audio";
+export const RUNTIME_AUDIO_SUBDIR = RENDER_FOLDERS.runtimeAudio;
 const MAX_INLINE_AUDIO_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_INLINE_AUDIO_BYTES = 128 * 1024 * 1024;
 

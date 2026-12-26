@@ -1,5 +1,6 @@
 import { sourceFactsOf } from "./mediaSourceLookup";
-import { isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { browserReadyState, isChromium, isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
@@ -91,6 +92,13 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
+const reportsReadyBeforeDecodingAFrame = isChromium;
+
+export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
+  if (!reportsReadyBeforeDecodingAFrame() || !hasFrame(video)) return true;
+  return (video as { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount !== 0;
+}
+
 function hasVisiblePixels(canvas: CanvasImageSource, partial = false) {
   const sample = document.createElement("canvas");
   sample.width = sample.height = 8;
@@ -163,16 +171,23 @@ export function nativeSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaratio
 }
 
 function hasFrame(video: HTMLVideoElement) {
-  return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+  return browserReadyState(video) >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+}
+
+export function isHiddenFromPaint(el: HTMLElement): boolean {
+  if (getComputedStyle(el).visibility === "hidden") return true;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === "none") return true;
+  }
+  return false;
 }
 
 function visibleSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
   if (getPausedVideoFrame(video)) return null;
   // Its grading canvas already holds the picture; hiding the source would retire that canvas on refresh.
   if (video.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) return null;
-  const css = getComputedStyle(video);
-  if (css.display === "none" || css.visibility === "hidden") return null;
-  return css;
+  if (isHiddenFromPaint(video)) return null;
+  return getComputedStyle(video);
 }
 
 function virtualTime(entry: Presented): void {
@@ -226,6 +241,21 @@ function refresh(entry: Presented): void {
   video.setAttribute(FRAME_ATTR, "");
 }
 
+function pinAt(canvas: HTMLCanvasElement, left: number, top: number): void {
+  canvas.style.position = "absolute";
+  canvas.style.inset = "auto";
+  canvas.style.left = `${left}px`;
+  canvas.style.top = `${top}px`;
+  canvas.style.margin = "0";
+}
+
+export function takeOutOfFlow(canvases: HTMLCanvasElement[]): void {
+  const places = canvases
+    .filter(({ style }) => style.position !== "absolute" && style.position !== "fixed")
+    .map((canvas) => ({ canvas, left: canvas.offsetLeft, top: canvas.offsetTop }));
+  for (const { canvas, left, top } of places) pinAt(canvas, left, top);
+}
+
 function positionFrame(
   video: HTMLVideoElement,
   canvas: HTMLCanvasElement,
@@ -237,10 +267,7 @@ function positionFrame(
   }
   if (css.position !== "absolute" && css.position !== "fixed") {
     canvas.style.position = "absolute";
-    canvas.style.inset = "auto";
-    canvas.style.left = `${video.offsetLeft}px`;
-    canvas.style.top = `${video.offsetTop}px`;
-    canvas.style.margin = "0";
+    pinAt(canvas, video.offsetLeft, video.offsetTop);
   }
   applyNativeVideoLook(canvas, video, css.filter || "none");
   canvas.style.setProperty("pointer-events", "none", "important");
@@ -253,7 +280,7 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   const css = visibleSnapshotStyle(video);
   if (
     !css ||
-    css.position === "static" ||
+    ["", "static"].includes(css.position) ||
     !["", "1"].includes(css.opacity) ||
     !["", "normal"].includes(css.mixBlendMode)
   )
@@ -265,6 +292,174 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
 export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
+
+const FILE_CHROMIUM_NEVER_PLAYS_TRANSPARENT = /\.(mp4|m4v)(?:[?#]|$)/i;
+
+function isOpaquePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean {
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 8;
+  const context = sample.getContext("2d");
+  if (!context) return false;
+  context.drawImage(canvas, 0, 0, 8, 8);
+  try {
+    return context.getImageData(0, 0, 8, 8).data.every((value, i) => i % 4 !== 3 || value === 255);
+  } catch {
+    return FILE_CHROMIUM_NEVER_PLAYS_TRANSPARENT.test(video.currentSrc || video.src);
+  }
+}
+
+function revealBackingStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
+  const css = opaqueSnapshotStyle(video);
+  if (!css || css.filter.includes("drop-shadow(")) return null;
+  return ["", "none"].includes(css.getPropertyValue("mask-image")) ? css : null;
+}
+
+function positionBacking(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  css: CSSStyleDeclaration,
+): void {
+  positionFrame(video, canvas, css);
+  canvas.style.boxShadow = "none";
+}
+
+export type ReleasePicture = () => void;
+
+export const reportsSeekedBeforePainting = isWebKit;
+
+export function copyLeavingPicture(video: HTMLVideoElement): ReleasePicture | null {
+  const css = opaqueSnapshotStyle(video);
+  if (!css || !hasFrame(video)) return null;
+  const canvas = drawNativeFrame(video, false);
+  if (!canvas) return null;
+  markFrameCanvas(canvas);
+  positionFrame(video, canvas, css);
+  return () => {
+    canvas.remove();
+    canvas.width = canvas.height = 0;
+  };
+}
+
+const REVEAL_BACKING_FRAMES = 6;
+const REVEAL_BACKING_CAP_MS = 250;
+
+export function createRevealBacking(longestPausedWaitMs: number, filmWaits: () => boolean) {
+  const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
+  let uncover = () => {};
+  let filmRunsOn = () => {};
+  const clear = (only?: (video: HTMLVideoElement) => boolean) => {
+    if (!only) uncover();
+    for (const [video, entry] of [...active]) if (!only || only(video)) entry.release();
+  };
+  const coverUntilPainted = (videos: HTMLVideoElement[], left: ReleasePicture[]) => {
+    uncover();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const unpainted = new Map<HTMLVideoElement, number | undefined>();
+    let paintCap: ReturnType<typeof wallSetTimeout> | undefined;
+    let rafId: number | undefined;
+    const release = () => {
+      uncover = filmRunsOn = () => {};
+      controller.abort();
+      wallClearTimeout(paintCap);
+      wallClearTimeout(dataCap);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      for (const [video, id] of unpainted)
+        if (id !== undefined) video.cancelVideoFrameCallback?.(id);
+      for (const releasePicture of left) releasePicture();
+    };
+    const giveUpUnlessFilmWaits = () => {
+      if (filmWaits()) dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+      else release();
+    };
+    let dataCap = wallSetTimeout(giveUpUnlessFilmWaits, longestPausedWaitMs);
+    const startPaintCap = () => {
+      paintCap ??= wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    };
+    const capOnceNoneWaitsForData = () => {
+      if (videos.every((video) => hasFrame(video) || video.error)) startPaintCap();
+    };
+    uncover = release;
+    filmRunsOn = startPaintCap;
+    for (const video of videos) {
+      const painted = () => {
+        unpainted.delete(video);
+        if (unpainted.size === 0) rafId = requestAnimationFrame(release);
+      };
+      unpainted.set(video, video.requestVideoFrameCallback?.(painted));
+      for (const type of ["loadeddata", "seeked", "canplay", "error"] as const)
+        video.addEventListener(type, capOnceNoneWaitsForData, { signal });
+    }
+    capOnceNoneWaitsForData();
+  };
+  const sync = () => {
+    if (active.size === 0) return;
+    for (const entry of [...active.values()]) entry.sync();
+  };
+  const backVideo = (video: HTMLVideoElement) => {
+    const css = revealBackingStyle(video);
+    if (video.seeking || !css || !hasFrame(video) || !hasDecodedVideoFrame(video)) return;
+    const canvas = captureNativeVideoFrame(video);
+    if (!canvas) return;
+    if (!isOpaquePicture(video, canvas)) {
+      canvas.width = canvas.height = 0;
+      return;
+    }
+    markFrameCanvas(canvas);
+    positionBacking(video, canvas, css);
+    const controller = new AbortController();
+    let remaining = REVEAL_BACKING_FRAMES;
+    let rafId: number | undefined;
+    let vfcId: number | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (active.get(video) === entry) active.delete(video);
+      controller.abort();
+      wallClearTimeout(capTimer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      if (vfcId !== undefined && typeof video.cancelVideoFrameCallback === "function") {
+        video.cancelVideoFrameCallback(vfcId);
+      }
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+    };
+    const syncOne = () => {
+      if (released) return;
+      const currentCss = revealBackingStyle(video);
+      if (!video.isConnected || video.seeking || !currentCss) return release();
+      positionBacking(video, canvas, currentCss);
+    };
+    const entry = { release, sync: syncOne };
+    const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    active.set(video, entry);
+    for (const type of ["seeking", "emptied", "error"] as const) {
+      video.addEventListener(type, release, { signal: controller.signal });
+    }
+    if (typeof video.requestVideoFrameCallback === "function") {
+      vfcId = video.requestVideoFrameCallback(() => {
+        vfcId = undefined;
+        remaining = Math.min(remaining, 1);
+      });
+    }
+    const step = () => {
+      rafId = undefined;
+      syncOne();
+      if (released) return;
+      if (--remaining <= 0) return release();
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+  };
+  const back = (videos: HTMLVideoElement[], left: ReleasePicture[] = []) => {
+    clear((video) => videos.includes(video));
+    if (left.length > 0) coverUntilPainted(videos, left);
+    if (!isChromium()) return;
+    for (const video of videos) backVideo(video);
+  };
+  return { back, clear, sync, filmRunsOn: () => filmRunsOn() };
+}
 
 export function createPausedPictures() {
   const pictures = new Map<
@@ -419,7 +614,7 @@ export function createPausedPictures() {
       if (retry && needsRetry()) frame = requestAnimationFrame(() => settle(false));
     };
     const schedule = () => {
-      if (waiting() || frame !== undefined || video.readyState < 2) return;
+      if (waiting() || frame !== undefined || browserReadyState(video) < 2) return;
       frame = requestAnimationFrame(() => {
         if (verified && canVerifyStill(video) && hasVisiblePixels(video, true)) return clear();
         frame = requestAnimationFrame(() => settle(true));
@@ -600,22 +795,31 @@ export function createPausedVideoFrames() {
   const clear = (
     keep?: Set<HTMLVideoElement>,
     current?: (video: HTMLVideoElement, presented: boolean) => boolean,
+    onUncovered?: (video: HTMLVideoElement) => void,
   ) => {
+    const uncover = (entry: Presented) => {
+      remove(entry);
+      onUncovered?.(entry.video);
+    };
     for (const entry of [...presented.values()]) {
-      if (!keep?.has(entry.video)) {
+      if (!keep) {
         remove(entry);
+        continue;
+      }
+      if (!keep.has(entry.video)) {
+        uncover(entry);
         continue;
       }
       entry.nativeSkipped = true;
       const reveal = (nativeFrame: boolean) => {
         if (presented.get(entry.video) !== entry) return true;
         if (
-          entry.video.readyState < 2 ||
+          browserReadyState(entry.video) < 2 ||
           entry.video.seeking ||
           (current && !current(entry.video, nativeFrame))
         )
           return false;
-        remove(entry);
+        uncover(entry);
         return true;
       };
       const ready = () => {

@@ -36,6 +36,9 @@ export default defineConfig({
   // With splitting off, each entry inlined its own copy and a pre-warm from
   // media-proxy-preview couldn't dedupe against a route's proxy-transcoder.
   splitting: true,
+  esbuildOptions(options) {
+    options.minifySyntax = true;
+  },
   clean: true,
   dts: process.env.HF_SKIP_DTS !== "1",
   // An optional dependency, so tsup would otherwise inline it.

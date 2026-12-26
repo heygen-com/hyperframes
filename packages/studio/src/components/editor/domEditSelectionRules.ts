@@ -79,6 +79,9 @@ export interface SelectionLookupTarget {
   sourceFile?: string;
 }
 
+export const neverItsNeighbour = <T extends SelectionLookupTarget>(selection: T): T =>
+  selection.hfId || selection.id ? { ...selection, selector: undefined } : selection;
+
 /** The selectors tried in order, each with the index of its match among those from `sourceFile`. */
 export function selectionLookups(
   selection: SelectionLookupTarget,

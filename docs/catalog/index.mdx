@@ -7,8 +7,13 @@ description: "Browse reusable HyperFrames scenes, transitions, captions, overlay
 
 import { catalogGalleryData } from "/snippets/catalog-gallery-data.mdx";
 import { CatalogGallery } from "/snippets/catalog-gallery.jsx";
+import CatalogList from "/snippets/catalog-list.mdx";
 
 <CatalogGallery catalog={catalogGalleryData} />
+
+<Accordion title="Every catalog item as a list">
+  <CatalogList />
+</Accordion>
 
 ## Related topics
 

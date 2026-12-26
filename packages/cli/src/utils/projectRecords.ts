@@ -1,3 +1,4 @@
+import { compareFiles } from "@hyperframes/core/file-id";
 import {
   closeSync,
   constants,
@@ -67,9 +68,9 @@ const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? String(e
 const recordFile = (name: string) => name.split("/").at(-1) ?? name;
 
 function plainFileAt(fd: number, path: string) {
-  const stats = fstatSync(fd);
-  const named = lstatSync(path);
-  return stats.isFile() && named.isFile() && named.ino === stats.ino && named.dev === stats.dev
+  const stats = fstatSync(fd, { bigint: true });
+  const named = lstatSync(path, { bigint: true });
+  return stats.isFile() && named.isFile() && compareFiles(named, stats) !== "different"
     ? stats
     : null;
 }
@@ -140,7 +141,7 @@ export function appendRecord(projectDir: string, name: string, data: string): st
   try {
     const nlink = plainFileAt(fd, path)?.nlink;
     if (nlink === undefined) return "another file took its name while it was opened";
-    if (nlink > 1) return "it is a hard link, so writing it would change another file too";
+    if (nlink > 1n) return "it is a hard link, so writing it would change another file too";
     writeSync(fd, data);
     return undefined;
   } catch (err) {
