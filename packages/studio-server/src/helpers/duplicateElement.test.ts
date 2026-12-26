@@ -120,4 +120,115 @@ describe("duplicateElementInHtml", () => {
     const ids = html.match(/data-hf-id="[^"]*"/g)!;
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it("ripples following default-track clips without shifting the root, nested timelines, or legacy data-layer tracks", () => {
+    const source = `<div id="root" data-composition-id="main" data-start="0" data-duration="10">
+      <video id="clip" src="a.mp4" data-start="0" data-duration="2"></video>
+      <video id="next" src="b.mp4" data-start="2" data-duration="2"></video>
+      <div id="scene" data-composition-id="scene" data-start="4" data-duration="3">
+        <p id="inner" data-start="2" data-duration="1">inner</p>
+      </div>
+      <video id="other" src="c.mp4" data-start="2" data-duration="2" data-track-index="1"></video>
+      <audio id="legacy-audio" src="d.mp3" data-start="2" data-duration="2" data-layer="3"></audio>
+    </div>`;
+
+    const result = duplicateElementInHtml(source, { id: "clip" }, "clip-copy", 0);
+    const { document } = parseSourceDocument(result.html);
+
+    expect(result.matched).toBe(true);
+    expect(document.getElementById("root")?.getAttribute("data-start")).toBe("0");
+    expect(document.getElementById("clip-copy")?.getAttribute("data-start")).toBe("0");
+    expect(document.getElementById("next")?.getAttribute("data-start")).toBe("4");
+    expect(document.getElementById("scene")?.getAttribute("data-start")).toBe("6");
+    expect(document.getElementById("inner")?.getAttribute("data-start")).toBe("2");
+    expect(document.getElementById("other")?.getAttribute("data-start")).toBe("2");
+    expect(document.getElementById("legacy-audio")?.getAttribute("data-start")).toBe("2");
+  });
+
+  it("matches legacy data-layer and canonical data-track-index on the same track and keeps missing data-start at 0", () => {
+    const legacySource = `<div id="root" data-composition-id="main" data-start="0" data-duration="10">
+      <audio id="src-layer" src="a.mp3" data-start="0" data-duration="2" data-layer="3"></audio>
+      <audio id="next-track" src="b.mp3" data-start="2" data-duration="2" data-track-index="3"></audio>
+    </div>`;
+    const legacyResult = duplicateElementInHtml(legacySource, { id: "src-layer" }, "src-copy", 2);
+    const { document: legacyDoc } = parseSourceDocument(legacyResult.html);
+
+    expect(legacyResult.matched).toBe(true);
+    expect(legacyDoc.getElementById("src-copy")?.getAttribute("data-start")).toBe("2");
+    expect(legacyDoc.getElementById("next-track")?.getAttribute("data-start")).toBe("4");
+
+    const omittedStart = `<div id="root" data-composition-id="main" data-start="0" data-duration="10">
+      <video id="clip" src="a.mp4" data-duration="2"></video>
+      <video id="next" src="b.mp4" data-start="2" data-duration="2"></video>
+    </div>`;
+    const omittedResult = duplicateElementInHtml(omittedStart, { id: "clip" }, "clip-copy", 2);
+    const { document: omittedDoc } = parseSourceDocument(omittedResult.html);
+
+    expect(omittedResult.matched).toBe(true);
+    expect(omittedDoc.getElementById("clip-copy")?.getAttribute("data-start")).toBe("2");
+    expect(omittedDoc.getElementById("next")?.getAttribute("data-start")).toBe("4");
+  });
+
+  it("shifts reference-started clips without double-shifting chains, ripples implicit-0 clips at 0, and ripples inside templates", () => {
+    const refSource = `<div id="root" data-composition-id="main" data-start="0" data-duration="12">
+      <video id="a" src="a.mp4" data-start="0" data-duration="2"></video>
+      <video id="b" src="b.mp4" data-start="4" data-duration="2"></video>
+      <video id="c" src="c.mp4" data-start="a + 4" data-duration="2"></video>
+      <video id="d" src="d.mp4" data-start="b" data-duration="2"></video>
+    </div>`;
+    const refResult = duplicateElementInHtml(refSource, { id: "a" }, "a-copy", 2);
+    const { document: refDoc } = parseSourceDocument(refResult.html);
+    expect(refResult.matched).toBe(true);
+    expect(refDoc.getElementById("a-copy")?.getAttribute("data-start")).toBe("2");
+    expect(refDoc.getElementById("b")?.getAttribute("data-start")).toBe("6");
+    expect(refDoc.getElementById("c")?.getAttribute("data-start")).toBe("a + 6");
+    expect(refDoc.getElementById("d")?.getAttribute("data-start")).toBe("b");
+
+    const zeroSource = `<div id="root" data-composition-id="main" data-duration="10">
+      <video id="a" src="a.mp4" data-start="0" data-duration="2"></video>
+      <video id="b" src="b.mp4" data-duration="2"></video>
+    </div>`;
+    const zeroResult = duplicateElementInHtml(zeroSource, { id: "a" }, "a-copy", 0);
+    const { document: zeroDoc } = parseSourceDocument(zeroResult.html);
+    expect(zeroDoc.getElementById("a-copy")?.getAttribute("data-start")).toBe("0");
+    expect(zeroDoc.getElementById("b")?.getAttribute("data-start")).toBe("2");
+
+    const templateSource = `<div id="root" data-composition-id="main" data-duration="10">
+      <template data-composition-id="inner">
+        <video id="a" src="a.mp4" data-start="0" data-duration="2"></video>
+        <video id="b" src="b.mp4" data-start="2" data-duration="2"></video>
+      </template>
+    </div>`;
+    const tmplResult = duplicateElementInHtml(templateSource, { selector: "#a" }, "a-copy", 2);
+    const { document: tmplDoc } = parseSourceDocument(tmplResult.html);
+    const tmpl = tmplDoc.querySelector('template[data-composition-id="inner"]');
+    expect(tmplResult.matched).toBe(true);
+    expect(tmpl?.querySelector("#a-copy")?.getAttribute("data-start")).toBe("2");
+    expect(tmpl?.querySelector("#b")?.getAttribute("data-start")).toBe("4");
+
+    const endAndCompRefSource = `<div id="root" data-composition-id="main" data-start="0" data-duration="12">
+      <div id="a" data-composition-id="intro" data-start="0" data-duration="2"></div>
+      <video id="b" src="b.mp4" data-start="2" data-duration="2"></video>
+      <video id="c" src="c.mp4" data-start="b" data-end="7"></video>
+      <video id="d" src="d.mp4" data-start="intro + 4" data-duration="2"></video>
+    </div>`;
+    const endAndCompRef = duplicateElementInHtml(endAndCompRefSource, { id: "a" }, "a-copy", 2);
+    const { document: endCompDoc } = parseSourceDocument(endAndCompRef.html);
+    expect(endAndCompRef.matched).toBe(true);
+    expect(endCompDoc.getElementById("b")?.getAttribute("data-start")).toBe("4");
+    expect(endCompDoc.getElementById("c")?.getAttribute("data-start")).toBe("b");
+    expect(endCompDoc.getElementById("c")?.getAttribute("data-end")).toBe("9");
+    expect(endCompDoc.getElementById("d")?.getAttribute("data-start")).toBe("intro + 6");
+
+    const idPrioritySource = `<div id="root" data-composition-id="main" data-start="0" data-duration="12">
+      <div id="a" data-composition-id="intro" data-track-index="0" data-start="0" data-duration="2"></div>
+      <video id="intro" src="b.mp4" data-track-index="0" data-start="2" data-duration="2"></video>
+      <video id="c" src="c.mp4" data-track-index="0" data-start="intro" data-duration="2"></video>
+    </div>`;
+    const idPriority = duplicateElementInHtml(idPrioritySource, { id: "a" }, "a-copy", 2);
+    const { document: idPriorityDoc } = parseSourceDocument(idPriority.html);
+    expect(idPriority.matched).toBe(true);
+    expect(idPriorityDoc.getElementById("intro")?.getAttribute("data-start")).toBe("4");
+    expect(idPriorityDoc.getElementById("c")?.getAttribute("data-start")).toBe("intro");
+  });
 });
