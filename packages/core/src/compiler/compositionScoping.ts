@@ -601,10 +601,17 @@ function buildScopedRuntimeInstallerExpression(): string {
       })
     : window.document;
   var __hfTimelineRegistryProxy = null;
+  var __hfOwnsAuthored = null;
   var __hfGetTimelineRegistry = function() {
-    window.__timelines = window.__timelines || {};
+    if (!window.__timelines) window.__timelines = {};
     if (!__hfCompId || __hfCompId === __hfTimelineCompId || typeof Proxy !== "function") {
       return window.__timelines;
+    }
+    if (__hfOwnsAuthored === null) {
+      var initialAuthored = Reflect.get(window.__timelines, __hfCompId, window.__timelines);
+      __hfOwnsAuthored =
+        initialAuthored === undefined ||
+        initialAuthored === Reflect.get(window.__timelines, __hfTimelineCompId, window.__timelines);
     }
     if (!__hfTimelineRegistryProxy) {
       __hfTimelineRegistryProxy = new Proxy(window.__timelines, {
@@ -619,24 +626,126 @@ function buildScopedRuntimeInstallerExpression(): string {
           if (prop !== __hfCompId) {
             return Reflect.set(target, prop, value, target);
           }
-          var authoredValue = Reflect.get(target, __hfCompId, target);
-          var ownsAuthored =
-            authoredValue === undefined ||
-            authoredValue === Reflect.get(target, __hfTimelineCompId, target);
           var runtimeSet = Reflect.set(target, __hfTimelineCompId, value, target);
-          if (!ownsAuthored) return runtimeSet;
+          if (!__hfOwnsAuthored) return runtimeSet;
           return Reflect.set(target, __hfCompId, value, target) && runtimeSet;
+        },
+        deleteProperty: function(target, prop) {
+          if (prop !== __hfCompId) {
+            return Reflect.deleteProperty(target, prop);
+          }
+          var runtimeDeleted = Reflect.deleteProperty(target, __hfTimelineCompId);
+          if (!__hfOwnsAuthored) return runtimeDeleted;
+          return Reflect.deleteProperty(target, __hfCompId) && runtimeDeleted;
         },
       });
     }
     return __hfTimelineRegistryProxy;
+  };
+  var __hfHookedTimelineObjects = typeof WeakMap === "function" ? new WeakMap() : null;
+  var __hfActiveAlias = null;
+  var __hfForwarding = false;
+  var __hfSyncDeletedAlias = function() {
+    if (!__hfActiveAlias) return;
+    var record = __hfActiveAlias;
+    var registry = __hfGetTimelineRegistry();
+    var keys = Object.keys(record.entries);
+    for (var j = 0; j < keys.length; j++) {
+      var key = keys[j];
+      if (!Object.prototype.hasOwnProperty.call(record.obj, key)) {
+        var last = record.entries[key];
+        delete record.entries[key];
+        if (registry[key] === last) delete registry[key];
+      }
+    }
+  };
+  var __hfDefineTimelineAccessor = function(obj, key, initial, registry, record, trackInitial) {
+    var current = initial;
+    if (trackInitial && key !== "__proto__") record.entries[key] = initial;
+    return Reflect.defineProperty(obj, key, {
+      enumerable: true,
+      configurable: true,
+      get: function() { return current; },
+      set: function(next) {
+        current = next;
+        if (key !== "__proto__") {
+          delete record.stale[key];
+          if (__hfActiveAlias === record && !__hfForwarding) {
+            record.entries[key] = next;
+            __hfForwarding = true;
+            try {
+              registry[key] = next;
+            } finally {
+              __hfForwarding = false;
+            }
+          }
+        }
+      },
+    });
+  };
+  var __hfMergeTimelineObject = function(target, value, registry) {
+    var prevRuntime = target.__timelines[__hfTimelineCompId];
+    var isRemapped = Boolean(__hfCompId && __hfCompId !== __hfTimelineCompId);
+    var hasAuthored = isRemapped && Object.prototype.hasOwnProperty.call(value, __hfCompId);
+    var hasRuntime = isRemapped && Object.prototype.hasOwnProperty.call(value, __hfTimelineCompId);
+    var record = __hfHookedTimelineObjects ? __hfHookedTimelineObjects.get(value) : null;
+    var hookProto = !record && Object.isExtensible(value);
+    if (hookProto) {
+      record = { obj: value, entries: Object.create(null), stale: Object.create(null) };
+      if (__hfHookedTimelineObjects) __hfHookedTimelineObjects.set(value, record);
+    } else if (record) {
+      record.entries = Object.create(null);
+    }
+    Object.keys(value).forEach(function(key) {
+      if (key === "__proto__") return;
+      var entry = value[key];
+      var skipEntry =
+        Boolean(record && record.stale[key]) ||
+        (hasAuthored && key === __hfTimelineCompId && entry === prevRuntime) ||
+        (hasRuntime && key === __hfCompId && entry === prevRuntime && value[__hfTimelineCompId] !== prevRuntime) ||
+        (isRemapped && !__hfOwnsAuthored && key === __hfCompId && entry === target.__timelines[__hfCompId]);
+      if (!skipEntry) registry[key] = entry;
+      if (record) {
+        if (skipEntry) record.stale[key] = true;
+        var desc = Object.getOwnPropertyDescriptor(value, key);
+        if (desc && desc.configurable && "value" in desc && desc.writable) {
+          __hfDefineTimelineAccessor(value, key, entry, registry, record, !skipEntry);
+        } else if (!skipEntry) {
+          record.entries[key] = entry;
+        }
+      }
+    });
+    __hfActiveAlias = record;
+    if (hookProto) {
+      try {
+        var baseProto = Object.getPrototypeOf(value);
+        Object.setPrototypeOf(value, new Proxy(baseProto || Object.create(null), {
+          set: function(_protoTarget, key, next, receiver) {
+            if (key !== "__proto__" && receiver === value) delete record.stale[key];
+            if (key !== "__proto__" && __hfActiveAlias === record && receiver === value) {
+              registry[key] = next;
+              return __hfDefineTimelineAccessor(receiver, key, next, registry, record, true);
+            }
+            return Reflect.defineProperty(receiver, key, {
+              value: next,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            });
+          },
+        }));
+      } catch {}
+    }
   };
   var __hfBaseHyperframes = window.__hyperframes;
   var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfScopedWindow = typeof Proxy === "function"
     ? new Proxy(window, {
         get: function(target, prop) {
-          if (prop === "__timelines") return __hfGetTimelineRegistry();
+          if (prop === "__timelines") {
+            __hfSyncDeletedAlias();
+            return __hfGetTimelineRegistry();
+          }
           if (prop === "__hyperframes") return __hfScopedHyperframes;
           var value = Reflect.get(target, prop, target);
           return typeof value === "function" && value.prototype === undefined
@@ -645,12 +754,21 @@ function buildScopedRuntimeInstallerExpression(): string {
         },
         set: function(target, prop, value) {
           if (prop === "__timelines") {
+            __hfSyncDeletedAlias();
+            if (value === __hfTimelineRegistryProxy) return true;
+            if (value && value === target.__timelines) {
+              var desc = Object.getOwnPropertyDescriptor(target, "__timelines");
+              if (desc && typeof desc.set === "function") {
+                Reflect.set(target, prop, value, target);
+                __hfTimelineRegistryProxy = null;
+              }
+              return true;
+            }
             var registry = __hfGetTimelineRegistry();
-            if (value === registry || value === target.__timelines) return true;
+            if (value === registry) return true;
+            __hfActiveAlias = null;
             if (value && typeof value === "object") {
-              Object.keys(value).forEach(function(key) {
-                if (key !== "__proto__") registry[key] = value[key];
-              });
+              __hfMergeTimelineObject(target, value, registry);
             }
             return true;
           }
@@ -751,6 +869,7 @@ function buildScopedRuntimeInstallerExpression(): string {
     } catch (_err) {
       console.error(__hfErrorLabel, __hfCompId, _err);
     } finally {
+      __hfSyncDeletedAlias();
       if (typeof report === "function") report("finish", __hfCompositionSrc || "index.html");
     }
   };
