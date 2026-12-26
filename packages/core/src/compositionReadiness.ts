@@ -176,6 +176,12 @@ function pictureLoads(doc: Document): (picture: Element) => boolean {
   };
 }
 
+/** Whether the page has been closed or replaced since: its document has lost the window it had. */
+function watchesPage(doc: Document): () => boolean {
+  const view = doc.defaultView;
+  return () => doc.defaultView !== view;
+}
+
 /** Resolves once, `after` the other waits, the film stands still where Play shows nothing that still loads. */
 function standsWithout(
   doc: Document,
@@ -216,17 +222,16 @@ function standsWithout(
   const mayEndAt = (time: number, before: number) =>
     scope === "all" ? time === before || waitingFor.size === 0 : time === before && time > 0;
   const startsAt = () => startOf(now());
-  const view = doc.defaultView;
+  const isGone = watchesPage(doc);
+  const hasEnded = () => signal.aborted || isGone();
   return new Promise((resolve) => {
     void loaded.then(async () => {
       if (scope === "all") await after;
-      if (scope !== "all" || !loadsAt(startsAt())) resolve();
+      if (scope !== "all" || hasEnded() || !loadsAt(startsAt())) resolve();
     });
     const poll = (before: number) => {
       const time = startsAt();
-      const isClosed = doc.defaultView !== view;
-      if (signal.aborted || isClosed || (last && mayEndAt(time, before) && !loadsAt(time)))
-        resolve();
+      if (hasEnded() || (last && mayEndAt(time, before) && !loadsAt(time))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
@@ -439,13 +444,22 @@ export function settleCompositionReadiness(
   const timeout = new Promise<"timed-out">((resolve) => {
     timeoutId = setTimeout(() => resolve("timed-out"), timeoutMs);
   });
+  const isGone = watchesPage(doc);
+  let goneId: ReturnType<typeof setInterval>;
+  const gone = new Promise<"gone">((resolve) => {
+    goneId = setInterval(() => isGone() && resolve("gone"), RENDER_READY_POLL_MS);
+  });
   // A timeout win leaves the losing inputs' promises pending forever unless
   // told to stop: this abort is what lets computeReadinessInput clear its
   // poll timer and paintAndIdleReadinessInput cancel its rAF chain instead
   // of running for the life of the page.
-  Promise.race([Promise.all(pending).then(() => "done" as const), timeout]).then((result) => {
+  const done = Promise.all(pending).then(() => "done" as const);
+  Promise.race([done, timeout, gone]).then((result) => {
     clearTimeout(timeoutId);
+    clearInterval(goneId);
     controller.abort();
+    // A preview that reloads must not have Play enabled by the page it replaces.
+    if (result === "gone" || isGone()) return;
     onSettled({ timedOut: result === "timed-out" });
   });
 }

@@ -1070,21 +1070,31 @@ describe("settleCompositionReadiness", () => {
     expect(img.decode).toHaveBeenCalled();
   });
 
-  it("stops looking once the page is gone, as when its project closes", async () => {
+  it.each([
+    ["a clip loads", false],
+    ["its script still computes", true],
+  ])("ends without a word once the page is gone while %s", async (_, computes) => {
     vi.useFakeTimers();
-    const doc = docWith('<video src="a.mp4" data-start="0" data-duration="5"></video>');
-    let view: Window | null = window;
+    const doc = docWith(
+      computes ? "" : '<video src="a.mp4" data-start="0" data-duration="5"></video>',
+    );
+    const page = Object.assign(Object.create(window), { __hf: {}, __renderReady: !computes });
+    let view: Window | null = page;
     Object.defineProperty(doc, "defaultView", { get: () => view });
     const settled = vi.fn();
-    settleCompositionReadiness(doc, settled, { inputs: [mediaReadinessInput] });
+    settleCompositionReadiness(doc, settled, {
+      inputs: [mediaReadinessInput, computeReadinessInput],
+    });
     await vi.advanceTimersByTimeAsync(500);
-    expect(settled).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-    // What a browser says of a document whose iframe was removed.
+    // What a browser says of a document whose iframe was removed or loaded another page.
     view = null;
+    const looks = vi.spyOn(doc, "querySelectorAll");
     await vi.advanceTimersByTimeAsync(100);
-    expect(settled).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+    expect(settled).not.toHaveBeenCalled();
+    expect(looks).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
 
