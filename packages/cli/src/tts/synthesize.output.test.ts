@@ -49,9 +49,13 @@ vi.mock("node:child_process", async (importOriginal) => {
       fs.writeFileSync(staged, AUDIO);
       return "null";
     },
-    "hollow report": (staged) => {
+    "report without a duration": (staged) => {
       fs.writeFileSync(staged, AUDIO);
-      return "{}";
+      return '{"sampleRate":24000}';
+    },
+    "report without a sample rate": (staged) => {
+      fs.writeFileSync(staged, AUDIO);
+      return '{"durationSeconds":1}';
     },
     "no-file": (staged) => void scriptRuns.push(staged),
     fail: (staged) => {
@@ -225,17 +229,19 @@ describe("synthesize: the output file", () => {
     expect(readFileSync(output, "utf8")).toBe(AUDIO);
   });
 
-  it.each(["cut-off report", "empty report", "hollow report"])(
-    "keeps the recording there after a %s",
-    async (text) => {
-      writeFileSync(output, "old audio");
+  it.each([
+    "cut-off report",
+    "empty report",
+    "report without a duration",
+    "report without a sample rate",
+  ])("keeps the recording there after a %s", async (text) => {
+    writeFileSync(output, "old audio");
 
-      await expect(synthesize(text, output)).rejects.toThrow("its metadata could not be read");
+    await expect(synthesize(text, output)).rejects.toThrow("its metadata could not be read");
 
-      expect(readFileSync(output, "utf8")).toBe("old audio");
-      expect(readdirSync(dir).sort()).toEqual(["other.txt", "speech.wav"]);
-    },
-  );
+    expect(readFileSync(output, "utf8")).toBe("old audio");
+    expect(readdirSync(dir).sort()).toEqual(["other.txt", "speech.wav"]);
+  });
 
   it.skipIf(WINDOWS)(
     "leaves the output name and the folder as they were when the script fails",

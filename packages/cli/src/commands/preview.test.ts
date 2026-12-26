@@ -1078,7 +1078,11 @@ describe("studio dev-server spawns", () => {
       await runDevMode("/tmp/hf-preview-devmode-test", { noOpen: true });
       const child = spawn.mock.results[0]?.value as ReturnType<typeof fakeStudioChild>;
       const onData = child.stdout.on.mock.calls.find(([event]) => event === "data")?.[1];
+      const { outlivesClosedStderr, workOutlivesClosedStderr } =
+        await import("../utils/stepLines.js");
+      workOutlivesClosedStderr();
       onData?.(Buffer.from("  Local:   http://localhost:5173/\n"));
+      expect(outlivesClosedStderr()).toBe(false);
       const printed = () => log.mock.calls.flat().join("\n");
       await vi.waitFor(() => expect(printed()).toContain("http://localhost:5173/#project/"));
       expect(printed()).not.toContain("hf_key");

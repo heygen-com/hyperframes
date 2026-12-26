@@ -1,4 +1,5 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
+import { serverEndsWithStderr } from "../utils/stepLines.js";
 import { setCommandExitCode, requestCliExit } from "../utils/commandResult.js";
 // fallow-ignore-file code-duplication
 import { defineCommand } from "../utils/defineCommand.js";
@@ -1580,6 +1581,7 @@ function attachStudioReadyHandler(
     if (!url || detected) return;
 
     detected = true;
+    serverEndsWithStderr();
     if (options?.json) {
       const port = Number(new URL(url).port);
       const server = await activeServerOnPort(port);
