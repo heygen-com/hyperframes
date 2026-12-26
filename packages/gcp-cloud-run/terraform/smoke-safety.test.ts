@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
@@ -5,6 +6,52 @@ import { describe, expect, it } from "bun:test";
 const smokePath = join(import.meta.dir, "../../../examples/gcp-cloud-run/scripts/smoke.sh");
 const smoke = readFileSync(smokePath, "utf-8");
 const dockerfile = readFileSync(join(import.meta.dir, "../Dockerfile"), "utf-8");
+
+const generator = join(import.meta.dir, "../../../examples/gcp-cloud-run/scripts/build-ignore.awk");
+const uploadRules = (input: string) =>
+  execFileSync("awk", ["-f", generator], {
+    input,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+    .trim()
+    .split("\n");
+
+describe("Cloud Build upload rules", () => {
+  it("includes nested inputs and their parents without admitting unrelated siblings", () => {
+    expect(uploadRules("# context\n*\n!new/sub/input.ts\n!new/src/\n")).toEqual([
+      "**",
+      "!new/",
+      "!new/sub/",
+      "!new/sub/input.ts",
+      "!new/src/",
+      "!new/src/**",
+    ]);
+  });
+
+  it("uploads the image build scripts and probes without the producer fixtures", () => {
+    const rules = uploadRules(
+      readFileSync(join(import.meta.dir, "../Dockerfile.dockerignore"), "utf8"),
+    );
+    for (const path of [
+      "scripts/package-subpaths.mjs",
+      "scripts/tsc-build.mjs",
+      "scripts/rewrite-relative-import-extensions.mjs",
+      "packages/aws-lambda/scripts/probe-beginframe.ts",
+      "packages/aws-lambda/scripts/probe-webgpu-adapter.ts",
+      "packages/inspector/package.json",
+      "packages/share/**",
+      "packages/producer/src/**",
+    ])
+      expect(rules).toContain("!" + path);
+    expect(rules).not.toContain("!packages/producer/**");
+  });
+
+  it("rejects missing defaults, wildcards and paths escaping the context", () => {
+    for (const input of ["", "*", "!a", "*\n!packages/*", "*\n!../a", "*\n!a/../b"])
+      expect(() => uploadRules(input)).toThrow();
+  });
+});
 
 describe("GCP smoke ownership and protocol safety", () => {
   it("runs only the Plan v2 protocol", () => {
@@ -50,8 +97,8 @@ describe("GCP smoke ownership and protocol safety", () => {
     expect(smoke).toContain("$STACK_NAME-render");
     expect(smoke).toContain("--ignore-file");
     expect(smoke).toContain("--gcs-source-staging-dir");
-    expect(smoke).toContain("!scripts/package-subpaths.mjs");
-    expect(smoke).toContain("!packages/aws-lambda/scripts/probe-beginframe.ts");
+    expect(smoke).toContain('awk -f "$SCRIPT_DIR/build-ignore.awk"');
+    expect(smoke).toContain("packages/gcp-cloud-run/Dockerfile.dockerignore");
     expect(dockerfile).toContain("COPY scripts/package-subpaths.mjs scripts/package-subpaths.mjs");
     expect(smoke).not.toContain("gcloud services enable");
     expect(smoke).toContain("gcloud services list");

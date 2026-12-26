@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { pathArg } from "./shellArg.js";
 
 function editDistance(a: string, b: string): number {
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -78,5 +79,5 @@ export function fileHint(word: string, path: string[], names: string[]): string 
   const kind = existsSync(word) ? "is" : /[\\/]|\.\w{2,4}$/.test(word) ? "looks like" : undefined;
   if (!kind) return undefined;
   const group = ["hyperframes", ...path].join(" ");
-  return `'${word}' ${kind} a file; name a command first: '${group} <${names.join("|")}> ${word}'.`;
+  return `'${word}' ${kind} a file; name a command first: \`${group} <${names.join("|")}> ${pathArg(word) ?? "<file>"}\`.`;
 }

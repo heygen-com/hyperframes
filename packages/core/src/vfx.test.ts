@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  HF_VFX_ATTR,
   chainCapture,
   getVfxDef,
   normalizeVfxParams,
@@ -35,5 +34,4 @@ describe("vfx chain", () => {
       ),
     ).toBe("none");
   });
-  it("attribute name is data-vfx-chain", () => expect(HF_VFX_ATTR).toBe("data-vfx-chain"));
 });

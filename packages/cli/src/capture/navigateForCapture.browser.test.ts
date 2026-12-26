@@ -4,7 +4,11 @@ import type { AddressInfo } from "node:net";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { ensureBrowser } from "../browser/manager.js";
-import { documentRequestSent, unfinishedPageLoadRequests } from "./navigateForCapture.js";
+import {
+  documentRequestSent,
+  navigateForCapture,
+  unfinishedPageLoadRequests,
+} from "./navigateForCapture.js";
 
 let browser: Browser;
 let held: ServerResponse | undefined;
@@ -14,6 +18,16 @@ const server = createServer((req, res) => {
     res.end('<script src="/held.js"></script><p>page</p>');
     return;
   }
+  if (req.url === "/cacheable") {
+    if (req.headers["if-none-match"] === '"v1"') {
+      res.writeHead(304).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html", etag: '"v1"' });
+    res.end('<p>page</p><img src="/open?1"><img src="/open?2"><img src="/open?3">');
+    return;
+  }
+  if (req.url?.startsWith("/open")) return;
   held = res;
   requested();
 });
@@ -89,5 +103,16 @@ it("lists a page's script while it is still loading, and drops it once it arrive
   held?.end("window.__held = true;");
   await Promise.all([navigation, scriptDone]);
   expect(unfinished()).not.toContain(`${origin}/held.js`);
+  await page.close();
+});
+
+it("reloads a page that never goes network-idle from the server, not as a 304 from the cache", async () => {
+  const page = await browser.newPage();
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/cacheable`;
+  const { response, fellBackFromNetworkIdle } = await navigateForCapture(page, url, 10_000, 1_000);
+  expect(fellBackFromNetworkIdle).toBe(true);
+  expect(response?.status()).toBe(200);
+  const later = await page.goto(url, { waitUntil: "domcontentloaded" });
+  expect(later?.status()).toBe(304);
   await page.close();
 });

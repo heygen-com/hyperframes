@@ -675,6 +675,36 @@ describe("local script files", () => {
     expect(codes).not.toContain("invalid_inline_script_syntax");
     expect(codes).not.toContain("missing_timeline_registry");
   });
+
+  it("follows local dynamic and static ES module imports when checking timeline registration", async () => {
+    const dynamicProject = makeProject(
+      `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script type="module">await import("./scene.js");</script>
+</body></html>`,
+    );
+    writeFileSync(
+      join(dynamicProject, "scene.js"),
+      'window.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
+    );
+    expect(await registryFindings(dynamicProject)).toEqual([]);
+
+    const staticProject = makeProject(
+      `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script type="module">import "./nested/scene.js";</script>
+</body></html>`,
+    );
+    mkdirSync(join(staticProject, "nested"), { recursive: true });
+    writeFileSync(join(staticProject, "nested", "scene.js"), 'import "./register.js";');
+    writeFileSync(
+      join(staticProject, "nested", "register.js"),
+      'window.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
+    );
+    expect(await registryFindings(staticProject)).toEqual([]);
+  });
 });
 
 describe("sub-composition stylesheet links", () => {
@@ -1404,6 +1434,23 @@ describe("audio-aware project rules", () => {
         "give one its own data-track-index; the mix does not change",
       );
     });
+
+    it.each([
+      ["2.6334", "2.6333", 0],
+      ["0.3", "0.298", 0],
+      ["2.02", "2", 1],
+    ])(
+      "reads a clip ending at %s before one starting at %s as %i overlaps",
+      async (end, start, count) => {
+        const clip = (id: string, at: string, duration: string) =>
+          `<audio id="${id}" src="${id}.wav" data-start="${at}" data-duration="${duration}" data-track-index="6"></audio>`;
+        const codes = await codesFor(composition(clip("a", "0", end) + clip("b", start, "3.3")), [
+          "a.wav",
+          "b.wav",
+        ]);
+        expect(codes.filter((code) => code === "duplicate_audio_track")).toHaveLength(count);
+      },
+    );
 
     it("stays quiet when one of the overlapping videos is muted", async () => {
       const codes = await codesFor(

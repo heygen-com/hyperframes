@@ -6,7 +6,8 @@ import type { CraftFilm, CraftFrame } from "../utils/checkTypes.js";
 declare global {
   interface Window {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): { code: string }[];
-    __hyperframesCraftSample(): Omit<CraftFrame, "time">;
+    __hyperframesOverlapAudit(options: { time: number }): { code: string }[];
+    __hyperframesCraftSample(options?: { withCover?: boolean }): Omit<CraftFrame, "time">;
     __hyperframesCraftFilm(): CraftFilm;
   }
 }
@@ -30,17 +31,20 @@ const WORDS_04 =
 const OPAQUE_IMAGE =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP48uULAAW8At0b1v2OAAAAAElFTkSuQmCC";
 
-describe.runIf(executablePath)("layout audit in Chromium", () => {
+describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   let browser: Browser;
   beforeAll(async () => {
-    browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
+    browser = await puppeteer.launch({
+      executablePath,
+      args: ["--no-sandbox", "--disable-gpu-vsync", "--disable-frame-rate-limit"],
+    });
   });
   afterAll(async () => {
     await browser?.close();
   });
 
   async function auditCodes(body: string): Promise<string[]> {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setContent(`<body style="margin:0">${body}</body>`);
       await page.addScriptTag({ content: script });
@@ -54,7 +58,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
   }
 
   it("skips full hit-test stacks for visible text but sees through transparent overlays", async () => {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     const labels = stage(heading(50, "Visible") + heading(300, "Covered"));
     const overlay = "position:fixed;left:80px;top:290px;width:570px;height:145px;";
     try {
@@ -89,7 +93,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
   }
 
   async function gradientFrame(body: string) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setViewport({ width: 640, height: 360, deviceScaleFactor: 1 });
       await page.setContent(`<body style="margin:0">${body}</body>`);
@@ -693,7 +697,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
 
   describe("occlusion probes skipped where nothing could cover the text", () => {
     async function occlusions(body: string) {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setViewport({ width: 1920, height: 1080 });
         await page.setContent(`<body style="margin:0">${body}</body>`);
@@ -812,9 +816,91 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     },
   );
 
+  const scene = (text: string, style = "", id = "in") =>
+    `<div data-composition-id="${id}" style="position:absolute;inset:0;${style}">${text}</div>`;
+  // The outgoing title runs under the incoming scene, whose left edge is half way across the frame.
+  const outgoing = scene(heading(300, "Outgoing headline runs across"), "", "out");
+  const incoming = (style: string, titleStyle = "") =>
+    outgoing + scene(heading(300, "Incoming", titleStyle), `transform:translateX(50%);${style}`);
+  it.each([
+    { name: "an opaque scene sliding in", body: incoming("background:#123"), overlap: false },
+    {
+      name: "an opaque gradient scene that takes no pointer events",
+      body: `<style>[data-composition-id]{pointer-events:none}</style>${incoming("background:linear-gradient(#123,#456)")}`,
+      overlap: false,
+    },
+    { name: "a transparent scene", body: incoming(""), overlap: true },
+    { name: "a half-clear scene", body: incoming("background:rgba(0,0,0,.8)"), overlap: true },
+    { name: "a scene mid-fade", body: incoming("background:#123;opacity:.9"), overlap: true },
+    {
+      name: "a scene that fades out through its gradient",
+      body: incoming("background:linear-gradient(#123,transparent)"),
+      overlap: true,
+    },
+    {
+      name: "a scene that blends with what is under it",
+      body: incoming("background:#123;mix-blend-mode:screen"),
+      overlap: true,
+    },
+    {
+      name: "an opaque scene that covers the middle of the meeting but not its end",
+      body: incoming("background:#123;transform:translateX(-50%)", "left:1600px"),
+      overlap: true,
+    },
+    {
+      name: "a see-through edge that hangs off an opaque scene",
+      body:
+        `<style>#in::before{content:"";position:absolute;inset:0 100% 0 -1000px;background:rgba(0,0,0,.3)}</style>` +
+        scene(heading(300, "Outgoing headline") + heading(330, "Colliding words"), "", "out") +
+        scene("", "transform:translateX(1000px);background:#123").replace("<div", '<div id="in"'),
+      overlap: true,
+    },
+    {
+      name: "a pill that covers part of a headline",
+      body:
+        outgoing +
+        scene(
+          '<div style="position:absolute;left:300px;top:290px;width:560px;height:140px;background:#123"></div>' +
+            heading(300, "Pill", "left:320px"),
+        ),
+      overlap: true,
+    },
+    {
+      name: "a background painted before the text of both blocks",
+      body: `<p style="margin:0;font:120px/1 Arial">Upper</p><div style="margin-top:-90px;height:1080px;background:#123"><p style="margin:0;font:120px/1 Arial">Lower</p></div>`,
+      overlap: true,
+    },
+    {
+      name: "a full-frame plate behind both texts",
+      body: `<div style="position:absolute;inset:0;background:#123"></div>${heading(300, "Upper")}${heading(300, "Lower")}`,
+      overlap: true,
+    },
+  ])("judges text overlap by whether both texts show: $name", async ({ body, overlap }) => {
+    const page = await browser.newPage({ type: "window" });
+    try {
+      await page.setViewport({ width: 1920, height: 1080 });
+      await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
+      await page.addScriptTag({ content: script });
+      const result = await page.evaluate(() => {
+        const pointerEvents = () =>
+          Array.from(document.querySelectorAll("*"), (el) => getComputedStyle(el).pointerEvents);
+        const before = pointerEvents().join();
+        const [main, dense] = [
+          window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+          window.__hyperframesOverlapAudit({ time: 1 }),
+        ].map((issues) => issues.filter((issue) => issue.code === "content_overlap").length);
+        return { main, dense, restored: pointerEvents().join() === before };
+      });
+      const count = Number(overlap);
+      expect(result).toEqual({ main: count, dense: count, restored: true });
+    } finally {
+      await page.close();
+    }
+  });
+
   describe("craft sampling", () => {
     async function sample(body: string) {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
         await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
@@ -831,7 +917,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     }
 
     it("reads no style inside a clip the runtime hid, and still reads the text on screen", async () => {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setContent(
           `<body style="margin:0">${stage(
@@ -909,6 +995,94 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
         `<audio src="music.mp3"></audio><video src="a.mp4"></video><video src="b.mp4" muted></video><video src="c.mp4" data-has-audio="false"></video>`,
       );
       expect(film.soundSources).toBe(2);
+    });
+
+    it("ignores a bottom background layer beneath a later full-frame layer and off-canvas clips in canvas_covered", async () => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<body style="margin:0">${stage(
+            `<div data-composition-id="bg" style="position:absolute;inset:0;z-index:0">
+               <div id="bg-fill" style="position:absolute;inset:0;background:#101828"></div>
+             </div>
+             <div data-composition-id="scene-1" style="position:absolute;inset:0;z-index:0">
+               <img id="fg-full" src="${OPAQUE_IMAGE}" style="position:absolute;inset:0;width:1920px;height:1080px" />
+               <h1 id="off-canvas" style="position:absolute;left:100px;top:1400px;margin:0;font:72px Arial">Entering later</h1>
+             </div>`,
+          )}</body>`,
+        );
+        await page.addScriptTag({ content: signatureScript });
+        await page.addScriptTag({ content: script });
+        const result = await page.evaluate(() => ({
+          layout: window
+            .__hyperframesLayoutAudit({ time: 0, tolerance: 2 })
+            .map((issue) => issue.code),
+          craft: window.__hyperframesCraftSample({ withCover: true }),
+        }));
+        expect(result.layout).not.toContain("canvas_covered");
+        expect(result.craft.coveredBy).toBeNull();
+      } finally {
+        await page.close();
+      }
+    });
+
+    it("skips text_occluded and safe-zone blocks for text hidden below an overflow:hidden line mask", async () => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<body style="margin:0">${stage(
+            `<div style="position:absolute;left:100px;top:900px;width:600px;height:60px;overflow:hidden">
+               <p id="masked" style="margin:0;font:48px/60px Arial;transform:translateY(90px)">Hidden below mask</p>
+             </div>
+             <div id="lower-card" style="position:absolute;left:80px;top:960px;width:640px;height:100px;background:#1e293b"></div>
+             <div style="overflow:hidden;width:100px;height:40px">
+               <p id="escaped" style="position:absolute;left:100px;top:200px;margin:0;font:48px Arial">Escaped</p>
+             </div>`,
+          )}</body>`,
+        );
+        await page.addScriptTag({ content: script });
+        const result = await page.evaluate(() => ({
+          occlusions: window
+            .__hyperframesLayoutAudit({ time: 0, tolerance: 2 })
+            .filter((issue) => issue.code === "text_occluded"),
+          blocks: (
+            window.__hyperframesGeometryCandidates?.({
+              text: false,
+              media: false,
+              blocks: true,
+              tolerance: 2,
+            }) ?? []
+          ).map((candidate) => candidate.selector),
+        }));
+        expect(result.occlusions).toEqual([]);
+        expect(result.blocks).toEqual(["#escaped"]);
+      } finally {
+        await page.close();
+      }
+    });
+
+    it("keeps clip-path revealed text visible to craft sampling beneath a transparent overlay", async () => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
+        await page.setContent(
+          `<body style="margin:0">${stage(
+            `<h1 id="revealed" style="position:absolute;left:100px;top:300px;margin:0;font:72px Arial;clip-path:inset(0%)">Revealed headline</h1>
+             <h1 id="hidden" style="position:absolute;left:100px;top:500px;margin:0;font:72px Arial;clip-path:inset(0 100% 0 0)">Hidden headline</h1>
+             <div id="overlay" style="position:absolute;inset:0;pointer-events:none"></div>`,
+          )}</body>`,
+        );
+        await page.addScriptTag({ content: signatureScript });
+        await page.addScriptTag({ content: script });
+        const texts = await page.evaluate(() =>
+          window.__hyperframesCraftSample().parts.map((part) => part.text),
+        );
+        expect(texts).toEqual(["Revealed headline"]);
+      } finally {
+        await page.close();
+      }
     });
   });
 });

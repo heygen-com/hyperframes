@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { firstHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
 import { decodedUrlPath } from "@hyperframes/parsers/asset-paths";
+import { projectAssetExists } from "@hyperframes/parsers/asset-resolution";
 import {
   rewriteAssetPaths,
   rewriteCssAssetUrls,
@@ -41,7 +41,7 @@ import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
  * refs at the composition's own directory; see `rewriteAssetPath`.
  */
 function rewriteRelativePaths(root: ParentNode, compPath: string, projectDir: string): void {
-  const assetExists = (path: string) => existsSync(join(projectDir, path));
+  const assetExists = projectAssetExists(projectDir);
   rewriteAssetPaths(
     root.querySelectorAll("[src], [href], [srcset]"),
     compPath,

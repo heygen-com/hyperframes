@@ -26,7 +26,7 @@ describe("createRenderWorkDir", () => {
   let self: { pid: number; host: string; boot?: string; pidns?: string };
   let dead: typeof self;
   const plant = (name: string, owner?: object): string => {
-    mkdirSync(join(parent, name));
+    mkdirSync(join(parent, name), { mode: 0o700 });
     writeFileSync(join(parent, name, "frame_000001.jpg"), "x");
     if (owner) writeFileSync(join(parent, name, "owner.json"), JSON.stringify(owner));
     return name;

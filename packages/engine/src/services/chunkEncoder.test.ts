@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
-  ENCODER_PRESETS,
   appendLockedGopArgs,
   appendProresEncoderArgs,
   buildConcatArgs,
@@ -118,28 +117,17 @@ async function flushManagedProcessResolution(): Promise<void> {
   await Promise.resolve();
 }
 
-describe("ENCODER_PRESETS", () => {
-  it("has draft, standard, and high presets", () => {
-    expect(ENCODER_PRESETS).toHaveProperty("draft");
-    expect(ENCODER_PRESETS).toHaveProperty("standard");
-    expect(ENCODER_PRESETS).toHaveProperty("high");
-  });
+describe("getEncoderPreset quality tiers", () => {
+  it("resolves draft, standard, and high MP4 presets in descending CRF order", () => {
+    const draft = getEncoderPreset("draft", "mp4");
+    const standard = getEncoderPreset("standard", "mp4");
+    const high = getEncoderPreset("high", "mp4");
 
-  it("draft uses ultrafast preset with high CRF", () => {
-    expect(ENCODER_PRESETS.draft.preset).toBe("ultrafast");
-    expect(ENCODER_PRESETS.draft.quality).toBeGreaterThan(ENCODER_PRESETS.standard.quality);
-    expect(ENCODER_PRESETS.draft.codec).toBe("h264");
-  });
-
-  it("high uses the fast preset with low CRF for better quality", () => {
-    expect(ENCODER_PRESETS.high.preset).toBe("fast");
-    expect(ENCODER_PRESETS.high.quality).toBeLessThan(ENCODER_PRESETS.standard.quality);
-    expect(ENCODER_PRESETS.high.codec).toBe("h264");
-  });
-
-  it("standard sits between draft and high in quality", () => {
-    expect(ENCODER_PRESETS.standard.quality).toBeGreaterThan(ENCODER_PRESETS.high.quality);
-    expect(ENCODER_PRESETS.standard.quality).toBeLessThan(ENCODER_PRESETS.draft.quality);
+    expect(draft).toMatchObject({ preset: "ultrafast", quality: 28, codec: "h264" });
+    expect(standard).toMatchObject({ preset: "faster", quality: 18, codec: "h264" });
+    expect(high).toMatchObject({ preset: "fast", quality: 15, codec: "h264" });
+    expect(draft.quality).toBeGreaterThan(standard.quality);
+    expect(standard.quality).toBeGreaterThan(high.quality);
   });
 });
 
@@ -168,7 +156,7 @@ describe("encodeFramesFromDir ffmpegEncodeTimeout", () => {
     expect(proc.kill).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
 
     proc.stderr.emit("data", Buffer.from("terminated by timeout\n"));
     emitClose(proc, 143);
@@ -347,7 +335,7 @@ describe("encodeFramesChunkedConcat ffmpegEncodeTimeout", () => {
     expect(proc.kill).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
 
     proc.stderr.emit("data", Buffer.from("chunk timeout\n"));
     emitClose(proc, 143);
@@ -418,7 +406,7 @@ describe("encodeFramesChunkedConcat ffmpegEncodeTimeout", () => {
     expect(concatProc.kill).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
-    expect(concatProc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(concatProc.kill).toHaveBeenCalledWith("SIGTERM"));
 
     concatProc.stderr.emit("data", Buffer.from("concat timeout\n"));
     emitClose(concatProc, 143);
@@ -489,7 +477,7 @@ describe("final mux and faststart ffmpegProcessTimeout", () => {
     vi.advanceTimersByTime(999);
     expect(proc.kill).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
     proc.stderr.emit("data", Buffer.from("frame= 9000 time=00:05:00.00\n"));
     emitClose(proc, 255);
 
@@ -515,7 +503,7 @@ describe("final mux and faststart ffmpegProcessTimeout", () => {
     vi.advanceTimersByTime(1999);
     expect(proc.kill).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
     emitClose(proc, 255);
 
     const result = await faststartPromise;
@@ -892,8 +880,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("preserves quality values across formats", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
-      expect(getEncoderPreset(q, "webm").quality).toBe(ENCODER_PRESETS[q].quality);
+    for (const [q, expectedQuality] of [
+      ["draft", 28],
+      ["standard", 18],
+      ["high", 15],
+    ] as const) {
+      expect(getEncoderPreset(q, "mp4").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "webm").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "mov").quality).toBe(expectedQuality);
     }
   });
 
@@ -945,10 +939,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("returns yuv444p for SDR mp4 when 4:4:4 chroma is requested", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
+    for (const [q, expectedPreset] of [
+      ["draft", "ultrafast"],
+      ["standard", "faster"],
+      ["high", "fast"],
+    ] as const) {
       const preset = getEncoderPreset(q, "mp4", undefined, undefined, "444");
       expect(preset.codec).toBe("h264");
-      expect(preset.preset).toBe(ENCODER_PRESETS[q].preset);
+      expect(preset.preset).toBe(expectedPreset);
       expect(preset.pixelFormat).toBe("yuv444p");
     }
   });
@@ -1101,7 +1099,7 @@ describe("buildEncoderArgs GPU preset mapping", () => {
     expect(presetArg(args)).toBe("medium");
   });
 
-  it("translates the standard medium preset to NVENC p4", () => {
+  it("translates the medium preset to NVENC p4", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "h264", preset: "medium", quality: 18, useGpu: true },
       inputArgs,
@@ -1180,6 +1178,16 @@ describe("buildEncoderArgs GPU preset mapping", () => {
       "qsv",
     );
     expect(presetArg(args)).toBe("medium");
+  });
+
+  it.each([
+    ["nvenc", "-cq"],
+    ["qsv", "-global_quality"],
+    ["vaapi", "-qp"],
+  ] as const)("never sends %s a quality of 0, which it reads as unset", (encoder, flag) => {
+    const options = { ...baseOptions, codec: "h264", preset: "medium", quality: 0 } as const;
+    const args = buildEncoderArgs({ ...options, useGpu: true }, inputArgs, "out.mp4", encoder);
+    expect(args[args.indexOf(flag) + 1]).toBe("1");
   });
 
   it("uses AMD AMF encoder names and quality flags when selected", () => {
@@ -1395,11 +1403,27 @@ describe("buildEncoderArgs color space", () => {
 });
 
 describe("getEncoderPreset HDR", () => {
-  it("returns h265 with 10-bit for HDR HLG", () => {
+  it("returns h265 with 10-bit on medium for standard HDR HLG", () => {
     const preset = getEncoderPreset("standard", "mp4", { transfer: "hlg" });
     expect(preset.codec).toBe("h265");
+    expect(preset.preset).toBe("medium");
     expect(preset.pixelFormat).toBe("yuv420p10le");
     expect(preset.hdr).toEqual({ transfer: "hlg" });
+  });
+
+  it("keeps SDR h265 on medium at standard and fast at draft/high", () => {
+    expect(getEncoderPreset("standard", "mp4", undefined, undefined, "420", "h265")).toEqual({
+      codec: "h265",
+      preset: "medium",
+      quality: 18,
+      pixelFormat: "yuv420p",
+    });
+    expect(getEncoderPreset("draft", "mp4", undefined, undefined, "420", "h265").preset).toBe(
+      "fast",
+    );
+    expect(getEncoderPreset("high", "mp4", undefined, undefined, "420", "h265").preset).toBe(
+      "fast",
+    );
   });
 
   it("returns h265 with 10-bit for HDR PQ", () => {

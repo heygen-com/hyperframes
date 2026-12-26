@@ -7,12 +7,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { devNull, homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
   activeServerOnPort,
@@ -21,6 +20,7 @@ import {
   type ActiveServer,
 } from "../server/portUtils.js";
 import { terminalText } from "@hyperframes/core";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
 import { windowsLocalAppData } from "../utils/windowsAppData.js";
@@ -28,6 +28,17 @@ import { projectEnvForChild } from "../utils/dotEnv.js";
 import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js";
 import { terminateProcessTree } from "../utils/processTree.js";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
+
+export const PREVIEW_PROJECT_NAME_ENV = "HYPERFRAMES_PREVIEW_PROJECT_NAME";
+export const PREVIEW_PROJECT_DIR_ENV = "HYPERFRAMES_PREVIEW_PROJECT_DIR";
+
+export function takeHandedProjectName(dir: string): string | undefined {
+  const name = process.env[PREVIEW_PROJECT_NAME_ENV];
+  const madeFor = process.env[PREVIEW_PROJECT_DIR_ENV];
+  delete process.env[PREVIEW_PROJECT_NAME_ENV];
+  delete process.env[PREVIEW_PROJECT_DIR_ENV];
+  return name && madeFor && resolve(madeFor) === resolve(dir) ? basename(name) : undefined;
+}
 
 export class PreviewPortUnavailableError extends Error {
   readonly requestedPort: number;
@@ -74,6 +85,7 @@ type SpawnPreview = (
 
 interface LifecycleDependencies {
   argv?: string[];
+  projectName?: string;
   execPath?: string;
   scan?: (startPort?: number) => Promise<ActiveServer[]>;
   spawn?: SpawnPreview;
@@ -167,19 +179,9 @@ function previewLogPath(projectDir: string, stateHome = defaultStateHome()): str
 export function writePreviewSession(session: PreviewSession, stateHome = defaultStateHome()): void {
   const path = previewSessionPath(session.projectDir, stateHome);
   mkdirSync(dirname(path), { recursive: true });
-  // Written through a temp file and renamed: every reader deletes this record
-  // when it fails to parse, so a concurrent reader catching a half-written file
-  // would destroy a live server's only ownership proof. `rename` is atomic
-  // within a directory, so a reader sees either the old record or the new one.
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, path);
-  } finally {
-    // A failed rename would otherwise orphan the temp file. The `.json` filter
-    // hides it from the lister, so it accumulates silently.
-    rmSync(temporary, { force: true });
-  }
+  // Every reader deletes a record that fails to parse, so a half-written one would lose a live server's only
+  // proof of ownership.
+  replaceFileAtomically(path, `${JSON.stringify(session, null, 2)}\n`, 0o600);
 }
 
 function readPreviewSession(
@@ -301,6 +303,12 @@ function openLog(logPath: string): number {
   }
 }
 
+/** On Windows a preview says who it is only once it runs: readyPreviewSession asks then. */
+function identityAtSpawn(pid: number, dependencies: LifecycleDependencies): string | undefined {
+  if (process.platform === "win32") return undefined;
+  return (dependencies.identity ?? processIdentity)(pid) ?? undefined;
+}
+
 function spawnDetachedPreview(
   projectDir: string,
   stateHome: string,
@@ -323,7 +331,14 @@ function spawnDetachedPreview(
         detached: true,
         windowsHide: true,
         stdio: ["ignore", logFd, logFd],
-        env: projectEnvForChild(),
+        env: {
+          ...projectEnvForChild(),
+          HYPERFRAMES_RENDER_OWNER_PID: undefined,
+          ...(dependencies.projectName && {
+            [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName,
+            [PREVIEW_PROJECT_DIR_ENV]: projectDir,
+          }),
+        },
       },
     );
   } finally {
@@ -337,10 +352,20 @@ function spawnDetachedPreview(
   child.unref();
   return {
     pid: child.pid,
-    wrapperIdentity: (dependencies.identity ?? processIdentity)(child.pid) ?? undefined,
+    wrapperIdentity: identityAtSpawn(child.pid, dependencies),
     logPath,
     exitedWith: () => exit,
   };
+}
+
+function startedBy(
+  server: ActiveServer,
+  wrapperPid: number,
+  dependencies: LifecycleDependencies,
+): boolean {
+  const pid = Number(server.pid);
+  if (pid === wrapperPid || server.wrapperPid === wrapperPid) return true;
+  return (dependencies.isDescendant ?? isProcessDescendant)(pid, wrapperPid);
 }
 
 function startedServer(
@@ -350,13 +375,25 @@ function startedServer(
   launchedPid: number,
   dependencies: LifecycleDependencies,
 ): ActiveServer | null {
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  const ours = (server: ActiveServer) => {
-    const pid = Number(server.pid);
-    return pid === launchedPid || isDescendant(pid, launchedPid);
-  };
-  const candidates = servers.filter((server) => !preLaunchPorts.has(server.port) && ours(server));
+  const candidates = servers.filter(
+    (server) => !preLaunchPorts.has(server.port) && startedBy(server, launchedPid, dependencies),
+  );
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
+}
+
+const kebabFlag = (flag: string) => flag.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+
+export function withProjectFolder(
+  rawArgs: readonly string[],
+  projectDir: string,
+  valueFlags: ReadonlySet<string>,
+): string[] {
+  const typed = rawArgs.findIndex(
+    (arg, at) => !arg.startsWith("-") && !valueFlags.has(kebabFlag(rawArgs[at - 1] ?? "")),
+  );
+  return typed < 0
+    ? [projectDir, ...rawArgs]
+    : rawArgs.map((arg, at) => (at === typed ? projectDir : arg));
 }
 
 export function buildBackgroundPreviewArgs(argv: string[]): string[] {
@@ -402,7 +439,6 @@ function isCurrentPreviewWrapper(
 function managedStatusLogPath(
   server: ActiveServer,
   saved: PreviewSession | null,
-  pid: number,
   dependencies: LifecycleDependencies,
 ): string | undefined {
   if (!saved || saved.port !== server.port || server.pidSource !== "os") {
@@ -411,8 +447,7 @@ function managedStatusLogPath(
   if (!isCurrentPreviewWrapper(saved, dependencies)) {
     return undefined;
   }
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  return pid === saved.pid || isDescendant(pid, saved.pid) ? saved.logPath : undefined;
+  return startedBy(server, saved.pid, dependencies) ? saved.logPath : undefined;
 }
 
 export async function readBackgroundPreviewStatus(
@@ -429,8 +464,7 @@ export async function readBackgroundPreviewStatus(
   if (server) {
     const listenerPid = Number(server.pid);
     const pid = Number.isInteger(listenerPid) && listenerPid > 0 ? listenerPid : null;
-    const logPath =
-      pid === null ? undefined : managedStatusLogPath(server, saved, pid, dependencies);
+    const logPath = pid === null ? undefined : managedStatusLogPath(server, saved, dependencies);
     return {
       pid,
       port: server.port,
@@ -486,10 +520,8 @@ function wrapperProcessIsAlive(
 
   const identity = (dependencies.identity ?? processIdentity)(saved.pid);
   // No answer is NOT the same as a different answer. `processIdentity` catches
-  // every failure into `null`, and on two of three platforms that failure is a
-  // subprocess timeout on a live process — `ps -o lstart=` and PowerShell's CIM
-  // query both run on a 2 s budget, under the very load that made the HTTP
-  // probe miss in the first place. Treating that as "recycled" would destroy
+  // every failure into `null`: on macOS a timeout of `ps -o lstart=`, on Windows
+  // missed beats, both under the very load that made the HTTP probe miss. Treating that as "recycled" would destroy
   // the only PID-reuse guard `--stop` has, which is the loss this whole path
   // exists to prevent. The PID is signalable, so keep the record.
   if (identity === null) return true;
@@ -548,6 +580,7 @@ function readyPreviewSession(
 }
 
 function ownedStopTargetPid(
+  server: ActiveServer,
   saved: PreviewSession | null,
   liveServerPid: number,
   dependencies: LifecycleDependencies,
@@ -555,9 +588,7 @@ function ownedStopTargetPid(
   if (!saved?.wrapperIdentity) return liveServerPid;
   const identity = dependencies.identity ?? processIdentity;
   if (identity(saved.pid) !== saved.wrapperIdentity) return liveServerPid;
-  if (saved.pid === liveServerPid) return saved.pid;
-  const isDescendant = dependencies.isDescendant ?? isProcessDescendant;
-  return isDescendant(liveServerPid, saved.pid) ? saved.pid : liveServerPid;
+  return startedBy(server, saved.pid, dependencies) ? saved.pid : liveServerPid;
 }
 
 function provenStopTargetPid(
@@ -568,8 +599,10 @@ function provenStopTargetPid(
   dependencies: LifecycleDependencies,
 ): number {
   if (server.pidSource === "os" && server.proven)
-    return ownedStopTargetPid(saved, liveServerPid, dependencies);
-  if (saved && isCurrentPreviewWrapper(saved, dependencies)) return saved.pid;
+    return ownedStopTargetPid(server, saved, liveServerPid, dependencies);
+  const reusedPidReadsAsOurs = process.platform === "win32";
+  const placed = saved && (!reusedPidReadsAsOurs || startedBy(server, saved.pid, dependencies));
+  if (placed && isCurrentPreviewWrapper(saved, dependencies)) return saved.pid;
   throw new Error(
     `preview ownership could not be proven for ${resolve(projectDir)}: the server on port ${server.port} is not a preview this user started, ` +
       "or the system did not say which process it is. Stop that preview from the terminal it runs in.",
@@ -751,10 +784,14 @@ export async function startBackgroundPreview(
   };
 }
 
-function logTail(logPath: string): string {
+export function logTail(logPath: string, count = 5): string {
   try {
     const text = stripVTControlCharacters(readFileSync(logPath, "utf8"));
-    const lines = text.trimEnd().split("\n").slice(-5);
+    const lines = text
+      .trimEnd()
+      .split("\n")
+      .filter((line) => !line.startsWith("@hf-"))
+      .slice(-count);
     return lines.join("").trim() ? `\n${lines.join("\n")}` : "";
   } catch {
     return "";

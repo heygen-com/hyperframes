@@ -59,8 +59,12 @@ function Write-CpuSample {
       $total = [int](100 * ($busy | Measure-Object Seconds -Sum).Sum / $span)
       $top = $busy | Sort-Object Seconds -Descending | Select-Object -First 5 |
         ForEach-Object { "{0} {1} {2}%" -f $_.Name, $_.Id, [int](100 * $_.Seconds / $span) }
-      $script:cpuSamples.Enqueue(("{0:HH:mm:ss}Z total {1}% of {2} cores: {3}" -f `
-        $now.ToUniversalTime(), $total, [Environment]::ProcessorCount, ($top -join ", ")))
+      $disk = try {
+        $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+        "disk {0}% busy, queue {1}" -f [Math]::Max(0, 100 - [int]$d.PercentIdleTime), $d.CurrentDiskQueueLength
+      } catch { "disk unknown" }
+      $script:cpuSamples.Enqueue(("{0:HH:mm:ss}Z total {1}% of {2} cores: {3}; {4}" -f `
+        $now.ToUniversalTime(), $total, [Environment]::ProcessorCount, ($top -join ", "), $disk))
       Add-Content -Path $script:cpuLog -Value $script:cpuSamples.ToArray()[-1]
       while ($script:cpuSamples.Count -gt 24) { $null = $script:cpuSamples.Dequeue() }
     }
@@ -68,11 +72,21 @@ function Write-CpuSample {
     $script:cpuAt = $now
   } catch { Write-Host "CPU sample failed: $_" }
 }
+function Get-ServiceMap {
+  try {
+    $hosts = Get-CimInstance Win32_Service -Filter "State='Running'" | Where-Object ProcessId | Group-Object ProcessId |
+      ForEach-Object { "{0} {1}" -f $_.Name, (($_.Group.Name | Sort-Object) -join ",") }
+    $line = "services by process: " + ($hosts -join "; ")
+    Add-Content -Path $script:cpuLog -Value $line
+    $line
+  } catch { "service map failed: $_" }
+}
 function Show-CpuSamples {
   if (((Get-Date) - $script:cpuShownAt).TotalSeconds -lt 30) { return }
   $script:cpuShownAt = Get-Date
   Write-Host "CPU before a failing test (each line: % of the whole machine over the 5 s before it):"
   $script:cpuSamples | ForEach-Object { Write-Host $_ }
+  Write-Host (Get-ServiceMap)
 }
 # One line a minute of the machine's memory, so the uploaded logs show how close a run gets to the runner's limit.
 $memLog = Join-Path $env:RUNNER_TEMP "deadline-memory.log"

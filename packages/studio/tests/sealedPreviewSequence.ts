@@ -92,6 +92,7 @@ export async function openStudio(
       __saved: string;
       __reloads: number;
       __loads: number;
+      __readyLoads: number;
       __reload: () => void;
       __load: () => void;
       __loading: boolean;
@@ -102,6 +103,7 @@ export async function openStudio(
     w.__saved = first;
     w.__reloads = 0;
     w.__loads = 0;
+    w.__readyLoads = 0;
     // As Studio's shadow reload (useShadowPreviewReload.ts): a save or reload during an in-flight load queues the next
     // load until the current srcdoc settles, so overlapping navigations cannot deliver a stale load event.
     const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
@@ -177,6 +179,7 @@ export async function openStudio(
         data.type !== "ready"
       )
         return;
+      if (w.__readyLoads < w.__loads) w.__readyLoads++;
       const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
       const timeSeconds = studio.usePlayerStore.getState().currentTime;
       iframe.contentWindow!.postMessage(
@@ -313,10 +316,21 @@ async function sendSave<Saved, Save extends string>(
   });
 }
 
-/** Waits until a reload in flight has shown the newest saved file. */
-export async function loaded(studioPage: Page, frame: Frame) {
-  await studioPage.waitForFunction(() => !(window as unknown as { __loading: boolean }).__loading);
-  await ready(frame);
+async function loadedAt(studioPage: Page): Promise<number> {
+  const handle = await studioPage.waitForFunction(() => {
+    const w = window as unknown as {
+      __loading: boolean;
+      __loads: number;
+      __readyLoads: number;
+    };
+    return !w.__loading && w.__readyLoads === w.__loads ? w.__loads + 1 : 0;
+  });
+  return (await handle.jsonValue()) - 1;
+}
+
+/** Waits until a reload in flight has shown the newest saved file and its runtime announced ready. */
+export async function loaded(studioPage: Page, _frame?: Frame) {
+  await loadedAt(studioPage);
 }
 
 export const passDeadlines = (studioPage: Page, all: boolean) =>
@@ -330,13 +344,30 @@ export const passDeadlines = (studioPage: Page, all: boolean) =>
  * Answers everything still pending, new recoveries included, until nothing is left and the frame is loaded; then
  * every deadline still pending passes, and it drains again.
  */
-export async function drain(studioPage: Page, frame: Frame, random: () => number) {
+export async function drain(studioPage: Page, _frame: Frame, random: () => number) {
   await studioPage.evaluate(() => {
     (window as unknown as { __swallow: Set<string> }).__swallow = new Set();
   });
   for (let quiet = 0; quiet < 3; ) {
-    await loaded(studioPage, frame);
-    await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+    const loads = await loadedAt(studioPage);
+    const stable = await studioPage.evaluate(
+      (seen) =>
+        new Promise<boolean>((done) =>
+          requestAnimationFrame(() => {
+            const w = window as unknown as {
+              __loading: boolean;
+              __loads: number;
+              __readyLoads: number;
+            };
+            done(!w.__loading && w.__loads === seen && w.__readyLoads === seen);
+          }),
+        ),
+      loads,
+    );
+    if (!stable) {
+      quiet = 0;
+      continue;
+    }
     const left = await pending(studioPage);
     if (left.length === 0 && quiet === 2 && (await passDeadlines(studioPage, true)) > 0) quiet = 0;
     else if (left.length === 0) quiet++;

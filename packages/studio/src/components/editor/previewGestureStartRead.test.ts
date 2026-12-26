@@ -20,10 +20,12 @@ import {
   askShownGestureStarts,
   measureLiveGrow,
   measurePreviewGestureStart,
+  previewSettled,
   UNANSWERED,
   unansweredMoveReason,
   type PreviewGestureStart,
 } from "./previewGestureStartRead";
+import { isPreviewChanging, whileScriptWrites } from "../../player/previewReloading";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import { standInFor } from "./previewSelection";
 import { collectSnapContext } from "./snapTargetCollection";
@@ -392,4 +394,28 @@ describe("a resize in a preview Studio cannot script", () => {
     // The frame measures 120 x 60, so 240 x 120 is a scale of 2; the 200 px fallback gave 1.2.
     expect(scales).toMatch(/"scale":2\b/);
   });
+});
+
+it("a key press that gave up on one change still waits for one made right after", async () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "setTimeout", "performance"] });
+  let [landStuck, landNext] = [() => {}, () => {}];
+  const stuck = whileScriptWrites(() => new Promise<void>((resolve) => (landStuck = resolve)));
+  try {
+    let settled = false;
+    const waiting = previewSettled(() => isPreviewChanging()).then(() => (settled = true));
+    while (isPreviewChanging()) await vi.advanceTimersByTimeAsync(1);
+    const next = whileScriptWrites(() => new Promise<void>((resolve) => (landNext = resolve)));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(isPreviewChanging()).toBe(true);
+    expect(settled).toBe(false);
+    landNext();
+    await next;
+    await vi.advanceTimersByTimeAsync(100);
+    await waiting;
+    expect(settled).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    landStuck();
+    await stuck;
+  }
 });

@@ -29,17 +29,19 @@ import {
   buildChunkSlices,
   CHUNK_EXCEEDS_WORKER_TIMEOUT,
   ChunkExceedsWorkerTimeoutError,
-  DEFAULT_CHUNK_SIZE,
   DEFAULT_MAX_PARALLEL_CHUNKS,
   chunkSizingUsesFrameCost,
   estimateChunkSeconds,
-  MIN_CHUNK_SIZE,
   plan,
   resolveDistributedEngineConfig,
   resolveChunkPlan,
   planNeedsFrameCostMeasurement,
   resolveMaxParallelChunks,
 } from "./plan.js";
+import {
+  DEFAULT_CHUNK_SIZE,
+  resolveChunkPlan as resolvePublicChunkPlan,
+} from "../../distributed.js";
 import { buildSyntheticRenderJob } from "./shared.js";
 import { FIXTURE_HTML, makePlanProject } from "./__test_utils__/planProject.js";
 
@@ -261,8 +263,8 @@ describe("resolveMaxParallelChunks", () => {
     const worker = { workerTimeoutSeconds: LAMBDA_LIMIT, workerConcurrency: 200 };
     const args = [THIRTY_MIN_30FPS, MP_1080P] as const;
     expect(resolveMaxParallelChunks({ ...worker, maxParallelChunks: 4 }, ...args)).toBe(4);
-    expect(resolveMaxParallelChunks({}, ...args)).toBe(DEFAULT_MAX_PARALLEL_CHUNKS);
-    expect(resolveMaxParallelChunks({ chunkSize: 240 }, ...args)).toBe(DEFAULT_MAX_PARALLEL_CHUNKS);
+    expect(resolveMaxParallelChunks({}, ...args)).toBe(16);
+    expect(resolveMaxParallelChunks({ chunkSize: 240 }, ...args)).toBe(16);
   });
 
   it("caps pinned chunking at one wave across the worker concurrency", () => {
@@ -298,6 +300,38 @@ describe("resolveMaxParallelChunks", () => {
     expect(resolveMaxParallelChunks(worker, frames, mp, log, 0.07)).toBe(
       resolveMaxParallelChunks(worker, frames, mp, log),
     );
+  });
+
+  // A 240-frame part with twelve 4K HDR clips took 58.3 s on 6 CPUs; a worker may be half again as slow.
+  it("gives a film of twelve HDR clips parts that fit the limit", () => {
+    const worker = { workerTimeoutSeconds: LAMBDA_LIMIT, workerConcurrency: 8 };
+    const { log } = recordingLog();
+    const partSeconds = (toneMapped: number) => {
+      const count = resolveMaxParallelChunks(
+        worker,
+        THIRTY_MIN_30FPS,
+        MP_1080P,
+        log,
+        undefined,
+        toneMapped,
+      );
+      return resolveChunkPlan(THIRTY_MIN_30FPS, undefined, count).effectiveChunkSize * 0.243 * 1.5;
+    };
+    expect(partSeconds(0)).toBeGreaterThan(LAMBDA_LIMIT);
+    expect(partSeconds(12 * 4 * MP_1080P)).toBeLessThan(LAMBDA_LIMIT * 0.75);
+  });
+
+  it("never refuses a film for its HDR clips, only for its length and size", () => {
+    const worker = { workerTimeoutSeconds: LAMBDA_LIMIT, workerConcurrency: 1000 };
+    const { log } = recordingLog();
+    const framesPerPart = Math.floor((LAMBDA_LIMIT * 0.75 - 60) / (0.11 * MP_1080P));
+    const longest = 256 * framesPerPart;
+    const partsFor = (frames: number, toneMapped: number) =>
+      resolveMaxParallelChunks(worker, frames, MP_1080P, log, undefined, toneMapped);
+    for (const toneMapped of [0, 4 * MP_1080P, 12 * 4 * MP_1080P, 1e6]) {
+      expect(partsFor(longest, toneMapped)).toBe(256);
+      expect(() => partsFor(longest + 1, toneMapped)).toThrow(ChunkExceedsWorkerTimeoutError);
+    }
   });
 
   it("measures frame cost only for graded media and only when sizing uses it", () => {
@@ -427,7 +461,7 @@ describe("resolveChunkPlan", () => {
     // chunkSize at 10, producing ceil(50/10) = 5 chunks instead.
     const result = resolveChunkPlan(50, undefined, 16);
     expect(result.chunkCount).toBe(5);
-    expect(result.effectiveChunkSize).toBe(MIN_CHUNK_SIZE);
+    expect(result.effectiveChunkSize).toBe(10);
   });
 
   it("tightens chunkCount so an explicit small chunkSize leaves no empty trailing slice", () => {
@@ -610,10 +644,10 @@ describe("buildChunkSlices", () => {
 });
 
 describe("plan() defaults", () => {
-  it("exports the documented chunking defaults", () => {
-    expect(DEFAULT_CHUNK_SIZE).toBe(240);
-    expect(DEFAULT_MAX_PARALLEL_CHUNKS).toBe(16);
-    expect(MIN_CHUNK_SIZE).toBe(10);
+  it("plans 240-frame chunks with the fixed-size preset the package exports", () => {
+    const { chunkCount, effectiveChunkSize } = resolvePublicChunkPlan(720, DEFAULT_CHUNK_SIZE, 16);
+    expect(effectiveChunkSize).toBe(240);
+    expect(chunkCount).toBe(3);
   });
 
   it("sizes chunks from the worker inputs the adapter passes", async () => {
@@ -661,12 +695,12 @@ describe("plan() defaults", () => {
   }, 30_000);
 
   it("rejects at plan time when no chunk can finish inside the worker limit", async () => {
-    await expect(
-      plan(
-        projectDir,
-        { fps: 30, width: 320, height: 240, format: "mp4", workerTimeoutSeconds: 30 },
-        join(runRoot, "plan-too-slow"),
-      ),
-    ).rejects.toBeInstanceOf(ChunkExceedsWorkerTimeoutError);
+    // Catch explicitly: Bun's expect(promise).rejects stalls Puppeteer's PipeTransport CDP calls.
+    const error = await plan(
+      projectDir,
+      { fps: 30, width: 320, height: 240, format: "mp4", workerTimeoutSeconds: 30 },
+      join(runRoot, "plan-too-slow"),
+    ).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ChunkExceedsWorkerTimeoutError);
   }, 30_000);
 });

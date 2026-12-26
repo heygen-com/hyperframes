@@ -14,7 +14,7 @@
  * resize for raster. They answer "does this drawing carry its own backdrop", nothing more.
  */
 
-import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { DOMParser } from "@hyperframes/parsers/linkedom";
 import { loadSharp } from "../utils/optionalPackages.js";
 
 /** What a downloaded icon is, as a drawing. `unknown` when the format cannot be inspected. */
@@ -88,7 +88,7 @@ const FULL_BLEED_RATIO = 0.95;
  * while Chrome draws it correctly. Markup is the only reliable signal available offline.
  */
 export function classifySvgIcon(source: string): IconVerdict {
-  const { document } = parseHTML(`<!doctype html><body>${source}</body>`);
+  const document = new DOMParser().parseFromString(source, "image/svg+xml");
   const svg = document.querySelector("svg");
   if (!svg) return { shape: "unknown", reason: "no <svg> root found" };
 

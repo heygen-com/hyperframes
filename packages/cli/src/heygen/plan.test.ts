@@ -68,15 +68,29 @@ describe("readPlan", () => {
       subscription: { plan_name: "pro", status: "active" },
       usage: { remaining_units: 25000 },
     });
-    expect(await readPlan()).toEqual({ plan: "pro", credits: 25000 });
+    expect(await readPlan()).toEqual({ plan: "pro", credits: 25000, canBuyAddons: false });
     expect(asked.at(-1)).toBe("https://api2.example.test/v1/payment/hyperframes/subscription");
     answer({ subscription: null, usage: { remaining_units: 0 } });
-    expect(await readPlan()).toEqual({ plan: "none", credits: 0 });
+    expect(await readPlan()).toEqual({ plan: "none", credits: 0, canBuyAddons: false });
     answer({
       subscription: { plan_name: "pro", status: "incomplete" },
       usage: { remaining_units: 0 },
     });
     expect((await readPlan())?.plan).toBe("none");
+  });
+
+  // The server sells add-ons only on an active, non-internal plan; a canceled or past_due row still names a plan.
+  it.each([
+    ["active", true, true],
+    ["canceled", false, false],
+    ["past_due", false, false],
+  ])("can buy add-ons on a %s plan only when the server says so", async (status, sells, can) => {
+    answer({
+      subscription: { plan_name: "pro", status },
+      usage: { remaining_units: 100 },
+      can_buy_addons: sells,
+    });
+    expect(await readPlan()).toEqual({ plan: "pro", credits: 100, canBuyAddons: can });
   });
 });
 

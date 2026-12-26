@@ -618,6 +618,71 @@ describe("getRenderProgress", () => {
       ]);
       expect(sfn.calls).toHaveLength(5);
     });
+
+    it("prices a billed chunk that then fails the record version check", async () => {
+      const sfn = new FakeSFN();
+      sfn.historyPages = [parentUntilMapRun(3600)];
+      sfn.mapRunCounts[mapRunArn] = { total: 2, succeeded: 1, failed: 1 };
+      sfn.mapRunChildren[mapRunArn] = {
+        "child-0": {
+          status: "FAILED",
+          history: [
+            stateEntered("RenderChunkV2"),
+            taskScheduled(),
+            taskSucceeded({ FramesEncoded: 16, DurationMs: 5_000 }),
+            {
+              type: "ChoiceStateEntered",
+              id: 1,
+              timestamp: new Date(),
+              stateEnteredEventDetails: { name: "ChunkRecordCurrent" },
+            } as HistoryEvent,
+            {
+              type: "FailStateEntered",
+              id: 1,
+              timestamp: new Date(),
+              stateEnteredEventDetails: { name: "ChunkWorkerOutdated" },
+            } as HistoryEvent,
+            {
+              type: "ExecutionFailed",
+              id: 1,
+              timestamp: new Date(),
+              executionFailedEventDetails: {
+                error: "VIDEO_WORKER_OUTDATED",
+                cause: "chunk record version is stale",
+              },
+            } as HistoryEvent,
+          ],
+        },
+      };
+      const p = await getRenderProgress({
+        executionArn: "arn:x",
+        videoArchitecture: "arm64",
+        sfn: sfn as unknown as SFNClient,
+      });
+      expect(p.errors).toEqual([
+        {
+          state: "<execution>",
+          error: "VIDEO_WORKER_OUTDATED",
+          cause: "chunk record version is stale",
+        },
+      ]);
+      expect(p.framesRendered).toBe(1800);
+      expect(p.lambdasInvoked).toBe(3);
+      const onArm = (billedDurationMs: number) => ({
+        billedDurationMs,
+        memorySizeMb: 10240,
+        estimated: false,
+        architecture: "arm64" as const,
+      });
+      expect(p.costs.breakdown.lambdaUsd).toBe(
+        computeRenderCost([onArm(1000), onArm(5_000)], 0).breakdown.lambdaUsd,
+      );
+      // Plan + Map entries, one estimated entry per started chunk, then the
+      // failed child's Choice and Fail entries past its first entry.
+      expect(p.costs.breakdown.stepFunctionsUsd).toBe(
+        computeRenderCost([], 6).breakdown.stepFunctionsUsd,
+      );
+    });
   });
 
   it("backs off on ThrottlingException and still returns progress", async () => {

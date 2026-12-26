@@ -37,6 +37,15 @@ describe("createRenderPlan", () => {
     expect(Object.isFrozen(plan.environment)).toBe(true);
   });
 
+  it.each([{ docker: true }, { variables: "-" }, { "variables-file": "-" }])(
+    "rejects --background with %j",
+    (flag) => {
+      const args = { dir: projectDir, background: true };
+      expect(createRenderPlan(args).project.dir).toBe(projectDir);
+      expect(() => createRenderPlan({ ...args, ...flag })).toThrow(CliUsageError);
+    },
+  );
+
   it("reads variables from --variables-file and from a path given to --variables", async () => {
     const { resolveVariablesArg } = await import("../../utils/variables.js");
     const file = join(projectDir, "vars.json");

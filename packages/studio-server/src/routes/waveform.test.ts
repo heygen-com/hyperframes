@@ -14,7 +14,11 @@ vi.mock("../helpers/waveform.js", async (importOriginal) => ({
 }));
 
 const dirs: string[] = [];
-afterEach(() => {
+const cacheWrites: Promise<void>[] = [];
+const cacheOptions = { track: (done: Promise<void>) => void cacheWrites.push(done) };
+afterEach(async () => {
+  // The route writes the cache after it answers; removing the folder first races that write.
+  await Promise.all(cacheWrites.splice(0));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   // One test holds the decode open; each test starts with one that answers at once and has no calls.
   vi.mocked(decodeAudioPeaks)
@@ -29,7 +33,7 @@ describe("GET /projects/:id/waveform/*", () => {
     mkdirSync(join(dir, "media"));
     writeFileSync(join(dir, "media", "bed.wav"), "audio");
     const app = new Hono();
-    registerWaveformRoutes(app, stubAdapter(dir));
+    registerWaveformRoutes(app, stubAdapter(dir), cacheOptions);
 
     for (const spelling of ["media/bed.wav", "media//bed.wav", "media/bed.wav/"]) {
       const res = await app.request(`http://localhost/projects/p/waveform/${spelling}`);
@@ -43,7 +47,7 @@ describe("GET /projects/:id/waveform/*", () => {
     dirs.push(dir);
     writeFileSync(join(dir, "bed.wav"), "audio");
     const app = new Hono();
-    registerWaveformRoutes(app, stubAdapter(dir));
+    registerWaveformRoutes(app, stubAdapter(dir), cacheOptions);
     let finish: (peaks: number[]) => void = () => {};
     const decode = vi.mocked(decodeAudioPeaks);
     decode.mockClear();
@@ -76,7 +80,7 @@ describe("GET /projects/:id/waveform/*", () => {
       symlinkSync(outside, entry);
       vi.mocked(decodeAudioPeaks).mockImplementation(async () => [0.4]);
       const app = new Hono();
-      registerWaveformRoutes(app, stubAdapter(dir));
+      registerWaveformRoutes(app, stubAdapter(dir), cacheOptions);
 
       const body = await (await app.request("http://localhost/projects/p/waveform/bed.wav")).text();
       expect(body).not.toContain("secret-token");
@@ -92,7 +96,7 @@ describe("GET /projects/:id/waveform/*", () => {
       symlinkSync(linkedFolder, join(dir, ".waveform-cache"));
       vi.mocked(decodeAudioPeaks).mockImplementation(async () => [0.4]);
       const app = new Hono();
-      registerWaveformRoutes(app, stubAdapter(dir));
+      registerWaveformRoutes(app, stubAdapter(dir), cacheOptions);
 
       const res = await app.request("http://localhost/projects/p/waveform/bed.wav");
       expect(await res.json()).toEqual({ peaks: [0.4] });
@@ -103,7 +107,7 @@ describe("GET /projects/:id/waveform/*", () => {
       writeFileSync(entry, JSON.stringify({ token: "secret-token" }));
       vi.mocked(decodeAudioPeaks).mockImplementation(async () => [0.4]);
       const app = new Hono();
-      registerWaveformRoutes(app, stubAdapter(dir));
+      registerWaveformRoutes(app, stubAdapter(dir), cacheOptions);
 
       const res = await app.request("http://localhost/projects/p/waveform/bed.wav");
       expect(await res.json()).toEqual({ peaks: [0.4] });
@@ -116,7 +120,7 @@ describe("GET /projects/:id/waveform/*", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-waveform-private-"));
     dirs.push(dir);
     const app = new Hono();
-    registerWaveformRoutes(app, stubAdapter(dir));
+    registerWaveformRoutes(app, stubAdapter(dir), cacheOptions);
     const missing = await app.request("http://localhost/projects/p/waveform/nothing.wav");
     const missingBody = await missing.json();
     for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {

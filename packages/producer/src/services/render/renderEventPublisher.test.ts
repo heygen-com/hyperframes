@@ -12,6 +12,10 @@ import { extractSafeRenderErrorCode } from "../safeRenderErrorCode.js";
 import { updateJobStatus } from "./shared.js";
 import { OrderedRenderEventPublisher, publishRenderFailure } from "./renderEventPublisher.js";
 
+const SIGNED_IMAGE =
+  "https://cdn.example.com/media/a.png?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+const SIGNED_PATTERN = /Signature=SIGVALUE|Key-Pair-Id=K|Expires=1767/;
+
 describe("OrderedRenderEventPublisher", () => {
   it("delivers immutable snapshots in order and waits for async sinks", async () => {
     const delivered: Array<{ progress: number; message: string }> = [];
@@ -67,6 +71,37 @@ describe("OrderedRenderEventPublisher", () => {
 
     expect(deliveredReasons).toEqual([["ffmpeg_timeout"]]);
     expect(job.warnings[0]?.details?.failureReasons).toEqual(["ffmpeg_timeout", "source_mutation"]);
+  });
+
+  it("hands the sink warnings without URL queries and keeps the job's own sources", async () => {
+    const delivered: string[] = [];
+    const publisher = new OrderedRenderEventPublisher(
+      async (snapshot) => {
+        delivered.push(JSON.stringify(snapshot.warnings));
+      },
+      { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+    );
+    const job = createRenderJob({ fps: 30, quality: "high" });
+    job.warnings.push({
+      code: "media_readiness_timeout",
+      message: `Image did not load: ${SIGNED_IMAGE}`,
+      stage: "capture-readiness",
+      details: { mediaType: "image", sources: [SIGNED_IMAGE], timeoutMs: 45000 },
+    });
+
+    publisher.publish(job, "warning");
+    await publisher.flush();
+
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain("https://cdn.example.com/media/a.png?…");
+    expect(delivered[0]).not.toMatch(SIGNED_PATTERN);
+    expect(JSON.parse(delivered[0]!)[0].details).toEqual({
+      mediaType: "image",
+      sources: ["https://cdn.example.com/media/a.png?…"],
+      timeoutMs: 45000,
+    });
+    expect(job.warnings[0]?.details?.sources).toEqual([SIGNED_IMAGE]);
+    expect(job.warnings[0]?.message).toBe(`Image did not load: ${SIGNED_IMAGE}`);
   });
 
   it("contains sink rejection and still delivers the terminal event", async () => {
@@ -156,6 +191,34 @@ describe("RenderQualityError", () => {
 
     expect(error.message).toContain("https://cdn.example.com/track.wav?…");
     expect(error.message).not.toContain("secret");
+  });
+
+  it("carries warnings without URL queries and leaves the job's warnings as found", () => {
+    const warnings = [
+      {
+        code: "media_load_failed" as const,
+        message: `Image failed: ${SIGNED_IMAGE}`,
+        stage: "capture-readiness" as const,
+        details: { mediaType: "image" as const, sources: [SIGNED_IMAGE], retryable: false },
+      },
+    ];
+
+    const error = new RenderQualityError(warnings);
+
+    expect(error.warnings).toEqual([
+      {
+        code: "media_load_failed",
+        message: "Image failed: https://cdn.example.com/media/a.png?…",
+        stage: "capture-readiness",
+        details: {
+          mediaType: "image",
+          sources: ["https://cdn.example.com/media/a.png?…"],
+          retryable: false,
+        },
+      },
+    ]);
+    expect(error.code).toBe("RENDER_BLOCKED");
+    expect(warnings[0]?.details.sources).toEqual([SIGNED_IMAGE]);
   });
 
   it("carries a fixed code when a composition script failed, whatever else was warned", () => {

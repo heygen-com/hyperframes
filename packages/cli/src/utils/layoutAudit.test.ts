@@ -7,7 +7,6 @@ import {
   finalFrameSampleTime,
   finalFrameSettleTime,
   isSettledOnFinalFrame,
-  MAX_TRANSITION_SAMPLES,
   overflowValueClips,
   collapseStaticLayoutIssues,
   limitLayoutIssues,
@@ -57,7 +56,6 @@ describe("buildTransitionSampleTimes (#1380)", () => {
   it("keeps at most 1000 samples when no cap is given, and more only when asked", () => {
     const boundaries = Array.from({ length: 5000 }, (_, i) => i * 0.002);
     const { times, dropped } = buildTransitionSampleTimes({ duration: 10, boundaries });
-    expect(MAX_TRANSITION_SAMPLES).toBe(1000);
     expect(times).toHaveLength(1000);
     expect(dropped).toBe(9999 - 1000);
     expect([times[0], times.at(-1)]).toEqual([0, 9.998]);

@@ -1,3 +1,5 @@
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
+import { readOnlyRoute } from "../helpers/readOnlyRoute.js";
 import { existsSync } from "node:fs";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
@@ -83,6 +85,7 @@ async function servedAudioFile(
   } catch (error) {
     return { status: 400, error: error instanceof Error ? error.message : String(error) };
   }
+  file = await fileInAnyUnicodeFormOff(projectDir, file);
   if (!(await servesProjectMedia(adapter, projectDir, file)) || !existsSync(file))
     return { status: 404, error: "file not found" };
   return { file };
@@ -98,7 +101,7 @@ export function registerLoudnessRoutes(
   adapter: StudioApiAdapter,
   measure: MeasureLoudness = defaultMeasure,
 ): void {
-  api.post("/projects/:id/loudness/normalize", async (c) => {
+  readOnlyRoute(api, "post", "/projects/:id/loudness/normalize", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
     const body: unknown = await c.req.json().catch(() => null);
