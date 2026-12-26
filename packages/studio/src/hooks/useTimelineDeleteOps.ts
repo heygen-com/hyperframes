@@ -1,3 +1,4 @@
+import { pendingDeleteRipple } from "./pendingDeleteRipple";
 import { buildProjectApiPath } from "../utils/projectRouting";
 // Timeline clip deletion: the marquee/multi path and the single-clip wrapper
 // the context menu uses. Extracted verbatim from useTimelineEditing.ts to keep
@@ -73,11 +74,6 @@ function undoRippleShift(changes: TimelineGroupMoveChange[] | null, restore: Tim
     return by ? { ...te, start: te.start + by } : te;
   });
   setElements([...unshifted, ...restore]);
-}
-
-/** The clip had already left the file, so it left no gap to close. */
-function refuseWithoutDelete(tookOut: boolean): void {
-  if (!tookOut) throw new Error("Nothing was deleted");
 }
 
 interface UseTimelineDeleteOpsOptions {
@@ -250,6 +246,7 @@ export function useTimelineDeleteOps({
                 changed?: boolean;
                 content?: string;
               };
+              // A mixed selection still reports only whether any target changed.
               if (removeData.changed === false) return null;
               const removedContent =
                 typeof removeData.content === "string" ? removeData.content : originalContent;
@@ -268,13 +265,11 @@ export function useTimelineDeleteOps({
             },
           }),
         );
-        const gapLeft = deleted.then(refuseWithoutDelete);
-        void gapLeft.catch(() => undefined);
         // One call queues both, so no later edit can land between the delete and its shift.
         const shifted =
           rippleChanges &&
           handleTimelineGroupMove(rippleChanges, {
-            beforeTiming: gapLeft,
+            afterDelete: deleted,
             ifEarlierRefused: refuseWithEarlier,
             coalesceKey: step.coalesceKey,
             // Coalescing keeps the LAST entry's label; without this the undo
@@ -285,10 +280,14 @@ export function useTimelineDeleteOps({
             // the generic one would tell the user about one action twice.
             suppressFailureToast: true,
           });
+        const settleRipple = rippleChanges && pendingDeleteRipple(editQueueRef, rippleChanges);
         let tookOut: boolean;
+        let remaining = rippleChanges;
         try {
           tookOut = await deleted;
+          remaining = settleRipple?.(tookOut) ?? rippleChanges;
         } catch (error) {
+          settleRipple?.(true);
           void shifted?.catch(() => undefined);
           whileShown(editQueueRef, () => {
             rollbackDuration();
@@ -299,8 +298,11 @@ export function useTimelineDeleteOps({
         }
         let rippleFailed = false;
         if (!tookOut) {
-          void shifted?.catch(() => undefined);
-          whileShown(editQueueRef, () => undoRippleShift(rippleChanges, []));
+          whileShown(editQueueRef, () => {
+            rollbackDuration();
+            undoRippleShift(remaining, []);
+          });
+          await shifted;
         } else if (shifted) {
           try {
             await shifted;

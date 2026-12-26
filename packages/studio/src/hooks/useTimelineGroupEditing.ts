@@ -1,5 +1,6 @@
 // fallow-ignore-file code-duplication
 // Move/resize operation families remain parallel until SDK graduation.
+import { queuedTiming } from "./pendingDeleteRipple";
 import { useCallback, type MutableRefObject, type RefObject, useMemo } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import type { TimelineElement } from "../player";
@@ -66,6 +67,7 @@ export interface TimelineGroupResizeChange {
 
 export interface TimelineGroupCommitOptions {
   beforeTiming?: Promise<void>;
+  afterDelete?: Promise<boolean>;
   /** Runs before writing when an edit queued earlier was refused; throwing refuses this one. */
   ifEarlierRefused?: (error: unknown) => void;
   coalesceKey?: string;
@@ -73,6 +75,11 @@ export interface TimelineGroupCommitOptions {
   label?: string;
   // For a caller that toasts its own, more specific failure.
   suppressFailureToast?: boolean;
+}
+
+// A follow-up shift closes a gap relative to the earlier edit. A drag sets a destination.
+function moveKind(options?: TimelineGroupCommitOptions) {
+  return options?.beforeTiming || options?.afterDelete ? "relative" : "move";
 }
 
 interface UseTimelineGroupEditingOptions {
@@ -297,8 +304,11 @@ export function useTimelineGroupEditing({
       };
       const { coalesceKey } = step;
       const label = options?.label ?? "Move timeline clips";
+      const timing = queuedTiming(editQueueRef, changes, moveKind(options));
       return enqueueGroupOperation(label, options?.ifEarlierRefused, async (projectId) => {
+        if (options?.afterDelete && !(await options.afterDelete)) return;
         await options?.beforeTiming;
+        changes = timing();
         const sdk = await trySdkBatchPersist({
           projectId,
           changes,
@@ -423,8 +433,10 @@ export function useTimelineGroupEditing({
       };
       const { coalesceKey } = step;
       const derivedStarts = refuseWithEarlier;
+      const timing = queuedTiming(editQueueRef, changes);
       return enqueueGroupOperation("Resize timeline clips", derivedStarts, async (projectId) => {
         await options?.beforeTiming;
+        changes = timing();
         const sdk = await trySdkBatchPersist({
           projectId,
           changes,

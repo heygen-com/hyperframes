@@ -1,3 +1,4 @@
+import { followsDeleteRipple } from "./pendingDeleteRipple";
 import { useCallback } from "react";
 import { usePlayerStore, type TimelineElement } from "../player";
 import { batchElementUpdates } from "../player/store/batchElementUpdates";
@@ -53,7 +54,11 @@ export function useTimelineTrimRipple({
     ): Promise<void> => {
       const { elements, rippleEditEnabled } = usePlayerStore.getState();
       const ripple = resolveMainTrackTrimRipple(elements, trims, rippleEditEnabled);
-      if (!ripple) return persistTrimAlone();
+      if (!ripple) {
+        if (followsDeleteRipple(editQueueRef, trims))
+          return handleTimelineGroupResize(trims, given);
+        return persistTrimAlone();
+      }
       const { coalesceKey } = timingGestureStep("timeline-resize", given);
       const undoRipple = () => {
         if (isClosed(editQueueRef)) return;
