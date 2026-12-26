@@ -7,6 +7,7 @@ import {
   type VideoEncoderSettings,
   isPageBusyOnly,
   isPageScriptBusyError,
+  shownFile,
 } from "@hyperframes/engine";
 // fallow-ignore-file unused-type circular-dependency code-duplication complexity
 /**
@@ -208,7 +209,7 @@ import {
   buildArtifactExpectation,
   commitArtifactTransaction,
 } from "./render/artifactTransaction.js";
-import { createRenderWorkDir } from "./render/renderDirOwner.js";
+import { createRenderWorkDir, ensureFolder } from "./render/renderDirOwner.js";
 import {
   capturePathForPlanKind,
   createCapturePlan,
@@ -254,7 +255,7 @@ import {
   type SegmentModes,
 } from "./render/segmentManifest.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
-import { formatCaptureFrameName } from "../utils/paths.js";
+import { formatCaptureFrameName, withProjectFile } from "../utils/paths.js";
 import { findRenderHdrAutoPromotionTrigger, resolveEffectiveHdrMode } from "./render/hdrMode.js";
 import {
   buildRenderPerfSummary,
@@ -339,7 +340,11 @@ import {
   runEncodeStage,
   type VideoEncodeInput,
 } from "./render/stages/encodeStage.js";
-import { recordLimiterAttenuation, runAssembleStage } from "./render/stages/assembleStage.js";
+import {
+  recordLimiterAttenuation,
+  runAssembleStage,
+  type UnjoinedVideo,
+} from "./render/stages/assembleStage.js";
 import { shouldUseLayeredComposite } from "./hdrCompositor.js";
 import { resolveCaptureSurface } from "./render/captureImageFormat.js";
 import { assertMotionBlurSupported, pageMotionBlurForRoute } from "./render/motionBlurRoute.js";
@@ -915,12 +920,19 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
+// Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
+const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set([
+  "hdr_effect_dropped",
+  "hdr_colour_label_guessed",
+]);
+
 export class RenderQualityError extends Error {
   /** Set only when rendering it again fails the same way: its own script threw, or every warning says so. */
   readonly code?: "COMPOSITION_SCRIPT_FAILED" | "RENDER_BLOCKED";
   readonly warnings: readonly RenderWarning[];
 
-  constructor(warnings: readonly RenderWarning[]) {
+  constructor(all: readonly RenderWarning[]) {
+    const warnings = all.filter((warning) => !ADVISORY_WARNING_CODES.has(warning.code));
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
         warnings
@@ -942,9 +954,6 @@ export class RenderQualityError extends Error {
 }
 
 const MIN_CPUS_TO_CAPTURE_DURING_MIX = 4;
-
-// Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
-const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set(["hdr_effect_dropped"]);
 
 export function applyRenderWarningPolicy(
   job: RenderJob,
@@ -3405,7 +3414,7 @@ async function renderJob(
   validateChromaSubsamplingConfig(job.config);
   const debugDir = resolveRenderDebugDir();
   const outputDir = dirname(outputPath);
-  if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
+  ensureFolder(outputDir);
   const workDir = job.config.debug
     ? join(debugDir, job.id)
     : createRenderWorkDir(resolveRenderWorkDirPrefix(outputPath, job.id), outputDir);
@@ -3684,7 +3693,8 @@ async function executeRenderPipeline(input: {
     const entryFile = job.config.entryFile || "index.html";
     const htmlPath = join(projectDir, entryFile);
     if (!existsSync(htmlPath)) {
-      throw new Error(`Entry file not found: ${htmlPath}`);
+      const missing = new Error(`Entry file not found: ${shownFile(htmlPath)}`);
+      throw withProjectFile(missing, projectDir, htmlPath);
     }
     assertNotAborted();
 
@@ -5325,6 +5335,8 @@ async function executeRenderPipeline(input: {
     };
     const videoExt = FORMAT_EXT[outputFormat] ?? ".mp4";
     const videoOnlyPath = join(workDir, `video-only${videoExt}`);
+    let unjoined: UnjoinedVideo | undefined;
+    let dropJoinedSegments: (() => void) | undefined;
     // (nativeHdrIds / hasHdrContent are computed above, ahead of worker
     // resolution, for the DE inversion eligibility check.)
     // Page-side compositing opt-in: when the engine is configured to run the
@@ -5849,6 +5861,7 @@ async function executeRenderPipeline(input: {
                 workDir,
                 framesDir,
                 videoOnlyPath,
+                joinInAssemble: true,
                 job,
                 totalFrames,
                 cfg,
@@ -5976,19 +5989,25 @@ async function executeRenderPipeline(input: {
           perfStages.encodeMs = segmentedRes.encodeMs;
           perfStages.encoderDrainWaitMs = segmentedRes.encoderDrainWaitMs ?? 0;
           videoEncoder = segmentedRes.videoEncoder;
-          log.info(
-            `[Render] Segmented capture complete: ${segmentedRes.segments} segment(s) concatenated.`,
-            {
-              segmentRetries: segmentedRes.segmentRetries,
-              browserRecycles: segmentedRes.browserRecycles,
-            },
-          );
+          log.info(`[Render] Segmented capture complete: ${segmentedRes.segments} segment(s).`, {
+            segmentRetries: segmentedRes.segmentRetries,
+            browserRecycles: segmentedRes.browserRecycles,
+          });
           updateCaptureObservability({ segmentRetries: segmentedRes.segmentRetries });
-          // Only after a successful capture: a failure leaves the directory
+          // Only once the segments are in one file: a failure leaves the directory
           // in place, because that is exactly what --resume reads next time.
-          if (job.config.keepSegments !== true) {
-            removeIntermediate(segmentDir, log);
-          }
+          const dropSegmentDir = () => {
+            if (job.config.keepSegments !== true) removeIntermediate(segmentDir, log);
+          };
+          const parts = segmentedRes.unjoined;
+          unjoined = parts && {
+            ...parts,
+            join: async () => {
+              await parts.join();
+              dropSegmentDir();
+            },
+          };
+          dropJoinedSegments = dropSegmentDir;
         } else {
           // Only the first segment's encoder can fail to spawn this way, so
           // nothing was captured: drop to the plain streaming plan and let
@@ -6512,6 +6531,7 @@ async function executeRenderPipeline(input: {
             return await runAssembleStage({
               job,
               videoOnlyPath,
+              unjoined,
               audioOutputPath,
               audioPeakVerified,
               audioPcmPath: deliverySourcePath,
@@ -6541,6 +6561,7 @@ async function executeRenderPipeline(input: {
         },
       );
       perfStages.assembleMs = assembleRes.assembleMs;
+      dropJoinedSegments?.();
     } else {
       observability.checkpoint("assemble", `skipped for ${outputFormat}`);
     }
@@ -6566,10 +6587,14 @@ async function executeRenderPipeline(input: {
         capturePath: captureObservability.capturePath,
       });
     }
-    await commitArtifactTransaction(artifactTransaction, () => {
-      assertRenderActive?.();
-      assertNotAborted();
-    });
+    await commitArtifactTransaction(
+      artifactTransaction,
+      () => {
+        assertRenderActive?.();
+        assertNotAborted();
+      },
+      executionSignal,
+    );
 
     const totalElapsed = Date.now() - pipelineStart;
 

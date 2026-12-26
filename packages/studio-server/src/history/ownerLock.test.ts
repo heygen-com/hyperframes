@@ -210,7 +210,8 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     const home = newHome();
     const lock = join(home, "owner.pid");
     writeFileSync(lock, "");
-    await expect(takeHistoryOwnership(home, 150)).rejects.toThrow(HistoryBusyError);
+    staysYoung(lock);
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
     expect(existsSync(lock)).toBe(true);
   });
 
@@ -218,7 +219,8 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     const home = newHome();
     writeFileSync(join(home, "owner.pid"), "2147483646");
     writeFileSync(join(home, "owner.pid.evict"), "");
-    await expect(takeHistoryOwnership(home, 150)).rejects.toThrow(HistoryBusyError);
+    staysYoung(join(home, "owner.pid.evict"));
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
     expect(existsSync(join(home, "owner.pid.evict"))).toBe(true);
   });
 
@@ -233,6 +235,13 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
     await release();
   });
 });
+
+/** The clock stands 1 s after the empty lock was made, inside the 2 s it counts as just taken for. */
+function staysYoung(lock: string): void {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.setSystemTime(lstatSync(lock).mtimeMs + 1_000);
+}
 
 describe("takeHistoryOwnership after the evictor of a dead owner died too", () => {
   const dead = ["2147483646", "2147483645"];

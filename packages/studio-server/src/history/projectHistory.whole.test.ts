@@ -590,19 +590,18 @@ describe("claim, whole: what stays true around it", () => {
     },
   );
 
-  it("an undo the full disk cannot note is the person's own once there is room", async () => {
+  it("an undo the full disk cannot note changes nothing, and works once there is room", async () => {
     const { history, historyRoot, write, read } = await project({ "b.html": "B" });
     write("b.html", "B1");
     await history.claim(you, "Text", ["b.html"]);
     logWrites.full.add(historyRoot);
     await expect(history.step("back", you)).rejects.toThrow("The disk is full.");
+    expect(read("b.html")).toBe("B1");
     logWrites.full.delete(historyRoot);
     await history.checkpoint();
-    expect([read("b.html"), history.list().map(({ who }) => who.kind)]).toEqual([
-      "B",
-      ["person", "person"],
-    ]);
-    expect(history.next("back", you)).toBeUndefined();
+    expect(history.list().map(({ label }) => label)).toEqual(["Text"]);
+    expect((await history.step("back", you)).ok).toBe(true);
+    expect(read("b.html")).toBe("B");
   });
 
   it("a clean-up while an edit ends the drop keeps the version the edit was made on", async () => {

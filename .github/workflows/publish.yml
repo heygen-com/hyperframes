@@ -17,6 +17,9 @@ on:
       - "v*-*"
 
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   # Every package a release publishes; the publish job orders uploads by their dependencies. The CLI is packed from
   # @hyperframes/cli and published as the unscoped "hyperframes" package.
   NPM_PACKAGES: >-
@@ -897,16 +900,34 @@ jobs:
           ASSETS="$RUNNER_TEMP/release-bundle/assets"
           for name in hyperframes-lambda-handler.zip hyperframes-lambda-handler.sha256 hyperframes-lambda-video-arm64.oci.tar hyperframes-lambda-video-arm64.sha256; do
             digest="$(sha256sum "$ASSETS/$name" | cut -d' ' -f1)"
-            gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"
-            existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
-            if [ "$(jq length <<< "$existing")" != 0 ]; then
-              jq -e --arg digest "sha256:$digest" 'length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' <<< "$existing" > /dev/null
-            else
+            for attempt in 1 2 3 4; do
+              if ! gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"; then
+                sleep "${UPLOAD_RETRY_SECONDS:-20}"
+                continue
+              fi
+              existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
+              # An upload that broke off leaves a half file, which would refuse the next one.
+              for half in $(jq -r '.[] | select(.state == "starter") | .id' <<< "$existing"); do
+                gh api --method DELETE "repos/$REPO/releases/assets/$half" || echo "Half file $half of $name was not deleted."
+              done
+              existing="$(jq -c '[.[] | select(.state != "starter")]' <<< "$existing")"
+              if [ "$(jq length <<< "$existing")" != 0 ]; then
+                jq -e --arg digest "sha256:$digest" 'length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' <<< "$existing" > /dev/null
+                continue 2
+              fi
+              [ "$attempt" != 4 ] || break
               # Upload by the recorded ID; a replacement release at the tag cannot receive these bytes.
-              gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
-                -H 'Content-Type: application/octet-stream' --input "$ASSETS/$name" > "$RUNNER_TEMP/uploaded-asset.json"
-              jq -e --arg digest "sha256:$digest" '.state == "uploaded" and .digest == $digest' "$RUNNER_TEMP/uploaded-asset.json" > /dev/null
-            fi
+              # All four files together take about a minute, so five minutes for one is a hung upload.
+              if timeout -k 10 "${UPLOAD_LIMIT:-300}" gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
+                -H 'Content-Type: application/octet-stream' --input "$ASSETS/$name" > "$RUNNER_TEMP/uploaded-asset.json" &&
+                jq -e --arg digest "sha256:$digest" '.state == "uploaded" and .digest == $digest' "$RUNNER_TEMP/uploaded-asset.json" > /dev/null; then
+                continue 2
+              fi
+              echo "Upload $attempt of $name did not finish."
+              sleep "${UPLOAD_RETRY_SECONDS:-20}"
+            done
+            echo "::error::$name could not be uploaded in three tries."
+            exit 1
           done
 
       - name: Verify Lambda release before npm publication

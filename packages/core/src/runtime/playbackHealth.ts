@@ -1,3 +1,4 @@
+import { browserReadyState } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import type {
   PlaybackHeldBy,
@@ -73,7 +74,7 @@ export function heldByMedia(el: HTMLMediaElement, nowMs: number): PlaybackHeldBy
     fetchStartedAt.get(el) ?? (el.currentSrc ? resourceFetchStart(el.currentSrc) : undefined);
   return {
     kind: el.tagName === "VIDEO" ? "video" : "audio",
-    readyState: el.readyState,
+    readyState: browserReadyState(el),
     networkState: el.networkState,
     fetchMs: started === undefined ? null : Math.round(nowMs - started),
   };

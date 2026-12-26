@@ -1,4 +1,4 @@
-import { isIOS } from "./runtime/mediaClock.js";
+import { isIOS, browserReadyState, pageReadyState } from "./runtime/mediaClock.js";
 import { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 import { isRuntimeElementVisibleAt } from "./runtime/timeline.js";
 import type { RuntimeTimelineLike } from "./runtime/types.js";
@@ -44,9 +44,10 @@ const NETWORK_IDLE = 1;
 /** iOS loads a clip only to its metadata until the first play, and a seek asked for before that does not land: once
  * loading stops there, only the timeout would end the wait. */
 function isMediaPending(el: HTMLMediaElement): boolean {
-  const stopped = el.paused && el.readyState >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
+  const stopped =
+    el.paused && browserReadyState(el) >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
   if (stopped && isIOS()) return false;
-  return el.seeking || el.readyState < HAVE_FUTURE_DATA;
+  return el.seeking || pageReadyState(el) < HAVE_FUTURE_DATA;
 }
 
 const MEDIA_SETTLE_EVENTS = ["canplay", "seeked", "error"];

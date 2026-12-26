@@ -135,6 +135,7 @@ export function isSeekCompletionBarrierActive(): boolean {
 }
 
 type NeedsCopy = (video: HTMLVideoElement) => boolean;
+export type OffScreenCopies = boolean | "due";
 
 function pendingForTimeline(needsCopy?: NeedsCopy, offScreenServed = false) {
   return [..._pendingCompletions].filter(([, { copy, untilServed }]) =>
@@ -177,11 +178,11 @@ async function settledBy(
 
 /** `videoFrames: false` skips only video-frame holds. Past a caller's `timeoutMs` it throws, naming what is pending. */
 export async function waitForSeekCompletion(
-  options?: { videoFrames?: boolean; timeoutMs?: number; offScreenCopies?: boolean },
+  options?: { videoFrames?: boolean; timeoutMs?: number; offScreenCopies?: OffScreenCopies },
   needsCopy?: NeedsCopy,
 ): Promise<void> {
   const awaited = () =>
-    pendingForTimeline(needsCopy, options?.offScreenCopies === false).filter(
+    pendingForTimeline(needsCopy, (options?.offScreenCopies ?? true) !== true).filter(
       ([, { hold }]) => options?.videoFrames !== false || hold !== "video-frame",
     );
   const timeoutMs = options?.timeoutMs;
