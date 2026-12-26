@@ -1209,10 +1209,68 @@ describe("patchCaptionHtml", () => {
       ]);
     });
 
-    it("tolerates <meta content>, comments and text next to scripts", () => {
-      const html = `<!doctype html><html><head><meta name="viewport" content="width=1920"><!-- <script>const script = [1];</script> --></head><body>text<script>const script = [];</script></body></html>`;
+    it("fills the script in a nested template without changing an identical HTML comment", () => {
+      const backup = "<!-- <script>const script = [];</script> -->";
+      const before = `<meta name="viewport" content="width=1920">\r\n${backup}\r\n<template><template><script>\r\nconst script = `;
+      const after = ";\r\n</script></template></template>";
+      const html = before + "[]" + after;
       const dir = write("captions.html", html);
       expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+      const result = readFileSync(join(dir, "captions.html"), "utf8");
+      expect(result.startsWith(before)).toBe(true);
+      expect(result.endsWith(after)).toBe(true);
+      expect(JSON.parse(result.slice(before.length, -after.length))).toEqual(words);
+    });
+
+    const demo = 'var WORDS = [{ text: "demo", start: 0, end: 1 }];';
+    it.each([`// ${demo}`, `/* ${demo} */`, `const example = '${demo}';`])(
+      "leaves a copy in %s intact and updates the live words",
+      (example) => {
+        const dir = write("caption-x.html", `<script>${example}\n${demo}</script>`);
+        expect(patchCaptionHtml(dir, words).filled).toEqual(["caption-x.html"]);
+        const html = readFileSync(join(dir, "caption-x.html"), "utf8");
+        expect(html.startsWith(`<script>${example}\n`)).toBe(true);
+        const code = html.slice("<script>".length, -"</script>".length);
+        expect(new Script(code + "\nWORDS.map(w => w.text)").runInNewContext()).toEqual([
+          "Hello",
+          "there",
+        ]);
+      },
+    );
+
+    it("skips inert and external scripts before a module", () => {
+      const ignored =
+        '<script type="text/plain">const script = [];</script><script src="app.js">const script = [];</script>';
+      const dir = write(
+        "captions.html",
+        ignored + '<script type="module">const script = [];</script>',
+      );
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+      const result = readFileSync(join(dir, "captions.html"), "utf8");
+      expect(result.startsWith(ignored)).toBe(true);
+      expect(result.slice(ignored.length)).toContain('"Hello"');
+    });
+
+    it("does not report a commented-out list as filled", () => {
+      const html = "<script>// const script = [];\n</script>";
+      const dir = write("caption-x.html", html);
+      const patch = patchCaptionHtml(dir, words);
+      expect(patch.filled).toEqual([]);
+      expect(patch.skipped.map(({ file }) => file)).toEqual(["caption-x.html"]);
+      expect(readFileSync(join(dir, "caption-x.html"), "utf8")).toBe(html);
+    });
+
+    it("raises the declared duration without changing examples or caption text", () => {
+      const dir = write(
+        "caption-x.html",
+        `<script>var DURATION = 5;</script><script>// var DURATION = 8;\n${demo}\nvar DURATION = 8;</script>`,
+      );
+      patchCaptionHtml(dir, [{ text: "var DURATION = 8;", start: 0, end: 12 }]);
+      const result = readFileSync(join(dir, "caption-x.html"), "utf8");
+      expect(result).toContain("<script>var DURATION = 5;</script>");
+      expect(result).toContain("// var DURATION = 8;");
+      expect(result).toContain('"text": "var DURATION = 8;"');
+      expect(result).toContain("\nvar DURATION = 12;</script>");
     });
 
     // fails without it: a parser that skips <template> content stopped filling every shipped example with captions
