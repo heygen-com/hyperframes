@@ -478,7 +478,8 @@ test("a trimmed or sped-up voice is carved where it plays, not where its file sp
     };
     assertSpan(carvedSpan('data-media-start="4" data-duration="2"'), 1, 3);
     assertSpan(carvedSpan('data-media-start="4" data-duration="1"'), 1, 2);
-    assertSpan(carvedSpan('data-media-start="4" data-duration="1" data-playback-rate="2"'), 1, 2);
+    assertSpan(carvedSpan('data-playback-rate="2"'), 3, 4);
+    assertSpan(carvedSpan('data-media-start="4" data-playback-rate="2"'), 1, 2);
   }));
 
 // fails without the fix: main() read the composition with readFileSync, which follows a link at the name.
