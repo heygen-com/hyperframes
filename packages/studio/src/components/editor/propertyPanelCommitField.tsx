@@ -19,7 +19,7 @@ function useIncomingValue(
   useEffect(() => {
     if (focusedRef.current && dirtyRef.current) return;
     const input = inputRef.current;
-    if (input && document.activeElement === input && value !== input.value)
+    if (input && document.activeElement === input)
       caretRef.current = [input.selectionStart, input.selectionEnd];
     setDraft(value);
   }, [dirtyRef, focusedRef, inputRef, setDraft, value]);
