@@ -178,9 +178,14 @@ function disagreements(page: string): string[] {
 }
 
 describe("CSS url scans", () => {
-  it("find every match the regexes they replace find, groups included", () => {
-    expect(pages(20_000).flatMap(disagreements)).toEqual([]);
-  });
+  const samples = pages(20_000);
+  const batchSize = 1_000;
+  it.each(Array.from({ length: samples.length / batchSize }, (_, i) => i * batchSize))(
+    "find every match the regexes they replace find, groups included, from case %i",
+    (start) => {
+      expect(samples.slice(start, start + batchSize).flatMap(disagreements)).toEqual([]);
+    },
+  );
 
   it("find quoted urls with parentheses, the other quote, spaces, escapes and an empty url( )", () => {
     const css = `a{b:url( "x (1).png" )} c{d:url('say "hi"')} e{f:url(\\(g\\))} h{i:url(  )}`;
