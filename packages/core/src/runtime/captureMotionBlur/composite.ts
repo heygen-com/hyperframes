@@ -15,6 +15,7 @@ export interface MoverFrame {
   w: number;
   h: number;
   origin?: [number, number];
+  cropPxPerUnit?: [number, number];
   /** The pose the capture shows (frame time). */
   now: Affine;
   /** Poses across the shutter. */

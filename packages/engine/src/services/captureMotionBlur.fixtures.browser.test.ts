@@ -74,6 +74,47 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
     CASE_TIMEOUT_MS,
   );
 
+  it(
+    "draws an SVG group's child where it was at each moment of the shutter",
+    async (ctx) => {
+      if (!supported) ctx.skip();
+      const size = { width: 320, height: 320 };
+      const f = fixture({
+        ...size,
+        name: "svg-moving-child",
+        cardStyle: "display:none",
+        extra:
+          '<svg width="320" height="320" viewBox="0 0 160 160"><g id="group"><rect id="dot" width="20" height="20" fill="white"/></g></svg>',
+        script:
+          'tl.to("#group",{x:120,duration:0.4,ease:"none"},0.8).to("#dot",{y:120,duration:0.4,ease:"none"},0.8);',
+      });
+      const page = await openFixture(browser, f.html("on", "capture"), 1, size);
+      try {
+        const frame = await captureFrame(page, 1);
+        const report = await page.evaluate(() => (window as BlurWindow).__hfMotionBlur?.report());
+        expect(report).toMatchObject({ tier: "capture", repaintedMovers: 1, failedFrames: 0 });
+        const red = (x: number, y: number) => frame.data[(y * frame.width + x) * 4] ?? 0;
+        // At 1 s the square is at 120..160 on both axes, and it travels 13 px down the diagonal.
+        expect(red(140, 140)).toBe(255);
+        for (const [x, y] of [
+          [130, 117],
+          [117, 130],
+          [150, 162],
+          [162, 150],
+        ] as const)
+          expect.soft(red(x, y), `trail at ${x},${y}`).toBeGreaterThan(35);
+        for (const [x, y] of [
+          [162, 117],
+          [117, 162],
+        ] as const)
+          expect.soft(red(x, y), `beside the path at ${x},${y}`).toBeLessThan(25);
+      } finally {
+        await page.close();
+      }
+    },
+    CASE_TIMEOUT_MS,
+  );
+
   it.each(["filter", "capture"] as const)(
     "blurs a vertical SVG stroke animated by CSS and respects its sibling's opt-out (%s)",
     async (tier, ctx) => {

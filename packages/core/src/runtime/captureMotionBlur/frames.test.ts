@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readMoverFrames, shutterTimes, stillTimes } from "./frames";
 import { type Affine, IDENTITY, createPoseReader, translate } from "./pose";
 
@@ -284,7 +284,11 @@ describe("shutter phase", () => {
 });
 
 /** A card that slides across a 4-read shutter while `change(card, j)` runs at read `j`. */
-function slidingCard(change: (card: HTMLElement, j: number) => void, reads = 4) {
+function slidingCard(
+  change: (card: HTMLElement, j: number) => void,
+  reads = 4,
+  findRepaints = true,
+) {
   const scene = document.createElement("div");
   const card = scene.appendChild(document.createElement("div"));
   const count = card.appendChild(document.createElement("span"));
@@ -296,6 +300,7 @@ function slidingCard(change: (card: HTMLElement, j: number) => void, reads = 4) 
     reader: stubReader(() => translate(IDENTITY, j * 10, 0)),
     seek: () => change(card, j++),
     restore: () => undefined,
+    findRepaints,
     t: 1,
     reads,
     ...shutterTimes(240, null, 30),
@@ -327,6 +332,14 @@ describe("movers whose own pixels change in the shutter", () => {
     };
     expect(slidingCard(setText("1121"))?.repaints).toBe(true);
     expect(slidingCard(setText("11213141"), 8)?.repaints).toBe(true);
+  });
+
+  it("does not look at the paint of a mover unless asked, as the filter tier never uses it", () => {
+    const styles = vi.spyOn(globalThis, "getComputedStyle");
+    const tick = (card: HTMLElement, j: number) => void (card.textContent = String(j));
+    expect(slidingCard(tick, 4, false)?.repaints).toBe(false);
+    expect(styles).not.toHaveBeenCalled();
+    styles.mockRestore();
   });
 
   it("flags opacity tweening on the mover, and a child moving inside it", () => {
