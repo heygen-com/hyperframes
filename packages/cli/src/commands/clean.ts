@@ -1,12 +1,14 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { defineCommand } from "../utils/defineCommand.js";
 import {
   EXTRACT_CACHE_MIN_AGE_MS,
   directorySizeBytes,
   gcExtractionCache,
+  defaultExtractCacheDir,
   resolveExtractCacheDir,
 } from "@hyperframes/engine";
 import {
@@ -18,6 +20,7 @@ import {
   reclaimUncopiedBlobs,
   type ProjectHistoryRecord,
 } from "@hyperframes/studio-server";
+import { CLOUD_ZIP_DIR } from "../cloud/cloudArchive.js";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { formatBytes } from "../ui/format.js";
@@ -26,6 +29,7 @@ import { loadProducer } from "../utils/producer.js";
 import { redactHome } from "./doctor.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { resolveProject } from "../utils/project.js";
+import { sameFile } from "../utils/sameFile.js";
 
 export const examples: Example[] = [
   ["See what this project left on disk, remove nothing", "hyperframes clean --dry-run"],
@@ -113,11 +117,19 @@ function knownProjectHistories(sweep: Sweep, historyRoot: string): ProjectHistor
   }
 }
 
-function drop(sweep: Sweep, what: string, path: string, scope: CleanScope): void {
+const removeFolder = (path: string): void =>
+  rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+
+function drop(
+  sweep: Sweep,
+  what: string,
+  path: string,
+  scope: CleanScope,
+  remove = removeFolder,
+): void {
   const bytes = directorySizeBytes(path);
   try {
-    if (!sweep.dryRun)
-      rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    if (!sweep.dryRun) remove(path);
     sweep.result.removed.push({ what, path, bytes, scope });
   } catch (error) {
     recordError(sweep, error);
@@ -215,8 +227,7 @@ async function sweepHistoryCopies(
   }
 }
 
-function sweepExtractCache(sweep: Sweep): void {
-  const extractCache = resolveExtractCacheDir().dir;
+function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void {
   if (!extractCache) return;
   const swept = gcExtractionCache(extractCache, {
     maxBytes: 0,
@@ -232,22 +243,37 @@ function sweepExtractCache(sweep: Sweep): void {
   });
 }
 
+function sweepExtractCacheWindowsKeptUpTo01074(sweep: Sweep, temp: string): void {
+  if (process.platform !== "win32") return;
+  const dir = defaultExtractCacheDir(temp);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  const current = resolveExtractCacheDir().dir;
+  if (!current || !sameFile(current, dir)) sweepExtractCache(sweep, dir);
+}
+
 /** What HyperFrames left in the project, or machine-wide with `global`, that nothing running uses. */
 export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult> {
   const historyRoot = options.historyRoot ?? DEFAULT_HISTORY_ROOT;
   const tempDir = options.tempDir ?? tmpdir();
   const global = options.global ?? false;
-  const { RENDER_JOB_DIR, listAbandonedRenderDirs, resolveRenderDebugDir } = await loadProducer();
+  const {
+    RENDER_JOB_DIR,
+    listAbandonedRenderDirs,
+    removeTransactionDirectory,
+    resolveRenderDebugDir,
+  } = await loadProducer();
   const sweep: Sweep = {
     dryRun: options.dryRun,
     result: { removed: [], alsoReclaimable: [], errors: [] },
   };
-  const dropAbandoned = (what: string, parent: string, scope: CleanScope, names?: RegExp) => {
-    for (const dir of listAbandonedRenderDirs(parent, {
-      ownerlessIdleMs: OWNERLESS_IDLE_MS,
-      names,
-    }))
-      drop(sweep, what, dir, scope);
+  const dropAbandoned = (
+    what: string,
+    parent: string,
+    scope: CleanScope,
+    options: { names?: RegExp; ownerlessIdleMs?: number } = { ownerlessIdleMs: OWNERLESS_IDLE_MS },
+  ) => {
+    for (const dir of listAbandonedRenderDirs(parent, options))
+      drop(sweep, what, dir, scope, removeTransactionDirectory);
   };
 
   const project = realDir(options.projectDir);
@@ -274,16 +300,17 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     if (isProject(other)) await attempt(sweep, () => sweepProxies(sweep, other, "global"));
   }
   const temp = realDir(tempDir);
-  if (temp !== project && !otherProjects.has(temp))
-    dropAbandoned("Render leftovers", temp, "global");
-  dropAbandoned(
-    "Debug renders",
-    options.debugDir ?? resolveRenderDebugDir(),
-    "global",
-    RENDER_JOB_DIR,
-  );
+  for (const parent of new Set([temp, realDir(renderWorkRoot(process.platform, tempDir))]))
+    if (parent !== project && !otherProjects.has(parent))
+      dropAbandoned("Render leftovers", parent, "global");
+  dropAbandoned("Cloud upload leftovers", temp, "global", { names: CLOUD_ZIP_DIR });
+  dropAbandoned("Debug renders", options.debugDir ?? resolveRenderDebugDir(), "global", {
+    names: RENDER_JOB_DIR,
+    ownerlessIdleMs: OWNERLESS_IDLE_MS,
+  });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
-  await attempt(sweep, () => sweepExtractCache(sweep));
+  await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
+  await attempt(sweep, () => sweepExtractCacheWindowsKeptUpTo01074(sweep, temp));
   return sweep.result;
 }
 

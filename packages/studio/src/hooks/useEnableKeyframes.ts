@@ -11,6 +11,7 @@ import { useCallback } from "react";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import { usePlayerStore } from "../player/store/playerStore";
+import { whileScriptWrites } from "../player/previewReloading";
 import { fetchParsedAnimations, getAnimationsForElement } from "./useGsapTweenCache";
 import {
   existingTweenTargetSelector,
@@ -470,7 +471,7 @@ export function useEnableKeyframes(
   sessionRef: React.RefObject<EnableKeyframesSession | undefined>,
 ) {
   // fallow-ignore-next-line complexity
-  return useCallback(async () => {
+  const addAtPlayhead = useCallback(async () => {
     const session = sessionRef.current;
     if (!session) return;
     const sel = session.domEditSelection;
@@ -558,4 +559,5 @@ export function useEnableKeyframes(
       }
     }
   }, [sessionRef]);
+  return useCallback(() => whileScriptWrites(addAtPlayhead), [addAtPlayhead]);
 }

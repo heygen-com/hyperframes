@@ -156,7 +156,7 @@ describe("encodeFramesFromDir ffmpegEncodeTimeout", () => {
     expect(proc.kill).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
 
     proc.stderr.emit("data", Buffer.from("terminated by timeout\n"));
     emitClose(proc, 143);
@@ -335,7 +335,7 @@ describe("encodeFramesChunkedConcat ffmpegEncodeTimeout", () => {
     expect(proc.kill).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
 
     proc.stderr.emit("data", Buffer.from("chunk timeout\n"));
     emitClose(proc, 143);
@@ -406,7 +406,7 @@ describe("encodeFramesChunkedConcat ffmpegEncodeTimeout", () => {
     expect(concatProc.kill).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
-    expect(concatProc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(concatProc.kill).toHaveBeenCalledWith("SIGTERM"));
 
     concatProc.stderr.emit("data", Buffer.from("concat timeout\n"));
     emitClose(concatProc, 143);
@@ -477,7 +477,7 @@ describe("final mux and faststart ffmpegProcessTimeout", () => {
     vi.advanceTimersByTime(999);
     expect(proc.kill).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
     proc.stderr.emit("data", Buffer.from("frame= 9000 time=00:05:00.00\n"));
     emitClose(proc, 255);
 
@@ -503,7 +503,7 @@ describe("final mux and faststart ffmpegProcessTimeout", () => {
     vi.advanceTimersByTime(1999);
     expect(proc.kill).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+    await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith("SIGTERM"));
     emitClose(proc, 255);
 
     const result = await faststartPromise;
@@ -1178,6 +1178,16 @@ describe("buildEncoderArgs GPU preset mapping", () => {
       "qsv",
     );
     expect(presetArg(args)).toBe("medium");
+  });
+
+  it.each([
+    ["nvenc", "-cq"],
+    ["qsv", "-global_quality"],
+    ["vaapi", "-qp"],
+  ] as const)("never sends %s a quality of 0, which it reads as unset", (encoder, flag) => {
+    const options = { ...baseOptions, codec: "h264", preset: "medium", quality: 0 } as const;
+    const args = buildEncoderArgs({ ...options, useGpu: true }, inputArgs, "out.mp4", encoder);
+    expect(args[args.indexOf(flag) + 1]).toBe("1");
   });
 
   it("uses AMD AMF encoder names and quality flags when selected", () => {

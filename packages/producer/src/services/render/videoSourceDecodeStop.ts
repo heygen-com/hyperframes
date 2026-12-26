@@ -3,6 +3,7 @@ import {
   extractFinalVideoFrameTimestamp,
   resolvePlayableVideoDuration,
   runFfmpeg,
+  urlInputArgs,
   videoStartOnMediaTimeline,
   type ExtractedFrames,
   type VideoElement,
@@ -52,12 +53,13 @@ async function straightReadEndsAt(
     [
       "-nostdin",
       "-v",
-      "error",
+      "warning",
       "-nostats",
       "-progress",
       "pipe:2",
       "-ss",
       String(from - videoStartOnMediaTimeline(entry.metadata)),
+      ...urlInputArgs(entry.srcPath),
       "-i",
       entry.srcPath,
       "-t",
@@ -79,15 +81,7 @@ async function straightReadEndsAt(
 }
 
 async function finalFrameSecondsOf(entry: ExtractedFrames, signal?: AbortSignal): Promise<number> {
-  const streamLead = entry.metadata.videoStreamLeadSeconds ?? 0;
-  const finalFrame = await extractFinalVideoFrameTimestamp(
-    entry.srcPath,
-    {
-      videoStreamDurationSeconds: resolvePlayableVideoDuration(entry.metadata) - streamLead,
-      videoStreamStartSeconds: entry.metadata.videoStreamStartSeconds,
-    },
-    signal,
-  );
+  const finalFrame = await extractFinalVideoFrameTimestamp(entry.srcPath, entry.metadata, signal);
   return videoStartOnMediaTimeline(entry.metadata) + finalFrame;
 }
 

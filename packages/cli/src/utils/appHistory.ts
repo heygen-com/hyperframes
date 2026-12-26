@@ -12,6 +12,7 @@ import {
   recordChangedAt,
   replaceFile,
 } from "./projectRecords.js";
+import { pathArg } from "./shellArg.js";
 
 // The desktop app records each chat turn in .hyperframes/, one JSON object a line. The seen record holds the newest
 // turn shown here, when files were last checked, and digests of the history lines this person has no news in. It
@@ -250,11 +251,12 @@ export function appHistoryNotice(cwd: string, args: string[]): string | null {
     if (!seen.at || recordChangedAt(dir, APP_HISTORY) <= seen.at) continue;
     const count = unseenTurns(dir, seen).turns.length;
     if (count === 0) continue;
-    const where = relative(cwd, dir);
+    const where = pathArg(relative(cwd, dir) || ".");
     const turns = count === 1 ? "1 chat turn" : `${count} chat turns`;
     return (
       `The HyperFrames desktop app has ${turns} on this project you haven't seen. ` +
-      `Run \`npx hyperframes catch-up${where ? ` ${where}` : ""}\` before changing it.`
+      `Run \`npx hyperframes catch-up${where === "." || where === null ? "" : ` ${where}`}\` ` +
+      `${where === null ? "from the project folder " : ""}before changing it.`
     );
   }
   return null;

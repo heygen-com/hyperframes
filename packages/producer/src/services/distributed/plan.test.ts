@@ -302,6 +302,38 @@ describe("resolveMaxParallelChunks", () => {
     );
   });
 
+  // A 240-frame part with twelve 4K HDR clips took 58.3 s on 6 CPUs; a worker may be half again as slow.
+  it("gives a film of twelve HDR clips parts that fit the limit", () => {
+    const worker = { workerTimeoutSeconds: LAMBDA_LIMIT, workerConcurrency: 8 };
+    const { log } = recordingLog();
+    const partSeconds = (toneMapped: number) => {
+      const count = resolveMaxParallelChunks(
+        worker,
+        THIRTY_MIN_30FPS,
+        MP_1080P,
+        log,
+        undefined,
+        toneMapped,
+      );
+      return resolveChunkPlan(THIRTY_MIN_30FPS, undefined, count).effectiveChunkSize * 0.243 * 1.5;
+    };
+    expect(partSeconds(0)).toBeGreaterThan(LAMBDA_LIMIT);
+    expect(partSeconds(12 * 4 * MP_1080P)).toBeLessThan(LAMBDA_LIMIT * 0.75);
+  });
+
+  it("never refuses a film for its HDR clips, only for its length and size", () => {
+    const worker = { workerTimeoutSeconds: LAMBDA_LIMIT, workerConcurrency: 1000 };
+    const { log } = recordingLog();
+    const framesPerPart = Math.floor((LAMBDA_LIMIT * 0.75 - 60) / (0.11 * MP_1080P));
+    const longest = 256 * framesPerPart;
+    const partsFor = (frames: number, toneMapped: number) =>
+      resolveMaxParallelChunks(worker, frames, MP_1080P, log, undefined, toneMapped);
+    for (const toneMapped of [0, 4 * MP_1080P, 12 * 4 * MP_1080P, 1e6]) {
+      expect(partsFor(longest, toneMapped)).toBe(256);
+      expect(() => partsFor(longest + 1, toneMapped)).toThrow(ChunkExceedsWorkerTimeoutError);
+    }
+  });
+
   it("measures frame cost only for graded media and only when sizing uses it", () => {
     expect(planNeedsFrameCostMeasurement('<video data-color-grading=\'{"preset":"x"}\'>')).toBe(
       true,

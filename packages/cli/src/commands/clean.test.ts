@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -105,6 +106,8 @@ describe("cleanLeftovers", () => {
     const beforeOwners = plant(renders, `work-${JOB}-Oo0000`, undefined, true);
     const oldDebug = plant(join(scratch, "debug"), JOB, undefined, true);
     const windowsLeftover = plant(join(scratch, "tmp"), "hf-render-Qw12Er", dead);
+    const cloudUpload = plant(join(scratch, "tmp"), "hf-cloud-Qw12Er", dead);
+    const ownCloudFolder = plant(join(scratch, "tmp"), "hf-cloud-backup", undefined, true);
     const live = plant(renders, `work-${JOB}-Ll0000`, liveRender.pid);
     const freshOwnerless = plant(renders, `work-${JOB}-Ff0000`);
     const userFolder = plant(renders, "work-in-progress", undefined, true);
@@ -114,17 +117,57 @@ describe("cleanLeftovers", () => {
 
     const listed = await run({ dryRun: true, global: true });
     expect(listed.removed.map((item) => item.path).sort()).toEqual(
-      [abandoned, staging, beforeOwners, oldDebug, windowsLeftover].sort(),
+      [abandoned, staging, beforeOwners, oldDebug, windowsLeftover, cloudUpload].sort(),
     );
     expect(listed.removed.every((item) => item.bytes >= 1000)).toBe(true);
     expect(existsSync(abandoned)).toBe(true);
 
     await run({ global: true });
+    expect(existsSync(ownCloudFolder)).toBe(true);
     expect(readdirSync(renders).sort()).toEqual(
       ["final.mp4", live, freshOwnerless, userFolder].map((path) => basename(path)).sort(),
     );
     expect(existsSync(oldDebug) || existsSync(windowsLeftover)).toBe(false);
     expect(existsSync(debugNotes)).toBe(true);
+  });
+
+  it("clears the frame cache an earlier version left in Windows' temp folder, never through a link", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const name = `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`;
+      const earlier = join(scratch, "tmp", name);
+      const linked = join(scratch, "linked");
+      const own = plant(linked, "film.partial-backup", undefined, true);
+      symlinkSync(linked, earlier, "junction");
+      await run({ global: true });
+      expect(existsSync(own)).toBe(true);
+
+      rmSync(earlier);
+      const left = plant(earlier, "hfcache-old.partial-1", undefined, true);
+      const inUse = process.env["HYPERFRAMES_EXTRACT_CACHE_DIR"];
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", earlier);
+      expect((await run({ dryRun: true, global: true })).removed).toHaveLength(1);
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", inUse);
+      await run({ global: true });
+      expect(existsSync(left)).toBe(false);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("removes the half film a killed render was copying out, and only counts it in a dry run", async () => {
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    const staging = plant(renders, ".half.hf-transaction-Hh12Qa", dead);
+    const half = join(renders, "half.mp4");
+    writeFileSync(half, "half");
+    const { dev, ino } = statSync(half, { bigint: true });
+    writeFileSync(join(staging, "half.mp4"), "half and the rest");
+    const note = { name: "half.mp4", file: `${dev}:${ino}` };
+    writeFileSync(join(staging, "copying-out.json"), JSON.stringify(note));
+    await run({ dryRun: true });
+    expect([existsSync(half), existsSync(staging)]).toEqual([true, true]);
+    await run();
+    expect([existsSync(half), existsSync(staging)]).toEqual([false, false]);
   });
 
   // fails without the fix: a plain clean swept temp, debug renders and every known project.

@@ -1,3 +1,4 @@
+import { noteHostFileWrite, studioFileRevision } from "../utils/studioFileVersion";
 import { useCallback, useRef, useState } from "react";
 import { useMountEffect } from "./useMountEffect";
 import {
@@ -19,6 +20,7 @@ import {
 import {
   flushStudioPendingEdits,
   hasStudioPendingEdits,
+  studioEditPutBack,
   type StudioPendingEditsDrainResult,
 } from "../utils/studioPendingEdits";
 import { trackStudioEvent } from "../utils/studioTelemetry";
@@ -29,12 +31,14 @@ import {
   type RestoreFiles,
 } from "../utils/gsapUndoRestore";
 import { settleNestedReads } from "../utils/gsapSoftReload";
+import { removeUndoneClips } from "./removeUndoneClips";
 import { readProjectFileContent } from "../utils/studioFileHistory";
 import { usePlayerStore } from "../player";
 import {
   syncStoredAutomationFromFrame,
   syncStoredAutomationFromPreview,
 } from "../player/lib/automationStoreSync";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 /** The restore payload the undo/redo preview-sync consumes (from the history store). */
 interface HistoryPreviewRestore {
@@ -44,12 +48,6 @@ interface HistoryPreviewRestore {
 }
 
 // ── Types ──
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 export interface UsePreviewPersistenceParams {
   showToast: (message: string, tone?: "error" | "info") => void;
@@ -104,8 +102,10 @@ export async function drainStudioSaveQueues(
   waitForDomQueue: () => Promise<DomEditSaveDrainResult>,
 ): Promise<StudioPendingEditsDrainResult | DomEditSaveDrainResult> {
   const pending = await flushPendingFields();
-  if (pending.status !== "clean") return pending;
-  return waitForDomQueue();
+  if (pending.status === "clean") return waitForDomQueue();
+  if (pending.status !== "failed" || !studioEditPutBack(pending.error)) return pending;
+  const queue = await waitForDomQueue();
+  return queue.status === "clean" ? pending : queue;
 }
 
 // fallow-ignore-next-line complexity
@@ -229,9 +229,13 @@ export function usePreviewPersistence({
 
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
-      // Prefer an in-place soft reload for a soft-reloadable restore (the change
-      // is confined to the active comp's element attributes / inline-style and/or
-      // its GSAP script) — a full iframe remount blanks the frame black and
+      // Else a page that was already loading would still land, with what the step took out.
+      const revision = restore.revision ?? studioFileRevision();
+      if (restore.files) noteHostFileWrite();
+      if (!heldPreviewDoc())
+        removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
+      // Prefer an in-place soft reload when only the active comp's element attributes,
+      // inline style or GSAP script changed: a full iframe remount blanks the frame and
       // re-flashes the WebGL context. applyUndoRestoreToPreview syncs the reverted
       // attributes onto the live DOM and re-runs the timeline at the SAME playhead,
       // falling back to reloadPreview for anything structural (split/delete undo),
@@ -260,7 +264,7 @@ export function usePreviewPersistence({
         usePlayerStore.getState().currentTime,
         reloadPreview,
         nestedFiles,
-        restore.revision,
+        revision,
       );
       if (strategy === "full") return;
       // A soft restore patched the reverted attributes onto the live preview, but the

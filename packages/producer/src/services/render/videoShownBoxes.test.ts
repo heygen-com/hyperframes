@@ -35,17 +35,16 @@ function logger() {
   return { log, lines };
 }
 
-/** A page whose measure returns `ranges`, or rejects with `error`. */
-function page(ranges: unknown, error?: Error): Page {
-  let calls = 0;
-  return {
-    evaluate: async () => {
-      calls += 1;
-      if (calls > 1) return undefined; // the seek back to 0
-      if (error) throw error;
-      return { boxes: ranges, fullSize: [], everyFullSize: false };
-    },
-  } as unknown as Page;
+/** Opens a page whose measure returns `ranges`, or rejects with `error`. */
+function page(ranges: unknown, error?: Error, close = vi.fn(async () => {})) {
+  return async () =>
+    ({
+      evaluate: async (_fn: unknown, _ids: unknown, times: number[] = []) => {
+        if (error) throw error;
+        return { boxes: ranges, fullSize: [], everyFullSize: false, measured: times.length };
+      },
+      close,
+    }) as unknown as Page;
 }
 
 describe("shownBoxTimes", () => {
@@ -110,8 +109,9 @@ describe("measureLocalShownBoxes", () => {
 
   it("returns no boxes, so every video keeps its full size, when the measure fails", async () => {
     const { log, lines } = logger();
+    const close = vi.fn(async () => {});
     const boxes = await measureLocalShownBoxes(
-      page(undefined, new Error("Target closed")),
+      page(undefined, new Error("Target closed"), close),
       [video("clip", 0, 1)],
       fps,
       1,
@@ -119,6 +119,30 @@ describe("measureLocalShownBoxes", () => {
     );
     expect(boxes).toBeUndefined();
     expect(lines.find((l) => l.level === "warn")?.meta).toMatchObject({ error: "Target closed" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("stops at the next browser call when the render is cancelled", async () => {
+    let calls = 0;
+    const slow = {
+      evaluate: async () => {
+        calls += 1;
+        return { boxes: [], fullSize: [], everyFullSize: false, measured: 1 };
+      },
+      close: async () => {},
+    } as unknown as Page;
+    const progress: number[][] = [];
+    const cancelAtTwo = (...now: number[]) => {
+      progress.push(now);
+      if (progress.length === 2) throw new Error("render_cancelled");
+    };
+    const open = async () => slow;
+    await measureLocalShownBoxes(open, [video("clip", 0, 60)], fps, 60, logger().log, cancelAtTwo);
+    expect(calls).toBe(2);
+    expect(progress).toEqual([
+      [1, 241],
+      [2, 241],
+    ]);
   });
 });
 

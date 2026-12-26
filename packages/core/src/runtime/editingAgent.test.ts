@@ -16,13 +16,14 @@ function ask(port: MessagePort, data: unknown): Promise<Record<string, unknown>>
   });
 }
 
-/** Whether the agent serves the port: a port it did not take never answers. */
-function served(port: MessagePort): Promise<boolean> {
-  return Promise.race([
-    ask(port, { v: 1, id: 9000, kind: "hello" }).then((reply) => reply.ok === true),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 50)),
+const hello = (port: MessagePort) => ask(port, { v: 1, id: 9000, kind: "hello" });
+
+/** A port the agent did not take never answers, so only its silence is timed. */
+const staysSilent = (port: MessagePort): Promise<boolean> =>
+  Promise.race([
+    hello(port).then(() => false),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 50)),
   ]);
-}
 
 describe("installEditingAgent", () => {
   let agent: { dispose: () => void };
@@ -57,7 +58,7 @@ describe("installEditingAgent", () => {
     opened.push(...ports);
     expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1 }]);
     expect(ports).toHaveLength(1);
-    expect(await served(ports[0]!)).toBe(true);
+    expect(await hello(ports[0]!)).toMatchObject({ ok: true });
   });
 
   it("serves the port before the optional plugin preload", async () => {
@@ -70,7 +71,7 @@ describe("installEditingAgent", () => {
     const reported = (event: ErrorEvent) => event.preventDefault();
     window.addEventListener("error", reported);
     try {
-      expect(await served(connectedPort())).toBe(true);
+      expect(await hello(connectedPort())).toMatchObject({ ok: true });
     } finally {
       window.removeEventListener("error", reported);
       Reflect.deleteProperty(window, "gsap");
@@ -103,26 +104,26 @@ describe("installEditingAgent", () => {
     mark.name = PREVIEW_FOR_ANOTHER_SITE_META;
     document.head.appendChild(mark);
     try {
-      expect(await served(connectedPort())).toBe(false);
+      expect(await staysSilent(connectedPort())).toBe(true);
     } finally {
       mark.remove();
     }
-    expect(await served(connectedPort())).toBe(true);
+    expect(await hello(connectedPort())).toMatchObject({ ok: true });
   });
 
   it("never serves in a document Studio's preview server did not mark", async () => {
     studioMark.remove();
     try {
-      expect(await served(connectedPort())).toBe(false);
+      expect(await staysSilent(connectedPort())).toBe(true);
     } finally {
       document.head.append(studioMark);
     }
-    expect(await served(connectedPort())).toBe(true);
+    expect(await hello(connectedPort())).toMatchObject({ ok: true });
   });
 
   it("serves no port offered once disposed", async () => {
     agent.dispose();
-    expect(await served(connectedPort())).toBe(false);
+    expect(await staysSilent(connectedPort())).toBe(true);
   });
 
   it("answers each request kind from the runtime's state", async () => {
@@ -131,7 +132,7 @@ describe("installEditingAgent", () => {
     window.__clipManifest = manifest as unknown as Window["__clipManifest"];
     window.__player = {} as Window["__player"];
     window.__hfStartupError = "boom";
-    window.__hfWaitForSeekCompletion = () => Promise.resolve();
+    window.__hfWaitForSeekCompletion = vi.fn(() => Promise.resolve());
     window.__hf = { setLoopStart };
     const leaf = { id: "b", parentId: "a", children: [], element: document.body };
     window.__clipTree = {
@@ -202,7 +203,7 @@ describe("installEditingAgent", () => {
           "stage-measure",
           "stage-act",
         ],
-        accepts: ["draft-chrome"],
+        accepts: ["draft-chrome", "off-screen-copies", "due-copies"],
       },
     });
     expect((await ask(port, { v: 1, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(
@@ -216,6 +217,9 @@ describe("installEditingAgent", () => {
     expect((await ask(port, { v: 1, id: 3, kind: "wait-for-seek" })).result).toEqual({
       waited: true,
     });
+    const reload = { offScreenCopies: false };
+    await ask(port, { v: 1, id: 31, kind: "wait-for-seek", params: reload });
+    expect(vi.mocked(window.__hfWaitForSeekCompletion!).mock.calls).toEqual([[{}], [reload]]);
     const loop = await ask(port, { v: 1, id: 4, kind: "set-loop-start", params: { seconds: 2 } });
     expect(loop.result).toEqual({ applied: true });
     expect(setLoopStart).toHaveBeenCalledWith(2);

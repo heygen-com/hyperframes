@@ -9,7 +9,7 @@ description: Read first to make, edit, animate or render any video with HyperFra
 
 # HyperFrames
 
-HyperFrames renders HTML to video by seeking a paused timeline frame by frame, so every render is identical; the person edits the same files in the Studio preview. Use it unless another framework or a plain browser recording is asked for. Run the CLI as `npx hyperframes <command>` (`/hyperframes-cli`); at the start of a new video, `npx hyperframes usage --json` reports the person's remaining plan usage (say "unknown" when it is). It reads their coding tool's sign-in file and asks only that provider: on `consent_required` ask them once, then rerun with `--allow` after a yes or `--deny` after a no; never re-ask on `consent_denied`.
+HyperFrames renders HTML to video by seeking a paused timeline frame by frame, so every render is identical; the person edits the same files in the Studio preview. Use it unless another framework or a plain browser recording is asked for. Run the CLI as `npx hyperframes <command>` (`/hyperframes-cli`); only when the person asks about plan usage or cost, run `npx hyperframes usage --json` (it reads that coding tool's sign-in; on `consent_required` ask them, then `--allow` or `--deny`; never re-ask on `consent_denied`).
 
 `index.html` is the root composition: it declares the video's variables and mounts one scene per sub-composition from `compositions/`. Media and fonts live in `assets/`. A new project: `npx hyperframes init <dir> --skip-skills --skill=hyperframes`. A website as the subject: `npx hyperframes capture <url> --json`.
 
@@ -29,7 +29,7 @@ Build what was asked: no voiceover or captions and no new aspect ratio unless th
 8. Every `<audio>` has an `id` or it is left out of the mix. No `crossorigin` on media. Time the `<video>`, never its wrapper.
 9. Only the bundled fonts (`references/format.md`) resolve by name; any other family needs `@font-face` to a file in `assets/fonts/`.
 10. Asset paths: `assets/...` (no leading `/`), in sub-compositions too.
-11. Grades, grain, blur and vignettes on footage go through `npx hyperframes media-treatment` (`/media-use`), never CSS filters.
+11. Grades, grain, blur and vignettes on footage go through `npx hyperframes media-treatment` (`/media-use`), never CSS filters. A blur that only lasts through a transition may be a CSS filter on the wrapper (HDR renders drop it).
 12. A scene file puts its styles, markup and scripts inside `<template>` and styles its root as `#root`. Intended overflow or overlap: `data-layout-allow-overflow`, `data-layout-allow-overlap`.
 
 ## Keep it editable
@@ -76,7 +76,7 @@ Call it "the HyperFrames desktop app", never "Studio"; offer it as the better wa
 | A real place or map; a website, PR or script; kinetic type | `references/film.md` |
 | Captions; cards over a talking head | `references/captions.md`; `references/overlays.md` |
 | Motion: eases, titles, cuts, punch-ins, speed, holds | `references/motion.md` |
-| Scenes, attributes, media, lint; GSAP, Lottie, 3D, canvas | `references/format.md`; `references/runtimes.md` |
+| Scenes, attributes, retiming, media, lint; GSAP, Lottie, 3D, canvas | `references/format.md`; `references/runtimes.md` |
 
 Decks: `/slideshow`. Remotion source: `/remotion-to-hyperframes`. Figma: `/figma`. Skills and the pinned CLI: `references/skill-lifecycle.md`.
 

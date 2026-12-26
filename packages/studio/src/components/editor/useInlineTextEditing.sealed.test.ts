@@ -9,6 +9,7 @@ import type { DomEditSelection } from "./domEditing";
 import { useInlineTextEditing } from "./useInlineTextEditing";
 import { sealedPreviewFrame } from "../../player/lib/sealedPreviewFrame.test-helpers";
 import { retirePreviewEditingClient } from "../../player/lib/previewChannel";
+import { usePlayerStore } from "../../player/store/playerStore";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -68,10 +69,14 @@ const onBox = () => {
 const editable = (id: string) => document.getElementById(id)!.getAttribute("contenteditable");
 
 it("opens a sealed heading's text edit on a double press, as on a live preview", async () => {
+  usePlayerStore.getState().clearPlaybackRequest();
   const { canvas } = await sealedCanvas("title");
   act(() => void canvas().startFromPress(onBox()));
   act(() => void canvas().startFromPress(onBox()));
   await vi.waitFor(() => expect(editable("title")).toBe("true"));
+  expect(usePlayerStore.getState().playbackRequest, "a real pause").toMatchObject({
+    playing: false,
+  });
 });
 
 it("opens a sealed heading's text edit on a double press whose first press selects it", async () => {
@@ -98,6 +103,25 @@ it("opens the text on a double press whose first press the host took, when the h
   selectionRef.current = await select("title");
   const second = hostPress();
   act(() => void canvas().startFromPress({ ...onBox(), nativeEvent: second }));
+  await vi.waitFor(() => expect(editable("title")).toBe("true"));
+});
+
+it("leaves Enter to an open dialog, when the host takes presses", async () => {
+  await sealedCanvas("title", undefined, { hostInput: true });
+  const enter = () => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => void document.body.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  dialog.showModal();
+  try {
+    expect(enter()).toBe(false);
+  } finally {
+    dialog.remove();
+  }
+  expect(editable("title")).toBeNull();
+  expect(enter()).toBe(true);
   await vi.waitFor(() => expect(editable("title")).toBe("true"));
 });
 

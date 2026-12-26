@@ -220,12 +220,26 @@ export function normalizeSystemFontPrimaryFamilies(
   deterministicPrimary = "Inter",
 ): string {
   const document = readPage(html);
-  const customProperties = collectFontFamilyCustomProperties(html);
+  if (!normalizePageFonts(document, undefined, deterministicPrimary)) return html;
+  forgetPage();
+  return document.toString();
+}
+
+export function normalizePageFonts(
+  document: Document,
+  sources?: ReadonlySet<Element>,
+  deterministicPrimary = "Inter",
+): boolean {
+  const select = (selector: string) =>
+    Array.from(document.querySelectorAll(selector)).filter((el) => !sources || sources.has(el));
+  const styles = select("style");
+  const inlineStyles = select("[style]");
+  const customProperties = pageFontProperties(styles, inlineStyles);
   const replacePrimary: PrimaryReplacer = (value) =>
     systemPrimaryReplacement(value, deterministicPrimary, customProperties);
   let changed = false;
 
-  for (const styleEl of Array.from(document.querySelectorAll("style"))) {
+  for (const styleEl of styles) {
     const current = styleEl.textContent ?? "";
     const next = normalizeCssFontFamilyDeclarations(current, replacePrimary);
     if (next === current) continue;
@@ -233,7 +247,7 @@ export function normalizeSystemFontPrimaryFamilies(
     changed = true;
   }
 
-  for (const el of Array.from(document.querySelectorAll("[style]"))) {
+  for (const el of inlineStyles) {
     const current = el.getAttribute("style") ?? "";
     const next = normalizeInlineStyleAttribute(current, replacePrimary);
     if (next === current) continue;
@@ -241,7 +255,7 @@ export function normalizeSystemFontPrimaryFamilies(
     changed = true;
   }
 
-  for (const el of Array.from(document.querySelectorAll("[data-font-family]"))) {
+  for (const el of select("[data-font-family]")) {
     const current = el.getAttribute("data-font-family") ?? "";
     const next = replacePrimary(current);
     if (!next) continue;
@@ -249,9 +263,7 @@ export function normalizeSystemFontPrimaryFamilies(
     changed = true;
   }
 
-  if (!changed) return html;
-  forgetPage();
-  return document.toString();
+  return changed;
 }
 
 /** Surfaces font-family is declared on in served HTML. */
@@ -315,12 +327,19 @@ function* iterateInlineStyleFontFamilyDeclarations(
  */
 export function collectFontFamilyCustomProperties(html: string): Map<string, string> {
   const document = readPage(html);
+  return pageFontProperties(
+    Array.from(document.querySelectorAll("style")),
+    Array.from(document.querySelectorAll("[style]")),
+  );
+}
+
+function pageFontProperties(styles: Element[], inlineStyles: Element[]): Map<string, string> {
   const customProperties = new Map<string, string>();
 
-  for (const styleEl of Array.from(document.querySelectorAll("style"))) {
+  for (const styleEl of styles) {
     collectCssCustomProperties(styleEl.textContent ?? "", customProperties);
   }
-  for (const el of Array.from(document.querySelectorAll("[style]"))) {
+  for (const el of inlineStyles) {
     collectCssCustomProperties(`*{${el.getAttribute("style") ?? ""}}`, customProperties);
   }
 
@@ -1317,7 +1336,7 @@ function fontCacheDir(slug: string): string {
         STDERR_LOGGER.warn(
           `Font cache directory is unwritable (${dir}). ` +
             `Using temporary fallback, so fonts will re-download each run. ` +
-            `Fix with: chmod 755 ${resolveFontCacheRoot()}`,
+            `To fix it, make ${resolveFontCacheRoot()} writable for your account.`,
         );
       }
       return fallback;

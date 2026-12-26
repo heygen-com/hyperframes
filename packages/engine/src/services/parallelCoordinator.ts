@@ -5,11 +5,12 @@
  * Auto-detects optimal worker count based on CPU/memory.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
-import { copyFile, readFile } from "fs/promises";
-import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
-import { join, resolve } from "path";
+import { copyFile, readFile, rename } from "fs/promises";
+import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { basename, join, resolve } from "path";
 
 import {
   createCaptureSession,
@@ -28,6 +29,7 @@ import {
 } from "./frameCapture.js";
 import type { ChromeMemoryStats } from "./chromeMemorySampler.js";
 import { retainCapturePerf } from "./pageTextBounds.js";
+import { pageText } from "../utils/withoutFileNames.js";
 import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
@@ -39,8 +41,10 @@ import { resolveHeadlessShellPath } from "./browserManager.js";
 import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
+  causedByStop,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
 import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
@@ -268,8 +272,13 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
+  errors.filter(
+    ({ failure }) =>
+      failure?.kind !== "cancelled" || (signal && !causedByStop(failure.cause, signal)),
+  );
+
+export function formatPoolFailure(errors: WorkerResult[], causes = ownFailures(errors)): string {
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
@@ -742,7 +751,7 @@ async function psnrForDiskSample(
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
-        `frame ${idx}): ${err instanceof Error ? err.message : String(err)}`,
+        `frame ${idx}): ${terminalText(err instanceof Error ? err.message : String(err))}`,
     );
     return null;
   };
@@ -973,7 +982,9 @@ async function executeWorkerTask(
   } catch (error) {
     if (task.workerId === 0) gate?.fail(error);
     if (!prepared) preparation?.missed(task.workerId);
-    const diagnostics = session ? selectWorkerDiagnostics(session.browserConsoleBuffer) : [];
+    const diagnostics = selectWorkerDiagnostics(session?.browserConsoleBuffer ?? []).map((line) =>
+      pageText(session?.config, line),
+    );
     const workerDiagnostic: CaptureWorkerDiagnostic = {
       workerId: task.workerId,
       framesCaptured,
@@ -1467,7 +1478,8 @@ export async function executeParallelCapture(
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const errorMessages = formatPoolFailure(errors);
+    const causes = ownFailures(errors, workerSignal);
+    const errorMessages = formatPoolFailure(errors, causes);
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
@@ -1480,6 +1492,10 @@ export async function executeParallelCapture(
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
+      pageBusy:
+        !poolReason &&
+        causes.length > 0 &&
+        causes.every((result) => isPageBusyOnly(result.failure)),
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
@@ -1495,40 +1511,50 @@ export async function executeParallelCapture(
   return results;
 }
 
+const MOVES_AHEAD_OF_ENCODER_READS = 8;
+
 export async function mergeWorkerFrames(
   workDir: string,
   tasks: WorkerTask[],
   outputDir: string,
   onlyPaths?: ReadonlySet<string>,
+  onMoved?: (done: number, total: number) => void,
 ): Promise<number> {
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
-  let totalFrames = 0;
-  const sortedTasks = [...tasks].sort((a, b) => a.startFrame - b.startFrame);
-
-  for (const task of sortedTasks) {
-    if (!existsSync(task.outputDir)) {
-      continue;
-    }
-
-    const files = readdirSync(task.outputDir)
-      .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
-      .filter((f) => !onlyPaths || onlyPaths.has(resolve(task.outputDir, f)))
-      .sort();
-    const copyTasks = files.map(async (file) => {
-      const sourcePath = join(task.outputDir, file);
-      const targetPath = join(outputDir, file);
+  const paths = [...tasks]
+    .sort((a, b) => a.startFrame - b.startFrame)
+    .filter((task) => existsSync(task.outputDir))
+    .flatMap((task) =>
+      readdirSync(task.outputDir)
+        .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
+        .map((f) => join(task.outputDir, f))
+        .filter((path) => !onlyPaths || onlyPaths.has(resolve(path)))
+        .sort(),
+    );
+  const left = paths.values();
+  let moved = 0;
+  let failure: { error: unknown } | undefined;
+  let renameUntilRefused: (from: string, to: string) => Promise<void> = renameWithRetryAsync;
+  const move = async () => {
+    for (const path of left) {
+      const target = join(outputDir, basename(path));
       try {
-        await renameWithRetryAsync(sourcePath, targetPath);
-      } catch {
-        await copyFile(sourcePath, targetPath);
+        await renameUntilRefused(path, target).catch(() => {
+          renameUntilRefused = rename;
+          return retryWindowsHold(() => copyFile(path, target));
+        });
+        if (!failure) onMoved?.(++moved, paths.length);
+      } catch (error) {
+        failure ??= { error };
       }
-    });
-    await Promise.all(copyTasks);
-    totalFrames += files.length;
-  }
-
-  return totalFrames;
+      if (failure) return;
+    }
+  };
+  // Each stops by itself, so that nothing still moves or reports once this has failed.
+  await Promise.all(Array.from({ length: MOVES_AHEAD_OF_ENCODER_READS }, move));
+  if (failure) throw failure.error;
+  return paths.length;
 }
 
 export function getSystemResources(): {

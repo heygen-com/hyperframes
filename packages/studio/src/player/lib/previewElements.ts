@@ -2,6 +2,7 @@
  * Elements of a preview frame Studio cannot script, by the handles its runtime gives them. A handle
  * names an element for one load of the frame; after the frame loads again, describe it afresh.
  */
+import { inCapturedStudioEdit } from "../../utils/studioPendingEdits";
 import {
   EDITING_ELEMENT_HANDLE,
   MAX_DESCRIBE_HANDLES,
@@ -538,12 +539,13 @@ export function afterSealedDraw<T>(
   save: (drawn: boolean) => T,
 ) {
   if (!edit) return save(true);
+  const saveInEdit = inCapturedStudioEdit(save);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<boolean>((resolve) => {
     timer = setTimeout(resolve, SEALED_DRAW_WAIT_MS, false);
   });
   return Promise.race([edit.drawn, late]).then((drawn) => {
     clearTimeout(timer);
-    return save(drawn);
+    return saveInEdit(drawn);
   });
 }

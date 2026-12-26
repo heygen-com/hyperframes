@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { openComposition, type Composition, type CompositionVariable } from "@hyperframes/sdk";
 import { persistSdkSerialize } from "../utils/sdkCutover";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 /** Records an edit into the studio's undo history (label + per-file before/after). */
-export type RecordEditFn = (entry: {
-  label: string;
-  files: Record<string, { before: string; after: string }>;
-}) => Promise<void>;
+export type RecordEditFn = (entry: RecordEditInput) => Promise<void>;
 
 export interface CompositionVariableGroup {
   /** Project-relative file path, e.g. "compositions/frames/02-problem.html". */
@@ -96,31 +95,33 @@ interface EditVariablesDeps {
  */
 export function useEditVariablesInFile(deps: EditVariablesDeps) {
   const { readProjectFile, writeProjectFile, recordEdit, reloadPreview } = deps;
-  return useCallback(
-    async (path: string, label: string, mutate: (session: Composition) => void): Promise<void> => {
-      const originalContent = await readProjectFile(path);
-      await persistSdkSerialize(
-        async (onDiskBefore) => {
-          const comp = await openComposition(onDiskBefore, { history: false });
-          try {
-            mutate(comp);
-            return comp.serialize();
-          } finally {
-            comp.dispose();
-          }
-        },
-        path,
-        originalContent,
-        {
-          editHistory: { recordEdit },
-          writeProjectFile,
-          reloadPreview,
-          compositionPath: path,
-          readProjectFile,
-        },
-        { label },
-      );
-    },
+  return useMemo(
+    () =>
+      (path: string, label: string, mutate: (session: Composition) => void): Promise<void> =>
+        openTrackedStudioEdit(async (editIds) => {
+          const originalContent = await readProjectFile(path);
+          await persistSdkSerialize(
+            async (onDiskBefore) => {
+              const comp = await openComposition(onDiskBefore, { history: false });
+              try {
+                mutate(comp);
+                return comp.serialize();
+              } finally {
+                comp.dispose();
+              }
+            },
+            path,
+            originalContent,
+            {
+              editHistory: { recordEdit },
+              writeProjectFile,
+              reloadPreview,
+              compositionPath: path,
+              readProjectFile,
+            },
+            { label, editIds },
+          );
+        }),
     [readProjectFile, writeProjectFile, recordEdit, reloadPreview],
   );
 }

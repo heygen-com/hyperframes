@@ -297,6 +297,26 @@ describe("useTimelineRangeSelection", () => {
     unmountHarness(view);
   });
 
+  it("keeps the selection when Escape goes to an open dialog", () => {
+    selectIds("first", "base");
+    const view = renderHarness();
+    const escape = () =>
+      act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+
+    try {
+      escape();
+      expectSelectedIds("first", "base");
+      dialog.remove();
+      escape();
+      expect(usePlayerStore.getState().selectedElementId).toBeNull();
+    } finally {
+      dialog.remove();
+      unmountHarness(view);
+    }
+  });
+
   it("clears the timeline selection on a no-press Escape from a sealed preview", () => {
     selectIds("first", "base");
     const view = renderHarness();

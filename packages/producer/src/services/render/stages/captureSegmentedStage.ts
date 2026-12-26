@@ -35,13 +35,15 @@ import {
   type StreamingEncoder,
   type StreamingEncoderResult,
   type VideoEncoderSettings,
-  sessionFailure,
+  isPageBusyOnly,
 } from "@hyperframes/engine";
+import { RETRIED_REMOVAL } from "../cleanup.js";
+import type { UnjoinedVideo } from "./assembleStage.js";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { captureFailureBeforeClose, wrapCaptureStageError } from "../captureStageError.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportFrameProgress, streamingCaptureProgress } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -94,6 +96,7 @@ export interface CaptureSegmentedStageInput {
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   /** Windowed frames: extracted per segment, deleted when it closes; segment files are deleted once joined. */
   segmentVideoFrames?: SegmentVideoFrames;
+  joinInAssemble?: boolean;
   abortSignal: AbortSignal | undefined;
   assertNotAborted: () => void;
   onProgress?: ProgressCallback;
@@ -157,6 +160,7 @@ export type CaptureSegmentedStageResult =
       workerCount: number;
       segments: number;
       segmentPaths: string[];
+      unjoined?: UnjoinedVideo;
       /** Segments re-captured after a Chrome target loss. */
       segmentRetries: number;
       /** Cadence-driven browser restarts (retries are counted separately). */
@@ -239,14 +243,14 @@ async function captureSegmentFrames(
         },
         ctx.abortSignal,
       ));
+      await verifyDrawElementSample(ctx.session, i, buffer, {
+        log: ctx.log,
+        verifyMinDb: ctx.verifyMinDb,
+      });
     } catch (error) {
       if (ctx.abortSignal?.aborted) ctx.assertNotAborted();
-      throw error;
+      throw captureFailureBeforeClose(error, encoder, ctx.session);
     }
-    await verifyDrawElementSample(ctx.session, i, buffer, {
-      log: ctx.log,
-      verifyMinDb: ctx.verifyMinDb,
-    });
     ensureFrameWritten(await encoder.writeFrame(buffer), i, encoder);
     ctx.job.framesRendered = i + 1;
     lastProgressAt = Date.now();
@@ -294,7 +298,7 @@ async function captureSegmentToEncoder(
   segment: SegmentSlice,
 ): Promise<StreamingEncoderResult> {
   const segmentPath = segmentOutputPath(ctx.segmentDir, segment.index, ctx.segmentExtension);
-  rmSync(segmentPath, { force: true });
+  rmSync(segmentPath, RETRIED_REMOVAL);
   let encoder: StreamingEncoder;
   try {
     encoder = await ctx.spawnEncoder(
@@ -349,7 +353,7 @@ const DEFAULT_DEPS: SegmentedStageDeps = {
   // is invisible to a test that swaps the engine module after this file has
   // been evaluated (bun updates live bindings, not copies).
   closeSession: (session) => closeCaptureSession(session),
-  removeFile: (path) => rmSync(path, { force: true }),
+  removeFile: (path) => rmSync(path, RETRIED_REMOVAL),
 };
 
 /** Whether segmented capture can use the probe; a probe that leaves frames to screenshot is closed instead. */
@@ -455,6 +459,21 @@ function removeJoinedSegments(run: SegmentRun, segmentPaths: readonly string[]):
   }
 }
 
+async function joinOrDefer(
+  run: SegmentRun,
+  segmentPaths: readonly string[],
+): Promise<{ unjoined?: UnjoinedVideo }> {
+  const { input, deps } = run;
+  const { videoOnlyPath, abortSignal, cfg } = input;
+  const join = async () => {
+    await concatSegments(deps.concat, segmentPaths, videoOnlyPath, abortSignal, cfg);
+    removeJoinedSegments(run, segmentPaths);
+  };
+  if (input.joinInAssemble) return { unjoined: { segmentPaths, frames: input.totalFrames, join } };
+  await join();
+  return {};
+}
+
 /** Stream-copy the finished segments into the video-only file, or throw. */
 async function concatSegments(
   concat: SegmentedStageDeps["concat"],
@@ -542,6 +561,12 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
   };
 }
 
+function throwSegmentFailure(results: PromiseSettledResult<unknown>[]): void {
+  const failures = results.filter((result) => result.status === "rejected");
+  const failure = failures.find(({ reason }) => !isPageBusyOnly(reason)) ?? failures[0];
+  if (failure) throw failure.reason;
+}
+
 async function openSegmentWorkersTogether(
   run: SegmentRun,
   workersToCloseLater: SegmentWorker[],
@@ -550,8 +575,7 @@ async function openSegmentWorkersTogether(
     Array.from({ length: run.workerCount }, (_, id) => createSegmentWorker(run, id)),
   );
   for (const o of opened) if (o.status === "fulfilled") workersToCloseLater.push(o.value);
-  const failure = opened.find((o) => o.status === "rejected");
-  if (failure && failure.status === "rejected") throw failure.reason;
+  throwSegmentFailure(opened);
 }
 
 /** Close this worker's browser and open a fresh one at a segment boundary. */
@@ -650,13 +674,7 @@ async function runOneSegment(
     addSegmentEncode(run.totals, await captureSegment(worker.ctx, segment));
   } catch (err) {
     if (err instanceof SegmentEncoderSpawnError) return onSegmentSpawnFailure(run, err, segment);
-    await retryAfterTargetLoss(
-      run,
-      worker,
-      sessionFailure(worker.ctx.session, err),
-      segment,
-      segmentPath,
-    );
+    await retryAfterTargetLoss(run, worker, err, segment, segmentPath);
   }
   worker.sessionSegments += 1;
   return "done";
@@ -709,15 +727,9 @@ async function concatResumedRun(
   const { input, deps } = run;
   input.log.info("[Render] every segment already complete (resume); concatenating without capture");
   if (input.probeSession) await deps.closeSession(input.probeSession);
-  await concatSegments(
-    deps.concat,
-    segmentPaths,
-    input.videoOnlyPath,
-    input.abortSignal,
-    input.cfg,
-  );
-  removeJoinedSegments(run, segmentPaths);
+  const joined = await joinOrDefer(run, segmentPaths);
   return {
+    ...joined,
     success: true,
     encodeMs: 0,
     videoEncoder: undefined,
@@ -797,13 +809,11 @@ export async function runCaptureSegmentedStage(
     queue = queueAfterResume(run, workers, pending, queue);
     // allSettled, not all: closing a session out from under a worker that is
     // still capturing orphans its ffmpeg and races the CDP connection, so
-    // every worker has to stop before the finally runs. The first error is
-    // rethrown below.
+    // every worker has to stop before the finally runs.
     const outcomes = await Promise.allSettled(workers.map((w) => runWorkerLoop(w)));
     for (const worker of workers)
       retainCapturePerf(dedupPerfs, getCapturePerfSummary(worker.ctx.session));
-    const failure = outcomes.find((o) => o.status === "rejected");
-    if (failure && failure.status === "rejected") throw failure.reason;
+    throwSegmentFailure(outcomes);
   } catch (error) {
     lastBrowserConsole = consoleOf();
     throw wrapCaptureStageError(error, lastBrowserConsole);
@@ -815,16 +825,10 @@ export async function runCaptureSegmentedStage(
   if (fellBackToStreaming) return { success: false };
   assertOneCaptureMode(run);
 
-  await concatSegments(
-    deps.concat,
-    segmentPaths,
-    input.videoOnlyPath,
-    input.abortSignal,
-    input.cfg,
-  );
-  removeJoinedSegments(run, segmentPaths);
+  const joined = await joinOrDefer(run, segmentPaths);
 
   return {
+    ...joined,
     success: true,
     encodeMs: run.totals.encodeMs,
     encoderDrainWaitMs: run.totals.encoderDrainWaitMs,

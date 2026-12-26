@@ -178,6 +178,20 @@ it("shows the undo key a host has remapped, as key chips after the label", async
   }
 });
 
+it("reads just Undo and Redo on enabled buttons whose step has no name yet", async () => {
+  editHistory.canUndo = true;
+  editHistory.undoLabel = undefined;
+  const host = mount(<TimelineHistoryButtons />);
+  act(() => button(host, "Undo").focus());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const tip = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+
+  expect(tip).toContain("Undo");
+  expect(tip).not.toMatch(/Undo\s*Undo/);
+});
+
 /** Tooltip's default hover delay, which the history buttons keep. */
 const HOVER_DELAY_MS = 400;
 

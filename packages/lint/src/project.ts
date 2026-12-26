@@ -6,7 +6,6 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { projectIgnore } from "./projectIgnore.js";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isNonRelativeUrl, rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
-import { spansOverlap } from "@hyperframes/parsers/time-spans";
 import {
   bareOrQuotedCssUrlMatches,
   maskImageUrlMatches,
@@ -67,7 +66,13 @@ import type {
   HyperframeLinterOptions,
 } from "./types.js";
 import type { ParsableDocumentLike } from "@hyperframes/parsers/sub-composition-validity";
-import { isAudibleVideo, isAudibleVideoTag, mediaSrcOf, mediaSrcTagRe } from "./utils";
+import {
+  isAudibleVideo,
+  isAudibleVideoTag,
+  mediaSrcOf,
+  mediaSrcTagRe,
+  spansOverlapBeyondRounding,
+} from "./utils";
 
 /** Adapts `parseLintHtml` to the `checkSubCompositionUsability` contract. */
 function parseSubCompHtml(html: string): ParsableDocumentLike {
@@ -629,7 +634,7 @@ function lintBlankRootWithStandaloneComposition(
       message: `The default index.html composition has no renderable content, but ${standaloneCandidates.join(", ")} contains a standalone timed composition. Default check, snapshot, preview, render, and publish commands open index.html, so they will capture or publish only its background.`,
       fixHint:
         `Move the authored composition into index.html, or mount it from index.html with data-composition-src and the sub-composition <template> contract. ` +
-        `If the separate file is intentional, render it explicitly with --composition ${standaloneCandidates[0]}.`,
+        `If the separate file is intentional, render the one you want with --composition <file>.`,
       suggestedComposition: standaloneCandidates[0],
     },
   ];
@@ -1076,7 +1081,7 @@ function lintDuplicateAudioTracks(projectDir: string, rootHtml: string): Hyperfr
       const a = tracks[i]!;
       const b = tracks[j]!;
       if (a.trackIndex !== b.trackIndex) continue;
-      if (spansOverlap(a.start, a.end, b.start, b.end)) {
+      if (spansOverlapBeyondRounding(a.start, a.end, b.start, b.end)) {
         findings.push({
           code: "duplicate_audio_track",
           severity: "warning",

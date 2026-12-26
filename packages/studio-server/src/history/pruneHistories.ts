@@ -1,3 +1,4 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
 import { randomUUID } from "node:crypto";
 import { readdirSync, renameSync, statSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
@@ -15,6 +16,7 @@ import {
   readRecordOffThread,
   statOffThread,
 } from "./historyId.js";
+import { readLog, tookOnlyCopy } from "./historyLog.js";
 import {
   HistoryBusyError,
   readPlainFile,
@@ -98,7 +100,8 @@ async function pruneWithin(
     tempDir = tmpdir(),
     homeDir = homedir(),
     freeBytes,
-    onError = (error) => console.warn("[history] could not prune a history:", error),
+    onError = (error) =>
+      console.warn("[history] could not prune a history:", terminalFailure(error)),
     budgetMs = Infinity,
     measure = true,
     stopped = () => false,
@@ -195,6 +198,13 @@ async function recheckAndMoveAway(historyRoot: string, id: string, run: PruneRun
   return { projectDir, trash };
 }
 
+async function holdsNoOnlyCopy(home: string): Promise<boolean> {
+  return readLog(join(home, "log.jsonl"), () => {}).then(
+    (log) => !log || !tookOnlyCopy(log, () => true),
+    () => false,
+  );
+}
+
 /** The folder a history was recorded for, when that project is gone; null while it may still need its history. Its
  * folder is read off the thread: a project not opened in weeks may sit on a slow, cloud or unmounted disk. */
 async function abandonedProject(home: string, id: string, run: PruneRun): Promise<string | null> {
@@ -202,7 +212,7 @@ async function abandonedProject(home: string, id: string, run: PruneRun): Promis
   const dir = record?.dir;
   if (!record || typeof dir !== "string") return null;
   if (
-    !run.lowDisk &&
+    !(run.lowDisk && (await holdsNoOnlyCopy(home))) &&
     run.now - (await lastUsedOffThread(home)) < KEEP_GONE_PROJECT_HISTORY_MS &&
     !isSafePath(run.tempDir, dir)
   )

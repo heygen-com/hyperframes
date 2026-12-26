@@ -6,6 +6,7 @@ import { useInlineTextEdit } from "../../hooks/useInlineTextEdit";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { getPreviewTargetFromPointer } from "../../utils/studioPreviewHelpers";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import {
   canEditElementTextInline,
   canEditSealedTextInline,
@@ -62,7 +63,7 @@ export function useInlineTextEditing(
   const inlineText = useInlineTextEdit({
     onCommit: (commit) => actions?.handleDomRichTextCommit(commit),
     onLost: (reason) => actions?.handleDomTextEditLost(reason),
-    onPause: () => usePlayerStore.getState().setIsPlaying(false),
+    onPause: () => usePlayerStore.getState().requestPlayback(false),
   });
   const lastPressRef = useRef<PressMark | null>(null);
   /** The press the host-mode record already took, and the one before it: the box never pairs a press with itself. */
@@ -172,6 +173,7 @@ export function useInlineTextEditing(
       const { body, documentElement } = window.document;
       if (event.defaultPrevented || (event.target !== body && event.target !== documentElement))
         return;
+      if (isModalDialogOpen()) return;
       if (handleKeyDownRef.current(event)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);

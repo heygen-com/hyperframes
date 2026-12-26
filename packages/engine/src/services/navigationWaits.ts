@@ -1,4 +1,5 @@
 import type { GoToOptions, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
+import { withOwnerFiles } from "./ownerFiles.js";
 
 export function sanitizeDiagnosticUrl(input: string): string {
   if (!input) return "(empty)";
@@ -29,6 +30,7 @@ export async function gotoNamingWaits(
   page: Page,
   url: string,
   options: GoToOptions,
+  namesFiles: boolean,
 ): Promise<void> {
   const pending = new Map<HTTPRequest, string>();
   const started = Date.now();
@@ -58,12 +60,17 @@ export async function gotoNamingWaits(
     if (!(error instanceof Error)) throw error;
     const waits = [...pending]
       .slice(0, SHOWN)
-      .map(([req, state]) => `${sanitizeDiagnosticUrl(req.url())} (${state})`);
+      .map(
+        ([req, state]) =>
+          `${namesFiles ? sanitizeDiagnosticUrl(req.url()) : `a ${req.resourceType()}`} (${state})`,
+      );
     const more = pending.size > SHOWN ? ` and ${pending.size - SHOWN} more` : "";
-    throw new Error(
+    const stopped = new Error(
       `${error.message}; still waiting on ${waits.join(", ") || "no request"}${more}; last page event: ${lastEvent}`,
       { cause: error },
     );
+    const files = [...pending.keys()].map((req) => req.url()).filter((file) => file !== url);
+    throw withOwnerFiles(stopped, files, new URL(url).origin);
   } finally {
     listen(false);
   }

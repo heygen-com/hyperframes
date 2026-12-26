@@ -25,17 +25,25 @@ import {
   type PreviewIframeSlot,
   type UseTimelineSyncCallbacksParams,
 } from "./useTimelineSyncCallbacks";
-import type { IframeWindow, PlaybackAdapter } from "../lib/playbackTypes";
+import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
-import { previewFrameOpaque, previewSeekPainted } from "../lib/previewChannel";
-import { previewFirstErrorFrom } from "../lib/bridgePlayback";
+import { previewFrameOpaque, restoreSeekPainted } from "../lib/previewChannel";
+import { previewVideoStarts } from "./timelineSyncHydration";
+import {
+  onFrameRefused,
+  previewErrorOrigin,
+  previewFirstErrorFrom,
+  type PreviewErrorOrigin,
+} from "../lib/bridgePlayback";
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
-import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioPendingEdits";
+import { saveHold } from "../../utils/studioPendingEdits";
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { copyWaitNow, nextCopyWait, startCopyWait, waitForCopyPaint } from "./shadowCopyWait";
+import type { CopyWait } from "./shadowCopyWait";
 import { stageUnseen } from "./stageUnseen";
 import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
@@ -63,28 +71,20 @@ function releaseAfterPaint(iframe: HTMLIFrameElement | null, release: () => void
     release();
   };
   setTimeout(go, STILL_RELEASE_MAX_MS);
-  void (restoreSeekPainted(iframe) ?? Promise.resolve()).then(() =>
+  void (restoreSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS) ?? Promise.resolve()).then(() =>
     requestAnimationFrame(() => requestAnimationFrame(go)),
   );
 }
 
-function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | undefined {
-  if (!iframe) return undefined;
-  if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS);
-  const win = iframe.contentWindow as IframeWindow | null;
-  return win?.__hfWaitForSeekCompletion?.().catch(() => {});
-}
-
-function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
-  let origin: unknown = null;
-  if (iframe && previewFrameOpaque(iframe)) origin = previewFirstErrorFrom(iframe);
-  else if (iframe?.contentDocument) {
-    const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
-      STUDIO_PREVIEW_ERROR_KINDS
-    ];
-    origin = Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null;
-  }
-  return typeof origin === "string" ? ` Its first page error came from: ${origin}.` : "";
+function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
+  if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
+  if (!iframe?.contentDocument) return null;
+  const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
+    STUDIO_PREVIEW_ERROR_KINDS
+  ];
+  return previewErrorOrigin(
+    Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null,
+  );
 }
 
 function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
@@ -104,8 +104,8 @@ type UseShadowPreviewReloadParams = Omit<
   getAdapter: (overrideIframe?: HTMLIFrameElement | null) => PlaybackAdapter | null;
   /** Runs right after a shadow becomes the live iframe (iframeRef already points at it). */
   onPromoted?: () => void;
-  /** A shadow that never became ready was dropped; the live preview is unchanged. */
-  onReloadFailed?: (message: string) => void;
+  /** A shadow that never became ready was dropped. `errorFrom` says whose script threw first, if one did. */
+  onReloadFailed?: (message: string, errorFrom: PreviewErrorOrigin | null) => void;
   /** Puts the promoted document at the live frame's time, playing if the live frame was. */
   handOverPlayback: (time: number, playing: boolean) => void;
   /** Covers the stage with the live frame so a reload holds one page; returns what drops it, null keeps two pages. */
@@ -122,7 +122,6 @@ export function useShadowPreviewReload({
   setDuration,
   setCurrentTime,
   requestTimelineReady,
-  setIsPlaying,
   attachIframeShortcutListeners,
   applyPreviewAudioState,
   onPromoted,
@@ -145,7 +144,6 @@ export function useShadowPreviewReload({
   const handOverPlaybackRef = useRef(handOverPlayback);
   handOverPlaybackRef.current = handOverPlayback;
   const stopReadyTimerRef = useRef<() => void>(() => {});
-  const budgetsSpentRef = useRef(0);
   // The shadow still owed a wait budget, so a host step or a reattached frame can arm it again.
   const budgetGenRef = useRef<number | null>(null);
   const shadowFrameLeftPageRef = useRef(false);
@@ -154,6 +152,7 @@ export function useShadowPreviewReload({
   const shadowUrlRef = useRef("");
   const savesAtRequestRef = useRef(0);
   const revisionAtRequestRef = useRef(0);
+  const saveHoldSpentRef = useRef<number | null>(null);
   const beginShadowReloadRef = useRef<(url: string) => void>(() => {});
   const retry = useShadowReloadRetry(shadowGenRef, shadowUrlRef, beginShadowReloadRef);
   const promoteWhenReadyRef = useRef<(gen: number) => void>(() => {});
@@ -166,6 +165,7 @@ export function useShadowPreviewReload({
   beforePromoteRef.current = beforePromote;
   const hostStepRef = useRef<{ gen: number; settled: boolean } | null>(null);
   const heldRef = useRef<HeldStill | null>(null);
+  const copyWaitRef = useRef<CopyWait | null>(null);
   // The newest reload asked for while a still is being taken; it starts once the still is up.
   const holdingUrlRef = useRef<string | null>(null);
   const holdTokenRef = useRef(0);
@@ -197,6 +197,8 @@ export function useShadowPreviewReload({
 
   const stopPendingShadow = useCallback(() => {
     stopReadyTimerRef.current();
+    copyWaitRef.current?.stop?.();
+    copyWaitRef.current = null;
     budgetGenRef.current = null;
     shadowFrameLeftPageRef.current = false;
     cancelPendingLoadRef.current();
@@ -210,7 +212,6 @@ export function useShadowPreviewReload({
     (gen: number, cause: string) => {
       if (gen !== shadowGenRef.current) return;
       const shadow = shadowIframeRef.current;
-      const sealed = shadow !== null && previewFrameOpaque(shadow);
       const waitingFor = !shadowPlayerReachable(shadow)
         ? "the page and its runtime to load"
         : pendingCommitRef.current?.gen === gen
@@ -220,9 +221,8 @@ export function useShadowPreviewReload({
             : "its timeline to be ready";
       const got = pageGotTo(shadow);
       const errorFrom = firstErrorFrom(shadow);
-      const retryAfterMs = sealed ? undefined : pageRetryAfterMs(shadow);
-      shadowGenRef.current += 1;
-      const failedGen = shadowGenRef.current;
+      const retryAfterMs = pageRetryAfterMs(shadow);
+      const failedGen = ++shadowGenRef.current;
       stopPendingShadow();
       shadowIframeRef.current = null;
       isRefreshingRef.current = false;
@@ -237,8 +237,9 @@ export function useShadowPreviewReload({
       const refused = refusedPreviewStatus(cause);
       const askingAgain = retry.afterFailure(cause, failedGen, retryAfterMs) === "asking-again";
       const notAFailureYet = askingAgain || (refused !== null && refused < 500);
-      (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${errorFrom}`);
-      if (!askingAgain) onReloadFailedRef.current?.(message);
+      const blame = errorFrom ? ` Its first page error came from: ${errorFrom}.` : "";
+      (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${blame}`);
+      if (!askingAgain) onReloadFailedRef.current?.(message, errorFrom);
     },
     [stopPendingShadow, retry, isRefreshingRef, pendingSeekRef, restoreLive],
   );
@@ -256,6 +257,7 @@ export function useShadowPreviewReload({
       logReload("shadow-held", { gen, why });
       stopHoldRef.current = wait(() => {
         logReload("shadow-hold-ended", { gen, why });
+        armReadyTimerRef.current(gen);
         promoteWhenReadyRef.current(gen);
       });
       return true;
@@ -263,8 +265,8 @@ export function useShadowPreviewReload({
     [],
   );
 
-  // Nothing replaces the preview under a gesture, and a shadow requested before a write
-  // shows the file before it: once that write has landed, a fresh one loads instead.
+  // Nothing replaces the preview under a gesture or while an edit saves, and a shadow requested
+  // before a write shows the file before it: once that write has landed, a fresh one loads instead.
   const heldOrStale = useCallback(
     (gen: number) => {
       const liveDoc = gestureDocumentOf(iframeRef.current);
@@ -275,8 +277,10 @@ export function useShadowPreviewReload({
       // Behind a still the live page is gone, so it has no saves to count; only the file revision tells.
       const savesSame =
         heldRef.current !== null || gestureSavesOnScreen() === savesAtRequestRef.current;
-      if (savesSame && studioFileRevision() === revisionAtRequestRef.current) return false;
-      if (isStudioEditSaving()) return waitThenRetry(gen, "save", afterStudioPendingEdits);
+      const written = !savesSame || studioFileRevision() !== revisionAtRequestRef.current;
+      const saves = saveHold(saveHoldSpentRef, gen, written);
+      if (saves) return waitThenRetry(gen, "save", saves);
+      if (!written) return false;
       logReload("shadow-reloaded-after-gesture-save", { gen });
       const url = new URL(shadowUrlRef.current, window.location.origin);
       url.searchParams.set("_t", String(Date.now()));
@@ -313,19 +317,36 @@ export function useShadowPreviewReload({
         return;
       }
       if (step && !hostStepRef.current?.settled) return;
-      stopPendingShadow();
       // The live frame kept playing, stopped at the end or was seeked while the shadow loaded.
       const held = heldRef.current;
-      heldRef.current = null;
       const live = getAdapter();
       const liveTime = held ? held.time : live?.getTime();
       const playing = held ? held.playing : usePlayerStore.getState().isPlaying;
+      const copies = copyWaitRef.current?.gen === gen ? copyWaitRef.current : null;
+      if (copies && !copies.settled) return;
+      const now = copyWaitNow(playing, liveTime ?? 0, getAdapter(shadow)?.getTime() ?? 0);
+      const waitFor = nextCopyWait(copies, now);
+      if (liveTime != null && now.moved && waitFor !== null) getAdapter(shadow)?.seek(liveTime);
+      const painted =
+        waitFor !== null && restoreSeekPainted(shadow, SHADOW_READY_TIMEOUT_MS, waitFor);
+      if (painted) {
+        const waiting = startCopyWait(gen, copies, waitFor, now);
+        copyWaitRef.current = waiting;
+        if (step) armReadyTimerRef.current(gen);
+        waitForCopyPaint(waiting, painted, previewVideoStarts(shadow), () =>
+          promoteWhenReadyRef.current(gen),
+        );
+        return;
+      }
+      stopPendingShadow();
+      heldRef.current = null;
       live?.pause();
       // The store takes the new document's timeline only now that it is the one on screen, and reads it there.
       const retired = iframeRef.current;
       iframeRef.current = shadow;
       hyperframesPlayerOf(shadow)?.toggleAttribute("inert", false);
       pending.commit();
+      usePlayerStore.getState().setPreviewFailed(false);
       shadowIframeRef.current = null;
       attachIframeShortcutListeners();
       applyPreviewAudioState();
@@ -348,7 +369,6 @@ export function useShadowPreviewReload({
     ],
   );
   promoteWhenReadyRef.current = promoteWhenReady;
-
   const getShadowAdapter = useCallback(() => getAdapter(shadowIframeRef.current), [getAdapter]);
   const isCurrentShadow = useCallback((gen?: number) => gen === shadowGenRef.current, []);
   const liveFrame = useCallback(() => iframeRef.current, [iframeRef]);
@@ -362,7 +382,7 @@ export function useShadowPreviewReload({
         pendingCommitRef.current = { gen, commit };
         promoteWhenReady(gen);
       };
-      const painted = restoreSeekPainted(iframe);
+      const painted = restoreSeekPainted(iframe, SHADOW_READY_TIMEOUT_MS);
       if (painted) void painted.then(register);
       else register();
     },
@@ -379,7 +399,6 @@ export function useShadowPreviewReload({
     setDuration,
     setCurrentTime,
     requestTimelineReady,
-    setIsPlaying,
     // A hidden shadow gets neither: shortcuts and audio state apply once it is promoted.
     attachIframeShortcutListeners: () => {},
     applyPreviewAudioState: () => {},
@@ -397,6 +416,15 @@ export function useShadowPreviewReload({
     },
     [onShadowIframeLoad, failShadow],
   );
+  const failShadowRef = useRef(failShadow);
+  const shadowFrameGenRef = useRef(0);
+  failShadowRef.current = failShadow;
+  useMountEffect(() =>
+    onFrameRefused((iframe, refusal) => {
+      if (iframe === shadowIframeRef.current)
+        failShadowRef.current(shadowFrameGenRef.current, refusal.message);
+    }),
+  );
 
   // The Player reports whether loaders (shader transition, assets) are cleared right now.
   const onShadowReadyChange = useCallback(
@@ -409,8 +437,9 @@ export function useShadowPreviewReload({
   );
 
   const armReadyTimer = useCallback(
-    (gen: number) => {
+    (gen: number, budgetsSpent = 0) => {
       stopReadyTimerRef.current();
+      budgetGenRef.current = gen;
       if (shadowFrameLeftPageRef.current) return;
       const spent = () => {
         if (gen !== shadowGenRef.current) return;
@@ -422,13 +451,12 @@ export function useShadowPreviewReload({
         }
         if (waitsOnServer(frame, SHADOW_READY_TIMEOUT_MS)) {
           logReload("shadow-awaiting-server", { gen });
-          armReadyTimerRef.current(gen);
+          armReadyTimerRef.current(gen, budgetsSpent);
           return;
         }
-        budgetsSpentRef.current += 1;
-        if (budgetsSpentRef.current < SHADOW_READY_BUDGETS) {
-          logReload("shadow-slow", { budgetsSpent: budgetsSpentRef.current });
-          armReadyTimerRef.current(gen);
+        if (budgetsSpent + 1 < SHADOW_READY_BUDGETS) {
+          logReload("shadow-slow", { budgetsSpent: budgetsSpent + 1 });
+          armReadyTimerRef.current(gen, budgetsSpent + 1);
           return;
         }
         failShadow(gen, READY_TIMEOUT_CAUSE);
@@ -442,15 +470,16 @@ export function useShadowPreviewReload({
   const armReadyTimerRef = useRef(armReadyTimer);
   armReadyTimerRef.current = armReadyTimer;
 
-  const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null) => {
-    shadowIframeRef.current = node;
+  const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null, frameGen?: number) => {
     if (node) noteFrameAdded(node);
     if (node) hyperframesPlayerOf(node)?.toggleAttribute("inert", true);
-    const gen = budgetGenRef.current;
-    if (!node || !shadowFrameLeftPageRef.current || gen == null || gen !== shadowGenRef.current)
-      return;
+    if (frameGen != null && frameGen !== shadowGenRef.current) return;
+    shadowIframeRef.current = node;
+    shadowFrameGenRef.current = shadowGenRef.current;
+    if (!node || !shadowFrameLeftPageRef.current) return;
     shadowFrameLeftPageRef.current = false;
-    budgetsSpentRef.current = 0;
+    const gen = budgetGenRef.current;
+    if (gen === null || gen !== shadowGenRef.current) return;
     logReload("shadow-reattached", { gen });
     armReadyTimerRef.current(gen);
   }, []);
@@ -461,8 +490,6 @@ export function useShadowPreviewReload({
       shadowGenRef.current += 1;
       const gen = shadowGenRef.current;
       stopPendingShadow();
-      budgetGenRef.current = gen;
-      budgetsSpentRef.current = 0;
       shadowUrlRef.current = url;
       savesAtRequestRef.current = gestureSavesOnScreen();
       revisionAtRequestRef.current = studioFileRevision();
@@ -528,6 +555,7 @@ export function useShadowPreviewReload({
     isRefreshingRef.current = false;
     pendingSeekRef.current = null;
     usePlayerStore.getState().setTimelineReady(false);
+    usePlayerStore.getState().setIsPlaying(false);
     const held = heldRef.current;
     heldRef.current = null;
     holdingUrlRef.current = null;

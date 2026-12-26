@@ -45,6 +45,8 @@ export {
   RENDER_JOB_DIR,
   createOwnedRenderDir,
   listAbandonedRenderDirs,
+  reclaimAbandonedRenderDirs,
+  removeTransactionDirectory,
 } from "./services/render/renderDirOwner.js";
 export type { MissingPathFacts } from "./services/render/missingPath.js";
 export {
@@ -68,6 +70,9 @@ export {
   type RenderObservationEvent,
   type RenderObservationStatus,
 } from "./services/render/observability.js";
+
+export { compileProject, type CompileProjectOptions } from "./services/compileProject.js";
+export type { CompiledComposition } from "./services/htmlCompiler.js";
 
 // ── HTML asset localization ─────────────────────────────────────────────────
 // Rewrite remote <img>/<video>/<audio>/@font-face to same-origin local paths
@@ -137,7 +142,7 @@ export {
 // ── Utilities ───────────────────────────────────────────────────────────────
 export { normalizeErrorMessage } from "./utils/errorMessage.js";
 export { collectRenderMedia, type RenderMedia } from "./services/renderMediaCollector.js";
-export { mediaProfileMatchesElementType } from "./services/assetMediaType.js";
+export { mediaProfileMatchesElementType, playsPictureOnly } from "./services/assetMediaType.js";
 // Font localization: fetch + embed @font-face rules for requested families
 // (including those declared only via a remote <link>) so a bundled composition
 // renders with the real font instead of a fallback, regardless of network

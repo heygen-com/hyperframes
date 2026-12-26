@@ -1,8 +1,12 @@
-import { lstatSync, mkdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { type BigIntStats, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { lstat, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { atomicTempPath } from "@hyperframes/core/atomic-file";
+import { unchangedFile } from "@hyperframes/core/file-id";
+import { renameWithRetryAsync, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
-import { inTheWay } from "./historyRefused.js";
+import { missingAsUndefined } from "../helpers/safePath.js";
+import { ChangedMeanwhileError, inTheWay } from "./historyRefused.js";
 
 const DRIVE = /^[a-z]:/i;
 
@@ -22,9 +26,6 @@ const isPlainName = (name: string) =>
 export function isRelativeProjectPath(path: string): boolean {
   return !path.includes("\\") && path.split("/").every(isPlainName);
 }
-
-const changedWhileWriting = (folder: string) =>
-  new Error(`${folder} changed while history was writing to it, so it stopped.`);
 
 /** The real folder for `path` under `root`, walked folder by folder with no link; null when missing and not `make`. */
 export function folderWithin(root: string, path: string, make: boolean): string | null {
@@ -60,50 +61,59 @@ function makeFolder(path: string): boolean {
   }
 }
 
-export function assertStillWithin(folder: string): void {
+export function assertStillWithin(folder: string, path: string): void {
   let real: string | undefined;
   try {
     real = realpath(folder);
   } catch {
     real = undefined;
   }
-  if (real !== folder) throw changedWhileWriting(folder);
+  if (real !== folder) throw new ChangedMeanwhileError(path);
 }
 
-export function assertLandedIn(folder: string, path: string): void {
-  assertStillWithin(folder);
-  if (dirname(path) !== folder || !lstatSync(path, { throwIfNoEntry: false })?.isFile())
-    throw changedWhileWriting(folder);
+export function assertLandedIn(folder: string, file: string, path: string): void {
+  assertStillWithin(folder, path);
+  if (dirname(file) !== folder || !lstatSync(file, { throwIfNoEntry: false })?.isFile())
+    throw new ChangedMeanwhileError(path);
 }
 
-/** Renames the file aside in its own folder, checks it stayed in `folder`, then lets `keep` take it and removes it. */
+const removeAside = (aside: string) => retryWindowsHold(() => rm(aside, { force: true }));
+
+/** Renames the file aside in its own folder and removes it, unless `check` throws: then it goes back. */
 export async function removeWithin(
   folder: string,
   path: string,
-  keep?: (aside: string) => Promise<void>,
+  check: (aside: string, unchangedByRename: BigIntStats | undefined) => Promise<void>,
+  displaced: (aside: string) => Promise<void>,
+  leaving?: (name: string) => void,
 ): Promise<void> {
   const at = join(folder, basename(path));
-  const standing = lstatSync(at, { throwIfNoEntry: false });
-  if (!standing) return;
+  const standing = lstatSync(at, { throwIfNoEntry: false, bigint: true });
+  if (!standing) throw new ChangedMeanwhileError(path);
   if (standing.isDirectory()) throw inTheWay(path);
   const aside = atomicTempPath(at);
-  assertStillWithin(folder);
+  assertStillWithin(folder, path);
+  leaving?.(basename(aside));
   try {
     renameSync(at, aside);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new ChangedMeanwhileError(path);
     throw error;
   }
   try {
-    assertLandedIn(folder, aside);
-    await keep?.(aside);
+    assertLandedIn(folder, aside, path);
+    const now = await lstat(aside, { bigint: true }).catch(missingAsUndefined);
+    await check(aside, unchangedFile(standing, now) ? standing : undefined);
   } catch (error) {
     try {
-      renameSync(aside, at);
+      if (await lstat(at).catch(missingAsUndefined)) {
+        await displaced(aside);
+        await removeAside(aside);
+      } else await renameWithRetryAsync(aside, at);
     } catch {
       // The error that brought it here says why.
     }
     throw error;
   }
-  rmSync(aside, { force: true });
+  await removeAside(aside);
 }

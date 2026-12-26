@@ -1,5 +1,6 @@
 import { NavigationDeadlineError } from "./captureErrors.js";
 import { detectBlockedPage } from "./pageBlockDetection.js";
+import { navigateWebsite } from "./documentResponse.js";
 import { navigateForCapture } from "./navigateForCapture.js";
 import {
   isDegradableEvaluateTimeoutError,
@@ -43,7 +44,25 @@ export interface NavigationPhaseInput {
 async function navigatePage(context: NavigationPhaseInput) {
   let navigation;
   try {
-    navigation = await navigateForCapture(context.page1, context.url, context.timeout);
+    const page = context.page1;
+    navigation = await navigateForCapture(
+      {
+        setCacheEnabled: (enabled) => page.setCacheEnabled(enabled),
+        goto: (url, options) =>
+          navigateWebsite(
+            page,
+            () => page.goto(url, options),
+            () => {
+              context.phase("navigation", "degraded", "non-html");
+              throw new Error(
+                "This address returned a PDF, image or video. Give capture a web page URL.",
+              );
+            },
+          ),
+      },
+      context.url,
+      context.timeout,
+    );
   } catch (err) {
     if (isNavigationTimeoutError(err)) {
       let webglObserved = false;
