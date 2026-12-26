@@ -376,6 +376,7 @@ describe("renderWorkRoot", () => {
   it("goes beside Windows' own temp folder, also when that is named by its short name", () => {
     const beside = join(local, "hyperframes", "work");
     expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(beside);
+    expect(readdirSync(beside)).toEqual([]);
     expect(renderWorkRoot("win32", join(local, "TEMP~1"), local)).toBe(beside);
   });
 

@@ -1,12 +1,11 @@
 import {
-  accessSync,
   chmodSync,
-  constants,
   lstatSync,
   mkdirSync,
   readdirSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   statSync,
   type Stats,
 } from "node:fs";
@@ -100,10 +99,12 @@ const folderAt = (path: string) => {
   }
 };
 
+/** Tried, not asked: on Windows accessSync says nothing about who may write there. */
 const canWorkIn = (folder: string) => {
+  const trial = join(folder, `trial-${process.pid}`);
   try {
-    mkdirSync(folder, { recursive: true });
-    accessSync(folder, constants.W_OK);
+    mkdirSync(trial, { recursive: true });
+    rmSync(trial, { recursive: true, force: true });
     return true;
   } catch {
     return false;
