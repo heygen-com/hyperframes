@@ -62,3 +62,45 @@ it("checks mounted scenes and honors include-unmounted for the selected page", a
   const all = await runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, includeUnmounted: true });
   expect(all.lint.filesScanned).toBe(3);
 });
+
+it("checks a mounted template as a scene when selected directly", async () => {
+  mkdirSync(join(dir, "compositions"));
+  const file = join(dir, "compositions/scene.html");
+  writeFileSync(
+    join(dir, "index.html"),
+    '<div data-composition-id="main"><div data-composition-id="scene" data-composition-src="compositions/scene.html"></div></div>',
+  );
+  writeFileSync(
+    file,
+    '<template id="scene-template"><div data-composition-id="scene" data-width="1920" data-height="1080" data-duration="5">Scene</div></template>',
+  );
+  const report = await runCheckPipeline(resolveCheckProject(file), DEFAULT_CHECK_OPTIONS);
+  expect(report.lint.filesScanned).toBe(1);
+  expect(report.lint.errorCount).toBe(0);
+  expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
+    "standalone_composition_wrapped_in_template",
+  );
+});
+
+it("does not suggest deleting a scene used by the other page", async () => {
+  mkdirSync(join(dir, "compositions"));
+  for (const [page, scene] of [
+    ["index", "wide"],
+    ["portrait", "tall"],
+  ] as const) {
+    writeFileSync(
+      join(dir, page + ".html"),
+      `<div data-composition-id="main"><div data-composition-id="${scene}" data-composition-src="compositions/${scene}.html"></div></div>`,
+    );
+    writeFileSync(
+      join(dir, "compositions", scene + ".html"),
+      `<div data-composition-id="${scene}">Scene</div>`,
+    );
+  }
+  const project = resolveCheckProject(join(dir, "portrait.html"));
+  const report = await runCheckPipeline(project, DEFAULT_CHECK_OPTIONS);
+  expect(report.lint.filesScanned).toBe(2);
+  const warning = report.lint.findings.find((finding) => finding.code === "composition_unmounted");
+  expect(warning?.message).toContain("portrait.html");
+  expect(warning?.fixHint ?? "").not.toMatch(/delete/i);
+});

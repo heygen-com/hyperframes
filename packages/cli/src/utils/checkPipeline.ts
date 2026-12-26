@@ -35,7 +35,7 @@ import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { trackCheckReport, trackCommandFailure } from "../telemetry/events.js";
 import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
-import { alternateEntry, type ProjectDir } from "./project.js";
+import { alternateEntry, isUnderCompositions, type ProjectDir } from "./project.js";
 import { lintProject, type ProjectLintResult } from "./lintProject.js";
 import {
   buildLayoutSampleTimes,
@@ -2482,7 +2482,10 @@ function unmountedCompositionFinding(file: string, entry: string): CheckFinding 
       `${file} is not mounted from ${entry}, so it is not in the video.`,
       file,
     ),
-    fixHint: "Mount it with data-composition-src, or delete it if unused.",
+    fixHint:
+      entry === "index.html"
+        ? "Mount it with data-composition-src, or delete it if unused."
+        : undefined,
   };
 }
 
@@ -2957,7 +2960,15 @@ function audioCheckFailure(project: ProjectDir, error: unknown): CheckFinding[] 
 }
 
 const DEFAULT_DEPENDENCIES: CheckDependencies = {
-  lintProject: (projectDir, options, entryFile) => lintProject(projectDir, entryFile, {}, options),
+  lintProject: (projectDir, options, entryFile) =>
+    lintProject(
+      projectDir,
+      entryFile,
+      entryFile && isUnderCompositions(projectDir, entryFile)
+        ? { isSubComposition: true }
+        : undefined,
+      options,
+    ),
   resolveMotionSpec,
   runBrowserCheck,
   prelaunchBrowser,
