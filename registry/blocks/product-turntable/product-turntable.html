@@ -235,7 +235,10 @@
             );
             document.fonts.add(await face.load());
           } catch (error) {
-            console.error("[product-turntable] label font failed to load, using system sans", error);
+            console.error(
+              "[product-turntable] label font failed to load, using system sans",
+              error,
+            );
           }
           const c = document.createElement("canvas");
           // 2.35:1 matches the label's circumference to height, so type is not stretched.
