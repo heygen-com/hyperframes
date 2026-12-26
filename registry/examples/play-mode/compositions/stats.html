@@ -53,7 +53,7 @@
       </div>
 
       <!-- Moment 3: 75% LACK EDITING SKILLS -->
-      <div id="moment-3" class="moment" style="opacity: 0; transform: scale(0) rotate(3deg)">
+      <div id="moment-3" class="moment" style="opacity: 0">
         <div class="sticker-stack">
           <div class="sticker-bg pink-bg"></div>
           <div class="sticker-content white-bg pink-border">
@@ -120,7 +120,6 @@
       [data-composition-id="stats"] #moment-3 {
         bottom: 100px; /* Below A-roll when centered */
         left: 50%;
-        transform: translateX(-50%);
         width: 800px;
       }
 
@@ -284,6 +283,8 @@
         const t1 = getWordTime("Forty-seven") || 1.839;
         const t2 = getWordTime("Sixty-two") || 4.659;
         const t3 = getWordTime("three") || 8.88;
+
+        gsap.set("#moment-3", { scale: 0 });
 
         // Moment 1 Animation (approx 5s)
         tl.to(
