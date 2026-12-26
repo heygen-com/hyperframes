@@ -1,3 +1,4 @@
+import { browserReadyState } from "./mediaClock";
 import { isVideoElement } from "./domRealm";
 import { mediaSourceTimeAt } from "./media";
 import type { RuntimeMediaClip } from "./types";
@@ -40,7 +41,7 @@ export function hasFrozenPicture(clips: readonly RuntimeMediaClip[], filmTime: n
       judge(clip, el, last, filmTime);
       look(el, filmTime);
     }
-    if (el.readyState < HAVE_CURRENT_DATA || stood.has(el)) frozen = true;
+    if (browserReadyState(el) < HAVE_CURRENT_DATA || stood.has(el)) frozen = true;
   }
   return frozen;
 }

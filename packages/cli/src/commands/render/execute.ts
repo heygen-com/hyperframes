@@ -26,7 +26,7 @@ import { applyRenderEnvironment, renderOutputDirectory, type RenderPlan } from "
 import type { RenderOptions, SingleRenderResult } from "../render.js";
 import type { RenderCancellationScope } from "../../utils/renderCancellation.js";
 import { runRenderSetupWorker } from "../../utils/cancellableProcess.js";
-import { outsideAssetsAllowed } from "../../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
 
 type RenderExecutor = (
   projectDir: string,
@@ -49,8 +49,8 @@ export interface RenderExecutionDependencies {
 }
 
 // Exported only through render.ts so command tests can lock the user-facing guidance.
-export function renderLintContinuationHint(strictErrors: boolean): string {
-  return strictErrors
+export function renderLintContinuationHint(lintErrors: number): string {
+  return lintErrors === 0
     ? "  Continuing render despite lint warnings. Use --strict-all to block warnings."
     : "  Continuing render despite lint issues. Use --strict to block errors.";
 }
@@ -210,6 +210,7 @@ export function renderOptionsFromPlan(
     includeOutsideScripts: plan.includeOutsideScripts,
     refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     variables,
+    strictVariables: plan.strictVariables,
     entryFile: plan.entryFile,
     outputResolution: plan.outputResolution,
     outputResolutionAspectAgnostic: plan.outputResolutionAspectAgnostic,
@@ -333,7 +334,7 @@ export async function runRenderLint(
     const message = presentRenderLintAbort(lintResult, definitiveEntryMismatch);
     throw new CliRuntimeError(message, { presented: true });
   }
-  presentRenderLintContinuation(plan);
+  presentRenderLintContinuation(plan, lintResult.totalErrors);
 }
 
 async function runRenderLintInOwnedProcess(
@@ -379,9 +380,9 @@ function presentRenderLintAbort(
   return message;
 }
 
-function presentRenderLintContinuation(plan: RenderPlan): void {
+function presentRenderLintContinuation(plan: RenderPlan, lintErrors: number): void {
   if (plan.effectiveQuiet) return;
-  console.log(c.dim(renderLintContinuationHint(plan.strictErrors)));
+  console.log(c.dim(renderLintContinuationHint(lintErrors)));
   console.log("");
 }
 
@@ -453,6 +454,7 @@ export function batchRowRenderOptions(
     keepSegments: plan.keepSegments,
     bestEffort: plan.bestEffort,
     includeOutsideScripts: plan.includeOutsideScripts,
+    strictVariables: plan.strictVariables,
     refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     exitAfterComplete: false,
     throwOnError: true,
@@ -463,9 +465,7 @@ export function batchRowRenderOptions(
 }
 
 function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
-  return outsideAssetsAllowed(plan.project.dir, plan.entryFile, (line) =>
-    console.warn(c.warn(`  ${line}`)),
-  );
+  return outsideAssetsAllowedOrWarn(plan.project.dir, plan.entryFile, plan.includeOutsideScripts);
 }
 
 async function executeBatchRender(

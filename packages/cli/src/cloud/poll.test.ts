@@ -1,11 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  DEFAULT_MAX_WAIT_MS,
-  DEFAULT_POLL_INTERVAL_MS,
-  PollTimeoutError,
-  isTerminal,
-  pollUntilTerminal,
-} from "./poll.js";
+import { PollTimeoutError, isTerminal, pollUntilTerminal } from "./poll.js";
 import type { HyperframesCloudClient } from "./_gen/client.js";
 import type { HyperframesRenderDetail } from "./_gen/types.js";
 
@@ -43,9 +37,18 @@ describe("cloud/poll", () => {
   });
 
   describe("defaults", () => {
-    it("matches the documented 2s / 60min defaults", () => {
-      expect(DEFAULT_POLL_INTERVAL_MS).toBe(2_000);
-      expect(DEFAULT_MAX_WAIT_MS).toBe(60 * 60 * 1000);
+    it("sleeps 2 s between polls and gives up at one hour", async () => {
+      const client = stubClient([
+        makeDetail({ status: "queued" }),
+        makeDetail({ status: "rendering" }),
+      ]);
+      const sleep = vi.fn(async () => {});
+      const clock = [0, 60 * 60 * 1000 - 1, 60 * 60 * 1000];
+      const now = () => clock.shift() ?? Number.NaN;
+      await expect(pollUntilTerminal(client, "hfr_test", { sleep, now })).rejects.toBeInstanceOf(
+        PollTimeoutError,
+      );
+      expect(sleep.mock.calls).toEqual([[2_000]]);
     });
   });
 

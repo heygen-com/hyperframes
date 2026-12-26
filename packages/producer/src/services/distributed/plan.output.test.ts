@@ -403,6 +403,7 @@ describe("plan() — codec knob", () => {
         readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
       ) as Record<string, unknown>;
       expect(encoder.encoder).toBe("libx264-software");
+      expect(encoder.preset).toBe("faster");
       expect(encoder.pixelFormat).toBe("yuv420p");
       expect(encoder).not.toHaveProperty("vp9CpuUsed");
       expect(encoder).not.toHaveProperty("windowsBeginFrame");
@@ -424,6 +425,7 @@ describe("plan() — codec knob", () => {
         readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
       ) as Record<string, unknown>;
       expect(encoder.encoder).toBe("libx265-software");
+      expect(encoder.preset).toBe("medium");
       // SDR 8-bit yuv420p, same as h264 — distributed mode is SDR-only and
       // 10-bit / HDR pixelFormat selection is not exposed on this surface.
       expect(encoder.pixelFormat).toBe("yuv420p");

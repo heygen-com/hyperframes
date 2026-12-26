@@ -1,0 +1,87 @@
+@font-face{font-family:Solar;src:local('ABCSolarDisplay-Bold'),local('ABC Solar Display Bold'),url('assets/fonts/sans.woff2');font-weight:700;font-display:block}
+@font-face{font-family:Norms;src:local('TTNormsPro-Md'),local('TT Norms Pro Medium'),url('assets/fonts/sans.woff2');font-weight:500;font-display:block}
+@font-face{font-family:Norms;src:local('TTNormsPro-Bd'),local('TT Norms Pro Bold'),url('assets/fonts/sans.woff2');font-weight:700;font-display:block}
+#root{position:absolute;inset:0;overflow:hidden;background:transparent;color:var(--ink);font:500 58px/1.05 Norms,sans-serif;letter-spacing:-.018em;text-align:center}
+#root *{box-sizing:border-box}
+.art,.page{position:absolute;inset:0}
+.block{position:absolute;left:110px;width:860px;display:flex;align-items:center;justify-content:center;flex-direction:column}
+.display{font:700 116px/.98 Solar,sans-serif;letter-spacing:-.008em}
+.big{font:700 278px/.94 Solar,sans-serif;letter-spacing:-.008em;white-space:nowrap}
+.accent{color:var(--accent)}
+.note{font:500 56px/1.07 Norms,sans-serif;letter-spacing:-.018em}
+.small{font:500 38px/1.15 Norms,sans-serif;letter-spacing:-.027em}
+.bal{width:100%;text-wrap:balance;overflow-wrap:anywhere}
+.hero{top:736px;height:655px}
+.owner{font-size:75px;font-weight:700;letter-spacing:-.02em;margin-bottom:21px}
+.wordmark{font-size:181px;line-height:.96;letter-spacing:-.019em}
+.year{margin-top:43px;font:700 70px/.95 Norms,sans-serif;letter-spacing:-.035em}
+.total{top:502px;height:860px}
+.total .big{font-size:316px;margin:31px 0 19px}
+.noun{font-size:116px}
+.secondary{font-size:61px;margin-top:34px}
+.source{font-size:37px;color:#d6d3eb;letter-spacing:-.018em;margin-top:58px}
+.dial{top:740px;height:378px}
+.dial .big{font-size:210px;margin:16px 0 23px}
+.dial .note{font-weight:700}
+.graph{position:absolute;left:133px;top:1188px;width:814px}
+.bars{display:flex;align-items:flex-end;gap:8px;width:100%;height:197px}
+.bar{flex:1;border-radius:14px 14px 4px 4px;background:#3f8091;transform-origin:center bottom}
+.bar.hi{background:#3ce6ac}
+.axis{display:flex;justify-content:space-between;font-size:32px;color:#c2dadd;letter-spacing:-.02em;margin-top:19px}
+.day{top:337px;height:1194px}
+.dayTitle{position:absolute;top:125px;font-size:84px}
+.paper{width:610px;position:absolute;top:277px;box-shadow:0 12px 0 #c0ccd5,0 18px 0 #fff,0 29px 0 #afc1cb,0 53px 66px #153a5533;background:#fffdf5;border-radius:40px;transform-origin:50% 0%}
+.month{color:#032e37;background:#3ce6ac;border-radius:40px 40px 0 0;padding:40px 0 21px;font:700 74px/.97 Solar,sans-serif;letter-spacing:-.008em}
+.posts{position:absolute;top:248px;z-index:2;left:194px;right:194px;display:flex;justify-content:space-between}
+.posts i{height:66px;width:26px;border-radius:30px;background:linear-gradient(90deg,#364550,#eafffe 28%,#8daacb 60%,#29455d);box-shadow:0 5px 4px #062d3a80}
+.dateNum{font-size:294px;color:#033337;margin-top:31px}
+.dow{font-size:48px;font-weight:700;margin:4px 0 39px}
+.dayMain{position:absolute;top:916px;font-size:90px}
+.daySub{position:absolute;top:1024px;font-size:49px}
+.rank{top:427px;height:1044px}
+.rankTitle{margin-bottom:66px;font-size:90px}
+.line{display:flex;align-items:center;gap:24px;border-top:2px solid #f8ddff80;width:100%;height:171px;text-align:left}
+.line:last-child{border-bottom:2px solid #f8ddff80}
+.index{font-size:47px;width:54px;letter-spacing:-.035em}
+.term{font:700 85px/1 Solar,sans-serif;letter-spacing:-.008em;white-space:nowrap}
+.plays{margin-left:auto;font-size:60px;font-weight:700}
+.favorite{top:816px;height:528px}
+.favorite .big{position:absolute;top:238px;line-height:1;font-size:207px;letter-spacing:-.008em;translate:0 -50%}
+.favorite .big::before,.favorite .big::after{position:absolute;top:0;opacity:var(--quotes,1)}
+.favorite .big::before{content:'“';right:100%}
+.favorite .big::after{content:'”';left:100%}
+.favorite .note:first-child{position:absolute;top:39px}
+.favorite .aside{position:absolute;top:386px}
+.aside{font-size:51px;max-width:785px}
+.memoryHeader{top:310px}
+.memoryHeader .display{font-size:89px}
+.memoryHeader .small{font-size:45px;letter-spacing:-.03em;margin-bottom:17px}
+.memory{top:1166px;height:316px;justify-content:flex-start}
+.remember{font-size:80px;line-height:1.05}
+.style{top:923px;height:530px;justify-content:flex-start}
+.style .display{font-size:129px;line-height:1.07;margin:31px 0 38px;white-space:nowrap}
+.explain{font-size:56px;max-width:810px}
+.recap{position:absolute;left:114px;top:798px;width:852px;text-align:left}
+.recap .small{font-size:40px}
+.super{font-size:129px;white-space:nowrap;line-height:1.07;margin:17px 0 44px}
+.matrix{display:grid;grid-template-columns:1fr 1fr;gap:40px 28px;border-top:2px solid #bbbcd379;border-bottom:2px solid #bbbcd379;padding:39px 0}
+.item{min-width:0}
+.item:nth-child(even){text-align:right}
+.key{color:#d0d7df;font-size:38px;line-height:1.12;letter-spacing:-.025em}
+.val{font:700 72px/1.12 Solar,sans-serif;letter-spacing:-.008em;margin-top:9px;white-space:nowrap}
+.sign{display:flex;justify-content:space-between;font-size:51px;letter-spacing:-.008em;margin-top:60px;align-items:center}
+.demo{position:absolute;bottom:108px;left:0;right:0;margin:auto;width:max-content;padding:8px 20px;background:#0a151e;color:#fff6e6;font:700 31px/1.2 Norms,sans-serif;letter-spacing:.035em}
+.moods{top:734px;height:739px}
+.moodlabel{font-size:63px}
+.moodday{font-size:155px;white-space:nowrap;margin:19px 0 68px}
+.moodquote{font-size:88px;line-height:1.05}
+.moodstamp{margin-top:40px;font-size:48px;line-height:1.13;color:#e7e4df}
+.tokens{top:674px;height:828px}
+.tokentitle{font-size:67px}
+.tokenTotal{font-size:244px;margin:24px 0 22px;white-space:nowrap}
+.peakdate{font-size:60px}
+.tokenJoke{margin-top:66px;font-size:58px}
+.tokenScope{color:#e5e2d9;margin-top:45px;font-size:36px}
+.rankTitle{height:177px;display:flex;align-items:center}
+.line{position:relative}
+.recap .small,.super{text-align:center}

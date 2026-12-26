@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -27,9 +28,12 @@ import {
   listUndeclaredPackageImports,
   listPackedRemoteCssUrls,
   listPackedTestFiles,
+  mapWithConcurrency,
+  measureDirectoryBytes,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
+  runConsumerChecks,
   verifyCliLicense,
   verifyPackedWorkspace,
 } from "./verify-packed-manifests.mjs";
@@ -529,37 +533,44 @@ const server = createServer((req, res) => {
 server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
 `;
 
-function packTarball(dir, name, version) {
+function packTarball(dir, name, version, dependencies = {}) {
   const pkgDir = join(dir, `${name}-${version}`, "package");
   mkdirSync(pkgDir, { recursive: true });
-  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version }));
+  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version, dependencies }));
   const file = join(dir, `${name}-${version}.tgz`);
   execFileSync("tar", ["-czf", file, "-C", dirname(pkgDir), "package"]);
   return readFileSync(file);
 }
 
-/** `versions`: version -> { daysOld, served }; a version not served lists but its tarball 404s. */
-async function withRegistry(name, versions, run) {
+/** `versions`: version -> { daysOld, served, dependencies }; a version not served lists but its tarball 404s. */
+function withRegistry(name, versions, run) {
+  return withPackages({ [name]: versions }, run);
+}
+
+/** `packages`: name -> versions, as `withRegistry` takes them. */
+async function withPackages(packages, run) {
   const dir = mkdtempSync(join(tmpdir(), "fake-registry-"));
   const tarballs = {};
-  const packument = { name, "dist-tags": {}, versions: {}, time: {} };
-  for (const [version, { daysOld, served }] of Object.entries(versions)) {
-    const tgz = packTarball(dir, name, version);
-    const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
-    const path = `${name}/-/${name}-${version}.tgz`;
-    if (served) tarballs[path] = tgz;
-    packument.versions[version] = {
-      name,
-      version,
-      dist: { tarball: `{{origin}}/${path}`, integrity },
-    };
-    packument.time[version] = new Date(Date.now() - daysOld * 86_400_000).toISOString();
-    packument["dist-tags"].latest = version;
+  const packuments = {};
+  for (const [name, versions] of Object.entries(packages)) {
+    const packument = { name, "dist-tags": {}, versions: {}, time: {} };
+    for (const [version, { daysOld, served, dependencies = {} }] of Object.entries(versions)) {
+      const tgz = packTarball(dir, name, version, dependencies);
+      const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+      const path = `${name}/-/${name}-${version}.tgz`;
+      if (served) tarballs[path] = tgz;
+      packument.versions[version] = {
+        name,
+        version,
+        dependencies,
+        dist: { tarball: `{{origin}}/${path}`, integrity },
+      };
+      packument.time[version] = new Date(Date.now() - daysOld * 86_400_000).toISOString();
+      packument["dist-tags"].latest = version;
+    }
+    packuments[name] = JSON.stringify(packument);
   }
-  const worker = new Worker(REGISTRY, {
-    eval: true,
-    workerData: { packuments: { [name]: JSON.stringify(packument) }, tarballs },
-  });
+  const worker = new Worker(REGISTRY, { eval: true, workerData: { packuments, tarballs } });
   try {
     const port = await new Promise((resolve) => worker.once("message", resolve));
     return await run(`http://127.0.0.1:${port}`, dir);
@@ -590,6 +601,38 @@ describe("ageBlockedPackages", () => {
     const unpaired = `error: No version matching "^1.1.0" found for specifier "fake-dep" (blocked by minimum-release-age: 86400 seconds)\n`;
     assert.equal(ageBlockedPackages(unpaired), null);
     assert.equal(ageBlockedPackages("error: fake-dep@^9.0.0 failed to resolve\n"), null);
+  });
+
+  it("adds a package that only the allowed ones pulled in", () => {
+    const first =
+      blockedBy("^3.1193.0", "@aws-sdk/core", "@aws-sdk/core", "^3.1193.0") +
+      blockedBy("^3.1193.0", "@aws-sdk/client-s3", "@aws-sdk/client-s3", "^3.1193.0");
+    const allowed = ageBlockedPackages(first);
+    assert.deepEqual(allowed, ["@aws-sdk/core", "@aws-sdk/client-s3"]);
+    const second = blockedBy(
+      "^3.1193.0",
+      "@aws-sdk/token-providers",
+      "@aws-sdk/token-providers",
+      "^3.1193.0",
+    );
+    assert.deepEqual(ageBlockedPackages(second, allowed), [
+      "@aws-sdk/core",
+      "@aws-sdk/client-s3",
+      "@aws-sdk/token-providers",
+    ]);
+  });
+
+  it("names none when bun blocks only packages already allowed", () => {
+    const again = blockedBy("^3.1193.0", "@aws-sdk/core", "@aws-sdk/core", "^3.1193.0");
+    assert.equal(ageBlockedPackages(again, ["@aws-sdk/core"]), null);
+  });
+
+  it("lists each package once", () => {
+    const stderr =
+      blockedBy("^1.1.0", "fake-dep", "fake-dep", "^1.1.0") +
+      blockedBy("^1.1.0", "fake-dep", "fake-dep", "^1.1.0") +
+      blockedBy("^2.0.1", "@scope/pkg", "@scope/pkg", "^2.0.1");
+    assert.deepEqual(ageBlockedPackages(stderr, ["@scope/pkg"]), ["@scope/pkg", "fake-dep"]);
   });
 });
 
@@ -630,6 +673,19 @@ describe("packed consumer install", () => {
       );
       assert.equal(version, "1.1.0");
     }
+  });
+
+  it("allows a fresh package that only an allowed fresh package pulls in", async () => {
+    const fresh = { daysOld: 1 / 24, served: true };
+    const packages = {
+      "fake-dep": { "1.1.0": { ...fresh, dependencies: { "fake-inner": "^2.0.0" } } },
+      "fake-inner": { "2.0.0": fresh },
+    };
+    const installed = await withPackages(packages, (registry, dir) => {
+      install(registry, dir, { "fake-dep": "^1.1.0" });
+      return existsSync(join(dir, "consumer", "node_modules", "fake-inner", "package.json"));
+    });
+    assert.equal(installed, true);
   });
 
   it("still fails on a package the registry does not have", async () => {
@@ -743,5 +799,88 @@ describe("verifyPackedWorkspace extract-once path", () => {
       rmSync(badPkg.dir, { recursive: true, force: true });
       rmSync(badCss.dir, { recursive: true, force: true });
     }
+  });
+
+  // fails without the fix: verify-packed-manifests packed 15 packages and ran 5 consumer checks serially.
+  it("runs bounded parallel workers in input order and settles in-flight work on failure", async () => {
+    let active = 0;
+    let peak = 0;
+    const output = await mapWithConcurrency([1, 2, 3, 4, 5, 6], 3, async (item) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 10 + (6 - item) * 2));
+      active -= 1;
+      return item * 10;
+    });
+    assert.deepEqual(output, [10, 20, 30, 40, 50, 60]);
+    assert.equal(peak, 3);
+
+    let siblingFinished = false;
+    await assert.rejects(
+      mapWithConcurrency([1, 2, 3], 2, async (item) => {
+        if (item === 1) throw new Error("pack failed");
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        siblingFinished = true;
+        return item;
+      }),
+      /pack failed/,
+    );
+    assert.equal(siblingFinished, true, "in-flight workers must settle before rejecting");
+  });
+
+  it("measures extracted directory byte totals matching tar -xOf", () => {
+    const { dir, tarball } = packFixture({
+      "package.json": JSON.stringify({ name: "@hyperframes/size-check", version: "1.0.0" }),
+      "dist/index.js": "export const hello = 'world';\n",
+      "dist/nested/data.txt": "0123456789abcdef",
+    });
+    const extracted = mkdtempSync(join(tmpdir(), "hyperframes-size-extract-"));
+    try {
+      execFileSync("tar", ["-xzf", tarball, "-C", extracted]);
+      const expected = execFileSync("tar", ["-xOf", tarball]).length;
+      assert.equal(measureDirectoryBytes(join(extracted, "package")), expected);
+    } finally {
+      rmSync(extracted, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs independent consumer checks concurrently and waits for all to settle on error", async () => {
+    let active = 0;
+    let peak = 0;
+    const results = await runConsumerChecks([
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return "a";
+      },
+      async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return "b";
+      },
+    ]);
+    assert.deepEqual(results, ["a", "b"]);
+    assert.equal(peak, 2);
+
+    let siblingSettled = false;
+    await assert.rejects(
+      runConsumerChecks([
+        async () => {
+          throw new Error("tsc failed");
+        },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          siblingSettled = true;
+          return "ok";
+        },
+      ]),
+      /tsc failed/,
+    );
+    assert.equal(siblingSettled, true);
   });
 });

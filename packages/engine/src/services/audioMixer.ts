@@ -709,6 +709,7 @@ export function parseAudioElements(html: string): AudioElement[] {
 
 const FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE = ["-xerror"];
 const SIDECAR_WARM_UP_SECONDS = 1;
+const LONGEST_OPUS_PACKET_SECONDS = 0.12;
 
 /** Decode `duration` s of audio from `mediaStart` in Chrome's media time. Until every stream has
  * started, an input seek snaps audio to the video's first keyframe, so read by timestamp instead. */
@@ -737,8 +738,8 @@ async function extractAudioSegment(
         if (signal?.aborted) throw error;
         return extractAudioMetadata(srcPath, { signal });
       })
-    : await extractAudioMetadata(srcPath).catch((error: unknown) => {
-        if (options?.loop) throw error;
+    : await extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
+        if (signal?.aborted || options?.loop) throw error;
         return null;
       });
   const loopDuration = (metadata?.durationSeconds ?? 0) - mediaStart;
@@ -802,8 +803,17 @@ async function extractAudioSegment(
     }
   }
   const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
+  const seekDropsFirstWebmOpusPacket =
+    !audioSidecarUrl &&
+    metadata?.audioCodec === "opus" &&
+    ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
+  const transportClockPeriodSeconds = 2 ** 33 / 90_000;
+  const followTransportClock = metadata?.hasTransportVideo === true;
   const inputSeek =
-    ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) && !metadata?.misstatedByteRate;
+    !followTransportClock &&
+    ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&
+    !metadata?.misstatedByteRate &&
+    !seekDropsFirstWebmOpusPacket;
   if (
     !readsUrl &&
     !audioSidecarUrl &&
@@ -819,7 +829,14 @@ async function extractAudioSegment(
     const wav = await inspectPcmWavFile(srcPath);
     if (
       wav &&
-      (await slicePcmS16Le48kToStereoWav(wav, srcPath, outputPath, ffmpegStart, sourceDuration))
+      (await slicePcmS16Le48kToStereoWav(
+        wav,
+        srcPath,
+        outputPath,
+        ffmpegStart,
+        sourceDuration,
+        signal,
+      ))
     ) {
       return { success: true, outputPath, durationMs: Date.now() - startMs };
     }
@@ -847,6 +864,9 @@ async function extractAudioSegment(
   const args = [
     ...(readsUrl ? FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE : []),
     ...urlInputArgs(readFrom),
+    ...(followTransportClock
+      ? ["-dts_delta_threshold", formatFfmpegSeconds(transportClockPeriodSeconds)]
+      : []),
     ...(inputSeek
       ? [
           "-ss",
@@ -862,6 +882,22 @@ async function extractAudioSegment(
   if (normalizedPlaybackRate !== 1 || options?.padToDuration)
     args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
+  if (followTransportClock) {
+    args.push(
+      "-map",
+      "0:V:0",
+      "-c:v",
+      "copy",
+      "-map",
+      `0:a:${metadata.audioStream}`,
+      "-af",
+      `atrim=end=${formatFilterNumber(ffmpegStart + sourceDuration)},apad=pad_len=1`,
+      "-shortest",
+      "-f",
+      "null",
+      "-",
+    );
+  }
 
   const result = await runFfmpeg(args, { signal, timeout: ffmpegProcessTimeout });
 
@@ -1778,10 +1814,7 @@ export async function processCompositionAudio(
             );
             let metadata;
             try {
-              metadata = await extractAudioMetadata(
-                srcPath,
-                readInPlace ? { signal: effectiveSignal } : undefined,
-              );
+              metadata = await extractAudioMetadata(srcPath, { signal: effectiveSignal });
             } catch (err: unknown) {
               failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
               return;

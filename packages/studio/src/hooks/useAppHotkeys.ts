@@ -1,3 +1,4 @@
+import { isModalDialogOpen } from "../utils/modalDialog";
 import { useCallback, useEffect, useRef } from "react";
 import { usePlayerStore } from "../player";
 import type { TimelineElement } from "../player";
@@ -89,7 +90,9 @@ interface UseAppHotkeysParams {
   readOptionalProjectFile: (path: string) => Promise<string>;
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: UseEditHistoryActionsOptions["showToast"];
+  replaceToast?: UseEditHistoryActionsOptions["replaceToast"];
+  dismissToastsSaying?: UseEditHistoryActionsOptions["dismissToastsSaying"];
   syncHistoryPreviewAfterApply: UseEditHistoryActionsOptions["syncHistoryPreviewAfterApply"];
   showHistoryRestoreNow?: UseEditHistoryActionsOptions["showHistoryRestoreNow"];
   settlePendingEdits: () => Promise<void>;
@@ -132,6 +135,8 @@ export function useAppHotkeys({
   readProjectFile,
   writeProjectFile,
   showToast,
+  replaceToast,
+  dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   settlePendingEdits,
@@ -154,11 +159,14 @@ export function useAppHotkeys({
   // ── Undo / Redo ──
 
   const fileHistory = useEditHistoryActions({
+    projectId,
     editHistory,
     readOptionalProjectFile,
     readProjectFile,
     writeProjectFile,
     showToast,
+    replaceToast,
+    dismissToastsSaying,
     syncHistoryPreviewAfterApply,
     showHistoryRestoreNow,
     waitForPendingDomEditSaves: settlePendingEdits,
@@ -180,6 +188,7 @@ export function useAppHotkeys({
         const restored = direction === "undo" ? captionState.undo() : captionState.redo();
         if (restored) {
           applyCaptionModelToIframe(restored);
+          fileHistory.stepped();
           showToast(`${direction === "undo" ? "Undid" : "Redid"} caption edit`, "info");
           return;
         }
@@ -187,7 +196,8 @@ export function useAppHotkeys({
       }
 
       // Beat edits interleave with file history by timestamp; handle them first.
-      if (tryApplyBeatHistory(direction, editHistory.state, showToast)) return;
+      if (tryApplyBeatHistory(direction, editHistory.state, showToast))
+        return fileHistory.stepped();
 
       await fileHistory[direction]();
     },
@@ -225,6 +235,7 @@ export function useAppHotkeys({
   // ── Keydown dispatch ──
 
   const handleAppKeyDown = useCallback((event: KeyboardEvent) => {
+    if (isModalDialogOpen()) return;
     const cb = cbRef.current;
     const key = event.key.toLowerCase();
     if (dispatchLinkShortcut(event, cb)) return;

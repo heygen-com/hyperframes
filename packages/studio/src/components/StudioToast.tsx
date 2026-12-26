@@ -1,14 +1,13 @@
 import { X } from "../icons/SystemIcons";
-import { toastPersists } from "../hooks/useToast";
 
 interface StudioToastProps {
   message: string;
   tone: "error" | "info";
+  persists: boolean;
   onDismiss: () => void;
 }
 
-export function StudioToast({ message, tone, onDismiss }: StudioToastProps) {
-  const persists = toastPersists(tone);
+export function StudioToast({ message, tone, persists, onDismiss }: StudioToastProps) {
   return (
     <div
       role={tone === "error" ? "alert" : "status"}

@@ -2,6 +2,7 @@ import { wallSetTimeout } from "./wallClock";
 import { capturePageIn } from "../studioPreviewMark";
 import {
   formatProxyPriorityHeader,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
@@ -38,6 +39,13 @@ function reportProgress(res: Response | null, onProgress?: (fraction: number) =>
   }
 }
 
+const REASON_WORD = /^[a-z][a-z_]{0,39}$/;
+
+function reportLastReason(res: Response | null, onReason?: (reason?: string) => void): void {
+  const word = res?.status === 502 ? (res.headers.get(PREVIEW_PROXY_ERROR_HEADER) ?? "") : "";
+  onReason?.(REASON_WORD.test(word) ? word : undefined);
+}
+
 /** Waits for a `?hf-proxy=` URL to be served (`waitForServedCopy`), on the browser's clock and for as long as the
  * element is `live`; a throw is not served. */
 export async function waitForServedProxy(
@@ -48,6 +56,7 @@ export async function waitForServedProxy(
   background = false,
   onAsk?: () => void,
   playing: () => boolean = () => false,
+  onReason?: (reason?: string) => void,
 ): Promise<boolean> {
   const onUnwatchedCapturePage = capturePageIn(document);
   try {
@@ -62,7 +71,10 @@ export async function waitForServedProxy(
           !onUnwatchedCapturePage && playing(),
           onAsk,
         ),
-      onAnswer: (answer) => reportProgress(answer, onProgress),
+      onAnswer: (answer) => {
+        reportProgress(answer, onProgress);
+        reportLastReason(answer, onReason);
+      },
       addressAfterFirstAsk: withoutRetryFlag,
     });
   } catch {

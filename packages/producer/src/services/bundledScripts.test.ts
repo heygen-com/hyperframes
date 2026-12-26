@@ -1,12 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { GSAP_CDN_VERSION, gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { _setDownloadFetchForTests } from "@hyperframes/engine";
 import { inlineExternalScripts } from "./htmlCompiler.js";
 import { GSAP_VENDOR_DIR_ENV } from "./bundledScripts.js";
+import { defaultLogger } from "../logger.js";
 
 const URL_ = `${gsapCdnDist()}gsap.min.js`;
 const BYTES = "var gsap = 1;";
@@ -79,6 +81,36 @@ describe("the host's own GSAP needs no network", () => {
   });
 });
 
+describe("the producer's own copy, where no host names one", () => {
+  // Where build.mjs puts it: beside the built modules, as this test file sits beside the source one.
+  const own = fileURLToPath(new URL("./vendor", import.meta.url));
+  const ownDist = join(own, "npm", `gsap@${GSAP_CDN_VERSION}`, "dist");
+  const OWN_BYTES = "var gsap = 'own';";
+  beforeEach(() => {
+    mkdirSync(ownDist, { recursive: true });
+    writeFileSync(join(ownDist, "gsap.min.js"), OWN_BYTES);
+  });
+  afterEach(() => rmSync(own, { recursive: true, force: true }));
+
+  // fails without the fix: a server render with the setting unset downloaded GSAP, and failed when the CDN did.
+  it("inlines the default CDN's gsap.min.js with the setting unset and no network", async () => {
+    delete process.env[GSAP_VENDOR_DIR_ENV];
+    const fetch = failingFetch();
+    _setDownloadFetchForTests(fetch);
+    expect(await inlineExternalScripts(page(URL_))).toContain(OWN_BYTES);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("gives way to the host's setting, an empty one included", async () => {
+    _setDownloadFetchForTests(mock(async () => new Response("var net = 1;")));
+    const named = await inlineExternalScripts(page(URL_));
+    expect(named).toContain(BYTES);
+    expect(named).not.toContain(OWN_BYTES);
+    process.env[GSAP_VENDOR_DIR_ENV] = "";
+    expect(await inlineExternalScripts(page(URL_))).toContain("var net = 1;");
+  });
+});
+
 describe("a GSAP 3 file the CDN cannot bring", () => {
   const other = "https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js";
 
@@ -104,6 +136,62 @@ describe("a GSAP 3 file the CDN cannot bring", () => {
       page(`https://mirror.example.com/gsap@3.12.5/dist/gsap.min.js`),
     ]) {
       expect(await inlineExternalScripts(html)).not.toContain(BYTES);
+    }
+  });
+
+  const floating = ["3", "3.12"].map(
+    (version) => `https://cdn.jsdelivr.net/npm/gsap@${version}/dist/gsap.min.js`,
+  );
+
+  // fails without the fix: a tag that names only GSAP's major or minor version got no stand-in, so the render failed.
+  it("is inlined as the host's own GSAP when its tag names only a major or minor version", async () => {
+    const warn = spyOn(defaultLogger, "warn").mockImplementation(() => {});
+    _setDownloadFetchForTests(failingFetch());
+    for (const src of floating) {
+      expect(await inlineExternalScripts(page(src))).toContain(BYTES);
+      expect(warn.mock.calls.at(-1)?.[0]).toContain(`Could not download ${src}`);
+    }
+    warn.mockRestore();
+  });
+
+  it("stays the CDN's file for a major or minor version when the CDN answers", async () => {
+    const fetch = mock(async () => new Response("var gsap = 3999;"));
+    _setDownloadFetchForTests(fetch);
+    for (const src of floating) {
+      const html = await inlineExternalScripts(page(src));
+      expect(html).toContain("var gsap = 3999;");
+      expect(html).not.toContain(BYTES);
+    }
+    expect(fetch).toHaveBeenCalledTimes(floating.length);
+  });
+
+  it("is never replaced for a major or minor version whose tag pins its bytes", async () => {
+    _setDownloadFetchForTests(failingFetch());
+    for (const src of floating) {
+      const html = await inlineExternalScripts(page(src, ' integrity="sha384-AAAA"'));
+      expect(html).not.toContain(BYTES);
+    }
+  });
+
+  it("is never replaced for a tag that only looks like a GSAP 3 version", async () => {
+    _setDownloadFetchForTests(failingFetch());
+    for (const tag of ["gsap@30", "gsap@4", "gsap@3-beta", "gsap@3.12-beta", "gsap-trial@3"]) {
+      const html = await inlineExternalScripts(
+        page(`https://cdn.jsdelivr.net/npm/${tag}/dist/gsap.min.js`),
+      );
+      expect(html).not.toContain(BYTES);
+    }
+  });
+
+  it("is inlined as the host's own copy of the same plugin file, never as core GSAP", async () => {
+    ship(GSAP_CDN_VERSION, "ScrollTrigger.min.js", "var trigger = 1;");
+    _setDownloadFetchForTests(failingFetch());
+    for (const version of ["3", "3.12", "3.12.5"]) {
+      const html = await inlineExternalScripts(
+        page(`https://cdn.jsdelivr.net/npm/gsap@${version}/dist/ScrollTrigger.min.js`),
+      );
+      expect(html).toContain("var trigger = 1;");
+      expect(html).not.toContain(BYTES);
     }
   });
 

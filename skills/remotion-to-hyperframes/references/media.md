@@ -106,8 +106,8 @@ emit it. Check the source file for an audio stream first:
 (non-empty output means it has audio). Remotion `<Video>` maps to
 `<video playsinline>` + `data-has-audio="true"` only when the file has an audio
 stream and the Remotion source does not set `muted` or `volume={0}`; otherwise
-emit `muted`. Silent b-roll with `data-has-audio="true"` aborts the render
-(`ASSET_MEDIA_TYPE_MISMATCH`).
+emit `muted`. Silent b-roll with `data-has-audio="true"` renders without
+sound and logs a warning.
 
 ## `<Img>`
 

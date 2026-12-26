@@ -493,12 +493,9 @@ describe("createPublishArchive", () => {
   });
 });
 
-describe("createPublishArchive (U6 cloud-render regression guard)", () => {
-  // `cloud/render.ts` (`maybeUploadProject`) calls `createPublishArchive`
-  // directly and must never see baked proxies (R2): this pins that
-  // `createPublishArchive` is exactly the thin composition of
-  // `buildPublishFileMap` + `zipPublishFileMap` with no baking hook, and that
-  // a local video asset's original bytes/HTML pass through unmodified.
+describe("createPublishArchive without proxies", () => {
+  // Proxies are baked by `publish.ts` alone: a project with no location metadata zips here to the
+  // same bytes as through `zipPublishFileMap`, which `cloud render` uses.
   it("zips the same files to the same bytes across a two-second boundary", () => {
     // The flake this pins: adm-zip stamps each entry with `new Date()` as it is
     // constructed, and a ZIP timestamp resolves to two seconds — so two runs
@@ -526,7 +523,7 @@ describe("createPublishArchive (U6 cloud-render regression guard)", () => {
     }
   });
 
-  it("keeps a source video byte-identical and excludes proxies from the cloud-render archive", () => {
+  it("keeps a source video byte-identical and excludes proxies", () => {
     const dir = makeProjectDir();
     try {
       writeFileSync(
