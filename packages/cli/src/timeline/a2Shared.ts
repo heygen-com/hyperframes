@@ -4,6 +4,7 @@ import {
   patchElementInHtml,
   removeElementFromHtml,
   splitElementInHtml,
+  trimElementInHtml,
 } from "@hyperframes/studio-server";
 import type {
   AppliedFileMutation,
@@ -254,16 +255,23 @@ function splitSource(
 function trimMutation(context: MutationContext, args: Record<string, unknown>): MutationDecision {
   const bounds = trimBounds(context, args);
   if (!bounds.ok) return bounds;
-  const patched = patchElementInHtml(context.before, context.resolved.target, [
-    { type: "html-attribute", property: "data-start", value: String(bounds.nextStart) },
-    { type: "html-attribute", property: "data-duration", value: String(bounds.nextDuration) },
-  ]);
-  if (!patched.matched) {
+  const trimmed = trimElementInHtml(context.before, context.resolved.target, context.row, {
+    start: bounds.nextStart,
+    duration: bounds.nextDuration,
+  });
+  if (trimmed.refusal === "before-media-start") {
+    return {
+      ok: false,
+      reason: `${context.ref} has nothing to play before its first frame, so it cannot start at ${bounds.nextStart}`,
+      fix: "choose a later --start, or use move to shift the clip",
+    };
+  }
+  if (trimmed.refusal) {
     return { ok: false, reason: `${context.ref} was not found`, fix: "choose an existing clip" };
   }
   return {
     ok: true,
-    after: patched.html,
+    after: trimmed.html,
     nextStart: bounds.nextStart,
     nextDuration: bounds.nextDuration,
   };
@@ -302,6 +310,11 @@ function trimInput(args: Record<string, unknown>) {
 const leavesNoLength = (start: number, duration: number) =>
   duration <= 0 || sameInstant(start, start + duration);
 
+function durationToEnd(row: TimelineRow, nextStart: number, end: number | undefined): number {
+  if (end !== undefined) return durationUntil(nextStart, end);
+  return sameInstant(nextStart, row.start) ? row.duration : durationUntil(nextStart, row.end);
+}
+
 function finishTrim(
   context: MutationContext,
   nextStart: number,
@@ -310,13 +323,12 @@ function finishTrim(
 ): MutationDecision | { ok: true; nextStart: number; nextDuration: number } {
   if (end && !end.ok) return end;
   if (duration && !duration.ok) return duration;
-  const nextDuration =
-    duration?.seconds ?? (end ? durationUntil(nextStart, end.seconds) : context.row.duration);
+  const nextDuration = duration?.seconds ?? durationToEnd(context.row, nextStart, end?.seconds);
   if (leavesNoLength(nextStart, nextDuration)) {
     return {
       ok: false,
       reason: "trim duration must be positive",
-      fix: "choose a later end or positive duration",
+      fix: "choose an earlier start, a later end or a positive duration",
     };
   }
   return { ok: true, nextStart, nextDuration };
