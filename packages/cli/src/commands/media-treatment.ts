@@ -743,7 +743,7 @@ function analyzeTarget(args: MediaTreatmentCommandArgs) {
     selectorIndex: selectorIndex ?? 0,
     tag,
     media: source,
-    ...analyzeMediaTreatment(mediaPath, (done) => spin.message(`Pictures measured: ${done}`)),
+    ...analyzeMediaTreatment(mediaPath, () => spin.message("Still measuring the picture...")),
   };
 }
 

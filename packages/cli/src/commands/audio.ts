@@ -16,7 +16,7 @@ import { formatRead } from "../audio/read/format.js";
 import { readAudio } from "../audio/read/read.js";
 import { LAYERS, type Layer } from "../audio/read/types.js";
 import { describeProject } from "../timeline/describeProject.js";
-import { lineSpinner, spinner } from "../ui/prompts.js";
+import { lineSpinner } from "../ui/prompts.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
@@ -263,7 +263,8 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
     project.dir,
     relative(project.dir, project.indexPath),
   );
-  const spin = flags.json ? lineSpinner() : spinner();
+  // The drawn spinner takes Ctrl-C for itself and exits before the mix has stopped.
+  const spin = lineSpinner();
   const cancellation = createRenderCancellationScope();
   spin.start("Mixing the sound...");
   try {
@@ -271,11 +272,10 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
       fps: rate.value,
       allowOutsideProjectAssets,
       signal: cancellation.signal,
-      onProgress: (_job, message) => spin.message(message),
+      onProgress: (_job, message) => spin.message(terminalText(message)),
     });
   } finally {
     cancellation.dispose();
-    spin.clear();
   }
   console.log(
     flags.json ? JSON.stringify(withMeta({ path })) : `Saved audio mix to ${terminalText(path)}`,

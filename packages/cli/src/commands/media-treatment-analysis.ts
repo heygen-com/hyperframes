@@ -10,7 +10,7 @@ interface CliMediaTreatmentAnalysis extends Omit<MediaTreatmentAnalysis, "adjust
 
 export function analyzeMediaTreatment(
   mediaPath: string,
-  onSample?: (done: number) => void,
+  onSample?: () => void,
 ): CliMediaTreatmentAnalysis {
   const ffmpegPath = findFFmpeg();
   const ffprobePath = findFFprobe();

@@ -302,6 +302,8 @@ describe("downloadToTemp's timeout", () => {
 
 it("says on stderr at most every 30 s that a long download goes on", async () => {
   disableThroughputFloor();
+  // Later than any line the tests before wrote, whose clocks ran ahead.
+  vi.setSystemTime(Date.now() + 86_400_000);
   const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
     const paced = pacedBody(new Uint8Array(2_000_000), 7, 10_000);

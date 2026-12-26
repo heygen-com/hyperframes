@@ -76,10 +76,13 @@ function measureDownload(options: DownloadOptions, startBytes: number, totalByte
         return;
       }
       const now = Date.now();
-      if (now - reportedAt >= 100) {
-        options.onProgress?.(receivedBytes, totalBytes);
-        reportedAt = now;
+      try {
+        if (now - reportedAt >= 100) options.onProgress?.(receivedBytes, totalBytes);
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+        return;
       }
+      if (now - reportedAt >= 100) reportedAt = now;
       callback(null, chunk);
     },
   });

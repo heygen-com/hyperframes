@@ -18,8 +18,12 @@ vi.mock("../api/removeBackground.js", () => ({
 }));
 vi.mock("../ui/prompts.js", () => {
   const say = (message: string) => void fake.lines.push(message);
-  const lines = () => ({ start: say, stop: say, message: say });
-  return { spinner: lines, lineSpinner: lines };
+  const lines = (as: string) => () => ({
+    start: say,
+    stop: say,
+    message: (message: string) => say(`${as}${message}`),
+  });
+  return { spinner: lines(""), lineSpinner: lines("line: ") };
 });
 
 const { default: removeBackgroundCommand } = await import("./remove-background.js");
@@ -111,7 +115,7 @@ describe("remove-background output for people", () => {
       };
     });
     await run({ json: true });
-    expect(printed()).toContain("Frame 5/10 (50%)");
+    expect(printed()).toContain("line: Frame 5/10 (50%)");
     expect(fake.stdout.map((line) => JSON.parse(line).ok)).toEqual([true]);
   });
 });
