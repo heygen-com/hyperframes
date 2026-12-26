@@ -78,6 +78,13 @@ describe("an empty head and body an earlier save left in a page", () => {
     expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
   });
 
+  it("a pair whose id has no quotes stays in place too", () => {
+    const pair = `<head data-hf-id=hf-1></head><body></body>`;
+    const out = stampHfIdsInPlace(doc(`<div data-composition-id=main>${pair}<p>x</p></div>`));
+    expect(out).toContain(pair);
+    expect(out).toContain("data-composition-id=main>");
+  });
+
   it("a pair at the very end of a composition stays in place too", () => {
     const page = doc(`<div data-composition-id='main'><p>x</p>${PAIR}</div>`);
     expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);

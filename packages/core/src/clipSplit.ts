@@ -1,6 +1,6 @@
 import { parse as parseJs } from "acorn";
 import postcss from "postcss";
-import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
+import { assignHfIds, dropHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import { mountsComposition } from "@hyperframes/parsers/sub-composition-validity";
@@ -579,7 +579,6 @@ function renameCopy(
   const ids = new Map<string, string>();
   const taken = new Set([newId]);
   for (const [index, [node, twin]] of pairs.entries()) {
-    twin.removeAttribute("data-hf-id");
     const id = node.getAttribute("id");
     if (index === 0) twin.setAttribute("id", newId);
     if (!id) continue;
@@ -849,8 +848,7 @@ function splitTweens(
 
 function idScopeOf(el: Element): Element {
   let outer = el;
-  while (outer.parentElement && !/^(?:html|head)$/.test(outer.parentElement.localName))
-    outer = outer.parentElement;
+  while (outer.parentElement) outer = outer.parentElement;
   return el.closest("body") ?? el.closest("template") ?? outer;
 }
 
@@ -866,6 +864,7 @@ export function applySplit(
   const originalId = el.getAttribute("id");
   const newId = nextUniqueId(document, newIdBase ?? `${originalId || "clip"}-split`);
   const copy = el.cloneNode(true) as Element;
+  dropHfIds(copy);
   const pairs = pairNodes(el, copy);
   const ids = renameCopy(document, pairs, newId);
   if (ids.size > 0) for (const [, twin] of pairs) pointAtCopy(twin, ids);

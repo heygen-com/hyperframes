@@ -180,6 +180,12 @@ export function hfIdsOf(document: Document): Set<string> {
   return ids;
 }
 
+/** For a copy: neither it nor anything in it, templates included, may keep the ids of what it was made from. */
+export function dropHfIds(copy: Element): void {
+  copy.removeAttribute("data-hf-id");
+  for (const child of getChildElements(copy)) dropHfIds(child);
+}
+
 // Internal DOM-only assignment: callers retain their parser and document identity.
 export function assignHfIds(scope: Element, document: Document = scope.ownerDocument): void {
   const assigned = hfIdsOf(document);

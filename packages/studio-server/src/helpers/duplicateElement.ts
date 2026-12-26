@@ -1,5 +1,5 @@
 import { sameInstant } from "@hyperframes/core/clip-facts";
-import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { dropHfIds, ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
   findTargetElement,
   dedupeClonedCompositionId,
@@ -39,7 +39,7 @@ export function duplicateElementInHtml(
   if (!isHTMLElement(clone)) return { html: source, matched: false, newId: null };
   clone.setAttribute("id", uniqueId);
   dedupeClonedCompositionId(document, clone);
-  stripStableIds(clone);
+  dropHfIds(clone);
   moveElementStart(clone, start, at);
   element.parentElement.insertBefore(clone, element.nextSibling);
   const html = wrappedFragment ? document.body.innerHTML || "" : document.toString();
@@ -70,13 +70,6 @@ function moveElementStart(element: Element, start: number, nextStart: number): v
   if (!element.hasAttribute("data-end")) return;
   const end = numericAttribute(element, "data-end");
   if (end !== null) element.setAttribute("data-end", String(end + (nextStart - start)));
-}
-
-function stripStableIds(element: Element): void {
-  element.removeAttribute("data-hf-id");
-  for (const child of Array.from(element.querySelectorAll("[data-hf-id]"))) {
-    child.removeAttribute("data-hf-id");
-  }
 }
 
 function numericAttribute(element: Element, name: string): number | null {

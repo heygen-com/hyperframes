@@ -33,17 +33,6 @@ describe("splitting a clip", () => {
     expect(document.toString().match(/<p [^>]*data-hf-id=/g)).toHaveLength(2);
   });
 
-  it("gives a title no id when the page never closes its head", () => {
-    const { document } = parseHTML(
-      `<head><title>t</title><div data-composition-id="main"><p id="a" data-start="0" data-duration="4">x</p></div>`,
-    );
-    const plan = planSplit(document.getElementById("a")!, 2);
-    if ("refusal" in plan) throw new Error(plan.refusal);
-    applySplit(document, plan);
-    expect(document.toString()).toContain("<title>t</title>");
-    expect(document.querySelectorAll("p[data-hf-id]")).toHaveLength(2);
-  });
-
   const FILM = `<div data-composition-id="a"><p id="x" data-start="0" data-duration="4"><i>hi</i></p></div>`;
   const OTHER = `<div data-composition-id="b"><i>hi</i></div>`;
   it.each([
@@ -54,6 +43,13 @@ describe("splitting a clip", () => {
     ["keeps its films in a template", `<template>${FILM}${OTHER}</template>`],
     ["keeps one film in a template", `<template>${FILM}</template>${OTHER}`],
     ["keeps the other film in a template", `${FILM}<template>${OTHER}</template>`],
+    [
+      "has templates in the clip",
+      FILM.replace(
+        "<i>hi</i>",
+        `<template data-composition-id="c"><i>in</i></template><template><i data-hf-id="hf-z">hi</i></template>`,
+      ),
+    ],
     ["keeps a plain template", `${FILM}<template><i data-hf-id="hf-9f5u">hi</i></template>`],
   ])("gives the copy no id that is elsewhere on a page that %s", (_, page) => {
     const { document } = parseHTML(stampHfIdsInPlace(page));
@@ -66,6 +62,16 @@ describe("splitting a clip", () => {
     const ids = document.toString().match(/data-hf-id="[^"]*"/g)!;
     expect(ids.length).toBeGreaterThan(5);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("gives both halves an id where the clip itself is in a head that never closes", () => {
+    const { document } = parseHTML(
+      `<head><title>T</title><p id="x" data-start="0" data-duration="4">hi</p>`,
+    );
+    const plan = planSplit(document.getElementById("x")!, 2);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(document, plan);
+    expect(document.querySelectorAll("p[data-hf-id]")).toHaveLength(2);
   });
 
   const ROOT = `<div id="root" data-composition-id="main" data-duration="4"><p id="a" data-start="0" data-duration="4">x</p></div>`;

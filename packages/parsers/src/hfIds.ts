@@ -14,6 +14,7 @@ export {
   EXCLUDED_TAGS,
   assignHfIds,
   isNonContentElement,
+  dropHfIds,
   hfIdsOf,
   mintHfId,
   isCompositionTemplate,
@@ -239,7 +240,7 @@ function skipEmptyPairsTheReaderDropped(
 ): void {
   const isEmpty = (tag: StartTag | undefined, name: string) =>
     tag?.name === name &&
-    /^(?:\s+data-hf-id\s*=\s*(?:"[^"]*"|'[^']*'))?\s*$/i.test(
+    /^(?:\s+data-hf-id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?\s*$/i.test(
       html.slice(tag.nameEnd, tag.bracket),
     ) &&
     html.slice(tag.bracket + 1, tag.bracket + 3 + name.length).toLowerCase() === `</${name}`;
