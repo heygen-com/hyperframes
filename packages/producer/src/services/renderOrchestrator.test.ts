@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join, posix, win32 } from "node:path";
+import { spawnSync } from "node:child_process";
+import { dirname, join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   CaptureOptions,
@@ -121,6 +122,7 @@ import {
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
 import { ObservedCaptureModes } from "./render/perfSummary.js";
+import { createOwnedRenderDir, createRenderWorkDir } from "./render/renderDirOwner.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -129,6 +131,32 @@ describe("resolveRenderWorkDirPrefix", () => {
     expect(resolveRenderWorkDirPrefix(outputPath, "long-render-job-id", "win32", "C:/Temp")).toBe(
       join("C:/Temp", "hf-render-"),
     );
+  });
+
+  it("makes the work folder beside Windows' own temp folder and clears a dead one left in it", () => {
+    const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+    const temp = join(local, "Temp");
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("LOCALAPPDATA", local);
+    vi.stubEnv("TMPDIR", temp);
+    vi.stubEnv("TEMP", temp);
+    try {
+      mkdirSync(temp);
+      const dead = createOwnedRenderDir(join(temp, "hf-render-"));
+      const owner = JSON.parse(readFileSync(join(dead, "owner.json"), "utf-8"));
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      writeFileSync(join(dead, "owner.json"), JSON.stringify({ ...owner, pid }));
+
+      const prefix = resolveRenderWorkDirPrefix(join(local, "out", "final.mp4"), "job-id");
+      const workDir = createRenderWorkDir(prefix, local);
+
+      expect(dirname(workDir)).toBe(join(local, "hyperframes", "work"));
+      expect(existsSync(dead)).toBe(false);
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(local, { recursive: true, force: true });
+    }
   });
 
   it("keeps macOS frames out of the project folder, which a sync client may be watching", () => {

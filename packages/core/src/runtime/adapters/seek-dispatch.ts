@@ -36,16 +36,21 @@ let _pendingFailure: { reason: unknown } | undefined;
 let _activeCompletionBarriers = 0;
 const releaseOnDrop = new Set<() => void>();
 
+export function onSeekDrop(release: () => void): () => void {
+  releaseOnDrop.add(release);
+  return () => releaseOnDrop.delete(release);
+}
+
 /** `work`'s result, or "dropped" once the waits are dropped first; the release is forgotten either way. */
 async function untilDropped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | "dropped"> {
   let release = () => {};
   const dropped = new Promise<"dropped">((resolve) => (release = () => resolve("dropped")));
-  releaseOnDrop.add(release);
+  const unsubscribe = onSeekDrop(release);
   signal?.addEventListener("abort", release);
   try {
     return await Promise.race([work, dropped]);
   } finally {
-    releaseOnDrop.delete(release);
+    unsubscribe();
     signal?.removeEventListener("abort", release);
   }
 }

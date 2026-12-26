@@ -26,6 +26,7 @@ import { clipsFirstRenderedIn, roundGsapTime } from "./firstRenderReveal";
 import { refreshSvgSelectorAliases } from "../compiler/svgSelectorAliases";
 import { RUNTIME_FILLER } from "./protocol";
 import {
+  comesBackWhenDue,
   giveBackWhenDue,
   preloadMedia,
   prefetchMedia,
@@ -3802,8 +3803,10 @@ export function initSandboxRuntimeModular(): void {
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
-      for (const { el } of clips)
+      for (const { el } of clips) {
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
+        giveBackWhenDue(el);
+      }
     });
   // Held past the look-ahead so a scrub across its edge does not refetch, and while playing when
   // due at the loop start.
@@ -5812,7 +5815,9 @@ export function initSandboxRuntimeModular(): void {
           onScreen(clip) &&
           !(browserReadyState(clip.el) >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
-          (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
+          (clip.el.hasAttribute("src") ||
+            clip.el.querySelector("source[src]") !== null ||
+            comesBackWhenDue(clip.el)) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );
       return buildRuntimeMediaCache(shown.map(({ el }) => el)).mediaClips.filter(onScreen);

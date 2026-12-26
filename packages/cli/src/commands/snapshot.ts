@@ -1145,7 +1145,7 @@ export async function createVideoFrameSource(opts: {
         };
         // Every time this clip will be asked for is planned at its first request, so one pass decodes them.
         const planKey = `${v.id}\0${ffmpegInput}`;
-        if (onlyIds || !plannedClips.has(planKey)) {
+        if ((onlyIds && upcoming.length === 1) || !plannedClips.has(planKey)) {
           plannedClips.add(planKey);
           await frameBank.plan(
             ffmpegInput,

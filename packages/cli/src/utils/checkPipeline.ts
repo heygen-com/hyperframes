@@ -1896,6 +1896,7 @@ export async function runAuditGrid(
   enter("samples");
   await driver.initialize(options.contrast);
   const grid = await buildSampleGrid(driver, options);
+  if (options.snapshots) driver.planPictures?.(grid.contrastSamples);
   const plan = await planMotionSampling(
     driver,
     options.range ? { kind: "none" } : motion,

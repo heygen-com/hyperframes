@@ -125,7 +125,35 @@ export const studioEditPutBack = (error: unknown): boolean =>
 
 function focusedField(): HTMLElement | null {
   const active = document.activeElement;
-  return active instanceof HTMLElement && isTypingTarget(active) ? active : null;
+  if (!(active instanceof HTMLElement) || !isTypingTarget(active)) return null;
+  return active === settledField || active.closest("[data-holds-no-edit]") ? null : active;
+}
+
+let settledField: HTMLElement | null = null;
+
+function settleUntilTouched(field: HTMLElement): void {
+  settledField = field;
+  const listening = new AbortController();
+  const touched = () => {
+    settledField = null;
+    listening.abort();
+  };
+  for (const type of ["input", "keydown", "wheel", "blur"])
+    field.addEventListener(type, touched, { passive: true, signal: listening.signal });
+}
+
+const hostHasFocus = () => window.parent !== window && !document.hasFocus();
+
+function focusKeeper(field: HTMLElement): () => void {
+  const text = "selectionStart" in field ? (field as HTMLInputElement) : null;
+  const [start, end] = [text?.selectionStart ?? null, text?.selectionEnd ?? null];
+  return () => {
+    const { activeElement, body } = document;
+    if ((activeElement !== null && activeElement !== body) || hostHasFocus()) return;
+    field.focus({ preventScroll: true });
+    if (start !== null) text?.setSelectionRange(start, end);
+    if (document.activeElement === field) settleUntilTouched(field);
+  };
 }
 
 export function hasStudioPendingEdits(): boolean {
@@ -499,10 +527,12 @@ export async function flushStudioPendingEdits({
   const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
   const active = focusedField();
   if (active) {
+    const giveBackFocus = onlyCurrent ? null : focusKeeper(active);
     startEdit(() => void active.blur());
     // ponytail: keep blur commits, then cross one task so effects the blur runs can add their listener.
     await Promise.resolve();
     await waitForPostBlurEffects();
+    giveBackFocus?.();
     if (!insideEdit) {
       for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
     }

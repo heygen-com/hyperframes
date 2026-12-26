@@ -52,7 +52,6 @@ import {
   copyFileSync,
   appendFileSync,
 } from "fs";
-import { tmpdir } from "node:os";
 import {
   type CanvasResolution,
   type Fps,
@@ -66,6 +65,7 @@ import {
   redactTelemetryString,
   toFps,
 } from "@hyperframes/core";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import type { CompileForRenderOptions } from "./htmlCompiler.js";
 import {
@@ -1341,9 +1341,9 @@ export function resolveRenderWorkDirPrefix(
   outputPath: string,
   jobId: string,
   platform: NodeJS.Platform = process.platform,
-  systemTempDir: string = tmpdir(),
+  workRoot: string = renderWorkRoot(),
 ): string {
-  if (platform === "win32" || platform === "darwin") return join(systemTempDir, "hf-render-");
+  if (platform === "win32" || platform === "darwin") return join(workRoot, "hf-render-");
   return join(dirname(outputPath), `work-${jobId}-`);
 }
 
