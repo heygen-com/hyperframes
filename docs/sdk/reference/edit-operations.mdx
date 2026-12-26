@@ -176,6 +176,7 @@ comp.dispatch({
 ### moveElement
 
 Sets the element's position via `data-x` / `data-y` attributes. Coordinates are in composition-space pixels.
+A saved move offsets the whole animation, including the starting and ending positions of a GSAP tween.
 
 ```typescript
 comp.dispatch({

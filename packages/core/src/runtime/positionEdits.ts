@@ -262,7 +262,6 @@ export function installPositionEditsSeekReapply(win: Window & typeof globalThis)
       const current = (container as Record<string, unknown>)[property];
       if (typeof current === "function") {
         (container as Record<string, unknown>)[property] = wrapFunction(current);
-        reapply();
       }
       return false;
     }
@@ -282,7 +281,6 @@ export function installPositionEditsSeekReapply(win: Window & typeof globalThis)
     observed ??= new Set<string>();
     observed.add(property);
     observedSeekProperties.set(container, observed);
-    reapply();
     return true;
   };
 

@@ -52,6 +52,9 @@ function loadGsapSource(): string | null {
 
 interface Sample {
   t: number;
+  entering: { x: number; y: number };
+  delayed: { x: number; y: number };
+  leaving: { x: number; y: number };
   ax: { x: number; y: number };
   ay: { x: number; y: number };
   axy: { x: number; y: number };
@@ -93,12 +96,18 @@ async function main(): Promise<void> {
   // Committed moveElement state: every element moved by (50, -70). data-x/y
   // hold the post-edit values; data-hf-edit-base-x/y hold the pre-edit ones
   // (absent → "0"), exactly as handleMoveElement serializes them.
-  const html = `<!DOCTYPE html>
+  const html = (late = false) => `<!DOCTYPE html>
 <html><head><style>
   body { margin: 0; }
   .el { position: absolute; left: 0; top: 0; width: 40px; height: 40px; }
 </style></head><body>
 <div data-composition-id="root" data-width="1920" data-height="1080" data-duration="4">
+  <div id="entering" class="clip el" data-hf-id="hf-entering" data-start="0" data-duration="4"
+       data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
+  <div id="delayed" class="clip el" data-hf-id="hf-delayed" data-start="0" data-duration="4"
+       data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
+  <div id="leaving" class="clip el" data-hf-id="hf-leaving" data-start="0" data-duration="4"
+       data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
   <div id="ax" class="clip el" data-hf-id="hf-ax" data-start="0" data-duration="4"
        data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>
   <div id="ay" class="clip el" data-hf-id="hf-ay" data-start="0" data-duration="4"
@@ -113,13 +122,20 @@ async function main(): Promise<void> {
 <script>${gsapSource}</script>
 <script>
   window.__timelines = window.__timelines || {};
-  var tl = gsap.timeline({ paused: true });
-  tl.fromTo("#ax", { x: 0 }, { x: 400, duration: 4, ease: "none" }, 0);
-  tl.fromTo("#ay", { y: 0 }, { y: 300, duration: 4, ease: "none" }, 0);
-  tl.fromTo("#axy", { x: 0, y: 0 }, { x: 400, y: 300, duration: 4, ease: "none" }, 0);
-  tl.set("#ts", { x: 200, y: 100 }, 1.0);
-  // #st is never targeted by GSAP.
-  window.__timelines.main = tl;
+  function registerTimeline() {
+    window.readyBeforeTimeline = window.__renderReady;
+    var tl = gsap.timeline({ paused: true });
+    tl.from("#entering", { y: 300, duration: 1, ease: "none" }, 0);
+    tl.from("#delayed", { y: 300, duration: 1, ease: "none" }, 1);
+    tl.to("#leaving", { x: 400, duration: 4, ease: "none" }, 0);
+    tl.fromTo("#ax", { x: 0 }, { x: 400, duration: 4, ease: "none" }, 0);
+    tl.fromTo("#ay", { y: 0 }, { y: 300, duration: 4, ease: "none" }, 0);
+    tl.fromTo("#axy", { x: 0, y: 0 }, { x: 400, y: 300, duration: 4, ease: "none" }, 0);
+    tl.set("#ts", { x: 200, y: 100 }, 1.0);
+    // #st is never targeted by GSAP.
+    window.__timelines.main = tl;
+  }
+  ${late ? 'window.addEventListener("DOMContentLoaded", registerTimeline);' : "registerTimeline();"}
 </script>
 <script>${runtimeSource}</script>
 </body></html>`;
@@ -131,7 +147,7 @@ async function main(): Promise<void> {
 
   try {
     const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: "networkidle0", timeout: 10000 });
+    await page.setContent(html(), { waitUntil: "networkidle0", timeout: 10000 });
 
     // The runtime applies position edits after it binds the timeline — wait
     // for the translate to land on a marked element. String form: tsx/esbuild
@@ -164,6 +180,9 @@ async function main(): Promise<void> {
       }
       return {
         t: time,
+        entering: read("entering"),
+        delayed: read("delayed"),
+        leaving: read("leaving"),
         ax: read("ax"),
         ay: read("ay"),
         axy: read("axy"),
@@ -173,7 +192,7 @@ async function main(): Promise<void> {
     })`;
 
     const samples: Sample[] = [];
-    for (const t of [0, 1, 2.5, 4]) {
+    for (const t of [0, 0.5, 1, 1.5, 2.5, 4, 0]) {
       const sample = (await page.evaluate(`(${sampleScript})(${t})`)) as Sample;
       samples.push(sample);
     }
@@ -181,6 +200,18 @@ async function main(): Promise<void> {
     const close = (actual: number, expected: number): boolean => Math.abs(actual - expected) <= 0.5;
 
     for (const s of samples) {
+      assert(
+        s.entering.x === 50 && s.entering.y === 300 * Math.max(0, 1 - s.t) - 70,
+        `t=${s.t}: from() lost the edit, got ${JSON.stringify(s.entering)}`,
+      );
+      assert(
+        s.delayed.x === 50 && s.delayed.y === 300 * Math.min(1, Math.max(0, 2 - s.t)) - 70,
+        `t=${s.t}: delayed from() lost the edit, got ${JSON.stringify(s.delayed)}`,
+      );
+      assert(
+        s.leaving.x === 100 * s.t + 50 && s.leaving.y === -70,
+        `t=${s.t}: to() lost the edit, got ${JSON.stringify(s.leaving)}`,
+      );
       // X-animated: x = animation (100·t) + edit (50); y = edit (−70).
       assert(
         close(s.ax.x, 100 * s.t + 50),
@@ -218,6 +249,16 @@ async function main(): Promise<void> {
       assert(close(s.st.x, 50), `t=${s.t}: static element x should be 50, got ${s.st.x}`);
       assert(close(s.st.y, -70), `t=${s.t}: static element y should be -70, got ${s.st.y}`);
     }
+
+    // A window listener runs after the runtime's document listener.
+    const latePage = await browser.newPage();
+    await latePage.setContent(html(true), { waitUntil: "networkidle0", timeout: 10000 });
+    assert(!(await latePage.evaluate("window.readyBeforeTimeline")), "ready before the saved move");
+    const late = (await latePage.evaluate(`(${sampleScript})(0.5)`)) as Sample;
+    assert(
+      late.entering.x === 50 && late.entering.y === 80,
+      `late timeline lost the edit, got ${JSON.stringify(late.entering)}`,
+    );
 
     // GSAP-free composition: no window.gsap, no timelines — the edit must
     // still render (applied at runtime init, not only at timeline bind).

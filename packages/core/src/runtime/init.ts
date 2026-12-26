@@ -235,6 +235,8 @@ import {
 } from "../sceneParts";
 import {
   applyPositionEdits,
+  EDIT_BASE_X_ATTR,
+  EDIT_BASE_Y_ATTR,
   EDIT_ORIGINAL_TRANSLATE_ATTR,
   forgetPositionEdit,
   installPositionEditsSeekReapply,
@@ -700,12 +702,6 @@ export function initSandboxRuntimeModular(): void {
       requestId,
     });
   });
-  // SDK moveElement edits must render even when no usable GSAP timeline ever
-  // binds (CSS/WAAPI-animated or fully static compositions) — apply at init.
-  // This runs at DOMContentLoaded, after inline composition scripts have
-  // parsed their tweens, so GSAP (when present) won't fold the translate.
-  // Re-applied on every timeline bind for the rebind/soft-reload paths.
-  applyPositionEdits(document);
   // Declarative variable bindings (data-var-src / data-var-text / --{id} CSS
   // custom props) — values are fixed for the page's lifetime, so applying
   // once at init keeps renders deterministic and seeks safe.
@@ -2438,10 +2434,7 @@ export function initSandboxRuntimeModular(): void {
       const applyFn = (window as unknown as Record<string, unknown>).__hfStudioManualEditsApply;
       if (typeof applyFn === "function") applyFn();
 
-      // SDK moveElement edits (data-hf-edit-base-x/y markers) render as a
-      // CSS translate delta. Must run after the timeline is bound so GSAP has
-      // already parsed the elements — a translate present at first parse gets
-      // folded into the cached transform and lost per-axis on seek.
+      // GSAP can reset inline styles on its first draw. Apply moves after it.
       applyPositionEdits(document);
     }
     if (resolution.diagnostics) {
@@ -6296,6 +6289,7 @@ export function initSandboxRuntimeModular(): void {
   installRuntimeErrorDiagnostics();
   bindMediaMetadataListeners();
   runAdapters("discover");
+  let awaitingInlineTimelines = externalCompositionsReady;
   const publishRenderReadyAfterTimelineBinding = (drawn: RuntimeTimelineLike | null) => {
     // A binding that is not settled may nest new children into the same root without drawing them.
     const gsapDrawn = rootBindingSettled() ? drawn : null;
@@ -6305,6 +6299,18 @@ export function initSandboxRuntimeModular(): void {
       clock.setDuration(boundDuration);
     }
     runAdapters("discover", state.currentTime, undefined, gsapDrawn);
+    // A window DOMContentLoaded handler may still register a timeline after the document's
+    // handler. Let that first draw reset inline styles before applying a saved move.
+    if (
+      awaitingInlineTimelines &&
+      window.gsap &&
+      !state.capturedTimeline &&
+      document.querySelector(`[${EDIT_BASE_X_ATTR}], [${EDIT_BASE_Y_ATTR}]`)
+    ) {
+      window.__renderReady = false;
+      return;
+    }
+    applyPositionEdits(document);
     // Loud, specific diagnostic for the #1 "looks fine, ships broken" trap:
     // a root timeline never bound even though timelines ARE registered. Without
     // this the render silently proceeds on the static build-time DOM (frozen at
@@ -6410,12 +6416,10 @@ export function initSandboxRuntimeModular(): void {
   // duration instead of permanently publishing duration=0.
   maybePublishRenderReady();
 
-  // When the bundler inlines compositions, data-composition-src is removed so
-  // loadCompositions() is skipped. But inline scripts registering child
-  // timelines in __timelines haven't executed yet (they run in the browser's next
-  // microtask). Defer a rebinding attempt to catch them.
+  // Inline child scripts can register timelines after the first binding attempt.
   if (externalCompositionsReady) {
     wallSetTimeout(() => {
+      awaitingInlineTimelines = false;
       maybePublishRenderReady();
     }, 0);
   }
