@@ -377,6 +377,25 @@ describe("the paint order of pasted clips", () => {
     expect(order(content)).toEqual(["film", "a-2", "a"]);
   });
 
+  it("places a title between a background video and a higher video overlay", () => {
+    const source = film(
+      '<video id="background"></video><video id="overlay" data-track-index="3"></video>',
+    );
+    const { content } = pasteTimelineClips(source, [title("a")], 4, []);
+    expect(order(content)).toEqual(["background", "a", "overlay"]);
+  });
+
+  it("preserves a group that uses the default track", () => {
+    const clips = ["a", "b"].map((id, start) => ({
+      html: `<p id="${id}" data-start="${start}" data-duration="1">Title</p>`,
+      start,
+      duration: 1,
+      track: 0,
+    }));
+    const { content } = pasteTimelineClips(film(video), clips, 4, []);
+    expect(order(content)).toEqual(["film", "a", "b"]);
+  });
+
   it.each([true, false])(
     "keeps a group in order above the video and below higher tracks (cut: %s)",
     (cut) => {

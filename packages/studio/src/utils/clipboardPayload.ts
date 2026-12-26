@@ -150,6 +150,14 @@ export function insertAsSibling(source: string, newHtml: string, anchorHfId?: st
     : source + newHtml;
 }
 
+function childTrack(source: string, tag: SourceTag): number | undefined {
+  const text = tagText(source, tag);
+  const track = readTagAttribute(text, "data-track-index");
+  if (track !== undefined) return Number(track);
+  if (tag.lowercaseName === "video" || readTagAttribute(text, "data-start") !== undefined) return 0;
+  return undefined;
+}
+
 // A cut or a paste from another file has no sibling to anchor to. Only direct
 // children set the stack here, never the tracks inside a nested composition.
 function trackInsertion(source: string, tags: SourceTag[], track: number): number {
@@ -168,8 +176,8 @@ function trackInsertion(source: string, tags: SourceTag[], track: number): numbe
     if (tag.closing) break;
     skipTo = elementEnd(source, tags, i);
     if (skipTo < 0) break;
-    const lane = readTagAttribute(tagText(source, tag), "data-track-index");
-    if (tag.lowercaseName === "video" || Number(lane) <= track) insertAt = skipTo;
+    const lane = childTrack(source, tag);
+    if (lane !== undefined && lane <= track) insertAt = skipTo;
   }
   return insertAt;
 }
