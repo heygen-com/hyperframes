@@ -52,7 +52,7 @@ export default defineCommand({
     },
     dir: {
       type: "string",
-      description: "Project directory (default: current directory)",
+      description: "Output project directory (default: directory containing the input file)",
       alias: "d",
     },
     engine: {
