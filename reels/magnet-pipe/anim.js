@@ -2,14 +2,14 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 const { T, MOTION, NUM, RINGS, DIR, GEO } = window.__CFG;
-const V = CV({ title: "", sub: "", titleSize: 50, titleY: 285, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: [{ t0: 0, l1: "", l2: "" }], handleY: 1482, handleAlpha: 0.5, handleSize: 34 });
+const V = CV({ title: "", sub: "", titleSize: 50, titleY: 285, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: [{ t0: 0, l1: "", l2: "" }], handleY: 1476, handleAlpha: 0.5, handleSize: 34 });
 const { RED, BLUE, PURPLE, clamp, ez, seg, lerp, txt, rrect, ctx } = V;
 const DUR = V.DUR, INK = "rgba(20,33,61,.94)", U = { upright: true, bold: true };
 const HZ = MOTION.hz, smp = (a, t) => { const x = clamp(t, 0, DUR) * HZ, i = Math.min(a.length - 2, Math.floor(x)), f = x - i; return a[i] * (1 - f) + a[i + 1] * f; };
 // ---------------------------------------------------------------- three.js
 const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
 const gl = document.getElementById("gl");
-const renderer = new THREE.WebGLRenderer({ canvas: gl, antialias: true, alpha: true, preserveDrawingBuffer: true });
+const renderer = new THREE.WebGLRenderer({ canvas: gl, antialias: window.devicePixelRatio < 1.5, alpha: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(DPR); renderer.setSize(1080, 1920, false); renderer.setClearColor(0x000000, 0);
 renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.0;
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -18,7 +18,7 @@ const col = (h) => new THREE.Color(h);
 const M = {
   copper: new THREE.MeshPhysicalMaterial({ color: col("#f0a068"), metalness: 1, roughness: 0.28, clearcoat: 0.3, clearcoatRoughness: 0.3, envMapIntensity: 2.4, side: THREE.DoubleSide }),
   section: new THREE.MeshPhysicalMaterial({ color: col("#ffd2ad"), metalness: 0.3, roughness: 0.4, side: THREE.DoubleSide }),
-  acrylic: new THREE.MeshPhysicalMaterial({ color: col("#b9d6ff"), metalness: 0, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.03, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false, envMapIntensity: 1.6 }),
+  acrylic: new THREE.MeshPhysicalMaterial({ color: col("#9cc4ff"), metalness: 0, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.03, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false, envMapIntensity: 1.6 }),
   rimA: new THREE.MeshPhysicalMaterial({ color: col("#eaf4ff"), metalness: 0, roughness: 0.1, clearcoat: 1, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
   north: new THREE.MeshPhysicalMaterial({ color: col("#ff0a4a"), metalness: 0.35, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.08 }),
   south: new THREE.MeshPhysicalMaterial({ color: col("#f4f7ff"), metalness: 0.45, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.1, envMapIntensity: 1.6 }),
@@ -49,7 +49,7 @@ for (const x of [XP, XC]) scene.add(mesh(new THREE.CylinderGeometry(RO + 0.18, R
 function magnet() { const g = new THREE.Group(); g.add(mesh(new THREE.CylinderGeometry(RM, RM, LM / 2 - 0.01, 48), M.north, 0, LM / 4 + 0.005, 0), mesh(new THREE.CylinderGeometry(RM, RM, LM / 2 - 0.01, 48), M.south, 0, -LM / 4 - 0.005, 0), mesh(new THREE.CylinderGeometry(RM + 0.01, RM + 0.01, 0.02, 48), M.ring)); return g; }
 const magP = magnet(), magC = magnet(); scene.add(magP, magC);
 // holding pins (they let go at the release)
-const pinP = mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.8, 16), M.pin.clone()), pinC = mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.8, 16), M.pin.clone()); scene.add(pinP, pinC);
+const pinP = mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.5, 16), M.pin.clone()), pinC = mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.5, 16), M.pin.clone()); scene.add(pinP, pinC);
 // eddy-current rings (+ moving arrowheads) inside the copper tube, and the two force arrows
 const RC = [col("#b026ff"), col("#1f9bff")];                                            // counter-clockwise (above the magnet) / clockwise (below), seen from above
 const rings = [];
@@ -105,7 +105,7 @@ function place(t) {
   const hold = swapped ? YH : yc;
   // pins: up and away at the release, back down after the swap
   const pa = swapped ? seg(t, T.swap + 0.1, DUR - 0.2) : 1 - seg(t, T.rel, T.rel + 0.18);
-  for (const [p, x] of [[pinP, XP], [pinC, XC]]) { p.position.set(x, YH + 0.5 + 0.9 + (1 - pa) * 7, 0); p.material.opacity = swapped ? pa : pa; p.visible = pa > 0.01; }
+  for (const [p, x] of [[pinP, XP], [pinC, XC]]) { p.position.set(x, YH + 0.5 + 0.25 + (1 - pa) * 7, 0); p.material.opacity = swapped ? pa : pa; p.visible = pa > 0.01; }
   // the copper tube opens (front half slides toward the camera and dissolves), closes before the loop
   const open = Math.max(0, seg(t, T.open0, T.open1) - seg(t, T.close0, T.close1));
   cFront.position.z = 4 * open; const fo = Math.max(0, 1 - 2.2 * open); frontMat.opacity = fo; frontSec.opacity = fo; cFront.visible = fo > 0.01;
