@@ -114,6 +114,12 @@ describe("FlatRow", () => {
     expect([input.value, input.selectionStart]).toEqual(["21px", 2]);
     type("215px", 3);
     expect([input.value, input.selectionStart]).toEqual(["215px", 3]);
+    act(() => input.blur());
+    act(() => input.focus());
+    input.setSelectionRange(5, 5);
+    act(() => root.render(row("215px")));
+    type("25px", 1);
+    expect([input.value, input.selectionStart]).toEqual(["25px", 1]);
     act(() => root.unmount());
   });
 

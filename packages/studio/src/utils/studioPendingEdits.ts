@@ -134,7 +134,7 @@ function focusKeeper(field: HTMLElement): () => void {
   const [start, end] = [text?.selectionStart ?? null, text?.selectionEnd ?? null];
   return () => {
     const { activeElement, body } = document;
-    if (!field.isConnected || (activeElement !== null && activeElement !== body)) return;
+    if (activeElement !== null && activeElement !== body) return;
     field.focus({ preventScroll: true });
     if (start !== null) text?.setSelectionRange(start, end);
   };
