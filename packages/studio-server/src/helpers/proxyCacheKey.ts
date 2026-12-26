@@ -9,13 +9,8 @@ import {
   missingAsUndefined,
   readProjectCacheFileAsync,
 } from "./safePath.js";
-import {
-  acquireWindowsReadLock,
-  HASH_STALL_TIMEOUT_MS,
-  LOCK_UNAVAILABLE,
-  type WindowsReadLock,
-} from "./windowsReadLock.js";
 
+const HASH_STALL_TIMEOUT_MS = 30_000;
 const COPY_NAME = /^[0-9a-f]{64}\.(?:mp4|webm|m4a)$/;
 
 function digest(...parts: string[]): string {
@@ -29,6 +24,10 @@ function boxPart(box: PreviewProxyBox | undefined): string {
 export function sourceVersion(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
 }
+
+/** Without the change time, which a sync program or a scanner moves on Windows when it marks a file it only read. */
+const contentVersion = (stat: BigIntStats) =>
+  [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(":");
 
 /** Where a source sits and the version the caller checked: a hit reads no bytes. */
 export function fastCopyKey(
@@ -77,17 +76,15 @@ async function readOpenHead(handle: FileHandle): Promise<Buffer> {
   return buf.subarray(0, at);
 }
 
-/** One child process's verified input: on POSIX a fresh descriptor passed on stdio[3], on Windows the locked path. */
+/** One child process's verified input: on POSIX a fresh descriptor passed on stdio[3], on Windows the path. */
 export interface BoundInput {
   path: string;
   fd?: number;
   close: () => Promise<void>;
 }
 
-/** The copy of a checked file, held open from its first byte: `isStill` is false once its name or bytes moved on. */
+/** The copy of a checked file: `isStill` is false once its name or bytes moved on. */
 export interface StagedCopy {
-  /** Read without the Windows lock: its output must stay apart from lock-verified copies. */
-  unlocked?: true;
   bytesHash: string;
   head: Buffer;
   isStill: () => Promise<boolean>;
@@ -130,7 +127,6 @@ export async function copyCheckedSource(
 ): Promise<StagedCopy | null> {
   const file = await open(sourcePath, "r");
   let copy: FileHandle | undefined;
-  let winLock = null as WindowsReadLock | null;
   const stage = async (): Promise<StagedCopy | null> => {
     const isChecked = async () => (await openVersion(file)) === checked;
     if (!(await isChecked())) return null;
@@ -142,9 +138,9 @@ export async function copyCheckedSource(
       const writtenStats = await written.stat({ bigint: true });
       await written.close();
       copy = undefined;
-      const lock = await acquireWindowsReadLock(copyPath, signal);
-      winLock = lock === LOCK_UNAVAILABLE ? null : lock;
-      return windowsCopy(lock, copyPath, bytesHash, writtenStats, isChecked, signal);
+      return signal.aborted
+        ? null
+        : windowsCopy(copyPath, bytesHash, writtenStats, isChecked, signal);
     }
     const version = await openVersion(written);
     const { dev, ino } = await written.stat({ bigint: true });
@@ -169,46 +165,14 @@ export async function copyCheckedSource(
   // A staged copy is handed off only when the source closed cleanly; otherwise the caller never gets it.
   if (!outcome.staged || "error" in closed) {
     await copy?.close().catch(() => {});
-    await winLock?.release();
   }
   if ("error" in outcome) throw outcome.error;
   if ("error" in closed) throw closed.error;
   return outcome.staged;
 }
 
-/** The helper's lock when it took one; a read without it only when it never could (not when it failed after). */
+// Read by name and checked again before each use: a swap back between two checks goes unseen.
 async function windowsCopy(
-  lock: WindowsReadLock | typeof LOCK_UNAVAILABLE | null,
-  copyPath: string,
-  bytesHash: string,
-  written: BigIntStats,
-  isChecked: () => Promise<boolean>,
-  signal: AbortSignal,
-): Promise<StagedCopy | null> {
-  if (lock !== LOCK_UNAVAILABLE)
-    return lock && lockedWindowsCopy(copyPath, bytesHash, lock, isChecked);
-  if (signal.aborted) return null;
-  return unlockedWindowsCopy(copyPath, bytesHash, written, isChecked, signal);
-}
-
-async function lockedWindowsCopy(
-  copyPath: string,
-  bytesHash: string,
-  lock: WindowsReadLock,
-  isChecked: () => Promise<boolean>,
-): Promise<StagedCopy | null> {
-  if (lock.bytesHash !== bytesHash || !(await isChecked())) return null;
-  return {
-    bytesHash,
-    head: lock.head,
-    isStill: async () => lock.isHeld(),
-    openBoundInput: async () => (lock.isHeld() ? { path: copyPath, close: async () => {} } : null),
-    close: () => lock.release(),
-  };
-}
-
-// Without the helper the copy is read by name: a same-user swap between two checks goes unseen.
-async function unlockedWindowsCopy(
   copyPath: string,
   bytesHash: string,
   written: BigIntStats,
@@ -217,16 +181,10 @@ async function unlockedWindowsCopy(
 ): Promise<StagedCopy | null> {
   const isStill = async () => {
     const named = await lstat(copyPath, { bigint: true }).catch(missingAsUndefined);
-    return (
-      named?.dev === written.dev &&
-      named.ino === written.ino &&
-      sourceVersion(named) === sourceVersion(written)
-    );
+    return named !== undefined && contentVersion(named) === contentVersion(written);
   };
   const reread = await open(copyPath, "r").catch((error: unknown) => {
-    throw new Error(
-      `could not read the media's copy without the Windows lock helper (${errorCode(error)})`,
-    );
+    throw new Error(`could not read the media's copy (${errorCode(error)})`);
   });
   try {
     const { hash, head } = await hashWithinStall(reread, signal);
@@ -234,7 +192,7 @@ async function unlockedWindowsCopy(
     if (!(await isChecked())) return null;
     const openBoundInput = async () =>
       (await isStill()) ? { path: copyPath, close: async () => {} } : null;
-    return { unlocked: true, bytesHash, head, isStill, openBoundInput, close: async () => {} };
+    return { bytesHash, head, isStill, openBoundInput, close: async () => {} };
   } finally {
     void reread.close().catch(() => {});
   }
@@ -262,11 +220,7 @@ async function hashWithinStall(
     stop.addEventListener(
       "abort",
       () =>
-        reject(
-          signal.aborted
-            ? signal.reason
-            : new Error("reading the media's copy back stalled without the Windows lock helper"),
-        ),
+        reject(signal.aborted ? signal.reason : new Error("reading the media's copy back stalled")),
       { once: true },
     ),
   );
@@ -291,8 +245,11 @@ async function hashOf(
   signal: AbortSignal,
   each?: (chunk: Buffer) => Promise<void>,
 ): Promise<string> {
+  signal.throwIfAborted();
   const hash = createHash("sha256");
-  for await (const chunk of file.createReadStream({ autoClose: false, start: 0, signal })) {
+  const stream = file.createReadStream({ autoClose: false, start: 0, signal });
+  stream.on("error", () => {}); // expected: the loop below reports it
+  for await (const chunk of stream) {
     hash.update(chunk);
     await each?.(chunk);
   }

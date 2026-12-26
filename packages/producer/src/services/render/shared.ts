@@ -47,6 +47,7 @@ import {
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
   type VideoElement,
+  shownFile,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "../htmlCompiler.js";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
@@ -181,10 +182,13 @@ export function writeCompiledArtifacts(
   for (const [srcPath, html] of compiled.subCompositions) {
     const outPath = join(compileDir, srcPath);
     if (!isPathInside(outPath, compileDir)) {
-      console.warn(`[Render] Skipping sub-composition with unsafe path: ${terminalText(srcPath)}`);
+      console.warn(
+        `[Render] Skipping sub-composition with unsafe path: ${terminalText(shownFile(srcPath))}`,
+      );
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
+    rmSync(outPath, { force: true });
     writeFileSync(outPath, html, "utf-8");
   }
 
@@ -197,7 +201,7 @@ export function writeCompiledArtifacts(
     const outPath = resolve(join(compileDir, relativePath));
     if (!isPathInside(outPath, compileDir)) {
       console.warn(
-        `[Render] Skipping external asset with unsafe path: ${terminalText(relativePath)}`,
+        `[Render] Skipping external asset with unsafe path: ${terminalText(shownFile(relativePath))}`,
       );
       continue;
     }
@@ -351,6 +355,35 @@ export function reportFrameProgress(
   });
 }
 
+const lastFilmWalkReportAt = new WeakMap<RenderJob, number>();
+const FILM_WALKS = {
+  volume: { stage: "Reading volume changes", from: 5, to: 7 },
+  videos: { stage: "Finding videos on screen", from: 7, to: 9 },
+  boxes: { stage: "Measuring videos", from: 9, to: 10 },
+} as const;
+
+/** How far the page has been taken through the film to look for one thing, 5% to 10%. */
+export function reportFilmWalkProgress(
+  job: RenderJob,
+  walk: keyof typeof FILM_WALKS,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  if (total <= 0) return;
+  const { stage, from, to } = FILM_WALKS[walk];
+  reportThrottled(
+    lastFilmWalkReportAt,
+    job,
+    stage,
+    from + ((to - from) * done) / total,
+    onProgress,
+    done === total,
+    { code: "compile", done: Math.floor(done), total: Math.ceil(total) },
+    "preprocessing",
+  );
+}
+
 const lastExtractReportAt = new WeakMap<RenderJob, number>();
 
 /** Frames ffmpeg has written for the source videos, 10% to 20%. */
@@ -394,6 +427,26 @@ export function reportStageFramesProgress(
     copied === total,
     { code: "extract_video" },
     "preprocessing",
+  );
+}
+
+const lastMoveReportAt = new WeakMap<RenderJob, number>();
+
+/** After capture: the workers' frames brought into one folder. */
+export function reportFramesMoved(
+  job: RenderJob,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  reportThrottled(
+    lastMoveReportAt,
+    job,
+    `Collecting frame ${done}/${total}`,
+    70,
+    onProgress,
+    done === total,
+    { code: "capture", done: total, total },
   );
 }
 

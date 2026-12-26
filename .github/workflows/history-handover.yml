@@ -10,6 +10,7 @@ on:
       - packages/cli/src/server/writeGate.ts
       - packages/cli/src/server/studioServer.ts
       - packages/cli/src/server/history*.ts
+      - packages/cli/src/server/provenHistoryRoute.ts
       - packages/cli/src/utils/processTestUtils.ts
       - packages/core/src/previewProof.ts
       - packages/studio-server/src/createStudioApi.ts

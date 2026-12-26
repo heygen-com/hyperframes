@@ -32,6 +32,7 @@ import {
 import { AmbiguousPreviewServerError } from "../utils/studioSelectionClient.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { jsonFailure } from "../utils/jsonError.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -220,13 +221,16 @@ function conflictText(
   newer: HistoryListItem[],
   files: string[],
   again: string,
+  dir: string | undefined,
 ): string {
+  const shown = dir ? pathArg(dir) : "";
+  const at = shown ? ` --dir ${shown}` : "";
   return [
     `${files.join(", ")} changed since "${entry.label}". Newer entries:`,
     ...newer.map((later) => `  ${line(later)}`),
-    `Choose one:`,
-    `  hyperframes history ${again} --just-this       put back only its files, over the newer edits to them`,
-    `  hyperframes history ${again} --back-to-before  go back to before it, undoing the newer entries too`,
+    shown === null ? "Choose one, from the project folder:" : "Choose one:",
+    `  hyperframes history ${again}${at} --just-this       put back only its files, over the newer edits to them`,
+    `  hyperframes history ${again}${at} --back-to-before  go back to before it, undoing the newer entries too`,
   ].join("\n");
 }
 
@@ -316,14 +320,16 @@ async function runUndo(args: {
       setCommandExitCode(2);
       const now = await owner.list();
       const newer = result.conflict.newer.map((id) => entryOf(now, id));
-      const again = args.ref ? `undo ${short(target.id)}` : `undo --who ${who.name}`;
+      const again = args.ref
+        ? `undo ${wordArg(short(target.id), "<its id>")}`
+        : `undo --who ${wordArg(who.name, "<name>")}`;
       const stuck = undid.map(
         (done) => `${short(done.target.id)} stays undone: ${line(done.undo)}`,
       );
       return print(
         args.json,
         { ...result, ...(undid.length && { stillUndone: undid.map((d) => publicEntry(d.undo)) }) },
-        [conflictText(target, newer, result.conflict.files, again), ...stuck].join("\n"),
+        [conflictText(target, newer, result.conflict.files, again, args.dir), ...stuck].join("\n"),
       );
     }
     print(
@@ -339,24 +345,30 @@ async function runUndo(args: {
   });
 }
 
+const isRefusal = (error: unknown): error is Error =>
+  [
+    Refusal,
+    AmbiguousPreviewServerError,
+    HistoryBusyError,
+    HistoryIdError,
+    HistoryRefusedError,
+  ].some((kind) => error instanceof kind);
+
+function refusalMessage(error: Error): string {
+  if (!(error instanceof HistoryBusyError)) return error.message;
+  const holder = Number.isFinite(error.pid) ? ` (pid ${error.pid})` : "";
+  return `This project is open in another app${holder}, which keeps its history: undo, restore or pin there.`;
+}
+
 /** Refusals are the user's to fix: one line on stderr (or JSON on stdout) and exit 2, never a stack. */
 function guarded<A>(run: (args: A) => Promise<void>) {
   return async (args: A) => {
     try {
       await run(args);
     } catch (error) {
-      const refused =
-        error instanceof Refusal ||
-        error instanceof AmbiguousPreviewServerError ||
-        error instanceof HistoryBusyError ||
-        error instanceof HistoryIdError ||
-        error instanceof HistoryRefusedError;
-      if (!refused) throw error;
+      if (!isRefusal(error)) throw error;
       setCommandExitCode(2);
-      const message =
-        error instanceof HistoryBusyError
-          ? `This project is open in another app (pid ${error.pid}), which keeps its history: undo, restore or pin there.`
-          : (error as Error).message;
+      const message = refusalMessage(error);
       if ((args as { json?: boolean }).json) print(true, jsonFailure("refused", message), message);
       else console.error(terminalLines(message));
     }

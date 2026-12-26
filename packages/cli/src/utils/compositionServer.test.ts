@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import {
   buildRangeResponse,
+  listenOnFreePort,
   refuseUnknownHosts,
   sandboxForAnotherSite,
   scriptsAfterWorkersDropped,
 } from "./compositionServer.js";
+import { findPortAndServe } from "../server/portUtils.js";
+import { outlivesClosedStderr, workOutlivesClosedStderr } from "./stepLines.js";
 
 const TAGGED_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAABGNJQ1ABAQABlXPCVgAAAAxJREFUeJxj0NfXBwABHgCOTp25kgAAAABJRU5ErkJggg==",
@@ -174,5 +178,18 @@ describe("sandboxForAnotherSite", () => {
     expect((await get({ "service-worker": "script" })).status).toBe(403);
     expect((await get({ "sec-fetch-dest": "serviceworker" })).status).toBe(403);
     expect((await get({ "sec-fetch-dest": "script" })).status).toBe(200);
+  });
+});
+
+describe("a server and the reader of its stderr", () => {
+  it.each(["play and present", "preview"])("%s end when that reader goes", async (command) => {
+    workOutlivesClosedStderr();
+    const server = createServer();
+    if (command === "preview") {
+      const served = await findPortAndServe(() => new Response(), 3947, "/nowhere", true);
+      if (served.type === "started") served.server.close();
+    } else await listenOnFreePort(server, 3957);
+    server.close();
+    expect(outlivesClosedStderr()).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { heygenUserId } from "../../auth/telemetryIdentity.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
 
 // heygenUserId("alice"): the sha256-derived UUID the web app and Desktop also use.
@@ -286,19 +287,16 @@ describe("auth login", () => {
     verifyState.user = { email: "Alice@Example.com", username: "alice" };
     await runLogin("hg_goodkey456");
     expect(telemetry.identifyUser).toHaveBeenCalledWith(ALICE_USER_ID, {
-      email: "alice@example.com",
       heygen_username: "alice",
     });
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", ALICE_USER_ID);
   });
 
-  it("falls back to the email when the account has no username", async () => {
+  it("does not identify an account without a username, and never uses the email", async () => {
     verifyState.user = { email: "alice@example.com" };
     await runLogin("hg_goodkey456");
-    expect(telemetry.identifyUser).toHaveBeenCalledWith("alice@example.com", {
-      email: "alice@example.com",
-    });
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", "alice@example.com");
+    expect(telemetry.identifyUser).not.toHaveBeenCalled();
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("api_key", undefined);
   });
 
   it("does not identify when the identity probe returns nothing", async () => {
@@ -496,7 +494,7 @@ describe("auth login", () => {
   });
 
   it("verifies the device token before persisting it", async () => {
-    verifyState.user = { email: "device@example.com" };
+    verifyState.user = { email: "device@example.com", username: "device-user" };
     await runCommand({ device: true });
 
     expect(deviceAuth.start).toHaveBeenCalledOnce();
@@ -505,7 +503,10 @@ describe("auth login", () => {
       expect.objectContaining({ email: "device@example.com" }),
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith(
+      "device",
+      heygenUserId("device-user"),
+    );
   });
 
   it("revokes and never persists a device token that identity verification rejects", async () => {
@@ -529,14 +530,14 @@ describe("auth login", () => {
 
   it("reports the account a browser login just signed in, not a host token in the environment", async () => {
     process.env["HEYGEN_ACCESS_TOKEN"] = "env-at";
-    usersByToken["env-at"] = { email: "a@example.com" };
-    usersByToken["browser-at"] = { email: "b@example.com" };
+    usersByToken["env-at"] = { email: "a@example.com", username: "user-a" };
+    usersByToken["browser-at"] = { email: "b@example.com", username: "user-b" };
     await runCommand({});
 
     const { credentials } = await readStore();
     expect(credentials.oauth?.access_token).toBe("browser-at");
     expect(credentials.user?.email).toBe("b@example.com");
-    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("oauth", "b@example.com");
+    expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("oauth", heygenUserId("user-b"));
   });
 
   it("tells a timed-out browser login how to recover", async () => {

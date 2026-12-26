@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -87,9 +87,13 @@ async function otherApp(): Promise<ProjectHistory> {
 }
 
 function pidReused(projectId: string): void {
-  const record = `${lockOf(projectId)}.start`;
-  const [head] = readFileSync(record, "utf-8").split("\n");
-  writeFileSync(record, `${head}\n1000000000000`);
+  const claim = join(historyRoot, projectId, "owner.claim");
+  const [holder] = readdirSync(claim);
+  if (!holder) throw new Error("nobody holds the history");
+  for (const record of [`${lockOf(projectId)}.start`, join(claim, holder, "token.start")]) {
+    const [head] = readFileSync(record, "utf-8").split("\n");
+    writeFileSync(record, `${head}\n1000000000000`);
+  }
 }
 
 it.each(["get", "noteChange"] as const)(

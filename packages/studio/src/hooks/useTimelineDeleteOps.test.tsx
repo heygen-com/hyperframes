@@ -649,11 +649,7 @@ describe("useTimelineDeleteOps: live preview", () => {
 
   // fails without the fix: the deleted clip's selection outline stayed until Studio re-read the preview, which a
   // sealed preview answers frames later (R77: outline gone at 128-228 ms after the clip, against 91-111 unsealed).
-  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => {})),
-    );
+  it("drops the deleted clip's canvas selection in the same step that takes it out of the preview", async () => {
     const preview = document.implementation.createHTMLDocument();
     preview.documentElement.innerHTML = html;
     const iframe = { contentDocument: preview } as unknown as HTMLIFrameElement;
@@ -694,9 +690,10 @@ describe("useTimelineDeleteOps: live preview", () => {
     }
     mountReactHarness(<Harness />);
 
-    void hook!.handleTimelineElementDelete(elements[1]);
+    const deleting = hook!.handleTimelineElementDelete(elements[1]);
 
     expect(preview.querySelector('[data-hf-id="hf-b"]')).toBeNull();
     expect(applyMarqueeSelection).toHaveBeenCalledExactlyOnceWith([deleted], "subtract");
+    await act(() => deleting);
   });
 });

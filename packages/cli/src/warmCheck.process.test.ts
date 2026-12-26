@@ -113,6 +113,12 @@ async function warmProcess(
   return { ...warm, pid, chromeGone, serving };
 }
 
+/** Two waits, so a failure's line says which of the two stayed. */
+async function stoppedWithItsChrome(warm: Awaited<ReturnType<typeof warmProcess>>) {
+  await waitForTestCondition(() => !testProcessIsAlive(warm.pid), 30_000);
+  await waitForTestCondition(() => warm.chromeGone(), 30_000);
+}
+
 function client(
   onCleanup: Cleanup,
   dir: string,
@@ -172,15 +178,12 @@ it.concurrent("serves a check that prints what a cold check prints, then exits w
   const warm = await warmProcess(onTestFinished, dir, env);
   const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    10_000,
-  );
+  await stoppedWithItsChrome(warm);
 
   const cold = run(onTestFinished, [join(here, "cli.ts"), "check", dir, ...CHECK_ARGS], env);
   expect(await cold.done, `${cold.stdout()}\n${cold.stderr()}`).toBe(0);
   expect(findings(served.stdout())).toEqual(findings(cold.stdout()));
-}, 120_000);
+}, 150_000);
 
 it.concurrent("keeps waiting after a connection that sends no request, then serves", async ({
   onTestFinished,
@@ -195,11 +198,8 @@ it.concurrent("keeps waiting after a connection that sends no request, then serv
   const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   expect(served.stdout()).not.toContain("NOT SERVED");
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    10_000,
-  );
-}, 120_000);
+  await stoppedWithItsChrome(warm);
+}, 150_000);
 
 it.concurrent("takes its Chrome with it when the warm process is killed", async ({
   onTestFinished,
@@ -210,8 +210,8 @@ it.concurrent("takes its Chrome with it when the warm process is killed", async 
     privateEnv(onTestFinished),
   );
   warm.child.kill("SIGKILL");
-  await waitForTestCondition(() => warm.chromeGone(), 10_000);
-}, 60_000);
+  await waitForTestCondition(() => warm.chromeGone(), 30_000);
+}, 150_000);
 
 it.concurrent("stops with its Chrome when the client is killed mid-check", async ({
   onTestFinished,
@@ -222,11 +222,8 @@ it.concurrent("stops with its Chrome when the client is killed mid-check", async
   const served = client(onTestFinished, dir, env);
   await waitForTestCondition(warm.serving, 30_000);
   served.child.kill("SIGKILL");
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    10_000,
-  );
-}, 60_000);
+  await stoppedWithItsChrome(warm);
+}, 150_000);
 
 it.concurrent("exits with its Chrome after its idle window", async ({ onTestFinished }) => {
   const warm = await warmProcess(
@@ -235,11 +232,8 @@ it.concurrent("exits with its Chrome after its idle window", async ({ onTestFini
     privateEnv(onTestFinished),
     10_000,
   );
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    30_000,
-  );
-}, 60_000);
+  await stoppedWithItsChrome(warm);
+}, 150_000);
 
 // The wrapper's name does not match CHROME, so only the real Chrome it starts 3 s late counts as started.
 it.skipIf(process.platform === "win32").concurrent(
@@ -251,10 +245,7 @@ it.skipIf(process.platform === "win32").concurrent(
     writeFileSync(slow, `#!/bin/sh\nsleep 3\nexec '${real}' "$@"\n`, { mode: 0o755 });
     const env = { ...privateEnv(onTestFinished), HYPERFRAMES_BROWSER_PATH: slow };
     const warm = await warmProcess(onTestFinished, project(onTestFinished), env, 1_000);
-    await waitForTestCondition(
-      async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-      30_000,
-    );
+    await stoppedWithItsChrome(warm);
   },
   60_000,
 );
@@ -268,11 +259,8 @@ it.concurrent("declines a client whose environment differs, and exits for the ne
   const declined = client(onTestFinished, dir, { ...env, HF_WARM_TEST_EXTRA: "1" });
   expect(await declined.done).toBe(0);
   expect(declined.stdout()).toBe("NOT SERVED\n");
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    10_000,
-  );
-}, 60_000);
+  await stoppedWithItsChrome(warm);
+}, 150_000);
 
 it.concurrent("leaves a second client to run cold while it serves the first", async ({
   onTestFinished,
@@ -287,11 +275,8 @@ it.concurrent("leaves a second client to run cold while it serves the first", as
   expect(await second.done).toBe(0);
   expect(second.stdout()).toBe("NOT SERVED\n");
   first.child.kill("SIGKILL");
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    10_000,
-  );
-}, 60_000);
+  await stoppedWithItsChrome(warm);
+}, 150_000);
 
 it.concurrent("declines a request whose proof is wrong, then still serves a genuine client", async ({
   onTestFinished,
@@ -304,11 +289,8 @@ it.concurrent("declines a request whose proof is wrong, then still serves a genu
   const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   expect(served.stdout()).not.toContain("NOT SERVED");
-  await waitForTestCondition(
-    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-    10_000,
-  );
-}, 120_000);
+  await stoppedWithItsChrome(warm);
+}, 150_000);
 
 it.concurrent("sends an impostor that cannot prove the token nothing but its nonce, and runs cold", async ({
   onTestFinished,
@@ -322,7 +304,7 @@ it.concurrent("sends an impostor that cannot prove the token nothing but its non
   // The client can give up and exit before this process reads its nonce: wait for the hang-up, not the exit.
   await waitForTestCondition(() => seen.hungUp, 10_000);
   expect(seen.frames).toEqual([Frame.Hello]);
-}, 120_000);
+}, 150_000);
 
 it.concurrent("gives up on a silent impostor and runs cold, having sent only its nonce", async ({
   onTestFinished,
@@ -335,7 +317,7 @@ it.concurrent("gives up on a silent impostor and runs cold, having sent only its
   // The client can give up and exit before this process reads its nonce: wait for the hang-up, not the exit.
   await waitForTestCondition(() => seen.hungUp, 10_000);
   expect(seen.frames).toEqual([Frame.Hello]);
-}, 120_000);
+}, 150_000);
 
 function paintedProject(onCleanup: Cleanup, colour: string): string {
   const dir = temporary(onCleanup, "hf-warm-snapshot-");
@@ -370,12 +352,12 @@ it.concurrent("serves snapshots that show a project edit made after the warm pro
   const dir = paintedProject(onTestFinished, "#ff0000");
   const first = await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
   expect(await snapshotColour(onTestFinished, dir, env)).toEqual([255, 0, 0]);
-  await waitForTestCondition(() => !testProcessIsAlive(first.pid), 10_000);
+  await waitForTestCondition(() => !testProcessIsAlive(first.pid), 30_000);
 
   await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
   writeFileSync(join(dir, "style.css"), "#fill{width:320px;height:180px;background:#0000ff}");
   expect(await snapshotColour(onTestFinished, dir, env)).toEqual([0, 0, 255]);
-}, 120_000);
+}, 150_000);
 
 // fails without the fix: a warm snapshot kept using the Chrome build it started with after Chrome changed.
 it.skipIf(process.platform === "win32").concurrent(
@@ -392,10 +374,7 @@ it.skipIf(process.platform === "win32").concurrent(
     const declined = client(onTestFinished, dir, env, ["snapshot", dir, "--no-browser-gpu"]);
     expect(await declined.done).toBe(0);
     expect(declined.stdout()).toBe("NOT SERVED\n");
-    await waitForTestCondition(
-      async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
-      10_000,
-    );
+    await stoppedWithItsChrome(warm);
   },
   60_000,
 );

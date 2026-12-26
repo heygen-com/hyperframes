@@ -184,3 +184,31 @@ it("distinguishes a font used as a background image from a broken image", async 
   expect(envelope.warnings).toContainEqual(expect.stringContaining("font/woff2"));
   expect(envelope.warnings).toContainEqual(expect.stringContaining("@font-face"));
 }, 120_000);
+
+it("recognizes older font media types without treating arbitrary bytes as a font", async () => {
+  const types = [
+    "application/font-woff",
+    "application/x-font-woff",
+    "application/x-font-ttf",
+    "application/vnd.ms-fontobject",
+  ];
+  const dir = writeProject(
+    "legacy-font-images",
+    ["b", "d0", "d1", "d2"]
+      .map(
+        (id, i) =>
+          `document.getElementById("${id}").style.backgroundImage = "url(data:${types[i]};base64,AAAA)";`,
+      )
+      .concat('document.getElementById("a").src = "data:application/octet-stream;base64,AAAA";')
+      .join("\n"),
+  );
+
+  const { envelope } = await snapshotAt(dir, "1.5");
+  expect(envelope.warnings).toHaveLength(2);
+  for (const type of types) {
+    expect(envelope.warnings).toContainEqual(expect.stringContaining(type));
+  }
+  expect(envelope.warnings).toContainEqual(
+    expect.stringMatching(/1 image.*application\/octet-stream/),
+  );
+}, 120_000);

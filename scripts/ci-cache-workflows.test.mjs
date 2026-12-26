@@ -187,6 +187,21 @@ test("windows-render skips Actions Bun cache tarballs and installs into a same-d
   }
 });
 
+test("Windows browser tests keep the managed shell and per-file temp folders on the runner scratch drive", () => {
+  const workflow = load(join(workflowsDir, "windows-render.yml"));
+  const lane = workflow.jobs["test-windows-lane"];
+  const prepare = lane.steps.find((step) => step.run?.includes("prepare-process-test-browser.mjs"));
+  const run = lane.steps.find((step) => step.run?.includes("bun run ${{ matrix.packages }} test"));
+  const testEnv = { ...workflow.env, ...lane.env, ...run.env };
+  assert.equal(prepare.env?.HYPERFRAMES_CACHE_DIR, "${{ runner.temp }}/hf-browser");
+  assert.equal(testEnv.HF_TEST_TMP_BASE, "${{ runner.temp }}");
+  assert.equal(
+    testEnv.HYPERFRAMES_CACHE_DIR,
+    undefined,
+    "test homes must not share the warm-up cache",
+  );
+});
+
 // A dispatched run's cache scope is its own ref; a ref chosen by an input would run that code under main's scope.
 test("no dispatched workflow checks out a ref its inputs choose", () => {
   const chosen = workflows.flatMap(({ file, doc }) => {
@@ -554,6 +569,22 @@ test("Windows jobs update Defender's signatures during setup and finish before t
       names.indexOf("Install dependencies") + 1,
       `${jobId} waits for the update right after installing, before any test step`,
     );
+  }
+});
+
+// fails without the fix: the npx shim job ran with scanning on, and a PowerShell test ran past its 20 s limit.
+test("the Windows CLI shards and the npx shim job turn off Defender's scanning first", () => {
+  const jobs = {
+    ...load(join(workflowsDir, "windows-render.yml")).jobs,
+    ...load(join(workflowsDir, "ci.yml")).jobs,
+  };
+  for (const [jobId, onlyIf] of [
+    ["test-windows-lane", undefined],
+    ["cli-npx-shim", "runner.os == 'Windows'"],
+  ]) {
+    const [first] = jobs[jobId].steps;
+    assert.match(String(first.run), /^Set-MpPreference -DisableRealtimeMonitoring \$true$/m, jobId);
+    assert.equal(first.if, onlyIf, jobId);
   }
 });
 

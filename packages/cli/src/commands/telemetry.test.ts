@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const baseConfig = {
   telemetryEnabled: true,
@@ -21,7 +21,7 @@ async function loadTelemetryCommand(options?: {
     telemetryEnabled: options?.configEnabled ?? true,
     ...(options?.commandCount === undefined ? {} : { commandCount: options.commandCount }),
   };
-  const writeConfigWithResult = vi.fn(() =>
+  const setTelemetryChoice = vi.fn(() =>
     options?.writeSucceeds === false
       ? { ok: false as const, error: "EACCES: permission denied" }
       : { ok: true as const },
@@ -34,7 +34,7 @@ async function loadTelemetryCommand(options?: {
       throw new Error("telemetry commands must bypass stale cached config");
     },
     readConfigFresh: () => ({ ...config }),
-    writeConfigWithResult,
+    setTelemetryChoice,
   }));
   vi.doMock("../utils/env.js", () => ({
     isDevMode: () => options?.devMode ?? false,
@@ -45,7 +45,7 @@ async function loadTelemetryCommand(options?: {
     POSTHOG_API_KEY: options?.apiKey ?? "phc_test",
   }));
   const module = await import("./telemetry.js");
-  return { command: module.default, writeConfigWithResult };
+  return { command: module.default, setTelemetryChoice };
 }
 
 async function runSubcommand(
@@ -74,25 +74,33 @@ async function runWithCapturedOutput(
 }
 
 describe("telemetry command", () => {
+  beforeEach(() => {
+    delete process.env["HYPERFRAMES_NO_TELEMETRY"];
+    delete process.env["DO_NOT_TRACK"];
+  });
   afterEach(() => {
     vi.doUnmock("../telemetry/config.js");
     vi.doUnmock("../utils/env.js");
     vi.doUnmock("../telemetry/transport.js");
     vi.restoreAllMocks();
     vi.resetModules();
+    vi.unstubAllEnvs();
     delete process.env["HYPERFRAMES_NO_TELEMETRY"];
     delete process.env["DO_NOT_TRACK"];
   });
 
-  it("persists disable from a fresh config snapshot", async () => {
-    const { command, writeConfigWithResult } = await loadTelemetryCommand();
-    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  it("asks for a yes in a consent region, and enable and disable record the answer", async () => {
+    vi.stubEnv("HYPERFRAMES_TELEMETRY_REGION", "consent");
+    const { command, setTelemetryChoice } = await loadTelemetryCommand();
+    expect(JSON.parse(await runWithCapturedOutput(command, "status", true))).toMatchObject({
+      enabled: false,
+      source: "consent_required",
+      hint: expect.stringContaining("hyperframes telemetry enable"),
+    });
 
+    await runSubcommand(command, "enable");
     await runSubcommand(command, "disable");
-
-    expect(writeConfigWithResult).toHaveBeenCalledWith(
-      expect.objectContaining({ telemetryEnabled: false }),
-    );
+    expect(setTelemetryChoice.mock.calls).toEqual([[true], [false]]);
   });
 
   it.each([
@@ -104,7 +112,7 @@ describe("telemetry command", () => {
     { apiKey: "disabled", enabled: false, source: "telemetry_disabled_build" },
   ])("reports JSON status from $source with enabled=$enabled", async (options) => {
     if (options.env) process.env[options.env] = "1";
-    const { command, writeConfigWithResult } = await loadTelemetryCommand(options);
+    const { command, setTelemetryChoice } = await loadTelemetryCommand(options);
 
     const output = await runWithCapturedOutput(command, "status", true);
 
@@ -115,17 +123,17 @@ describe("telemetry command", () => {
       statePath: "/test/.local/state/hyperframes/install-state.json",
       commandCount: 7,
     });
-    expect(writeConfigWithResult).not.toHaveBeenCalled();
+    expect(setTelemetryChoice).not.toHaveBeenCalled();
   });
 
   it.each(["enable", "disable", ""])("rejects JSON for telemetry %s", async (subcommand) => {
-    const { command, writeConfigWithResult } = await loadTelemetryCommand();
+    const { command, setTelemetryChoice } = await loadTelemetryCommand();
 
     await expect(runSubcommand(command, subcommand, true)).rejects.toMatchObject({
       name: "CliUsageError",
       message: "--json is only supported for telemetry status",
     });
-    expect(writeConfigWithResult).not.toHaveBeenCalled();
+    expect(setTelemetryChoice).not.toHaveBeenCalled();
   });
 
   it("fails instead of claiming success when the preference cannot be persisted", async () => {
@@ -216,8 +224,8 @@ describe("telemetry lines for people", () => {
 
   // fails without the fix: the reason the file could not be written is printed as it arrived.
   it("shows control characters in a failed save as text", async () => {
-    const { command, writeConfigWithResult } = await loadTelemetryCommand();
-    writeConfigWithResult.mockReturnValue({ ok: false, error: `EACCES ${ODD}` } as never);
+    const { command, setTelemetryChoice } = await loadTelemetryCommand();
+    setTelemetryChoice.mockReturnValue({ ok: false, error: `EACCES ${ODD}` } as never);
     const said = capture();
     await expect(runSubcommand(command, "disable")).rejects.toThrow();
     expect(said.join("\n")).toContain(`EACCES ${SHOWN}`);

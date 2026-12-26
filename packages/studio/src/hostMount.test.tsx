@@ -19,6 +19,8 @@ import {
 import { studioFileContentVersion } from "./utils/studioFileVersion";
 import {
   flushStudioPendingEdits,
+  inStudioEdit,
+  openStudioEdit,
   useTimelineEditing,
   useProjectFileWriter,
   usePersistentEditHistory,
@@ -115,7 +117,7 @@ async function stubHostProjectDisk(
 
 type TimelineEditingHandle = Pick<
   ReturnType<typeof useTimelineEditing>,
-  "handleTimelineElementMove"
+  "handleTimelineElementMove" | "setElementFxAttribute"
 >;
 
 function mountHost(
@@ -252,5 +254,44 @@ describe("public export surface: a host mounting hand editing outside EditorShel
     });
 
     expect(bannerHost.textContent).toContain("changed outside Studio");
+  });
+
+  it("saves a quiet attribute under the edit ids the host opened before its own async work", async () => {
+    const disk = await stubHostProjectDisk({ "index.html": ORIGINAL_HTML });
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    iframe.contentDocument!.body.innerHTML = ORIGINAL_HTML;
+    const clip: TimelineElement = {
+      id: "clip",
+      domId: "clip",
+      tag: "div",
+      start: 0,
+      duration: 2,
+      track: 0,
+    };
+    const { timelineEditing } = mountHost(clip, iframe);
+    const { setQuiet } = timelineEditing.setElementFxAttribute;
+    const hostIds = openStudioEdit((editIds) => editIds);
+    await Promise.resolve();
+
+    let drained: ReturnType<typeof flushStudioPendingEdits> | null = null;
+    await act(async () => {
+      const saving = inStudioEdit(hostIds, () => setQuiet(clip, "data-fx", "glow", "Apply glow"));
+      drained = flushStudioPendingEdits();
+      await saving;
+    });
+    await act(async () => {
+      await setQuiet(clip, "data-fx", "blur", "Apply blur");
+    });
+
+    const claimed = disk.fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith("/history/claim"))
+      .map(([, init]) => JSON.parse(String(init?.body)).editIds as string[]);
+    expect(disk.read("index.html")).toContain('data-fx="blur"');
+    expect(claimed).toHaveLength(2);
+    expect(claimed[0]).toEqual(hostIds);
+    expect(claimed[1]).toHaveLength(1);
+    expect(claimed[1]).not.toEqual(hostIds);
+    await expect(drained).resolves.toEqual({ status: "clean", editIds: hostIds });
   });
 });

@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { selectFirstFrameAfterEach } from "../commands/snapshot.js";
 import {
   Fix,
+  ffmpegBin,
   ffprobeReason,
   meanAbsDiff,
   missingFileFix,
+  passThrough,
   probeVideo,
   readClip,
   readFrames,
@@ -16,6 +18,9 @@ import {
   unreadableFix,
   videoClip,
   writeImage,
+  readPicked,
+  runsOf,
+  readBySeeking,
 } from "./media.js";
 
 const terms = (n: number) => Array.from({ length: n }, (_, i) => `eq(n\\,${i * 2})`);
@@ -48,11 +53,9 @@ describe.skipIf(!ffmpeg)("a select of many frames", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const decoded = (select: string) => {
     const info = probeVideo(path);
-    const clip = {
-      ...videoClip(path, 0, undefined, info),
-      filters: [select, `setpts=N/(${info.fpsText})/TB`],
-    };
-    return readClip(clip).frames.length;
+    const clip = videoClip(path, 0, undefined, info);
+    const input = [...clip.input, ...passThrough(ffmpegBin())];
+    return readClip({ ...clip, input, filters: [select] }).frames.length;
   };
 
   it.each([199, 200, 237, 401])("decodes all %i picked frames", (n) => {
@@ -67,6 +70,137 @@ describe.skipIf(!ffmpeg)("a select of many frames", () => {
 
 // A crop on yuv420p rounds an odd size or place down to even: a 33x33 box came back 32x32, so its bytes split into
 // 9.4 frames, and an odd place shifted the colour.
+describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
+  let dir: string;
+  const make = (name: string, ...args: string[]) =>
+    execFileSync("ffmpeg", ["-v", "error", "-y", ...args, join(dir, name)]);
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-picked-"));
+    const film = ["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=12", "-c:v", "libx264"];
+    make("even.mp4", ...film, "-bf", "3", "-g", "90");
+    const drop = "select='not(eq(mod(n,7),3))'";
+    make("uneven.mp4", ...film, "-vf", drop, "-fps_mode", "vfr", "-bf", "2", "-g", "120");
+    make("trimmed.mp4", "-ss", "1.37", "-i", join(dir, "even.mp4"), "-c", "copy");
+    make("late.mp4", "-i", join(dir, "even.mp4"), "-c", "copy", "-output_ts_offset", "2.5");
+    make("late.mkv", "-i", join(dir, "even.mp4"), "-c", "copy", "-output_ts_offset", "2.5");
+    make("noindex.ts", "-i", join(dir, "even.mp4"), "-c", "copy");
+    const vp8 = ["-c:v", "libvpx", "-b:v", "200k", "-auto-alt-ref", "1", "-lag-in-frames", "16"];
+    const log = ["-passlogfile", join(dir, "vp8")];
+    const source = film.slice(0, 4);
+    make("first-pass.webm", ...source, ...vp8, ...log, "-pass", "1");
+    make("hidden.webm", ...source, ...vp8, ...log, "-pass", "2");
+    make("long-gop.mp4", ...film, "-bf", "3", "-g", "250");
+    make("cut.mp4", "-ss", "2.07", "-i", join(dir, "long-gop.mp4"), "-c", "copy");
+    writeFileSync(join(dir, "takes.txt"), "file 'cut.mp4'\nfile 'cut.mp4'\n");
+    const refresh = ["-g", "60", "-x264-params", "intra-refresh=1"];
+    make("refresh.mp4", ...film, ...refresh);
+    const midway = ["-ss", "1.3", "-i", join(dir, "noindex.ts")];
+    make("midway.mp4", ...midway, "-c", "copy", "-copyinkf", "-avoid_negative_ts", "make_zero");
+    make("hevc.ts", ...source, "-c:v", "libx265", "-x265-params", "log-level=error");
+    make("joined.mp4", "-f", "concat", "-i", join(dir, "takes.txt"), "-c", "copy");
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const wholeFile = (path: string) => {
+    const passthrough = ["-i", path, "-fps_mode", "passthrough"];
+    const raw = execFileSync(
+      "ffmpeg",
+      ["-v", "error", ...passthrough, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+      { maxBuffer: 2 ** 26 },
+    );
+    const size = 160 * 90 * 3;
+    return Array.from({ length: raw.length / size }, (_, k) =>
+      raw.subarray(k * size, (k + 1) * size),
+    );
+  };
+  const sameFrames = (frames: Uint8Array[], whole: Buffer[], ks: number[]) => {
+    expect(frames).toHaveLength(ks.length);
+    ks.forEach((k, i) =>
+      expect(Buffer.compare(Buffer.from(frames[i]!), whole[k]!), `frame ${k}`).toBe(0),
+    );
+  };
+  const picks = [0, ...Array.from({ length: 8 }, (_, i) => 100 + i), 250];
+
+  it.each(["even.mp4", "uneven.mp4", "trimmed.mp4", "late.mp4", "late.mkv", "noindex.ts"])(
+    "%s: the picked frames are the ones a full read gives",
+    (name) => {
+      const path = join(dir, name);
+      const whole = wholeFile(path);
+      const ks = [...picks, whole.length - 1];
+      sameFrames(readPicked(probeVideo(path), ks).frames, whole, ks);
+    },
+  );
+
+  it.each(["even.mp4", "uneven.mp4", "late.mp4"])("%s: is read by seeking", (name) => {
+    const path = join(dir, name);
+    const whole = wholeFile(path);
+    const ks = [...picks, whole.length - 1];
+    const sought = readBySeeking(probeVideo(path), runsOf(ks));
+    sameFrames(sought?.frames ?? [], whole, ks);
+  });
+
+  it.each([
+    ["hidden.webm", "a packet for each hidden frame"],
+    ["cut.mp4", "packets that are never shown"],
+    ["joined.mp4", "two takes that overlap in time"],
+    ["midway.mp4", "a start between two keyframes"],
+    ["hevc.ts", "an HEVC stream without an index"],
+    ["refresh.mp4", "keyframes that are not whole pictures"],
+  ])("%s: %s never shift a single pick", (name) => {
+    const path = join(dir, name);
+    const whole = wholeFile(path);
+    for (const k of [61, 62, 81, 97, 144, 200, 280].filter((k) => k < whole.length))
+      sameFrames(readPicked(probeVideo(path), [k]).frames, whole, [k]);
+  });
+
+  it.skipIf(process.platform === "win32")("lists only the packets up to an early pick", () => {
+    const even = probeVideo(join(dir, "even.mp4"));
+    const [spy, said] = [join(dir, "ffprobe-spy"), join(dir, "said.json")];
+    const real = process.env.HYPERFRAMES_FFPROBE_PATH;
+    const probe = `"${real ?? "ffprobe"}" "$@"`;
+    const listing = `case "$*" in *packet=*) ${probe} | tee "${said}" ;; *) ${probe} ;; esac`;
+    writeFileSync(spy, `#!/bin/sh\n${listing}\n`, { mode: 0o755 });
+    process.env.HYPERFRAMES_FFPROBE_PATH = spy;
+    try {
+      sameFrames(readBySeeking(even, runsOf([90]))?.frames ?? [], wholeFile(even.path), [90]);
+    } finally {
+      if (real === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
+      else process.env.HYPERFRAMES_FFPROBE_PATH = real;
+    }
+    expect(even.frames).toBe(360);
+    expect(JSON.parse(readFileSync(said, "utf8")).packets.length).toBeLessThan(200);
+  });
+
+  it("is not read by seeking when a seek lands late, the picks are close or the index is short", () => {
+    const even = probeVideo(join(dir, "even.mp4"));
+    expect(readBySeeking(probeVideo(join(dir, "noindex.ts")), runsOf(picks))).toBeUndefined();
+    expect(readBySeeking(even, runsOf([0, 10, 20]))).toBeUndefined();
+    expect(readBySeeking({ ...even, frames: even.frames + 1 }, runsOf([300]))).toBeUndefined();
+    expect(readBySeeking({ ...even, path: join(dir, "gone.mp4") }, runsOf([300]))).toBeUndefined();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the flag that passes frames through", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-flag-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each([
+    ["4.4.2-0ubuntu0.22.04.1", "-vsync"],
+    ["6.1.1-3ubuntu5", "-vsync"],
+    ["n8.0.1-66-g27b8d1a017", "-vsync"],
+    ["n9.1-55-g7b14643730", "-fps_mode"],
+    ["N-121000-g7b14643730", "-fps_mode"],
+  ])("FFmpeg %s gets %s", (version, flag) => {
+    const bin = join(dir, version);
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho "ffmpeg version ${version} Copyright"\necho "built with gcc 8.3.0"\n`,
+      { mode: 0o755 },
+    );
+    expect(passThrough(bin)).toEqual([flag, "passthrough"]);
+  });
+});
+
 describe.skipIf(!ffmpeg)("an odd box", () => {
   const dir = mkdtempSync(join(tmpdir(), "hf-crop-"));
   const path = join(dir, "clip.mp4");
