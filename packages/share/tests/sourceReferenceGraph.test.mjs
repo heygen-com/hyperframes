@@ -204,6 +204,18 @@ for (const [name, before, base, folder] of [
     "",
     "",
   ],
+  [
+    "a template in which another opens",
+    '<template><template/></template><base href="other/"></template>',
+    "",
+    "",
+  ],
+  [
+    "nothing: a template in an SVG in a template",
+    "<template><svg><template></svg></template>",
+    '<base href="real/">',
+    "real/",
+  ],
   ["nothing: a template closed at once", "<svg><template/></svg>", '<base href="real/">', "real/"],
   [
     "nothing: raw text in an SVG",

@@ -3,6 +3,7 @@ import { parse as parseScript } from "acorn";
 import { overrides, variableReferences } from "./variableAssets.mjs";
 import { isColorGradingVariableRef } from "@hyperframes/parsers/color-grading-contract";
 import { simple } from "acorn-walk";
+import { html as htmlNames, parse as parseHtml } from "parse5";
 import { parse as parseCss, walk as walkCss } from "css-tree";
 import { rewriteSrcsetUrls } from "@hyperframes/parsers/asset-paths";
 import {
@@ -246,69 +247,59 @@ function attributeReferences(tag, attrs, base, add, place) {
 }
 
 const LISTS = new Set(["video", "audio", "picture"]);
-const ENDS = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)(?=[ \t\n\f\r/>])/gi;
 
-/** @typedef {{ tag: string, place: Place }} List */
-/** The page or a template in it, which is a page of its own. `count`: its open lists by tag.
- * @typedef {{ lists: List[], count: Map<string, number>, outer?: Scope }} Scope */
+/** @typedef {import("parse5").DefaultTreeAdapterTypes.ChildNode} Node */
+/** What holds a tag in the page a browser builds: the video, audio or picture around it, with the place its sources
+ * share, and whether a template does. @typedef {{ list?: string, place?: Place, inTemplate: boolean }} Holder */
 
-/** @param {Scope} [outer] @returns {Scope} */
-const scopeIn = (outer) => ({ lists: [], count: new Map(), outer });
+/** @typedef {import("parse5").DefaultTreeAdapterTypes.Element} Element */
+/** @typedef {import("parse5").DefaultTreeAdapterTypes.Template} Template */
 
-/** @param {Scope} scope @param {string} tag @param {number} by */
-const tally = ({ count }, tag, by) => count.set(tag, (count.get(tag) ?? 0) + by);
-
-/** @param {Scope} scope @param {string} tag @param {Place} place */
-function openList(scope, tag, place) {
-  scope.lists.push({ tag, place });
-  tally(scope, tag, 1);
+/** @param {Element} node @param {Holder} holder @returns {Place} */
+function placeOf(node, { list, place }) {
+  const isBeside = node.tagName === "source" || (node.tagName === "img" && list === "picture");
+  return (isBeside && node.namespaceURI === htmlNames.NS.HTML && place) || new Set();
 }
 
-/** @param {Scope} scope @param {string} tag */
-function closeList(scope, tag) {
-  if (!scope.count.get(tag)) return;
-  for (let list = scope.lists.pop(); list; list = scope.lists.pop()) {
-    tally(scope, list.tag, -1);
-    if (list.tag === tag) return;
-  }
+/** What holds the children of `node`. @param {Element} node @param {Holder} holder @param {Place} place */
+function holderIn(node, holder, place) {
+  if (node.namespaceURI !== htmlNames.NS.HTML || !LISTS.has(node.tagName)) return holder;
+  // With a src of its own a video or audio reads no `<source>`.
+  const hasSrc = node.attrs.some(({ name }) => name === "src");
+  return { ...holder, list: node.tagName, place: hasSrc ? new Set() : place };
 }
 
-/** The scope after `between`, the source from one tag to the next. @param {Scope} scope @param {string} between */
-function closeEnded(scope, between) {
-  for (const [, ended] of between.matchAll(ENDS)) {
-    const tag = ended?.toLowerCase() ?? "";
-    if (tag === "template") scope = scope.outer ?? scope;
-    else closeList(scope, tag);
-  }
-  return scope;
-}
+/** @param {{ childNodes: Node[] }} parent @param {Holder} holder @returns {[Element, Holder][]} */
+const elementsIn = ({ childNodes }, holder) =>
+  childNodes.flatMap((node) => ("tagName" in node ? [[node, holder]] : []));
 
-/** @param {string} tag @param {List | undefined} list @returns {Place} */
-function placeBeside(tag, list) {
-  const isBeside = tag === "source" || (tag === "img" && list?.tag === "picture");
-  return (isBeside && list?.place) || new Set();
-}
-
-/** `<template/>` counts as closed: in an SVG it is, and elsewhere nobody means the rest of the page.
- * @param {string} source @param {{ name: string, end: number }} tag */
-const opensTemplate = (source, { name, end }) =>
-  name === "template" && source.slice(end - 2, end) !== "/>";
-
-/** Each opening tag with its attributes and one place; until its closing tag a video, audio or picture shares it with
- * each `<source>`, and a picture with its img. With a src of its own a video or audio reads no `<source>`.
+/** Where each tag of `source` is, by its first character. A tag the browser drops is not in it.
  * @param {string} source */
+function placesInPage(source) {
+  /** @type {Map<number, { place: Place, inTemplate: boolean }>} */
+  const places = new Map();
+  const open = elementsIn(parseHtml(source, { sourceCodeLocationInfo: true }), {
+    inTemplate: false,
+  });
+  for (let next = open.pop(); next; next = open.pop()) {
+    const [node, holder] = next;
+    const place = placeOf(node, holder);
+    const at = node.sourceCodeLocation?.startOffset;
+    if (at !== undefined) places.set(at, { place, inTemplate: holder.inTemplate });
+    for (const child of elementsIn(node, holderIn(node, holder, place))) open.push(child);
+    const { content } = /** @type {Partial<Template>} */ (node);
+    if (content) for (const child of elementsIn(content, { inTemplate: true })) open.push(child);
+  }
+  return places;
+}
+
+/** Each opening tag with its attributes and its place: a video, audio or picture shares it with each `<source>` in it,
+ * and a picture with its img. @param {string} source */
 function tagsInPlace(source) {
-  let scope = scopeIn();
-  let readTo = 0;
+  const places = placesInPage(source);
   return scanHtmlOpeningTags(source).map((tag) => {
-    scope = closeEnded(scope, source.slice(readTo, tag.start));
-    readTo = tag.rawTextEnd ?? tag.end;
-    const place = placeBeside(tag.name, scope.lists.at(-1));
-    const attrs = attributes(tag);
-    const inTemplate = !!scope.outer;
-    if (LISTS.has(tag.name)) openList(scope, tag.name, attrs.has("src") ? new Set() : place);
-    if (opensTemplate(source, tag)) scope = scopeIn(scope);
-    return { tag, attrs, place, inTemplate };
+    const { place, inTemplate } = places.get(tag.start) ?? { place: new Set(), inTemplate: true };
+    return { tag, attrs: attributes(tag), place, inTemplate };
   });
 }
 
