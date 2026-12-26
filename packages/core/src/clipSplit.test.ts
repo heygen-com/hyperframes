@@ -168,6 +168,16 @@ window.__timelines["scene"] = stl;</script>
     for (const [label, reg, expected] of [
       ["dot", "window.__timelines.scene = scene;", 'window.__timelines["scene-split"] = scene;'],
       [
+        "comment-dot",
+        "window.__timelines. /* Save. */ scene = scene;",
+        'window.__timelines["scene-split"] = scene;',
+      ],
+      [
+        "paren-comment-dot",
+        "(window.__timelines) /* a.b */ . /* c.d */ scene = scene;",
+        '(window.__timelines) /* a.b */ ["scene-split"] = scene;',
+      ],
+      [
         "optional",
         "var existing = window.__timelines?.scene;",
         'window.__timelines?.["scene-split"]',

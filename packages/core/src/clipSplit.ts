@@ -1,4 +1,4 @@
-import { parse as parseJs } from "acorn";
+import { parse as parseJs, tokenizer as tokenizeJs, tokTypes } from "acorn";
 import postcss from "postcss";
 import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
@@ -211,6 +211,14 @@ const idRenamer = (ids: ReadonlyMap<string, string>) => {
     replaceSelectorIdTokens(selector, oldIds, (id) => `#${escapeCssIdentifier(ids.get(id)!)}`);
 };
 
+function findMemberDotOffset(script: string, from: number, to: number): number {
+  let dot = -1;
+  for (const token of tokenizeJs(script.slice(from, to), { ecmaVersion: "latest" })) {
+    if (token.type === tokTypes.dot) dot = from + token.start;
+  }
+  return dot;
+}
+
 /** `__timelines["from"]` or `__timelines.from`. */
 function memberKeyEdit(node: AstNode, composition: Rename, script: string): Edit | null {
   if (node.type !== "MemberExpression" || !isTimelinesRef(node.object)) return null;
@@ -220,8 +228,8 @@ function memberKeyEdit(node: AstNode, composition: Rename, script: string): Edit
   if (node.computed || key.name !== composition.from) return null;
   const bracket = `[${JSON.stringify(composition.to)}]`;
   if (node.optional) return { start: key.start, end: key.end, text: bracket };
-  const dot = script.lastIndexOf(".", key.start);
-  return dot >= (node.object as AstNode).end ? { start: dot, end: key.end, text: bracket } : null;
+  const dot = findMemberDotOffset(script, (node.object as AstNode).end, key.start);
+  return dot >= 0 ? { start: dot, end: key.end, text: bracket } : null;
 }
 
 /** `__timelines = { from: tl }` or `{ from }`. */
