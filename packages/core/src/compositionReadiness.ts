@@ -117,6 +117,19 @@ function shouldIncludeAsset(
   return isActiveAt(FILM_START, element, resolver, timelineRegistry);
 }
 
+/** Studio's preview and the player buffer a clip off the first frame only once it comes due, and let it go again. A
+ * lazy image loads only once shown. No scope can wait on either. */
+function scopeForAsset(doc: Document, scope: CompositionReadinessScope) {
+  const defersMedia = defersMediaIn(doc);
+  return (el: Element): CompositionReadinessScope => {
+    const comesWhenDue =
+      el.localName === "img"
+        ? el.getAttribute("loading")?.toLowerCase() === "lazy"
+        : defersMedia && (el as HTMLMediaElement).preload !== "auto";
+    return comesWhenDue ? FIRST_FRAME_READINESS_SCOPE : scope;
+  };
+}
+
 /** One DOM pass for every declared-media asset not yet ready. */
 export function scanPendingCompositionAssets(
   doc: Document,
@@ -128,28 +141,14 @@ export function scanPendingCompositionAssets(
     timelineRegistry: runtimeWindow?.__timelines,
     includeAuthoredTimingAttrs: true,
   });
-  // Studio's preview and the player buffer a clip off the first frame only once it comes due, as with a lazy image.
-  const defersMedia = defersMediaIn(doc);
+  const scopeOf = scopeForAsset(doc, scope);
   const pendingMedia = Array.from(doc.querySelectorAll("video, audio"))
     .filter(isRealmHtmlMediaElement)
-    .filter((el) =>
-      shouldIncludeAsset(
-        el,
-        defersMedia && el.preload !== "auto" ? FIRST_FRAME_READINESS_SCOPE : scope,
-        resolver,
-        runtimeWindow?.__timelines ?? {},
-      ),
-    )
+    .filter((el) => shouldIncludeAsset(el, scopeOf(el), resolver, runtimeWindow?.__timelines ?? {}))
     .filter(isMediaPending);
-  // A lazy image off the first frame loads only once shown, so no scope can wait on it.
   const pendingImages = Array.from(doc.querySelectorAll("img"))
     .filter((img) =>
-      shouldIncludeAsset(
-        img,
-        img.getAttribute("loading")?.toLowerCase() === "lazy" ? FIRST_FRAME_READINESS_SCOPE : scope,
-        resolver,
-        runtimeWindow?.__timelines ?? {},
-      ),
+      shouldIncludeAsset(img, scopeOf(img), resolver, runtimeWindow?.__timelines ?? {}),
     )
     .filter((img) => !img.complete);
   const fontsLoading = doc.fonts?.status === "loading";
@@ -178,7 +177,7 @@ function standsWithout(
   doc: Document,
   waitingFor: ReadonlySet<Element>,
   signal: AbortSignal,
-  { playsFrom, after }: MediaReadinessOptions,
+  { scope = "all", playsFrom, after }: MediaReadinessOptions,
 ): Promise<void> {
   const player = () => (doc.defaultView as ReadinessWindow | null)?.__player;
   const filmLength = () => player()?.getDuration?.() || Number.POSITIVE_INFINITY;
@@ -193,10 +192,12 @@ function standsWithout(
       includeAuthoredTimingAttrs: true,
     });
     const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
-    if ([...waitingFor].some(shown)) return true;
+    const isWantedAnyway = (el: Element) => scopeOf(el) === "all";
+    if ([...waitingFor].some((el) => isWantedAnyway(el) || shown(el))) return true;
     const pictures = [...doc.querySelectorAll("img, svg image")].filter((el) => !awaited.has(el));
     return pictures.some((el) => shown(el) && loads(el));
   };
+  const scopeOf = scopeForAsset(doc, scope);
   const loads = pictureLoads(doc);
   const awaited = new Set(waitingFor);
   let last = false;
@@ -246,8 +247,6 @@ function collectPendingCompositionAssets(
   const fontsReady = fontsLoading && doc.fonts ? doc.fonts.ready.then(() => {}) : Promise.resolve();
   const waits = [...mediaReady, ...imagesReady];
   const loaded = Promise.all(waits);
-  if (opts.scope !== FIRST_FRAME_READINESS_SCOPE)
-    return Promise.all([loaded, fontsReady]).then(() => {});
   const waitingFor = new Set<Element>([...pendingMedia, ...pendingImages]);
   for (const [index, el] of [...waitingFor].entries())
     void waits[index]!.then(() => waitingFor.delete(el));

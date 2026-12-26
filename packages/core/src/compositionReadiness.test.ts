@@ -198,6 +198,46 @@ describe("mediaReadinessInput", () => {
       expect(await settled(6, "all")).toBe(false);
     });
 
+    describe("in Studio's preview, where Play waits for everything", () => {
+      function preview(body: string, time: number) {
+        const doc = docWith(body);
+        doc.head
+          .appendChild(doc.createElement("meta"))
+          .setAttribute("name", STUDIO_PREVIEW_MARK_META);
+        const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => time } };
+        Object.defineProperty(doc, "defaultView", { value: defaultView });
+        for (const el of doc.querySelectorAll("video"))
+          Object.defineProperty(el, "readyState", { value: 0 });
+        const abort = new AbortController();
+        const done = vi.fn();
+        void mediaReadinessInput(doc, abort.signal)!.then(done);
+        const isDone = async () => {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          return done.mock.calls.length > 0;
+        };
+        return { video: doc.querySelector("video")!, isDone, stop: () => abort.abort() };
+      }
+      const opening = `<video data-start="0" data-duration="2" preload="auto"></video>`;
+
+      it("lets the opening clip go once the player stopped loading it", async () => {
+        const { video, isDone, stop } = preview(opening, 6);
+        expect(await isDone()).toBe(false);
+        video.preload = "none";
+        expect(await isDone()).toBe(true);
+        stop();
+      });
+
+      it("still waits for it where Play shows it: at the start, and later while it is on screen", async () => {
+        const released = opening.replace("auto", "none");
+        const atStart = preview(released, 0);
+        expect(await atStart.isDone()).toBe(false);
+        atStart.stop();
+        const whole = preview(released.replace('duration="2"', 'duration="9"'), 6);
+        expect(await whole.isDone()).toBe(false);
+        whole.stop();
+      });
+    });
+
     it("still waits for a clip or picture of the first frame that is on screen there too", async () => {
       const whole = `<video data-start="0" data-duration="9"></video>`;
       expect(await settled(6, "first-frame", {}, whole)).toBe(false);
