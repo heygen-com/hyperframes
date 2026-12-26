@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "../utils/checkPipeline.js";
 import { lintProject } from "../utils/lintProject.js";
+import type { CheckFinding } from "../utils/checkTypes.js";
 
 function host(id: string, start: number, src = id) {
   return `<div class="clip" id="scene-${id}" data-composition-id="${id}" data-composition-src="compositions/${src}.html" data-start="${start}" data-duration="2" data-track-index="1"></div>`;
@@ -62,7 +63,7 @@ async function check(body: string, files: string, nested = "") {
       report.audio,
       report.contrast,
       report.craft,
-    ].flatMap((section) => section.findings);
+    ].flatMap<CheckFinding>((section) => section.findings);
     return {
       static: lint.unmountedCompositions,
       warnings: findings.filter((f) => f.code === "composition_unmounted").map((f) => f.sourceFile),
