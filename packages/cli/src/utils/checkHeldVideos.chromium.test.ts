@@ -10,7 +10,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { inspectHdrAutoPromotion } from "./hdrPromotion.js";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
@@ -117,6 +118,46 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     const report = await checked("late", html, { "clip.mp4": clip, "late.mp4": clip });
     const contrast = report.contrast.findings.map(({ code, selector }) => `${code} ${selector}`);
     expect(contrast).toContain("contrast_aa_failure #title");
+  }, 120_000);
+
+  it.skipIf(process.platform === "win32")(
+    "does not blame the clip when ffprobe cannot start",
+    async () => {
+      const nonExecutable = join(dir, "unavailable");
+      writeFileSync(nonExecutable, "", { mode: 0o600 });
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", nonExecutable);
+      try {
+        const video = "valid-copy.mp4";
+        copyFileSync(join(dir, "clip.mp4"), join(dir, video));
+        const unreadable: string[] = [];
+        await inspectHdrAutoPromotion(
+          { dir, name: "valid", indexPath: join(dir, "index.html") },
+          { videos: [{ src: video, hasAudio: false }], images: [] },
+          undefined,
+          unreadable,
+        );
+        expect(unreadable).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("fails check and names a video missing its MP4 index", async () => {
+    const broken = join(dir, "truncated.mp4");
+    const whole = readFileSync(join(dir, "clip.mp4"));
+    const end = whole.indexOf("moov") - 4;
+    expect(end).toBeGreaterThan(whole.indexOf("mdat"));
+    writeFileSync(broken, whole.subarray(0, end));
+    const report = await checked("truncated", film('id="clip"'), { "clip.mp4": broken });
+    const unread = report.runtime.findings.filter(({ code }) => code === "video_source_unreadable");
+    expect(unread).toHaveLength(1);
+    expect(unread[0]).toMatchObject({
+      severity: "error",
+      message: expect.stringContaining("clip.mp4"),
+    });
+    expect(unread[0]!.message).not.toContain(dir);
+    expect(report.ok).toBe(false);
   }, 120_000);
 
   // fails without the fix: each look at the file added two warnings, all at 0 s, naming this computer's folders.
