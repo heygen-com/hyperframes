@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,7 +23,7 @@ function meanVolumeDb(path: string): number {
 }
 
 /** Seconds until the first sample loud enough to be signal rather than codec noise. */
-function firstAudibleSeconds(path: string): number {
+function firstAudibleSeconds(path: string, from = 0): number {
   const sampleRate = 48_000;
   const result = spawnSync(
     getFfmpegBinary(),
@@ -49,7 +49,7 @@ function firstAudibleSeconds(path: string): number {
     throw new Error(`Could not decode ${path}: ${result.stderr?.toString()}`);
   }
   const pcm = result.stdout;
-  for (let i = 0; i < pcm.length / 2; i += 1) {
+  for (let i = Math.round(from * sampleRate); i < pcm.length / 2; i += 1) {
     if (Math.abs(pcm.readInt16LE(i * 2)) > 512) return i / sampleRate;
   }
   throw new Error(`No audible sample found in ${path}`);
@@ -148,6 +148,30 @@ describe.skipIf(!HAS_FFMPEG)(
           join(dir, "late.ts"),
         ]);
         expect(setup.status, setup.stderr.toString()).toBe(0);
+        const segment = readFileSync(join(dir, "late.ts"));
+        writeFileSync(join(dir, "joined.ts"), Buffer.concat([segment, segment]));
+        async function mix(src: string, mediaStart: number, end: number, automation = "") {
+          const work = mkdtempSync(join(dir, "mix-"));
+          const output = `${work}.m4a`;
+          const result = await processCompositionAudio(
+            parseAudioElements(
+              `<video id="clip" src="${src}" data-start="0" data-duration="${end}" data-media-start="${mediaStart}" data-has-audio="true" ${automation}></video>`,
+            ),
+            dir,
+            work,
+            output,
+            end,
+          );
+          expect(result.success, result.error).toBe(true);
+          return output;
+        }
+        const joined = await mix("joined.ts", 0, 2 * duration);
+        expect(firstAudibleSeconds(joined)).toBeCloseTo(lead, 1);
+        expect(firstAudibleSeconds(joined, duration + 0.1)).toBeCloseTo(duration + lead, 1);
+        if (lead + tone < duration) {
+          const gap = await mix("joined.ts", lead + tone + 1, 3);
+          expect(meanVolumeDb(gap)).toBeLessThan(-80);
+        }
         const ramp = JSON.stringify({
           version: 1,
           lanes: [
@@ -168,18 +192,7 @@ describe.skipIf(!HAS_FFMPEG)(
           [0, lead / 2],
           ...(lead + tone < duration ? [[lead + tone + 1, 2] as const] : []),
         ] as const) {
-          const work = mkdtempSync(join(dir, "mix-"));
-          const output = join(dir, `trim-${mediaStart}-${end}.m4a`);
-          const result = await processCompositionAudio(
-            parseAudioElements(
-              `<video id="clip" src="late.ts" data-start="0" data-duration="${end}" data-media-start="${mediaStart}" data-has-audio="true" ${automation}></video>`,
-            ),
-            dir,
-            work,
-            output,
-            end,
-          );
-          expect(result.success, result.error).toBe(true);
+          const output = await mix("late.ts", mediaStart, end, automation);
           if (mediaStart + end < lead || mediaStart > lead + tone)
             expect(meanVolumeDb(output)).toBeLessThan(-80);
           else expect(firstAudibleSeconds(output)).toBeCloseTo(Math.max(0, lead - mediaStart), 1);

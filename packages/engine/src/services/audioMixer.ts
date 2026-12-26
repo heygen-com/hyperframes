@@ -807,10 +807,13 @@ async function extractAudioSegment(
     !audioSidecarUrl &&
     metadata?.audioCodec === "opus" &&
     ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
-  const unknownAudioStart = metadata?.sampleRate === 0;
+  const transportClockPeriodSeconds = 2 ** 33 / 90_000;
+  const followTransportClock =
+    metadata?.hasTransportVideo &&
+    (metadata.sampleRate === 0 || (metadata.audioStreamLeadSeconds ?? 0) > 0);
   const inputSeek =
+    !followTransportClock &&
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&
-    !unknownAudioStart &&
     !metadata?.misstatedByteRate &&
     !seekDropsFirstWebmOpusPacket;
   if (
@@ -840,14 +843,11 @@ async function extractAudioSegment(
       return { success: true, outputPath, durationMs: Date.now() - startMs };
     }
   }
+  const start = formatFilterNumber(ffmpegStart);
+  const timestampTrim = inputSeek
+    ? null
+    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`;
   const fromSidecar = audioSidecarUrl !== undefined && inputSeek && normalizedPlaybackRate === 1;
-  const copyTimestamps =
-    !inputSeek || (!fromSidecar && (metadata?.audioStreamLeadSeconds ?? 0) > 0);
-  const trimStart = ffmpegStart + (metadata?.formatStartSeconds ?? 0);
-  const start = formatFilterNumber(trimStart);
-  const timestampTrim = copyTimestamps
-    ? `atrim=start=${start}:end=${formatFilterNumber(trimStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`
-    : null;
   const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : 0;
   const outputArgs = preparedAudioOutputArgs(
     metadata,
@@ -862,10 +862,13 @@ async function extractAudioSegment(
     metadata ? `0:a:${metadata.audioStream}` : null,
   );
   const readFrom = fromSidecar ? audioSidecarUrl : srcPath;
+
   const args = [
     ...(readsUrl ? FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE : []),
     ...urlInputArgs(readFrom),
-    ...(copyTimestamps ? ["-copyts"] : []),
+    ...(followTransportClock
+      ? ["-dts_delta_threshold", formatFfmpegSeconds(transportClockPeriodSeconds)]
+      : []),
     ...(inputSeek
       ? [
           "-ss",
@@ -881,6 +884,19 @@ async function extractAudioSegment(
   if (normalizedPlaybackRate !== 1 || options?.padToDuration)
     args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
+  if (followTransportClock) {
+    args.push(
+      "-map",
+      "0:V:0",
+      "-c:v",
+      "copy",
+      "-t",
+      formatFfmpegSeconds(ffmpegStart + sourceDuration),
+      "-f",
+      "null",
+      "-",
+    );
+  }
 
   const result = await runFfmpeg(args, { signal, timeout: ffmpegProcessTimeout });
 
