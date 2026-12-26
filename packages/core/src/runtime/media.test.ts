@@ -893,6 +893,32 @@ describe("syncRuntimeMedia", () => {
       expect(await barrierSettled(barrier)).toBe(true);
     });
 
+    it.each(["seeked", "stalled"])(
+      "keeps a slow video seek while frames advance, then releases when %s",
+      async (end) => {
+        vi.useFakeTimers();
+        try {
+          const clip = createMockClip({ start: 0, end: 10 });
+          let totalVideoFrames = 150;
+          Object.defineProperties(clip.el, {
+            seeking: { value: true, configurable: true },
+            getVideoPlaybackQuality: { value: () => ({ totalVideoFrames }) },
+          });
+          syncRuntimeMedia({ clips: [clip], timeSeconds: 6.1, playing: false, playbackRate: 1 });
+          let settled = false;
+          void waitForSeekCompletion().then(() => (settled = true));
+          totalVideoFrames += 100;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(settled).toBe(false);
+          if (end === "seeked") clip.el.dispatchEvent(new Event("seeked"));
+          await vi.advanceTimersByTimeAsync(end === "seeked" ? 0 : 5000);
+          expect(settled).toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it("does not hold a geometry read for a seeking video's frame", async () => {
       seekColdVideo();
       expect(await barrierSettled(waitForSeekCompletion({ videoFrames: false }))).toBe(true);
