@@ -230,7 +230,7 @@ export function usePreviewPersistence({
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
       // Else a page that was already loading would still land, with what the step took out.
-      if (restore.files && restore.revision === undefined) noteHostFileWrite();
+      if (restore.files) noteHostFileWrite();
       if (!heldPreviewDoc())
         removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
       // Prefer an in-place soft reload when only the active comp's element attributes,

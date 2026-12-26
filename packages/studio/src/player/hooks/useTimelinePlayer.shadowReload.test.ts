@@ -1705,6 +1705,23 @@ describe("a shadow reload loading while a write lands", () => {
     expect(loading.gen).not.toBe(asked.gen);
   });
 
+  it("never shows a reload that began while the server was still writing an Undo", async () => {
+    const { getApi, liveIframe, save } = readyDuringASave();
+    studioWriteHeaders();
+    await act(async () => save.resolve());
+    const duringUndo = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    const older = makeFakeIframe(makeAdapterWindow({ duration: 42 }).win);
+    act(() => getApi().setShadowIframeNode(older));
+    noteHostFileWrite();
+    act(() => {
+      getApi().onShadowIframeLoad(duringUndo.gen);
+      getApi().onShadowReadyChange(duringUndo.gen, true);
+    });
+    expect(getApi().iframeRef.current).toBe(liveIframe);
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(duringUndo.gen);
+  });
+
   it("shows the reload it held once that save is refused", async () => {
     const { getApi, older, save } = readyDuringASave();
     await act(async () => save.reject(new Error("ENOSPC")));

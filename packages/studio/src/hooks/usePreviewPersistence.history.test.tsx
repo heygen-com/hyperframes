@@ -137,11 +137,11 @@ describe("undo of an edit that added a clip", () => {
     expect(selectedElementId).toBeNull();
   });
 
-  it("counts as a write when the host made it, so no page from before it lands", async () => {
+  it("counts as a write, with a revision of its own or without, so no page from before it lands", async () => {
     const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
     const host = await undo(files, [clip("tag")]);
     const own = await undo(files, [clip("tag")], [], undefined, studioFileRevision());
-    expect([host.writesAtReload, own.writesAtReload]).toEqual([1, 0]);
+    expect([host.writesAtReload, own.writesAtReload]).toEqual([1, 1]);
   });
 
   it("shows a host's undone style in place, with no reload", async () => {
