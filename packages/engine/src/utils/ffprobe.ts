@@ -55,10 +55,10 @@ import { usableCpuCount } from "../services/systemMemory.js";
 
 class FfprobeInvalidDataError extends Error {}
 
-// FFmpeg's AVERROR_INVALIDDATA. Other -show_error codes include machine errors such as EACCES.
+// Besides INVALIDDATA, extension-selected demuxers return EINVAL (MP3) or EOF (AAC, Ogg).
 function rejectedInput(stdout: string): boolean {
   try {
-    return JSON.parse(stdout)?.error?.code === -1094995529;
+    return [-1094995529, -22, -541478725].includes(JSON.parse(stdout)?.error?.code);
   } catch {
     return false;
   }
