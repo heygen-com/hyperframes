@@ -210,6 +210,7 @@ for (const [name, before, base, folder] of [
     "",
     "",
   ],
+  ["an SVG", '<svg><base href="other/"/></svg>', "", ""],
   [
     "nothing: a template in an SVG in a template",
     "<template><svg><template></svg></template>",

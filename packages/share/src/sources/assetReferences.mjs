@@ -276,7 +276,7 @@ const elementsIn = ({ childNodes }, holder) =>
 /** Where each tag of `source` is, by its first character. A tag the browser drops is not in it.
  * @param {string} source */
 function placesInPage(source) {
-  /** @type {Map<number, { place: Place, inTemplate: boolean }>} */
+  /** @type {Map<number, { place: Place, isInert: boolean }>} */
   const places = new Map();
   const open = elementsIn(parseHtml(source, { sourceCodeLocationInfo: true }), {
     inTemplate: false,
@@ -285,7 +285,11 @@ function placesInPage(source) {
     const [node, holder] = next;
     const place = placeOf(node, holder);
     const at = node.sourceCodeLocation?.startOffset;
-    if (at !== undefined) places.set(at, { place, inTemplate: holder.inTemplate });
+    if (at !== undefined)
+      places.set(at, {
+        place,
+        isInert: holder.inTemplate || node.namespaceURI !== htmlNames.NS.HTML,
+      });
     for (const child of elementsIn(node, holderIn(node, holder, place))) open.push(child);
     const { content } = /** @type {Partial<Template>} */ (node);
     if (content) for (const child of elementsIn(content, { inTemplate: true })) open.push(child);
@@ -298,8 +302,8 @@ function placesInPage(source) {
 function tagsInPlace(source) {
   const places = placesInPage(source);
   return scanHtmlOpeningTags(source).map((tag) => {
-    const { place, inTemplate } = places.get(tag.start) ?? { place: new Set(), inTemplate: true };
-    return { tag, attrs: attributes(tag), place, inTemplate };
+    const { place, isInert } = places.get(tag.start) ?? { place: new Set(), isInert: true };
+    return { tag, attrs: attributes(tag), place, isInert };
   });
 }
 
@@ -324,7 +328,7 @@ function gradingReference(raw, base, add) {
 function htmlReferences(source, url, add, complete) {
   const tags = tagsInPlace(source);
   const baseTag = tags.find(
-    ({ tag, attrs, inTemplate }) => tag.name === "base" && attrs.has("href") && !inTemplate,
+    ({ tag, attrs, isInert }) => tag.name === "base" && attrs.has("href") && !isInert,
   );
   const base = baseTag ? new URL(baseTag.attrs.get("href") ?? "", url) : url;
   const mediaSlots = variableReferences(source, (value) => add(value, base));
