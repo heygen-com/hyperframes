@@ -300,20 +300,21 @@ describe("downloadToTemp's timeout", () => {
   });
 });
 
-it("says on stderr at most every 30 s that a long download goes on", async () => {
+it("says on stderr at most every 30 s that long downloads go on, however many run", async () => {
   disableThroughputFloor();
   // Later than any line the tests before wrote, whose clocks ran ahead.
   vi.setSystemTime(Date.now() + 86_400_000);
   const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
-    const paced = pacedBody(new Uint8Array(2_000_000), 7, 10_000);
-    const { settled, outcome } = await startDownload(() => paced.response);
-    while (!paced.finished()) {
-      await waitForRealIo(paced.readerWaiting);
+    const bodies = [1, 2].map(() => pacedBody(new Uint8Array(2_000_000), 7, 10_000));
+    const downloads: Awaited<ReturnType<typeof startDownload>>[] = [];
+    for (const { response } of bodies) downloads.push(await startDownload(() => response));
+    while (!bodies.every((body) => body.finished())) {
+      await waitForRealIo(() => bodies.every((body) => body.readerWaiting()));
       await vi.advanceTimersByTimeAsync(10_000);
     }
-    await settled;
-    expect(outcome.path).toBeDefined();
+    await Promise.all(downloads.map(({ settled }) => settled));
+    for (const { outcome } of downloads) expect(outcome.path).toBeDefined();
     expect(
       write.mock.calls.flat().filter((line) => String(line).startsWith("Downloading media")),
     ).toEqual(["Downloading media: 6 MB so far\n", "Downloading media: 12 MB so far\n"]);

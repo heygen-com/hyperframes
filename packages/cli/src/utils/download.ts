@@ -76,13 +76,10 @@ function measureDownload(options: DownloadOptions, startBytes: number, totalByte
         return;
       }
       const now = Date.now();
-      try {
-        if (now - reportedAt >= 100) options.onProgress?.(receivedBytes, totalBytes);
-      } catch (error) {
-        callback(error instanceof Error ? error : new Error(String(error)));
-        return;
+      if (now - reportedAt >= 100) {
+        options.onProgress?.(receivedBytes, totalBytes);
+        reportedAt = now;
       }
-      if (now - reportedAt >= 100) reportedAt = now;
       callback(null, chunk);
     },
   });
@@ -457,6 +454,21 @@ async function keepsDest(
   return false;
 }
 
+/** A report that throws says nothing about the line: the file is fetched whole, then the caller hears of it. */
+function withSafeReports(options: DownloadOptions) {
+  const { onProgress } = options;
+  const failures: unknown[] = [];
+  const report: DownloadOptions["onProgress"] = (received, total) => {
+    if (failures.length > 0) return;
+    try {
+      onProgress?.(received, total);
+    } catch (error) {
+      failures.push(error);
+    }
+  };
+  return { failures, options: { ...options, onProgress: report } };
+}
+
 /**
  * Some networks drop every connection at the same byte, so a retry resumes from the partial file.
  * The partial file and its validator survive a stopped run, so the next run resumes it too.
@@ -464,8 +476,9 @@ async function keepsDest(
 export async function downloadFile(
   url: string,
   dest: string,
-  options: DownloadOptions = {},
+  requested: DownloadOptions = {},
 ): Promise<void> {
+  const { failures, options } = withSafeReports(requested);
   const lock = `${dest}.lock`;
   const { owner, waited } = await acquireLock(lock, options.signal);
   try {
@@ -474,4 +487,5 @@ export async function downloadFile(
     heldLocks.delete(owner);
     if (readLock(lock) === owner) removePartialFile(lock);
   }
+  if (failures.length > 0) throw failures[0];
 }
