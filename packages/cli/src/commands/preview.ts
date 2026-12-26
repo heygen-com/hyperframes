@@ -1527,11 +1527,11 @@ function linkProjectIntoStudioData(
   return { symlinkPath, createdSymlink };
 }
 
-function removeSymlinkOnExit(createdSymlink: boolean, symlinkPath: string): void {
+export function removeSymlinkOnExit(createdSymlink: boolean, symlinkPath: string): void {
   if (!createdSymlink) return;
   process.on("exit", () => {
     try {
-      if (existsSync(symlinkPath)) unlinkSync(symlinkPath);
+      if (lstatSync(symlinkPath).isSymbolicLink()) unlinkSync(symlinkPath);
     } catch {
       /* ignore */
     }
@@ -1577,10 +1577,7 @@ function attachStudioReadyHandler(
 ): void {
   let detected = false;
 
-  let printed = "";
-
-  async function handleOutput(data: Buffer): Promise<void> {
-    printed += data.toString();
+  async function handleOutput(printed: string): Promise<void> {
     const url = studioReadyUrl(printed);
     if (!url || detected) return;
 
@@ -1607,12 +1604,14 @@ function attachStudioReadyHandler(
       });
     }
     await openStudioBrowser(url, projectName, projectDir, options, null);
-    child.stdout.removeListener("data", handleOutput);
-    child.stderr.removeListener("data", handleOutput);
   }
 
-  child.stdout.on("data", (data) => void handleOutput(data));
-  child.stderr.on("data", (data) => void handleOutput(data));
+  for (const stream of [child.stdout, child.stderr]) {
+    let printed = "";
+    stream.on("data", (data) => {
+      if (!detected) void handleOutput((printed += data));
+    });
+  }
   child.on("error", (err) => {
     if (options?.json) {
       reportPreviewFailure(true, "start", "preview-start-failed", err.message);
