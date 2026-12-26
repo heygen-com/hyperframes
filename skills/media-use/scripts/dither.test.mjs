@@ -147,6 +147,31 @@ test("processes moving MP4 frames, audio, and BT.709 metadata", { skip: !HAS_FFM
   assert.deepEqual(keyframes, [0, 1]);
 });
 
+test("keeps every frame of a video whose sound ends first", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const input = join(dir, "source.mp4");
+  const output = join(dir, "dithered.mp4");
+  ffmpeg([
+    ...["-f", "lavfi", "-i", "testsrc2=size=16x12:rate=30000/1001:duration=4"],
+    ...["-f", "lavfi", "-i", "sine=duration=2"],
+    ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", input],
+  ]);
+
+  const result = run(["--input", input, "--out", output]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const probe = JSON.parse(
+    execFileSync(
+      "ffprobe",
+      ["-v", "error", "-of", "json", "-show_streams", "-show_format", "--", output],
+      { encoding: "utf8" },
+    ),
+  );
+  assert.equal(probe.streams.find((stream) => stream.codec_type === "video").nb_frames, "120");
+  assert.ok(Number(probe.format.duration) < 4.1, "silence must not outlive the picture");
+});
+
 test("rejects tagged PQ or HLG instead of silently producing SDR", { skip: !HAS_FFMPEG }, (t) => {
   const { dir, cleanup } = fixture();
   t.after(cleanup);
