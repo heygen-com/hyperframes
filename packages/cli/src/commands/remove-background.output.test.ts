@@ -14,7 +14,8 @@ vi.mock("../api/removeBackground.js", () => ({
 }));
 vi.mock("../ui/prompts.js", () => {
   const say = (message: string) => void fake.lines.push(message);
-  return { spinner: () => ({ start: say, stop: say, message: say }) };
+  const lines = () => ({ start: say, stop: say, message: say });
+  return { spinner: lines, lineSpinner: lines };
 });
 
 const { default: removeBackgroundCommand } = await import("./remove-background.js");
@@ -91,5 +92,19 @@ describe("remove-background output for people", () => {
     await expect(run()).rejects.toThrow();
     expect(printed()).toContain(`Background removal failed: no frames ${SHOWN}\nsecond line`);
     expect(printed()).not.toContain(ESC);
+  });
+
+  it("says how far it is with --json too", async () => {
+    fake.removeBackground.mockImplementation(async ({ onProgress }) => {
+      onProgress({ kind: "frame", index: 5, total: 10, avgMsPerFrame: 100 });
+      return {
+        framesProcessed: 10,
+        durationSeconds: 1,
+        avgMsPerFrame: 100,
+        outputPath: "out.webm",
+      };
+    });
+    await run({ json: true });
+    expect(printed()).toContain("Frame 5/10 (50%)");
   });
 });

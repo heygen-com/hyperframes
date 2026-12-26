@@ -3374,6 +3374,7 @@ export async function exportAudioMix(
     signal?: AbortSignal;
     allowOutsideProjectAssets?: boolean;
     logger?: ProducerLogger;
+    onProgress?: ProgressCallback;
   } = {},
 ): Promise<void> {
   if (extname(outputPath).toLowerCase() !== ".m4a")
@@ -3390,7 +3391,7 @@ export async function exportAudioMix(
       job,
       resolve(projectDir),
       resolve(outputPath),
-      undefined,
+      options.onProgress,
       options.signal,
       undefined,
       true,
@@ -4007,7 +4008,8 @@ async function executeRenderPipeline(input: {
       });
       assertNotAborted();
       if (!composition.audios.length) throw new Error("No audio tracks in this composition");
-      const result = await mix();
+      const audioWait = audioWaitReporter(job, onProgress);
+      const result = await audioWait.wait(mix(audioWait.progressed));
       if (!result.hasAudio || result.audioFailures?.length)
         throw new Error(
           result.audioFailures?.[0]?.detail ?? result.audioError ?? "Audio mix failed",

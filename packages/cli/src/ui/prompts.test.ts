@@ -46,7 +46,25 @@ describe("prompt wrapper", () => {
     }
   });
 
-  it("an unattended spinner writes its start and outcome, not its progress, on stderr", () => {
+  it("an unattended spinner writes a step on stderr at most every 30 s", () => {
+    vi.useFakeTimers();
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const spin = prompts.spinner();
+      spin.start("Working");
+      for (let second = 1; second <= 70; second++) {
+        vi.advanceTimersByTime(1000);
+        spin.message(`Frame ${second}`);
+      }
+      spin.stop("Done");
+      expect(write.mock.calls.flat()).toEqual(["Working\n", "Frame 30\n", "Frame 60\n", "Done\n"]);
+    } finally {
+      write.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("an unattended spinner writes its start and outcome, not a step right after, on stderr", () => {
     const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       const spin = prompts.spinner();

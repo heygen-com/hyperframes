@@ -37,7 +37,11 @@ describe.skipIf(NO_FFMPEG)("exportAudioMix", () => {
     tone("cue.wav", 880);
     film(`<audio id="bed" data-start="0" data-duration="2" data-track-index="0" data-volume="0.3" src="bed.wav"></audio>
       <audio id="cue" data-start="0.5" data-duration="1" data-track-index="1" data-volume="0.8" src="cue.wav"></audio>`);
-    await exportAudioMix(root, output);
+    const steps: string[] = [];
+    await exportAudioMix(root, output, {
+      onProgress: (job) => void steps.push(job.stageProgress?.code ?? ""),
+    });
+    expect(steps).toContain("process_audio");
     const video = join(root, "video.mp4");
     await executeRenderJob(
       createRenderJob({ fps: 30, quality: "standard", workers: 1 }),

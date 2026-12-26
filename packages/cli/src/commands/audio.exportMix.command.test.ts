@@ -6,14 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addOwnProject } from "../utils/ownProjects.js";
 
 const { exportAudioMix } = vi.hoisted(() => ({
-  exportAudioMix:
-    vi.fn<
-      (
-        projectDir: string,
-        outputPath: string,
-        options: { allowOutsideProjectAssets?: boolean },
-      ) => Promise<void>
-    >(),
+  exportAudioMix: vi.fn<
+    (
+      projectDir: string,
+      outputPath: string,
+      options: {
+        allowOutsideProjectAssets?: boolean;
+        onProgress: (job: unknown, message: string) => void;
+      },
+    ) => Promise<void>
+  >(),
 }));
 
 vi.mock("@hyperframes/producer", () => ({ exportAudioMix }));
@@ -55,6 +57,26 @@ describe("audio --export-mix and files outside the project", () => {
     expect(await exportMix()).toBe(false);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("../outside/song.mp3"));
   });
+
+  it.each([[[]], [["--json"]]])(
+    "says on stderr that a long mix goes on, with %j",
+    async (flags) => {
+      vi.useFakeTimers();
+      const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      exportAudioMix.mockImplementation(async (_project, _output, { onProgress }) => {
+        vi.advanceTimersByTime(31_000);
+        onProgress({}, "Processing audio");
+      });
+      try {
+        await runCommand(audioCommand, {
+          rawArgs: ["--export-mix", join(root, "mix.m4a"), "--dir", projectDir, ...flags],
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(write.mock.calls.flat()).toEqual(["Mixing the sound...\n", "Processing audio\n"]);
+    },
+  );
 
   it("takes them for the person's own project, as render does", async () => {
     addOwnProject(projectDir);

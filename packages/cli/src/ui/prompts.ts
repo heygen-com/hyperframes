@@ -53,13 +53,21 @@ export function password(opts: PasswordOptions): Promise<string | symbol> {
   return clack.password(opts);
 }
 
-function lineSpinner(): SpinnerResult {
+const PROGRESS_LINE_EVERY_MS = 30_000;
+
+/** Plain lines on stderr, so whoever watches a long command for silence hears it work. */
+export function lineSpinner(): SpinnerResult {
+  let saidAt = -Infinity;
   const say = (message?: string) => {
-    if (message) process.stderr.write(`${terminalLines(stripVTControlCharacters(message))}\n`);
+    if (!message) return;
+    saidAt = Date.now();
+    process.stderr.write(`${terminalLines(stripVTControlCharacters(message))}\n`);
   };
   return {
     start: say,
-    message: () => {},
+    message: (message) => {
+      if (Date.now() - saidAt >= PROGRESS_LINE_EVERY_MS) say(message);
+    },
     stop: say,
     cancel: say,
     error: say,
@@ -68,7 +76,7 @@ function lineSpinner(): SpinnerResult {
   };
 }
 
-/** Unattended, the start and outcome messages are each written as one plain line on stderr. */
+/** Unattended, the start, the outcome and at most one step in 30 s are each a plain line on stderr. */
 export function spinner(opts?: SpinnerOptions): SpinnerResult {
   return isUnattended() ? lineSpinner() : clack.spinner(opts);
 }
