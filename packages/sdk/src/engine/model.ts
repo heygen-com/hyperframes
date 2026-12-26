@@ -344,19 +344,42 @@ export function variableCssValue(value: string | number | boolean | null): strin
   return keepsVariableStyleBoundary(value) ? value : null;
 }
 
-function parseStyleAttr(styleAttr: string): Record<string, string> {
-  const result: Record<string, string> = {};
+interface StyleDeclaration {
+  prop: string;
+  name: string;
+  value: string;
+}
+
+// CSS reads a declared name in any case, so `COLOR` is color and `fontSize` is not font-size.
+const declaredProp = (name: string) => (name.startsWith("--") ? name : toCamel(name.toLowerCase()));
+
+function parseStyleAttr(styleAttr: string): StyleDeclaration[] {
+  const declarations: StyleDeclaration[] = [];
   for (const decl of splitStyleDeclarations(styleAttr)) {
     const idx = decl.indexOf(":");
     if (idx === -1) continue;
-    const rawProp = decl.slice(0, idx).trim();
+    const name = decl.slice(0, idx).trim();
     const raw = decl.slice(idx + 1).trimStart();
     const trimmed = raw.trimEnd();
     const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
-    if (!rawProp) continue;
-    result[toCamel(rawProp)] = value;
+    if (!name) continue;
+    declarations.push({ prop: declaredProp(name), name, value });
   }
-  return result;
+  return declarations;
+}
+
+const isImportant = (value: string) =>
+  /!\s*important\s*(?:\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/\s*)*$/i.test(value);
+
+/** The declaration that wins each property: the last one, unless an earlier one is `!important`. */
+function winningDeclarations(declarations: StyleDeclaration[]): Map<string, StyleDeclaration> {
+  const winners = new Map<string, StyleDeclaration>();
+  for (const declaration of declarations) {
+    const current = winners.get(declaration.prop);
+    if (current && isImportant(current.value) && !isImportant(declaration.value)) continue;
+    winners.set(declaration.prop, declaration);
+  }
+  return winners;
 }
 
 export function isStylePropertyName(name: string): boolean {
@@ -379,37 +402,39 @@ function keepsStyleSeparator(value: string): boolean {
   return parts.length === 2 && parts[0] === value;
 }
 
-/** Serialize camelCase style map → style attribute string. */
-function serializeStyleAttr(styles: Record<string, string>): string {
-  const entries = Object.entries(styles);
-  const trailing = entries.findIndex(([, value]) => !keepsStyleSeparator(value));
+function writeStyleAttr(el: Element, declarations: StyleDeclaration[]): void {
+  const entries = [...declarations];
+  const trailing = entries.findIndex(({ value }) => !keepsStyleSeparator(value));
   if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
-  return entries.map(([k, v]) => `${toKebab(k)}: ${v}`).join("; ");
+  if (entries.length === 0) el.removeAttribute("style");
+  else el.setAttribute("style", entries.map(({ name, value }) => `${name}: ${value}`).join("; "));
 }
 
+/** Winning inline styles, keyed camelCase (custom props kept as-is). */
 export function getElementStyles(el: Element): Record<string, string> {
-  const attr = el.getAttribute("style") ?? "";
-  return parseStyleAttr(attr);
+  const winners = winningDeclarations(parseStyleAttr(el.getAttribute("style") ?? ""));
+  return Object.fromEntries([...winners].map(([prop, { value }]) => [prop, value]));
 }
 
 export function setElementStyles(el: Element, updates: Record<string, string | null>): void {
-  const current = getElementStyles(el);
-  for (const [prop, value] of Object.entries(updates)) {
-    // Stored map is keyed camelCase (parseStyleAttr); custom props (--foo) stay
-    // verbatim. Normalize the incoming key the same way for both set and delete.
-    const key = toCamel(prop);
-    if (value === null) {
-      delete current[key];
-    } else if (isStylePropertyName(key)) {
-      current[key] = value;
-    }
+  let declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  for (const [key, value] of Object.entries(updates)) {
+    const prop = toCamel(key);
+    if (value !== null && !isStylePropertyName(prop)) continue;
+    const winner = winningDeclarations(declarations).get(prop);
+    declarations = declarations.filter((d) => d.prop !== prop || (value !== null && d === winner));
+    if (value === null) continue;
+    if (winner) winner.value = value;
+    else declarations.push({ prop, name: toKebab(prop), value });
   }
-  const serialized = serializeStyleAttr(current);
-  if (serialized) {
-    el.setAttribute("style", serialized);
-  } else {
-    el.removeAttribute("style");
-  }
+  writeStyleAttr(el, declarations);
+}
+
+/** Removes every inline declaration that loads a `url()`, also one another declaration overrides. */
+export function removeUrlStyles(el: Element): void {
+  const declarations = parseStyleAttr(el.getAttribute("style") ?? "");
+  const kept = declarations.filter(({ value }) => !value.includes("url("));
+  if (kept.length < declarations.length) writeStyleAttr(el, kept);
 }
 
 // ─── Text helpers ─────────────────────────────────────────────────────────────
