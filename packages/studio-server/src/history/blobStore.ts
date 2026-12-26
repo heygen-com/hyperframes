@@ -112,23 +112,24 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
 
 const STRETCH_BYTES = 8 * 1024 ** 2;
 
+async function sameFileAt(path: string, first: BigIntStats): Promise<boolean> {
+  const now = await stat(path, { bigint: true });
+  return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
+}
+
 export async function hashInStretches(
   path: string,
   restWithFileClosed: () => Promise<void>,
 ): Promise<string | null> {
   const first = await stat(path, { bigint: true });
-  const isSame = async () => {
-    const now = await stat(path, { bigint: true });
-    return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
-  };
   const hash = createHash("sha256");
   for (let start = 0; start < first.size; start += STRETCH_BYTES) {
     await restWithFileClosed();
-    if (!(await isSame())) return null;
+    if (!(await sameFileAt(path, first))) return null;
     const stretch = createReadStream(path, { start, end: start + STRETCH_BYTES - 1 });
     for await (const chunk of stretch) hash.update(chunk);
   }
-  return (await isSame()) ? hash.digest("hex") : null;
+  return (await sameFileAt(path, first)) ? hash.digest("hex") : null;
 }
 
 async function readUntilStable(read: () => Promise<string | null>) {
@@ -143,11 +144,7 @@ async function hashUnlessMoved(
   path: string,
   onBytes?: (count: number) => void,
 ): Promise<string | null> {
-  const before = await stat(path);
-  const moved = async () => {
-    const now = await stat(path);
-    return before.dev !== now.dev || before.ino !== now.ino || !unchanged(before, now);
-  };
+  const before = await stat(path, { bigint: true });
   const hash = createHash("sha256");
   let bytes = 0;
   let sinceLook = 0;
@@ -158,9 +155,11 @@ async function hashUnlessMoved(
     sinceLook += chunk.byteLength;
     if (sinceLook < LOOK_AGAIN_AFTER_BYTES) continue;
     sinceLook = 0;
-    if (await moved()) return null;
+    if (!(await sameFileAt(path, before))) return null;
   }
-  return bytes === before.size && !(await moved()) ? hash.digest("hex") : null;
+  return BigInt(bytes) === before.size && (await sameFileAt(path, before))
+    ? hash.digest("hex")
+    : null;
 }
 
 async function readIfSmall(
