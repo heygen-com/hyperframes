@@ -150,6 +150,7 @@ export function useDomEditPersist({
       const saved = await serializeStudioFileMutations(writeProjectFile, [targetPath], async () => {
         const originalContent = await readTarget();
         if (originalContent === null) return null;
+        options?.onRead?.(originalContent);
         const patchData = await postPatchElement(pid, targetPath, patchBody, showToast);
         if (!patchData.changed) return { patchData, patchedContent: null, finalContent: null };
 
