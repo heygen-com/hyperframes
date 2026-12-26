@@ -341,6 +341,7 @@ export interface CaptureSession {
   // BeginFrame state
   beginFrameTimeTicks: number;
   beginFrameIntervalMs: number;
+  lastBeginFrameTimeTicks?: number;
   beginFrameHasDamageCount: number;
   beginFrameNoDamageCount: number;
   beginFrameSeekPresented?: boolean;
@@ -5962,6 +5963,16 @@ function assertNotRiskFrame(session: CaptureSession, frameIndex: number): void {
 }
 
 /** Seek to `time` and capture one surface with the session's capture mode. */
+function nextBeginFrameTimeTicks(session: CaptureSession, frameIndex: number): number {
+  const nominal = session.beginFrameTimeTicks + frameIndex * session.beginFrameIntervalMs;
+  const ticks =
+    session.lastBeginFrameTimeTicks !== undefined
+      ? Math.max(nominal, session.lastBeginFrameTimeTicks + session.beginFrameIntervalMs)
+      : nominal;
+  session.lastBeginFrameTimeTicks = ticks;
+  return ticks;
+}
+
 async function captureFrameSurface(
   session: CaptureSession,
   frameIndex: number,
@@ -5982,7 +5993,7 @@ async function captureFrameSurface(
   let screenshotBuffer: Buffer;
 
   if (session.captureMode === "beginframe") {
-    const frameTimeTicks = session.beginFrameTimeTicks + frameIndex * session.beginFrameIntervalMs;
+    const frameTimeTicks = nextBeginFrameTimeTicks(session, frameIndex);
     if (!session.beginFrameSeekPresented) {
       // A session's first capture can return the frame composited during init instead of
       // this seek, so display the seek once at a tick between the probe and this capture.
@@ -6021,7 +6032,7 @@ async function captureFrameSurface(
     if (session.beginFrameTimeTicks > 0) {
       const client = await getCdpSession(page);
       await client.send("HeadlessExperimental.beginFrame", {
-        frameTimeTicks: session.beginFrameTimeTicks + frameIndex * session.beginFrameIntervalMs,
+        frameTimeTicks: nextBeginFrameTimeTicks(session, frameIndex),
         interval: session.beginFrameIntervalMs,
         noDisplayUpdates: false,
         // no screenshot param — we capture via canvas
