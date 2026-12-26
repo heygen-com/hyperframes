@@ -403,7 +403,7 @@ function readAsBrowser(document: Document, html: string): void {
   settleHeadAndBody(document);
   if (/<body[^<>]*><\/body/i.test(html))
     for (const root of document.querySelectorAll(
-      "[data-composition-id]:not(html), head > template, body > template",
+      "[data-composition-id]:not(html), html:root > head > template, html:root > body > template",
     ))
       dropEmptyPairOfAnEarlierSave(root);
   keepForeignText(document, html);

@@ -263,7 +263,7 @@ describe("@hyperframes/parsers/linkedom", () => {
       ["a pair outside a composition", "<div><head></head><body></body></div>"],
       [
         "a pair in an iframe's text",
-        "<iframe><template><head></head><body></body></template></iframe>",
+        "<iframe><html><body><template><head></head><body></body></template></body></html></iframe>",
       ],
       ["a pair written as text", root("<script>'<head></head><body></body>'</script>")],
     ])("%s stays", (_name, source) => {
