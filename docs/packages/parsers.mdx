@@ -24,6 +24,10 @@ npm install @hyperframes/parsers
 - Stamp deterministic `hf-id` attributes onto a document
 - Build tooling that touches the parsing layer but doesn't need core's runtime, compiler, or generators
 
+## Slideshow manifests
+
+`parseSlideshowManifest` reads JSON from a `<script type="application/hyperframes-slideshow+json">` island. Attributes such as `data-type` do not declare a slideshow manifest and are ignored.
+
 ## Package Exports
 
 | Import | Description |
