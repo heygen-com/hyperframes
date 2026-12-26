@@ -2,6 +2,7 @@ import {
   tagsOutsideCommentsAndRawText,
   type SourceTag,
 } from "@hyperframes/core/compiler/html-document";
+import { clipSiblings } from "./clipboardMarkup";
 import { laneIsAbove } from "../player/components/timelineStackingSync";
 import { timeRangesOverlap } from "../player/components/timelineCollision";
 import { findTagByTarget, readTagAttribute, type PatchTarget } from "./sourcePatcher";
@@ -173,16 +174,7 @@ function overlapsPlacement(text: string, clip: PlacedClip): boolean {
   );
 }
 
-// A move changes the lane, not the group that supplies layout and styles.
-function insertionParent(source: string, tags: SourceTag[], at: number): number {
-  let depth = 0;
-  for (let i = at - 1; i >= 0; i--) {
-    const tag = tags[i]!;
-    if (VOID_TAGS.has(tag.lowercaseName) || selfClosing(source, tag)) continue;
-    if (tag.closing) depth++;
-    else if (depth === 0) return i;
-    else depth--;
-  }
+function compositionIndex(source: string, tags: SourceTag[]): number {
   return tags.findIndex(
     (tag) =>
       !tag.closing &&
@@ -191,20 +183,46 @@ function insertionParent(source: string, tags: SourceTag[], at: number): number 
   );
 }
 
-function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip, root: number): number {
-  if (root < 0) throw new Error("No composition root found in target source");
-  let insertAt = tags[root]!.endAfterBracket;
-  let skipTo = insertAt;
-  for (let i = root + 1; i < tags.length; i++) {
-    const tag = tags[i]!;
-    if (tag.start < skipTo) continue;
-    if (tag.closing) break;
-    skipTo = elementEnd(source, tags, i);
-    if (skipTo < 0) break;
-    const lane = childTrack(source, tag);
-    if (lane === undefined) continue;
-    if (!laneIsAbove({ track: lane }, clip)) insertAt = skipTo;
-    else if (overlapsPlacement(tagText(source, tag), clip)) return tag.start;
+// An inline copy before a heading would still be inside a paragraph whose
+// closing tag was omitted. Keep the paragraph and its contents together.
+function beforeLane(tags: SourceTag[], children: number[], index: number): number {
+  let boundary = index;
+  for (let i = children.indexOf(index) - 1; i >= 0; i--) {
+    const previous = children[i]!;
+    if (tags[previous]!.lowercaseName !== "p") break;
+    const between = tags.slice(previous + 1, boundary);
+    if (between.some((tag) => tag.closing && tag.lowercaseName === "p")) break;
+    boundary = previous;
+  }
+  return tags[boundary]!.start;
+}
+
+function trackInsertion(source: string, tags: SourceTag[], clip: PlacedClip, at: number): number {
+  const root = compositionIndex(source, tags);
+  if (at < 0 && root < 0) throw new Error("No composition root found in target source");
+  const children = clipSiblings(source, tags, at, root);
+  const fallback = at >= 0 ? tags[at]!.start : tags[root]!.endAfterBracket;
+  return placementBoundary(source, tags, clip, children) ?? fallback;
+}
+
+function placementBoundary(
+  source: string,
+  tags: SourceTag[],
+  clip: PlacedClip,
+  children: number[],
+) {
+  let insertAt: number | undefined;
+  for (const index of children) {
+    const tag = tags[index]!;
+    const track = childTrack(source, tag);
+    if (track === undefined) continue;
+    insertAt ??= beforeLane(tags, children, index);
+    if (laneIsAbove({ track }, clip)) {
+      if (overlapsPlacement(tagText(source, tag), clip)) break;
+    } else {
+      const end = elementEnd(source, tags, index);
+      if (end >= 0) insertAt = end;
+    }
   }
   return insertAt;
 }
@@ -218,7 +236,6 @@ export function insertTimelineClip(
   const tags = [...tagsOutsideCommentsAndRawText(source)];
   const at = original ? originalIndex(source, tags, original) : -1;
   const end = at >= 0 && original?.track === clip.track ? elementEnd(source, tags, at) : -1;
-  const insertAt =
-    end < 0 ? trackInsertion(source, tags, clip, insertionParent(source, tags, at)) : end;
+  const insertAt = end < 0 ? trackInsertion(source, tags, clip, at) : end;
   return source.slice(0, insertAt) + "\n" + html + source.slice(insertAt);
 }

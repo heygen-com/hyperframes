@@ -389,7 +389,7 @@ describe("the paint order of pasted clips", () => {
     expect(content).toMatch(/id="a-2"[^>]*data-track-index="1"/);
   });
 
-  it("keeps a moved title inside its styled group, below its original", () => {
+  it("keeps group styles even when the copy paints above a higher-track video outside the group", () => {
     const a = title("a");
     const source = film(video + '<section style="color:red">' + a.html + "</section>");
     const { content } = pasteTimelineClips(
@@ -402,21 +402,76 @@ describe("the paint order of pasted clips", () => {
     );
     const group = new DOMParser().parseFromString(content, "text/html").querySelector("section")!;
     expect(Array.from(group.children, (el) => el.id)).toEqual(["a-2", "a"]);
+    expect(group.firstElementChild?.getAttribute("data-track-index")).toBe("4");
+    expect(order(content)).toEqual(["film", "a-2", "a"]);
   });
 
-  it("does not split text in a paragraph implicitly closed by the title", () => {
+  it.each([2, 5])("keeps notes in the hidden paragraph when pasting at %i seconds", (time) => {
     const a = title("a");
     const source = film("<section><p hidden>Notes" + a.html + "</section>");
     const { content } = pasteTimelineClips(
       source,
       [a],
-      2,
-      [liveElement(1, 1, 2)],
+      time,
+      [liveElement(1, 1, 2), liveElement(1, 4, 3)],
       true,
       "index.html",
     );
     expect(content).toContain("<p hidden>Notes");
     expect(order(content)).toEqual(["a-2", "a"]);
+  });
+
+  it.each([2, 5])("keeps a timed span in the hidden paragraph at %i seconds", (time) => {
+    const a = title("a");
+    const notes = '<p hidden><span data-start="0" data-duration="1">Private</span>Notes';
+    const source = film("<section>" + notes + a.html + "</section>");
+    const { content } = pasteTimelineClips(
+      source,
+      [a],
+      time,
+      [liveElement(1, 1, 2), liveElement(1, 4, 3)],
+      true,
+      "index.html",
+    );
+    expect(content).toContain(notes);
+    expect(order(content)).toEqual(["a-2", "a"]);
+  });
+
+  it.each([
+    ["li", "<ul><li hidden>Notes", "</ul>"],
+    ["td", "<table><tbody><tr><td hidden>Notes", "</tr></tbody></table>"],
+    ["svg", "<section><svg hidden><text>Notes</text></svg>", "</section>"],
+    ["h1", "<section><p hidden>Notes<style>h1 { color:red }</style>", "</section>"],
+  ])("keeps content before a moved %s intact", (tag, before, after) => {
+    const a = title("a");
+    a.html = a.html.replaceAll("h1", tag);
+    const source = film(before + a.html + after);
+    const { content } = pasteTimelineClips(
+      source,
+      [a],
+      5,
+      [liveElement(1, 4, 3)],
+      true,
+      "index.html",
+    );
+    const doc = new DOMParser().parseFromString(content, "text/html");
+    expect(doc.querySelector("[hidden]")?.textContent).toContain("Notes");
+    expect(doc.querySelector("#a-2")?.closest("[hidden]")).toBeNull();
+    expect(order(content)).toEqual(["a-2", "a"]);
+  });
+
+  it.each([1, 2])("keeps a cut image outside %i implicitly closed paragraphs", (count) => {
+    const source = film("<p hidden>Notes".repeat(count) + title("a", 0).html);
+    const image = {
+      ...title("photo"),
+      html: '<img id="photo" data-start="1" data-duration="2" data-track-index="1">',
+    };
+    const { content } = pasteTimelineClips(source, [image], 5, [], true, "index.html");
+    const doc = new DOMParser().parseFromString(content, "text/html");
+    expect(doc.querySelector("#photo")?.parentElement?.hasAttribute("data-composition-id")).toBe(
+      true,
+    );
+    expect(doc.querySelector("p[hidden]")?.textContent?.trim()).toBe("Notes");
   });
 
   it("duplicates a title beside its original inside the same group, above the video", () => {
