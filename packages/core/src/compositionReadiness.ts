@@ -185,7 +185,9 @@ function standsWithout(
 ): Promise<void> {
   const player = () => (doc.defaultView as ReadinessWindow | null)?.__player;
   const filmLength = () => player()?.getDuration?.() || Number.POSITIVE_INFINITY;
-  const startOf = playsFrom ?? ((time: number) => (time < filmLength() ? time : 0));
+  // A full wait asks about where the film stands: only there does the player load what it let go of.
+  const isAtItsEnd = (time: number) => scope !== "all" && time >= filmLength();
+  const startOf = playsFrom ?? ((time: number) => (isAtItsEnd(time) ? 0 : time));
   const loadsAt = (currentTime: number) => {
     if (doc.fonts?.status === "loading") return true;
     const moment = { currentTime, compositionDuration: filmLength() };

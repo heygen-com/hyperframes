@@ -205,7 +205,11 @@ describe("mediaReadinessInput", () => {
         doc.head
           .appendChild(doc.createElement("meta"))
           .setAttribute("name", STUDIO_PREVIEW_MARK_META);
-        const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => time } };
+        const defaultView = {
+          Element,
+          HTMLMediaElement,
+          __player: { getTime: () => time, getDuration: () => 60 },
+        };
         Object.defineProperty(doc, "defaultView", { value: defaultView });
         for (const el of doc.querySelectorAll("video"))
           Object.defineProperty(el, "readyState", { value: 0, configurable: true });
@@ -224,6 +228,14 @@ describe("mediaReadinessInput", () => {
 
       it("lets the opening clip go once the player stopped loading it", async () => {
         const { video, isDone, stop } = preview(opening, 6);
+        expect(await isDone()).toBe(false);
+        video.preload = "none";
+        expect(await isDone()).toBe(true);
+        stop();
+      });
+
+      it("lets it go at the film's end, where nobody loads it before Play goes back", async () => {
+        const { video, isDone, stop } = preview(opening, 60);
         expect(await isDone()).toBe(false);
         video.preload = "none";
         expect(await isDone()).toBe(true);
