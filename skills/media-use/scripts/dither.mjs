@@ -215,6 +215,10 @@ async function processVideo(inputPath, outPath, metadata, options) {
     inputPath,
     "-map",
     "0:v:0",
+    // The encoder reads frames at this rate, so resample to it with the fps filter instead of -r
+    // (which can pad extra frames on sparse-to-dense variable-rate clips).
+    "-vf",
+    `fps=${metadata.fps}`,
     "-f",
     "rawvideo",
     "-pix_fmt",
