@@ -238,8 +238,8 @@ function CV(opt) {
     ctx.setLineDash([14, 12]); ctx.strokeStyle = "rgba(20,33,61,.45)"; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(PX0, Y(1)); ctx.lineTo(PX1 + 20, Y(1)); ctx.stroke(); ctx.setLineDash([]);
     ctx.strokeStyle = "rgba(20,33,61,.55)"; ctx.lineWidth = 3.5; for (let k = 0; k <= 5; k++) { ctx.beginPath(); ctx.moveTo(X(k * 1e-3), PY0); ctx.lineTo(X(k * 1e-3), PY0 + 12); ctx.stroke(); } ctx.restore();
     txt("voltage across C", 80, 955, 48, INK, 1, { ...U, align: "left" }); txt("1", 100, Y(1), 48, INK, 1, U);
-    for (let k = 0; k <= 5; k++) txt(String(k), X(k * 1e-3), PY0 + 42, 48, INK, 1, U);
-    txt("ms", 1000, PY0 + 42, 48, INK, 1, U);
+    for (let k = 0; k <= 5; k++) txt(String(k), X(k * 1e-3), PY0 + 47, 48, INK, 1, U);
+    txt("ms", 1000, PY0 + 47, 48, INK, 1, U);
   }
   const TRK = 1.2;                                              // tracer period: divides the loop
   function live(t) {
