@@ -124,7 +124,6 @@ export function unmountedNotice(count: number): string {
 }
 
 export interface ProjectLintOptions {
-  /** Traverse the project from a selected page instead of linting that file in isolation. */
   includeMounted?: boolean;
   includeUnmounted?: boolean;
 }

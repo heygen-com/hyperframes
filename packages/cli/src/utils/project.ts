@@ -13,7 +13,6 @@ export interface ProjectDir {
   indexPath: string;
 }
 
-/** The bundler takes a project-relative path. Omit the default to retain project-wide checks. */
 export function alternateEntry(project: ProjectDir): string | undefined {
   const entry = relative(project.dir, project.indexPath).split(sep).join("/");
   return entry === "index.html" ? undefined : entry;
