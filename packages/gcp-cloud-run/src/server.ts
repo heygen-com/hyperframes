@@ -68,7 +68,7 @@ import {
   uploadFileToGcs,
   isGcsPreconditionFailed,
 } from "./gcsTransport.js";
-import { GcsPlanV2ArtifactPublisher } from "./gcsPlanV2Publisher.js";
+import { GcsPlanV2ArtifactPublisher, gcsPlanV2ObjectUris } from "./gcsPlanV2Publisher.js";
 
 /**
  * Lazily-constructed Storage client. Cached at module scope so warm
@@ -335,10 +335,15 @@ function restrictPageNetworkByDefault(env: NodeJS.ProcessEnv = process.env): voi
 // ── Plan ────────────────────────────────────────────────────────────────────
 
 async function handlePlan(event: PlanEvent, deps?: HandlerDeps): Promise<PlanResultBody> {
-  assertPrefixFitsObjectKeys(event.PlanOutputGcsPrefix, event.Config.format, {
-    field: "PlanOutputGcsPrefix",
-    name: "GCS_NAME_TOO_LONG",
-  });
+  assertPrefixFitsObjectKeys(
+    event.PlanOutputGcsPrefix,
+    event.Config.format,
+    {
+      field: "PlanOutputGcsPrefix",
+      name: "GCS_NAME_TOO_LONG",
+    },
+    gcsPlanV2ObjectUris(event.PlanOutputGcsPrefix),
+  );
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.planV2WithPublisher ?? planV2WithPublisher;

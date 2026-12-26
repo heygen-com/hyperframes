@@ -70,32 +70,6 @@ function detectJsonFormat(raw: unknown): TranscriptFormat {
 // ---------------------------------------------------------------------------
 
 /**
- * Rejoin word fragments that whisper splits across tokens:
- * - Single capital + lowercase continuation: C + aught -> Caught, G + onna -> Gonna
- * - Word ending in consonant + in': shin + in' -> shinin', hid + in' -> hidin'
- */
-function mergeFragments(words: Word[]): void {
-  for (let i = 0; i < words.length - 1; i++) {
-    const curr = words[i];
-    const next = words[i + 1];
-    if (!curr || !next) continue;
-    const isSingleLetterFragment =
-      curr.text.length === 1 &&
-      /^[A-Z]$/.test(curr.text) &&
-      !/^[IAO]$/.test(curr.text) &&
-      /^[a-z]/.test(next.text);
-    const shouldMerge =
-      isSingleLetterFragment || (/[a-z]$/.test(curr.text) && /^in'$/i.test(next.text));
-    if (shouldMerge) {
-      curr.text += next.text;
-      curr.end = next.end;
-      words.splice(i + 1, 1);
-      i--;
-    }
-  }
-}
-
-/**
  * Distribute timestamps evenly across zero-duration word clusters.
  * Whisper sometimes assigns identical start/end to sequences of words,
  * making karaoke highlights flash through them instantly.
@@ -180,7 +154,6 @@ function parseWhisperCpp(data: Record<string, unknown>): Word[] {
     }
   }
 
-  mergeFragments(words);
   interpolateZeroDuration(words);
 
   return words;
@@ -576,6 +549,23 @@ export function parseWhisperJson(text: string): any {
   );
 }
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A subtitle file as UTF-16LE (with its BOM) or UTF-8; other bytes are refused, not read as U+FFFD. */
+function readSubtitleText(filePath: string): string {
+  const bytes = readFileSync(filePath);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le").slice(1);
+  try {
+    return STRICT_UTF8.decode(bytes);
+  } catch {
+    throw new Error(
+      `${filePath} is not UTF-8 text. Subtitles saved by older Korean, Japanese or Chinese ` +
+        "tools are often CP949 (EUC-KR), Shift_JIS or GBK: convert it to UTF-8 under a new file " +
+        `name first, e.g. iconv -f CP949 -t UTF-8 "${filePath}" > <new-file>${extname(filePath)}`,
+    );
+  }
+}
+
 /**
  * Load and normalize a transcript file to a standard word array.
  *
@@ -588,16 +578,22 @@ export function parseWhisperJson(text: string): any {
  */
 export function loadTranscript(filePath: string): { words: Word[]; format: TranscriptFormat } {
   const ext = extname(filePath).toLowerCase();
-  const content = readJsonFileText(filePath);
 
   if (ext === ".srt") {
-    const words = parseSrt(content).map((w, i) => ({ ...w, id: w.id ?? `w${i}` }));
+    const words = parseSrt(readSubtitleText(filePath)).map((w, i) => ({
+      ...w,
+      id: w.id ?? `w${i}`,
+    }));
     return { words, format: "srt" };
   }
   if (ext === ".vtt") {
-    const words = parseVtt(content).map((w, i) => ({ ...w, id: w.id ?? `w${i}` }));
+    const words = parseVtt(readSubtitleText(filePath)).map((w, i) => ({
+      ...w,
+      id: w.id ?? `w${i}`,
+    }));
     return { words, format: "vtt" };
   }
+  const content = readJsonFileText(filePath);
 
   // JSON formats — parse once, detect, then extract words
   const parsed = parseWhisperJson(content);

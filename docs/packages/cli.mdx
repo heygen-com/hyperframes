@@ -603,6 +603,10 @@ example template's, or a `caption-*` component added with `hyperframes add`), it
 automatically and the command lists the files; a component whose words are written by hand is
 listed as not filled, with why; with neither, it prints `no captions composition to fill` and the
 `hyperframes add caption-<style>` to run. The JSON output carries `captionFiles` (`filled` and `skipped`).
+SRT and VTT files are read as UTF-8, or UTF-16LE with a byte
+order mark. A file in another encoding, such as the CP949 (EUC-KR), Shift_JIS or GBK
+that older subtitle tools save, is refused with the `iconv` command that
+converts it, instead of being imported as replacement characters.
 
 Word-level transcripts get grouped into readable cues at sentence boundaries.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
@@ -1840,8 +1844,9 @@ longer than 3 s is first sampled at three 1-second spots and decoded in full
 only if all three are silent.
 
 Two texts do not overlap where a frame-sized scene with an opaque background colour or
-gradient hides one of them, as when it slides over the last scene. A crossfade still
-counts: both texts show.
+gradient hides one of them, as when it slides over the last scene. A smaller panel does
+the same if it hides the whole text, not just a part. A crossfade still counts: both
+texts show.
 
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
@@ -2743,6 +2748,9 @@ back to screenshot capture if the browser refuses to start with it or the check
 fails, and the render summary names the path used. Supersampled renders and
 sub-frame motion blur capture by screenshot either way. A distributed render's
 plan records the setting, so every worker captures the same way.
+
+On Windows, hardware GPU capture asks Chrome for the high-performance GPU, so a
+laptop with two GPUs uses the dedicated one.
 
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is

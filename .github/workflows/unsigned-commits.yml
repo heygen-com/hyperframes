@@ -1,0 +1,129 @@
+name: Unsigned commits
+
+# One comment on a fork's PR that says how to sign its commits, edited once they all are.
+# Rules: CONTRIBUTING.md, "Pull Requests". A fork's own run cannot comment, and GitHub blocks
+# pull_request_target in public repos, so this looks for new PR activity on a timer. It runs from main,
+# must never check out a PR, and takes nothing from one but its number.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only log what it would do
+        type: boolean
+        default: true
+
+permissions:
+  pull-requests: write
+
+# Runs take turns, so two cannot both post a PR's first comment.
+concurrency:
+  group: unsigned-commits
+
+jobs:
+  comment:
+    name: Say how to sign commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Post or update the comments
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          # PRs with no activity since this workflow was added get no comment.
+          SINCE: "2026-12-26T20:11:00Z"
+        run: |
+          marker='<!-- unsigned-commits -->'
+          steps="$RUNNER_TEMP/steps.md"
+          cat > "$steps" <<'EOF'
+
+          **1. Turn on SSH signing**
+
+          ```bash
+          git config --global gpg.format ssh
+          git config --global user.signingkey ~/.ssh/id_ed25519.pub
+          git config --global commit.gpgsign true
+          ```
+
+          Then [add that public key to GitHub](https://github.com/settings/ssh/new) with the key type **Signing Key**, even if you already use it to push. No key yet? Run `ssh-keygen -t ed25519` first.
+
+          **2. Sign the commits in this PR**
+
+          If the PR has one commit:
+
+          ```bash
+          git commit --amend --no-edit -S
+          git push --force-with-lease
+          ```
+
+          If it has several:
+
+          ```bash
+          git fetch https://github.com/heygen-com/hyperframes main
+          git rebase --keep-base --force-rebase -S FETCH_HEAD
+          git push --force-with-lease
+          ```
+
+          GitHub then marks each commit **Verified**, and this comment updates soon after your push. More in [CONTRIBUTING.md](https://github.com/heygen-com/hyperframes/blob/main/CONTRIBUTING.md#pull-requests).
+          EOF
+
+          # A plain push leaves no event, so the head commit's date stands in for it. The 6 hours only save reads.
+          RECENT="$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          export RECENT
+          prs="$(gh api graphql --paginate -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" -f query='
+            query($owner: String!, $repo: String!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(states: OPEN, baseRefName: "main", first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number isDraft isCrossRepository createdAt updatedAt
+                    author { __typename }
+                    commits(last: 1) { nodes { commit { committedDate } } }
+                    timelineItems(last: 1, itemTypes: [REOPENED_EVENT, READY_FOR_REVIEW_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+                      nodes {
+                        ... on ReopenedEvent { createdAt }
+                        ... on ReadyForReviewEvent { createdAt }
+                        ... on HeadRefForcePushedEvent { createdAt }
+                      }
+                    }
+                  }
+                }
+              }
+            }' --jq '.data.repository.pullRequests.nodes[]
+              | select(.isCrossRepository and (.isDraft | not) and .author.__typename != "Bot")
+              | select(.updatedAt >= env.RECENT)
+              | select(([.createdAt, .timelineItems.nodes[].createdAt, .commits.nodes[].commit.committedDate] | max) >= env.SINCE)
+              | .number')"
+
+          for pr in $prs; do
+            unsigned="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/commits?per_page=100" \
+              --jq '.[] | select(.commit.verification.verified | not) | .sha' | wc -l)" &&
+              existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/comments?per_page=100" \
+                --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | \"\(.id) \(.body | split(\"\n\")[1])\"" | tail -n1)" ||
+              { echo "::warning::#$pr: could not read it, left as is"; continue; }
+
+            if [ "$unsigned" -eq 0 ]; then
+              text='All commits are signed, thanks!'
+            else
+              [ "$unsigned" -eq 1 ] && count='1 unsigned commit' || count="$unsigned unsigned commits"
+              text="Thanks for the PR! \`main\` only accepts signed commits, and this PR has **$count**. We still review it in the meantime."
+            fi
+
+            if [ -z "$existing" ] && [ "$unsigned" -eq 0 ]; then action=none
+            elif [ -z "$existing" ]; then action=post
+            elif [ "${existing#* }" = "$text" ]; then action=none
+            else action=edit; fi
+            echo "#$pr: unsigned commits: $unsigned, comment: ${existing%% *}, action: $action"
+            if [ "$action" = none ] || [ "$DRY_RUN" = true ]; then continue; fi
+
+            body="$RUNNER_TEMP/comment.md"
+            printf '%s\n' "$marker" "$text" > "$body"
+            if [ "$unsigned" -gt 0 ]; then cat "$steps" >> "$body"; fi
+            if [ "$action" = edit ]; then
+              gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${existing%% *}" -F body=@"$body"
+            else
+              gh api --silent "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@"$body"
+            fi || echo "::warning::#$pr: could not write the comment"
+          done
