@@ -494,8 +494,8 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
         );
       }
     }
-    // A 65th label on top of the first one: the only pair that may collide.
-    labels.push(`<span style="position:absolute;left:40px;top:40px;font:56px/1 Arial">w00</span>`);
+    // A 65th label with other text on top of the first one: the only pair that may collide.
+    labels.push(`<span style="position:absolute;left:40px;top:40px;font:56px/1 Arial">x00</span>`);
 
     const page = await browser.newPage();
     try {
