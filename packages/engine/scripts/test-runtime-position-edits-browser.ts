@@ -1,4 +1,4 @@
-// fallow-ignore-file unused-file code-duplication complexity
+// fallow-ignore-file code-duplication complexity
 /**
  * Browser acceptance test: SDK moveElement edits survive GSAP animation
  * per-axis (the AI Studio embedded-editor per-axis loss bug).
@@ -163,6 +163,62 @@ async function checkEntrances(
           } finally {
             await page.close();
           }
+        }
+      }
+    }
+  }
+  for (const layout of ["root", "scene", "later"]) {
+    const start = layout === "later" ? 3 : 0;
+    const ids = ["a", "b", "c", "d", "single", "early", "late"];
+    const boxes = ids
+      .map(
+        (id) =>
+          `<div id="${id}" data-hf-id="hf-${id}" data-x="50" data-y="-70" data-hf-edit-base-x="0" data-hf-edit-base-y="0"></div>`,
+      )
+      .join("");
+    const root = layout === "root";
+    const html = `<!DOCTYPE html><html><head><style>
+body{margin:0} [data-hf-id]{position:absolute;left:0;top:0;width:40px;height:40px}
+</style></head><body>
+<div data-composition-id="main" data-root="true" data-start="0" data-duration="10" data-width="640" data-height="480">
+${root ? boxes : `<div data-composition-id="s" data-start="${start}" data-duration="4">${boxes}</div>`}
+</div>
+<script>${gsapSource}</script>
+<script>
+window.__timelines = {main: gsap.timeline({paused:true}).to({}, {duration:10})};
+const tl = ${root ? "window.__timelines.main" : "window.__timelines.s = gsap.timeline({paused:true})"};
+tl.from(["#a","#b","#c","#d"], {y:300,duration:1,ease:"none",stagger:0.1}, 0.5);
+tl.from("#single", {y:300,duration:1,ease:"none",stagger:0.1}, 0.7);
+tl.from(["#early","#late"], {y:300,duration:1,ease:"none",stagger:1}, 0.5);
+</script>
+<script>${runtimeSource}</script></body></html>`;
+    const paths = {
+      stepped: Array.from({ length: 61 }, (_, frame) => start + frame / 30),
+      jump: [start + 0.6, start + 2],
+      rewind: [start + 0.6, start + 2, 0, start + 2],
+    };
+    for (const method of ["seek", "renderSeek"]) {
+      for (const [path, times] of Object.entries(paths)) {
+        const page = await browser.newPage();
+        try {
+          await page.setContent(html);
+          await page.waitForFunction("window.__renderReady === true");
+          await page.evaluate(`(async () => {
+            for (const time of ${JSON.stringify(times)}) {
+              await window.__player.${method}(time);
+              await window.__hfWaitForSeekCompletion();
+            }
+          })()`);
+          for (const id of ids) {
+            const box = await (await page.$("#" + id))?.boundingBox();
+            const y = id === "late" ? 80 : -70;
+            if (box?.x !== 50 || box.y !== y)
+              failures.push(
+                `${layout}/${method}/${path}/stagger/${id}: got ${JSON.stringify(box)}`,
+              );
+          }
+        } finally {
+          await page.close();
         }
       }
     }
