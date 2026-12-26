@@ -96,7 +96,6 @@ export interface CaptureSegmentedStageInput {
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   /** Windowed frames: extracted per segment, deleted when it closes; segment files are deleted once joined. */
   segmentVideoFrames?: SegmentVideoFrames;
-  /** Leave the segments unjoined: the assemble stage writes the film from them once (`unjoined` in the result). */
   joinInAssemble?: boolean;
   abortSignal: AbortSignal | undefined;
   assertNotAborted: () => void;
@@ -161,7 +160,6 @@ export type CaptureSegmentedStageResult =
       workerCount: number;
       segments: number;
       segmentPaths: string[];
-      /** Set with `joinInAssemble`: the segments the video-only file has not been made from. */
       unjoined?: UnjoinedVideo;
       /** Segments re-captured after a Chrome target loss. */
       segmentRetries: number;
@@ -461,7 +459,6 @@ function removeJoinedSegments(run: SegmentRun, segmentPaths: readonly string[]):
   }
 }
 
-/** Joins the finished segments into the video-only file, or leaves that to the assemble stage. */
 async function joinOrDefer(
   run: SegmentRun,
   segmentPaths: readonly string[],

@@ -130,7 +130,6 @@ export interface MuxVideoWithAudioOptions extends Partial<
   audioContainer?: "mov";
   /** Replaces `-i <videoPath>` (which is then unused), e.g. with a concat-demuxer input. */
   videoInputArgs?: readonly string[];
-  /** MP4 only: keep this much room for the index in front (see {@link mp4IndexRoom}), so the film is written once. */
   indexRoomBytes?: number;
   /**
    * @deprecated No longer used. `-avoid_negative_ts` is never passed for
@@ -144,12 +143,9 @@ export interface MuxVideoWithAudioOptions extends Partial<
 
 /** Most bytes a frame takes in an MP4 index: size 4, composition offset 8, duration 8, keyframe 4, chunk 8 + 12. */
 const INDEX_BYTES_PER_FRAME = 44;
-/** A sound packet has only a size and a chunk; a last short one adds a duration, which the fixed room holds. */
 const INDEX_BYTES_PER_SOUND_PACKET = 24;
-/** The boxes that do not grow with the film. */
 const INDEX_FIXED_BYTES = 16_384;
 const AAC_PACKET_SAMPLES = 1024;
-/** Every sound track HyperFrames mixes is 48 kHz (audioMixer.ts). */
 const MIXED_SAMPLE_RATE = 48_000;
 
 /** The most an MP4 index of this many frames, and seconds of mixed sound, can take. */
@@ -160,7 +156,6 @@ export function mp4IndexRoom(frames: number, audioSeconds: number): number {
   );
 }
 
-/** How an MP4 gets its index in front: into room kept for it, or by writing the whole file a second time. */
 const indexInFrontArgs = (roomBytes: number | undefined): string[] =>
   roomBytes === undefined
     ? ["-movflags", "+faststart"]
