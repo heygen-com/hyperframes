@@ -81,7 +81,7 @@ function CV(opt) {
     if (!window.__NOTEXT) ctx.fillText(s, x, y);
     const w = ctx.measureText(s).width; ctx.restore();
     const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
-    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1), a);
+    if (!o.noRec) { rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1), a); if (o.nc) TB[TB.length - 1].nc = true; }   // nc: part of a drawn expression (radical sign etc.), skipped by the clearance check
     return w;
   }
   function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
@@ -207,11 +207,11 @@ function CV(opt) {
     wire([[360, 715], [360, 728]], LINE, W, 1); wire([[360, 790], [360, 806]], LINE, W, 1);
     ctx.save(); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(440, 690); ctx.lineTo(440, 800); ctx.lineTo(600, 745); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
     txt("−", 465, 715, 44, INK, 1, { ...U, noRec: true }); txt("+", 465, 775, 44, INK, 1, { ...U, noRec: true });
-    zig(450, 670, 570, 670, 12, 6, RED, 14 + 10 * (0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2)));
+    zig(450, 670, 570, 670, 8, 6, RED, 14 + 10 * (0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2)));
     zig(360, 728, 360, 790, 16, 5, PURPLE, 10);
     [[50, 806], [34, 816], [18, 826]].forEach(([w, y]) => wire([[360 - w / 2, y], [360 + w / 2, y]], LINE, 6, 1)); V.dot(360, 715, 10, LINE, 1); V.dot(660, 745, 10, LINE, 1);
     txt("out", 872, 745, 48, INK, 1, U); txt("in", 105, 775, 48, INK, 1, U);
-    txt("Rf = " + Rf.toFixed(1) + " kΩ", 560, 611, 46, RED, 1, U); txt("Rg = 1 kΩ", 205, 650, 46, PURPLE, 1, U);
+    txt("Rf = " + Rf.toFixed(1) + " kΩ", 560, 615, 46, RED, 1, U); txt("Rg = 1 kΩ", 205, 650, 46, PURPLE, 1, U);
   }
   function plot(t, g) {
     const t0 = SCR * t, c = col(g);
@@ -246,9 +246,9 @@ function CV(opt) {
     if (t >= DUR) t -= DUR;
     const g = gOf(t), sa = SA(t), aa = AA(t);
     hook(t); circuit(t, g);
-    if (sa > 0.003) txt("gain = 1 + Rf / Rg = " + g.toFixed(1), 540, 550, 52, col(g), sa, U);
+    if (sa > 0.003) txt("gain = 1 + Rf / Rg = " + g.toFixed(1), 540, 544, 46, col(g), sa, U);
     knob(t, g, sa);
-    if (aa > 0.003) { txt("The output cannot pass ±10 V", 540, 550, 52, RED, aa, U); txt("2 V × gain > 10 V → flat tops", 540, 872, 50, INK, aa, U); }
+    if (aa > 0.003) { txt("The output cannot pass ±10 V", 540, 544, 46, RED, aa, U); txt("2 V × gain > 10 V → flat tops", 540, 872, 50, INK, aa, U); }
     plot(t, g); sweepGlass(t);
   });
 })();

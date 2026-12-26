@@ -215,7 +215,7 @@ function CV(opt) {
     ctx.restore();
   }
   // ---- circuit (card A, y 520-900): slot 1 = series, slot 2 = shunt; R and C exchange places while m goes 0 -> 1
-  const CY0 = 690, CY1 = 800, S1 = [400, 690], S2 = [620, 745];
+  const CY0 = 698, CY1 = 808, S1 = [400, 698], S2 = [620, 753];
   const wire = (pts, col, w, a) => V.glow(pts, col, w, a, 0);
   function partR(cx, cy, ang) {
     ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); ctx.fillStyle = "rgba(255,255,255,.97)"; rrect(-50, -26, 100, 52, 16); ctx.fill();
@@ -228,18 +228,18 @@ function CV(opt) {
   }
   function circuit(t, m) {
     const W = 6;
-    wire([[130, 715], [130, CY0], [900, CY0]], LINE, W, 1); wire([[620, CY0], [620, CY1]], LINE, W, 1); wire([[130, 775], [130, CY1], [900, CY1]], LINE, W, 1);
+    wire([[130, 723], [130, CY0], [900, CY0]], LINE, W, 1); wire([[620, CY0], [620, CY1]], LINE, W, 1); wire([[130, 783], [130, CY1], [900, CY1]], LINE, W, 1);
     V.dot(620, CY0, 11, LINE, 1); V.dot(900, CY0, 12, "#fff", 1); V.dot(900, CY1, 12, "#fff", 1);
-    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 745, 30, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(114, 757); ctx.lineTo(130, 757); ctx.lineTo(130, 733); ctx.lineTo(146, 733); ctx.lineTo(146, 733); ctx.stroke(); ctx.restore();
-    txt("out", 945, 634, 46, INK, 1, U);
+    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 753, 30, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(114, 765); ctx.lineTo(130, 765); ctx.lineTo(130, 741); ctx.lineTo(146, 741); ctx.lineTo(146, 741); ctx.stroke(); ctx.restore();
+    txt("out", 945, 642, 46, INK, 1, U);
     // R: slot 1 -> slot 2, C: slot 2 -> slot 1 (R passes above, C below, so they never collide)
-    const lerp = (a, b, f) => a + (b - a) * f, arc = 66 * Math.sin(Math.PI * m);
+    const lerp = (a, b, f) => a + (b - a) * f, arc = 60 * Math.sin(Math.PI * m);
     partR(lerp(S1[0], S2[0], m), lerp(S1[1], S2[1], m) - arc, (Math.PI / 2) * m);
     partC(lerp(S2[0], S1[0], m), lerp(S2[1], S1[1], m) + arc, (Math.PI / 2) * (1 - m));
     const f1 = m < 0.5 ? 1 - seg(m, 0, 0.03) : seg(m, 0.97, 1), first = m < 0.5;     // labels gone before the parts leave their slots, back after they land (never crossed by a moving part)                          // the labels stay at the two slots and swap text when the parts pass each other
-    txt(first ? "R = 10 kΩ" : "C = 33 nF", 400, 618, 46, first ? RED : BLUE, f1, U);
-    txt(first ? "C = 33 nF" : "R = 10 kΩ", 690, 745, 46, first ? BLUE : RED, f1, { ...U, align: "left" });
+    txt(first ? "R = 10 kΩ" : "C = 33 nF", 400, 629, 46, first ? RED : BLUE, f1, U);
+    txt(first ? "C = 33 nF" : "R = 10 kΩ", 690, 753, 46, first ? BLUE : RED, f1, { ...U, align: "left" });
   }
   function plot(t, m, ans) {
     const t0 = SCR * t;

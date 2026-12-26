@@ -45,19 +45,19 @@
     ctx.restore();
   }
   // ---- circuit (card A, y 520-860)
-  const CY0 = 696, CY1 = 790;
+  const CY0 = 716, CY1 = 810;
   const wire = (pts, col, w, a) => V.glow(pts, col, w, a, 0);
   function circuit(t, hot) {
     const W = 6;
-    wire([[130, 711], [130, CY0], [260, CY0]], LINE, W, 1); wire([[400, CY0], [480, CY0]], LINE, W, 1); wire([[660, CY0], [900, CY0], [900, 716]], LINE, W, 1);
-    wire([[900, 748], [900, CY1], [130, CY1], [130, 775]], LINE, W, 1);
-    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 743, 32, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(115, 753); ctx.lineTo(130, 753); ctx.lineTo(130, 733); ctx.lineTo(145, 733); ctx.stroke(); ctx.restore();
+    wire([[130, 731], [130, CY0], [260, CY0]], LINE, W, 1); wire([[400, CY0], [480, CY0]], LINE, W, 1); wire([[660, CY0], [900, CY0], [900, 747]], LINE, W, 1);
+    wire([[900, 779], [900, CY1], [130, CY1], [130, 795]], LINE, W, 1);
+    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 763, 32, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(115, 773); ctx.lineTo(130, 773); ctx.lineTo(130, 753); ctx.lineTo(145, 753); ctx.stroke(); ctx.restore();
     const zz = [[260, CY0]]; for (let i = 0; i < 6; i++) zz.push([260 + 140 * (i + 0.5) / 6, CY0 + (i % 2 ? 22 : -22)]); zz.push([400, CY0]);
     V.glow(zz, RED, 9, 1, 18 + 16 * hot, null);
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.lineCap = "round"; ctx.beginPath(); for (let i = 0; i < 4; i++) ctx.arc(480 + 45 * (i + 0.5), CY0, 22.5, Math.PI, 2 * Math.PI); ctx.stroke(); ctx.restore();
-    V.glow([[865, 716], [935, 716]], BLUE, 9, 1, 12, null); V.glow([[865, 748], [935, 748]], BLUE, 9, 1, 12, null);
-    txt("R", 330, 624, 52, RED, 1, U); txt("L = 10 mH", 570, 625, 48, INK, 1, U); txt("C = 1 μF", 725, 743, 48, BLUE, 1, U);
+    V.glow([[865, 747], [935, 747]], BLUE, 9, 1, 12, null); V.glow([[865, 779], [935, 779]], BLUE, 9, 1, 12, null);
+    txt("R", 330, 646, 52, RED, 1, U); txt("L = 10 mH", 570, 647, 48, INK, 1, U); txt("C = 1 μF", 725, 763, 48, BLUE, 1, U);
   }
   // ---- plot frame (card B, y 880-1440)
   function frame(t) {
@@ -94,18 +94,18 @@
   const AAtop = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, p, a) {
     if (a <= 0.003) return;
-    const col = colZ(20 * Math.pow(50, p)), kx = 140 + 800 * p, ky = 832;
+    const col = colZ(20 * Math.pow(50, p)), kx = 140 + 800 * p, ky = 872;
     ctx.save(); ctx.globalAlpha = a; ctx.lineCap = "round"; ctx.lineWidth = 12; ctx.strokeStyle = "rgba(20,33,61,.18)"; ctx.beginPath(); ctx.moveTo(140, ky); ctx.lineTo(940, ky); ctx.stroke(); ctx.restore();
     V.glow([[140, ky], [kx, ky]], col, 12, a, 10, null);
     V.glow([[140 + 800 * P200, ky - 18], [140 + 800 * P200, ky + 18]], PURPLE, 6, a * 0.8, 0, null);          // notch: critical damping
-    const d = t - T.t200; if (d >= 0 && d < 0.55) { const f = seg(d, 0, 0.55); ctx.save(); ctx.globalAlpha = a * (1 - f); ctx.strokeStyle = PURPLE; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(140 + 800 * P200, ky, 30 + 50 * f, 0, 2 * Math.PI); ctx.stroke(); ctx.restore(); }
+    const d = t - T.t200; if (d >= 0 && d < 0.55) { const f = seg(d, 0, 0.55); ctx.save(); ctx.globalAlpha = a * (1 - f); ctx.strokeStyle = PURPLE; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(140 + 800 * P200, ky, 30 + 12 * f, 0, 2 * Math.PI); ctx.stroke(); ctx.restore(); }
     V.dot(kx, ky, 30, "#fff", a, 10); V.dot(kx, ky, 21, col, a, 12);
   }
   function rowTop(t, R, a) { if (a > 0.003) txt("R = " + Math.round(R) + " Ω", 540, 562, 68, colZ(R), a, U); }
   function rule(t, a) {
     if (a <= 0.003) return;
     txt("Rings only if R < 200 Ω", 540, 562, 64, RED, a, U);
-    const y = 842, s = 56, lead = "200 Ω  =  2", w1 = tw(lead, s, U), wr = tw("L/C", s, U), W = w1 + 8 + 38 + wr + 10, x0 = 540 - W / 2;
+    const y = 862, s = 56, lead = "200 Ω  =  2", w1 = tw(lead, s, U), wr = tw("L/C", s, U), W = w1 + 8 + 38 + wr + 10, x0 = 540 - W / 2;
     txt(lead, x0, y, s, INK, a, { ...U, align: "left", nc: true });
     const rx = x0 + w1 + 6;
     ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(rx, y + 6); ctx.lineTo(rx + 10, y + 24); ctx.lineTo(rx + 26, y - 36); ctx.lineTo(rx + 34 + wr + 10, y - 36); ctx.stroke(); ctx.restore();

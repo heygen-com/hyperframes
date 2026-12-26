@@ -36,7 +36,7 @@
     txt("+", 130, 738, 40, INK, 1, { ...U, noRec: true }); txt("−", 130, 766, 40, INK, 1, { ...U, noRec: true });
     // switch: closed (flat blade) while the pulse is high
     ctx.save(); ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.strokeStyle = on ? BLUE : "rgba(20,33,61,.55)"; ctx.shadowColor = on ? BLUE : "transparent"; ctx.shadowBlur = on ? 14 : 0;
-    ctx.beginPath(); ctx.moveTo(255, CY0); ctx.lineTo(on ? 345 : 335, on ? CY0 : CY0 - 30); ctx.stroke(); ctx.restore(); V.dot(255, CY0, 9, LINE, 1); V.dot(345, CY0, 9, LINE, 1);
+    ctx.beginPath(); ctx.moveTo(255, CY0); ctx.lineTo(on ? 345 : 335, on ? CY0 : CY0 - 22); ctx.stroke(); ctx.restore(); V.dot(255, CY0, 9, LINE, 1); V.dot(345, CY0, 9, LINE, 1);
     // inductor: four bumps
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.lineCap = "round"; ctx.beginPath(); for (let i = 0; i < 4; i++) ctx.arc(530 + 45 * (i + 0.5), CY0, 22.5, Math.PI, 2 * Math.PI); ctx.stroke(); ctx.restore();
     // diode (cathode up): triangle pointing up + bar
@@ -44,8 +44,8 @@
     // capacitor and load
     V.glow([[748, 728], [792, 728]], BLUE, 9, 1, 12, null); V.glow([[748, 762], [792, 762]], BLUE, 9, 1, 12, null);
     const z = [[940, 726]]; for (let i = 0; i < 6; i++) z.push([940 + (i % 2 ? 20 : -20), 726 + 38 * (i + 0.5) / 6]); z.push([940, 764]); V.glow(z, RED, 9, 1, 14, null);
-    txt("S", 300, 624, 48, INK, 1, U); txt("L", 620, 624, 48, INK, 1, U); txt("D", 395, 752, 48, INK, 1, U); txt("C", 695, 745, 48, BLUE, 1, U); txt("R", 880, 745, 48, RED, 1, { ...U, align: "right" });
-    txt("12 V", 130, 624, 48, INK, 1, U);
+    txt("S", 300, 633, 48, INK, 1, U); txt("L", 620, 633, 48, INK, 1, U); txt("D", 395, 752, 48, INK, 1, U); txt("C", 695, 745, 48, BLUE, 1, U); txt("R", 880, 745, 48, RED, 1, { ...U, align: "right" });
+    txt("12 V", 130, 633, 48, INK, 1, U);
   }
   function plot(t, D) {
     const t0 = SCR * t, c = col(D), lvl = D * VIN;
