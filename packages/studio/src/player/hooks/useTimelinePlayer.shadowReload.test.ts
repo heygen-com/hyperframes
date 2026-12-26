@@ -12,7 +12,7 @@ import {
 } from "@hyperframes/core/studio-preview-mark";
 import { usePlayerStore } from "../store/playerStore";
 import { isPreviewChanging } from "../previewReloading";
-import { studioWriteHeaders } from "../../utils/studioFileVersion";
+import { noteHostFileWrite, studioWriteHeaders } from "../../utils/studioFileVersion";
 import {
   beginStudioShownRestore,
   openStudioEdit,
@@ -1691,6 +1691,15 @@ describe("a shadow reload loading while a write lands", () => {
     studioWriteHeaders();
     await act(async () => save.resolve());
 
+    expect(getApi().iframeRef.current).toBe(liveIframe);
+    const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
+    expect(loading.gen).not.toBe(asked.gen);
+  });
+
+  it("never shows the film from before an Undo the host made", async () => {
+    const { getApi, liveIframe, asked, save } = readyDuringASave();
+    noteHostFileWrite();
+    await act(async () => save.resolve());
     expect(getApi().iframeRef.current).toBe(liveIframe);
     const loading = getApi().previewSlots.find((slot) => slot.role === "shadow")!;
     expect(loading.gen).not.toBe(asked.gen);

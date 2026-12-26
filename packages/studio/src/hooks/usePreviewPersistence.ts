@@ -1,3 +1,4 @@
+import { noteHostFileWrite } from "../utils/studioFileVersion";
 import { useCallback, useRef, useState } from "react";
 import { useMountEffect } from "./useMountEffect";
 import {
@@ -228,11 +229,12 @@ export function usePreviewPersistence({
 
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
+      // Else a page that was already loading would still land, with what the step took out.
+      if (restore.files && restore.revision === undefined) noteHostFileWrite();
       if (!heldPreviewDoc())
         removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
-      // Prefer an in-place soft reload for a soft-reloadable restore (the change
-      // is confined to the active comp's element attributes / inline-style and/or
-      // its GSAP script) — a full iframe remount blanks the frame black and
+      // Prefer an in-place soft reload when only the active comp's element attributes,
+      // inline style or GSAP script changed: a full iframe remount blanks the frame and
       // re-flashes the WebGL context. applyUndoRestoreToPreview syncs the reverted
       // attributes onto the live DOM and re-runs the timeline at the SAME playhead,
       // falling back to reloadPreview for anything structural (split/delete undo),

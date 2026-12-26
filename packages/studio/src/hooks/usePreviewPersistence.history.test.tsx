@@ -11,6 +11,7 @@ import {
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { usePreviewPersistence } from "./usePreviewPersistence";
 import { pasteTimelineClips } from "./useClipboard";
+import { studioFileRevision } from "../utils/studioFileVersion";
 import { wrapElementsInHtml } from "@hyperframes/studio-server/source-mutation";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 
@@ -80,6 +81,7 @@ describe("undo of an edit that added a clip", () => {
     clips: TimelineElement[],
     selected = ["index.html#tag-2"],
     live = ensureHfIds(files["index.html"]!.previous),
+    revision?: number,
   ) {
     const doc = document.implementation.createHTMLDocument("");
     doc.body.innerHTML = live;
@@ -91,7 +93,10 @@ describe("undo of an edit that added a clip", () => {
     usePlayerStore.getState().setSelectedElementId("index.html#tag-2");
     usePlayerStore.getState().setSelectedElementIds(new Set(selected));
     const atReload: string[][] = [];
+    const writesBefore = studioFileRevision();
+    let writesAtReload = 0;
     const reloadPreview = vi.fn(() => {
+      writesAtReload = studioFileRevision() - writesBefore;
       atReload.push(usePlayerStore.getState().elements.map(({ id }) => id));
     });
     let hook: ReturnType<typeof usePreviewPersistence> | null = null;
@@ -108,13 +113,16 @@ describe("undo of an edit that added a clip", () => {
       return null;
     }
     mountReactHarness(<Harness />);
-    await act(async () => hook!.syncHistoryPreviewAfterApply({ paths: Object.keys(files), files }));
+    await act(async () =>
+      hook!.syncHistoryPreviewAfterApply({ paths: Object.keys(files), files, revision }),
+    );
     const { elements, selectedElementId } = usePlayerStore.getState();
     return {
       shown: elements.map(({ id }) => id),
       selectedElementId,
       doc,
       reloads: reloadPreview.mock.calls.length,
+      writesAtReload,
       atReload,
     };
   }
@@ -127,6 +135,13 @@ describe("undo of an edit that added a clip", () => {
     ]);
     expect([shown, atReload, idsIn(doc)]).toEqual([["tag"], [["tag"]], ["tag"]]);
     expect(selectedElementId).toBeNull();
+  });
+
+  it("counts as a write when the host made it, so no page from before it lands", async () => {
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    const host = await undo(files, [clip("tag")]);
+    const own = await undo(files, [clip("tag")], [], undefined, studioFileRevision());
+    expect([host.writesAtReload, own.writesAtReload]).toEqual([1, 0]);
   });
 
   it("leaves a clip of another file, and one the undone edit did not add", async () => {
