@@ -18,6 +18,7 @@ export interface PreparedCopy {
   html: string;
   root: Element;
   originalHfId: string | null;
+  originalId: string;
   renames: Map<string, string>;
 }
 
@@ -47,6 +48,7 @@ export function prepareCopy(
   const root = fragment(html).content.firstElementChild;
   if (!root) throw new Error(REFUSED);
   dropComments(root);
+  const originalId = root.id;
   const originalHfId = root.getAttribute("data-hf-id");
   const elements = [root];
   walkCompositionDescendants(root, (el) => elements.push(el));
@@ -67,7 +69,7 @@ export function prepareCopy(
     takenIds.add(el.getAttribute("id")!);
   }
   place?.(root);
-  return { html: root.outerHTML, root, originalHfId, renames };
+  return { html: root.outerHTML, root, originalHfId, originalId, renames };
 }
 
 const parsed = (html: string) => new DOMParser().parseFromString(html, "text/html");

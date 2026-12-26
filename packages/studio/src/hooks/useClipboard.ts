@@ -7,9 +7,10 @@ import {
   type ClipboardPayload,
   type TimelineClipboardClip,
   insertAsSibling,
+  insertTimelineClip,
 } from "../utils/clipboardPayload";
 import { carryLook } from "../utils/clipboardLook";
-import { placeUnderCompositionRoot, writtenTrackIndex } from "../utils/timelineAssetDrop";
+import { writtenTrackIndex } from "../utils/timelineAssetDrop";
 import { extendRootDurationInSource } from "../utils/rootDuration";
 import { saveProjectFilesWithHistory } from "../utils/studioFileHistory";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
@@ -216,15 +217,18 @@ export function pasteTimelineClips(
       if (root.hasAttribute("data-track-index"))
         root.setAttribute("data-track-index", String(newTrack));
     });
-    return { copy, readFrom: clip.readFrom, delta: newStart - authoredStart };
+    return { copy, newTrack, readFrom: clip.readFrom, delta: newStart - authoredStart };
   });
   const base = extendRootDurationInSource(content, requiredEnd);
   let result = base;
-  const written = placed.map(({ copy, readFrom, delta }) => {
-    const { insertAt, written: html } = placeUnderCompositionRoot(result, copy.html);
-    result = result.slice(0, insertAt) + html + result.slice(insertAt);
+  const written = placed.map(({ copy, newTrack, readFrom, delta }) => {
+    const original =
+      fromThisFile && readFrom && readFrom === writeTo
+        ? { hfId: copy.originalHfId ?? undefined, id: copy.originalId }
+        : undefined;
+    result = insertTimelineClip(result, copy.html, newTrack, original);
     if (fromThisFile) result = carryLook(result, copy.renames, delta);
-    return { html, readFrom };
+    return { html: copy.html, readFrom };
   });
   refuseAddedMarkup(base, result, written, writeTo);
   const ids = placed.flatMap(({ copy }) => copy.root.getAttribute("id") ?? []);

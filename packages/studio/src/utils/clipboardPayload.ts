@@ -2,6 +2,7 @@ import {
   tagsOutsideCommentsAndRawText,
   type SourceTag,
 } from "@hyperframes/core/compiler/html-document";
+import { findTagByTarget, readTagAttribute, type PatchTarget } from "./sourcePatcher";
 
 const CLIPBOARD_MARKER = "hyperframes-clipboard:v1";
 
@@ -106,8 +107,6 @@ const VOID_TAGS = new Set([
   "track",
   "wbr",
 ]);
-const HF_ID_ATTRIBUTE = /\sdata-hf-id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
-
 const tagText = (source: string, tag: SourceTag) => source.slice(tag.start, tag.endAfterBracket);
 const selfClosing = (source: string, tag: SourceTag) =>
   source.charAt(tag.endAfterBracket - 2) === "/";
@@ -117,13 +116,20 @@ function elementEnd(source: string, tags: SourceTag[], at: number): number {
   const open = tags[at]!;
   if (VOID_TAGS.has(open.lowercaseName) || selfClosing(source, open)) return open.endAfterBracket;
   let depth = 0;
-  for (const tag of tags.slice(at)) {
+  for (let i = at; i < tags.length; i++) {
+    const tag = tags[i]!;
     if (tag.lowercaseName !== open.lowercaseName || (!tag.closing && selfClosing(source, tag)))
       continue;
     depth += tag.closing ? -1 : 1;
     if (depth === 0) return tag.endAfterBracket;
   }
   return -1;
+}
+
+function siblingEnd(source: string, tags: SourceTag[], original: PatchTarget): number {
+  const anchor = findTagByTarget(source, original);
+  const at = anchor ? tags.findIndex((tag) => tag.start === anchor.start) : -1;
+  return at < 0 ? -1 : elementEnd(source, tags, at);
 }
 
 /**
@@ -133,12 +139,7 @@ function elementEnd(source: string, tags: SourceTag[], at: number): number {
 export function insertAsSibling(source: string, newHtml: string, anchorHfId?: string): string {
   const tags = [...tagsOutsideCommentsAndRawText(source)];
   if (anchorHfId) {
-    const hfIdOf = (tag: SourceTag) => {
-      const match = HF_ID_ATTRIBUTE.exec(tagText(source, tag));
-      return match && (match[1] ?? match[2] ?? match[3]);
-    };
-    const at = tags.findIndex((tag) => !tag.closing && hfIdOf(tag) === anchorHfId);
-    const end = at < 0 ? -1 : elementEnd(source, tags, at);
+    const end = siblingEnd(source, tags, { hfId: anchorHfId });
     if (end > 0) return source.slice(0, end) + "\n" + newHtml + source.slice(end);
   }
   const root = tags.find(
@@ -147,4 +148,40 @@ export function insertAsSibling(source: string, newHtml: string, anchorHfId?: st
   return root
     ? source.slice(0, root.endAfterBracket) + newHtml + source.slice(root.endAfterBracket)
     : source + newHtml;
+}
+
+// A cut or a paste from another file has no sibling to anchor to. Only direct
+// children set the stack here, never the tracks inside a nested composition.
+function trackInsertion(source: string, tags: SourceTag[], track: number): number {
+  const root = tags.findIndex(
+    (tag) =>
+      !tag.closing &&
+      tag.lowercaseName !== "template" &&
+      readTagAttribute(tagText(source, tag), "data-composition-id") !== undefined,
+  );
+  if (root < 0) throw new Error("No composition root found in target source");
+  let insertAt = tags[root]!.endAfterBracket;
+  let skipTo = insertAt;
+  for (let i = root + 1; i < tags.length; i++) {
+    const tag = tags[i]!;
+    if (tag.start < skipTo) continue;
+    if (tag.closing) break;
+    skipTo = elementEnd(source, tags, i);
+    if (skipTo < 0) break;
+    const lane = readTagAttribute(tagText(source, tag), "data-track-index");
+    if (tag.lowercaseName === "video" || Number(lane) <= track) insertAt = skipTo;
+  }
+  return insertAt;
+}
+
+export function insertTimelineClip(
+  source: string,
+  html: string,
+  track: number,
+  original?: PatchTarget,
+): string {
+  const tags = [...tagsOutsideCommentsAndRawText(source)];
+  const end = original ? siblingEnd(source, tags, original) : -1;
+  const insertAt = end < 0 ? trackInsertion(source, tags, track) : end;
+  return source.slice(0, insertAt) + "\n" + html + source.slice(insertAt);
 }

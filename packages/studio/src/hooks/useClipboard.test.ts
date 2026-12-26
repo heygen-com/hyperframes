@@ -324,3 +324,72 @@ describe("pasteElementHtml", () => {
     expect(hfIdsIn(ensureHfIds(content))).toHaveLength(ids.length);
   });
 });
+
+describe("the paint order of pasted clips", () => {
+  const video = '<video data-track-index="0" id="film"></video>';
+  const top = '<p data-track-index="3" id="badge">Badge</p>';
+  const title = (id: string, track = 1) => ({
+    html: `<h1 id="${id}" data-hf-id="hf-${id}" data-track-index="${track}" data-start="1" data-duration="2">Title</h1>`,
+    start: 1,
+    track,
+    duration: 2,
+    readFrom: "index.html",
+  });
+  const film = (body: string) => ROOT.replace("</div>", body + "</div>");
+  const order = (html: string) =>
+    Array.from(
+      new DOMParser().parseFromString(html, "text/html").querySelectorAll("[id]"),
+      (el) => el.id,
+    ).slice(1);
+
+  it("duplicates a title beside its original inside the same group, above the video", () => {
+    const a = title("title");
+    const source = film(
+      video + "<section><style>h1:nth-child(2){color:red}</style>" + a.html + "</section>" + top,
+    );
+    const { content } = pasteTimelineClips(source, [a], 4, [], true, "index.html");
+    expect(order(content)).toEqual(["film", "title", "title-2", "badge"]);
+    expect(content).toMatch(/title-2[^>]*>Title<\/h1>\s*<\/section>/);
+    const doc = new DOMParser().parseFromString(content, "text/html");
+    expect(doc.querySelector("h1:nth-child(2)")?.id).toBe("title");
+  });
+
+  it("keeps the source order of several copies in a template even when selected backwards", () => {
+    const a = title("a");
+    const b = title("b");
+    const source = '<template id="scene">' + film(video + a.html + b.html + top) + "</template>";
+    const { content } = pasteTimelineClips(source, [b, a], 4, [], true, "index.html");
+    const doc = new DOMParser().parseFromString(content, "text/html");
+    const root = doc.querySelector("template")!.content.querySelector("[data-composition-id]")!;
+    expect(Array.from(root.children, (el) => el.id)).toEqual([
+      "film",
+      "a",
+      "a-2",
+      "b",
+      "b-2",
+      "badge",
+    ]);
+  });
+
+  it("ignores a matching id in another file and the tracks inside a nested scene", () => {
+    const source = film(video + '<section data-track-index="3">' + title("a").html + "</section>");
+    const { content } = pasteTimelineClips(source, [title("a")], 4, [], false, "other.html");
+    expect(order(content)).toEqual(["film", "a-2", "a"]);
+  });
+
+  it.each([true, false])(
+    "keeps a group in order above the video and below higher tracks (cut: %s)",
+    (cut) => {
+      const source = film(video + top);
+      const { content } = pasteTimelineClips(
+        source,
+        [title("a"), title("b")],
+        4,
+        [],
+        cut,
+        cut ? "index.html" : "other.html",
+      );
+      expect(order(content)).toEqual(["film", "a", "b", "badge"]);
+    },
+  );
+});
