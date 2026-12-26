@@ -11,6 +11,13 @@ import { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 import { STUDIO_PREVIEW_MARK_META } from "./studioPreviewMark.js";
 import { isRuntimeElementVisibleAt } from "./runtime/timeline.js";
 
+let endOfTest = new AbortController();
+const signalOfThisTest = () => endOfTest.signal;
+afterEach(() => {
+  endOfTest.abort();
+  endOfTest = new AbortController();
+});
+
 function docWith(bodyHtml: string): Document {
   const doc = document.implementation.createHTMLDocument("");
   doc.body.innerHTML = bodyHtml;
@@ -109,7 +116,7 @@ describe("scanPendingCompositionAssets", () => {
 
 describe("mediaReadinessInput", () => {
   it("returns null when there is nothing to wait on", () => {
-    expect(mediaReadinessInput(docWith(""), new AbortController().signal)).toBeNull();
+    expect(mediaReadinessInput(docWith(""), signalOfThisTest())).toBeNull();
   });
 
   // 80 elements already errored (a missing asset) before this input attaches
@@ -148,7 +155,7 @@ describe("mediaReadinessInput", () => {
     Object.defineProperty(image, "complete", { value: false });
     let resolveImage!: () => void;
     image.decode = () => new Promise<void>((resolve) => (resolveImage = resolve));
-    const pending = mediaReadinessInput(doc, new AbortController().signal, {
+    const pending = mediaReadinessInput(doc, signalOfThisTest(), {
       scope: "first-frame",
     });
 
@@ -533,7 +540,7 @@ describe("mediaReadinessInput", () => {
     Object.defineProperty(image, "complete", { value: false });
     image.decode = () => Promise.resolve();
     Object.defineProperty(video, "readyState", { value: 0, configurable: true });
-    const pending = mediaReadinessInput(doc, new AbortController().signal, { scope: "all" });
+    const pending = mediaReadinessInput(doc, signalOfThisTest(), { scope: "all" });
 
     let settled = false;
     pending?.then(() => {
@@ -576,7 +583,7 @@ describe("mediaReadinessInput", () => {
 
     expect(scanPendingCompositionAssets(doc, { scope: "all" }).pendingImages).toEqual([later]);
     expect(scanPendingCompositionAssets(doc, { scope: "first-frame" }).pendingImages).toEqual([]);
-    expect(mediaReadinessInput(doc, new AbortController().signal, { scope: "all" })).not.toBeNull();
+    expect(mediaReadinessInput(doc, signalOfThisTest(), { scope: "all" })).not.toBeNull();
     expect(later.decode).toHaveBeenCalled();
     expect(lazy.decode).not.toHaveBeenCalled();
   });
@@ -603,7 +610,7 @@ describe("media iOS loads no further than its metadata", () => {
     return {
       pending: () => scanPendingCompositionAssets(doc).pendingMedia.length > 0,
       wait: () => {
-        void mediaReadinessInput(doc, new AbortController().signal)?.then(done);
+        void mediaReadinessInput(doc, signalOfThisTest())?.then(done);
         return done;
       },
       turns: async (type: string, next: Partial<State> = {}) => {
@@ -680,11 +687,11 @@ describe("media iOS loads no further than its metadata", () => {
 describe("computeReadinessInput", () => {
   it("returns null when the runtime already published __renderReady", () => {
     const { doc } = docWithFakeWindow(true);
-    expect(computeReadinessInput(doc, new AbortController().signal)).toBeNull();
+    expect(computeReadinessInput(doc, signalOfThisTest())).toBeNull();
   });
 
   it("returns null for a document with no view (nothing to poll)", () => {
-    expect(computeReadinessInput(docWith(""), new AbortController().signal)).toBeNull();
+    expect(computeReadinessInput(docWith(""), signalOfThisTest())).toBeNull();
   });
 
   it("returns null when no runtime ever ran (no window.__hf) instead of polling for __renderReady forever", () => {
@@ -693,14 +700,14 @@ describe("computeReadinessInput", () => {
     // never be set — this is the exact shape that used to poll for the full
     // 8s shared timeout on every single Play.
     const { doc } = docWithFakeWindow(false, false);
-    expect(computeReadinessInput(doc, new AbortController().signal)).toBeNull();
+    expect(computeReadinessInput(doc, signalOfThisTest())).toBeNull();
   });
 
   it("resolves once __renderReady flips true", async () => {
     vi.useFakeTimers();
     const { doc, win } = docWithFakeWindow(false);
     let resolved = false;
-    computeReadinessInput(doc, new AbortController().signal)!.then(() => {
+    computeReadinessInput(doc, signalOfThisTest())!.then(() => {
       resolved = true;
     });
     await vi.advanceTimersByTimeAsync(50);
@@ -731,7 +738,7 @@ describe("computeReadinessInput", () => {
   });
 });
 
-function startPaintAndIdleTracking(signal: AbortSignal = new AbortController().signal): {
+function startPaintAndIdleTracking(signal: AbortSignal = signalOfThisTest()): {
   fireFrame: (ts: number) => void;
   isResolved: () => boolean;
   pendingFrameCount: () => number;
@@ -746,7 +753,7 @@ function startPaintAndIdleTracking(signal: AbortSignal = new AbortController().s
 
 describe("paintAndIdleReadinessInput", () => {
   it("returns null for a document with no view (nothing to observe)", () => {
-    expect(paintAndIdleReadinessInput(docWith(""), new AbortController().signal)).toBeNull();
+    expect(paintAndIdleReadinessInput(docWith(""), signalOfThisTest())).toBeNull();
   });
 
   it("settles on a host whose requestAnimationFrame calls back synchronously", async () => {
@@ -754,9 +761,7 @@ describe("paintAndIdleReadinessInput", () => {
     const win = { requestAnimationFrame: (cb: (t: number) => void) => (cb((ts += 16)), 1) };
     const doc = { defaultView: win } as unknown as Document;
 
-    await expect(
-      paintAndIdleReadinessInput(doc, new AbortController().signal),
-    ).resolves.toBeUndefined();
+    await expect(paintAndIdleReadinessInput(doc, signalOfThisTest())).resolves.toBeUndefined();
   });
 
   it("waits for first paint, then two consecutive quiet frame gaps", async () => {
@@ -1063,6 +1068,24 @@ describe("settleCompositionReadiness", () => {
     const result = await new Promise((resolve) => settleCompositionReadiness(doc, resolve));
     expect(result).toEqual({ timedOut: false });
     expect(img.decode).toHaveBeenCalled();
+  });
+
+  it("stops looking once the page is gone, as when its project closes", async () => {
+    vi.useFakeTimers();
+    const doc = docWith('<video src="a.mp4" data-start="0" data-duration="5"></video>');
+    let view: Window | null = window;
+    Object.defineProperty(doc, "defaultView", { get: () => view });
+    const settled = vi.fn();
+    settleCompositionReadiness(doc, settled, { inputs: [mediaReadinessInput] });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(settled).not.toHaveBeenCalled();
+
+    // What a browser says of a document whose iframe was removed.
+    view = null;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
   });
 
   it("times out rather than waiting forever on a stuck asset", async () => {

@@ -216,6 +216,7 @@ function standsWithout(
   const mayEndAt = (time: number, before: number) =>
     scope === "all" ? time === before || waitingFor.size === 0 : time === before && time > 0;
   const startsAt = () => startOf(now());
+  const view = doc.defaultView;
   return new Promise((resolve) => {
     void loaded.then(async () => {
       if (scope === "all") await after;
@@ -223,7 +224,9 @@ function standsWithout(
     });
     const poll = (before: number) => {
       const time = startsAt();
-      if (signal.aborted || (last && mayEndAt(time, before) && !loadsAt(time))) resolve();
+      const isClosed = doc.defaultView !== view;
+      if (signal.aborted || isClosed || (last && mayEndAt(time, before) && !loadsAt(time)))
+        resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
