@@ -972,6 +972,35 @@ describe("serializeGsapAnimations", () => {
     expect(result).toContain("const myTimeline = gsap.timeline({ paused: true });");
     expect(result).toContain('myTimeline.set("#el1"');
   });
+
+  it("stops media at data-duration when data-end is absent", () => {
+    const result = serializeGsapAnimations([], "tl", { includeMediaSync: true });
+    let pauses = 0;
+    const media = {
+      dataset: { start: "1", duration: "1" },
+      currentTime: 0,
+      paused: false,
+      pause: () => {
+        pauses += 1;
+      },
+    };
+    let onUpdate: (() => void) | undefined;
+    const timeline = {
+      eventCallback: (_name: string, callback: () => void) => {
+        onUpdate = callback;
+      },
+      time: () => 2,
+      paused: () => false,
+    };
+
+    new Function("gsap", "document", result)(
+      { timeline: () => timeline },
+      { querySelectorAll: () => [media] },
+    );
+    onUpdate?.();
+
+    expect(pauses).toBe(1);
+  });
 });
 
 describe("validateCompositionGsap", () => {
