@@ -735,7 +735,7 @@ describe("probeMediaProfile", () => {
     vi.doMock("child_process", () => ({ spawn }));
     try {
       const { probeMediaProfile, declareContentAddressedUrl } = await import("./ffprobe.js");
-      const url = "https://media.example/slow.mkv";
+      const url = "http://media.example/slow.mkv";
       declareContentAddressedUrl(url, "a".repeat(64));
       const pending = probeMediaProfile(url, { signal: caller.signal });
       if (source === "caller") {
