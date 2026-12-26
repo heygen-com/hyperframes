@@ -85,7 +85,7 @@ export function TextAreaField({
   valueRef.current = value;
 
   useEffect(() => {
-    if (focusedRef.current) return;
+    if (focusedRef.current && interactionChangedRef.current) return;
     setDraft(value);
   }, [value]);
   useEffect(

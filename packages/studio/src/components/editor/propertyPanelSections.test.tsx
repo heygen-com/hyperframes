@@ -4,6 +4,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FlatTextSection } from "./propertyPanelFlatTextSection";
+import { TextAreaField } from "./propertyPanelSections";
 import type { DomEditSelection } from "./domEditingTypes";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -158,4 +159,21 @@ describe("FlatTextSection", () => {
     expect(host.textContent).toContain("Text layers");
     act(() => root.unmount());
   });
+});
+
+// fails without the fix: with the caret in the field, the old text was written over a change from outside.
+it("a text field with the caret in it takes a new text from outside, and writes nothing back", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const onCommit = vi.fn();
+  const show = (value: string) =>
+    act(() => root.render(<TextAreaField label="Content" value={value} onCommit={onCommit} />));
+  show("Hello");
+  const field = host.querySelector("textarea")!;
+  act(() => field.focus());
+  show("Hi");
+  expect(field.value).toBe("Hi");
+  act(() => field.blur());
+  expect(onCommit).not.toHaveBeenCalled();
+  act(() => root.unmount());
 });

@@ -15,19 +15,19 @@ function useIncomingValue(
   { value, draft }: { value: string; draft: string },
   setDraft: (value: string) => void,
 ) {
-  const caretRef = useRef<number | null>(null);
+  const caretRef = useRef<[number | null, number | null] | null>(null);
   useEffect(() => {
     if (focusedRef.current && dirtyRef.current) return;
     const input = inputRef.current;
     if (input && document.activeElement === input && value !== input.value)
-      caretRef.current = input.selectionStart;
+      caretRef.current = [input.selectionStart, input.selectionEnd];
     setDraft(value);
   }, [dirtyRef, focusedRef, inputRef, setDraft, value]);
   useLayoutEffect(() => {
-    if (caretRef.current === null) return;
-    inputRef.current?.setSelectionRange(caretRef.current, caretRef.current);
+    if (caretRef.current && !dirtyRef.current)
+      inputRef.current?.setSelectionRange(...caretRef.current);
     caretRef.current = null;
-  }, [inputRef, draft]);
+  }, [dirtyRef, inputRef, draft]);
 }
 
 // fallow-ignore-next-line complexity

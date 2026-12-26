@@ -126,17 +126,29 @@ export const studioEditPutBack = (error: unknown): boolean =>
 function focusedField(): HTMLElement | null {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement) || !isTypingTarget(active)) return null;
-  return active.closest("[data-holds-no-edit]") ? null : active;
+  return active === settledField || active.closest("[data-holds-no-edit]") ? null : active;
 }
+
+let settledField: HTMLElement | null = null;
+
+function settleUntilTouched(field: HTMLElement): void {
+  settledField = field;
+  const touched = () => void (settledField = null);
+  for (const type of ["input", "keydown", "wheel", "blur"])
+    field.addEventListener(type, touched, { once: true, passive: true });
+}
+
+const hostHasFocus = () => window.parent !== window && !document.hasFocus();
 
 function focusKeeper(field: HTMLElement): () => void {
   const text = "selectionStart" in field ? (field as HTMLInputElement) : null;
   const [start, end] = [text?.selectionStart ?? null, text?.selectionEnd ?? null];
   return () => {
     const { activeElement, body } = document;
-    if (activeElement !== null && activeElement !== body) return;
+    if ((activeElement !== null && activeElement !== body) || hostHasFocus()) return;
     field.focus({ preventScroll: true });
     if (start !== null) text?.setSelectionRange(start, end);
+    settleUntilTouched(field);
   };
 }
 
