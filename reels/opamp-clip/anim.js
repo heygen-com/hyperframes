@@ -34,11 +34,11 @@
     wire([[360, 715], [360, 728]], LINE, W, 1); wire([[360, 790], [360, 806]], LINE, W, 1);
     ctx.save(); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(440, 690); ctx.lineTo(440, 800); ctx.lineTo(600, 745); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
     txt("−", 465, 715, 44, INK, 1, { ...U, noRec: true }); txt("+", 465, 775, 44, INK, 1, { ...U, noRec: true });
-    zig(450, 670, 570, 670, 18, 6, RED, 14 + 10 * (0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2)));
+    zig(450, 670, 570, 670, 12, 6, RED, 14 + 10 * (0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2)));
     zig(360, 728, 360, 790, 16, 5, PURPLE, 10);
     [[50, 806], [34, 816], [18, 826]].forEach(([w, y]) => wire([[360 - w / 2, y], [360 + w / 2, y]], LINE, 6, 1)); V.dot(360, 715, 10, LINE, 1); V.dot(660, 745, 10, LINE, 1);
-    txt("out", 850, 745, 48, INK, 1, U); txt("in", 105, 775, 48, INK, 1, U);
-    txt("Rf = " + Rf.toFixed(1) + " kΩ", 560, 628, 48, RED, 1, U); txt("Rg = 1 kΩ", 235, 650, 46, PURPLE, 1, U);
+    txt("out", 872, 745, 48, INK, 1, U); txt("in", 105, 775, 48, INK, 1, U);
+    txt("Rf = " + Rf.toFixed(1) + " kΩ", 560, 611, 46, RED, 1, U); txt("Rg = 1 kΩ", 205, 650, 46, PURPLE, 1, U);
   }
   function plot(t, g) {
     const t0 = SCR * t, c = col(g);
@@ -52,7 +52,7 @@
     V.glow([[80, 972], [130, 972]], BLUE, 10, 1, 8, null); txt("input 2 V peak", 145, 972, 46, INK, 1, { ...U, align: "left" });
     V.glow([[560, 972], [610, 972]], RED, 10, 1, 8, null); txt("output", 625, 972, 46, INK, 1, { ...U, align: "left" });
     const w = (PX1 - PX0) / WIN; V.glow([[PX0, 1405], [PX0 + w, 1405]], INK, 7, 1, 0, null); V.glow([[PX0, 1393], [PX0, 1417]], INK, 5, 1, 0, null); V.glow([[PX0 + w, 1393], [PX0 + w, 1417]], INK, 5, 1, 0, null);
-    txt("2 periods (2 ms)", PX0 + w + 24, 1405, 46, INK, 1, { ...U, align: "left" });
+    txt("1 period (1 ms)", PX0 + w + 24, 1405, 46, INK, 1, { ...U, align: "left" });
   }
   const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
   const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));

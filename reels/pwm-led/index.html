@@ -78,7 +78,7 @@ function CV(opt) {
     ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
     ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
     if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
-    ctx.fillText(s, x, y);
+    if (!window.__NOTEXT) ctx.fillText(s, x, y);
     const w = ctx.measureText(s).width; ctx.restore();
     const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
     if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1), a);
@@ -204,13 +204,13 @@ function CV(opt) {
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 750, 30, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); ctx.restore();
     txt("+", 130, 738, 40, INK, 1, { ...U, noRec: true }); txt("−", 130, 766, 40, INK, 1, { ...U, noRec: true });
     ctx.save(); ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.strokeStyle = on ? BLUE : "rgba(20,33,61,.55)"; ctx.shadowColor = on ? BLUE : "transparent"; ctx.shadowBlur = on ? 14 : 0;
-    ctx.beginPath(); ctx.moveTo(255, CY0); ctx.lineTo(on ? 345 : 335, on ? CY0 : CY0 - 38); ctx.stroke(); ctx.restore(); V.dot(255, CY0, 9, LINE, 1); V.dot(345, CY0, 9, LINE, 1);
+    ctx.beginPath(); ctx.moveTo(255, CY0); ctx.lineTo(on ? 345 : 335, on ? CY0 : CY0 - 30); ctx.stroke(); ctx.restore(); V.dot(255, CY0, 9, LINE, 1); V.dot(345, CY0, 9, LINE, 1);
     const z = [[470, CY0]]; for (let i = 0; i < 6; i++) z.push([470 + 180 * (i + 0.5) / 6, CY0 + (i % 2 ? 20 : -20)]); z.push([650, CY0]); V.glow(z, PURPLE, 9, 1, 12, null);
     // LED: triangle pointing down + bar; light halo grows with the AVERAGE (D)
     ctx.save(); const g = ctx.createRadialGradient(850, 750, 0, 850, 750, 105); g.addColorStop(0, "rgba(255,190,40," + (0.9 * D) + ")"); g.addColorStop(1, "rgba(255,190,40,0)"); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(850, 750, 105, 0, 2 * Math.PI); ctx.fill(); ctx.restore();
     ctx.save(); ctx.fillStyle = "rgba(255," + Math.round(255 - 70 * D) + "," + Math.round(255 - 215 * D) + ",1)"; ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(850, 800); ctx.lineTo(820, 735); ctx.lineTo(880, 735); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.moveTo(815, 800); ctx.lineTo(885, 800); ctx.stroke(); ctx.restore();
     wire([[850, 700], [850, 735]], LINE, W, 1);
-    txt("S", 300, 634, 48, INK, 1, U); txt("R", 560, 634, 48, PURPLE, 1, U); txt("LED", 785, 760, 46, INK, 1, { ...U, align: "right" }); txt("5 V", 130, 634, 48, INK, 1, U);
+    txt("S", 300, 624, 48, INK, 1, U); txt("R", 560, 622, 48, PURPLE, 1, U); txt("LED", 780, 752, 46, INK, 1, { ...U, align: "right" }); txt("5 V", 130, 624, 48, INK, 1, U);
   }
   function plot(t, D) {
     const t0 = SCR * t, c = col(D), lvl = D * VIN;
@@ -246,7 +246,7 @@ function CV(opt) {
     hook(t); circuit(t, vsw(tcur, D) > 0, D);
     if (sa > 0.003) txt("duty D = " + Math.round(D * 100) + " %   average " + (D * VIN).toFixed(1) + " V", 540, 554, 52, col(D), sa, U);
     knob(t, D, sa);
-    if (aa > 0.003) { txt("Only 5 V or 0 V. Never between.", 540, 554, 52, RED, aa, U); txt("The eye sees the average: D × 5 V", 540, 855, 50, INK, aa, U); }
+    if (aa > 0.003) { txt("Only the average counts.", 540, 554, 52, RED, aa, U); txt("average = D × 5 V", 540, 855, 50, INK, aa, U); }
     plot(t, D); sweepGlass(t);
   });
 })();

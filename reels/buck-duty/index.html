@@ -72,16 +72,16 @@ function CV(opt) {
   const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
   cvs.width = Math.round(1080 * DPR); cvs.height = Math.round(1920 * DPR);
   const TB = []; window.__TB = TB;
-  function rec(s, x, y, w, h) { TB.push({ s, x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 }); }
+  function rec(s, x, y, w, h, a) { TB.push({ s, a: a === undefined ? 1 : a, x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 }); }
   function txt(s, x, y, size, color, a = 1, o = {}) {
     if (a <= 0.002) return 0;
     ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
     ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
     if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
-    ctx.fillText(s, x, y);
+    if (!window.__NOTEXT) ctx.fillText(s, x, y);
     const w = ctx.measureText(s).width; ctx.restore();
     const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
-    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1));
+    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1), a);
     return w;
   }
   function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
@@ -209,7 +209,7 @@ function CV(opt) {
     txt("+", 130, 738, 40, INK, 1, { ...U, noRec: true }); txt("−", 130, 766, 40, INK, 1, { ...U, noRec: true });
     // switch: closed (flat blade) while the pulse is high
     ctx.save(); ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.strokeStyle = on ? BLUE : "rgba(20,33,61,.55)"; ctx.shadowColor = on ? BLUE : "transparent"; ctx.shadowBlur = on ? 14 : 0;
-    ctx.beginPath(); ctx.moveTo(255, CY0); ctx.lineTo(on ? 345 : 335, on ? CY0 : CY0 - 38); ctx.stroke(); ctx.restore(); V.dot(255, CY0, 9, LINE, 1); V.dot(345, CY0, 9, LINE, 1);
+    ctx.beginPath(); ctx.moveTo(255, CY0); ctx.lineTo(on ? 345 : 335, on ? CY0 : CY0 - 30); ctx.stroke(); ctx.restore(); V.dot(255, CY0, 9, LINE, 1); V.dot(345, CY0, 9, LINE, 1);
     // inductor: four bumps
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.lineCap = "round"; ctx.beginPath(); for (let i = 0; i < 4; i++) ctx.arc(530 + 45 * (i + 0.5), CY0, 22.5, Math.PI, 2 * Math.PI); ctx.stroke(); ctx.restore();
     // diode (cathode up): triangle pointing up + bar
@@ -217,8 +217,8 @@ function CV(opt) {
     // capacitor and load
     V.glow([[748, 728], [792, 728]], BLUE, 9, 1, 12, null); V.glow([[748, 762], [792, 762]], BLUE, 9, 1, 12, null);
     const z = [[940, 726]]; for (let i = 0; i < 6; i++) z.push([940 + (i % 2 ? 20 : -20), 726 + 38 * (i + 0.5) / 6]); z.push([940, 764]); V.glow(z, RED, 9, 1, 14, null);
-    txt("S", 300, 634, 48, INK, 1, U); txt("L", 620, 634, 48, INK, 1, U); txt("D", 425, 755, 48, INK, 1, U); txt("C", 725, 745, 48, BLUE, 1, U); txt("R", 905, 745, 48, RED, 1, { ...U, align: "right" });
-    txt("12 V", 130, 634, 48, INK, 1, U);
+    txt("S", 300, 624, 48, INK, 1, U); txt("L", 620, 624, 48, INK, 1, U); txt("D", 395, 752, 48, INK, 1, U); txt("C", 695, 745, 48, BLUE, 1, U); txt("R", 880, 745, 48, RED, 1, { ...U, align: "right" });
+    txt("12 V", 130, 624, 48, INK, 1, U);
   }
   function plot(t, D) {
     const t0 = SCR * t, c = col(D), lvl = D * VIN;

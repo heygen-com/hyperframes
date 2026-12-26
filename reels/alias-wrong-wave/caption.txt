@@ -1,5 +1,5 @@
 Same sine. Fewer samples. Wrong wave. 〰️
-A 1 kHz sine, sampled at a rate that drops from 12 kHz to 1.2 kHz. The purple dots are the samples, the red curve is the only sine that passes through them.
+A 1 kHz sine, sampled at a rate that drops from 12 kHz to 1.2 kHz. The purple dots are the samples, the red curve is the lowest-frequency sine (below fs/2) that passes through them.
 
 • fs = 12 kHz → the red curve sits on the blue one.
 • fs < 2 kHz (2 × 1 kHz) → it no longer does.

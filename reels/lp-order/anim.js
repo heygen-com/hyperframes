@@ -31,13 +31,13 @@
     ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = c; ctx.lineWidth = 5 + 3 * hot; ctx.shadowColor = c; ctx.shadowBlur = 12 + 18 * hot; rrect(cx - w / 2, cy - h / 2, w, h, 22); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke(); ctx.restore();
     txt(s, cx, cy + 2, 46, c, a, U);
   }
-  function blocks(t, p, S) {
-    const hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), c = col(p);
-    const arr = (x0, x1, y = 705) => { V.glow([[x0, y], [x1, y]], LINE, 6, 1, 0, null); V.glow([[x1 - 12, y - 10], [x1, y], [x1 - 12, y + 10]], LINE, 6, 1, 0, null); };
-    txt("in", 95, 705, 48, INK, 1, U); txt("out", 970, 705, 48, INK, 1, { ...U, align: "right" });
-    arr(135, 190);
-    for (let i = 0; i < 4; i++) { const a = i + 1 <= S.lo ? 1 : i + 1 === S.lo + 1 ? S.f : 0; const cx = 270 + 160 * i; if (a > 0.003) { box(cx, 705, 130, 96, "LP", c, a, hot); if (i < 3) V.glow([[cx + 65, 705], [cx + 95, 705]], LINE, 5, a * 0.9, 0, null); } }
-    const last = S.f > 0.5 ? S.lo : S.lo - 1; arr(270 + 160 * (S.n - 1) + 70, 270 + 160 * (S.n - 1) + 125);
+  function blocks(t, p, S) {                                                                    // ONE Butterworth block of order n (not n separate LP stages)
+    const hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), c = col(p), n = S.f > 0.5 ? S.lo + 1 : S.lo, cy = 692;
+    const arr = (x0, x1, y = cy) => { V.glow([[x0, y], [x1, y]], LINE, 6, 1, 0, null); V.glow([[x1 - 12, y - 10], [x1, y], [x1 - 12, y + 10]], LINE, 6, 1, 0, null); };
+    txt("in", 82, cy, 48, INK, 1, U); txt("out", 1008, cy, 48, INK, 1, { ...U, align: "right" });
+    arr(140, 205); arr(835, 895);
+    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = c; ctx.lineWidth = 5 + 3 * hot; ctx.shadowColor = c; ctx.shadowBlur = 12 + 18 * hot; rrect(205, cy - 82, 630, 164, 22); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke(); ctx.restore();
+    txt("Butterworth LP", 520, cy - 33, 46, c, 1, U); txt("order " + n + " · −" + 20 * n + " dB/dec", 520, cy + 33, 44, INK, 1, U);
   }
   function plot(t, p, S) {
     const c = col(p), t0 = SCR * t;

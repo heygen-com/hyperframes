@@ -39,12 +39,12 @@
       V.glow(outCurve(w, tc), c, 13, 1, 18, null);                                               // traced so far
       const yy = Math.max(0, yC(w, Math.min(tc, T1))); V.dot(X(Math.min(tc, T1)), Y(yy), 20, "#fff", 1, 10); V.dot(X(Math.min(tc, T1)), Y(yy), 14, RED, 1, 14);
       // kernel bracket under the axis
-      const kx0 = X(tc - w), kx1 = X(tc); V.glow([[kx0, 1352], [kx1, 1352]], PURPLE, 12, 1, 10, null); V.glow([[kx0, 1340], [kx0, 1364]], PURPLE, 6, 1, 0, null); V.glow([[kx1, 1340], [kx1, 1364]], PURPLE, 6, 1, 0, null);
+      const k0 = X(tc - w), k1 = X(tc), kx0 = Math.max(k0, X(T0)), kx1 = Math.min(k1, X(T1));                    // the bar stays inside the axis (-0.5 .. 4.5)
+      if (kx1 > kx0 + 1) { V.glow([[kx0, 1352], [kx1, 1352]], PURPLE, 12, 1, 10, null); if (k0 >= X(T0)) V.glow([[k0, 1340], [k0, 1364]], PURPLE, 6, 1, 0, null); if (k1 <= X(T1)) V.glow([[k1, 1340], [k1, 1364]], PURPLE, 6, 1, 0, null); }
     });
     V.glow([[80, 972], [130, 972]], BLUE, 8, 0.7, 0, null); txt("pulse", 145, 972, 46, INK, 1, { ...U, align: "left" });
-    V.glow([[300, 972], [350, 972]], c, 12, 1, 8, null); txt("output", 365, 972, 46, INK, 1, { ...U, align: "left" });
-    V.glow([[540, 972], [590, 972]], PURPLE, 12, 1, 0, null); txt("kernel", 605, 972, 46, INK, 1, { ...U, align: "left" });
-    txt("width " + (1 + w).toFixed(1), 975, 972, 46, c, 1, { ...U, align: "right" });
+    V.glow([[292, 972], [342, 972]], PURPLE, 12, 1, 0, null); txt("kernel", 357, 972, 46, INK, 1, { ...U, align: "left" });
+    V.glow([[535, 972], [585, 972]], c, 12, 1, 8, null); txt("output width " + (1 + w).toFixed(1), 600, 972, 46, c, 1, { ...U, align: "left" });
   }
   const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));
   const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));

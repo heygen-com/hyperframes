@@ -24,26 +24,28 @@
     const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L, nx = -uy, ny = ux, pts = [[x0, y0], [x0 + dx * 0.15, y0 + dy * 0.15]];
     for (let i = 0; i < n; i++) { const f = 0.15 + 0.7 * (i + 0.5) / n, s = i % 2 ? amp : -amp; pts.push([x0 + dx * f + nx * s, y0 + dy * f + ny * s]); } pts.push([x0 + dx * 0.85, y0 + dy * 0.85], [x1, y1]); V.glow(pts, c, w, 1, glow, null);
   }
-  function bridge(t, x, p) {
-    const c = col(p), hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), TOP = [540, 656], BOT = [540, 784], LFT = [310, 720], RGT = [770, 720];
-    zig(TOP[0], TOP[1], LFT[0], LFT[1], 9, 3, LINE, 6, 0); zig(LFT[0], LFT[1], BOT[0], BOT[1], 9, 3, LINE, 6, 0); zig(TOP[0], TOP[1], RGT[0], RGT[1], 9, 3, LINE, 6, 0);
-    zig(RGT[0], RGT[1], BOT[0], BOT[1], 11, 3, c, 9, 10 + 14 * hot);
-    [TOP, BOT, LFT, RGT].forEach(([px, py]) => V.dot(px, py, 10, LINE, 1));
-    txt("R", 395, 672, 46, INK, 1, { ...U, align: "right" }); txt("R", 395, 766, 46, INK, 1, { ...U, align: "right" }); txt("R", 685, 672, 46, INK, 1, { ...U, align: "left" }); txt("Rg", 738, 774, 46, c, 1, { ...U, align: "left" });
-    txt("5 V", 495, 642, 46, INK, 1, { ...U, align: "right" }); txt("A", 262, 720, 46, INK, 1, U); txt("B", 822, 720, 46, INK, 1, U);
-    txt("0 V", 495, 798, 46, INK, 1, { ...U, align: "right" });
+  function bridge(t, x, p) {                                                                     // two dividers side by side: A = 5 V * R / 2R = 2.5 V, B = 5 V * Rg / (R + Rg); output = B - A
+    const c = col(p), hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), Y0 = 630, YM = 718, Y1 = 806, XL = 300, XR = 700;
+    V.glow([[180, Y0], [760, Y0]], LINE, 6, 1, 0, null); V.glow([[180, Y1], [760, Y1]], LINE, 6, 1, 0, null);
+    zig(XL, Y0, XL, YM, 16, 3, LINE, 6, 0); zig(XL, YM, XL, Y1, 16, 3, LINE, 6, 0); zig(XR, Y0, XR, YM, 16, 3, LINE, 6, 0); zig(XR, YM, XR, Y1, 18, 3, c, 9, 10 + 14 * hot);
+    V.glow([[415, YM], [595, YM]], "rgba(20,33,61,.45)", 4, 1, 0, [14, 10]);
+    [[XL, Y0], [XR, Y0], [XL, Y1], [XR, Y1], [XL, YM], [XR, YM]].forEach(([px, py]) => V.dot(px, py, 10, LINE, 1));
+    txt("5 V", 110, Y0, 46, INK, 1, U); txt("0 V", 110, Y1, 46, INK, 1, U);
+    txt("R", 250, 674, 46, INK, 1, { ...U, align: "right" }); txt("R", 250, 762, 46, INK, 1, { ...U, align: "right" });
+    txt("R", 752, 674, 46, INK, 1, { ...U, align: "left" }); txt("Rg", 752, 762, 46, c, 1, { ...U, align: "left" });
+    txt("A", 368, YM, 46, INK, 1, U); txt("B", 640, YM, 46, INK, 1, U);
   }
   function meters(t, x, p, aa) {
     const c = col(p), v = vb(x), vo = vout(x) * 1000;
     // meter 1: node B on 0..5 V
     txt("gauge node B", 80, 990, 46, INK, 1, { ...U, align: "left" }); txt(v.toFixed(4) + " V", 975, 990, 46, c, 1, { ...U, align: "right" });
     ctx.save(); ctx.fillStyle = "rgba(20,33,61,.10)"; rrect(MX0, 1030, MX1 - MX0, 56, 14); ctx.fill(); ctx.restore();
-    const x1 = MX0 + (MX1 - MX0) * v / 5; ctx.save(); ctx.fillStyle = "rgba(0,136,255,.28)"; rrect(MX0, 1030, x1 - MX0, 56, 14); ctx.fill(); ctx.restore(); V.glow([[x1, 1018], [x1, 1098]], c, 8, 1, 10, null);
+    const x1 = MX0 + (MX1 - MX0) * v / 5; ctx.save(); ctx.fillStyle = "rgba(0,136,255,.28)"; rrect(MX0, 1030, x1 - MX0, 56, 14); ctx.fill(); ctx.restore(); V.glow([[x1, 1024], [x1, 1092]], c, 8, 1, 10, null);
     txt("0", MX0, 1126, 46, INK, 1, U); txt("5 V", MX1 - 20, 1126, 46, INK, 1, { ...U, align: "right" });
     // meter 2: bridge output on -5..+5 mV
-    txt("bridge output A–B", 80, 1220, 46, INK, 1, { ...U, align: "left" }); txt((vo >= 10 ? vo.toFixed(1) : vo.toFixed(2)) + " mV", 975, 1220, 46, c, 1, { ...U, align: "right" });
+    txt("bridge output B − A", 80, 1220, 46, INK, 1, { ...U, align: "left" }); txt((vo >= 10 ? vo.toFixed(1) : vo.toFixed(2)) + " mV", 975, 1220, 46, c, 1, { ...U, align: "right" });
     ctx.save(); ctx.fillStyle = "rgba(20,33,61,.10)"; rrect(MX0, 1260, MX1 - MX0, 56, 14); ctx.fill(); ctx.restore();
-    const mid = (MX0 + MX1) / 2, x2 = mid + (MX1 - MX0) / 2 * vo / 5; ctx.save(); ctx.fillStyle = "rgba(255,0,68,.28)"; rrect(Math.min(mid, x2), 1260, Math.abs(x2 - mid) + 1, 56, 14); ctx.fill(); ctx.restore(); V.glow([[x2, 1248], [x2, 1328]], c, 8, 1, 10, null); V.glow([[mid, 1250], [mid, 1326]], "rgba(20,33,61,.5)", 4, 1, 0, null);
+    const mid = (MX0 + MX1) / 2, x2 = mid + (MX1 - MX0) / 2 * vo / 5; ctx.save(); ctx.fillStyle = "rgba(255,0,68,.28)"; rrect(Math.min(mid, x2), 1260, Math.abs(x2 - mid) + 1, 56, 14); ctx.fill(); ctx.restore(); V.glow([[x2, 1254], [x2, 1322]], c, 8, 1, 10, null); V.glow([[mid, 1250], [mid, 1326]], "rgba(20,33,61,.5)", 4, 1, 0, null);
     txt("−5 mV", MX0 + 50, 1366, 46, INK, 1, U); txt("0", mid, 1366, 46, INK, 1, U); txt("+5 mV", MX1 - 50, 1366, 46, INK, 1, U);
   }
   const SA = (t) => (t < 7.9 ? 1 : t < T.rule1 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.rule1 + 0.1, T.rule1 + 0.25));

@@ -45,19 +45,19 @@
     ctx.restore();
   }
   // ---- circuit (card A, y 520-860)
-  const CY0 = 696, CY1 = 770;
+  const CY0 = 696, CY1 = 790;
   const wire = (pts, col, w, a) => V.glow(pts, col, w, a, 0);
   function circuit(t, hot) {
     const W = 6;
-    wire([[130, 701], [130, CY0], [260, CY0]], LINE, W, 1); wire([[400, CY0], [480, CY0]], LINE, W, 1); wire([[660, CY0], [900, CY0], [900, 716]], LINE, W, 1);
-    wire([[900, 748], [900, CY1], [130, CY1], [130, 765]], LINE, W, 1);
-    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 733, 32, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
-    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(115, 743); ctx.lineTo(130, 743); ctx.lineTo(130, 723); ctx.lineTo(145, 723); ctx.stroke(); ctx.restore();
+    wire([[130, 711], [130, CY0], [260, CY0]], LINE, W, 1); wire([[400, CY0], [480, CY0]], LINE, W, 1); wire([[660, CY0], [900, CY0], [900, 716]], LINE, W, 1);
+    wire([[900, 748], [900, CY1], [130, CY1], [130, 775]], LINE, W, 1);
+    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(130, 743, 32, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(115, 753); ctx.lineTo(130, 753); ctx.lineTo(130, 733); ctx.lineTo(145, 733); ctx.stroke(); ctx.restore();
     const zz = [[260, CY0]]; for (let i = 0; i < 6; i++) zz.push([260 + 140 * (i + 0.5) / 6, CY0 + (i % 2 ? 22 : -22)]); zz.push([400, CY0]);
     V.glow(zz, RED, 9, 1, 18 + 16 * hot, null);
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = W; ctx.lineCap = "round"; ctx.beginPath(); for (let i = 0; i < 4; i++) ctx.arc(480 + 45 * (i + 0.5), CY0, 22.5, Math.PI, 2 * Math.PI); ctx.stroke(); ctx.restore();
     V.glow([[865, 716], [935, 716]], BLUE, 9, 1, 12, null); V.glow([[865, 748], [935, 748]], BLUE, 9, 1, 12, null);
-    txt("R", 330, 646, 52, RED, 1, U); txt("L = 10 mH", 570, 646, 48, INK, 1, U); txt("C = 1 μF", 735, 735, 48, BLUE, 1, U);
+    txt("R", 330, 624, 52, RED, 1, U); txt("L = 10 mH", 570, 625, 48, INK, 1, U); txt("C = 1 μF", 725, 743, 48, BLUE, 1, U);
   }
   // ---- plot frame (card B, y 880-1440)
   function frame(t) {
@@ -105,11 +105,11 @@
   function rule(t, a) {
     if (a <= 0.003) return;
     txt("Rings only if R < 200 Ω", 540, 562, 64, RED, a, U);
-    const y = 832, s = 56, lead = "200 Ω  =  2", w1 = tw(lead, s, U), wr = tw("L/C", s, U), W = w1 + 8 + 38 + wr + 10, x0 = 540 - W / 2;
-    txt(lead, x0, y, s, INK, a, { ...U, align: "left" });
+    const y = 842, s = 56, lead = "200 Ω  =  2", w1 = tw(lead, s, U), wr = tw("L/C", s, U), W = w1 + 8 + 38 + wr + 10, x0 = 540 - W / 2;
+    txt(lead, x0, y, s, INK, a, { ...U, align: "left", nc: true });
     const rx = x0 + w1 + 6;
     ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(rx, y + 6); ctx.lineTo(rx + 10, y + 24); ctx.lineTo(rx + 26, y - 36); ctx.lineTo(rx + 34 + wr + 10, y - 36); ctx.stroke(); ctx.restore();
-    txt("L/C", rx + 34, y + 2, s, INK, a, { ...U, align: "left" });
+    txt("L/C", rx + 34, y + 2, s, INK, a, { ...U, align: "left", nc: true });
   }
   function sweep(t) {
     const per = DUR / Math.round(DUR / 1.75), x = -300 + 1700 * ((t % per) / per);

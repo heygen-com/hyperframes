@@ -6,7 +6,7 @@ Vout = D × Vin
 • D = 50% → 6 V
 • D = 90% → 10.8 V
 
-The pulses at the switch node get wider, and the L–C filter hands you their average. (Checked with a full switched-circuit simulation in continuous conduction: output within 0.1% of D × Vin, ripple 8–21 mV.)
+The pulses at the switch node get wider, and the L–C filter hands you their average. (Checked with a full switched-circuit simulation in continuous conduction: output within 0.1% of D × Vin, ripple 5.4 / 15.0 / 5.4 mV p-p at D = 10 / 50 / 90 %, = Vin·D(1−D)/(8LC·f²).)
 
 Send this to the friend who thinks you need a resistor divider to get 6 V from 12 V. 📲
 

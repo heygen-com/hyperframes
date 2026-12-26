@@ -45,13 +45,13 @@
   const CY0 = 690, CY1 = 800, S1 = [400, 690], S2 = [620, 745];
   const wire = (pts, col, w, a) => V.glow(pts, col, w, a, 0);
   function partR(cx, cy, ang) {
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); ctx.fillStyle = "rgba(255,255,255,.97)"; rrect(-55, -34, 110, 68, 18); ctx.fill();
-    const z = [[-50, 0]]; for (let i = 0; i < 6; i++) z.push([-42 + 84 * (i + 0.5) / 6, i % 2 ? 22 : -22]); z.push([50, 0]);
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); ctx.fillStyle = "rgba(255,255,255,.97)"; rrect(-50, -26, 100, 52, 16); ctx.fill();
+    const z = [[-50, 0]]; for (let i = 0; i < 6; i++) z.push([-42 + 84 * (i + 0.5) / 6, i % 2 ? 19 : -19]); z.push([50, 0]);
     ctx.restore(); ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); V.glow(z, RED, 9, 1, 18, null); ctx.restore();
   }
   function partC(cx, cy, ang) {
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); ctx.fillStyle = "rgba(255,255,255,.97)"; rrect(-55, -34, 110, 68, 18); ctx.fill();
-    V.glow([[-55, 0], [-16, 0]], LINE, 6, 1, 0, null); V.glow([[16, 0], [55, 0]], LINE, 6, 1, 0, null); V.glow([[-16, -30], [-16, 30]], BLUE, 9, 1, 12, null); V.glow([[16, -30], [16, 30]], BLUE, 9, 1, 12, null); ctx.restore();
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); ctx.fillStyle = "rgba(255,255,255,.97)"; rrect(-50, -26, 100, 52, 16); ctx.fill();
+    V.glow([[-50, 0], [-14, 0]], LINE, 6, 1, 0, null); V.glow([[14, 0], [50, 0]], LINE, 6, 1, 0, null); V.glow([[-14, -22], [-14, 22]], BLUE, 9, 1, 10, null); V.glow([[14, -22], [14, 22]], BLUE, 9, 1, 10, null); ctx.restore();
   }
   function circuit(t, m) {
     const W = 6;
@@ -61,11 +61,11 @@
     ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.beginPath(); ctx.moveTo(114, 757); ctx.lineTo(130, 757); ctx.lineTo(130, 733); ctx.lineTo(146, 733); ctx.lineTo(146, 733); ctx.stroke(); ctx.restore();
     txt("out", 945, 634, 46, INK, 1, U);
     // R: slot 1 -> slot 2, C: slot 2 -> slot 1 (R passes above, C below, so they never collide)
-    const lerp = (a, b, f) => a + (b - a) * f, arc = 70 * Math.sin(Math.PI * m);
+    const lerp = (a, b, f) => a + (b - a) * f, arc = 66 * Math.sin(Math.PI * m);
     partR(lerp(S1[0], S2[0], m), lerp(S1[1], S2[1], m) - arc, (Math.PI / 2) * m);
     partC(lerp(S2[0], S1[0], m), lerp(S2[1], S1[1], m) + arc, (Math.PI / 2) * (1 - m));
     const f1 = m < 0.5 ? 1 - seg(m, 0, 0.03) : seg(m, 0.97, 1), first = m < 0.5;     // labels gone before the parts leave their slots, back after they land (never crossed by a moving part)                          // the labels stay at the two slots and swap text when the parts pass each other
-    txt(first ? "R = 10 kΩ" : "C = 33 nF", 400, 634, 46, first ? RED : BLUE, f1, U);
+    txt(first ? "R = 10 kΩ" : "C = 33 nF", 400, 618, 46, first ? RED : BLUE, f1, U);
     txt(first ? "C = 33 nF" : "R = 10 kΩ", 690, 745, 46, first ? BLUE : RED, f1, { ...U, align: "left" });
   }
   function plot(t, m, ans) {
@@ -87,9 +87,9 @@
     // scale bar + legend
     V.glow([[PX0, 1395], [PX0 + (PX1 - PX0) / WIN, 1395]], INK, 7, 1, 0, null); V.glow([[PX0, 1383], [PX0, 1407]], INK, 5, 1, 0, null); V.glow([[PX0 + (PX1 - PX0) / WIN, 1383], [PX0 + (PX1 - PX0) / WIN, 1407]], INK, 5, 1, 0, null);
     txt("1 ms", PX0 + 245, 1395, 48, INK, 1, { ...U, align: "left" });
-    const la = t < T.rule1 ? 1 : 1, fin = seg(t, 8.0, 8.3) * (1 - seg(t, T.ret0, T.ret0 + 0.3));
+    const la = t < T.rule1 ? 1 : 1, fin = seg(t, 8.0, 8.15) * (1 - seg(t, T.ret0, T.ret0 + 0.1));   // legend swap: "output" out 7.9-8.0 s, then low-pass/high-pass in 8.0-8.15 s; back: out 10.0-10.1, "output" in 10.1-10.25
     ctx.save(); ctx.setLineDash([14, 10]); V.glow([[70, 962], [120, 962]], "rgba(20,33,61,.55)", 5, 1, 0, [14, 10]); ctx.restore(); txt("input", 135, 962, 46, INK, 1, { ...U, align: "left" });
-    const oa = 1 - fin; if (oa > 0.003) { V.glow([[300, 962], [350, 962]], colM(m), 10, oa, 8, null); txt("output", 365, 962, 46, INK, oa, { ...U, align: "left" }); }
+    const oa = t < T.ret0 ? 1 - seg(t, 7.9, 8.0) : seg(t, T.ret0 + 0.1, T.ret0 + 0.25); if (oa > 0.003) { V.glow([[300, 962], [350, 962]], colM(m), 10, oa, 8, null); txt("output", 365, 962, 46, INK, oa, { ...U, align: "left" }); }
     if (fin > 0.003) { V.glow([[300, 962], [350, 962]], BLUE, 10, fin, 8, null); txt("low-pass", 365, 962, 46, INK, fin, { ...U, align: "left" }); V.glow([[600, 962], [650, 962]], RED, 10, fin, 8, null); txt("high-pass", 665, 962, 46, INK, fin, { ...U, align: "left" }); }
   }
   // ---- card A rows
@@ -97,7 +97,7 @@
   const AA = (t) => seg(t, T.ans, T.ans + 0.15) * (1 - seg(t, T.rule1, T.rule1 + 0.1));
   function knob(t, p, a) {
     if (a <= 0.003) return;
-    const col = colM(mOf(p)), kx = 140 + 800 * p, ky = 855;
+    const col = colM(mOf(p)), kx = 140 + 800 * p, ky = 872;
     ctx.save(); ctx.globalAlpha = a; ctx.lineCap = "round"; ctx.lineWidth = 12; ctx.strokeStyle = "rgba(20,33,61,.18)"; ctx.beginPath(); ctx.moveTo(140, ky); ctx.lineTo(940, ky); ctx.stroke(); ctx.restore();
     V.glow([[140, ky], [kx, ky]], col, 12, a, 10, null); V.dot(kx, ky, 30, "#fff", a, 10); V.dot(kx, ky, 21, col, a, 12);
   }
@@ -111,7 +111,7 @@
     hook(t); circuit(t, m);
     if (sa > 0.003) txt("500 Hz square wave in", 540, 554, 56, INK, sa, U);
     knob(t, p, sa);
-    if (aa > 0.003) { txt("τ = RC = 0.33 ms, both ways", 540, 554, 54, RED, aa, U); txt("Swap = low-pass ↔ high-pass", 540, 855, 52, INK, aa, U); }
+    if (aa > 0.003) { txt("τ = RC = 0.33 ms, both ways", 540, 554, 54, RED, aa, U); txt("Swap = low-pass ↔ high-pass", 540, 872, 52, INK, aa, U); }
     plot(t, m, 0); sweepGlass(t);
   });
 })();

@@ -25,16 +25,16 @@
     ctx.restore();
   }
   function car(t, p) {
-    const z = zOf(p), c = col(p), s = TS * ((t % 2.4) / 2.4), off = -22 * yS(z, s), TOPY = 668 + off, BOTY = 800;
+    const z = zOf(p), c = col(p), s = TS * ((t % 2.4) / 2.4), off = -22 * yS(z, s), TOPY = 645 + off, BOTY = 800;
     // road with a step bump (right)
     V.glow([[110, BOTY + 14], [430, BOTY + 14], [430, BOTY - 20], [940, BOTY - 20]], LINE, 7, 1, 0, null);
     const by = BOTY - 20;
-    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = INK; ctx.lineWidth = 6; rrect(380, TOPY, 360, 62, 20); ctx.fill(); ctx.stroke(); ctx.restore(); txt("body", 560, TOPY + 33, 46, INK, 1, U);
-    const sp = [[500, TOPY + 62]]; for (let i = 0; i < 6; i++) sp.push([500 + (i % 2 ? 20 : -20), TOPY + 62 + (by - 14 - TOPY - 62) * (i + 0.5) / 6]); sp.push([500, by - 14]); V.glow(sp, PURPLE, 8, 1, 10, null);
-    V.glow([[640, TOPY + 62], [640, TOPY + 62 + (by - TOPY - 62) * 0.45]], c, 9, 1, 12, null); V.glow([[615, TOPY + 62 + (by - TOPY - 62) * 0.45], [665, TOPY + 62 + (by - TOPY - 62) * 0.45]], c, 9, 1, 12, null);
-    ctx.save(); ctx.strokeStyle = c; ctx.lineWidth = 8; ctx.shadowColor = c; ctx.shadowBlur = 10; rrect(618, TOPY + 62 + (by - TOPY - 62) * 0.55, 44, by - 14 - (TOPY + 62 + (by - TOPY - 62) * 0.55), 6); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = INK; ctx.lineWidth = 6; rrect(380, TOPY, 360, 46, 20); ctx.fill(); ctx.stroke(); ctx.restore(); txt("body", 770, TOPY + 23, 46, INK, 1, { ...U, align: "left" });
+    const sp = [[500, TOPY + 46]]; for (let i = 0; i < 6; i++) sp.push([500 + (i % 2 ? 20 : -20), TOPY + 46 + (by - 14 - TOPY - 62) * (i + 0.5) / 6]); sp.push([500, by - 14]); V.glow(sp, PURPLE, 8, 1, 10, null);
+    V.glow([[640, TOPY + 46], [640, TOPY + 46 + (by - TOPY - 46) * 0.45]], c, 9, 1, 12, null); V.glow([[615, TOPY + 46 + (by - TOPY - 46) * 0.45], [665, TOPY + 46 + (by - TOPY - 46) * 0.45]], c, 9, 1, 12, null);
+    ctx.save(); ctx.strokeStyle = c; ctx.lineWidth = 8; ctx.shadowColor = c; ctx.shadowBlur = 10; rrect(618, TOPY + 46 + (by - TOPY - 46) * 0.55, 44, by - 14 - (TOPY + 46 + (by - TOPY - 46) * 0.55), 6); ctx.stroke(); ctx.restore();
     V.glow([[640, by - 14], [640, by]], c, 9, 1, 12, null);
-    txt("k", 440, 730, 46, PURPLE, 1, U); txt("c", 710, 730, 46, c, 1, U);
+    txt("k", 425, 735, 46, PURPLE, 1, U); txt("c", 712, 735, 46, c, 1, U);
   }
   function plot(t, p) {
     const kd = zOf(p), c = col(p);
@@ -49,7 +49,7 @@
     });
     V.glow([[80, 972], [130, 972]], BLUE, 10, 0.5, 0, null); txt("softest", 145, 972, 46, INK, 1, { ...U, align: "left" });
     V.glow([[330, 972], [380, 972]], c, 12, 1, 8, null); txt("now", 395, 972, 46, INK, 1, { ...U, align: "left" });
-    txt("peak +" + (5 * ovOf(kd)).toFixed(1) + " cm", 975, 972, 46, c, 1, { ...U, align: "right" });
+    txt("overshoot +" + (5 * ovOf(kd)).toFixed(1) + " cm", 975, 972, 46, c, 1, { ...U, align: "right" });
     const w = (PX1 - PX0) / TS * 0.5; V.glow([[PX0, 1405], [PX0 + w, 1405]], INK, 7, 1, 0, null); V.glow([[PX0, 1393], [PX0, 1417]], INK, 5, 1, 0, null); V.glow([[PX0 + w, 1393], [PX0 + w, 1417]], INK, 5, 1, 0, null);
     txt("0.5 s", PX0 + w + 24, 1405, 46, INK, 1, { ...U, align: "left" });
   }
@@ -74,7 +74,7 @@
     hook(t); car(t, p);
     if (sa > 0.003) txt("damper c = " + Math.round(4000 * zOf(p) / 10) * 10 + " N·s/m", 540, 550, 52, col(p), sa, U);
     knob(t, p, sa);
-    if (aa > 0.003) { txt("Peak 3.7 → 0.7 cm", 540, 550, 54, RED, aa, U); txt("settles in 0.5 s, not 3.6 s", 540, 872, 50, INK, aa, U); }
+    if (aa > 0.003) { txt("Overshoot 3.7 → 0.7 cm", 540, 550, 54, RED, aa, U); txt("settles in 0.5 s, not 3.6 s", 540, 872, 50, INK, aa, U); }
     plot(t, p); sweepGlass(t);
   });
 })();

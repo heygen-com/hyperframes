@@ -36,7 +36,7 @@
     [[0, -1, 1, 1], [1, 0, 1, -1], [0, 1, -1, -1], [-1, 0, -1, 1]].forEach(([dx, dy, ax, ay], i) => { const mx = cx + dx * r / 2 + (dx === 0 ? 0 : 0), my = cy + dy * r / 2; V.dot(cx + dx * r * 0.5 + dy * 0, cy + dy * r * 0.5, 7, LINE, 1); });
     V.glow([[700 - 34, 676], [700 + 34, 676]], BLUE, 9, 1, 12, null); V.glow([[700 - 34, 716], [700 + 34, 716]], BLUE, 9, 1, 12, null);
     const z = [[870, 680]]; for (let i = 0; i < 6; i++) z.push([870 + (i % 2 ? 20 : -20), 680 + 60 * (i + 0.5) / 6]); z.push([870, 740]); V.glow(z, RED, 9, 1, 14, null);
-    txt("C", 625, 696, 48, BLUE, 1, U); txt("R", 912, 710, 48, RED, 1, { ...U, align: "left" });
+    txt("C", 600, 696, 48, BLUE, 1, U); txt("R", 930, 710, 48, RED, 1, { ...U, align: "left" });
     
   }
   function plot(t, p) {

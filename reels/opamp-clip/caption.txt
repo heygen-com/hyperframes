@@ -5,7 +5,7 @@ Non-inverting op-amp: Rg = 1 kΩ, Rf from 1 kΩ to 9 kΩ, so the gain is 1 + Rf/
 • Gain 5 → 5 × 2 V = 10 V: the output touches the rails.
 • Gain 10 → the amplifier demands 20 V, gets 10 V: flat tops, clipped.
 
-The feedback sets the gain, but the supply sets the limit. (Checked against an op-amp model with open-loop gain 10⁵ and saturation: the output matches clip(gain × vin, ±10 V) to 0.005%.)
+The feedback sets the gain, but the supply sets the limit. (Checked against an op-amp model with open-loop gain 10⁵ and saturation: the output matches clip(gain × vin, ±10 V) to 0.01%.)
 
 Send this to the friend who thinks more gain is always better. 📲
 

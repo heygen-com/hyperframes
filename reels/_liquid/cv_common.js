@@ -37,10 +37,10 @@ function CV(opt) {
     ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
     ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
     if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
-    ctx.fillText(s, x, y);
+    if (!window.__NOTEXT) ctx.fillText(s, x, y);
     const w = ctx.measureText(s).width; ctx.restore();
     const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
-    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1), a);
+    if (!o.noRec) { rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1), a); if (o.nc) TB[TB.length - 1].nc = true; }   // nc: part of a drawn expression (radical sign etc.), skipped by the clearance check
     return w;
   }
   function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }

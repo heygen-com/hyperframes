@@ -30,13 +30,16 @@
     ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(cx, cy, 86, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
     ctx.strokeStyle = c; ctx.lineWidth = 12; ctx.lineCap = "round"; ctx.shadowColor = c; ctx.shadowBlur = 14; ctx.beginPath(); ctx.moveTo(cx - 62 * Math.cos(ang), cy - 62 * Math.sin(ang)); ctx.lineTo(cx + 62 * Math.cos(ang), cy + 62 * Math.sin(ang)); ctx.stroke(); ctx.restore();
     V.dot(cx, cy, 11, LINE, 1);
-    txt("load", 150, 710, 46, INK, 1, U); V.glow([[250, 710], [450, 710]], LINE, 6, 0.8, 0, null); V.glow([[630, 710], [830, 710]], LINE, 6, 0.8, 0, null); txt("3 ~", 910, 710, 46, INK, 1, U);
+    txt("load", 150, 710, 46, INK, 1, U); V.glow([[250, 710], [450, 710]], LINE, 6, 0.8, 0, null); V.glow([[630, 710], [866, 710]], LINE, 6, 0.8, 0, null);
+    ctx.save(); ctx.strokeStyle = LINE; ctx.lineWidth = 6; ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.arc(910, 710, 44, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.beginPath(); for (let i = 0; i <= 24; i++) { const x = 886 + 48 * i / 24, y = 710 - 14 * Math.sin(2 * Math.PI * i / 24); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); } ctx.stroke(); ctx.restore();   // 3-phase source: circle with a sine (88 px wide symbol)
+    txt("3-phase", 910, 622, 44, INK, 1, U);
   }
   function plot(t, p, n, aa) {
     const c = col(p), Tn = torque(n);
     V.glow([[PX0 - 10, Y(340)], [PX0 - 10, ZY]], "rgba(20,33,61,.55)", 4, 1, 0, null); V.glow([[PX0 - 10, ZY], [PX1 + 10, ZY]], "rgba(20,33,61,.55)", 4, 1, 0, null);
     [[0, "0"], [150, "150"], [300, "300"]].forEach(([v, s]) => txt(s, PX0 - 28, Y(v), 46, INK, 1, { ...U, align: "right" }));
-    [[1000, "1000"]].forEach(([nn, s]) => txt(s, X(nn), 1367, 46, INK, 1, U)); txt("1500 rpm", X(1500) - 30, 1367, 46, INK, 1, { ...U, align: "right" });
+    [[1000, "1000 rpm"], [1500, "1500"]].forEach(([nn, s]) => txt(s, X(nn), 1367, 46, INK, 1, U));
     clipPlot(() => {
       V.glow(curve(), BLUE, 8, 0.6, 0, null);
       V.glow([[PX0 - 6, Y(torque(1470))], [X(1470), Y(torque(1470))]], "rgba(20,33,61,.4)", 4, 1, 0, [14, 12]);

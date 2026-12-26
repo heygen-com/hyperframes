@@ -24,14 +24,14 @@
   }
   function box(cx, cy, w, h, s, c, hot) {
     ctx.save(); ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = c; ctx.lineWidth = 5 + 3 * hot; ctx.shadowColor = c; ctx.shadowBlur = 14 + 20 * hot; rrect(cx - w / 2, cy - h / 2, w, h, 22); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke(); ctx.restore();
-    txt(s, cx, cy + 2, 46, c === BLUE ? "#0066CC" : c === RED ? "#E00038" : INK, 1, U);
+    txt(s, cx, cy + 2, 44, c === BLUE ? "#0066CC" : c === RED ? "#E00038" : INK, 1, U);
   }
   function blocks(t, p) {
     const hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2), c2 = col(p);
     [[255, 735], [275, 735]].forEach(() => {});
     V.glow([[385, 700], [425, 700]], LINE, 6, 1, 0, null); V.glow([[425, 700], [412, 690]], LINE, 6, 1, 0, null); V.glow([[425, 700], [412, 710]], LINE, 6, 1, 0, null);
     V.glow([[655, 700], [695, 700]], LINE, 6, 1, 0, null); V.glow([[695, 700], [682, 690]], LINE, 6, 1, 0, null); V.glow([[695, 700], [682, 710]], LINE, 6, 1, 0, null);
-    box(235, 700, 270, 96, "1 kHz sine", BLUE, 0); box(540, 700, 230, 96, "sampler", c2, hot); box(845, 700, 270, 96, "rebuilt", RED, 0);
+    box(228, 700, 290, 96, "1 kHz sine", BLUE, 0); box(540, 700, 230, 96, "sampler", c2, hot); box(845, 700, 270, 96, "rebuilt", RED, 0);
     ctx.save(); ctx.lineWidth = 5; ctx.strokeStyle = LINE; ctx.restore();
   }
   function plot(t, p) {

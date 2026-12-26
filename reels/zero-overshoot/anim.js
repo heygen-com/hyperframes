@@ -24,14 +24,14 @@
     txt("Why did it overshoot?", 540, 456, 78, RED, 1, { ...U, shadow: "rgba(255,0,68,.25)", scale: p });
     ctx.restore();
   }
-  const SX0 = 150, SX1 = 930, SMIN = -12, SMAX = 1, SY = 740, SXp = (s) => SX0 + (SX1 - SX0) * (s - SMIN) / (SMAX - SMIN);
+  const SX0 = 150, SX1 = 930, SMIN = -12, SMAX = 1, SY = 722, SXp = (s) => SX0 + (SX1 - SX0) * (s - SMIN) / (SMAX - SMIN);
   function splane(t, p) {
     const z = zOf(p), c = col(p), hot = 0.5 + 0.5 * Math.sin(2 * Math.PI * t * 1.2);
-    V.glow([[SX0 - 20, SY], [SX1 + 20, SY]], LINE, 5, 0.8, 0, null); V.glow([[SXp(0), SY - 62], [SXp(0), SY + 62]], LINE, 5, 0.8, 0, null);
-    txt("σ", SX1 + 10, SY - 38, 46, INK, 1, { ...U, align: "right" });
+    V.glow([[SX0 - 20, SY], [SX1 + 20, SY]], LINE, 5, 0.8, 0, null); V.glow([[SXp(0), SY - 30], [SXp(0), SY + 30]], LINE, 5, 0.8, 0, null);
+    txt("σ", SX1 + 10, SY - 44, 46, INK, 1, { ...U, align: "right" });
     for (const dx of [-7, 7]) { const x = SXp(-4) + dx, y = SY - dx * 0.0; V.glow([[x - 15, SY - 15], [x + 15, SY + 15]], INK, 8, 1, 0, null); V.glow([[x - 15, SY + 15], [x + 15, SY - 15]], INK, 8, 1, 0, null); }
-    ctx.save(); const x = SXp(-z); ctx.shadowColor = c; ctx.shadowBlur = 14 + 14 * hot; ctx.strokeStyle = c; ctx.lineWidth = 9; ctx.fillStyle = "rgba(255,255,255,.95)"; ctx.beginPath(); ctx.arc(x, SY, 20, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); ctx.restore();
-    txt("poles", SXp(-4), SY + 54, 46, INK, 1, U); txt("zero", x, SY - 56, 46, c, 1, U);
+    ctx.save(); const x = SXp(-z); ctx.shadowColor = c; ctx.shadowBlur = 8 + 8 * hot; ctx.strokeStyle = c; ctx.lineWidth = 9; ctx.fillStyle = "rgba(255,255,255,.95)"; ctx.beginPath(); ctx.arc(x, SY, 16, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); ctx.restore();
+    txt("poles", SXp(-4), SY + 68, 46, INK, 1, U); txt("zero", x, SY - 72, 46, c, 1, U);
   }
   function plot(t, p) {
     const kd = zOf(p), c = col(p);
