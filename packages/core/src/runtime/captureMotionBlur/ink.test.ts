@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { filterReach, inkPad, shadowReach } from "./ink";
+import { filterReach, inkPad, shadowReach, svgInkMetrics } from "./ink";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -51,5 +51,14 @@ describe("inkPad", () => {
     el.style.boxShadow = "rgb(0, 0, 0) 0px 0px 900px 0px";
     document.body.append(el);
     expect(inkPad(el)).toBe(256);
+  });
+});
+
+describe("svgInkMetrics", () => {
+  it("caps each axis at 256 composition pixels after rotation and unequal scaling", () => {
+    const pose = { a: 0, b: 0.1, c: -2, d: 0, e: 40, f: 50 };
+    expect(svgInkMetrics(600, pose)).toMatchObject({ px: 600, py: 128 });
+    expect(svgInkMetrics(Infinity, pose)).toMatchObject({ px: 2560, py: 128 });
+    expect(svgInkMetrics(Infinity, pose, 480, 180)).toMatchObject({ px: 2400, py: 45 });
   });
 });

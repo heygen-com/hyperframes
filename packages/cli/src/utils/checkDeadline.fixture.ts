@@ -52,7 +52,7 @@ puppeteer.launch = async (options) => {
   const newPage = browser.newPage.bind(browser);
   browser.newPage = async () => {
     const page = await newPage();
-    page.on("console", (message) => {
+    page.on("console", async (message) => {
       if (message.text() === "HF_TEST_SCRIPT_START") {
         writeFileSync(`${pidFile}.script`, "started");
         scriptBrowserPid = pid;
@@ -63,7 +63,7 @@ puppeteer.launch = async (options) => {
             JSON.stringify({
               pid,
               alive: testProcessIsAlive(pid),
-              descendants: testProcessDescendants(pid),
+              descendants: await testProcessDescendants(pid),
             }),
           );
         }

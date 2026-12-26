@@ -14,7 +14,8 @@ export interface RuntimeColorGradingPreviewBatch {
 
 export interface RuntimeColorGradingApi {
   refresh: () => number;
-  redraw: () => number;
+  redraw: (options?: { skipVideos?: boolean }) => number;
+  flushDeferredVideos: () => number;
   redrawAnimated: () => number;
   holdSeekUntilDrawn: () => void;
   waitForActiveLuts: () => Promise<number>;

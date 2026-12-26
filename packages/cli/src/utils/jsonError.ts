@@ -1,17 +1,19 @@
 import { format, stripVTControlCharacters } from "node:util";
-import { terminalLines } from "@hyperframes/core";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import {
   CliRuntimeError,
   CliUsageError,
   failCommand,
   failUsage,
   type CommandResult,
+  type FailureDetails,
 } from "./commandResult.js";
 
 export interface CliErrorBody {
   code: string;
   message: string;
   hint?: string;
+  details?: FailureDetails;
 }
 
 export interface JsonFailure {
@@ -161,6 +163,12 @@ export function jsonErrorBody(
   result: CommandResult,
   stderrText: string,
 ): CliErrorBody {
+  const body = envelopeBody(error, result, stderrText);
+  const details = error instanceof CliRuntimeError ? error.details : undefined;
+  return details ? { ...body, details } : body;
+}
+
+function envelopeBody(error: unknown, result: CommandResult, stderrText: string): CliErrorBody {
   const code = errorCode(error, result);
   const own = ownMessage(error);
   if (own)

@@ -83,7 +83,9 @@ function attrsReach(el: Built, into: Reach): void {
 function markupReach(el: Built, into: Reach, shown: Reach): void {
   if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
   attrsReach(el, into);
-  if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
+  if (el.tag === "style")
+    for (const text of new Set([el.text(), el.own()]))
+      for (const one of textAddresses(text)) offsiteInto(one, into);
   readBackInto(el, shown);
 }
 
@@ -99,7 +101,9 @@ const CDATA_IN_HTML =
   "the page has a <![CDATA[ outside SVG and MathML, which readers end in different places";
 type Comment = DefaultTreeAdapterMap["commentNode"];
 
-function standardElements(whole: string): Built[] {
+const standardElements = (whole: string): Built[] => elementsIn(parse(whole));
+
+function elementsIn(root: Node): Built[] {
   const all: Built[] = [];
   const walk = (node: Node): void => {
     for (const child of "childNodes" in node ? node.childNodes : []) {
@@ -122,7 +126,7 @@ function standardElements(whole: string): Built[] {
       );
     }
   };
-  walk(parse(whole));
+  walk(root);
   return all;
 }
 
@@ -145,9 +149,19 @@ function linkedomElements(whole: string): Built[] {
 }
 
 // Judge what any reader builds: linkedom keeps what parse5 drops (in <select>) and builds what it keeps as text.
-const elementsOf = (html: string): Built[] => {
+const parsedElementsOf = (html: string): { standard: Built[]; linkedom: Built[] } => {
   const whole = wholePage(html);
-  return [...standardElements(whole), ...linkedomElements(whole)];
+  return { standard: standardElements(whole), linkedom: linkedomElements(whole) };
+};
+
+const FOREIGN_HOSTS = ["svg", "math"].map(
+  (tag) => parseFragment(`<${tag}></${tag}>`).childNodes[0] as El,
+);
+
+const elementsOf = (html: string): Built[] => {
+  const { standard, linkedom } = parsedElementsOf(html);
+  const foreign = FOREIGN_HOSTS.flatMap((host) => elementsIn(parseFragment(host, html, {})));
+  return [...standard, ...linkedom, ...foreign];
 };
 
 const JS_TYPES = new Set(
@@ -194,9 +208,7 @@ interface Script {
   code: string;
 }
 
-function scriptOf(el: Built, into: Reach): Script | null {
-  const code = el.text();
-  const kind = scriptKind(el.attrs);
+function scriptOf(kind: ReturnType<typeof scriptKind>, code: string, into: Reach): Script | null {
   if (kind !== "data" && kind !== "rules") {
     const tree = scriptTree(code, kind);
     const exact = !tree || code.includes("<!--") || closesComment(code);
@@ -207,10 +219,33 @@ function scriptOf(el: Built, into: Reach): Script | null {
   return null;
 }
 
-function scriptsOf(elements: Built[], into: Reach): Script[] {
+function scriptEntries(elements: Built[]) {
+  return elements
+    .filter((el) => el.tag === "script")
+    .map((el) => {
+      const kind = scriptKind(el.attrs);
+      const code = el.text();
+      return { kind, code, key: `${kind}\0${code}` };
+    });
+}
+
+function dedupeLinkedomScripts(standard: Built[], linkedom: Built[]) {
+  const standardCounts = new Map<string, number>();
+  const unique = scriptEntries(standard);
+  for (const entry of unique)
+    standardCounts.set(entry.key, (standardCounts.get(entry.key) ?? 0) + 1);
+  for (const entry of scriptEntries(linkedom)) {
+    const remaining = standardCounts.get(entry.key) ?? 0;
+    if (remaining > 0) standardCounts.set(entry.key, remaining - 1);
+    else unique.push(entry);
+  }
+  return unique;
+}
+
+function scriptsOf(standard: Built[], linkedom: Built[], into: Reach): Script[] {
   const out: Script[] = [];
-  for (const el of elements) {
-    const script = el.tag === "script" ? scriptOf(el, into) : null;
+  for (const { kind, code } of dedupeLinkedomScripts(standard, linkedom)) {
+    const script = scriptOf(kind, code, into);
     if (script) out.push(script);
   }
   return out;
@@ -219,8 +254,9 @@ function scriptsOf(elements: Built[], into: Reach): Script[] {
 function reachOf(page: string): Reach {
   const out = emptyReach();
   const shown = emptyReach();
-  const elements = elementsOf(page);
-  const scripts = scriptsOf(elements, out);
+  const { standard, linkedom } = parsedElementsOf(page);
+  const elements = [...standard, ...linkedom];
+  const scripts = scriptsOf(standard, linkedom, out);
   for (const el of elements) markupReach(el, out, shown);
   const trees = scripts.map((one) => one.tree);
   const [makers, bindings] = [makersOf(trees), pageBindingsOf(trees)];
@@ -265,6 +301,10 @@ const outsideComments = (html: string) =>
 /** The addresses off its own origin that a page writes, as the browser resolves them; read as text where the parser
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
+  return new Set([...writtenOffsite(page)].filter((one) => URL.canParse(one)));
+}
+
+function writtenOffsite(page: string): Set<string> {
   try {
     return reachOf(page).offsite;
   } catch {

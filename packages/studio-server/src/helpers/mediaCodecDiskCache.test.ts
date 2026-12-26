@@ -5,8 +5,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -199,5 +201,91 @@ describe("mediaCodecDiskCache", () => {
       const keyHdr = await resolveMediaProbeEnvKey(hdrFfmpeg, stubProbe);
       expect(keyPlain).not.toBe(keyHdr);
     }
+  });
+
+  const hevc: AssetCodecFacts = {
+    codecName: "hevc",
+    browserHostile: true,
+    representativeMime: null,
+    hasAlpha: false,
+  };
+  const cacheFile = (projectDir: string) =>
+    readFileSync(join(projectDir, ".hyperframes", "media-codec-cache.json"), "utf-8");
+  const steadyRunner = async () => ({
+    status: 0,
+    stdout: JSON.stringify({ streams: [{ codec_type: "video", codec_name: "hevc" }] }),
+    stderr: "",
+  });
+
+  // fails without the fix: one cache shared by every previewed project wrote each project's records into the other's.
+  it("a project's cache file holds only its own files, from a cache shared with other projects", async () => {
+    const projectA = makeProject();
+    const projectB = makeProject();
+    const clipA = join(projectA, "a.mp4");
+    const clipB = join(projectB, "secret-plans", "b.mp4");
+    writeFileSync(clipA, "a-bytes");
+    mkdirSync(join(projectB, "secret-plans"));
+    writeFileSync(clipB, "b-bytes");
+    // A file of B's that links into A's media: its target is A's, its key is not.
+    symlinkSync(clipA, join(projectB, "secret-plans", "from-a.mp4"));
+    const shared = createMediaCodecProbeCache();
+    await probeAssetCodec(clipB, steadyRunner, shared);
+    await probeAssetCodec(join(projectB, "secret-plans", "from-a.mp4"), steadyRunner, shared);
+    await probeAssetCodec(clipA, steadyRunner, shared);
+    await persistProjectCodecCache(projectB, shared);
+
+    // A record hydrated from B's file joins the shared cache too.
+    shared.clear();
+    await hydrateProjectCodecCache(projectB, shared);
+    await probeAssetCodec(join(projectB, "secret-plans", "from-a.mp4"), steadyRunner, shared);
+    await probeAssetCodec(clipA, steadyRunner, shared);
+    await persistProjectCodecCache(projectA, shared);
+
+    const keys = Object.keys(JSON.parse(cacheFile(projectA)).entries);
+    expect(keys).toEqual(["a.mp4"]);
+    expect(cacheFile(projectA)).not.toContain("secret-plans");
+  });
+
+  // fails without the fix: each record kept the absolute real path of its file, a path of this machine.
+  it("a cache file holds no path of this machine, and a link pointed elsewhere after a restart is probed again", async () => {
+    const projectDir = makeProject();
+    const media = join(projectDir, "media");
+    mkdirSync(media);
+    writeFileSync(join(media, "one.mp4"), "one-bytes");
+    writeFileSync(join(media, "two.mp4"), "two-bytes!");
+    const link = join(projectDir, "clip.mp4");
+    symlinkSync(join(media, "one.mp4"), link);
+    const outside = join(makeProject(), "elsewhere.mp4");
+    writeFileSync(outside, "outside-bytes");
+    symlinkSync(outside, join(projectDir, "away.mp4"));
+
+    const cache = createMediaCodecProbeCache();
+    let probes = 0;
+    const counted = async () => {
+      probes++;
+      return steadyRunner();
+    };
+    await probeAssetCodec(link, counted, cache);
+    await probeAssetCodec(join(projectDir, "away.mp4"), counted, cache);
+    cache.set(join(projectDir, "fixed.mp4"), {
+      target: join(media, "one.mp4"),
+      version: "1:1",
+      facts: hevc,
+    });
+    await persistProjectCodecCache(projectDir, cache);
+
+    const text = cacheFile(projectDir);
+    for (const machinePath of [tmpdir(), projectDir, outside])
+      expect(text).not.toContain(machinePath);
+    expect(Object.keys(JSON.parse(text).entries).sort()).toEqual(["clip.mp4", "fixed.mp4"]);
+
+    const restarted = createMediaCodecProbeCache();
+    await hydrateProjectCodecCache(projectDir, restarted);
+    await probeAssetCodec(link, counted, restarted);
+    expect(probes).toBe(2);
+    unlinkSync(link);
+    symlinkSync(join(media, "two.mp4"), link);
+    await probeAssetCodec(link, counted, restarted);
+    expect(probes).toBe(3);
   });
 });

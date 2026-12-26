@@ -17,6 +17,8 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -29,6 +31,7 @@ import {
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
+  gpuQualityArgs,
   mapPresetForGpuEncoder,
 } from "../utils/gpuEncoder.js";
 import {
@@ -72,8 +75,14 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.typ
 
 export const ENCODER_PRESETS = {
   draft: { preset: "ultrafast", quality: 28, codec: "h264" as const },
-  standard: { preset: "medium", quality: 18, codec: "h264" as const },
+  standard: { preset: "faster", quality: 18, codec: "h264" as const },
   high: { preset: "fast", quality: 15, codec: "h264" as const },
+};
+
+const H265_PRESETS: Record<keyof typeof ENCODER_PRESETS, string> = {
+  draft: "fast",
+  standard: "medium",
+  high: ENCODER_PRESETS.high.preset,
 };
 
 export type ChromaSubsampling = "420" | "444";
@@ -121,6 +130,7 @@ export interface MuxVideoWithAudioOptions extends Partial<
   audioContainer?: "mov";
   /** Replaces `-i <videoPath>` (which is then unused), e.g. with a concat-demuxer input. */
   videoInputArgs?: readonly string[];
+  indexRoomBytes?: number;
   /**
    * @deprecated No longer used. `-avoid_negative_ts` is never passed for
    * mp4/mov muxing (ffmpeg's `auto` default already resolves to `disabled`
@@ -131,9 +141,30 @@ export interface MuxVideoWithAudioOptions extends Partial<
   preserveAudioPrimingEditList?: boolean;
 }
 
+/** Most bytes a frame takes in an MP4 index: size 4, composition offset 8, duration 8, keyframe 4, chunk 8 + 12. */
+const INDEX_BYTES_PER_FRAME = 44;
+const INDEX_BYTES_PER_SOUND_PACKET = 24;
+const INDEX_FIXED_BYTES = 16_384;
+const AAC_PACKET_SAMPLES = 1024;
+const MIXED_SAMPLE_RATE = 48_000;
+
+/** The most an MP4 index of this many frames, and seconds of mixed sound, can take. */
+export function mp4IndexRoom(frames: number, audioSeconds: number): number {
+  const soundPackets = Math.ceil((audioSeconds * MIXED_SAMPLE_RATE) / AAC_PACKET_SAMPLES);
+  return (
+    INDEX_FIXED_BYTES + INDEX_BYTES_PER_FRAME * frames + INDEX_BYTES_PER_SOUND_PACKET * soundPackets
+  );
+}
+
+const indexInFrontArgs = (roomBytes: number | undefined): string[] =>
+  roomBytes === undefined
+    ? ["-movflags", "+faststart"]
+    : ["-moov_size", String(Math.ceil(roomBytes))];
+
 async function shouldCopyAacSidecar(
   audioPath: string,
   options: MuxVideoWithAudioOptions | undefined,
+  signal?: AbortSignal,
 ) {
   if (options?.audioCodec === "aac" || isAacSidecar(audioPath)) return true;
 
@@ -141,11 +172,19 @@ async function shouldCopyAacSidecar(
   if (KNOWN_NON_AAC_AUDIO_EXTENSIONS.has(audioExtension)) return false;
 
   try {
-    const metadata = options?.audioContainer
-      ? await extractAudioMetadata(audioPath, { inputContainer: options.audioContainer })
+    const probeOptions =
+      options?.audioContainer || signal
+        ? {
+            ...(options?.audioContainer && { inputContainer: options.audioContainer }),
+            ...(signal && { signal }),
+          }
+        : undefined;
+    const metadata = probeOptions
+      ? await extractAudioMetadata(audioPath, probeOptions)
       : await extractAudioMetadata(audioPath);
     return metadata.audioCodec === "aac";
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     // Preserve the pre-existing fallback for invalid or unprobeable sidecars:
     // let the final ffmpeg transcode path surface the actionable mux error.
     return false;
@@ -191,6 +230,7 @@ export function getEncoderPreset(
   hdr?: { transfer: HdrTransfer },
   proresProfile: ProresProfile = "4444",
   chromaSubsampling: ChromaSubsampling = "420",
+  codec?: "h264" | "h265",
 ): EncoderPreset {
   const base = ENCODER_PRESETS[quality];
   if (format === "webm") {
@@ -207,14 +247,20 @@ export function getEncoderPreset(
   }
   if (hdr) {
     return {
-      preset: base.preset === "ultrafast" ? "fast" : base.preset,
+      preset: H265_PRESETS[quality],
       quality: base.quality,
       codec: "h265",
       pixelFormat: "yuv420p10le",
       hdr,
     };
   }
-  return { ...base, pixelFormat: chromaSubsampling === "444" ? "yuv444p" : "yuv420p" };
+  const effectiveCodec = codec ?? base.codec;
+  return {
+    preset: effectiveCodec === "h265" ? H265_PRESETS[quality] : base.preset,
+    quality: base.quality,
+    codec: effectiveCodec,
+    pixelFormat: chromaSubsampling === "444" ? "yuv444p" : "yuv420p",
+  };
 }
 
 // Re-export GPU utilities so existing consumers that import from chunkEncoder still work.
@@ -362,7 +408,7 @@ export function buildEncoderArgs(
         case "nvenc":
           args.push("-preset", mapPresetForGpuEncoder("nvenc", preset, nvencPresets));
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-cq", String(quality));
+          else args.push(...gpuQualityArgs("nvenc", quality));
           break;
         case "videotoolbox":
           args.push(
@@ -379,16 +425,16 @@ export function buildEncoderArgs(
           args.unshift("-vaapi_device", "/dev/dri/renderD128");
           args.push("-vf", "format=nv12,hwupload");
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-qp", String(quality));
+          else args.push(...gpuQualityArgs("vaapi", quality));
           break;
         case "qsv":
           args.push("-preset", mapPresetForGpuEncoder("qsv", preset));
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-global_quality", String(quality));
+          else args.push(...gpuQualityArgs("qsv", quality));
           break;
         case "amf":
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-rc", "cqp", "-qp_i", String(quality), "-qp_p", String(quality));
+          else args.push(...gpuQualityArgs("amf", quality));
           break;
       }
 
@@ -884,7 +930,7 @@ export async function muxVideoWithAudio(
   const outputExtension = extname(outputPath).toLowerCase();
   const isWebm = outputExtension === ".webm";
   const isMov = outputExtension === ".mov";
-  const shouldCopyAudio = isWebm ? false : await shouldCopyAacSidecar(audioPath, config);
+  const shouldCopyAudio = isWebm ? false : await shouldCopyAacSidecar(audioPath, config, signal);
   const args = [
     ...(config?.videoInputArgs ?? ["-i", videoPath]),
     ...localContainerInputArgs(config?.audioContainer),
@@ -909,9 +955,9 @@ export async function muxVideoWithAudio(
     // creates another priming interval that ffmpeg writes as an empty leading
     // video edit list, which QuickTime/Safari render as a black first frame.
     if (shouldCopyAudio) {
-      args.push("-c:a", "copy", "-movflags", "+faststart");
+      args.push("-c:a", "copy", ...indexInFrontArgs(config?.indexRoomBytes));
     } else {
-      args.push("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart");
+      args.push("-c:a", "aac", "-b:a", "192k", ...indexInFrontArgs(config?.indexRoomBytes));
     }
   }
   // No `-avoid_negative_ts` here, in any mode. ffmpeg's default is `auto`,
@@ -1110,25 +1156,48 @@ export async function packageHls(
   };
 }
 
+function moveWithoutSecondCopy(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch {
+    // Rename cannot cross filesystems (EXDEV); copy, then drop the source.
+    copyFileSync(from, to);
+    try {
+      rmSync(from, { force: true });
+    } catch {
+      // The output is complete; a source that cannot be removed is only a leftover.
+    }
+  }
+}
+
 export async function applyFaststart(
   inputPath: string,
   outputPath: string,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">> &
+    Pick<MuxVideoWithAudioOptions, "videoInputArgs" | "indexRoomBytes"> & {
+      consumeInput?: boolean;
+    },
   fps?: Fps,
   onSecondsWritten?: (seconds: number) => void,
 ): Promise<MuxResult> {
   // faststart is MP4-only (moves moov atom to file start for streaming).
-  // WebM and MOV don't need it — skip the re-mux.
-  if (/\.(webm|mov)$/i.test(outputPath)) {
+  // WebM and MOV don't need it — skip the re-mux, unless the video is still in parts.
+  const indexInFront = !/\.(webm|mov)$/i.test(outputPath);
+  if (!indexInFront && !config?.videoInputArgs) {
     if (inputPath !== outputPath) {
-      copyFileSync(toWin32LongPath(inputPath), toWin32LongPath(outputPath));
+      const from = toWin32LongPath(inputPath);
+      const to = toWin32LongPath(outputPath);
+      if (config?.consumeInput) moveWithoutSecondCopy(from, to);
+      else copyFileSync(from, to);
     }
     return { success: true, outputPath, durationMs: 0 };
   }
-  const args = ["-i", inputPath, "-c", "copy", "-movflags", "+faststart"];
+  const args = [...(config?.videoInputArgs ?? ["-i", inputPath]), "-c", "copy"];
+  if (indexInFront) args.push(...indexInFrontArgs(config?.indexRoomBytes));
   appendRenderProvenanceArgs(args, outputPath);
-  if (fps !== undefined) {
+  // A joined MOV keeps its parts' time scale, which an output rate would replace.
+  if (fps !== undefined && indexInFront) {
     // Set the exact output framerate so the final remux doesn't PTS-average
     // a fractional rational like `360000/12001` instead of `30/1` into the
     // output container metadata. `-c copy` is retained; no re-encode.

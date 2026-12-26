@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseRestoreAttributes, restoreInPlace } from "./restoreAttributes";
 import { corsForSealedMedia } from "../sealedMediaCors";
+import { playInPage } from "../mediaClock";
 import { setRuntimePreload } from "../runtimeAttributes";
 import {
   HF_COLOR_GRADING_ATTR,
@@ -93,7 +94,7 @@ describe("restore-attributes", () => {
     });
   });
 
-  describe("a video's crossorigin and preload", () => {
+  describe("a video's crossorigin, preload and playsinline", () => {
     const retimed = restore("hf:clip", [
       ["data-hf-id", "clip"],
       ["src", "media/clip.mp4"],
@@ -118,6 +119,20 @@ describe("restore-attributes", () => {
       observer?.disconnect();
       vi.unstubAllGlobals();
       document.head.innerHTML = "";
+    });
+
+    it("keeps the playsinline that playing on iPhone added, and the restore applies", () => {
+      vi.stubGlobal("navigator", { userAgent: "iPhone", maxTouchPoints: 5 });
+      document.body.innerHTML =
+        '<video data-hf-id="clip" src="media/clip.mp4" data-start="0"></video>';
+      const video = document.querySelector("video")!;
+      video.play = () => Promise.resolve();
+      void playInPage(video);
+      vi.unstubAllGlobals();
+      player();
+
+      expect(restoreInPlace(retimed)).toBe("applied");
+      expect(video.hasAttribute("playsinline")).toBe(true);
     });
 
     it("stop being kept once the film changes the runtime's crossorigin itself", async () => {

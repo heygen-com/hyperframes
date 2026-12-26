@@ -249,10 +249,14 @@ describe("a run's timeout", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.doUnmock("child_process");
+    vi.doUnmock("node:fs/promises");
     vi.resetModules();
   });
 
-  async function fakeFfmpeg() {
+  type Stat = (path: string) => Promise<{ mtimeMs: number }>;
+  const noFile: Stat = () => Promise.reject(new Error("ENOENT"));
+
+  async function fakeFfmpeg(stat = noFile) {
     vi.useFakeTimers();
     const proc = Object.assign(new EventEmitter(), {
       stderr: new EventEmitter(),
@@ -260,6 +264,7 @@ describe("a run's timeout", () => {
     });
     vi.resetModules();
     vi.doMock("child_process", () => ({ spawn: () => proc }));
+    vi.doMock("node:fs/promises", async (original) => ({ ...(await original<object>()), stat }));
     const { runFfmpeg } = await import("./runFfmpeg.js");
     return { proc, runFfmpeg };
   }
@@ -308,6 +313,67 @@ describe("a run's timeout", () => {
 
     expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
     await expect(run).resolves.toMatchObject({ terminationReason: "inactivity" });
+  });
+
+  describe("while the output file is rewritten at one size with no stats", () => {
+    async function fakeRewrite(stat: Stat) {
+      const { proc, runFfmpeg } = await fakeFfmpeg(stat);
+      return {
+        proc,
+        start: () => runFfmpeg(["-i", "in.mp4", "-y", "out.mp4"], { timeout: 10_000 }),
+      };
+    }
+
+    it("lets a slow rewrite outlive it, and stops one timeout after the last write", async () => {
+      let mtimeMs = 0;
+      const stat = vi.fn(async (_path: string) => ({ mtimeMs }));
+      const { proc, start } = await fakeRewrite(stat);
+
+      const run = start();
+      for (let write = 1; write <= 8; write += 1) {
+        await vi.advanceTimersByTimeAsync(7_000);
+        mtimeMs = Date.now();
+      }
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(proc.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(stat).toHaveBeenCalledWith(expect.stringMatching(/out\.mp4$/));
+      expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+      await expect(run).resolves.toMatchObject({ terminationReason: "inactivity" });
+    });
+
+    it.each([
+      ["was last written before the run", async () => ({ mtimeMs: Date.now() - 60_000 }), 10_000],
+      ["has a write time ahead of the clock", async () => ({ mtimeMs: 1e14 }), 20_000],
+      ["is not there", noFile, 10_000],
+      ["is on a disk that never answers", () => new Promise<never>(() => {}), 15_000],
+    ])("still stops a stuck run whose file %s", async (_file, stat, stopsAtMs) => {
+      const { proc, start } = await fakeRewrite(stat);
+
+      const run = start();
+      await vi.advanceTimersByTimeAsync(stopsAtMs - 1);
+      expect(proc.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(proc.kill).toHaveBeenCalledWith("SIGTERM");
+      await expect(run).resolves.toMatchObject({ terminationReason: "inactivity" });
+    });
+
+    it("keeps a run whose stats come back while the disk is asked", async () => {
+      let answer = (_: { mtimeMs: number }) => {};
+      const { proc, start } = await fakeRewrite(() => new Promise((done) => (answer = done)));
+
+      const run = start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      proc.stderr.emit("data", Buffer.from("frame=9 fps=1 time=00:00:09.00\r"));
+      answer({ mtimeMs: 0 });
+      await vi.advanceTimersByTimeAsync(9_000);
+
+      expect(proc.kill).not.toHaveBeenCalled();
+      proc.emit("close", 0, null);
+      await expect(run).resolves.toMatchObject({ success: true });
+    });
   });
 });
 

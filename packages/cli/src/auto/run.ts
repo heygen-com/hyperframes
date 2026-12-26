@@ -333,6 +333,7 @@ async function runSteps(
     }
     await work.write("loops.json", JSON.stringify(loops));
 
+    const gate: { notChecked?: string } = {};
     if (options.layoutCheck !== false) {
       emit({
         type: "step",
@@ -343,16 +344,18 @@ async function runSteps(
         .timed("gate", () => originKept(work, () => lastGate(work)))
         .catch(async (err: unknown) => {
           unlessFatal(err);
-          await work.noted({ job: "no gate", fault: reasonOf(err) });
-          await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: reasonOf(err) });
+          gate.notChecked = reasonOf(err);
+          await work.noted({ job: "no gate", fault: gate.notChecked });
+          await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: gate.notChecked });
         });
       await layers();
     }
 
-    const done = await finishStep(
+    const account = await finishStep(
       work,
       [...left].map(([id, reason]) => ({ id, reason })),
     );
+    const done: Done = gate.notChecked ? { ...account, not_checked: gate.notChecked } : account;
     await layers();
     emit(done);
     return done;

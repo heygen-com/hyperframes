@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -22,12 +23,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     copyFile: vi.fn(actual.copyFile),
     open: vi.fn(actual.open),
     rm: vi.fn(actual.rm),
+    lstat: vi.fn(actual.lstat),
   };
 });
 
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
-import { onRestoredInPlace, openBlobStore, readBlob } from "./blobStore.js";
+import { hashInStretches, onRestoredInPlace, openBlobStore, readBlob } from "./blobStore.js";
 import { serveWhileOpen } from "../helpers/servedFiles.js";
 
 const {
@@ -35,6 +37,7 @@ const {
   copyFile: realCopyFile,
   open: realOpen,
   rm: realRm,
+  lstat: realLstat,
 } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const busy = () => Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
 const platform = process.platform;
@@ -51,6 +54,7 @@ describe("the history store on Windows, while another process briefly holds a fi
     vi.mocked(fsp.rename).mockImplementation(realRename);
     vi.mocked(fsp.rename).mockImplementation(realRename);
     vi.mocked(fsp.copyFile).mockImplementation(realCopyFile);
+    vi.mocked(fsp.lstat).mockImplementation(realLstat);
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -79,6 +83,54 @@ describe("the history store on Windows, while another process briefly holds a fi
 
     expect(readFileSync(target, "utf8")).toBe("<p>before</p>");
     expect(heard).toEqual([`${target} restored`]);
+  });
+
+  it("does not name the file it wrote in place, so the caller must check its bytes", async () => {
+    const { store, hash, stop } = await heldRestore();
+    try {
+      expect(await store.writeTo(hash, root, "index.html")).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it("asks whether it may replace the file only after it has looked at what it will put there", async () => {
+    const { store, hash, stop } = await heldRestore();
+    const steps: string[] = [];
+    vi.mocked(fsp.rename).mockImplementation(realRename);
+    vi.mocked(fsp.lstat).mockImplementation((async (path: string) => {
+      const found = await realLstat(path);
+      if (String(path).includes(".tmp")) steps.push("looked");
+      return found;
+    }) as typeof fsp.lstat);
+    try {
+      const placed = await store.writeTo(hash, root, "index.html", () => steps.push("asked"));
+      expect(placed?.size).toBe(Buffer.byteLength("<p>before</p>"));
+    } finally {
+      stop();
+    }
+
+    expect(steps).toEqual(["looked", "asked"]);
+  });
+
+  it("asks once more whether it may replace the file before writing it in place", async () => {
+    const { store, hash, stop } = await heldRestore();
+    const steps: string[] = [];
+    vi.mocked(fsp.rename).mockImplementation(async () => {
+      steps.push("rename");
+      throw busy();
+    });
+    vi.mocked(fsp.copyFile).mockImplementation(async (from, to, mode) => {
+      steps.push("copy");
+      return realCopyFile(from, to, mode);
+    });
+    try {
+      await store.writeTo(hash, root, "index.html", () => steps.push("asked"));
+    } finally {
+      stop();
+    }
+
+    expect(steps.slice(-3)).toEqual(["rename", "asked", "copy"]);
   });
 
   it("fails a write in place that does not match the kept copy, and keeps the copy", async () => {
@@ -153,6 +205,41 @@ describe("the history store on Windows, while another process briefly holds a fi
     expect((await store.read(hash)).toString("utf8")).toBe("<p>kept</p>");
     expect(refused).toBe(2);
   });
+});
+
+describe("a file set aside while another program writes it", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "hf-blob-aside-"));
+  });
+  afterEach(() => {
+    vi.mocked(fsp.copyFile).mockImplementation(realCopyFile);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(["before it is read", "while it is read", "while it is copied"])(
+    "is left alone, with nothing kept, when it changes %s",
+    async (moment) => {
+      const source = join(root, "clip.mp4");
+      writeFileSync(source, "a video");
+      const changeIt = () => writeFileSync(source, "another program's video");
+      let onRead = () => {};
+      const store = await openBlobStore(join(root, "history", "blobs"), () => onRead());
+      const hash = await store.reference(source);
+      if (moment === "before it is read") changeIt();
+      if (moment === "while it is read") onRead = changeIt;
+      if (moment === "while it is copied")
+        vi.mocked(fsp.copyFile).mockImplementation(async (...args) => {
+          changeIt();
+          return realCopyFile(...args);
+        });
+
+      expect(await store.keep("clip.mp4", source, false, hash)).toBe("changed");
+
+      expect([store.has(hash), store.bytes()]).toEqual([false, 0]);
+      expect(readFileSync(source, "utf8")).toBe("another program's video");
+    },
+  );
 });
 
 describe("a restore of a file the preview is serving", () => {
@@ -441,5 +528,58 @@ describe("a kept copy whose bytes no longer match its name", () => {
 
     await expect(store.read(hash)).rejects.toThrow(/damaged/);
     await expect(readBlob(blobs, hash)).rejects.toThrow(/damaged/);
+  });
+});
+
+describe("a large file read in stretches", () => {
+  const bytes = Buffer.alloc(20 * 1024 ** 2, "film").fill("end", 17 * 1024 ** 2);
+  let root: string;
+  let path: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "hf-stretches-")));
+    path = join(root, "film.mp4");
+    writeFileSync(path, bytes);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("has the hash of the whole file", async () => {
+    const whole = createHash("sha256").update(bytes).digest("hex");
+    expect(await hashInStretches(path, async () => {})).toBe(whole);
+  });
+
+  it.skipIf(platform !== "linux")("is closed at every rest", async () => {
+    const openAtRest: string[] = [];
+    let rests = 0;
+    await hashInStretches(path, async () => {
+      rests += 1;
+      for (const fd of readdirSync("/proc/self/fd")) {
+        try {
+          openAtRest.push(readlinkSync(`/proc/self/fd/${fd}`));
+        } catch {}
+      }
+    });
+    expect(rests).toBeGreaterThan(2);
+    expect(openAtRest.filter((open) => open.startsWith(root))).toEqual([]);
+  });
+
+  it("stops when the file is deleted during a rest", async () => {
+    let rests = 0;
+    const deleted = async () => {
+      rests += 1;
+      if (rests === 2) rmSync(path);
+    };
+    await expect(hashInStretches(path, deleted)).rejects.toThrow(/ENOENT/);
+  });
+
+  it("stops without a hash when another file of the same size took its place during a rest", async () => {
+    let rests = 0;
+    const replaced = async () => {
+      rests += 1;
+      if (rests !== 2) return;
+      rmSync(path);
+      writeFileSync(path, Buffer.alloc(bytes.length, "other"));
+    };
+    expect(await hashInStretches(path, replaced)).toBeNull();
+    expect(rests).toBe(2);
   });
 });

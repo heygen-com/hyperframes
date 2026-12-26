@@ -95,7 +95,8 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   ProxyCapacityError: mocks.ProxyCapacityError,
 }));
 
-vi.mock("@hyperframes/studio-server/media-codec-map", () => ({
+vi.mock("@hyperframes/studio-server/media-codec-map", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   probeAssetCodec: mocks.probeAssetCodec,
   decideMediaProxyEligibility: mocks.decideMediaProxyEligibility,
   isProxyVariant: (value: string) => value === "h264" || value === "vp8",
@@ -112,11 +113,8 @@ vi.mock("@hyperframes/studio-server/media-codec-map", () => ({
   },
 }));
 
-// The shared injection helper ships as a self-contained dist bundle (its copy
-// of scanProjectMediaCodecMap is inlined), so it must be mocked wholesale —
-// mocking the media-codec-map subpath can't reach inside it. The fake mirrors
-// the real contract (scan → inject tag) via this file's scan mock so the
-// injection assertions stay meaningful. Mirrors commands/play.test.ts.
+// The fake mirrors the real contract (scan → inject tag) via this file's scan
+// mock so the injection assertions stay meaningful. Mirrors commands/play.test.ts.
 vi.mock("@hyperframes/studio-server/media-proxy-preview", () => ({
   injectMediaCodecMapIntoHtml: vi.fn(
     async (html: string, projectDir: string, htmlSources: unknown[]) => {
@@ -639,6 +637,88 @@ describe("serveStaticProjectHtml transparent media proxies", () => {
       { width: 2048, height: 1448 },
       { signal: expect.any(AbortSignal), checkedSource: expect.any(Object) },
     );
+  });
+
+  it("serves a light copy for a browser-safe clip that is heavy for its box", async () => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-h264-bytes");
+    const proxyPath = join(projectDir, "proxy.mp4");
+    writeFileSync(proxyPath, "light-h264-bytes");
+    mocks.resolveProxy.mockResolvedValue(proxyPath);
+    mocks.probeAssetCodec.mockResolvedValueOnce({
+      codecName: "h264",
+      hasAlpha: false,
+      browserHostile: false,
+      representativeMime: null,
+    });
+    // Mirrors the real gate: a browser-safe clip is eligible only for a
+    // lighter copy of a box it is heavy for.
+    mocks.decideMediaProxyEligibility.mockImplementation((...args: unknown[]) => {
+      const [facts, lightBox] = args as [
+        { browserHostile: boolean },
+        { width: number; height: number } | undefined,
+      ];
+      if (facts.browserHostile || lightBox) return { eligible: true };
+      return { eligible: false, reason: "browser_safe_codec" };
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    const res = await fetch(
+      `${server.url}clip.mp4?hf-proxy=auto&hf-proxy-box=2048x1218&hf-proxy-light=1`,
+      OWN_PAGE,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("light-h264-bytes");
+    expect(mocks.decideMediaProxyEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ codecName: "h264" }),
+      { width: 2048, height: 1218 },
+      "auto",
+    );
+  });
+
+  it("answers 422 for a box-only request on a browser-safe clip, as the Studio preview does", async () => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-h264-bytes");
+    const proxyPath = join(projectDir, "proxy.mp4");
+    writeFileSync(proxyPath, "light-h264-bytes");
+    mocks.resolveProxy.mockResolvedValue(proxyPath);
+    mocks.probeAssetCodec.mockResolvedValueOnce({
+      codecName: "h264",
+      hasAlpha: false,
+      browserHostile: false,
+      representativeMime: null,
+    });
+    mocks.decideMediaProxyEligibility.mockImplementation((...args: unknown[]) => {
+      const [facts, lightBox] = args as [
+        { browserHostile: boolean },
+        { width: number; height: number } | undefined,
+      ];
+      if (facts.browserHostile || lightBox) return { eligible: true };
+      return { eligible: false, reason: "browser_safe_codec" };
+    });
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    const res = await fetch(`${server.url}clip.mp4?hf-proxy=auto&hf-proxy-box=2048x1218`, OWN_PAGE);
+
+    expect(res.status).toBe(422);
+    expect(await res.text()).toContain("browser_safe_codec");
+    expect(mocks.decideMediaProxyEligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ codecName: "h264" }),
+      undefined,
+      "auto",
+    );
+  });
+
+  it("answers 404 for a light request without a box, as the Studio preview does", async () => {
+    const projectDir = mk();
+    writeFileSync(join(projectDir, "clip.mp4"), "original-h264-bytes");
+    server = await serveStaticProjectHtml(projectDir, "<html></html>");
+
+    const res = await fetch(`${server.url}clip.mp4?hf-proxy=auto&hf-proxy-light=1`, OWN_PAGE);
+
+    expect(res.status).toBe(404);
+    expect(mocks.resolveProxy).not.toHaveBeenCalled();
   });
 
   it.each(["clip.mp4?hf-proxy=h264&hf-proxy-box=1000x1000", "clip.mp4?hf-proxy-box=2048x1448"])(

@@ -24,6 +24,22 @@ describe("parseSlideshowManifest", () => {
     expect(parseSlideshowManifest("<html></html>")).toBeNull();
   });
 
+  it.each(["data-type", "prototype", "notype"])(
+    "ignores a script whose %s attribute is not its MIME type",
+    (attribute) => {
+      const other = `<script ${attribute}="application/hyperframes-slideshow+json">window.ready = true;</script>`;
+      expect(parseSlideshowManifest(other)).toBeNull();
+      expect(slideshowIslandRegex("i").test(other)).toBe(false);
+      expect(parseSlideshowManifest(other + ISLAND)?.slides).toHaveLength(2);
+    },
+  );
+
+  it.each(["scripture", "script-widget"])("ignores a <%s> custom element", (tag) => {
+    const other = `<${tag} type="application/hyperframes-slideshow+json">not a deck</${tag}>`;
+    expect(parseSlideshowManifest(other + ISLAND)?.slides).toHaveLength(2);
+    expect(slideshowIslandRegex("i").exec(other + ISLAND)?.[1]).toContain('"slides"');
+  });
+
   it("parses the island JSON", () => {
     const m = parseSlideshowManifest(ISLAND);
     expect(m?.slides.length).toBe(2);
@@ -43,6 +59,26 @@ describe("parseSlideshowManifest", () => {
     expect(parseSlideshowManifest(html)).toEqual(manifest);
     expect(slideshowIslandRegex("i").exec(html)?.[1]).toBe(json);
     expect((island + island).replace(slideshowIslandRegex("gi"), "")).toBe("");
+  });
+
+  it.each([" ", "\t", "\n", "\r\n", "\f"])(
+    "reads and removes islands with HTML whitespace before the closing bracket %j",
+    (space) => {
+      const manifest = { slides: [{ sceneId: "a" }, { sceneId: "b" }] };
+      const json = JSON.stringify(manifest);
+      const island = `<script type="application/hyperframes-slideshow+json">${json}</script${space}>`;
+
+      expect(parseSlideshowManifest(island)).toEqual(manifest);
+      expect(slideshowIslandRegex("i").exec(island)?.[1]).toBe(json);
+      expect((island + island).replace(slideshowIslandRegex("gi"), "")).toBe("");
+    },
+  );
+
+  it("does not treat a longer closing tag name as the end of an island", () => {
+    const island =
+      '<script type="application/hyperframes-slideshow+json">{"slides":[]}</scripture>';
+    expect(parseSlideshowManifest(island)).toBeNull();
+    expect(slideshowIslandRegex("i").test(island)).toBe(false);
   });
 
   it("finds the island in every page exactly where the island regex does", () => {

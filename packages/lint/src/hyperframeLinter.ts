@@ -13,6 +13,7 @@ import { parseHtmlStructure, readAttr, truncateSnippet } from "./utils";
 import { coreRules } from "./rules/core";
 import { mediaRules } from "./rules/media";
 import { gsapRules } from "./rules/gsap";
+import { performanceRules } from "./rules/performance";
 import { captionRules } from "./rules/captions";
 import { compositionRules } from "./rules/composition";
 import { adapterRules } from "./rules/adapters";
@@ -22,6 +23,7 @@ import { slideshowRules } from "./rules/slideshow";
 import { structureRules } from "./rules/structure";
 import { shaderRules } from "./rules/shaders";
 import { rootPathRules } from "./rules/rootPaths";
+import { sandboxedReadRules } from "./rules/sandboxedReads";
 import { layerRules } from "./rules/layers";
 import { joinedScriptRules } from "./rules/joinedScripts";
 
@@ -44,6 +46,7 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "core", rules: coreRules },
   { group: "media", rules: mediaRules },
   { group: "gsap", rules: gsapRules },
+  { group: "performance", rules: performanceRules },
   { group: "captions", rules: captionRules },
   { group: "composition", rules: compositionRules },
   { group: "adapters", rules: adapterRules },
@@ -53,6 +56,7 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "structure", rules: structureRules },
   { group: "shaders", rules: shaderRules },
   { group: "rootPaths", rules: rootPathRules },
+  { group: "sandboxedReads", rules: sandboxedReadRules },
   { group: "layers", rules: layerRules },
   { group: "joinedScripts", rules: joinedScriptRules },
 ];

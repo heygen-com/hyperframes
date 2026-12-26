@@ -1,20 +1,13 @@
+import { isSilencedByHidden } from "./audioGroups.js";
 import { readClipTiming } from "./compositionContract.js";
 import { readLinkTiming } from "./mediaLink.js";
 
-export const AUDIBLE_VIDEO_QUALIFIER =
-  ':not([muted]):is(:not([data-has-audio]),[data-has-audio="true"])';
-
-export const AUDIBLE_MEDIA_SELECTOR = `audio[data-start], video[data-start]${AUDIBLE_VIDEO_QUALIFIER}`;
-
-export function isAudibleVideoElement(el: {
-  tagName: string;
-  hasAttribute(name: string): boolean;
-  getAttribute(name: string): string | null;
-}): boolean {
-  if (el.tagName.toLowerCase() !== "video" || el.hasAttribute("muted")) return false;
-  const declared = el.getAttribute("data-has-audio");
-  return declared === null || declared === "true";
-}
+import { isAudibleVideoElement } from "./audibleMediaSelector.js";
+export {
+  AUDIBLE_MEDIA_SELECTOR,
+  AUDIBLE_VIDEO_QUALIFIER,
+  isAudibleVideoElement,
+} from "./audibleMediaSelector.js";
 
 export function audibleVideoNeedsWebAudio(fields: {
   volume?: number | null;
@@ -89,6 +82,7 @@ export function mediaFileOf(el: HTMLMediaElement): string | null {
 
 export function parentCopyOf(el: HTMLMediaElement): ParentCopy | null {
   if (el.preload === "metadata" || el.preload === "none") return null;
+  if (isSilencedByHidden(el)) return null;
   const tag = el.tagName.toLowerCase();
   if (tag !== "audio" && !isAudibleVideoElement(el)) return null;
   const src = mediaFileOf(el);

@@ -1,3 +1,4 @@
+import { withoutRevision } from "./mediaRevision";
 import type { SourceInfo } from "./thumbnailSourcePool";
 
 /** A video as the server serves it now: its URL and the ETag of this version of its file. */
@@ -51,8 +52,10 @@ async function digest(text: string): Promise<string> {
   return Array.from(bytes.subarray(0, 12), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const sourceKeyOf = (source: string) => digest(withoutRevision(source));
+
 const cacheNameOf = async ({ source, etag }: StoredSource) =>
-  `${CACHE_PREFIX}${await digest(source)}:${await digest(etag)}`;
+  `${CACHE_PREFIX}${await sourceKeyOf(source)}:${await digest(etag)}`;
 
 function savedIndex(): Index | undefined {
   try {
@@ -118,7 +121,7 @@ function used(name: string, addedBytes = 0): void {
 /** The version stored for `source`, when one conditional one-byte read says the server still has it (304). */
 export const storedVersion = (source: string) =>
   quietly(async (): Promise<StoredSource | undefined> => {
-    const etag = loadIndex().etags[await digest(source)];
+    const etag = loadIndex().etags[await sourceKeyOf(source)];
     if (!etag) return undefined;
     // oxlint-disable-next-line no-restricted-globals -- one validation read, on the media's own route like mediabunny's
     const response = await fetch(source, {
@@ -132,7 +135,7 @@ export const storedVersion = (source: string) =>
 /** Records the version the server now has, dropping what was stored for the source's earlier versions. */
 export const rememberVersion = (stored: StoredSource) =>
   quietly(async () => {
-    const key = await digest(stored.source);
+    const key = await sourceKeyOf(stored.source);
     const saved = loadIndex();
     if (saved.etags[key] === stored.etag) return;
     saved.etags[key] = stored.etag;

@@ -54,7 +54,7 @@ export type PreviewApiAdapter = StudioApiAdapter & {
 
 export interface PreviewDocumentStore {
   read(key: string): Promise<string | null> | string | null;
-  write(key: string, html: string): void;
+  write(key: string, html: string): Promise<void> | void;
 }
 
 export function isAutoProxyEnabled(adapter: PreviewApiAdapter): boolean {

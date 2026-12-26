@@ -1,3 +1,4 @@
+export type { RecordEditInput } from "../utils/studioFileHistory";
 /**
  * Which elements a delete acts on.
  *
@@ -8,14 +9,6 @@
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import type { TimelineElement } from "../player";
 import { findMatchingTimelineElementId } from "../utils/studioHelpers";
-
-/** One entry in the studio's edit history, as `useDomEditSession`'s caller
- *  supplies it. */
-export interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 /**
  * Which elements a delete acts on. `expandGroup` widens the primary to the

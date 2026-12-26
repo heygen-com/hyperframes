@@ -1,30 +1,20 @@
 /** A ramp is a `rate` lane in `data-automation`; `sourceTimeAt` is the one rate-to-time mapping consumers share. */
 
-import { RATE_TARGET, sampleAutomationLane, type HfAutomationLane } from "./audioAutomation.js";
+import {
+  RATE_TARGET,
+  sampleAutomationLane,
+  shiftAutomationLane,
+  type HfAutomationLane,
+} from "./audioAutomation.js";
 import { laneFromAttr } from "./runtime/audioAutomationVolume.js";
 import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from "./playbackRateBounds.js";
 
 /** A constant multiplier, or a lane whose `v` is the multiplier over clip-local time. */
 export type RateSpec = number | HfAutomationLane;
 
-const SHIFT_RESAMPLES = 16;
-
-/**
- * The lane as seen from `dt` seconds into the clip: what a renderer sees after it trims the clip's start.
- * A shaped segment (`curve`, `viaX`) cut in the middle is resampled, since its shape belongs to its left point.
- */
+/** The rate as seen from `dt` seconds into the clip: what a renderer sees after it trims the clip's start. */
 export function shiftRateLane(spec: RateSpec, dt: number): RateSpec {
-  if (typeof spec === "number" || dt === 0) return spec;
-  const next = spec.points.findIndex((p) => p.t > dt);
-  const later = next < 0 ? [] : spec.points.slice(next).map((p) => ({ ...p, t: p.t - dt }));
-  const left = next > 0 ? spec.points[next - 1] : undefined;
-  const shaped = left !== undefined && (left.curve || left.viaX !== undefined);
-  const cut = shaped && next > 0 ? spec.points[next]!.t - dt : 0;
-  const samples = Array.from({ length: shaped ? SHIFT_RESAMPLES - 1 : 0 }, (_, k) => {
-    const t = ((k + 1) * cut) / SHIFT_RESAMPLES;
-    return { t, v: rateAt(spec, dt + t) };
-  });
-  return { ...spec, points: [{ t: 0, v: rateAt(spec, dt) }, ...samples, ...later] };
+  return typeof spec === "number" ? spec : shiftAutomationLane(spec, dt, "log");
 }
 
 const CELLS_PER_SEGMENT = 48;

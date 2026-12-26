@@ -1,3 +1,5 @@
+import { parseFragment } from "parse5";
+
 const BASE = new URL("http://page.invalid/effect/index.html");
 export const LOADERS = new Set([
   "script",
@@ -95,22 +97,58 @@ function offsite(address: string): string | null {
     const url = SCHEMED.test(read) ? new URL(read) : new URL(read, BASE);
     return url.origin === BASE.origin ? null : url.href;
   } catch {
-    return null;
+    return /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(read) ? read : null;
   }
 }
 
-const decodedCss = (css: string) =>
+export const decodedCss = (css: string) =>
   css
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) =>
-      String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff) || 0xfffd),
-    )
-    .replace(/\\\n/g, "")
-    .replace(/\\(.)/g, "$1");
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
+    .replace(
+      /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\n\r\f])?|\r\n|[\n\r\f]|([\s\S])|$)/gi,
+      (_, hex?: string, other?: string) => {
+        if (!hex) return other ?? "";
+        const code = Number.parseInt(hex, 16);
+        const bad = !code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff);
+        return String.fromCodePoint(bad ? 0xfffd : code);
+      },
+    );
 
-const FROM_TEXT = [
-  /url\(\s*([^)'"]*?)\s*\)/gi,
-  /"([^"]*)"|'([^']*)'/g,
+export function charRefsRead(text: string): string {
+  let read = text;
+  for (let round = 0; round < 8 && read.includes("&"); round += 1) {
+    const [area] = parseFragment(`<textarea>.${read.replaceAll("<", "&lt;")}`).childNodes;
+    const next =
+      area && "childNodes" in area
+        ? area.childNodes
+            .map((node) => ("value" in node ? node.value : ""))
+            .join("")
+            .slice(1)
+        : read;
+    if (next === read) break;
+    read = next;
+  }
+  return read;
+}
+
+export function cssValues(text: string): string[] {
+  const urls = [...text.matchAll(/url\(((?:\\[\s\S]|[^()'"\\])*)(?:\)|$)/gi)].map((m) =>
+    (m[1] ?? "").trim(),
+  );
+  const strings = [
+    ...text.matchAll(
+      /(?<![\w\\#@\u0080-\uffff-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|"((?:\\[\s\S]|[^"\\\n\r\f])*)"?|'((?:\\[\s\S]|[^'\\\n\r\f])*)'?/gi,
+    ),
+    ...text
+      .replace(/[\t\n\r\f]/g, "")
+      .matchAll(
+        /(?<![\w\\#@\u0080-\uffff-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\\[\s\S]|"((?:\\[\s\S]|[^"\\])*)"?|'((?:\\[\s\S]|[^'\\])*)'?/gi,
+      ),
+  ].flatMap((m) => (m[1] === undefined && m[2] === undefined ? [] : [m[1] ?? m[2] ?? ""]));
+  return [...urls, ...strings].map((one) => one.replace(/[\t\n\r\f]/g, ""));
+}
+
+const BARE = [
   /(?:\b(?:https?|wss?|ftp|file|data|blob|javascript|vbscript|filesystem|about|stuns?|turns?):|[/\\]{2})[^\s'"()]*/gi,
   /\b[a-z][a-z0-9+.-]{0,31}:(?:\[[0-9a-f:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*)[^\s'"()]*/gi,
 ];
@@ -118,9 +156,13 @@ const FROM_TEXT = [
 /** Every piece of CSS or attribute text a browser could read as an address, read loosely. */
 export function textAddresses(text: string): string[] {
   const out: string[] = [];
-  for (const form of [text, decodedCss(text)].map((one) => one.replace(/[\t\n\r]/g, "")))
-    for (const rule of FROM_TEXT)
-      for (const m of form.matchAll(rule)) out.push(m[2] ?? m[1] ?? m[0]);
+  const read = text.includes("&") ? charRefsRead(text) : text;
+  const forms = read === text ? [text] : [text, read];
+  for (const form of forms.flatMap((one) => [one, decodedCss(one)])) {
+    const flat = form.replace(/[\t\n\r\f]/g, "");
+    const bare = BARE.flatMap((rule) => [...flat.matchAll(rule)].map((m) => m[0]));
+    for (const found of [...cssValues(form), ...bare]) out.push(found, decodedCss(found));
+  }
   return out;
 }
 
