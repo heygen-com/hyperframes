@@ -360,7 +360,13 @@ describe("a project's first history copy", () => {
     closes.push(async () => releases.forEach((answer) => answer()));
     let opened = 0;
     vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      if (String(args[0]).startsWith(projectDir) && ++opened <= 4)
+      const target = String(args[0]);
+      if (
+        target.startsWith(projectDir) &&
+        target !== projectDir &&
+        !target.startsWith(join(projectDir, ".hyperframes")) &&
+        ++opened <= 4
+      )
         await new Promise<void>((answer) => releases.push(answer));
       return realOpen(...args);
     });
@@ -408,8 +414,22 @@ describe("a project's first history copy", () => {
       if (String(args[0]) === stuck) await new Promise<void>((answer) => releases.push(answer));
       return realOpen(...args);
     });
+    // Once one deadline has passed, no wait that long ends: a second one, however it is armed, hangs the step.
+    const { setTimeout: realSetTimeout } = globalThis;
+    let passed = false;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: (...args: unknown[]) => void,
+      ms = 0,
+      ...args: unknown[]
+    ) => {
+      const fire = () => {
+        passed ||= ms === 1000;
+        run(...args);
+      };
+      return realSetTimeout(fire, passed && ms >= 1000 ? 2 ** 31 - 1 : ms);
+    }) as typeof setTimeout);
+    onTestFinished(() => timers.mockRestore());
     try {
-      const openedAt = Date.now();
       const history = await openProjectHistory({
         projectDir,
         historyRoot: tempDir("hf-first-copy-root-"),
@@ -417,8 +437,7 @@ describe("a project's first history copy", () => {
       });
       closes.push(() => history.close());
       await history.beginWindow(agent, "Step");
-      expect(Date.now() - openedAt).toBeGreaterThanOrEqual(990);
-      expect(Date.now() - openedAt).toBeLessThan(1800);
+      expect(passed).toBe(true);
     } finally {
       for (const answer of releases) answer();
     }

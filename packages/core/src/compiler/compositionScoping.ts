@@ -488,59 +488,40 @@ const SCOPED_HYPERFRAMES_EXPRESSION = `!__hfBaseHyperframes
 export const AUTHORED_SOURCE_BEGIN = "/*hf-authored-begin*/";
 export const AUTHORED_SOURCE_END = "/*hf-authored-end*/";
 
-export function scopedModulePrelude(
-  timelineCompositionId: string,
-  compositionSrc?: string | null,
-): string {
-  return `const __hyperframes = (function(__hfBaseHyperframes, __hfTimelineCompId, __hfCompositionSrc) {
-  return ${SCOPED_HYPERFRAMES_EXPRESSION};
-})(window.__hyperframes, ${jsonScriptLiteral(timelineCompositionId)}, ${jsonScriptLiteral(compositionSrc?.trim() || null)});
-${wrapScopedCompositionScript("", timelineCompositionId)}
-`;
+const SCOPED_RUNTIME_ATTR = "data-hf-scoped-runtime";
+
+export interface WrapScopedScriptOptions {
+  sharedRuntime?: boolean;
 }
 
-export function wrapScopedCompositionScript(
-  source: string,
-  compositionId: string,
-  errorLabel = "[HyperFrames] composition script error:",
-  scopeSelectorOverride?: string,
-  timelineCompositionId = compositionId,
-  authoredRootId?: string | null,
-  compositionSrc?: string | null,
-): string {
-  const compositionIdLiteral = jsonScriptLiteral(compositionId);
-  const timelineCompositionIdLiteral = jsonScriptLiteral(timelineCompositionId);
-  const errorLabelLiteral = jsonScriptLiteral(errorLabel);
-  const escapedCompositionId = escapeRegExp(compositionId);
-  const authoredRootIdLiteral = jsonScriptLiteral(authoredRootId?.trim() || null);
-  const scopeSelectorLiteral = jsonScriptLiteral(scopeSelectorOverride ?? null);
-  const rootSelectorPatternLiteral = jsonScriptLiteral(
-    String.raw`\[\s*data-composition-id\s*=\s*(?:"${escapedCompositionId}"|'${escapedCompositionId}')\s*\]`,
-  );
-  const timelineRootSelectorPatternLiteral = jsonScriptLiteral(
-    String.raw`\[\s*data-composition-id\s*=\s*(?:"${escapeRegExp(timelineCompositionId)}"|'${escapeRegExp(timelineCompositionId)}')\s*\]`,
-  );
+let cachedScopedRuntimeScript: string | null = null;
+
+function buildScopedRuntimeInstallerExpression(): string {
+  const authoredRootAttrLiteral = jsonScriptLiteral(AUTHORED_ROOT_ID_ATTR);
+  const scenePartsSelectorLiteral = jsonScriptLiteral(`meta[name="${SCENE_PARTS_META}"]`);
   const timingSelectorPatternLiteral = jsonScriptLiteral(
     String.raw`\s*\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`,
   );
-  const aliasInstallerOutsideAuthoredStrictness = `(function(){ ${getSvgSelectorAliasesScript()} })();`;
-  return `(function(){
-  ${aliasInstallerOutsideAuthoredStrictness}
-  var __hfCompId = ${compositionIdLiteral};
-  var __hfTimelineCompId = ${timelineCompositionIdLiteral};
-  var __hfErrorLabel = ${errorLabelLiteral};
-  var __hfAuthoredRootId = ${authoredRootIdLiteral};
-  var __hfCompositionSrc = ${jsonScriptLiteral(compositionSrc?.trim() || null)};
-  var __hfAuthoredRootAttr = ${jsonScriptLiteral(AUTHORED_ROOT_ID_ATTR)};
+  const aliasScript = getSvgSelectorAliasesScript().replace(/<\/(script)/gi, "<\\/$1");
+  return `function(window, __hfBaseGsap, __hfCompId, __hfTimelineCompId, __hfErrorLabel, __hfScopeOverride, __hfAuthoredRootId, __hfCompositionSrc, __hfAuthoredFn) {
+  if (!window.__hfSvgSelectorAliases) {
+    (function(window){ ${aliasScript} })(window);
+  }
+  var __hfAuthoredRootAttr = ${authoredRootAttrLiteral};
   var __hfEscapeAttr = function(value) {
     return (value + "").replace(/\\\\/g, "\\\\\\\\").replace(/"/g, "\\\\\\"");
   };
-  var __hfRootSelector = ${scopeSelectorLiteral} || (__hfCompId
+  var __hfEscapeRegExp = function(value) {
+    return (value + "").replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&");
+  };
+  var __hfRootSelector = __hfScopeOverride || (__hfCompId
     ? '[data-composition-id="' + __hfEscapeAttr(__hfCompId) + '"]'
     : "");
   var __hfRoot = null;
-  var __hfRootSelectorPattern = ${rootSelectorPatternLiteral};
-  var __hfTimelineRootSelectorPattern = ${timelineRootSelectorPatternLiteral};
+  var __hfEscComp = __hfEscapeRegExp(__hfCompId);
+  var __hfRootSelectorPattern = '\\\\[\\\\s*data-composition-id\\\\s*=\\\\s*(?:"' + __hfEscComp + '"|\\'' + __hfEscComp + '\\')\\\\s*\\\\]';
+  var __hfEscTlComp = __hfEscapeRegExp(__hfTimelineCompId);
+  var __hfTimelineRootSelectorPattern = '\\\\[\\\\s*data-composition-id\\\\s*=\\\\s*(?:"' + __hfEscTlComp + '"|\\'' + __hfEscTlComp + '\\')\\\\s*\\\\]';
   var __hfTimingSelectorPattern = ${timingSelectorPatternLiteral};
   var __hfAuthoredRootSelector = __hfAuthoredRootId
     ? "[" + __hfAuthoredRootAttr + '="' + __hfEscapeAttr(__hfAuthoredRootId) + '"]'
@@ -610,7 +591,7 @@ export function wrapScopedCompositionScript(
   };
   var __hfScopedDocument = typeof Proxy === "function"
     ? new Proxy(window.document, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop === "querySelector") return __hfQueryOne;
           if (prop === "querySelectorAll") return __hfQueryAll;
           if (prop === "getElementById") return __hfGetElementById;
@@ -627,21 +608,17 @@ export function wrapScopedCompositionScript(
     }
     if (!__hfTimelineRegistryProxy) {
       __hfTimelineRegistryProxy = new Proxy(window.__timelines, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop !== __hfCompId) {
             return Reflect.get(target, prop, target);
           }
           var runtimeValue = Reflect.get(target, __hfTimelineCompId, target);
           return runtimeValue === undefined ? Reflect.get(target, prop, target) : runtimeValue;
         },
-        set: function(target, prop, value, receiver) {
+        set: function(target, prop, value) {
           if (prop !== __hfCompId) {
             return Reflect.set(target, prop, value, target);
           }
-          // The authored node remains in the compiled DOM when its local id
-          // differs from the runtime mount id, so readiness legitimately sees
-          // both compositions. Publish the same timeline under both identities,
-          // unless another mount of the same file already owns the authored one.
           var authoredValue = Reflect.get(target, __hfCompId, target);
           var ownsAuthored =
             authoredValue === undefined ||
@@ -654,43 +631,20 @@ export function wrapScopedCompositionScript(
     }
     return __hfTimelineRegistryProxy;
   };
+  var __hfBaseHyperframes = window.__hyperframes;
+  var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfScopedWindow = typeof Proxy === "function"
     ? new Proxy(window, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop === "__timelines") return __hfGetTimelineRegistry();
-          // Inside a sub-composition, __hyperframes is passed as a bare script
-          // param bound to the SCOPED variant (per-comp getVariables). But
-          // authors routinely write the documented window.__hyperframes.
-          // getVariables() form, which would otherwise fall through to the host
-          // page's base __hyperframes and return the WRONG (or empty) variables
-          // for this instance. Route it to the scoped variant too so both
-          // spellings resolve to this composition's own variables.
-          // (__hfScopedHyperframes is a hoisted var assigned below, before any
-          // sub-comp script -- the only code that reads this -- runs.)
           if (prop === "__hyperframes") return __hfScopedHyperframes;
-          // Native window methods must stay bound to the real window. Handed
-          // back unbound, "this" at call time is this Proxy and Chrome rejects
-          // it with "Illegal invocation", which broke window.addEventListener,
-          // setTimeout, matchMedia and getComputedStyle inside every
-          // sub-composition -- including the window.addEventListener("hf-seek",
-          // ...) form the Three.js and TypeGPU adapters document. The sibling
-          // document and gsap proxies here already bind.
-          //
-          // Only bind non-constructors. Function.prototype.bind drops static
-          // members, so binding a class exposed on window (window.Texts and
-          // friends) would silently strip its statics. Built-in methods have
-          // no .prototype; classes and constructor functions do.
           var value = Reflect.get(target, prop, target);
           return typeof value === "function" && value.prototype === undefined
             ? value.bind(target)
             : value;
         },
-        set: function(target, prop, value, receiver) {
+        set: function(target, prop, value) {
           if (prop === "__timelines") {
-            // Common authoring boilerplate assigns the registry back to
-            // itself (window.__timelines = window.__timelines || {}). The
-            // getter above returns our proxy; do not replace the canonical
-            // registry with that proxy or later wrappers will stack proxies.
             if (value === __hfTimelineRegistryProxy) return true;
             target.__timelines = value || {};
             __hfTimelineRegistryProxy = null;
@@ -702,16 +656,14 @@ export function wrapScopedCompositionScript(
     : window;
   var __hfResolveGsapTarget = function(target) {
     if (typeof target !== "string" && !Array.isArray(target)) return target;
-    var resolved = typeof target === "string" ? __hfQueryAll(target) : target.reduce(function(resolved, item) {
+    var resolved = typeof target === "string" ? __hfQueryAll(target) : target.reduce(function(acc, item) {
       if (typeof item === "string") {
-        return resolved.concat(Array.prototype.slice.call(__hfQueryAll(item)));
+        return acc.concat(Array.prototype.slice.call(__hfQueryAll(item)));
       }
-      resolved.push(item);
-      return resolved;
+      acc.push(item);
+      return acc;
     }, []);
     if (!resolved.length) {
-      // GSAP warns "GSAP target " + targets + " not found"; a bare empty match list prints an
-      // empty name. Keep the authored selector as the text while still targeting nothing here.
       var originalTarget = String(target);
       resolved = [];
       resolved.toString = function() { return originalTarget; };
@@ -734,18 +686,13 @@ export function wrapScopedCompositionScript(
         value: __hfFindRoot(),
         configurable: true,
       });
-    } catch {
-      // Best-effort: timelines coming from user code may have a frozen target
-      // or a non-extensible defineProperty path. Swallow — the scoped root
-      // is an enrichment, not a correctness invariant for playback.
-    }
+    } catch {}
     return timeline;
   };
-  var __hfBaseGsap = typeof gsap === "undefined" ? window.gsap : gsap;
   var __hfScopedGsap = !__hfBaseGsap || typeof Proxy !== "function"
     ? __hfBaseGsap
     : new Proxy(__hfBaseGsap, {
-        get: function(target, prop, receiver) {
+        get: function(target, prop) {
           if (prop === "timeline") {
             return function() {
               return __hfScopeTimeline(target.timeline.apply(target, arguments));
@@ -760,7 +707,7 @@ export function wrapScopedCompositionScript(
           }
           if (prop === "utils" && target.utils && typeof Proxy === "function") {
             return new Proxy(target.utils, {
-              get: function(utilsTarget, utilsProp, utilsReceiver) {
+              get: function(utilsTarget, utilsProp) {
                 if (utilsProp === "toArray") {
                   return function(firstArg) {
                     var args = Array.prototype.slice.call(arguments);
@@ -792,28 +739,20 @@ export function wrapScopedCompositionScript(
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
-  var __hfBaseHyperframes = window.__hyperframes;
-  var __hfScopedHyperframes = ${SCOPED_HYPERFRAMES_EXPRESSION};
   var __hfRun = function() {
     var report = window.__hfScriptState;
     if (typeof report === "function") report("start", __hfCompositionSrc || "index.html");
     try {
-      (function(document, gsap, window, __hyperframes) {
-${AUTHORED_SOURCE_BEGIN}
-${source.replace(/<\/(script)/gi, "<\\/$1")}
-${AUTHORED_SOURCE_END}
-      }).call(window, __hfScopedDocument, __hfScopedGsap, __hfScopedWindow, __hfScopedHyperframes);
+      __hfAuthoredFn.call(window, __hfScopedDocument, __hfScopedGsap, __hfScopedWindow, __hfScopedHyperframes);
     } catch (_err) {
       console.error(__hfErrorLabel, __hfCompId, _err);
     } finally {
       if (typeof report === "function") report("finish", __hfCompositionSrc || "index.html");
     }
   };
-  // What the script started on the global gsap timeline, by any route, for a scene swap to revert.
-  // Only a page with a scene manifest can swap; elsewhere the first script stores null and none records.
   var __hfRecordAnimations = function(run) {
     if (window.__hfSceneAnimations === undefined) {
-      window.__hfSceneAnimations = window.document.querySelector(${jsonScriptLiteral(`meta[name="${SCENE_PARTS_META}"]`)})
+      window.__hfSceneAnimations = window.document.querySelector(${scenePartsSelectorLiteral})
         ? {}
         : null;
     }
@@ -821,7 +760,6 @@ ${AUTHORED_SOURCE_END}
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
     var before = new Set(globalTimeline.getChildren(false));
-    // A set completes as it is made and would leave the timeline before the diff below.
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
     run();
@@ -830,12 +768,71 @@ ${AUTHORED_SOURCE_END}
     globalTimeline.getChildren(false).forEach(function(animation) {
       if (before.has(animation)) return;
       recorded.push(animation);
-      // Dropped as the timeline drops a finished tween (it keeps a paused one); moved back, a tween re-adds itself.
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
     });
   };
   __hfFindRoot();
   __hfRecordAnimations(__hfRun);
+}`;
+}
+
+export function buildScopedCompositionRuntimeScript(): string {
+  if (cachedScopedRuntimeScript === null) {
+    cachedScopedRuntimeScript = `(function(){if(!window.__hfRunScopedComposition){window.__hfRunScopedComposition=${buildScopedRuntimeInstallerExpression()};}})();\n${AUTHORED_SOURCE_BEGIN}${AUTHORED_SOURCE_END}`;
+  }
+  return cachedScopedRuntimeScript;
+}
+
+export function emitScopedCompositionRuntimeScript(document: Document): void {
+  if (!document.head) return;
+  if (document.head.querySelector(`script[${SCOPED_RUNTIME_ATTR}]`)) return;
+  const script = document.createElement("script");
+  script.setAttribute(SCOPED_RUNTIME_ATTR, "1");
+  script.textContent = buildScopedCompositionRuntimeScript();
+  document.head.appendChild(script);
+}
+
+export function scopedModulePrelude(
+  timelineCompositionId: string,
+  compositionSrc?: string | null,
+  options?: WrapScopedScriptOptions,
+): string {
+  return `const __hyperframes = (function(__hfBaseHyperframes, __hfTimelineCompId, __hfCompositionSrc) {
+  return ${SCOPED_HYPERFRAMES_EXPRESSION};
+})(window.__hyperframes, ${jsonScriptLiteral(timelineCompositionId)}, ${jsonScriptLiteral(compositionSrc?.trim() || null)});
+${wrapScopedCompositionScript("", timelineCompositionId, undefined, undefined, timelineCompositionId, undefined, undefined, options)}
+`;
+}
+
+export function wrapScopedCompositionScript(
+  source: string,
+  compositionId: string,
+  errorLabel = "[HyperFrames] composition script error:",
+  scopeSelectorOverride?: string,
+  timelineCompositionId = compositionId,
+  authoredRootId?: string | null,
+  compositionSrc?: string | null,
+  options?: WrapScopedScriptOptions,
+): string {
+  const compositionIdLiteral = jsonScriptLiteral(compositionId);
+  const timelineCompositionIdLiteral = jsonScriptLiteral(timelineCompositionId);
+  const errorLabelLiteral = jsonScriptLiteral(errorLabel);
+  const authoredRootIdLiteral = jsonScriptLiteral(authoredRootId?.trim() || null);
+  const scopeSelectorLiteral = jsonScriptLiteral(scopeSelectorOverride ?? null);
+  const compositionSrcLiteral = jsonScriptLiteral(compositionSrc?.trim() || null);
+  const escapedSource = source.replace(/<\/(script)/gi, "<\\/$1");
+  const ensureRunner = options?.sharedRuntime
+    ? ""
+    : `  if (!window.__hfRunScopedComposition) { window.__hfRunScopedComposition = ${buildScopedRuntimeInstallerExpression()}; }\n`;
+  return `(function(){
+${ensureRunner}  var __hfCompId = ${compositionIdLiteral};
+  var __hfTimelineCompId = ${timelineCompositionIdLiteral};
+  var __hfCompositionSrc = ${compositionSrcLiteral};
+  window.__hfRunScopedComposition(window, typeof gsap === "undefined" ? window.gsap : gsap, __hfCompId, __hfTimelineCompId, ${errorLabelLiteral}, ${scopeSelectorLiteral}, ${authoredRootIdLiteral}, __hfCompositionSrc, (function(document, gsap, window, __hyperframes) {
+${AUTHORED_SOURCE_BEGIN}
+${escapedSource}
+${AUTHORED_SOURCE_END}
+  }));
 })();`;
 }
 

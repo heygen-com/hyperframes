@@ -93,6 +93,17 @@ describe("InlineTextToolbar", () => {
     expect(toolbarIn(host)?.getAttribute("aria-label")).toBe("Text formatting");
   });
 
+  // fails without the fix: a selection created before useEffect attaches selectionchange never showed the toolbar.
+  it("shows the toolbar when characters are already selected before the effect attaches", () => {
+    const { element, session, iframe } = scene("hello world");
+    selectAll(element);
+
+    const { host } = render(session, iframe);
+
+    expect(toolbarIn(host)?.getAttribute("role")).toBe("toolbar");
+    expect(toolbarIn(host)?.getAttribute("aria-label")).toBe("Text formatting");
+  });
+
   it("goes away when the selection collapses again", () => {
     const { element, session, iframe } = scene("hello world");
     const { host } = render(session, iframe);

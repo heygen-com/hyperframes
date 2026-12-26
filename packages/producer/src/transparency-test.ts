@@ -243,6 +243,45 @@ async function runWebmCheck(workRoot: string): Promise<void> {
   console.log("[webm] PASS: transparent + opaque-red pixels verified");
 }
 
+async function runWebmParallelCheck(workRoot: string): Promise<void> {
+  console.log("\n[webm-parallel] rendering transparency-regression (2 workers, parallel stream) …");
+  const outDir = join(workRoot, "webm-parallel");
+  mkdirSync(outDir, { recursive: true });
+  const outPath = join(outDir, "out.webm");
+
+  const prevFlag = process.env.HF_CAPTURE_PARALLEL_STREAM;
+  process.env.HF_CAPTURE_PARALLEL_STREAM = "true";
+  try {
+    const job = createRenderJob({
+      fps: FPS,
+      quality: "draft",
+      format: "webm",
+      workers: 2,
+    });
+
+    await executeRenderJob(job, FIXTURE_SRC, outPath);
+    assert.equal(
+      job.status,
+      "complete",
+      `webm-parallel render did not complete: status=${job.status}`,
+    );
+    assert.ok(existsSync(outPath), `webm-parallel output not written to ${outPath}`);
+    const size = statSync(outPath).size;
+    assert.ok(size > 0, `webm-parallel output ${outPath} is empty`);
+    console.log(`[webm-parallel] rendered ${outPath} (${size} bytes)`);
+
+    const framePng = join(outDir, "frame-0.png");
+    await extractFirstFrameFromWebm(outPath, framePng);
+    const decoded = decodePng(readFileSync(framePng));
+    assertAlphaPixel(decoded, TRANSPARENT_X, TRANSPARENT_Y, "transparent", "webm-parallel");
+    assertAlphaPixel(decoded, OPAQUE_X, OPAQUE_Y, "opaque-red", "webm-parallel");
+    console.log("[webm-parallel] PASS: transparent + opaque-red pixels verified");
+  } finally {
+    if (prevFlag === undefined) delete process.env.HF_CAPTURE_PARALLEL_STREAM;
+    else process.env.HF_CAPTURE_PARALLEL_STREAM = prevFlag;
+  }
+}
+
 async function runRootBackgroundCheck(workRoot: string): Promise<void> {
   console.log("\n[root-bg] rendering transparency-regression-root-bg …");
   const outDir = join(workRoot, "root-bg");
@@ -399,6 +438,7 @@ async function main(): Promise<void> {
   try {
     await runMovCheck(workRoot);
     await runWebmCheck(workRoot);
+    await runWebmParallelCheck(workRoot);
     await runRootBackgroundCheck(workRoot);
     await runGifCheck(workRoot);
     await runGifShaderTransitionCheck(workRoot);

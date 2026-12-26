@@ -299,6 +299,56 @@ function delayFragments(path: string, ticks: number): void {
   writeFileSync(path, data);
 }
 
+/** When the first loud sample of a file plays, in seconds. */
+function soundStartsAt(path: string): number {
+  const decoded = spawnSync(FFMPEG, [
+    ...["-v", "error", "-i", path, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "-"],
+  ]);
+  if (decoded.status !== 0) throw new Error(decoded.stderr.toString());
+  for (let at = 0; at + 1 < decoded.stdout.length; at += 2) {
+    if (Math.abs(decoded.stdout.readInt16LE(at)) > 4_000) return at / 2 / SAMPLE_RATE;
+  }
+  throw new Error("the file is silent");
+}
+
+describe.skipIf(!HAS_FFMPEG)("Opus sound in a WebM", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-opus-start-"));
+  const TONE_STARTS_AT = 0.5;
+
+  beforeAll(() => {
+    ffmpeg([
+      ...["-f", "lavfi", "-i", "color=size=64x36:rate=25:duration=2"],
+      ...["-f", "lavfi", "-i"],
+      `aevalsrc='if(gte(t,${TONE_STARTS_AT}),0.5*cos(2*PI*1000*t),0)':s=${SAMPLE_RATE}:d=2`,
+      ...["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"],
+      join(dir, "tone.webm"),
+    ]);
+  }, 60_000);
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }), 30_000);
+
+  it.each([0, 0.003, 0.05, 0.3])(
+    "is heard when the browser plays it, in a clip from %s s",
+    async (mediaStart) => {
+      const workDir = mkdtempSync(join(dir, "work-"));
+      const outputPath = `${workDir}.m4a`;
+      const clip = { id: "clip", src: "tone.webm", start: 0, end: 1, mediaStart };
+      const result = await processCompositionAudio(
+        [{ ...clip, layer: 0, volume: 1, type: "video" }],
+        dir,
+        workDir,
+        outputPath,
+        1,
+      );
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(Math.abs(soundStartsAt(outputPath) - (TONE_STARTS_AT - mediaStart))).toBeLessThan(
+        0.004,
+      );
+    },
+    30_000,
+  );
+});
+
 describe.skipIf(!HAS_FFMPEG)("MP4 and WebM sources whose first timestamp is after 0", () => {
   const dir = mkdtempSync(join(tmpdir(), "hf-late-first-frame-"));
   // Every frame a different grey, so two frames are equal only when they show the same source frame.
@@ -333,6 +383,12 @@ describe.skipIf(!HAS_FFMPEG)("MP4 and WebM sources whose first timestamp is afte
       join(dir, "late.webm"),
     ]);
     ffmpeg([...picture(3.125), ...h264, "-output_ts_offset", "1.5", join(dir, "edit-list.mp4")]);
+    ffmpeg([
+      ...picture(3),
+      ...["-f", "lavfi", "-i", "sine=duration=2.9:sample_rate=48000"],
+      ...["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"],
+      join(dir, "sound-before-0.webm"),
+    ]);
   }, 60_000);
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }), 30_000);
@@ -350,6 +406,7 @@ describe.skipIf(!HAS_FFMPEG)("MP4 and WebM sources whose first timestamp is afte
     { source: "fragment-cut.mp4", firstFrameAt: 0.25 },
     { source: "late.webm", firstFrameAt: 0.52 },
     { source: "edit-list.mp4", firstFrameAt: 1.5 },
+    { source: "sound-before-0.webm", firstFrameAt: 0 },
   ])(
     "$source extracts every frame the browser plays, each at its timestamp",
     async ({ source, firstFrameAt }) => {

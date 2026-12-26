@@ -8,6 +8,7 @@ import { hasUnloadedAssets } from "./previewAssetWait";
 import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
 import { primeFrameToken } from "../lib/frameToken";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
+import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
 const LOOKUP_DEADLINE_MS = loadLimitMs();
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
@@ -206,7 +207,7 @@ describe("preview errors", () => {
 
   it("retries a failed preview with a fresh player URL", async () => {
     const onPainted = vi.fn();
-    const { host, player } = await mountPlayer({ onPainted });
+    const { host, player } = await mountPlayer({ onPainted, isPlayTarget: true });
 
     act(() => void player.dispatchEvent(new Event("painted")));
 
@@ -224,7 +225,14 @@ describe("preview errors", () => {
     );
     if (!retry) throw new Error("retry action did not render");
 
+    usePlayerStore.setState({ timelineReady: true, isPlaying: true, playWhenReady: true });
     act(() => retry.click());
+    expect(usePlayerStore.getState(), "what the failed page played").toMatchObject({
+      isPlaying: false,
+      playWhenReady: false,
+      timelineReady: true, // the clips stay on screen
+      errorCards: 0, // so a press from here on waits for the new page
+    });
 
     const retried = [...host.querySelectorAll<TestHyperframesPlayer>("hyperframes-player")].at(-1)!;
     expect(retried).not.toBe(player);
@@ -237,6 +245,58 @@ describe("preview errors", () => {
     expect(retryUrl.searchParams.get("_hfStudioRetry")).toBe("1");
     expect(host.querySelector('[data-testid="composition-preview-error"]')).toBeNull();
     expect(onPainted.mock.calls.map(([details]) => details.loadId)).toEqual([1, 2]);
+  });
+
+  /** The card is up, and a Play pressed on it is dropped; `kept` says whether one pressed now waits. */
+  const failingFilm = async () => {
+    const store = usePlayerStore.getState;
+    const mounted = await mountPlayer({
+      isPlayTarget: true,
+      onPreviewError: () => store().setPreviewFailed(true),
+    });
+    const kept = () => {
+      store().setPlayWhenReady(true);
+      const { playWhenReady } = store();
+      store().setPlayWhenReady(false);
+      return playWhenReady;
+    };
+    act(() => {
+      mounted.player.dispatchEvent(
+        new CustomEvent("error", { detail: { message: "Took too long" } }),
+      );
+    });
+    expect(mounted.host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+    expect(kept(), "on the card").toBe(false);
+    return { ...mounted, kept };
+  };
+
+  it("keeps a Play pressed once a failed preview gets ready late, before it is shown", async () => {
+    const { player, kept } = await failingFilm();
+    const other = await mountPlayer();
+    act(() => void other.player.dispatchEvent(new Event("ready")));
+    expect(kept(), "another page got ready, the card still shows").toBe(false);
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(usePlayerStore.getState().previewFailed, "not shown yet").toBe(true);
+    expect(kept()).toBe(true);
+  });
+
+  it("leaves a waiting Play alone when a film behind the played one fails", async () => {
+    const store = usePlayerStore.getState;
+    const { host, player } = await mountPlayer();
+    store().setPlayWhenReady(true);
+    act(() => {
+      player.dispatchEvent(new CustomEvent("error", { detail: { message: "Took too long" } }));
+    });
+    expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
+    expect(store().playWhenReady).toBe(true);
+    store().setPlayWhenReady(false);
+  });
+
+  // Another composition, the panel put back, a still in its place: each takes the failed player off the page.
+  it("keeps a Play pressed after the failed player left the page", async () => {
+    const { rerender, kept } = await failingFilm();
+    await rerender({ key: "next" } as Partial<PlayerProps>);
+    expect(kept()).toBe(true);
   });
 
   // fails without the fix: Chromium fires a synchronous about:blank load when the
@@ -377,6 +437,80 @@ describe("preview errors", () => {
 
     act(() => void player.iframeElement.dispatchEvent(new Event("load")));
     expect(onLoad).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a first load whose page the server is still building", () => {
+  const shownError = (host: HTMLElement) =>
+    host.querySelector('[data-testid="composition-preview-error"]') !== null;
+  const timedOut = new CustomEvent("error", {
+    detail: { message: "Composition timeline not found after 90s" },
+  });
+
+  /** The player's frame, connected under its addressed player, still on its first blank document. */
+  async function blankFramePlayer() {
+    vi.useFakeTimers();
+    onPlayerConnect = (next) => {
+      const frame = next.iframeElement;
+      next.shadowRoot!.append(frame);
+      Object.defineProperty(frame, "contentDocument", {
+        value: { URL: "about:blank", readyState: "complete" },
+        configurable: true,
+      });
+    };
+    const mounted = await mountPlayer();
+    const arrive = () =>
+      Object.defineProperty(mounted.player.iframeElement, "contentDocument", {
+        value: { URL: "http://localhost/api/projects/demo/preview", readyState: "complete" },
+        configurable: true,
+      });
+    return { ...mounted, arrive };
+  }
+  const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  afterEach(() => void vi.useRealTimers());
+
+  // fails without the fix: the player's own limit passed while the page was still being built, and Studio showed
+  // "Composition timeline not found" for a film that came up once its page arrived.
+  it("keeps waiting past the player's limit, and comes up once its page arrives", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(30_000);
+    expect(shownError(host)).toBe(false);
+
+    arrive();
+    await wait(1_000);
+    act(() => void player.dispatchEvent(new Event("ready")));
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+  });
+
+  it("fails once its page arrived and its timeline still did not come within the player's limit", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    arrive();
+    await wait(1_000);
+    expect(shownError(host)).toBe(false);
+
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails once the server's own page deadline and the player's limit pass with the page never sent", async () => {
+    const { host, player } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(STUDIO_PREVIEW_PAGE_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+
+    await wait(2 * LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails at the player's limit when the page has already arrived", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    arrive();
+    act(() => void player.dispatchEvent(timedOut));
+    expect(shownError(host)).toBe(true);
   });
 });
 
@@ -866,6 +1000,28 @@ describe("a host's sandbox origin", () => {
       expect(players()).toEqual([original]);
       expect(failedLoadShown()).toBe(false);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a Play pressed once a background reload takes the failed preview's place", async () => {
+    const store = usePlayerStore.getState;
+    try {
+      const { players, original } = await staleFilm(() => TICKET, { isPlayTarget: true });
+      const candidate = players().at(-1)!;
+      act(() => {
+        original.dispatchEvent(new CustomEvent("error", { detail: { message: "Took too long" } }));
+      });
+      expect(failedLoadShown()).toBe(true);
+      store().setPlayWhenReady(true);
+      expect(store().playWhenReady, "on the card").toBe(false);
+      act(() => void candidate.dispatchEvent(new Event("painted")));
+      expect(players()).toEqual([candidate]);
+      expect(failedLoadShown()).toBe(false);
+      store().setPlayWhenReady(true);
+      expect(store().playWhenReady).toBe(true);
+    } finally {
+      store().setPlayWhenReady(false);
       vi.useRealTimers();
     }
   });

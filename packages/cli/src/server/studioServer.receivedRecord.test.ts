@@ -782,6 +782,87 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     expect(allowed(projectDir)).toBe(false);
   });
 
+  describe("an edited and renamed received page put back by history", () => {
+    const post = (app: StudioServer["app"], path: string, body: object) =>
+      app.request(`/api/projects/film/history/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    type Entry = { id: string; files: { path: string; before?: string; after?: string }[] };
+
+    /** Edits the received page in Studio, renames it, and returns the edit's history entry. */
+    async function editThenRename(app: StudioServer["app"], projectDir: string): Promise<Entry> {
+      expect((await app.request("/api/projects/film/history")).status).toBe(200);
+      const intro = join(projectDir, "scenes", "intro.html");
+      const saved = await app.request(fileUrl("scenes/intro.html"), {
+        method: "PUT",
+        headers: { "If-Match": fileContentVersion(readFileSync(intro)) },
+        body: "<p>edited</p>",
+      });
+      expect(saved.status).toBe(200);
+      expect((await post(app, "checkpoint", {})).status).toBe(200);
+      expect((await move(app, "scenes/intro.html", "scenes/opening.html")).status).toBe(200);
+      expect((await post(app, "checkpoint", {})).status).toBe(200);
+      expect(listed(projectDir)).toEqual(["scenes/logo.png", "scenes/opening.html"]);
+      const { entries } = (await (await app.request("/api/projects/film/history")).json()) as {
+        entries: Entry[];
+      };
+      const edit = entries.find((entry) =>
+        entry.files.some((file) => file.path === "scenes/intro.html" && file.before && file.after),
+      );
+      expect(edit).toBeDefined();
+      return edit!;
+    }
+
+    function expectReceivedAgain(projectDir: string): void {
+      const intro = join(projectDir, "scenes", "intro.html");
+      expect(readFileSync(intro, "utf-8")).toBe(`<img src="../../outside/pic.png">`);
+      expect(listed(projectDir)).toContain("scenes/intro.html");
+      expect(receivedFiles(projectDir)("scenes/intro.html")).toBe(true);
+      expect(allowed(projectDir)).toBe(false);
+    }
+
+    it.each(["just-this", "back-to-before"])(
+      "lists the old path again after an undo with %s",
+      async (mode) => {
+        const { projectDir, app } = studio();
+        withRecord(projectDir);
+        const edit = await editThenRename(app, projectDir);
+        const undone = await post(app, "undo", { entryId: edit.id, mode });
+        expect(undone.status).toBe(200);
+        expectReceivedAgain(projectDir);
+      },
+    );
+
+    it("lists the old path again after a restore to the start", async () => {
+      const { projectDir, app } = studio();
+      withRecord(projectDir);
+      await editThenRename(app, projectDir);
+      expect((await post(app, "restore", { point: "start" })).status).toBe(200);
+      expectReceivedAgain(projectDir);
+    });
+
+    it("treats the project as received when the record is busy during the undo", async () => {
+      const { projectDir, app } = studio();
+      withRecord(projectDir);
+      const edit = await editThenRename(app, projectDir);
+      writeFileSync(`${record(projectDir)}.lock`, "");
+      const undone = await post(app, "undo", { entryId: edit.id, mode: "just-this" });
+      expect(undone.status).toBe(200);
+      expect(listed(projectDir)).toEqual(["scenes/logo.png", "scenes/opening.html"]);
+      expect(receivedFiles(projectDir)("scenes/intro.html")).toBe(true);
+      expect(receivedFiles(projectDir)("index.html")).toBe(true);
+      expect(allowed(projectDir)).toBe(false);
+
+      rmSync(`${record(projectDir)}.lock`);
+      expect((await post(app, "restore", { point: "start" })).status).toBe(200);
+      expect(listed(projectDir)).toContain("scenes/intro.html");
+      const marker = join(projectDir, ".hyperframes", "received-files.unsettled.json");
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
   it("keeps a line whose file is already gone when Studio deletes or renames onto its folder", async () => {
     const { projectDir, app } = studio();
     withRecord(projectDir);

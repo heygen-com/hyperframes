@@ -12,6 +12,8 @@ export interface DevServedRoots {
   studio: string;
   /** The source checkout Vite serves under `/@fs/`. */
   checkout: string;
+  /** The project this server was started for, linked or not. */
+  project?: string;
 }
 
 const inside = (rel: string) => rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
@@ -24,12 +26,13 @@ function realOrSelf(path: string): string {
   }
 }
 
-function linkedProjects(studio: string): string[] {
+function servedProjects({ studio, project }: DevServedRoots): string[] {
   const dir = join(studio, "data", "projects");
+  const own = project ? [realOrSelf(project)] : [];
   try {
-    return readdirSync(dir).map((name) => realOrSelf(join(dir, name)));
+    return own.concat(readdirSync(dir).map((name) => realOrSelf(join(dir, name))));
   } catch {
-    return [];
+    return own;
   }
 }
 
@@ -58,7 +61,7 @@ function refused(file: string, roots: DevServedRoots, projects: string[]): boole
 export function devServesUrl(url: string, roots: DevServedRoots): boolean {
   const files = filesNamedBy(url, roots.studio);
   if (!files) return false;
-  const projects = linkedProjects(roots.studio);
+  const projects = servedProjects(roots);
   return !files.some(
     (file) => refused(file, roots, projects) || refused(realOrSelf(file), roots, projects),
   );

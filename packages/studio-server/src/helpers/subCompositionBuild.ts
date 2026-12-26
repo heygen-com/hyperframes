@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
+import type { ParsedGsap } from "@hyperframes/parsers";
 
 export interface BuildJob {
   kind: "build";
@@ -51,14 +52,27 @@ export interface CompositionsJob {
   keptBackForPageInProgressMs: number;
 }
 
-export type SubCompositionJob = BuildJob | BaseJob | FinishJob | PartsJob | CompositionsJob;
+export interface GsapParseJob {
+  kind: "gsap";
+  html: string;
+}
+
+export type SubCompositionJob =
+  | BuildJob
+  | BaseJob
+  | FinishJob
+  | PartsJob
+  | CompositionsJob
+  | GsapParseJob;
 type Result<J> = J extends BuildJob
   ? { html: string; references: string[] } | { refused: string } | null
   : J extends BaseJob
     ? { html: string; references: string[] }
     : J extends CompositionsJob
       ? { compositions: string[]; unchecked: number }
-      : string;
+      : J extends GsapParseJob
+        ? ParsedGsap
+        : string;
 
 export class SubCompositionDeadlineError extends Error {
   readonly queued: boolean;
@@ -154,6 +168,12 @@ function replace(from: Worker, failed?: Error): void {
   void from.terminate();
   if (failed) for (const id of [...pending.keys()]) untrack(id)?.reject(failed);
   handOverNext();
+}
+
+export function warmSubCompositionWorker(): void {
+  if (worker) return;
+  worker = startWorker();
+  holdHostWhileBusy();
 }
 
 /** `job` on the build worker, refused past `deadline` (performance.now() time). Only the running job's deadline ends

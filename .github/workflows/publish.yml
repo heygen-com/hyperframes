@@ -17,6 +17,9 @@ on:
       - "v*-*"
 
 env:
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
   # Every package a release publishes; the publish job orders uploads by their dependencies. The CLI is packed from
   # @hyperframes/cli and published as the unscoped "hyperframes" package.
   NPM_PACKAGES: >-
@@ -489,10 +492,12 @@ jobs:
     needs: [release-source, pack]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Per release, not per ref: on main a later push would cancel a release run still waiting to start.
+    # Serialize writers of latest across versions. A prerelease still waits only for its own version.
+    # queue: max keeps every waiting release; by default a third one would cancel the second.
     concurrency:
-      group: publish-${{ needs.release-source.outputs.version }}
+      group: publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}
       cancel-in-progress: false
+      queue: max
     # npm's trusted publishers name this environment, so every trigger uses it. A required reviewer
     # approves each run, on top of the reviewed release PR; only repository admins may push v*-* tags.
     environment: npm-publish
@@ -708,6 +713,43 @@ jobs:
             fi
           done < publish-order.tsv
 
+      - name: Check npm latest before creating a release
+        if: steps.version.outputs.dist_tag == 'latest'
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NODE_AUTH_TOKEN: ""
+        run: |
+          # A delayed approval or retry can arrive after a newer stable release.
+          check_latest() {
+            # An empty cache prevents npm from falling back to a stale tag when revalidation fails.
+            local current="" cache try unknown=0
+            for try in 1 2 3; do
+              cache="$(mktemp -d "$RUNNER_TEMP/npm-latest.XXXXXXXX")" || return 1
+              if current="$(npm view "$1" dist-tags.latest --cache "$cache" --fetch-retries=0 --registry https://registry.npmjs.org/ \
+                2> "$cache/error.txt")"; then break; fi
+              current=""
+              if grep -q 'npm error code E404' "$cache/error.txt"; then unknown=$((unknown + 1)); fi
+              [ "$try" = 3 ] || sleep "${NPM_READ_RETRY_SECONDS:-10}"
+            done
+            # A package npm has never seen has no latest to move back. One stray 404 does not make it one.
+            if [ "$unknown" = 3 ]; then return 0; fi
+            if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              cat "$cache/error.txt"
+              echo "::error::Cannot verify $1@latest"
+              return 1
+            fi
+            if ! printf '%s\n' "$current" "$VERSION" | LC_ALL=C sort -V -C; then
+              echo "::error::Refusing to move $1@latest from $current back to $VERSION"
+              return 1
+            fi
+          }
+
+          declare -f check_latest > "$RUNNER_TEMP/check-latest.sh"
+          while IFS=$'\t' read -r name tarball; do
+            check_latest "$name" || exit 1
+          done < publish-order.tsv
+
       - name: Create release tag
         if: needs.release-source.outputs.source == 'release-pr'
         env:
@@ -858,16 +900,34 @@ jobs:
           ASSETS="$RUNNER_TEMP/release-bundle/assets"
           for name in hyperframes-lambda-handler.zip hyperframes-lambda-handler.sha256 hyperframes-lambda-video-arm64.oci.tar hyperframes-lambda-video-arm64.sha256; do
             digest="$(sha256sum "$ASSETS/$name" | cut -d' ' -f1)"
-            gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"
-            existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
-            if [ "$(jq length <<< "$existing")" != 0 ]; then
-              jq -e --arg digest "sha256:$digest" 'length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' <<< "$existing" > /dev/null
-            else
+            for attempt in 1 2 3 4; do
+              if ! gh api --paginate "repos/$REPO/releases/$RELEASE_ID/assets?per_page=100" > "$RUNNER_TEMP/assets-pages.json"; then
+                sleep "${UPLOAD_RETRY_SECONDS:-20}"
+                continue
+              fi
+              existing="$(jq -sc --arg name "$name" '[.[][] | select(.name == $name)]' "$RUNNER_TEMP/assets-pages.json")"
+              # An upload that broke off leaves a half file, which would refuse the next one.
+              for half in $(jq -r '.[] | select(.state == "starter") | .id' <<< "$existing"); do
+                gh api --method DELETE "repos/$REPO/releases/assets/$half" || echo "Half file $half of $name was not deleted."
+              done
+              existing="$(jq -c '[.[] | select(.state != "starter")]' <<< "$existing")"
+              if [ "$(jq length <<< "$existing")" != 0 ]; then
+                jq -e --arg digest "sha256:$digest" 'length == 1 and .[0].state == "uploaded" and .[0].digest == $digest' <<< "$existing" > /dev/null
+                continue 2
+              fi
+              [ "$attempt" != 4 ] || break
               # Upload by the recorded ID; a replacement release at the tag cannot receive these bytes.
-              gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
-                -H 'Content-Type: application/octet-stream' --input "$ASSETS/$name" > "$RUNNER_TEMP/uploaded-asset.json"
-              jq -e --arg digest "sha256:$digest" '.state == "uploaded" and .digest == $digest' "$RUNNER_TEMP/uploaded-asset.json" > /dev/null
-            fi
+              # All four files together take about a minute, so five minutes for one is a hung upload.
+              if timeout -k 10 "${UPLOAD_LIMIT:-300}" gh api --method POST "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
+                -H 'Content-Type: application/octet-stream' --input "$ASSETS/$name" > "$RUNNER_TEMP/uploaded-asset.json" &&
+                jq -e --arg digest "sha256:$digest" '.state == "uploaded" and .digest == $digest' "$RUNNER_TEMP/uploaded-asset.json" > /dev/null; then
+                continue 2
+              fi
+              echo "Upload $attempt of $name did not finish."
+              sleep "${UPLOAD_RETRY_SECONDS:-20}"
+            done
+            echo "::error::$name could not be uploaded in three tries."
+            exit 1
           done
 
       - name: Verify Lambda release before npm publication
@@ -897,6 +957,10 @@ jobs:
           DIST_TAG: ${{ steps.version.outputs.dist_tag }}
         run: |
           FAILED=0
+
+          if [ "$DIST_TAG" = latest ]; then
+            source "$RUNNER_TEMP/check-latest.sh"
+          fi
 
           # 0 when npm already has this version with these contents, 2 when it has it with others, 1 when it has none.
           on_npm() {
@@ -931,6 +995,7 @@ jobs:
               fi
               [ "$try" != last ] || break
 
+              if [ "$DIST_TAG" = latest ]; then check_latest "$name" || return 2; fi
               echo "📦 Publishing ${name}@${VERSION} (try ${try} of 3)..."
               if npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts; then
                 echo "📨 ${name}@${VERSION} sent to npm"
@@ -979,16 +1044,26 @@ jobs:
               publish_tarball "$name" "$tarball" > "$SCRATCH/${#pids[@]}.log" 2>&1 &
               pids+=("$!")
             done
-            # The next wave starts once all of this one is done, even when one of them failed.
+            # Join every sibling, but a latest refusal (2) must stop dependent uploads and resends.
+            refused=0
             for i in "${!pids[@]}"; do
-              wait "${pids[$i]}" || FAILED=1
+              status=0
+              wait "${pids[$i]}" || status=$?
+              if [ "$status" = 2 ]; then refused=1; fi
+              if [ "$status" != 0 ]; then FAILED=1; fi
               cat "$SCRATCH/$i.log"
             done
+            if [ "$refused" = 1 ]; then exit 1; fi
           done <<<"$WAVES"
 
           # npm answers a publish before it serves the version (14 min for the largest tarballs in v0.9.74), so the
           # release is done only once npm serves every package this run sent, with the contents it sent.
           deadline=$((SECONDS + ${PUBLISH_VISIBLE_SECONDS:-1800}))
+          # npm can accept an upload it then drops. Sending a still unseen one once more tells a dropped upload from one
+          # npm holds: "previously published", or "previously staged", which npm may serve minutes later or never.
+          resend_at=$((SECONDS + ${PUBLISH_RESEND_SECONDS:-600}))
+          resent=""
+          staged=""
           SENT="$(cat "$SCRATCH/sent")"
           while [ -n "$SENT" ]; do
             waiting=""
@@ -1004,9 +1079,36 @@ jobs:
             done <<< "$SENT"
             SENT="$waiting"
             [ -n "$SENT" ] || break
+            if [ -z "$resent" ] && [ "$SECONDS" -ge "$resend_at" ]; then
+              resent=1
+              still=""
+              while read -r name integrity; do
+                [ -n "$name" ] || continue
+                tarball="$(awk -F'\t' -v name="$name" '$1 == name {print $2}' publish-order.tsv)"
+                if [ "$DIST_TAG" = latest ]; then check_latest "$name" || exit 1; fi
+                if again="$(npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts 2>&1)"; then
+                  echo "::warning::npm had not kept ${name}@${VERSION}, so it was sent again"
+                elif grep -qE "^npm error .*previously (published|staged)" <<< "$again"; then
+                  echo "⏳ npm holds ${name}@${VERSION} and does not serve it yet"
+                  ! grep -qE "^npm error .*previously staged" <<< "$again" || staged="${staged} ${name} "
+                else
+                  echo "::error::${name}@${VERSION} is not on npm, and sending it again failed:"
+                  tail -n 5 <<< "$again"
+                  FAILED=1
+                  continue
+                fi
+                still="${still}${name} ${integrity}"$'\n'
+              done <<< "$SENT"
+              # Only what npm still might serve is waited on; a refused package never will be.
+              SENT="$still"
+              [ -n "$SENT" ] || break
+            fi
             if [ "$SECONDS" -ge "$deadline" ]; then
               while read -r name integrity; do
-                [ -z "$name" ] || echo "::error::${name}@${VERSION} was sent to npm, but npm does not serve it after ${PUBLISH_VISIBLE_SECONDS:-1800} s."
+                [ -n "$name" ] || continue
+                echo "::error::${name}@${VERSION} was sent to npm, but npm does not serve it after ${PUBLISH_VISIBLE_SECONDS:-1800} s."
+                [[ "$staged" != *" ${name} "* ]] ||
+                  echo "npm answered 'previously staged' for ${name}@${VERSION}; check its staged versions on npmjs.com (npm stage list)."
               done <<< "$SENT"
               FAILED=1
               break

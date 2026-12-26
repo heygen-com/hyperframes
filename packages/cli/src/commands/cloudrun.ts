@@ -34,6 +34,7 @@ import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperfr
 import { isMissingPackageError, missingPackageMessage } from "../utils/missingPackage.js";
 import { hyperframesConfigDir, seededConfigFile } from "../utils/configDir.js";
 import { projectCopyHint } from "../utils/projectCopyHint.js";
+import { wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   ["Deploy the Cloud Run render stack", "hyperframes cloudrun deploy --project my-gcp-project"],
@@ -475,23 +476,24 @@ function findRepoRoot(tfDir: string): string | null {
   return null;
 }
 
+export function cloudBuildConfigYaml(image: string): string {
+  return [
+    "steps:",
+    "- name: gcr.io/cloud-builders/docker",
+    `  args: ["build","--build-arg","TARGETARCH=amd64","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
+    `images: ["${image}"]`,
+    "timeout: 3600s",
+    "",
+  ].join("\n");
+}
+
 function writeCloudBuildConfig(image: string): string {
   const cfgPath = join(stateDir(), "cloudrun-cloudbuild.yaml");
   mkdirSync(stateDir(), { recursive: true });
   // The build context (passed to `gcloud builds submit` as the repo root) is
   // referenced as "." inside the config; the Dockerfile path is relative to
   // that context.
-  writeFileSync(
-    cfgPath,
-    [
-      "steps:",
-      "- name: gcr.io/cloud-builders/docker",
-      `  args: ["build","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
-      `images: ["${image}"]`,
-      "timeout: 3600s",
-      "",
-    ].join("\n"),
-  );
+  writeFileSync(cfgPath, cloudBuildConfigYaml(image));
   return cfgPath;
 }
 
@@ -589,7 +591,7 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
       console.log(`${c.accent("✓ render started")} renderId=${terminalText(handle.renderId)}`);
       console.log(`  output → ${terminalText(handle.outputGcsUri)}`);
       console.log(
-        `  progress: ${c.accent(`hyperframes cloudrun progress ${terminalText(handle.executionName)}`)}`,
+        `  progress: ${c.accent(`hyperframes cloudrun progress ${wordArg(handle.executionName, "<execution name>")}`)}`,
       );
     }
     return;

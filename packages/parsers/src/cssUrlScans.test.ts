@@ -52,6 +52,30 @@ const SCANS: Array<[Scan, RegExp]> = [
   [stylesheetLinkMatches, /<link\b[^>]*\brel=["']stylesheet["'][^>]*>/gi],
   [cssRuleMatches, /([^{}]+)\{([^}]*)\}/g],
 ];
+const LINEAR_SIZE = 250_000;
+
+const cpuUsage = process.threadCpuUsage ?? process.cpuUsage;
+const runsPerSample = process.platform === "win32" ? 4 : 1;
+
+function fastestMs(run: () => void): number {
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const started = cpuUsage();
+    for (let n = 0; n < runsPerSample; n++) run();
+    const { user, system } = cpuUsage(started);
+    best = Math.min(best, (user + system) / 1000 / runsPerSample);
+  }
+  return best;
+}
+
+/** Four times the input may take about four times as long; a quadratic scan takes sixteen.
+ * Average four scans on Windows to keep its 16 ms CPU ticks below the noise allowance. */
+function expectLinear(run: (size: number) => void): void {
+  const small = fastestMs(() => run(LINEAR_SIZE));
+  const large = fastestMs(() => run(4 * LINEAR_SIZE));
+  expect(large).toBeLessThan(8 * small + 25);
+}
+
 const BACKGROUND_IMAGE_DECL =
   /(?:^|;|\{)\s*background(?:-image)?\s*:[^;}]*(?:\bgradient\s*\(|url\s*\()/i;
 
@@ -157,9 +181,14 @@ function disagreements(page: string): string[] {
 }
 
 describe("CSS url scans", () => {
-  it("find every match the regexes they replace find, groups included", () => {
-    expect(pages(20_000).flatMap(disagreements)).toEqual([]);
-  });
+  const samples = pages(20_000);
+  const batchSize = 1_000;
+  it.each(Array.from({ length: samples.length / batchSize }, (_, i) => i * batchSize))(
+    "find every match the regexes they replace find, groups included, from case %i",
+    (start) => {
+      expect(samples.slice(start, start + batchSize).flatMap(disagreements)).toEqual([]);
+    },
+  );
 
   it("find quoted urls with parentheses, the other quote, spaces, escapes and an empty url( )", () => {
     const css = `a{b:url( "x (1).png" )} c{d:url('say "hi"')} e{f:url(\\(g\\))} h{i:url(  )}`;
@@ -188,7 +217,7 @@ describe("CSS url scans", () => {
   });
 
   // At 1 MB each regex above runs for minutes or more on these pages; the scans take milliseconds.
-  it.each([
+  const unclosed = [
     "url(",
     "url( ",
     "url(a ",
@@ -210,18 +239,24 @@ describe("CSS url scans", () => {
     "<link ",
     "a",
     "{a",
-  ])("finish a 1 MB page of unclosed %j in well under a second", (unit) => {
-    const page = unit.repeat(Math.floor(1_000_000 / unit.length));
-    const started = performance.now();
-    for (const [scan] of SCANS) Array.from(scan(page));
-    hasBackgroundImageDeclaration(page);
-    expect(performance.now() - started).toBeLessThan(1000);
-  });
+  ];
+  const readers = [
+    ...SCANS.map(([scan]) => ({ name: scan.name, read: (page: string) => Array.from(scan(page)) })),
+    { name: hasBackgroundImageDeclaration.name, read: hasBackgroundImageDeclaration },
+  ];
+  for (const { name, read } of readers) {
+    it.each(unclosed)(
+      `${name} scans a page of unclosed %j in time linear in its length`,
+      (unit) => {
+        expectLinear((size) => read(unit.repeat(Math.floor(size / unit.length))));
+      },
+    );
+  }
 
-  it("let rewriteCssAssetUrls finish a 1 MB page of unclosed url( in well under a second", () => {
-    const css = "url(".repeat(250_000);
-    const started = performance.now();
-    expect(rewriteCssAssetUrls(css, "compositions/scene.html")).toBe(css);
-    expect(performance.now() - started).toBeLessThan(1000);
+  it("let rewriteCssAssetUrls rewrite a page of unclosed url( in time linear in its length", () => {
+    expectLinear((size) => {
+      const css = "url(".repeat(size / 4);
+      expect(rewriteCssAssetUrls(css, "compositions/scene.html")).toBe(css);
+    });
   });
 });

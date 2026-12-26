@@ -135,6 +135,7 @@ export function usePlaybackKeyboard({
       if (direction === "forward") {
         play();
       } else {
+        usePlayerStore.getState().setPlayWhenReady(false);
         playBackward(speed);
       }
     },
@@ -142,7 +143,8 @@ export function usePlaybackKeyboard({
   );
 
   const togglePlay = useCallback(() => {
-    if (usePlayerStore.getState().isPlaying) {
+    const { isPlaying, playWhenReady } = usePlayerStore.getState();
+    if (isPlaying || playWhenReady) {
       pause();
     } else {
       play();

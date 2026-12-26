@@ -215,20 +215,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.doUnmock("node:child_process");
   vi.doUnmock("@hyperframes/parsers/ff-binaries");
-  vi.doUnmock("./windowsReadLock.js");
   delete process.env.HYPERFRAMES_PROXY_MAX_CONCURRENCY;
   delete process.env.HYPERFRAMES_PROXY_MAX_QUEUE;
 });
-
-async function mockWindowsReadLock(filePath: string) {
-  const bytes = readFileSync(filePath);
-  return {
-    bytesHash: createHash("sha256").update(bytes).digest("hex"),
-    head: bytes.subarray(0, 64),
-    isHeld: () => true,
-    release: async () => {},
-  };
-}
 
 /** The core count the next loadModule's transcoder sees; undefined is the machine's own. */
 let coresForNextLoad: number | undefined;
@@ -256,10 +245,6 @@ async function loadModule(
       return { ...mocked, default: mocked };
     });
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
-  vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-    acquireWindowsReadLock: mockWindowsReadLock,
-  }));
   vi.doMock("node:child_process", () => {
     const mocked = { spawn };
     return { ...mocked, default: mocked };
@@ -425,6 +410,8 @@ describe("resolveProxy on a source that changes", () => {
         );
       const stat = (async (path: string, options?: { bigint?: boolean }) =>
         coarse(await real.stat(path, options), options?.bigint)) as typeof real.stat;
+      const lstat = (async (path: string, options?: { bigint?: boolean }) =>
+        coarse(await real.lstat(path, options), options?.bigint)) as typeof real.lstat;
       const open = (async (...args: Parameters<typeof real.open>) => {
         const file = await real.open(...args);
         const own = file.stat.bind(file);
@@ -432,7 +419,7 @@ describe("resolveProxy on a source that changes", () => {
           coarse(await own(options), options?.bigint)) as typeof file.stat;
         return file;
       }) as typeof real.open;
-      return { ...real, stat, open, default: { ...real, stat, open } };
+      return { ...real, stat, lstat, open, default: { ...real, stat, lstat, open } };
     });
     try {
       const { calls, projectDir, sourcePath, ask } = await setUp();
@@ -464,13 +451,10 @@ describe("resolveProxy on a source that changes", () => {
     renameSync(`${input}.other`, input);
   };
 
-  // On Windows the staged copy is held under a deny-write, deny-rename lock, so no other file can take its name or
-  // change its bytes (windowsReadLock.test.ts proves it there); these swaps can only happen elsewhere.
-  const swapsStagedCopy = it.skipIf(process.platform === "win32");
-
-  swapsStagedCopy.each([
+  it.each([
     ["stays there", false],
-    ["leaves again", true],
+    // Windows tells it only by the change time, which other programs move too.
+    ...(process.platform === "win32" ? [] : [["leaves again", true] as const]),
   ])(
     "publishes nothing when another file takes the converter's input's name and %s",
     async (_, back) => {
@@ -488,7 +472,7 @@ describe("resolveProxy on a source that changes", () => {
     },
   );
 
-  swapsStagedCopy.each([
+  it.each([
     ["takes the name of", (path: string) => (rmSync(path), writeFileSync(path, "another file"))],
     ["is written into", (path: string) => writeFileSync(path, "another file")],
   ])("converts nothing when another file %s the copy before it is first read", async (_, put) => {
@@ -555,23 +539,20 @@ describe("resolveProxy on a source that changes", () => {
     },
   );
 
-  swapsStagedCopy(
-    "keeps no piece made while another file had the converter's input's name",
-    async () => {
-      const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);
-      const made = ask();
-      await flush();
-      replaceInput(projectDir);
-      succeed(calls[0]!, "a piece of another file");
-      await answerUntilIdle(calls, (call) => call.proc.emit("close", null, "SIGKILL"));
-      const ended = await made;
-      const left = readdirSync(join(projectDir, ".transcode-cache"));
-      expect(left.filter((name) => name.startsWith(".part-"))).toEqual([]);
-      expect(ended).toEqual(changed);
-    },
-  );
+  it("keeps no piece made while another file had the converter's input's name", async () => {
+    const { calls, projectDir, ask, changed } = await setUp(3 * PIECE_SECONDS + 5);
+    const made = ask();
+    await flush();
+    replaceInput(projectDir);
+    succeed(calls[0]!, "a piece of another file");
+    await answerUntilIdle(calls, (call) => call.proc.emit("close", null, "SIGKILL"));
+    const ended = await made;
+    const left = readdirSync(join(projectDir, ".transcode-cache"));
+    expect(left.filter((name) => name.startsWith(".part-"))).toEqual([]);
+    expect(ended).toEqual(changed);
+  });
 
-  swapsStagedCopy("publishes nothing when the sound was read from another file", async () => {
+  it("publishes nothing when the sound was read from another file", async () => {
     const { calls, projectDir, ask, changed, copies } = await setUp(3 * PIECE_SECONDS + 5, 0);
     const made = ask();
     await answerUntilIdle(calls, (call) => {
@@ -1179,7 +1160,10 @@ describe("resolveProxy on a source that changes", () => {
       return JSON.parse(ran.stdout);
     };
 
-    it.each(["write", "createReadStream", "close"] as const)(
+    // On Windows the copy is closed before the converter starts, so there is no such close to hold.
+    const phases = ["write", "createReadStream", "close"] as const;
+    const onWindows = process.platform === "win32";
+    it.each(phases.filter((phase) => phase !== "close" || !onWindows))(
       "survives another process's sweep past the hour held in its %s, and only abandoned ones go",
       async (phase) => {
         const { calls, projectDir } = await setUp();
@@ -1202,9 +1186,9 @@ describe("resolveProxy on a source that changes", () => {
               file.write = (async (...rest: []) => (
                 await wait(), was.write.apply(file, rest)
               )) as never;
-            if (phase === "close" && process.platform !== "win32" && args[1] !== "r")
+            if (phase === "close" && args[1] !== "r")
               file.close = async () => (await wait(), was.close.call(file));
-            if (phase === "createReadStream" && process.platform !== "win32")
+            if (phase === "createReadStream")
               file.createReadStream = ((options: object) =>
                 Readable.from(
                   (async function* () {
@@ -1216,22 +1200,6 @@ describe("resolveProxy on a source that changes", () => {
           }) as typeof real.open;
           return { ...real, open, default: { ...real, open } };
         });
-        if (process.platform === "win32") {
-          vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-            ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-            acquireWindowsReadLock: async (filePath: string) => {
-              if (phase === "createReadStream") await wait();
-              const lock = await mockWindowsReadLock(filePath);
-              return {
-                ...lock,
-                release: async () => {
-                  if (phase === "close") await wait();
-                  await lock.release();
-                },
-              };
-            },
-          }));
-        }
         try {
           vi.resetModules();
           const { resolveProxy } = await import("./proxyTranscoder.js");
@@ -1502,10 +1470,6 @@ describe("resolveProxy on a long source", () => {
     const { spawn, calls } = createSpawnSpy();
     vi.resetModules();
     vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
-    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-      acquireWindowsReadLock: mockWindowsReadLock,
-    }));
     vi.doMock("node:child_process", () => ({ spawn, default: { spawn } }));
     vi.doMock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
       ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
@@ -1929,6 +1893,67 @@ describe("resolveProxy on a long source", () => {
     ).toEqual(["-t", String(PIECE_SECONDS)]);
   });
 
+  it("holds one frame for the pieces before a late window, and decodes only the window", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy, getProxyCachePath } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      LONG_SECONDS,
+    );
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "long.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const window = { limitSeconds: 3 * PIECE_SECONDS, fromSeconds: 2 * PIECE_SECONDS };
+
+    const result = resolveProxy(projectDir, sourcePath, "h264", undefined, window);
+    await answerUntilIdle(calls, (call) => succeed(call));
+
+    expect(await result).toBe(
+      await getProxyCachePath(
+        projectDir,
+        sourcePath,
+        "h264",
+        undefined,
+        3 * PIECE_SECONDS,
+        2 * PIECE_SECONDS,
+      ),
+    );
+    expect(await result).not.toBe(
+      await getProxyCachePath(projectDir, sourcePath, "h264", undefined, 3 * PIECE_SECONDS),
+    );
+    const pieces = calls
+      .map(({ args }) => args)
+      .filter((args) => args.includes("-ss") && args.includes("-vf"))
+      .map((args) => [
+        Number(args[args.indexOf("-ss") + 1]),
+        args[args.indexOf("-vf") + 1]!.includes("trim=end_frame=1"),
+        args.includes("-force_key_frames"),
+        args[args.indexOf("-video_track_timescale") + 1],
+      ])
+      .sort(([a], [b]) => Number(a) - Number(b));
+    // Held pieces need no keyframe a second (each frame is a second apart); all share one timescale so they join.
+    expect(pieces).toEqual([
+      [0, true, false, "90000"],
+      [PIECE_SECONDS, true, false, "90000"],
+      [2 * PIECE_SECONDS, false, true, "90000"],
+    ]);
+  });
+
+  it("starts a window a whole piece before the cut, and not at all for a cut in the first piece", async () => {
+    const { spawn } = createSpawnSpy();
+    const { proxyWindowStart } = await loadModule(spawn, FFMPEG_PATH);
+    expect([200, 31, 16, 15, 10].map(proxyWindowStart)).toEqual([
+      195,
+      30,
+      15,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("copies the whole source when the stretch saves less than a piece", async () => {
     const { spawn } = createSpawnSpy();
     const { proxyWindowSeconds } = await loadModule(
@@ -2066,49 +2091,6 @@ describe("resolveProxy", () => {
     await expect(shared).resolves.toBe("eventual-proxy.mp4");
   });
 
-  // fails without the fix: a copy made without the Windows lock was published under the verified copy's name and
-  // content index, so asks after the helper came back reused it instead of making a lock-verified one.
-  it("keeps a copy made without the Windows lock apart from the lock-verified copy", async () => {
-    const { spawn, calls } = createSpawnSpy();
-    const { PROXY_PARAMS_VERSION } = await loadModule(spawn, FFMPEG_PATH);
-    let helperRuns = false;
-    vi.doMock("./windowsReadLock.js", async (importOriginal) => {
-      const real = await importOriginal<typeof import("./windowsReadLock.js")>();
-      return {
-        ...real,
-        acquireWindowsReadLock: async (filePath: string) =>
-          helperRuns ? mockWindowsReadLock(filePath) : real.LOCK_UNAVAILABLE,
-      };
-    });
-    vi.resetModules();
-    const { resolveProxy } = await import("./proxyTranscoder.js");
-    const projectDir = tmpProject();
-    const sourcePath = join(projectDir, "video.mov");
-    writeFileSync(sourcePath, "source-bytes");
-    const verified = copyOfBytes(projectDir, "source-bytes", PROXY_PARAMS_VERSION);
-    const platform = process.platform;
-    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    try {
-      const unlocked = resolveProxy(projectDir, sourcePath);
-      await vi.waitFor(() => expect(calls).toHaveLength(1));
-      succeed(calls[0]!, "unlocked-bytes");
-      const unlockedCopy = await unlocked;
-      expect(unlockedCopy).not.toBe(verified);
-      expect(existsSync(verified)).toBe(false);
-      await expect(resolveProxy(projectDir, sourcePath)).resolves.toBe(unlockedCopy);
-      expect(calls).toHaveLength(1);
-
-      helperRuns = true;
-      const locked = resolveProxy(projectDir, sourcePath);
-      await vi.waitFor(() => expect(calls).toHaveLength(2));
-      succeed(calls[1]!, "verified-bytes");
-      await expect(locked).resolves.toBe(verified);
-      expect(readFileSync(verified, "utf8")).toBe("verified-bytes");
-    } finally {
-      Object.defineProperty(process, "platform", { value: platform, configurable: true });
-    }
-  });
-
   it("transcodes once on a cache miss and caches via temp+rename", async () => {
     const { spawn, calls } = createSpawnSpy();
     const { resolveProxy, getProxyCachePath, PROXY_PARAMS_VERSION } = await loadModule(
@@ -2174,6 +2156,113 @@ describe("resolveProxy", () => {
     const made = await resultPromise;
     expect(made).toBe(await getProxyCachePath(projectDir, sourcePath, "h264", box));
     expect(made).not.toBe(await getProxyCachePath(projectDir, sourcePath, "h264"));
+  });
+
+  // fails without the fix: a clip's tile, its preview and its timeline thumbnails each started their own ffmpeg.
+  it("joins a sized ask to the bigger copy of the same file that is being made: one ffmpeg, one file", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+
+    const preview = resolveProxy(projectDir, sourcePath, "h264", {
+      width: 608,
+      height: 362,
+    });
+    const tile = resolveProxy(projectDir, sourcePath, "h264", {
+      width: 256,
+      height: 256,
+    });
+    await flush();
+    expect(calls).toHaveLength(1);
+
+    succeed(calls[0]!);
+    expect(await tile).toBe(await preview);
+  });
+
+  it("serves a sized ask from a bigger copy of the same file made earlier, and starts no ffmpeg", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+
+    const making = resolveProxy(projectDir, sourcePath, "h264", {
+      width: 608,
+      height: 362,
+    });
+    await flush();
+    succeed(calls[0]!);
+    const preview = await making;
+
+    expect(
+      await resolveProxy(projectDir, sourcePath, "h264", {
+        width: 256,
+        height: 256,
+      }),
+    ).toBe(preview);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps giving a sized ask the copy it was first given when a smaller one that covers it is made later", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const tile = { width: 256, height: 256 };
+
+    const preview = resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 });
+    const joined = resolveProxy(projectDir, sourcePath, "h264", tile);
+    await flush();
+    succeed(calls[0]!);
+    const given = await joined;
+    expect(given).toBe(await preview);
+
+    const smaller = resolveProxy(projectDir, sourcePath, "h264", { width: 256, height: 512 });
+    await flush();
+    succeed(calls[1]!);
+    expect(await smaller).not.toBe(given);
+    // A playing video asks again for each range: its bytes must stay one file's.
+    expect(await resolveProxy(projectDir, sourcePath, "h264", tile)).toBe(given);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("makes its own copy for an ask no copy covers: a bigger box, the unsized copy, another file", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    const otherPath = join(projectDir, "other.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    writeFileSync(otherPath, "other-bytes");
+    const made = async (ask: Promise<string>) => {
+      await flush();
+      succeed(calls.at(-1)!);
+      return ask;
+    };
+
+    const preview = await made(
+      resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 }),
+    );
+    const taller = await made(
+      resolveProxy(projectDir, sourcePath, "h264", { width: 256, height: 512 }),
+    );
+    const whole = await made(resolveProxy(projectDir, sourcePath));
+    const other = await made(
+      resolveProxy(projectDir, otherPath, "h264", { width: 256, height: 256 }),
+    );
+    expect(new Set([preview, taller, whole, other]).size).toBe(4);
+    expect(calls).toHaveLength(4);
+
+    // The whole-size copy is the one a sized ask exists to avoid: it never stands in for one.
+    const fresh = join(projectDir, "fresh.mov");
+    writeFileSync(fresh, "fresh-bytes");
+    const full = await made(resolveProxy(projectDir, fresh));
+    const sized = await made(resolveProxy(projectDir, fresh, "h264", { width: 256, height: 256 }));
+    expect(sized).not.toBe(full);
+    expect(calls).toHaveLength(6);
   });
 
   it("uses Chromium-compatible VP8 alpha args and a distinct WebM cache path", async () => {
@@ -2948,13 +3037,13 @@ describe("resolveProxy", () => {
     const projectDir = tmpProject();
     const sources = batchSources(projectDir);
 
-    let settled = 0;
-    const batch = resolveProxies(projectDir, sources, () => settled++);
+    const told: PromiseSettledResult<string>[] = [];
+    const batch = resolveProxies(projectDir, sources, (index, result) => (told[index] = result));
     await answerUntilIdle(calls, (call) => succeed(call));
 
     const results = await batch;
     expect(results.map((result) => result.status)).toEqual(sources.map(() => "fulfilled"));
-    expect(settled).toBe(sources.length);
+    expect(told).toEqual(results);
   });
 
   it("makes a batch's copy at the box it is given, under that box's own cache name", async () => {
@@ -3442,10 +3531,6 @@ describe("resolveProxy", () => {
         vi.doMock("@hyperframes/core/preview-proof", () => ({
           previewToken: () => "a".repeat(64),
         }));
-        vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-          ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-          acquireWindowsReadLock: mockWindowsReadLock,
-        }));
         vi.doMock("node:child_process", () => ({
           spawn: spawnStub,
           default: { spawn: spawnStub },
@@ -3688,6 +3773,30 @@ describe("resolveProxy", () => {
     expect(leftover).toEqual([]);
   });
 
+  it("says how far the bigger copy a sized ask joined has got", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy, proxyCopyProgress } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      20,
+    );
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "video.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const tile = { width: 256, height: 256 };
+
+    const preview = resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 });
+    await flush();
+    calls[0]!.proc.stdout.emit("data", Buffer.from("out_time_us=5000000\n"));
+    expect(await proxyCopyProgress(projectDir, sourcePath, "h264", tile)).toBeCloseTo(0.25);
+    expect(await proxyCopyProgress(projectDir, sourcePath, "h264")).toBeUndefined();
+    succeed(calls[0]!);
+    await preview;
+  });
+
   it("says how far the copy being made has got, and makes a failed one again when told to retry", async () => {
     const { spawn, calls } = createSpawnSpy();
     const { resolveProxy, proxyCopyProgress, retryProxyCopy } = await loadModule(
@@ -3854,10 +3963,6 @@ describe("resolveProxy", () => {
     probe: () => Promise<unknown>,
   ): Promise<typeof import("./proxyTranscoder.js")> {
     vi.resetModules();
-    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-      acquireWindowsReadLock: mockWindowsReadLock,
-    }));
     vi.doMock("node:child_process", () => {
       const mocked = { spawn };
       return { ...mocked, default: mocked };
@@ -4118,9 +4223,12 @@ describe("resolveProxy", () => {
 
     const result = resolveProxy(projectDir, sourcePath);
     await flush();
-    calls[0]!.proc.emit("error", new Error("EACCES"));
+    const refused = Object.assign(new Error(`spawn ${FFMPEG_PATH} EACCES`), { code: "EACCES" });
+    calls[0]!.proc.emit("error", refused);
 
     await expect(result).rejects.toBeInstanceOf(FfmpegUnavailableError);
+    // fails without the fix: the reason carried ffmpeg's full path to the page.
+    await expect(result).rejects.toThrow(/^failed to spawn ffmpeg: EACCES$/);
   });
 });
 
@@ -4130,10 +4238,6 @@ describe("resolveStill", () => {
   it("refuses a playlist named as a video without running ffmpeg", async () => {
     const { spawn, calls } = createSpawnSpy();
     vi.resetModules();
-    vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
-      acquireWindowsReadLock: mockWindowsReadLock,
-    }));
     vi.doMock("node:child_process", () => ({ spawn, default: { spawn } }));
     vi.doMock("@hyperframes/parsers/ff-binaries", () => ({ findFfBinary: () => FFMPEG_PATH }));
     vi.doUnmock("./mediaMetadata.js");

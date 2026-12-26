@@ -12,7 +12,7 @@
 import { HF_AUDIO_FX_ATTR } from "./audioFx.js";
 import { AUDIO_GROUP_RENDER_ID_ATTR, MEDIA_RENDER_ID_ATTR } from "./compiler/mediaRenderIds.js";
 import { HF_AUDIO_AUTOMATION_ATTR } from "./audioAutomation.js";
-import { isAudibleVideoElement } from "./audibleVideo.js";
+import { isAudibleVideoElement } from "./audibleMediaSelector.js";
 
 export const HF_AUDIO_GROUP_TAG = "hf-audio-group";
 export const HF_AUDIO_GROUP_ATTR = "data-audio-group";
@@ -119,13 +119,23 @@ export function isMemberGroupHidden(
   doc: Pick<Document, "getElementById"> | null | undefined,
   el: Element | null | undefined,
 ): boolean {
+  return resolveMemberGroupElement(doc, el)?.hasAttribute("data-hidden") ?? false;
+}
+
+export function isSilencedByHidden(el: Element): boolean {
+  return el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
+}
+
+export function resolveMemberGroupElement(
+  doc: Pick<Document, "getElementById"> | null | undefined,
+  el: Element | null | undefined,
+): Element | null {
   // A compiler stamp identifies the bus INSTANCE. The author id is only unique
   // within one composition file, so resolving by it in an inlined document made
   // every repeated sub-composition consult the first instance's mute state.
   const groupId =
     el?.getAttribute?.(AUDIO_GROUP_RENDER_ID_ATTR) ?? el?.getAttribute?.(HF_AUDIO_GROUP_ATTR);
-  if (!groupId) return false;
-  return resolveGroupElement(doc, groupId)?.hasAttribute("data-hidden") ?? false;
+  return groupId ? (resolveGroupElement(doc, groupId) ?? null) : null;
 }
 
 /**

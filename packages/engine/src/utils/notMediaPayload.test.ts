@@ -437,6 +437,40 @@ describe("playlistLeavesItsFolder", () => {
     writeFileSync(list, hls("#EXTINF:1,", "link/../seg.ts"));
     expect(await playlistLeavesItsFolder(list)).toBe(true);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder with a non-ASCII name",
+    async () => {
+      const dir = join(mkdtempSync(join(tmpdir(), "hf-playlist-utf8-")), "café");
+      mkdirSync(dir);
+      writeFileSync(join(dir, ".env"), "TOKEN=1");
+      symlinkSync(join(dir, ".env"), join(dir, "seg.ts"));
+      const list = join(dir, "clip.m3u8");
+      writeFileSync(list, hls("#EXTINF:1,", "seg.ts"));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder whose name is not UTF-8",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "hf-playlist-bytes-"));
+      const name = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+      const dir = Buffer.concat([Buffer.from(`${root}/`), name]);
+      try {
+        mkdirSync(dir);
+      } catch {
+        return; // macOS refuses a name that is not UTF-8; Linux runs this
+      }
+      writeFileSync(join(root, ".env"), "TOKEN=1");
+      symlinkSync("../.env", Buffer.concat([dir, Buffer.from("/seg.ts")]));
+      const list = join(root, "clip.m3u8");
+      const entry = Buffer.concat([name, Buffer.from("/seg.ts")]);
+      const [head, tail] = hls("#EXTINF:1,", "@").split("@");
+      writeFileSync(list, Buffer.concat([Buffer.from(head!), entry, Buffer.from(tail!)]));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
 });
 
 describe("playlistLeavesItsFolder takes time linear in the list, and bounds the walk", () => {
@@ -616,9 +650,10 @@ describe("playlistLeavesItsFolder reads entries and folders as ffmpeg resolves t
 });
 
 describe("playlistLeavesItsFolder reads a list as ffprobe does", () => {
-  const FFPROBE_8 = /^ffprobe version n?8\./.test(
-    spawnSync(getFfprobeBinary(), ["-version"], { encoding: "utf-8" }).stdout ?? "",
-  );
+  const version = spawnSync(getFfprobeBinary(), ["-version"], { encoding: "utf-8" }).stdout ?? "";
+  const FFPROBE_8 = /^ffprobe version n?8\./.test(version);
+  const readsBehindId3 = /^ffprobe version n?8\.0\./.test(version);
+  const BEHIND_ID3 = "a list behind an ID3 tag";
   const head = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n";
   const tail = "#EXTINF:1,\nseg.ts\n#EXT-X-ENDLIST\n";
   const outside = "../outside/secret.mp4";
@@ -652,7 +687,7 @@ describe("playlistLeavesItsFolder reads a list as ffprobe does", () => {
         '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="a"\nv.m3u8\n',
     ],
     [
-      "a list behind an ID3 tag",
+      BEHIND_ID3,
       Buffer.concat([
         Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]),
         Buffer.from(`${head}#EXTINF:1,\n${outside}\n#EXT-X-ENDLIST\n`),
@@ -667,7 +702,7 @@ describe("playlistLeavesItsFolder reads a list as ffprobe does", () => {
         Buffer.from("\n#EXTINF:1,\nseg.ts\n#EXT-X-ENDLIST\n"),
       ]),
     ],
-  ])("refuses %s", async (_name, contents) => {
+  ])("refuses %s", async (name, contents) => {
     const root = mkdtempSync(join(tmpdir(), "hf-playlist-ffprobe-"));
     mkdirSync(join(root, "proj"));
     mkdirSync(join(root, "outside"));
@@ -676,7 +711,7 @@ describe("playlistLeavesItsFolder reads a list as ffprobe does", () => {
     writeFileSync(join(root, "proj", "clip.m3u8"), contents);
 
     expect(await playlistLeavesItsFolder(join(root, "proj", "clip.m3u8"))).toBe(true);
-    if (!FFPROBE_8) return;
+    if (!FFPROBE_8 || (name === BEHIND_ID3 && !readsBehindId3)) return;
     const probe = spawnSync(
       getFfprobeBinary(),
       ["-loglevel", "debug", "-show_format", "--", "clip.m3u8"],

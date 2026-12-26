@@ -22,6 +22,7 @@ import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_LIGHT_PARAM,
   parsePreviewProxyBox,
   type PreviewProxyBox,
 } from "@hyperframes/core";
@@ -314,17 +315,23 @@ function serveCopy(
   withOpenFile(copyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, contentType));
 }
 
+export interface CopyWindow {
+  limitSeconds: number;
+  fromSeconds?: number;
+}
+
 async function serveProxyRequest(
   projectDir: string,
   filePath: string,
   checkedSource: BigIntStats,
   request: ProxyVariantRequest,
   box: PreviewProxyBox | undefined,
+  light: boolean,
   autoProxy: boolean,
   rangeHeader: string | undefined,
   res: ServerResponse,
   signal: AbortSignal,
-  limitSeconds?: number,
+  window?: CopyWindow,
 ): Promise<void> {
   const contentType = getMimeType(filePath);
   if (!autoProxy || !contentType.startsWith("video/")) {
@@ -334,7 +341,7 @@ async function serveProxyRequest(
   }
   try {
     const facts = await probeAssetCodec(filePath, undefined, undefined, checkedSource);
-    const eligibility = decideMediaProxyEligibility(facts);
+    const eligibility = decideMediaProxyEligibility(facts, light ? box : undefined, request);
     if (!eligibility.eligible) {
       res.writeHead(422, { "Content-Type": "text/plain" });
       res.end(`media proxy unavailable: ${eligibility.reason}`);
@@ -354,7 +361,7 @@ async function serveProxyRequest(
     recordProxyRequest();
     const proxyPath = await resolveProxy(projectDir, filePath, variant, box, {
       signal,
-      limitSeconds,
+      ...window,
       checkedSource,
     });
     serveCopy(filePath, proxyPath, PROXY_VARIANT_CONFIG[variant].contentType, rangeHeader, res);
@@ -414,7 +421,8 @@ export async function serveStaticProjectHtml(
   // Explicit CLI --proxy/--no-proxy value. Undefined preserves the project's
   // committed hyperframes.json setting.
   autoProxyOverride?: boolean,
-  proxyLimits: ReadonlyMap<string, number> = new Map(),
+  proxyWindows: ReadonlyMap<string, CopyWindow> = new Map(),
+  startsCopiesItself = true,
 ): Promise<StaticProjectServer> {
   const roots = [projectDir, ...assetRoots];
   // Codec-map injection lives here (not per-caller) so all seven callers of
@@ -422,17 +430,18 @@ export async function serveStaticProjectHtml(
   // static for the lifetime of this server, not re-scanned per request.
   const autoProxy = resolveAutoProxy(projectDir, autoProxyOverride);
   const copies = new AbortController();
-  const servedHtml = autoProxy
-    ? await injectMediaCodecMap(
-        html,
-        projectDir,
-        [{ html }],
-        undefined,
-        true,
-        copies.signal,
-        findStageProxyBox(html),
-      )
-    : html;
+  const servedHtml =
+    autoProxy && startsCopiesItself
+      ? await injectMediaCodecMap(
+          html,
+          projectDir,
+          [{ html }],
+          undefined,
+          true,
+          copies.signal,
+          findStageProxyBox(html),
+        )
+      : html;
   const markedHtml = markForAnotherSite(servedHtml);
 
   let listeningPort = -1;
@@ -479,7 +488,8 @@ export async function serveStaticProjectHtml(
       proxyParam !== null && isProxyVariantRequest(proxyParam) ? proxyParam : null;
     const boxParam = query.get(PREVIEW_PROXY_BOX_PARAM);
     const proxyBox = boxParam === null ? undefined : parsePreviewProxyBox(boxParam);
-    if (proxyBox === null || (proxyBox && !proxyRequest)) {
+    const lightRequested = query.has(PREVIEW_PROXY_LIGHT_PARAM);
+    if (proxyBox === null || (proxyBox && !proxyRequest) || (lightRequested && !proxyBox)) {
       res.writeHead(404);
       res.end();
       return;
@@ -506,11 +516,12 @@ export async function serveStaticProjectHtml(
               fstatSync(file, { bigint: true }),
               proxyRequest,
               proxyBox,
+              lightRequested,
               autoProxy,
               req.headers.range,
               res,
               copies.signal,
-              proxyLimits.get(filePath),
+              proxyWindows.get(filePath),
             );
             return false;
           });

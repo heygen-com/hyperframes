@@ -55,7 +55,9 @@ function ancestorNodeModules(cwd: string): string[] {
   }
 }
 
-function trustRule(): (dir: string) => boolean {
+export type UntrustedFolder = "relative" | "working-directory" | "node_modules" | "project";
+
+export function untrustedFolderRule(): (dir: string) => UntrustedFolder | undefined {
   const cwd = comparable(process.cwd());
   const home = comparable(homedir());
   // From the home folder (or above it) every per-user install dir is inside; skip only the folder.
@@ -64,11 +66,17 @@ function trustRule(): (dir: string) => boolean {
   // `npm run` puts every ancestor's node_modules/.bin on PATH, at and above home too.
   const nodeModules = ancestorNodeModules(cwd);
   return (dir) => {
-    if (!dir || !isAbsolute(dir)) return false;
+    if (!dir || !isAbsolute(dir)) return "relative";
     const target = comparable(dir);
-    if (target === cwd || nodeModules.some((folder) => contains(folder, target))) return false;
-    return fromHome || !contains(project, target);
+    if (target === cwd) return "working-directory";
+    if (nodeModules.some((folder) => contains(folder, target))) return "node_modules";
+    return !fromHome && contains(project, target) ? "project" : undefined;
   };
+}
+
+function trustRule(): (dir: string) => boolean {
+  const untrusted = untrustedFolderRule();
+  return (dir) => untrusted(dir) === undefined;
 }
 
 /** Whether a program in `dir` may be run without the person naming it. */
@@ -113,6 +121,16 @@ export function readEnv(
   return key === undefined ? undefined : env[key];
 }
 
+let pathBeforeFilter: string | undefined;
+
+export function rememberPathBeforeTrustFilter(pathValue: string): void {
+  pathBeforeFilter ??= pathValue;
+}
+
+export function pathBeforeTrustFilter(): string {
+  return pathBeforeFilter ?? readEnv("PATH") ?? "";
+}
+
 function windowsSystemFolders(env: NodeJS.ProcessEnv): Set<string> {
   const root = readEnv("SYSTEMROOT", env, "win32") || "C:\\Windows";
   const system32 = win32.join(root, "System32");
@@ -146,10 +164,10 @@ function windowsExtensions(): string[] {
   return [...new Set([".exe", ...listed])];
 }
 
-function isExecutableFile(file: string): boolean {
-  if (process.platform === "win32") return existsSync(file);
+/** Whether `file` is a program file; any error reading it means it is not. */
+export function isExecutableFile(file: string): boolean {
   try {
-    accessSync(file, constants.X_OK);
+    if (process.platform !== "win32") accessSync(file, constants.X_OK);
     return statSync(file).isFile();
   } catch {
     return false;

@@ -88,11 +88,17 @@ describe("preview bundle expansion budget", () => {
   });
 
   it("refuses scripts and styles generated for mounts past the limit", async () => {
+    const id = `s${"x".repeat(6_000)}`;
     const scripts = `<script>window.n = (window.n || 0) + 1;</script>`.repeat(
       Math.ceil(MAX_EXPANDED_COMPOSITION_BYTES / 10_000),
     );
     const dir = project({
-      "index.html": root(mounts("scene.html", 1)),
+      "index.html": root(
+        mounts("scene.html", 1).replace(
+          'data-composition-id="scene"',
+          `data-composition-id="${id}"`,
+        ),
+      ),
       "scene.html": scene(scripts),
     });
 

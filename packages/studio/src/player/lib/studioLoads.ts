@@ -11,6 +11,7 @@ export const AGENT_PROBE_MS = 1_000;
 export function previewFrameOpaque(iframe: HTMLIFrameElement): boolean {
   const win = iframe.contentWindow;
   if (!win) return false;
+  if (sealedByAttribute(iframe)) return true;
   try {
     void win.document;
     return false;
@@ -40,8 +41,10 @@ export function expectPreviewDocument(iframe: HTMLIFrameElement, secret: string 
 }
 
 function sealedByAttribute(iframe: HTMLIFrameElement): boolean {
-  const flags = iframe.getAttribute("sandbox");
-  return flags !== null && !flags.split(/\s+/).includes("allow-same-origin");
+  const flags = typeof iframe.getAttribute === "function" ? iframe.getAttribute("sandbox") : null;
+  if (flags === null) return false;
+  if (flags === "allow-scripts" || flags === "") return true;
+  return !flags.toLowerCase().split(/\s+/).includes("allow-same-origin");
 }
 
 function fromExpectedPage(

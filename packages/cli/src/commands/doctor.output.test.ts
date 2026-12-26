@@ -1,11 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { printDoctorOutcomes } from "./doctor.js";
 
+const skippedPath = vi.hoisted(() => ({
+  value: undefined as string | undefined,
+  x86: undefined as string | undefined,
+}));
+vi.mock("@hyperframes/parsers/ff-binaries", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@hyperframes/parsers/ff-binaries")>()),
+  skippedFfBinaryPath: () => skippedPath.value,
+  getSkippedX86Binary: () => skippedPath.x86,
+}));
+
 const ESC = String.fromCharCode(27);
 const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
 afterEach(() => {
+  skippedPath.value = undefined;
+  skippedPath.x86 = undefined;
   vi.restoreAllMocks();
 });
 
@@ -57,5 +69,36 @@ describe("doctor output", () => {
     });
     printDoctorOutcomes([{ name: "FFmpeg", ok: false, detail: "Not found" }]);
     expect(said.join("\n")).toContain("Some checks failed");
+  });
+
+  it("labels each copy it passed over with its own reason", () => {
+    const said: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      said.push(args.join(" "));
+    });
+    skippedPath.value = "/work/video/node_modules/ffmpeg-static/ffmpeg";
+    skippedPath.x86 = "/usr/local/bin/ffmpeg";
+
+    printDoctorOutcomes([{ name: "FFmpeg", ok: false, detail: "Not found" }]);
+
+    const text = said.join("\n").replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
+    expect(text).toContain(
+      'Skipped (not a trusted folder): "/work/video/node_modules/ffmpeg-static/ffmpeg"',
+    );
+    expect(text).toContain('Ignored (x86_64 only): "/usr/local/bin/ffmpeg"');
+  });
+
+  it("keeps a skipped copy's path on one line, even with a line break in a folder name", () => {
+    const said: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      said.push(args.join(" "));
+    });
+    skippedPath.value = "/work/odd\nname/node_modules/ffmpeg-static/ffmpeg";
+
+    printDoctorOutcomes([{ name: "FFmpeg", ok: false, detail: "Not found" }]);
+
+    const line = said.find((text) => text.includes("Skipped (")) ?? "";
+    expect(line).not.toContain("\n");
+    expect(line).toContain("odd\\x0aname");
   });
 });

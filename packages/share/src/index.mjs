@@ -29,6 +29,7 @@ export {
   reviewDestination,
 } from "./reviewShare.mjs";
 export {
+  MAX_REVIEW_EXPORT_BYTES,
   factsOf,
   reviewVersion,
   addVersion,
@@ -76,7 +77,6 @@ export { bindShareHost } from "./host.mjs";
 /** @typedef {import("./reviewClient.mjs").ReviewClient} ReviewClient */
 /** @typedef {import("./types/share.js").ReviewShare} ReviewShare */
 /** @typedef {import("./reviewExport.mjs").VersionRequest} VersionRequest */
-/** @typedef {import("./types/reviewWire.js")} Wire */
 /** @typedef {import("./types/share.js").AccessMode} AccessMode */
 /** @typedef {import("./types/share.js").ReviewExportProgress} ReviewExportProgress */
 export { pendingReviewExport } from "./reviewExport.mjs";

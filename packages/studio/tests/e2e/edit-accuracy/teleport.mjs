@@ -214,7 +214,14 @@ function frameSampler() {
   const handleOf = async (l, selector) =>
     (l.handles[selector] ??= (await ask(l, "query", { selector }))?.matches?.[0]?.handle ?? null);
   const forget = (l) => Object.assign(l, { handles: {}, watched: null, styles: null });
-  // Each preview pushes the element's and the root's geometry as it paints; the size is asked beside it.
+  const readStyles = async (l, el) => {
+    if (l.styles || l.styling) return;
+    l.styling = true;
+    const reply = await ask(l, "computed-styles", { handle: el, properties: SIZE });
+    l.styling = false;
+    if (reply?.styles) l.styles = reply.styles;
+  };
+  // Each preview pushes the element's and the root's geometry as it paints; the size is read once.
   const watchIn = async (f, selector) => {
     const l = linkOf(f);
     // Before any await: a push for the previous element must not land in this one's frames.
@@ -228,11 +235,7 @@ function frameSampler() {
         (reply) => (l.confirmed = !!reply),
       );
     }
-    if (l.styling) return;
-    l.styling = true;
-    const reply = await ask(l, "computed-styles", { handle: el, properties: SIZE });
-    l.styling = false;
-    if (reply?.styles) l.styles = reply.styles;
+    await readStyles(l, el);
   };
   // Resolves once a frame measured the element, so a drag's first sample is before the press, as a direct read's is.
   rec.measured = async (from, ms = 3000) => {
@@ -257,6 +260,12 @@ function frameSampler() {
     Object.fromEntries(
       Object.entries(styles).map(([k, v]) => [k.replace(/-(.)/g, (_, c) => c.toUpperCase()), v]),
     );
+  const pushedSize = (box, styles) => {
+    const base = styleBoxSize(camel(styles));
+    const { width: lw, height: lh } = box.layout ?? {};
+    const resized = lw > 0 && lh > 0 && (Math.abs(lw - base[0]) > 1 || Math.abs(lh - base[1]) > 1);
+    return resized ? [lw, lh] : base;
+  };
   const shownPreview = (frames) => {
     const shown = frames.filter((f) =>
       f.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
@@ -271,6 +280,16 @@ function frameSampler() {
   };
   const historyAt = (at) =>
     rec.history.findLast((h) => h.at <= at) ?? { pointer: null, down: false };
+  // Where this drag's pointer was one step before `at`; a slow frame can paint that step though none sampled it.
+  const stepBehind = (at) => {
+    const now = historyAt(at);
+    const last = rec.history.lastIndexOf(now);
+    for (let i = last; i >= 0 && rec.history[i].down; i--) {
+      const { pointer } = rec.history[i];
+      if (pointer[0] !== now.pointer[0] || pointer[1] !== now.pointer[1]) return pointer;
+    }
+    return null;
+  };
   // Studio's outlines as this page painted them at a push's stamp, read like the pointer: by time.
   const overlaysAt = (at) => rec.overlayHistory.findLast((o) => o.at <= at)?.shown ?? {};
   const overlays = () => {
@@ -303,10 +322,11 @@ function frameSampler() {
         t: at - performance.timeOrigin,
         pointer,
         down,
+        behind: stepBehind(at),
         root: lift(rootBox),
         ...(l.styles && {
           quad: lift(box),
-          size: styleBoxSize(camel(l.styles)),
+          size: pushedSize(box, l.styles),
           clip: box.clipPath || "none",
         }),
         ...overlaysAt(at),
@@ -503,7 +523,8 @@ export function scoreTeleport(gesture, samples) {
           : (t.allowed.at(-1) ?? t.implied(pointer(s)));
       const want = released ? t.release : t.implied(pointer(s));
       if (!released) t.allowed.push(want);
-      const places = released ? [t.release] : t.allowed;
+      const behind = s.behind ? [t.implied(s.map.toComp(s.behind))] : [];
+      const places = released ? [t.release] : [...t.allowed, ...behind];
       const off = Math.min(...places.map((a) => dist(g, a)));
       // Lag is not a jump: a box that catches up after lagging frames may move all the pointer travel it owes.
       const owed = (t.prev?.owed ?? 0) + (t.prev ? dist(want, t.prev.want) : 0);

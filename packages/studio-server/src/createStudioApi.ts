@@ -1,4 +1,5 @@
 import { Hono, type Context, type Next } from "hono";
+import { routeReadsOnly } from "./helpers/readOnlyRoute.js";
 import { routePath } from "hono/route";
 import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
@@ -34,6 +35,9 @@ import {
   documentFromAnotherSite,
   dropUnsent,
   embeddedLoadFromAnotherSite,
+  siteHeadersOf,
+  urlHost,
+  urlScheme,
   namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
@@ -43,7 +47,7 @@ import {
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
-import { previewErrorPage, retryAfterSeconds } from "./helpers/previewErrorPage.js";
+import { answerRefusedFrameWithPage } from "./helpers/previewErrorPage.js";
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
@@ -53,25 +57,12 @@ import {
   relativeTokenPath,
 } from "./helpers/opaqueFrameLoads.js";
 import { isFetchedAgain } from "./helpers/fetchAgain.js";
+import {
+  PREVIEW_STREAM_HEADER,
+  transformStreamedPreviewTail,
+} from "./helpers/streamPreviewShell.js";
 
-const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
-  await next();
-  if (c.req.header("sec-fetch-dest") !== "iframe" || c.res.status < 400) return;
-  const headers = new Headers(c.res.headers);
-  headers.set("content-type", "text/html; charset=utf-8");
-  headers.delete("content-length");
-  const retryAfterS = retryAfterSeconds(c.res.headers.get("retry-after"));
-  c.res = new Response(previewErrorPage(c.res.status, runtimeUrl, retryAfterS), {
-    status: c.res.status,
-    headers,
-  });
-};
-
-const siteHeaders = (c: Context) => ({
-  fetchSite: c.req.header("sec-fetch-site"),
-  host: c.req.header("host") ?? urlHost(c.req.url),
-  referer: c.req.header("referer"),
-});
+const siteHeaders = (c: Context) => siteHeadersOf(c.req.raw);
 const fromAnotherSite = (c: Context) => requestFromAnotherSite(siteHeaders(c));
 const documentForAnotherSite = (c: Context) => documentFromAnotherSite(siteHeaders(c));
 
@@ -82,6 +73,12 @@ async function markPreviewForAnotherSite(c: Context) {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
+  if (headers.get(PREVIEW_STREAM_HEADER) === "1" && c.res.body) {
+    const body = transformStreamedPreviewTail(c.res.body, markForAnotherSite);
+    c.res = undefined;
+    c.res = new Response(body, { status: 200, headers });
+    return;
+  }
   const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
@@ -187,22 +184,6 @@ const refuseForAnotherSite = (what: string) => async (c: Context, next: Next) =>
   return next();
 };
 
-function urlHost(url: string): string | undefined {
-  try {
-    return new URL(url).host || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function urlScheme(url: string): string | undefined {
-  try {
-    return new URL(url).protocol.replace(/:$/, "") || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 const REFUSAL_WHYS: ReadonlySet<string> = new Set<StudioRefusalWhy>([
   "nul",
   "outside_project",
@@ -233,8 +214,11 @@ const reportRefusals =
     }
   };
 
+const HISTORY_CLAIM = /^\/projects\/[^/]+\/history\/claim$/;
+
 export interface StudioApiOptions extends CaptureSandboxOption {
   allowedHosts?: readonly string[];
+  rootPreviewDeadlineMs?: number;
   subCompositionDeadlineMs?: number;
   sandboxDirectOpens?: boolean;
   refuseOtherSitesPlainFileLoads?: boolean;
@@ -349,19 +333,26 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (project) adapter.invalidateProjectSignature?.(project.dir);
   });
   api.use("/projects/:id/*", async function openHistorySoNoWriteBecomesItsBaseline(c, next) {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD" && adapter.history) {
+    if (c.req.method === "GET" || c.req.method === "HEAD" || routeReadsOnly(c) || !adapter.history)
+      return next();
+    const isClaim = HISTORY_CLAIM.test(c.req.path);
+    const writeEnded = await adapter.beginWrite?.(isClaim ? "claim" : "write");
+    try {
       await Promise.resolve()
         .then(() => adapter.resolveProject(c.req.param("id")))
         .then((project) => project && adapter.history?.(project))
         .catch(() => null);
+      await next();
+    } finally {
+      writeEnded?.();
     }
-    await next();
   });
 
   registerProjectRoutes(api, adapter);
   registerFileRoutes(api, adapter);
   registerPreviewRoutes(api, adapter, {
     sandboxThumbnailCaptures,
+    rootPreviewDeadlineMs: options.rootPreviewDeadlineMs,
     subCompositionDeadlineMs: options.subCompositionDeadlineMs,
   });
   registerLintRoutes(api, adapter);

@@ -6,7 +6,7 @@
  * launch args, pooled browser acquisition/release.
  */
 
-import { explainChromeLaunchFailure } from "./chromeStartup.js";
+import { explainChromeLaunchFailure, keepChromeLaunch } from "./chromeStartup.js";
 import { withHyperframesBrowserMarker } from "@hyperframes/core/browser-marker";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
@@ -49,7 +49,7 @@ import {
   chromeSandboxEnabled,
   launchWithChromeSandboxFallback,
 } from "@hyperframes/core/chrome-sandbox";
-import { describeWslGpuAccess, detectWsl, type WslHostFacts } from "./wslHost.js";
+import { describeWslGpuAccess, type WslHostFacts } from "./wslHost.js";
 import {
   BrowserLeasePool,
   type BrowserLaunchFingerprint,
@@ -575,7 +575,7 @@ interface GpuProbeOutcome {
   aborted?: true;
   /** Under WSL, what we checked on its GPU path (see describeWslGpuAccess). */
   wslAccess?: string[];
-  /** Under WSL, Chrome reached the GPU only without WSLg's WAYLAND_DISPLAY. */
+  /** On Linux (WSLg or a native Wayland session), Chrome reached the GPU only without WAYLAND_DISPLAY. */
   withoutWaylandDisplay?: boolean;
   gpu?: string;
 }
@@ -643,8 +643,11 @@ async function probeAutoBrowserGpuMode(options: GpuProbeOptions): Promise<GpuPro
 
   const probed = await probeWebGlMode(ppt, options);
   if (probed.mode === "hardware") return probed;
-  // Chrome 150+ uses WSLg Wayland EGL, which lacks offscreen configs: https://issues.chromium.org/issues/567222741
-  if (detectWsl(options.wslHost) && process.env.WAYLAND_DISPLAY !== undefined) {
+  // Chrome 150+ uses Wayland EGL here, which lacks offscreen configs: https://issues.chromium.org/issues/567222741
+  if (
+    (options.platform ?? process.platform) === "linux" &&
+    process.env.WAYLAND_DISPLAY !== undefined
+  ) {
     const env = envWithoutWaylandDisplay();
     const retried = await probeWebGlMode(ppt, options, env, "without WAYLAND_DISPLAY: ");
     if (retried.mode === "hardware") return { ...retried, withoutWaylandDisplay: true };
@@ -1007,6 +1010,7 @@ async function launchBrowser(
     })
       .then((launched) => {
         absorbBrowserPipeErrors(launched);
+        keepChromeLaunch(launched, env);
         return launched;
       })
       .catch(async (error: unknown) => {
@@ -1356,10 +1360,10 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   // (antialiased edges only — measured on HF#3049's frame 0: 96 opaque pixels
   // differ, by 1/255). Duplicated content in 68% of frames is the worse defect.
   //
-  // Remove this workaround once the pinned chrome-headless-shell includes
-  // https://issues.chromium.org/issues/535256667.
+  // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu keeps CPU compositing
+  // until https://issues.chromium.org/issues/535256667 lands (also covers disableGpu=true).
   if (browserGpuMode === "software" && !softwareWebGpu) {
-    chromeArgs.push("--disable-gpu-compositing");
+    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu");
   }
 
   // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
@@ -1382,9 +1386,6 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
     );
   }
 
-  if (gpuDisabled) {
-    chromeArgs.push("--disable-gpu");
-  }
   return chromeArgs;
 }
 

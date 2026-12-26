@@ -5,11 +5,15 @@ import { jsonFlagBeforeSeparator, jsonFlagAfterCommand } from "./utils/projectSh
 
 type Loader = () => Promise<CommandDef>;
 type Tracking = typeof import("./utils/command-failure-tracking.js");
+type MeasureModule = typeof import("./commands/measure.js");
+
+let cachedMeasure: MeasureModule | undefined;
 
 const originalArgv = [...process.argv];
 const originalExitCode = process.exitCode;
 const MOCKED = [
   "citty",
+  "./commands/measure.js",
   "./utils/command-failure-tracking.js",
   "./telemetry/index.js",
   "./telemetry/events.js",
@@ -109,6 +113,18 @@ async function commandTree(): Promise<Leaf[]> {
     ...(await original<typeof import("citty")>()),
     runCommand: async (command: CommandDef) => void (root = command),
   }));
+  vi.doMock("./utils/command-failure-tracking.js", async (original) => {
+    const actual = await original<Tracking>();
+    return {
+      ...actual,
+      trackCommandFailures: (loader: Loader) =>
+        actual.trackCommandFailures(() => loadStubbed(loader)),
+    };
+  });
+  vi.doMock(
+    "./commands/measure.js",
+    async (original) => (cachedMeasure ??= await original<MeasureModule>()),
+  );
   mockTelemetry();
   studioBuilt();
   process.argv = ["node", "cli.ts", "info"];
@@ -116,20 +132,23 @@ async function commandTree(): Promise<Leaf[]> {
   await import("./cli.js");
   await vi.dynamicImportSettled();
   restoreListeners();
+  const result = await leaves(root!);
   vi.doUnmock("citty");
   vi.resetModules();
-  return leaves(root!);
+  return result;
 }
 
 // A leaf's own work is replaced by one line; its flag checks stay real.
-function stubLeafRuns(command: CommandDef): CommandDef {
+async function stubLeafRuns(command: CommandDef): Promise<CommandDef> {
   const subs = command.subCommands as Record<string, unknown> | undefined;
   const run: CommandDef["run"] = ({ args }) => console.log(`ran json=${args.json}`);
   if (!subs) return { ...command, run };
-  const stubbed = Object.entries(subs).map(([name, entry]) => [
-    name,
-    async () => stubLeafRuns(await load(entry)),
-  ]);
+  const stubbed = await Promise.all(
+    Object.entries(subs).map(async ([name, entry]) => [
+      name,
+      await stubLeafRuns(await load(entry)),
+    ]),
+  );
   // citty also calls a parent's handler after its subcommand; the stand-in speaks only when run bare.
   const bare: CommandDef["run"] = (context) =>
     context.rawArgs.some((arg) => arg in subs) ? undefined : run(context);
@@ -140,6 +159,17 @@ function stubLeafRuns(command: CommandDef): CommandDef {
   };
 }
 
+const stubbedCache = new Map<string, CommandDef>();
+
+async function loadStubbed(loader: Loader): Promise<CommandDef> {
+  const key = loader.toString();
+  const cached = stubbedCache.get(key);
+  if (cached) return cached;
+  const resolved = await stubLeafRuns(await loader());
+  stubbedCache.set(key, resolved);
+  return resolved;
+}
+
 async function run(args: string[]): Promise<{ stdout: string; exit: unknown }> {
   let stdout = "";
   vi.doMock("./utils/command-failure-tracking.js", async (original) => {
@@ -147,9 +177,13 @@ async function run(args: string[]): Promise<{ stdout: string; exit: unknown }> {
     return {
       ...actual,
       trackCommandFailures: (loader: Loader) =>
-        actual.trackCommandFailures(async () => stubLeafRuns(await loader())),
+        actual.trackCommandFailures(() => loadStubbed(loader)),
     };
   });
+  vi.doMock(
+    "./commands/measure.js",
+    async (original) => (cachedMeasure ??= await original<MeasureModule>()),
+  );
   mockTelemetry();
   studioBuilt();
   const keep = (chunk: unknown): boolean => {

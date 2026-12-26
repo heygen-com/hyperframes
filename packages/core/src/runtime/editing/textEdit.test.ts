@@ -80,6 +80,17 @@ describe("text-edit", () => {
     expect(element.style.outline).toBe("1px dotted red");
   });
 
+  it("keeps the class and id of the words around the typing, and an untouched text as it was", () => {
+    const markup =
+      'A <span class="hl" id="w">blue</span> <b class="line"><i class="w">word</i></b>';
+    const { element, handle } = page(markup);
+    start(handle);
+    expect(end(handle, true).html).toBe(markup);
+    start(handle);
+    element.querySelector("i")!.textContent = "sky";
+    expect(end(handle, true).html).toBe(markup.replace("word", "sky"));
+  });
+
   it("puts the original back when the parent ends without keeping", () => {
     const { element, handle } = page();
     start(handle);
@@ -252,6 +263,45 @@ describe("text-edit", () => {
         viewportWidth: window.innerWidth,
         keys: { shiftKey: true, metaKey: false, ctrlKey: false },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: the right press blurs the text and ends the session, taking its menu listener with it.
+  it("hands the port a right-click on another element even though its press blurs the text first", () => {
+    vi.useFakeTimers();
+    try {
+      const { element, handle } = page();
+      const other = document.getElementById("other")!;
+      startTakingAway(handle);
+      other.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 2, clientX: 7, clientY: 8 }),
+      );
+      element.dispatchEvent(new FocusEvent("blur"));
+      other.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+      );
+      vi.runAllTimers();
+      const aways = parent.postMessage.mock.calls.filter(([m]) => m.event === "text-edit-away");
+      expect(aways.map(([m]) => [m.button, m.point])).toEqual([[2, { x: 7, y: 8 }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands the port one right-click, not two, when the press does not end the session", () => {
+    vi.useFakeTimers();
+    try {
+      const { handle } = page();
+      const other = document.getElementById("other")!;
+      startTakingAway(handle);
+      other.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }));
+      const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+      expect(other.dispatchEvent(menu)).toBe(false);
+      vi.runAllTimers();
+      const aways = parent.postMessage.mock.calls.filter(([m]) => m.event === "text-edit-away");
+      expect(aways).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
