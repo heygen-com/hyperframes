@@ -258,12 +258,47 @@ function decode(path) {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4);
 }
 
-const attrPattern = (name) => new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`, "i");
+const TAG_ATTR = /\s*([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
+
+function tagAttrs(tag) {
+  const open = /^<[a-z]+/i.exec(tag);
+  if (!open) return [];
+  const head = tag.slice(0, tag.endsWith("/>") ? tag.length - 2 : tag.length - 1);
+  const attrs = [];
+  let i = open[0].length;
+  while (i < head.length) {
+    TAG_ATTR.lastIndex = i;
+    const match = TAG_ATTR.exec(head);
+    if (!match) break;
+    attrs.push({
+      name: match[1].toLowerCase(),
+      value: match[2] ?? match[3] ?? match[4] ?? "",
+      start: match.index,
+      end: TAG_ATTR.lastIndex,
+    });
+    i = TAG_ATTR.lastIndex;
+  }
+  return attrs;
+}
 
 const attrOf = (tag, name) => {
-  const [, double, single] = tag.match(attrPattern(name)) ?? [];
-  return double ?? single ?? null;
+  const lower = name.toLowerCase();
+  return tagAttrs(tag).find((attr) => attr.name === lower)?.value ?? null;
 };
+
+function stripAttrs(tag, names) {
+  let out = tag;
+  for (const attr of tagAttrs(tag).reverse()) {
+    if (!names.has(attr.name)) continue;
+    const needsSpace =
+      attr.start > 0 &&
+      !/\s/.test(out[attr.start - 1]) &&
+      attr.end < out.length &&
+      !/[\s/>]/.test(out[attr.end]);
+    out = out.slice(0, attr.start) + (needsSpace ? " " : "") + out.slice(attr.end);
+  }
+  return out;
+}
 
 const unescapeAttr = (value) =>
   value
@@ -276,7 +311,7 @@ const escapeAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;
 /** Every media element with a src, as {id, tag, kind}. */
 function mediaElements(html) {
   const found = [];
-  for (const match of html.matchAll(/<(audio|video)\b[^>]*>/gi)) {
+  for (const match of html.matchAll(/<(audio|video)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
     const tag = match[0];
     const id = attrOf(tag, "id");
     if (id && attrOf(tag, "src")) found.push({ id, tag, kind: match[1].toLowerCase() });
@@ -623,10 +658,10 @@ async function main() {
     return;
   }
 
-  let stripped = bedTag;
-  for (const attr of ["data-fx-carve", "data-fx-chain", "data-automation"]) {
-    stripped = stripped.replace(attrPattern(attr), "");
-  }
+  const stripped = stripAttrs(
+    bedTag,
+    new Set(["data-fx-carve", "data-fx-chain", "data-automation"]),
+  );
   // Inserted before the tag's own closing ">", which is the only place they can
   // go: `stripped` is the opening tag alone, so appending would land outside it.
   const nextTag = stripped.replace(/\/?>$/, (close) => `${written}${close}`);

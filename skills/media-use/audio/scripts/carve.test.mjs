@@ -714,14 +714,15 @@ test("a bed whose attributes are in single quotes keeps its own lane beside the 
     const lanes = [{ target: "volume", points: [{ t: 0, v: 1 }] }];
     writeFileSync(
       join(dir, "index.html"),
-      `<audio id='music-bed' src='bed.wav' data-automation='${JSON.stringify({ version: 1, lanes })}'></audio>\n` +
+      `<audio id='music-bed' src='bed.wav' title='A > B' data-automation = '${JSON.stringify({ version: 1, lanes })}'></audio>\n` +
         `<audio id='narration' src='narration.wav'></audio>\n`,
     );
     for (let i = 0; i < 2; i++) {
       const run = runCarve(dir);
       assert.equal(run.status, 0, run.stderr);
       const html = readFileSync(join(dir, "index.html"), "utf8");
-      const written = [...html.matchAll(/data-automation=["']([^"']*)["']/g)];
+      assert.ok(html.includes("title='A > B'"), html);
+      const written = [...html.matchAll(/data-automation\s*=\s*["']([^"']*)["']/g)];
       assert.equal(written.length, 1, html);
       const automation = JSON.parse(written[0][1].replaceAll("&quot;", '"'));
       assert.deepEqual(automation.lanes[0], lanes[0]);
