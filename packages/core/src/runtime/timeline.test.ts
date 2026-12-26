@@ -981,6 +981,38 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(result.clips[0].label).toBe("Hero Card");
   });
 
+  it("capitalizes words, not the letter after an accented one, in a label from a file name", () => {
+    document.body.innerHTML = `<div data-composition-id="main" data-duration="10">
+      <audio data-start="0" data-duration="5" src="assets/música_fondo.mp3"></audio>
+      <div class="clip señor-ñandú" data-start="0" data-duration="5"></div>
+    </div>`;
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((clip) => clip.label)).toEqual(["Música Fondo", "Señor Ñandú"]);
+  });
+
+  it("capitalizes words the same way when the accents are separate code points (NFD)", () => {
+    document.body.innerHTML = `<div data-composition-id="main" data-duration="10">
+      <audio data-start="0" data-duration="5" src="assets/mu%CC%81sica_fondo.mp3"></audio>
+      <div class="clip ${"señor-ñandú".normalize("NFD")}" data-start="0" data-duration="5"></div>
+    </div>`;
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((clip) => clip.label)).toEqual(
+      ["Música Fondo", "Señor Ñandú"].map((label) => label.normalize("NFD")),
+    );
+  });
+
+  it("cuts a long text label between graphemes, never inside an emoji", () => {
+    document.body.innerHTML = `<div data-composition-id="main" data-duration="10">
+      <div data-start="0" data-duration="5">${"a".repeat(30)}🎉🎉 and more text</div>
+    </div>`;
+
+    const [label] = collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => clip.label);
+    expect(label).toBe(`${"a".repeat(30)}🎉...`);
+    expect(label.isWellFormed()).toBe(true);
+  });
+
   it("names each instance of a repeated scene by its authored id, not the id the loader gave it", () => {
     document.body.innerHTML = `<div data-composition-id="main" data-duration="10">
       <div class="clip" data-composition-id="benefit-fresh__hf1" data-hf-original-composition-id="benefit-fresh"
