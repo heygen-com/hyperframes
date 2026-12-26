@@ -292,7 +292,6 @@ function readForeignText(root: Document | Element, html: string): void {
   if (!inDrawing && !/<(?:svg|math)[\s/>]/i.test(html)) return;
   let element = root.firstElementChild;
   for (; element; element = nextInDocumentOrder(element, root)) {
-    // A fragment skips the full document check that restores SVG title comments.
     if ("localName" in root && restoreSvgTitle(element)) continue;
     holdAsRead(element);
   }
