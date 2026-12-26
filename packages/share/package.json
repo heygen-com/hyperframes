@@ -28,6 +28,11 @@
       "types": "./dist/appOwnedPaths.d.mts",
       "default": "./src/appOwnedPaths.mjs"
     },
+    "./compositionDependencies.mjs": {
+      "import": "./src/compositionDependencies.mjs",
+      "types": "./dist/compositionDependencies.d.mts",
+      "default": "./src/compositionDependencies.mjs"
+    },
     "./grantRefusal.mjs": {
       "import": "./src/grantRefusal.mjs",
       "types": "./dist/grantRefusal.d.mts",
@@ -150,7 +155,8 @@
     "acorn-walk": "^8.3.5",
     "css-tree": "^3.2.1",
     "ignore": "^5.3.2",
-    "linkedom": "0.18.12"
+    "linkedom": "0.18.12",
+    "parse5": "8.1.1"
   },
   "devDependencies": {
     "@types/css-tree": "^3.2.0",
