@@ -10,7 +10,7 @@ vi.mock("../telemetry/transport.js", () => ({
   flushSync: vi.fn(),
 }));
 vi.mock("../utils/env.js", () => ({ isDevMode: () => false }));
-vi.mock("../telemetry/system.js", () => ({ getSystemMeta: () => ({}) }));
+vi.mock("../telemetry/system.js", () => ({ getSystemMeta: () => ({}), detectCI: () => false }));
 vi.mock("../telemetry/canary.js", () => ({ canaryEventProperties: () => ({}) }));
 vi.mock("../telemetry/signedInUser.js", () => ({ signedInHeygenUsername: () => undefined }));
 import { observeShareMutation, trackShareInteraction } from "./telemetry.js";

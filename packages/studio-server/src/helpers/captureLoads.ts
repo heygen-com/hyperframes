@@ -1,4 +1,8 @@
-import { PREVIEW_PROXY_PRIORITY_HEADER, PREVIEW_PROXY_PROGRESS_HEADER } from "@hyperframes/core";
+import {
+  PREVIEW_PROXY_ERROR_HEADER,
+  PREVIEW_PROXY_PRIORITY_HEADER,
+  PREVIEW_PROXY_PROGRESS_HEADER,
+} from "@hyperframes/core";
 import { decodeWellFormedEscapes } from "./requestSubPath.js";
 
 /**
@@ -15,7 +19,7 @@ const VIDEO_FILE = /\.(mp4|webm|mov|mkv|avi|m4v|mxf|mts|m2ts)$/i;
 export const isProxyWait = (url: URL) =>
   url.searchParams.has(PROXY_PARAM) && VIDEO_FILE.test(url.pathname);
 export const PROXY_WAIT_ALLOWED_HEADERS = `Range, ${PREVIEW_PROXY_PRIORITY_HEADER}`;
-export const PREVIEW_EXPOSED_HEADERS = `Retry-After, ${PREVIEW_PROXY_PROGRESS_HEADER}, Content-Range`;
+export const PREVIEW_EXPOSED_HEADERS = `Retry-After, ${PREVIEW_PROXY_PROGRESS_HEADER}, ${PREVIEW_PROXY_ERROR_HEADER}, Content-Range`;
 
 function capturePreviewPrefix(captureUrl: string): string | null {
   let url: URL;

@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { stat } from "fs/promises";
 import { availableParallelism, tmpdir, totalmem } from "os";
 import { join } from "path";
 import { getHeapStatistics } from "v8";
@@ -10,6 +11,7 @@ import {
   distributeFrames,
   distributeFramesInterleaved,
   expectedFramesForTask,
+  resolveInterleaveBlockSize,
   flagSilentWorkerExits,
   formatPoolFailure,
   formatWorkerFailure,
@@ -27,7 +29,8 @@ import {
   type WorkerResult,
 } from "./parallelCoordinator.js";
 import type { EngineConfig } from "../config.js";
-import { CaptureFailure } from "./captureFailure.js";
+import { CaptureFailure, classifyCaptureFailure } from "./captureFailure.js";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("mergeWorkerFrames", () => {
   it("moves only the listed frames, leaving any other file in a worker's folder behind", async () => {
@@ -51,6 +54,64 @@ describe("mergeWorkerFrames", () => {
       ["frame_000000.jpg"],
       ["frame_000001.jpg"],
     ]);
+  });
+
+  it("waits out a folder that refuses every move once, and a frame that can't be read for a moment", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-refused-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (let i = 0; i < 80; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
+    chmodSync(worker, 0o555);
+    const alsoHeld = join(worker, "frame_79.jpg");
+    chmodSync(alsoHeld, 0o000);
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const task = { workerId: 0, startFrame: 0, endFrame: 80, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const out = join(root, "frames");
+    let waited = 0;
+    let done = false;
+    try {
+      const merging = mergeWorkerFrames(root, [task], out).finally(() => (done = true));
+      while (!done) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (vi.getTimerCount() === 0) continue;
+        vi.advanceTimersByTime(10);
+        waited += 10;
+        if (waited === 1500) chmodSync(alsoHeld, 0o644);
+      }
+      expect(await merging).toBe(80);
+    } finally {
+      vi.useRealTimers();
+      platform.mockRestore();
+      chmodSync(worker, 0o755);
+    }
+    expect(readdirSync(out)).toHaveLength(80);
+    expect(waited).toBeLessThan(3000);
+  });
+
+  it("moves and reports nothing more once a frame could not be moved", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-fails-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (let i = 100; i < 500; i++) writeFileSync(join(worker, `frame_${i}.jpg`), "drawn");
+    const out = join(root, "frames");
+    const task = { workerId: 0, startFrame: 0, endFrame: 400, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const reports: number[] = [];
+    await expect(
+      mergeWorkerFrames(root, [task], out, undefined, (done) => {
+        reports.push(done);
+        if (done === 1) rmSync(join(worker, "frame_120.jpg"));
+      }),
+    ).rejects.toThrow("frame_120.jpg");
+    const atFailure = [reports.length, readdirSync(out).length];
+    expect(reports.length).toBeLessThan(400 - 8);
+    // As many file calls as moves that could still be under way.
+    for (let i = 0; i < 400; i++) await stat(worker);
+    expect([reports.length, readdirSync(out).length]).toEqual(atFailure);
   });
 });
 
@@ -134,6 +195,64 @@ describe("shrinkTasks", () => {
     const before = structuredClone(tasks);
     expect(shrinkTasks(tasks, 2)).toBe(false);
     expect(tasks).toEqual(before);
+  });
+
+  it("re-splits a block-interleaved pool while preserving blockSize and disjoint frame coverage", () => {
+    const tasks = distributeFramesInterleaved(75, 4, "/tmp/work", 10, 8);
+    expect(tasks.map((t) => [t.startFrame, t.frameStride, t.frameBlockSize])).toEqual([
+      [10, 32, 8],
+      [18, 32, 8],
+      [26, 32, 8],
+      [34, 32, 8],
+    ]);
+    expect(shrinkTasks(tasks, 2)).toBe(true);
+    expect(tasks.map((t) => [t.startFrame, t.frameStride, t.frameBlockSize])).toEqual([
+      [10, 16, 8],
+      [18, 16, 8],
+    ]);
+    const visited = tasks.flatMap((t) => {
+      const out: number[] = [];
+      const stride = t.frameStride ?? 1;
+      const block = t.frameBlockSize ?? 1;
+      for (let b = t.startFrame; b < t.endFrame; b += stride) {
+        for (let f = b; f < Math.min(b + block, t.endFrame); f++) out.push(f);
+      }
+      expect(expectedFramesForTask(t)).toBe(out.length);
+      return out;
+    });
+    expect(visited.sort((a, b) => a - b)).toEqual(Array.from({ length: 75 }, (_, i) => 10 + i));
+  });
+});
+
+describe("block-interleaved streaming distribution", () => {
+  it("clamps resolveInterleaveBlockSize to 16 and keeps every worker busy on short renders", () => {
+    expect(resolveInterleaveBlockSize(450, 4)).toBe(16);
+    expect(resolveInterleaveBlockSize(12, 4)).toBe(3);
+    expect(resolveInterleaveBlockSize(3, 4)).toBe(1);
+    expect(resolveInterleaveBlockSize(100, 1)).toBe(1);
+  });
+
+  it("partitions every frame and verify sample index exactly once across uneven remainders", () => {
+    for (const [total, workers, block] of [
+      [9, 4, 2],
+      [10, 4, 2],
+      [64, 4, 16],
+      [168, 4, 16],
+      [450, 4, 16],
+      [100, 3, 16],
+    ] as const) {
+      const tasks = distributeFramesInterleaved(total, workers, "/tmp/work", 5, block);
+      const allFrames = Array.from({ length: total }, (_, i) => 5 + i);
+      const selected = tasks.flatMap((t) => selectVerifySampleIndicesForTask(allFrames, t));
+      expect(selected.sort((a, b) => a - b)).toEqual(allFrames);
+      const expectedSum = tasks.reduce((sum, t) => sum + expectedFramesForTask(t), 0);
+      expect(expectedSum).toBe(total);
+      for (const task of tasks) {
+        expect(expectedFramesForTask(task)).toBe(
+          selectVerifySampleIndicesForTask(allFrames, task).length,
+        );
+      }
+    }
   });
 });
 
@@ -708,6 +827,50 @@ describe("isPoolFatalWorkerFailure", () => {
     expect(isPoolFatalWorkerFailure(failure("authoring"), true)).toBe(true);
     // Cancelled means the pool is already aborting: nothing to propagate.
     expect(isPoolFatalWorkerFailure(failure("cancelled"), true)).toBe(false);
+  });
+});
+
+describe("the failure a pool reports when one page is busy", () => {
+  const busyPage = () =>
+    classifyCaptureFailure(new PageScriptBusyError(45_000, { step: "seeking the timeline" }));
+  const timeout = new Error("Runtime.callFunctionOn timed out");
+
+  it("keeps a peer's timeout that came before any stop, over a busy page that came after", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const first = classifyCaptureFailure(timeout, { signal: new AbortController().signal });
+    handler.onFailure(first);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(first);
+  });
+
+  it("keeps an unrelated timeout that lands after the caller's stop, over a busy page", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const unrelated = classifyCaptureFailure(timeout, { signal: stop.signal });
+    handler.onFailure(unrelated);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(unrelated);
+  });
+
+  it("names the busy page over a peer's failure that the caller's stop caused", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const cancelled = new Error("Parallel worker cancelled", { cause: stop.signal.reason });
+    handler.onFailure(classifyCaptureFailure(cancelled, { signal: stop.signal }));
+    const busy = busyPage();
+    handler.onFailure(busy);
+    expect(handler.firstFatalFailure()).toBe(busy);
   });
 });
 

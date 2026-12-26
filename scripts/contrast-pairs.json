@@ -46,8 +46,8 @@
           "role": "text",
           "minimum": 4.5,
           "sources": [
-            "packages/studio/src/styles/components.css:155",
-            "packages/studio/src/styles/components.css:238"
+            "packages/studio/src/styles/components.css:157",
+            "packages/studio/src/styles/components.css:240"
           ]
         },
         {
@@ -72,7 +72,7 @@
           "role": "text",
           "minimum": 4.5,
           "sources": [
-            "packages/studio/src/styles/components.css:155",
+            "packages/studio/src/styles/components.css:157",
             "packages/studio/src/styles/components.css:257"
           ]
         },
@@ -83,7 +83,7 @@
           "role": "text",
           "minimum": 4.5,
           "sources": [
-            "packages/studio/src/styles/components.css:155",
+            "packages/studio/src/styles/components.css:157",
             "packages/studio/src/styles/components.css:165",
             "packages/studio/src/styles/components.css:257"
           ]
@@ -95,8 +95,8 @@
           "role": "graphic",
           "minimum": 3,
           "sources": [
-            "packages/studio/src/styles/components.css:155",
-            "packages/studio/src/styles/components.css:156",
+            "packages/studio/src/styles/components.css:157",
+            "packages/studio/src/styles/components.css:158",
             "packages/studio/src/player/components/TimelineLanes.tsx:270"
           ],
           "paintBacking": ["--timeline-row-bg", "--timeline-clip-bg"]
@@ -108,7 +108,7 @@
           "role": "graphic",
           "minimum": 3,
           "sources": [
-            "packages/studio/src/styles/components.css:155",
+            "packages/studio/src/styles/components.css:157",
             "packages/studio/src/styles/components.css:171",
             "packages/studio/src/player/components/TimelineLanes.tsx:270"
           ],
@@ -135,7 +135,7 @@
             "packages/studio/src/player/components/TimelineClip.tsx:160",
             "packages/studio/src/player/components/TimelineClip.tsx:161",
             "packages/studio/src/player/components/timelineTheme.ts:86",
-            "packages/studio/src/styles/components.css:155"
+            "packages/studio/src/styles/components.css:157"
           ],
           "opacity": 0.82
         },
@@ -149,7 +149,7 @@
             "packages/studio/src/player/components/TimelineClip.tsx:160",
             "packages/studio/src/player/components/TimelineClip.tsx:161",
             "packages/studio/src/player/components/timelineTheme.ts:86",
-            "packages/studio/src/styles/components.css:155",
+            "packages/studio/src/styles/components.css:157",
             "packages/studio/src/styles/components.css:165",
             "packages/studio/src/styles/components.css:175"
           ],

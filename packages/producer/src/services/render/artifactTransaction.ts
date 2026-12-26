@@ -1,11 +1,19 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { isWindowsHold } from "@hyperframes/core/rename-retry";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
+import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
-import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
+import { publishRefusedRename } from "./refusedRename.js";
+import {
+  TRANSACTION_BACKUP,
+  createOwnedRenderDir,
+  ensureFolder,
+  removeTransactionDirectory,
+} from "./renderDirOwner.js";
 
 export type ArtifactKind = "file" | "directory";
 
@@ -13,6 +21,8 @@ export interface ArtifactTransactionFileSystem {
   existsSync(path: string): boolean;
   renameSync(source: string, destination: string): void;
   rmSync(path: string, options: { recursive: true; force: true }): void;
+  /** Another way to the final name for a finished film whose rename Windows refused; never replaces a file. */
+  publishRefusedRename?: typeof publishRefusedRename;
 }
 
 const defaultFileSystem: ArtifactTransactionFileSystem = {
@@ -50,10 +60,16 @@ export interface ArtifactDurationProbeResult {
  * artifact, and a silent "0" is structurally indistinguishable from a
  * zero-duration container.
  */
-export type ArtifactDurationProbe = (path: string) => Promise<ArtifactDurationProbeResult>;
+export type ArtifactDurationProbe = (
+  path: string,
+  signal?: AbortSignal,
+) => Promise<ArtifactDurationProbeResult>;
 
-async function defaultArtifactDurationProbe(path: string): Promise<ArtifactDurationProbeResult> {
-  const meta = await extractMediaMetadata(path);
+async function defaultArtifactDurationProbe(
+  path: string,
+  signal?: AbortSignal,
+): Promise<ArtifactDurationProbeResult> {
+  const meta = await extractMediaMetadata(path, { signal });
   // WebM and HLS can omit frame counts even when duration is available.
   // Keep that absence visible to validation; duration alone cannot prove
   // every expected frame is present.
@@ -161,6 +177,7 @@ function transactionStem(parent: string, name: string, rawStem: string): string 
 
 function createSiblingTransactionDirectory(destination: string): string {
   const parent = dirname(destination);
+  ensureFolder(parent);
   const name = basename(destination);
   const extension = extname(destination);
   const rawStem = extension ? basename(destination, extension) : name;
@@ -322,14 +339,19 @@ export class ArtifactTransaction {
     this.durationProbe = durationProbe;
   }
 
-  async validate(expected?: ArtifactValidationExpectation): Promise<void> {
+  /** Throws for an artifact that must not be published. A video one frame short passes: resolves to the lost frame. */
+  async validate(
+    expected?: ArtifactValidationExpectation,
+    options?: { signal?: AbortSignal },
+  ): Promise<MissingFrame | undefined> {
     if (this.kind === "file") {
       assertReadableNonEmptyFile(this.stagingPath);
-      if (expected) await this.assertArtifactDuration(expected);
-      return;
+      if (!expected) return undefined;
+      return this.assertArtifactDuration(expected, this.stagingPath, options?.signal);
     }
     const files = this.assertReadableNonEmptyDirectory();
-    if (expected) await this.assertDirectoryExpectation(expected, files);
+    if (expected) await this.assertDirectoryExpectation(expected, files, options?.signal);
+    return undefined;
   }
 
   private assertReadableNonEmptyDirectory(): string[] {
@@ -356,6 +378,7 @@ export class ArtifactTransaction {
   private async assertDirectoryExpectation(
     expected: ArtifactValidationExpectation,
     files: readonly string[],
+    signal?: AbortSignal,
   ): Promise<void> {
     for (const required of expected.requiredFiles ?? []) {
       const path = join(this.stagingPath, required);
@@ -365,7 +388,11 @@ export class ArtifactTransaction {
       assertReadableNonEmptyFile(path);
     }
     if (expected.probeTarget !== undefined) {
-      await this.assertArtifactDuration(expected, join(this.stagingPath, expected.probeTarget));
+      await this.assertArtifactDuration(
+        expected,
+        join(this.stagingPath, expected.probeTarget),
+        signal,
+      );
       return;
     }
     if (expected.expectedFrames === undefined) return;
@@ -392,11 +419,12 @@ export class ArtifactTransaction {
   private async assertArtifactDuration(
     expected: ArtifactValidationExpectation,
     probePath: string = this.stagingPath,
-  ): Promise<void> {
+    signal?: AbortSignal,
+  ): Promise<MissingFrame | undefined> {
     const expectedSeconds = expected.expectedDurationSeconds;
-    if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return;
+    if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return undefined;
 
-    const probed = await this.runDurationProbe(probePath);
+    const probed = await this.runDurationProbe(probePath, signal);
     assertUsableProbedDuration(probed.durationSeconds, expectedSeconds, probePath);
 
     const toleranceSeconds = durationToleranceSeconds(expected);
@@ -425,11 +453,17 @@ export class ArtifactTransaction {
       assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath);
     }
     assertSizeMatches(expected, probed, probePath);
+    const { expectedFrames, fps } = expected;
+    if (!expectedFrames || !fps || probed.frames !== expectedFrames - 1) return undefined;
+    return findMissingFrame(probePath, expectedFrames, fps, signal);
   }
 
-  private async runDurationProbe(probePath: string): Promise<ArtifactDurationProbeResult> {
+  private async runDurationProbe(
+    probePath: string,
+    signal?: AbortSignal,
+  ): Promise<ArtifactDurationProbeResult> {
     try {
-      return await this.durationProbe(probePath);
+      return await (signal ? this.durationProbe(probePath, signal) : this.durationProbe(probePath));
     } catch (error) {
       // Probe failure means we cannot assert; do not silently pass a gate the
       // caller asked for. Surfacing the probe error keeps the truncate-then-
@@ -443,7 +477,7 @@ export class ArtifactTransaction {
     }
   }
 
-  async commit(): Promise<void> {
+  async commit(signal?: AbortSignal): Promise<void> {
     if (this.state !== "active") {
       throw new Error(`Cannot commit an artifact transaction in state ${this.state}`);
     }
@@ -455,7 +489,12 @@ export class ArtifactTransaction {
     // atomically, so readers see either the complete old file or the complete
     // new file and a failed rename leaves the old file untouched.
     if (this.kind === "file" || !hadDestination) {
-      this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
+      try {
+        this.fileSystem.renameSync(this.stagingPath, this.destinationPath);
+      } catch (error) {
+        if (this.kind !== "file" || hadDestination || !isWindowsHold(error)) throw error;
+        await this.publishAnotherWay(error, signal);
+      }
       this.state = "committed";
       this.cleanupTransactionDirectory();
       return;
@@ -484,15 +523,26 @@ export class ArtifactTransaction {
     this.cleanupTransactionDirectory();
   }
 
+  /** Rejects with the cancel, a full disk, or else the rename's own error. */
+  private async publishAnotherWay(refused: unknown, signal?: AbortSignal): Promise<void> {
+    const publish = this.fileSystem.publishRefusedRename ?? publishRefusedRename;
+    try {
+      await publish(this.stagingPath, this.destinationPath, { signal });
+    } catch (error) {
+      const diskFull = (error as NodeJS.ErrnoException).code === "ENOSPC";
+      throw signal?.aborted || diskFull ? error : refused;
+    }
+  }
+
   rollback(): void {
     if (this.state !== "active") return;
-    this.fileSystem.rmSync(this.stagingPath, { recursive: true, force: true });
     if (
       this.fileSystem.existsSync(this.backupPath) &&
       !this.fileSystem.existsSync(this.destinationPath)
     ) {
       this.fileSystem.renameSync(this.backupPath, this.destinationPath);
     }
+    // The drawn film goes with the directory, not before: it is the proof that a film left outside is its half.
     this.cleanupTransactionDirectory();
     this.state = "rolled-back";
   }
@@ -516,7 +566,9 @@ export class ArtifactTransaction {
 
   private cleanupTransactionDirectory(): void {
     try {
-      this.fileSystem.rmSync(this.transactionDirectory, { recursive: true, force: true });
+      removeTransactionDirectory(this.transactionDirectory, (path) =>
+        this.fileSystem.rmSync(path, { recursive: true, force: true }),
+      );
     } catch {
       // Never turn a successfully published artifact into a failed render just
       // because best-effort cleanup of its private transaction directory failed.
@@ -527,7 +579,8 @@ export class ArtifactTransaction {
 export async function commitArtifactTransaction(
   transaction: ArtifactTransaction,
   assertNotAborted: () => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   assertNotAborted();
-  await transaction.commit();
+  await transaction.commit(signal);
 }

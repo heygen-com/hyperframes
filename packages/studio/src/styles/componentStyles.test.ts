@@ -32,4 +32,14 @@ describe("studio component styles", () => {
     expect(css).toMatch(/^\s*\.timeline-clip__label \{/m);
     expect(css).not.toContain("#root");
   });
+
+  // fails without the fix: an unavailable pill kept the hand cursor and shrank when pressed, as if it would act.
+  it("gives a pill that cannot be pressed no hand and no press, from the pill's own sheet", async () => {
+    const entry = '@import "tailwindcss";\n@import "./theme.css";\n@import "./aurora-pill.css";';
+    const css = (await compile(entry, { base: STYLES_DIR, loadStylesheet })).build([]);
+    const off = String.raw`\.hf-trim:is\(:disabled, \[aria-disabled="true"\]\)`;
+
+    expect(css).toMatch(new RegExp(`${off} \\{\\s*cursor: default;`));
+    expect(css).toMatch(new RegExp(`${off}:active \\{\\s*transform: none;`));
+  });
 });

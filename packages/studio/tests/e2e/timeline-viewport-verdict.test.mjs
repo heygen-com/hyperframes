@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { TIMELINE_VIEWPORT_BUDGETS } from "../../src/player/lib/timelineViewportBudgets";
 import {
+  applyBaseComparison,
   attemptPassed,
   describeAgainstBase,
   gatePassed,
@@ -251,5 +253,55 @@ describe("rowVirtualizationOf", () => {
   it("reads a timeline that mounts every row as off", () => {
     const everyRow = { mountedRows: 1000, mountedClipRoots: 1000, maxMountedClipRootsInOneRow: 1 };
     expect(rowVirtualizationOf(everyRow, TIMELINE_VIEWPORT_BUDGETS)).toBe("off");
+  });
+});
+
+describe("applyBaseComparison", () => {
+  // fails without the fix: lazy base comparison had no helper to merge againstBase into Phase-1 evidence.
+  it("merges againstBase into Phase-1 evidence and recomputes timingPassed and gate verdict", () => {
+    const slow = { passed: false, runChecksPassed: true };
+    const phase1 = {
+      directScrollGate: { decision: "approved" },
+      attempts: [slow, slow],
+      againstBase: null,
+      aggregate: { timingPassed: false, memoryReturned: true },
+    };
+    const passedBase = { passed: true, summary: "head matched base, pass" };
+    const mergedPass = applyBaseComparison(phase1, passedBase);
+    expect(mergedPass.passed).toBe(true);
+    expect(mergedPass.evidence.againstBase).toBe(passedBase);
+    expect(mergedPass.evidence.aggregate.timingPassed).toBe(true);
+
+    const failedBase = { passed: false, summary: "head slower than base, fail" };
+    const mergedFail = applyBaseComparison(phase1, failedBase);
+    expect(mergedFail.passed).toBe(false);
+    expect(mergedFail.evidence.aggregate.timingPassed).toBe(false);
+
+    const memFailed = applyBaseComparison(
+      { ...phase1, aggregate: { timingPassed: false, memoryReturned: false } },
+      passedBase,
+    );
+    expect(memFailed.passed).toBe(false);
+  });
+});
+
+describe("writeAllToStream", () => {
+  // fails without the fix: console.log + process.exit(0) truncates >64 KiB JSON at byte 65536 on a Linux pipe.
+  it("flushes payloads larger than the 64 KiB pipe buffer before process.exit", () => {
+    const verdictUrl = new URL("./timeline-viewport-verdict.mjs", import.meta.url).href;
+    const script = `
+      import { writeAllToStream } from ${JSON.stringify(verdictUrl)};
+      const payload = JSON.stringify({ samples: Array.from({ length: 12000 }, (_, i) => i + 0.123456) }, null, 2);
+      await writeAllToStream(process.stdout, payload + "\\n");
+      process.exit(0);
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.length).toBeGreaterThan(100_000);
+    const parsed = JSON.parse(result.stdout);
+    expect(parsed.samples).toHaveLength(12_000);
   });
 });

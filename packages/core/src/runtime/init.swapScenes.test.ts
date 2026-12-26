@@ -481,6 +481,23 @@ describe("__hfSwapScenes", () => {
     );
   });
 
+  // fails without the fix: a rewritten asset arrives under a new address, which the guard above read as media the
+  // scene had never loaded, so the edit fell back to reloading the whole film instead of swapping the scene.
+  it("swaps a scene whose asset was rewritten, and loads it by its new address", async () => {
+    const { root } = trackingRoot();
+    quietMedia();
+    const badge = (src: string) => `<p>A one</p><img src="${src}">`;
+    boot([{ ...A1, body: badge("assets/badge.png") }, B], root);
+    await tick();
+
+    const rewritten = { ...A2, body: badge("assets/badge.png?hf-rev=1") };
+    await window.__hfSwapScenes!(preview([rewritten, B]).html);
+
+    expect(sceneHost("a").querySelector("img")?.getAttribute("src")).toBe(
+      "assets/badge.png?hf-rev=1",
+    );
+  });
+
   it("swaps a scene whose bound image shows its variable's value, and refuses a bound one that is new", async () => {
     const { root } = trackingRoot();
     scoped.__hfVariablesByComp = { a: { logo: "brand.svg", other: "other.svg" } };
@@ -770,6 +787,7 @@ describe("__hfSwapScenes", () => {
       "data-hf-preview-raster",
     ],
     ["the upcoming mark", '<video src="clip.mp4"></video>', () => {}, "data-hf-upcoming"],
+    ["playsinline", '<video src="clip.mp4"></video>', () => {}, "playsinline"],
   ])("keeps a video on which the runtime wrote %s", async (_, video, arrange, stamp?: string) => {
     quietMedia();
     arrange();
@@ -1872,6 +1890,20 @@ describe("the preview's scene window", () => {
     }
   });
 
+  // fails without the fix: the last scene ended just before the film did, and was parked at its end.
+  it.each([3.99998, 3.985])(
+    "keeps a last scene from %s s that ends within the last frame",
+    async (start) => {
+      bootWindowed([S0, S1, { ...S2, start }], trackingRoot().root);
+      await tick();
+      await seekAndSettle(6);
+      for (let i = 0; i < 5; i++) await tick();
+      expect(window.__player?.getTime()).toBe(6);
+      expect(sceneHost("s2").textContent).toBe("two");
+      expect(parked()).not.toContain("s2");
+    },
+  );
+
   it("mounts the scene a seek lands in before the seek counts as done, then parks the far ones", async () => {
     const { root, children } = trackingRoot();
     bootWindowed([S0, S1, S2], root);
@@ -1928,6 +1960,7 @@ describe("the preview's scene window", () => {
     expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
     const video = sceneHost("s2").querySelector("video")!;
     ready.add(video);
+    Object.assign(video, { browserReadyState: 4 });
     video.dispatchEvent(new Event("seeked"));
     await landed;
     expect(root.time?.()).toBe(5);

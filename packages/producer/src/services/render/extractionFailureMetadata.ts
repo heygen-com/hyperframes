@@ -16,6 +16,7 @@ export interface ExtractionFailureGroup {
   host?: string;
   statusClass?: VideoExtractionFailureStatusClass;
   retry?: VideoExtractionFailureRetry;
+  retryAfterSeconds?: number;
 }
 
 export interface ExtractionFailureMetadataV1 {

@@ -174,6 +174,14 @@ export function recordPreviewBuilt(projectDir: string): void {
   builtProjects.add(projectKey(projectDir));
 }
 
+export async function recordPreviewBuiltOff(projectDir: string): Promise<void> {
+  await recordPreviewReadsOff(projectDir, ALWAYS_AFFECTS);
+  const realProject = await realFilePathOff(resolve(projectDir)).catch(() =>
+    realFilePath(resolve(projectDir)),
+  );
+  builtProjects.add(pathKey(realProject));
+}
+
 // Every write counts until this process built the preview; a folder event counts when a loaded file is inside it.
 export function affectsPreview(projectDir: string, changedPath: string): boolean {
   return previewAffected(projectDir, [changedPath]).length > 0;

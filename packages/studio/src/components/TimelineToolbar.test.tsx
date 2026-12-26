@@ -217,7 +217,7 @@ describe("TimelineToolbar snap key", () => {
     usePlayerStore.getState().setTimelineSnapEnabled(snapBefore);
   });
 
-  it("N toggles snapping, but not while a picker that owns typing has focus", () => {
+  it("N toggles snapping, but not while a picker that owns typing has focus or a dialog is open", () => {
     root = renderToolbar().root;
     const pressN = (target: EventTarget) =>
       act(() => {
@@ -231,6 +231,15 @@ describe("TimelineToolbar snap key", () => {
     pressN(picker);
     expect(usePlayerStore.getState().timelineSnapEnabled).toBe(before);
     pressN(document.body);
+    expect(usePlayerStore.getState().timelineSnapEnabled).toBe(!before);
+
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    try {
+      pressN(document.body);
+    } finally {
+      dialog.remove();
+    }
     expect(usePlayerStore.getState().timelineSnapEnabled).toBe(!before);
   });
 });

@@ -28,7 +28,13 @@ import {
   scriptJson,
   tweenMethodCode,
   assertMotionPathNumbers,
+  STUDIO_HOLD_MARKER,
+  isStudioHoldSet,
+  isPlainWaypointNode,
+  UNREADABLE_MOTION_PATH,
 } from "./gsapSerialize";
+
+export { isStudioHoldSet };
 
 export type {
   ArcPathConfig,
@@ -944,7 +950,7 @@ interface MotionPathParseResult {
 function parseMotionPathNode(
   node: AstNode | undefined,
   scope: ScopeBindings,
-): MotionPathParseResult | undefined {
+): MotionPathParseResult | typeof UNREADABLE_MOTION_PATH | undefined {
   if (!node) return undefined;
 
   let pathNode: AstNode | undefined;
@@ -977,11 +983,10 @@ function parseMotionPathNode(
   const elements = pathNode.elements ?? [];
   const coords: Array<{ x: number; y: number }> = [];
   for (const elem of elements) {
-    if (!elem || elem.type !== "ObjectExpression") continue;
+    if (!isPlainWaypointNode(elem)) return UNREADABLE_MOTION_PATH;
     const rec = objectExpressionToRecord(elem, scope);
-    const x = typeof rec.x === "number" ? rec.x : undefined;
-    const y = typeof rec.y === "number" ? rec.y : undefined;
-    if (x !== undefined && y !== undefined) coords.push({ x, y });
+    if (typeof rec.x !== "number" || typeof rec.y !== "number") return UNREADABLE_MOTION_PATH;
+    coords.push({ x: rec.x, y: rec.y });
   }
 
   if (coords.length < 2) return undefined;
@@ -1040,7 +1045,9 @@ function tweenCallToAnimation(
 
     if (key === "motionPath") {
       const mpNode = findPropertyNode(call.varsArg, "motionPath");
-      motionPathResult = parseMotionPathNode(mpNode, scope);
+      const parsedPath = parseMotionPathNode(mpNode, scope);
+      if (parsedPath === UNREADABLE_MOTION_PATH) hasUnresolvedKeyframes = true;
+      else motionPathResult = parsedPath;
       continue;
     }
 
@@ -1829,17 +1836,6 @@ function insertInheritedStateSet(
     parsed.ast.program.body.push(newStatement);
   }
   return recast.print(parsed.ast).code;
-}
-
-/** Marker on Studio-emitted pre-keyframe hold `set`s. `data` is a GSAP-reserved
- * config key (attached to the tween, never applied to the target), so it carries
- * the tag without triggering GSAP's "Invalid property" warning. */
-const STUDIO_HOLD_MARKER = "hf-hold";
-
-/** True for a `tl.set(...)` this module emitted to hold a keyframe before its tween.
- * The Studio filters these out so they never appear as user keyframes/diamonds. */
-export function isStudioHoldSet(anim: GsapAnimation): boolean {
-  return anim.method === "set" && anim.properties?.data === STUDIO_HOLD_MARKER;
 }
 
 /**
@@ -2960,7 +2956,7 @@ export function setArcPathInScript(
   config: ArcPathConfig,
 ): string {
   const loc = locateAnimation(script, animationId);
-  if (!loc) return script;
+  if (!loc || loc.target.animation.hasUnresolvedKeyframes) return script;
 
   const varsArg = loc.target.call.varsArg;
   const anim = loc.target.animation;

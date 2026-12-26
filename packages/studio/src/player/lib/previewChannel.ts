@@ -5,6 +5,8 @@ import {
   EditingPortError,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
+  DUE_COPIES,
+  OFF_SCREEN_COPIES,
   type EditingParams,
   type EditingPortClient,
   type EditingRequestKind,
@@ -13,11 +15,14 @@ import {
   type TextEditSelectionEvent,
 } from "@hyperframes/core/runtime/editing-port";
 import { isMessageList } from "@hyperframes/core/runtime/protocol";
-import type { ClipManifest, IframeWindow } from "./playbackTypes";
+import type { OffScreenCopies, ClipManifest, IframeWindow } from "./playbackTypes";
 import { MAX_FRAME_CLIPS, wellFormedClips } from "./manifestClips";
 import { frameRequestSent } from "./frameFacts";
 import { cssValueCanLoad } from "../../utils/cssLoads";
 import { beforeOtherLoadHandlers, previewFrameOpaque, studioLoads } from "./studioLoads";
+import { tellPreviewGestureHeld } from "./previewGestureHold";
+
+export { onPreviewGestureHeld } from "./previewGestureHold";
 
 export {
   AGENT_PROBE_MS,
@@ -27,6 +32,8 @@ export {
 } from "./studioLoads";
 
 const clients = new WeakMap<HTMLIFrameElement, { client: EditingPortClient; retire: () => void }>();
+const retireListeners = new WeakMap<EditingPortClient, Set<() => void>>();
+const retiredClients = new WeakSet<EditingPortClient>();
 const loopStarts = new WeakMap<EditingPortClient, number | null>();
 
 const testPorts = new WeakMap<HTMLIFrameElement, () => MessagePort>();
@@ -101,6 +108,11 @@ export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClie
     iframe.removeEventListener("load", retire, beforeOtherLoadHandlers);
     client.dispose();
     if (clients.get(iframe)?.client === client) clients.delete(iframe);
+    retiredClients.add(client);
+    const listeners = retireListeners.get(client);
+    if (!listeners) return;
+    retireListeners.delete(client);
+    for (const listener of [...listeners]) listener();
   };
   clients.set(iframe, { client, retire });
   const retireOnNextLoad = () => {
@@ -186,6 +198,25 @@ export function shownPreviewFrame(iframe: HTMLIFrameElement): HTMLIFrameElement 
 
 export function retirePreviewEditingClient(iframe: HTMLIFrameElement): void {
   clients.get(iframe)?.retire();
+}
+
+export function onPreviewClientRetired(
+  client: EditingPortClient,
+  listener: () => void,
+): () => void {
+  if (retiredClients.has(client)) {
+    listener();
+    return () => {};
+  }
+  let listeners = retireListeners.get(client);
+  if (!listeners) {
+    listeners = new Set();
+    retireListeners.set(client, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function setFrameLoopStart(iframe: HTMLIFrameElement, seconds: number | null): void {
@@ -275,24 +306,9 @@ export type ReadPriority = "now" | "behind-drafts";
 const gestureHolds = new Set<() => boolean>();
 const heldReads = new Map<EditingPortClient, Array<() => void>>();
 
-const gestureListeners = new Set<(held: boolean) => void>();
-let gestureHeard = false;
-
-function tellGesture(held: boolean): void {
-  if (held === gestureHeard) return;
-  gestureHeard = held;
-  for (const hear of gestureListeners) hear(held);
-}
-
 export function holdRefreshReadsWhile(held: () => boolean): void {
   gestureHolds.add(held);
-  tellGesture(true);
-}
-
-export function onPreviewGestureHeld(hear: (held: boolean) => void): () => void {
-  gestureListeners.add(hear);
-  if (gestureHeard) hear(true);
-  return () => void gestureListeners.delete(hear);
+  tellPreviewGestureHeld(true);
 }
 
 function gestureHeld(): boolean {
@@ -300,7 +316,7 @@ function gestureHeld(): boolean {
     if (held()) return true;
     gestureHolds.delete(held);
   }
-  tellGesture(false);
+  tellPreviewGestureHeld(false);
   return false;
 }
 
@@ -377,8 +393,28 @@ export async function previewRequest<K extends EditingRequestKind>(
   return answer === PREVIEW_REJECTED || answer === PREVIEW_STALE ? null : answer;
 }
 
-export async function previewSeekPainted(iframe: HTMLIFrameElement, timeoutMs?: number) {
-  await previewRequest(iframe, "wait-for-seek", {}, timeoutMs);
+export async function previewSeekPainted(
+  iframe: HTMLIFrameElement,
+  timeoutMs?: number,
+  offScreenCopies: OffScreenCopies = true,
+) {
+  const needs = offScreenCopies === "due" ? DUE_COPIES : OFF_SCREEN_COPIES;
+  const params =
+    offScreenCopies !== true && (await frameAccepts(iframe).asked).has(needs)
+      ? { offScreenCopies }
+      : {};
+  await previewRequest(iframe, "wait-for-seek", params, timeoutMs);
+}
+
+export function restoreSeekPainted(
+  iframe: HTMLIFrameElement | null,
+  timeoutMs: number,
+  offScreenCopies: OffScreenCopies = false,
+): Promise<void> | undefined {
+  if (!iframe) return undefined;
+  if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, timeoutMs, offScreenCopies);
+  const win = iframe.contentWindow as IframeWindow | null;
+  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies }).catch(() => {});
 }
 
 /** The reply is frame data, so its shape is checked. */

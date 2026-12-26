@@ -295,6 +295,7 @@ export async function runRenderBatch(args: RenderBatchArgs): Promise<void> {
         config: { ...config, variables: entry.variables },
         executionName: entry.executionName,
         outputKey: entry.outputKey,
+        includeOutsideFiles: args.includeOutsideFiles,
       });
       return {
         inputLine: lineNumber,

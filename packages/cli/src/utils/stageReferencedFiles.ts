@@ -1,5 +1,5 @@
-import { copyFileSync, mkdirSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { isPathInside, terminalText } from "@hyperframes/core";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { isCopiedOutsideFileType } from "@hyperframes/studio-server/outside-file";
@@ -104,6 +104,29 @@ export function stageReferencedFiles(
     }
   }
   return result;
+}
+
+export interface SingleFileStage {
+  root: string;
+  entries: string[];
+  entryFile: string;
+}
+
+/** Stages a mounted <template> scene from its project so it keeps its shell, and any other file from its own folder. */
+export async function singleFileStage(file: string, projectDir: string): Promise<SingleFileStage> {
+  const { extractStandaloneEntryFromIndex, isTemplateEntry } =
+    await import("@hyperframes/core/compiler");
+  const index = join(projectDir, "index.html");
+  const entryFile = relative(projectDir, file).split(sep).join("/");
+  const scene = readFileSync(file, "utf8");
+  const mounted =
+    file !== index &&
+    existsSync(index) &&
+    isTemplateEntry(scene) &&
+    extractStandaloneEntryFromIndex(readFileSync(index, "utf8"), entryFile, scene) !== null;
+  return mounted
+    ? { root: projectDir, entries: [index, file], entryFile }
+    : { root: dirname(file), entries: [file], entryFile: basename(file) };
 }
 
 /** One line naming what a bare HTML file lost, or null when nothing was left out. */

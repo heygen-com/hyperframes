@@ -35,6 +35,7 @@ import {
   convertTransfer,
   isVideoHiddenBeforeStreamStart,
 } from "@hyperframes/engine";
+import { mediaElementTime, sourceTimeAt, type RateSpec } from "@hyperframes/core";
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
@@ -237,8 +238,10 @@ export interface HdrVideoFrameSource {
   scratch: Buffer;
   /** Set for a video with alpha: its frames are rgba64le, split into this colour and alpha before the blit. */
   alpha?: { colour: Buffer; plane: AlphaPlane };
-  /** The playable range is one source cycle and must wrap at its end. */
-  loop?: boolean;
+  /** A looping clip's source cycle: playback wraps after this many source seconds. */
+  loopSeconds?: number;
+  /** The clip's speed from its extraction start; a clip at normal speed may leave it out. */
+  playbackRate?: RateSpec;
   mediaStart?: number;
   videoStartSeconds?: number;
 }
@@ -259,11 +262,22 @@ export function resolveHdrVideoFrameIndex(
   startTime: number,
   fps: number,
   frameCount: number,
-  loop = false,
+  loopSeconds = 0,
+  playbackRate: RateSpec = 1,
 ): number | null {
-  const frameIndex = Math.round((time - startTime) * fps);
+  const localTime = time - startTime;
+  if (localTime < 0 || (playbackRate === 1 && !loopSeconds)) {
+    return clampFrameIndex(Math.round(localTime * fps), frameCount);
+  }
+  // Wrapped in source time and floored, as the SDR frame lookup does, so both exports show the same frame.
+  const sourceTime = sourceTimeAt(playbackRate, localTime);
+  const shownTime = loopSeconds ? sourceTime % loopSeconds : sourceTime;
+  return clampFrameIndex(Math.floor(mediaElementTime(shownTime) * fps), frameCount);
+}
+
+function clampFrameIndex(frameIndex: number, frameCount: number): number | null {
   if (frameIndex < 0 || frameCount < 1) return null;
-  return loop ? frameIndex % frameCount : Math.min(frameIndex, frameCount - 1);
+  return Math.min(frameIndex, frameCount - 1);
 }
 
 export async function blitHdrVideoLayer(
@@ -280,6 +294,7 @@ export async function blitHdrVideoLayer(
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
   alpha?: AlphaPlane,
+  canvasMask?: AlphaPlane,
 ): Promise<void> {
   const frameSource = hdrVideoFrameSources.get(el.id);
   const startTime = hdrStartTimes.get(el.id);
@@ -295,7 +310,8 @@ export async function blitHdrVideoLayer(
     startTime,
     fps,
     frameSource.frameCount,
-    frameSource.loop,
+    frameSource.loopSeconds,
+    frameSource.playbackRate,
   );
   if (effectiveIndex === null) return;
   const mediaTime = (frameSource.mediaStart ?? 0) + effectiveIndex / fps;
@@ -317,6 +333,7 @@ export async function blitHdrVideoLayer(
       targetTransfer,
       hdrPerf,
       alpha,
+      canvasMask,
     );
   } finally {
     lease.release();
@@ -336,6 +353,7 @@ function blitScratchFrameWithoutYielding(
   targetTransfer: HdrTransfer | undefined,
   hdrPerf: HdrPerfCollector | undefined,
   alpha: AlphaPlane | undefined,
+  canvasMask: AlphaPlane | undefined,
 ): void {
   try {
     const bytesRead = timeHdrPhase(hdrPerf, "hdrVideoReadDecodeMs", () =>
@@ -359,6 +377,9 @@ function blitScratchFrameWithoutYielding(
     }
 
     const { matrix, borderRadiusParam } = blitGeometry(el);
+    // Chrome drew the mask with the element's opacity and corners already in it.
+    const opacity = canvasMask ? undefined : resolveBlitOpacity(el.opacity);
+    const radius = canvasMask ? undefined : borderRadiusParam;
 
     let blitX = el.x;
     let blitY = el.y;
@@ -407,10 +428,11 @@ function blitScratchFrameWithoutYielding(
           srcH,
           width,
           height,
-          resolveBlitOpacity(el.opacity),
-          borderRadiusParam,
+          opacity,
+          radius,
           alpha,
           sourceAlpha,
+          canvasMask,
         );
       } else if (clipped) {
         const croppedBuf = cropRgb48le(hdrRgb, srcW, srcH, blitSrcX, blitSrcY, blitW, blitH);
@@ -423,10 +445,11 @@ function blitScratchFrameWithoutYielding(
           blitH,
           width,
           height,
-          resolveBlitOpacity(el.opacity),
-          borderRadiusParam,
+          opacity,
+          radius,
           alpha,
           sourceAlpha && cropAlphaPlane(sourceAlpha, srcW, blitSrcX, blitSrcY, blitW, blitH),
+          canvasMask,
         );
       } else {
         blitRgb48leRegion(
@@ -438,10 +461,11 @@ function blitScratchFrameWithoutYielding(
           srcH,
           width,
           height,
-          resolveBlitOpacity(el.opacity),
-          borderRadiusParam,
+          opacity,
+          radius,
           alpha,
           sourceAlpha,
+          canvasMask,
         );
       }
     });
@@ -493,7 +517,7 @@ export interface HdrImageBuffer {
  * Image-equivalent of `blitHdrVideoLayer` — the buffer is pre-decoded and
  * static, so there's no time-based frame lookup or per-frame PNG read.
  */
-export function blitHdrImageLayer(
+function blitHdrImageLayer(
   canvas: Buffer,
   el: ElementStackingInfo,
   hdrImageBuffers: Map<string, HdrImageBuffer>,
@@ -647,6 +671,32 @@ export function drawPrecapturedFrame(
   return true;
 }
 
+/** What Chrome shows of an HDR video with a clip-path or mask: its stand-in image alone, read as an alpha plane. */
+async function captureHdrCoverage(
+  at: {
+    session: CaptureSession;
+    beforeCaptureHook: BeforeCaptureHook | null;
+    hdrPerf: HdrPerfCollector | undefined;
+    width: number;
+    height: number;
+  },
+  time: number,
+  id: string,
+  allElementIds: readonly string[],
+): Promise<AlphaPlane> {
+  const { session, beforeCaptureHook, hdrPerf, width, height } = at;
+  const { page } = session;
+  const hideIds = allElementIds.filter((other) => other !== id);
+  await seekAndInject(page, time, beforeCaptureHook, hdrPerf, "domLayerSeekMs", "domLayerInjectMs");
+  await applyDomLayerMask(page, [id], hideIds);
+  const png = await captureAlphaPng(page, width, height, session.options?.onScreenshotRetry);
+  await removeDomLayerMask(page, hideIds);
+  const { data } = decodePng(png);
+  const coverage: AlphaPlane = new Uint16Array(width * height);
+  for (let i = 0; i < coverage.length; i++) coverage[i] = (data[i * 4 + 3] ?? 0) * 257;
+  return coverage;
+}
+
 // ─── Per-frame compositor ──────────────────────────────────────────────────
 
 /**
@@ -762,6 +812,14 @@ export async function compositeHdrFrame(
           alpha,
         );
       } else {
+        const canvasMask = layer.element.clipOrMask
+          ? await captureHdrCoverage(
+              { session: domSession, beforeCaptureHook, hdrPerf, width, height },
+              time,
+              layer.element.id,
+              allElementIds,
+            )
+          : undefined;
         await blitHdrVideoLayer(
           canvas,
           layer.element,
@@ -776,6 +834,7 @@ export async function compositeHdrFrame(
           hdrTargetTransfer,
           hdrPerf,
           alpha,
+          canvasMask,
         );
       }
       if (shouldLog) {
@@ -796,7 +855,16 @@ export async function compositeHdrFrame(
           const frameSource = hdrVideoFrameSources.get(layer.element.id);
           const startTime = hdrVideoStartTimes.get(layer.element.id) ?? 0;
           const localTime = time - startTime;
-          const frameNum = Math.floor(localTime * fps) + 1;
+          const frameIndex =
+            frameSource &&
+            resolveHdrVideoFrameIndex(
+              time,
+              startTime,
+              fps,
+              frameSource.frameCount,
+              frameSource.loopSeconds,
+              frameSource.playbackRate,
+            );
           log.info("[diag] hdr layer blit", {
             frame: debugFrameIndex,
             layerIdx,
@@ -806,7 +874,7 @@ export async function compositeHdrFrame(
             totalNonZero: after,
             startTime,
             localTime: localTime.toFixed(3),
-            hdrFrameNum: frameNum,
+            hdrFrameNum: frameIndex == null ? null : frameIndex + 1,
             dir: frameSource?.dir ?? null,
             frameCount: frameSource?.frameCount ?? null,
           });

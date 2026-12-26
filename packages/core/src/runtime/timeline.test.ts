@@ -1,4 +1,4 @@
-import { laneClipsOf } from "@hyperframes/parsers/timeline-lanes";
+import { laneClipsOf } from "../timelineLanes";
 import { DEFAULT_IMAGE_TIMELINE_DURATION_SECONDS } from "@hyperframes/parsers/media-duration";
 import { describe, it, expect, afterEach } from "vitest";
 import {
@@ -181,23 +181,50 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(lanes.map(([key]) => [key, runtime.get(key as string)])).toEqual(lanes);
   });
 
-  it("agrees with laneClipsOf on clips with no duration and on starts that name another clip", () => {
-    const root = document.createElement("div");
-    root.setAttribute("data-composition-id", "main");
-    root.setAttribute("data-duration", "10");
-    root.innerHTML = `
-      <div id="a" data-start="0" data-duration="4" data-track-index="0"></div>
+  // Each page's rows as [id, track, start, duration], from the runtime and from laneClipsOf over the same root.
+  it.each([
+    [
+      "untimed and track-only clips, and starts that name another clip",
+      "10",
+      `<div id="a" data-start="0" data-duration="4" data-track-index="0"></div>
       <p id="untimed" data-start="1">x</p>
       <p id="trackonly" data-track-index="5">y</p>
       <div id="b" data-start="a" data-duration="1" data-track-index="0"></div>
-      <div id="c" data-start="a + 1" data-duration="1" data-track-index="0"></div>`;
+      <div id="c" data-start="a + 1" data-duration="1" data-track-index="0"></div>`,
+    ],
+    [
+      "a start naming a clip written after it",
+      "10",
+      `<div id="b" data-start="z" data-duration="1"></div><div id="z" data-start="2" data-duration="3"></div>`,
+    ],
+    [
+      "a start naming a clip with no duration",
+      "10",
+      `<p id="u" data-start="1">u</p><div id="b" data-start="u" data-duration="1"></div>`,
+    ],
+    [
+      "a start naming audio with no duration",
+      "10",
+      `<audio id="m" src="m.mp3" data-start="0"></audio><div id="b" data-start="m" data-duration="1"></div>`,
+    ],
+    ["a start naming no clip", "10", `<div id="d" data-start="nope" data-duration="1"></div>`],
+    ["an image with no duration", "10", `<img id="i" src="i.png" data-start="1">`],
+    [
+      "a root with no duration",
+      null,
+      `<p id="untimed" data-start="1">x</p><p id="trackonly" data-track-index="5">y</p>`,
+    ],
+  ])("agrees with laneClipsOf on %s", (_name, rootDuration, html) => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    if (rootDuration) root.setAttribute("data-duration", rootDuration);
+    root.innerHTML = html;
     document.body.appendChild(root);
 
-    const rows = (clips: { id: string | null; key?: string; track: number; start: number }[]) =>
-      clips.map((clip) => [clip.id ?? clip.key, clip.track, clip.start]);
+    type Row = { id: string | null; track: number; start: number; duration: number };
+    const rows = (clips: Row[]) => clips.map((c) => [c.id, c.track, c.start, c.duration]);
     const runtime = rows(collectRuntimeTimelinePayload(defaultParams).clips);
-    const lanes = rows(laneClipsOf(root).map((clip) => ({ ...clip, id: clip.key })));
-    expect(lanes).toEqual(runtime);
+    expect(rows(laneClipsOf(root).map((clip) => ({ ...clip, id: clip.key })))).toEqual(runtime);
   });
 
   it("names both clips of a GSAP transition on the clip message, for a preview that cannot read the page", () => {
@@ -1166,6 +1193,62 @@ describe("collectRuntimeTimelinePayload", () => {
 
     (window as any).__timelines = {
       main: masterTimeline,
+    };
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    const clip = result.clips.find((c) => c.id === "scene-1");
+    expect(clip).toBeDefined();
+    expect(clip?.start).toBe(4);
+    expect(clip?.duration).toBe(3);
+  });
+
+  it("does not offset GSAP scene clips when the registered timeline wraps the real one", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "20");
+    document.body.appendChild(root);
+
+    const scene = document.createElement("div");
+    scene.id = "scene-1";
+    root.appendChild(scene);
+
+    const globalTimeline = { startTime: () => 0, parent: undefined };
+    const realTimeline = {
+      duration: () => 20,
+      time: () => 0,
+      play: () => {},
+      pause: () => {},
+      seek: () => {},
+      add: () => {},
+      paused: () => {},
+      set: () => {},
+      startTime: () => 0.05,
+      parent: globalTimeline,
+    };
+    const wrapperTimeline = {
+      __hfReal: realTimeline,
+      __hfIsProxy: true,
+      duration: () => 20,
+      time: () => 0,
+      play: () => {},
+      pause: () => {},
+      seek: () => {},
+      add: () => {},
+      paused: () => {},
+      set: () => {},
+      startTime: () => 0.05,
+      getChildren: () => [
+        {
+          targets: () => [scene],
+          startTime: () => 4,
+          duration: () => 3,
+          parent: realTimeline,
+        },
+      ],
+    };
+
+    (window as any).__timelines = {
+      main: wrapperTimeline,
     };
 
     const result = collectRuntimeTimelinePayload(defaultParams);

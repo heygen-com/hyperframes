@@ -7,21 +7,57 @@ import {
 } from "@hyperframes/core/runtime/editing-port";
 import { studioApiFetch } from "../../utils/studioApiFetch";
 import { PREVIEW_PATH } from "./frameToken";
-import { previewEditingClient } from "./previewChannel";
+import { onPreviewClientRetired, previewEditingClient } from "./previewChannel";
 import type { PausedVideoFrame } from "@hyperframes/core";
 import type { PausedVideoDecodeAsk, PausedVideoDecoder } from "./pausedVideoDecoder";
 
 const served = new WeakMap<HTMLIFrameElement, object>();
+const parsedProjects = new WeakMap<HTMLIFrameElement, { src: string; project: string | null }>();
+
+function previewProjectOf(iframe: HTMLIFrameElement): string | null {
+  const src = iframe.src;
+  const cached = parsedProjects.get(iframe);
+  if (cached && cached.src === src) return cached.project;
+  const project = PREVIEW_PATH.exec(new URL(src, location.href).pathname)?.[1] ?? null;
+  parsedProjects.set(iframe, { src, project });
+  return project;
+}
 
 export function servePausedVideoFrames(iframe: HTMLIFrameElement): void {
-  const project = PREVIEW_PATH.exec(new URL(iframe.src, location.href).pathname)?.[1];
+  const project = previewProjectOf(iframe);
   if (!project) return;
   const client = previewEditingClient(iframe);
   if (served.get(iframe) === client) return;
   served.set(iframe, client);
   const { port1, port2 } = new MessageChannel();
-  const host = pausedFrameHost(port1, project);
-  client.ready.then(() => closeOnNextDocument(iframe, host.close), host.close);
+  const cleanups: Array<() => void> = [];
+  let closed = false;
+  let watchingRemoval = false;
+  const track = (cleanup: (() => void) | null) => {
+    if (!cleanup) return;
+    if (closed) cleanup();
+    else cleanups.push(cleanup);
+  };
+  const watchRemoval = () => {
+    if (closed || watchingRemoval) return;
+    const stop = closeOnRemoval(iframe, host.close);
+    if (!stop) return;
+    watchingRemoval = true;
+    track(stop);
+  };
+  const host = pausedFrameHost(port1, project, {
+    onClose: () => {
+      closed = true;
+      for (const cleanup of cleanups.splice(0)) cleanup();
+    },
+  });
+  track(onPreviewClientRetired(client, host.close));
+  watchRemoval();
+  client.ready.then(() => {
+    if (closed) return;
+    watchRemoval();
+    track(closeOnNextDocument(iframe, host.close));
+  }, host.close);
   client
     .request("serve-paused-frames", { channel: port2 }, { transfer: [port2] })
     .then(({ served: on }) => on || host.close(), host.close);
@@ -35,7 +71,7 @@ function readableDocument(iframe: HTMLIFrameElement): Document | null {
   }
 }
 
-function closeOnNextDocument(iframe: HTMLIFrameElement, close: () => void): void {
+function closeOnNextDocument(iframe: HTMLIFrameElement, close: () => void): () => void {
   const served = readableDocument(iframe);
   const onLoad = () => {
     if (served && readableDocument(iframe) === served) return;
@@ -43,6 +79,37 @@ function closeOnNextDocument(iframe: HTMLIFrameElement, close: () => void): void
     close();
   };
   iframe.addEventListener("load", onLoad);
+  return () => iframe.removeEventListener("load", onLoad);
+}
+
+function ancestorParents(node: Node): Node[] {
+  const parents: Node[] = [];
+  let current: Node | null = node;
+  while (current) {
+    if (current.parentNode) {
+      parents.push(current.parentNode);
+      current = current.parentNode;
+    } else if (typeof ShadowRoot !== "undefined" && current instanceof ShadowRoot) {
+      current = current.host;
+    } else {
+      break;
+    }
+  }
+  return parents;
+}
+
+function closeOnRemoval(iframe: HTMLIFrameElement, close: () => void): (() => void) | null {
+  if (!iframe.isConnected || typeof MutationObserver === "undefined") return null;
+  const observeChain = (observer: MutationObserver) => {
+    observer.disconnect();
+    for (const parent of ancestorParents(iframe)) observer.observe(parent, { childList: true });
+  };
+  const observer = new MutationObserver(() => {
+    if (!iframe.isConnected) close();
+    else observeChain(observer);
+  });
+  observeChain(observer);
+  return () => observer.disconnect();
 }
 
 async function projectFiles(project: string): Promise<Set<string>> {
@@ -85,6 +152,7 @@ export function pausedFrameHost(
   deps: {
     decoder?: () => Promise<PausedVideoDecoder>;
     files?: (project: string) => Promise<Set<string>>;
+    onClose?: () => void;
   } = {},
 ) {
   let decoder: Promise<PausedVideoDecoder> | null = null;
@@ -172,7 +240,9 @@ export function pausedFrameHost(
     for (const control of inFlight.values()) control.abort();
     inFlight.clear();
     void decoder?.then((actual) => actual.dispose()).catch(() => {});
+    port.onmessage = null;
     port.close();
+    deps.onClose?.();
   };
 
   port.onmessage = (event: MessageEvent<unknown>) => {

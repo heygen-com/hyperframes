@@ -19,9 +19,12 @@ export default defineConfig({
     hangReport: "src/hangReport.ts",
     warmCheck: "src/warmCheck.ts",
     warmCheckClient: "src/warmCheckClient.ts",
+    leftReader: "src/leftReader.ts",
     renderSetupWorker: "src/renderSetupWorker.ts",
     backgroundChecksWorker: "src/backgroundChecksWorker.ts",
+    autoInstall: "src/autoInstall.ts",
     sherpaWorker: "src/whisper/sherpaWorker.ts",
+    faceWorker: "src/measure/faceWorker.ts",
     shaderTransitionWorker: "../producer/src/services/shaderTransitionWorker.ts",
     subCompositionWorker: "../studio-server/src/helpers/subCompositionWorker.ts",
     api: "src/api.ts",
@@ -34,7 +37,7 @@ export default defineConfig({
   splitting: true,
   sourcemap: false,
   // Types for the `./api` export only; the other entries are programs, not libraries.
-  dts: { entry: { api: "src/api.ts" } },
+  dts: process.env.HF_SKIP_DTS === "1" ? false : { entry: { api: "src/api.ts" } },
   clean: true,
   banner: {
     js: `import { createRequire as __hf_createRequire } from "node:module";
@@ -114,6 +117,7 @@ var __dirname = __hf_dirname(__filename);`,
         "./public-network",
         "./shader-transitions",
         "./system-memory",
+        "./worker-sizing",
         "./wsl-host",
       ]),
     };

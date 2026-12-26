@@ -128,7 +128,7 @@ export const PropertyPanel = memo(function PropertyPanel(props: PropertyPanelPro
   // Live during playback, the store's when paused — see the hook. Shared with the
   // audio FX panel, which follows the playhead for the same reason: a value the
   // timeline drives has to be shown moving, not frozen at what the attribute says.
-  const currentTime = useLivePlayheadTime();
+  const currentTime = useLivePlayheadTime(Boolean(element));
   const cacheElementKey = element?.id ?? element?.selector ?? "";
   const cacheEntry = usePlayerStore((s) => s.keyframeCache.get(cacheElementKey));
 

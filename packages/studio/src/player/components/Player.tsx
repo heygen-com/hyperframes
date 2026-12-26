@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { installAcceleratedCanvasTracker } from "@hyperframes/core/page-motion-blur";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { HyperframesLoader } from "../../components/ui";
-import { PreviewFailed } from "./PreviewFailed";
+import { FilmPreviewFailed } from "./PreviewFailed";
 import { usePlayerStore } from "../store/playerStore";
 import { announcePreviewDocumentLoaded, announcePreviewPromoted } from "../sceneSwap";
 import {
@@ -34,6 +34,7 @@ import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previ
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 import { getShaderTransitionLoading, isRecord, previewReadiness } from "./previewReadiness";
 import { afterRegistration } from "./playerModule";
+import { failOnceServed, noteFrameAdded } from "../hooks/shadowPagePhase";
 if (typeof window !== "undefined") installAcceleratedCanvasTracker();
 
 interface PlayerProps {
@@ -52,6 +53,7 @@ interface PlayerProps {
   loadingUi?: "studio" | "host";
   noLoadTimeout?: boolean;
   sandboxOrigin?: "opaque";
+  isPlayTarget?: boolean;
 }
 
 type Attempt = { role: "first" | "retry" | "background"; reads: AbortController };
@@ -128,13 +130,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
     const retryPreviewRef = useRef<(() => void) | null>(null);
     const loadIdRef = useRef(0);
     const retryCountRef = useRef(0);
-    const committed = useCommitted({
-      onLoad,
-      onReadyToShowChange,
-      onPreviewError,
-      onPainted,
-      ref,
-    });
+    const committed = useCommitted({ onLoad, onReadyToShowChange, onPreviewError, onPainted, ref });
     const [loaded, setLoaded] = useState(false);
     const [assetsLoading, setAssetsLoading] = useState<AssetWaitState>(false);
     const [assetOverlayVisible, setAssetOverlayVisible] = useState(false);
@@ -232,8 +228,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       };
 
       const retryPreview = () => {
-        retryCountRef.current += 1;
-        const attempt = retryCountRef.current;
+        const attempt = ++retryCountRef.current;
+        usePlayerStore.getState().setIsPlaying(false);
         setPreviewError(null);
         setCompositionLoading(true);
         const from = knownSrc ?? plainSrc;
@@ -251,6 +247,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         const isShown = () => shown?.iframe === iframe;
         const stopWatchingLoads = watchStudioNavigations(iframe);
         expectTicketedPage(iframe, opaque, ticket);
+        noteFrameAdded(iframe);
+        let stopServerWait = () => {};
         const preventToggle = (e: Event) => e.stopImmediatePropagation();
         const handleShaderTransitionState = (event: Event) => {
           const loading = getShaderTransitionLoading(event);
@@ -280,6 +278,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           paintDeadline = timeoutAtLoadLimit(event, () => drop(READY_TIMED_OUT));
         };
         const handleReady = () => {
+          stopServerWait();
           if (!isShown()) return;
           setPreviewError(null);
           setCompositionLoading(false);
@@ -298,8 +297,9 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         };
         const handleError = (event: Event) => {
           const message = readPreviewErrorMessage(event);
-          if (isShown()) return failPreview(message);
-          drop({ message });
+          stopServerWait();
+          if (!isShown()) return drop({ message });
+          stopServerWait = failOnceServed(iframe, () => failPreview(message));
         };
         let connecting = false;
         const isPreNavigationBlankLoad = () =>
@@ -343,6 +343,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
 
         const unmount = () => {
           clearTimeout(paintDeadline);
+          stopServerWait();
           player.removeEventListener("ready", armPaintDeadline);
           iframe.removeEventListener("load", handleLoad);
           player.removeEventListener("click", preventToggle, { capture: true });
@@ -584,7 +585,11 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           </div>
         )}
         {previewError && (
-          <PreviewFailed message={previewError} onRetry={() => retryPreviewRef.current?.()} />
+          <FilmPreviewFailed
+            message={previewError}
+            isPlayTarget={host.isPlayTarget}
+            onRetry={() => retryPreviewRef.current?.()}
+          />
         )}
       </div>
     );

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { gsap } from "gsap";
 import {
   createTimelineElementFromManifestClip,
   parseTimelineFromDOM,
   mergeTimelineElementsPreservingDowngrades,
+  withAuthoredSrc,
 } from "./timelineDOM";
 import {
   deriveTimelineStoreKey,
@@ -318,7 +319,14 @@ describe("parseTimelineFromDOM — hfId from data-hf-id", () => {
     expect(element.syncOrigin).toBe("lk-1");
   });
 
-  it("names a sealed preview's files by their project path, not the frame's passing token", () => {
+  it("loads sealed preview clips without URL.canParse", ({ onTestFinished }) => {
+    vi.stubGlobal(
+      "URL",
+      Object.defineProperty(class extends URL {}, "canParse", { value: undefined }),
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     const token = "A".repeat(43);
     const preview = `${window.location.origin}/api/projects/p1/preview`;
     const clip = (kind: "element" | "composition", tagName: string) => ({
@@ -1089,5 +1097,28 @@ describe("createTimelineElementFromManifestClip — received clip numbers", () =
       3, 3, 1.5, 2,
     ]);
     expect([clip(Number.NaN).track, clip(1.5).track, clip(-1).track]).toEqual([0, 0, -1]);
+  });
+});
+
+describe("withAuthoredSrc", () => {
+  const clip = { id: "v", tag: "img", start: 0, duration: 4, track: 1 };
+
+  // fails without the fix: "stores a stamped asset by its authored address" fails on main
+  // (packages/studio/src/player/lib/timelineDOM.ts has no withAuthoredSrc)
+  it("stores a stamped asset by its authored address", () => {
+    const stamped = { ...clip, src: "http://x/api/projects/p/preview/assets/badge.png?hf-rev=7" };
+    expect(withAuthoredSrc([stamped])[0]?.src).toBe(
+      "http://x/api/projects/p/preview/assets/badge.png",
+    );
+    expect(mergeTimelineElementsPreservingDowngrades([], [stamped], 4, 4)[0]?.src).toBe(
+      "http://x/api/projects/p/preview/assets/badge.png",
+    );
+  });
+
+  it("keeps a preview copy's own parameter, and the clips it did not touch", () => {
+    const proxied = { ...clip, src: "clip1.mp4?hf-proxy=h264" };
+    const plain = { ...clip, src: "assets/badge.png" };
+    expect(withAuthoredSrc([proxied, plain])).toEqual([proxied, plain]);
+    expect(withAuthoredSrc([plain])[0]).toBe(plain);
   });
 });

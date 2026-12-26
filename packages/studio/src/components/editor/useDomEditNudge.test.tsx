@@ -330,6 +330,38 @@ describe("useDomEditNudge carries the route its press chose", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("leaves the element where it is while a dialog is open", () => {
+    const root = createRoot(document.createElement("div"));
+    const element = document.body.appendChild(document.createElement("div"));
+    const commit = vi.fn();
+    act(() => {
+      root.render(
+        React.createElement(Harness, {
+          selection: makeSelection("Dot", element),
+          onPathOffsetCommit: commit,
+        }),
+      );
+    });
+    const press = () =>
+      act(() => {
+        dispatchArrowRight();
+        vi.advanceTimersByTime(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS + 10);
+      });
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    try {
+      press();
+      dialog.remove();
+      expect(commit).not.toHaveBeenCalled();
+      press();
+      expect(commit).toHaveBeenCalledTimes(1);
+    } finally {
+      dialog.remove();
+      act(() => root.unmount());
+      element.remove();
+    }
+  });
+
   it("commits an element without GSAP on the CSS route", () => {
     const host = document.createElement("div");
     const root = createRoot(host);

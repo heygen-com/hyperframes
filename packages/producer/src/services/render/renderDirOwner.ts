@@ -1,22 +1,37 @@
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ownerRecordState, processOwnerRecord, type OwnerRecord } from "@hyperframes/engine";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { removeHalfFilmOf } from "./refusedRename.js";
 
 const OWNER_FILE = "owner.json";
+const OWNER_RECORD_MAX_BYTES = 64 * 1024;
 /** Where a staging dir parks the previous output while swapping in the new one. */
 export const TRANSACTION_BACKUP = "backup";
 /** A `--debug` render's work dir, named by its job id. */
 export const RENDER_JOB_DIR = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+export function ensureFolder(dir: string): void {
+  if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  mkdirSync(toWin32LongPath(dir), { recursive: true });
+}
 
 /** A render's private temp dir, stamped with the process that owns it so a later sweep can tell it was abandoned. */
 export function createOwnedRenderDir(prefix: string): string {
@@ -25,15 +40,32 @@ export function createOwnedRenderDir(prefix: string): string {
   return dir;
 }
 
-/** "gone" only for an owner in this pid scope that has exited; "none" when there is no owner file, else "unknown". */
+/** "gone" only for an owner in this pid scope that has exited; "none" when there is no owner file, else "unknown". A
+ * pipe, device or link at the owner file's name is never read: it reads as "unknown" without waiting on it. */
 function ownerState(dir: string): "gone" | "live" | "unknown" | "none" {
-  let owner: OwnerRecord;
+  let fd: number;
   try {
-    owner = JSON.parse(readFileSync(join(dir, OWNER_FILE), "utf-8"));
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    fd = openSync(join(dir, OWNER_FILE), flags);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unknown";
   }
-  return ownerRecordState(owner);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > OWNER_RECORD_MAX_BYTES) return "unknown";
+    return ownerRecordState(JSON.parse(readFileSync(fd, "utf-8")) as OwnerRecord);
+  } catch {
+    return "unknown";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A folder this account made and no other can write; another account's folder in a shared temp folder is left alone. */
+function isOwnFolder(stat: Stats): boolean {
+  if (!stat.isDirectory()) return false;
+  const uid = process.getuid?.();
+  return uid === undefined || (stat.uid === uid && (stat.mode & 0o022) === 0);
 }
 
 function newestWriteMs(path: string): number {
@@ -47,7 +79,7 @@ function newestWriteMs(path: string): number {
 
 function isAbandoned(dir: string, ownerlessIdleMs: number | undefined, now: number): boolean {
   try {
-    if (!lstatSync(dir).isDirectory() || existsSync(join(dir, TRANSACTION_BACKUP))) return false;
+    if (!isOwnFolder(lstatSync(dir)) || existsSync(join(dir, TRANSACTION_BACKUP))) return false;
     const owner = ownerState(dir);
     if (owner === "gone") return true;
     return (
@@ -86,18 +118,38 @@ export function listAbandonedRenderDirs(
     .filter((dir) => isAbandoned(dir, options.ownerlessIdleMs, now));
 }
 
-/** Creates a render's work dir after reclaiming dirs of renders that were killed outright (no cleanup ran). */
-export function createRenderWorkDir(prefix: string, outputDir: string): string {
-  const workParent = dirname(prefix);
-  mkdirSync(toWin32LongPath(workParent), { recursive: true });
-  for (const parent of new Set([outputDir, workParent])) {
-    for (const dir of listAbandonedRenderDirs(parent)) {
-      try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-      } catch {
-        // Reclaiming a dead render's dir is best-effort; it must never fail the render that found it.
-      }
+/** Half film outside first: the drawn one in here proves it. Owner record last: no reclaim without it. */
+export function removeTransactionDirectory(
+  directory: string,
+  remove: (path: string) => void = (path) =>
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
+): void {
+  removeHalfFilmOf(directory);
+  if (!existsSync(toWin32LongPath(directory))) return;
+  for (const entry of readdirSync(toWin32LongPath(directory)))
+    if (entry !== OWNER_FILE) remove(join(directory, entry));
+  remove(directory);
+}
+
+/** Removes the dirs under `parent` left by renders that were killed outright (no cleanup ran). */
+export function reclaimAbandonedRenderDirs(
+  parent: string,
+  options?: AbandonedRenderDirOptions,
+): void {
+  for (const dir of listAbandonedRenderDirs(parent, options)) {
+    try {
+      removeTransactionDirectory(dir);
+    } catch {
+      // Reclaiming a dead render's dir is best-effort; it must never fail the render that found it.
     }
   }
+}
+
+export function createRenderWorkDir(prefix: string, outputDir: string): string {
+  const workParent = dirname(prefix);
+  ensureFolder(workParent);
+  const whereVersionsUpTo01074LeftTheirs = workParent === renderWorkRoot() ? [tmpdir()] : [];
+  for (const parent of new Set([outputDir, workParent, ...whereVersionsUpTo01074LeftTheirs]))
+    reclaimAbandonedRenderDirs(parent);
   return createOwnedRenderDir(prefix);
 }

@@ -50,7 +50,6 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
-  sessionFailure,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
@@ -77,7 +76,7 @@ import {
 import { partitionTransitionFrames, shouldUseHybridLayeredPath } from "./captureHdrFrameShared.js";
 import { runSequentialLayeredFrameLoop } from "./captureHdrSequentialLoop.js";
 import { runHybridLayeredFrameLoop } from "./captureHdrHybridLoop.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { captureFailureBeforeClose, wrapCaptureStageError } from "../captureStageError.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import {
   createSessionInitBudget,
@@ -237,6 +236,7 @@ export async function runCaptureHdrStage(
   let hdrEncoder: StreamingEncoder | null = null;
   let hdrEncoderClosed = false;
   let domSessionClosed = false;
+  let inHybridLoop = false;
   let releaseHdrExtractionReservation: (() => void) | null = null;
   let releaseHdrImageReservation: (() => void) | null = null;
   const hdrVideoFrameSources = new Map<string, HdrVideoFrameSource>();
@@ -353,7 +353,6 @@ export async function runCaptureHdrStage(
         mkdirSync(debugDumpDir, { recursive: true });
       }
       const compositeTransfer = resolveCompositeTransfer(hasHdrContent, effectiveHdr);
-      const hdrTargetTransfer = compositeTransfer === "srgb" ? undefined : compositeTransfer;
       const hdrCacheMaxBytes = process.env.HDR_TRANSFER_CACHE_MAX_BYTES
         ? Number(process.env.HDR_TRANSFER_CACHE_MAX_BYTES)
         : undefined;
@@ -406,6 +405,7 @@ export async function runCaptureHdrStage(
 
       const alphaRgba = plan.needsAlpha ? Buffer.alloc(width * height * 8) : undefined;
       if (useHybrid) {
+        inHybridLoop = true;
         await runHybridLayeredFrameLoop({
           job,
           cfg: hdrCfg,
@@ -415,7 +415,6 @@ export async function runCaptureHdrStage(
           height,
           totalFrames,
           nativeHdrIds,
-          nativeHdrImageIds,
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
@@ -427,13 +426,13 @@ export async function runCaptureHdrStage(
           transitionRanges,
           sceneElements,
           compositeTransfer,
-          hdrTargetTransfer,
           workerCount: effectiveWorkerCount,
           debugDumpEnabled,
           debugDumpDir,
           assertNotAborted,
           onProgress,
         });
+        inHybridLoop = false;
       } else {
         await runSequentialLayeredFrameLoop({
           job,
@@ -442,7 +441,6 @@ export async function runCaptureHdrStage(
           height,
           totalFrames,
           nativeHdrIds,
-          nativeHdrImageIds,
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
@@ -451,7 +449,6 @@ export async function runCaptureHdrStage(
           transitionRanges,
           sceneElements,
           compositeTransfer,
-          hdrTargetTransfer,
           hdrVideoEndTimes,
           cleanedUpVideos,
           hdrVideoFrameSources,
@@ -483,7 +480,12 @@ export async function runCaptureHdrStage(
     videoEncoder = hdrEncodeResult.encoder;
   } catch (error) {
     lastBrowserConsole = domSession.browserConsoleBuffer;
-    throw wrapCaptureStageError(sessionFailure(domSession, error), lastBrowserConsole);
+    const cause = captureFailureBeforeClose(
+      error,
+      hdrEncoder,
+      inHybridLoop ? undefined : domSession,
+    );
+    throw wrapCaptureStageError(cause, lastBrowserConsole);
   } finally {
     if (hdrEncoder && !hdrEncoderClosed) {
       try {

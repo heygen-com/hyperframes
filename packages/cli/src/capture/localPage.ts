@@ -1,3 +1,4 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import {
   createReadStream,
   readdirSync,
@@ -15,7 +16,6 @@ import { realpath, stat } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isOwnLoopbackHost, listenOnBrowserSafePort } from "@hyperframes/engine";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
@@ -233,10 +233,7 @@ async function localResponse(root: string, pathname: string, method: string): Pr
   if (method !== "GET" && method !== "HEAD") return new Response(null, { status: 405 });
   const file = await servedFile(root, pathname);
   if (!file) return new Response(null, { status: 404 });
-  const body =
-    method === "HEAD"
-      ? null
-      : (Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>);
+  const body = method === "HEAD" ? null : responseBody(createReadStream(file));
   return new Response(body, { status: 200, headers: { "Content-Type": contentType(file) } });
 }
 

@@ -191,6 +191,20 @@ export function chromeDepsInstallCommand(family: LinuxDistroFamily): string {
   return `${INSTALL_PREFIX[family]} ${DISTRO_PACKAGES[family].join(" ")}`;
 }
 
+const FONT_PACKAGE: Record<Exclude<LinuxDistroFamily, "unknown">, string> = {
+  debian: "fonts-dejavu-core",
+  fedora: "dejavu-sans-fonts",
+  arch: "ttf-dejavu",
+  alpine: "font-dejavu",
+};
+
+export function fontInstallCommand(family: LinuxDistroFamily): string {
+  if (family === "unknown") {
+    return "Install a font package (for example DejaVu) via your distro package manager, then re-run.";
+  }
+  return `${INSTALL_PREFIX[family]} ${FONT_PACKAGE[family]}`;
+}
+
 /**
  * Per-distro ffmpeg install command (ffprobe ships in the same `ffmpeg` package
  * on every family we support).
