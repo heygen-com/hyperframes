@@ -1,3 +1,4 @@
+import { duplicateScriptId } from "./duplicateScriptId";
 import {
   blockComments,
   hasInvalidScriptClose,
@@ -516,6 +517,7 @@ function describeRootDimensionsDrift(
 }
 
 export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
+  duplicateScriptId,
   // id_requires_css_escape
   ({ tags, styles, scripts }) => {
     const findings: HyperframeLintFinding[] = [];
