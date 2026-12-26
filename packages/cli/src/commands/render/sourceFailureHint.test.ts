@@ -16,6 +16,8 @@ describe("sourceFailureHint", () => {
     });
     const hint = sourceFailureHint(new Error("Compile failed", { cause }));
     expect(hint).toContain("track.aac");
+    expect(hint).toContain("extension");
+    expect(hint).toContain("rename");
     expect(hint).toContain("audio");
     expect(hint).not.toContain("\n");
   });

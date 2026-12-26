@@ -29,7 +29,7 @@ export function sourceFailureHint(error: unknown): string | null {
         (file) => file?.expected === "audio" && typeof file.path === "string",
       );
       if (audio)
-        return `Cannot read audio from ${terminalText(audio.path)}. Replace it with a file that contains playable sound.`;
+        return `Cannot read audio from ${terminalText(audio.path)}. If it plays elsewhere, check the file extension and rename it to match the format (for example, .mp3). Otherwise, replace it.`;
     }
     if (code === "VIDEO_SOURCE_UNRENDERABLE" && Array.isArray(failures)) {
       const kinds = failures.map((failure: { kind?: unknown }) => String(failure?.kind));

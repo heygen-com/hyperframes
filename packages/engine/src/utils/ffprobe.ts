@@ -929,22 +929,31 @@ async function hasReadableAudio(
   // Even an empty track can report a positive sample rate, duration and frame count.
   const known = audioPacketPresence.get(streams);
   if (known !== undefined) return known;
-  const stdout = await runFfprobe(
-    filePath,
-    [
-      "-select_streams",
-      `a:${index}`,
-      "-read_intervals",
-      "%+#1",
-      "-show_entries",
-      "packet=size",
-      "-of",
-      "json",
-    ],
-    signal,
-  );
-  const { packets } = JSON.parse(stdout);
-  if (!Array.isArray(packets)) throw new Error("[FFmpeg] Missing audio packet list");
+  // A late or empty track can require reading the entire video over HTTP.
+  const deadline = AbortSignal.timeout(3_000);
+  let packets: unknown;
+  try {
+    const stdout = await runFfprobe(
+      filePath,
+      [
+        "-select_streams",
+        `a:${index}`,
+        "-read_intervals",
+        "%+#1",
+        "-show_entries",
+        "packet=size",
+        "-of",
+        "json",
+      ],
+      signal ? AbortSignal.any([signal, deadline]) : deadline,
+    );
+    packets = JSON.parse(stdout).packets;
+    if (!Array.isArray(packets)) return true;
+  } catch {
+    signal?.throwIfAborted();
+    // Only a confirmed empty list overrides the stream metadata. Leave uncertain reads uncached.
+    return true;
+  }
   const present = packets.length > 0;
   audioPacketPresence.set(streams, present);
   return present;

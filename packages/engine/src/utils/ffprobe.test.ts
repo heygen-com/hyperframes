@@ -695,6 +695,83 @@ describe("probeMediaProfile", () => {
     }
   });
 
+  const remoteTrack = {
+    kind: "exit" as const,
+    code: 0,
+    stdout: JSON.stringify({
+      streams: [
+        { codec_type: "video", codec_name: "h264" },
+        { codec_type: "audio", codec_name: "aac" },
+      ],
+      format: { duration: "12" },
+    }),
+  };
+  const emptyTrack = { kind: "exit" as const, code: 0, stdout: '{"packets":[]}' };
+
+  it.each(["deadline", "caller"])("ends a slow URL packet read on %s", async (source) => {
+    const deadline = new AbortController();
+    const caller = new AbortController();
+    const reason = new Error("cancelled");
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const { spawn: baseSpawn, calls } = createSpawnSpy([remoteTrack, emptyTrack]);
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn((sig: string) => {
+        process.nextTick(() => child.emit("close", null, sig));
+        return true;
+      }),
+    });
+    let stalled = false;
+    const spawn = (command: string, args: readonly string[]) => {
+      if (!stalled && args.includes("packet=size")) {
+        stalled = true;
+        process.nextTick(() => (source === "caller" ? caller : deadline).abort(reason));
+        return child;
+      }
+      return baseSpawn(command, args);
+    };
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    try {
+      const { probeMediaProfile, declareContentAddressedUrl } = await import("./ffprobe.js");
+      const url = "https://media.example/slow.mkv";
+      declareContentAddressedUrl(url, "a".repeat(64));
+      const pending = probeMediaProfile(url, { signal: caller.signal });
+      if (source === "caller") {
+        await expect(pending).rejects.toBe(reason);
+      } else {
+        await expect(pending).resolves.toMatchObject({
+          hasAudioStream: true,
+          visualKind: "moving",
+        });
+        expect(timeout).toHaveBeenCalledWith(3000);
+        timeout.mockRestore();
+        await expect(probeMediaProfile(url, { signal: caller.signal })).resolves.toMatchObject({
+          hasUndecodableAudio: true,
+        });
+        expect(calls[1]?.args).toContain("packet=size");
+      }
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it.each([
+    { kind: "exit" as const, code: 1, stderr: "read failed" },
+    { kind: "exit" as const, code: 0, stdout: "{}" },
+    { kind: "exit" as const, code: 0, stdout: "{" },
+  ])("retries an inconclusive packet read ($stdout, exit $code)", async (outcome) => {
+    const { spawn } = createSpawnSpy([remoteTrack, outcome, emptyTrack]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { probeMediaProfile } = await import("./ffprobe.js");
+    const path = resolve(__dirname, "ffprobe.test.ts");
+    await expect(probeMediaProfile(path)).resolves.toMatchObject({ hasAudioStream: true });
+    await expect(probeMediaProfile(path)).resolves.toMatchObject({ hasUndecodableAudio: true });
+  });
+
   it.each(["0", "48000"])("checks the selected track for packets at %s Hz", async (rate) => {
     const streams = [
       { codec_type: "audio" },
