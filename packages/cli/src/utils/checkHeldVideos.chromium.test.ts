@@ -101,6 +101,37 @@ describe.runIf(runs)("videos drawn for check", () => {
     });
   }, 120_000);
 
+  it("draws the active MPEG-4 overlay that render paints over a hidden video", async () => {
+    const own = mkdtempSync(join(dir, "overlay-"));
+    copyFileSync(join(dir, "clip.mp4"), join(own, "clip.mp4"));
+    const blue = spawnSync(ffmpeg!, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=blue:s=640x360:r=30:d=4",
+      "-c:v",
+      "mpeg4",
+      join(own, "blue.mp4"),
+    ]);
+    expect(blue.status, String(blue.stderr)).toBe(0);
+    const html = film('id="white"').replace(
+      "</video>",
+      "</video><style>.gone{visibility:hidden!important}</style>" +
+        '<video id="blue" class="gone" src="blue.mp4" muted data-start="0" data-duration="4" style="position:absolute;inset:0;width:640px;height:360px"></video>',
+    );
+    const indexPath = join(own, "index.html");
+    writeFileSync(indexPath, html);
+    const report = await runCheckPipeline(
+      { dir: own, name: "overlay", indexPath },
+      { ...DEFAULT_CHECK_OPTIONS, snapshots: true, at: [1] },
+    );
+    expect(report.snapshots.files).toHaveLength(1);
+    const { data } = framePixels(readFileSync(join(own, report.snapshots.files[0]!), "base64"));
+    expect([...data.slice(0, 3)].map((value) => value > 128)).toEqual([false, false, true]);
+  }, 120_000);
+
   it("draws several oversized playable videos at successive sample times", async () => {
     const own = mkdtempSync(join(dir, "large-"));
     for (const [name, first, second] of [
@@ -128,14 +159,14 @@ describe.runIf(runs)("videos drawn for check", () => {
       ]);
       expect(made.status, String(made.stderr)).toBe(0);
     }
-    const clip = (id: string, src: string, left: number) =>
-      `<video id="${id}" src="${src}.mp4" data-start="0" data-duration="4" muted style="position:absolute;left:${left}px;top:0;width:320px;height:360px;"></video>`;
+    const clip = (id: string, src: string, left: number, duration = 4) =>
+      `<video id="${id}" src="${src}.mp4" data-start="0" data-duration="${duration}" muted style="position:absolute;left:${left}px;top:0;width:320px;height:360px;"></video>`;
     const html = film('id="clip"').replace(
       /<video .*?<\/video>/,
       clip("left", "left", 0) +
         clip("right", "right", 320) +
         "<style>#hidden{visibility:hidden!important}</style>" +
-        clip("hidden", "right", 160),
+        clip("hidden", "right", 160, 2),
     );
     const indexPath = join(own, "index.html");
     writeFileSync(indexPath, html);
@@ -154,7 +185,7 @@ describe.runIf(runs)("videos drawn for check", () => {
           return [...data.slice(offset, offset + 3)].map((value) => value > 128);
         };
         expect(pixel(30)).toEqual(i === 0 ? [true, true, true] : [true, false, false]);
-        expect(pixel(200)).toEqual(pixel(600));
+        expect(pixel(200)).toEqual(i === 0 ? pixel(600) : pixel(30));
         expect(pixel(600)).toEqual(i === 0 ? [false, false, true] : [false, true, false]);
       }
       expect(bank.mock.results[0]?.value.stats).toMatchObject({ passes: 2, sharedFrames: 4 });
