@@ -6,7 +6,11 @@ const ESC = String.fromCharCode(27);
 const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
-const fake = vi.hoisted(() => ({ lines: [] as string[], removeBackground: vi.fn() }));
+const fake = vi.hoisted(() => ({
+  lines: [] as string[],
+  stdout: [] as string[],
+  removeBackground: vi.fn(),
+}));
 
 vi.mock("../api/removeBackground.js", () => ({
   RemoveBackgroundError: class extends Error {},
@@ -14,7 +18,12 @@ vi.mock("../api/removeBackground.js", () => ({
 }));
 vi.mock("../ui/prompts.js", () => {
   const say = (message: string) => void fake.lines.push(message);
-  return { spinner: () => ({ start: say, stop: say, message: say }) };
+  const lines = (as: string) => () => ({
+    start: say,
+    stop: say,
+    message: (message: string) => say(`${as}${message}`),
+  });
+  return { spinner: lines(""), lineSpinner: lines("line: ") };
 });
 
 const { default: removeBackgroundCommand } = await import("./remove-background.js");
@@ -39,9 +48,11 @@ const run = (args: Record<string, unknown> = {}): Promise<unknown> =>
 
 beforeEach(() => {
   fake.lines.length = 0;
+  fake.stdout.length = 0;
   fake.removeBackground.mockReset();
   for (const method of ["log", "error"] as const)
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+      if (method === "log") fake.stdout.push(args.join(" "));
       fake.lines.push(args.join(" "));
     });
 });
@@ -91,5 +102,20 @@ describe("remove-background output for people", () => {
     await expect(run()).rejects.toThrow();
     expect(printed()).toContain(`Background removal failed: no frames ${SHOWN}\nsecond line`);
     expect(printed()).not.toContain(ESC);
+  });
+
+  it("says how far it is with --json too", async () => {
+    fake.removeBackground.mockImplementation(async ({ onProgress }) => {
+      onProgress({ kind: "frame", index: 5, total: 10, avgMsPerFrame: 100 });
+      return {
+        framesProcessed: 10,
+        durationSeconds: 1,
+        avgMsPerFrame: 100,
+        outputPath: "out.webm",
+      };
+    });
+    await run({ json: true });
+    expect(printed()).toContain("line: Frame 5/10 (50%)");
+    expect(fake.stdout.map((line) => JSON.parse(line).ok)).toEqual([true]);
   });
 });

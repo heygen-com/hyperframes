@@ -10,6 +10,7 @@
  * - Smart port selection with instance reuse
  */
 
+import { serverEndsWithStderr } from "../utils/stepLines.js";
 import {
   newPreviewNonce,
   PREVIEW_NONCE_HEADER,
@@ -510,6 +511,7 @@ export async function findPortAndServe(
           server!.once("listening", onListening);
           server!.listen(port, host);
         });
+        serverEndsWithStderr();
         return { type: "started", server, port };
       } catch (err: unknown) {
         if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") {

@@ -308,10 +308,22 @@ describe("override-set replay on open", () => {
     const comp = await openComposition(BASE_HTML.replace("<p ", `<svg>${group}</svg><p `));
     const before = comp.serialize();
     comp.removeElement("hf-in");
+    expect(comp.getElement("hf-in")).toBeFalsy();
     comp.undo();
     expect(comp.serialize()).toBe(before);
     const added = comp.addElement("hf-in", 2, '<g><path d="M0 0"/><circle r="3"/></g>');
     expect(comp.getElement(added)?.children).toHaveLength(2);
+  });
+
+  it("restores the comments around a drawing label when undo puts a group back", async () => {
+    const group =
+      '<g data-hf-id="hf-in"><title><!---->Close banner<!----></title><desc/><path/></g>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `<svg>${group}</svg><p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    expect(comp.getElement("hf-in")).toBeFalsy();
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
   });
 
   // linkedom ends a style at its first "</style>", a browser reads on to the end of the section.

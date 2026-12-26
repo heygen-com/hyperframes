@@ -1,3 +1,4 @@
+import { spawn as spawnProcess } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +44,7 @@ import {
   studioDeepLink,
   currentStudioKey,
   studioSummaryUrls,
+  removeSymlinkOnExit,
   waitForStudioChildClose,
 } from "./preview.js";
 
@@ -439,6 +442,11 @@ describe("previewLaunchMode", () => {
       "\u001b[32m  Local:\u001b[0m   \u001b[36mhttp://127.0.0.1:43127/\u001b[0m",
       "http://127.0.0.1:43127",
     ],
+    [
+      "  \u001b[32m➜\u001b[39m  \u001b[1mLocal\u001b[22m:   \u001b[36mhttp://localhost:\u001b[1m5173\u001b[22m/\u001b[39m",
+      "http://localhost:5173",
+    ],
+    ["  Local:   http://localhost:51", null],
   ])("extracts the ready URL from Vite output %j", (output, expected) => {
     expect(studioReadyUrl(output)).toBe(expected);
   });
@@ -965,8 +973,8 @@ describe("waitForStudioChildClose", () => {
 
     await expect(waitForStudioChildClose(child, signalTarget)).resolves.toBeUndefined();
     expect(child.once).not.toHaveBeenCalled();
-    expect(signalTarget.once).toHaveBeenCalledTimes(3);
-    expect(signalTarget.off).toHaveBeenCalledTimes(3);
+    expect(signalTarget.once).toHaveBeenCalledTimes(4);
+    expect(signalTarget.off).toHaveBeenCalledTimes(4);
   });
 
   it("reaps the dev server when the terminal closes (SIGHUP)", async () => {
@@ -980,6 +988,54 @@ describe("waitForStudioChildClose", () => {
     const hupListener = signalTarget.once.mock.calls.find(([event]) => event === "SIGHUP")?.[1];
     expect(hupListener).toBeTypeOf("function");
     expect(signalTarget.off).toHaveBeenCalledWith("SIGHUP", hupListener);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "takes the dev server along when the command itself exits, with nothing left to wait for",
+    async () => {
+      const signalTarget = { once: vi.fn(), off: vi.fn() };
+      const child = spawnProcess(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const waiting = waitForStudioChildClose(child, signalTarget);
+      const kill = vi.spyOn(process, "kill");
+      try {
+        signalTarget.once.mock.calls.find(([event]) => event === "exit")?.[1]();
+        expect(kill).toHaveBeenCalledWith(child.pid, "SIGTERM");
+        await waiting;
+      } finally {
+        kill.mockRestore();
+        child.kill("SIGKILL");
+      }
+    },
+  );
+
+  it.each([
+    ["removes its own link to the project", undefined],
+    [
+      "leaves a file that has taken the place of the link",
+      (link: string) => writeFileSync(link, "mine"),
+    ],
+    [
+      "leaves the link of another preview",
+      (link: string) => symlinkSync(tempProject(), link, "junction"),
+    ],
+  ])("on exit %s", (_, replaceWith) => {
+    const project = tempProject();
+    const link = join(tempProject(), "link");
+    symlinkSync(project, link, "junction");
+    const on = vi.spyOn(process, "on").mockReturnValue(process);
+    try {
+      removeSymlinkOnExit(true, link, project);
+      if (replaceWith) {
+        unlinkSync(link);
+        replaceWith(link);
+      }
+      on.mock.calls.find(([event]) => event === "exit")?.[1]();
+      expect(existsSync(link)).toBe(replaceWith !== undefined);
+    } finally {
+      on.mockRestore();
+    }
   });
 
   it("reaps on process exit even when stdio never emits close", async () => {
@@ -1005,7 +1061,7 @@ describe("waitForStudioChildClose", () => {
     exit?.();
     await waiting;
     expect(resolved).toBe(true);
-    expect(signalTarget.off).toHaveBeenCalledTimes(3);
+    expect(signalTarget.off).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -1077,8 +1133,17 @@ describe("studio dev-server spawns", () => {
       const { runDevMode } = await import("./preview.js");
       await runDevMode("/tmp/hf-preview-devmode-test", { noOpen: true });
       const child = spawn.mock.results[0]?.value as ReturnType<typeof fakeStudioChild>;
-      const onData = child.stdout.on.mock.calls.find(([event]) => event === "data")?.[1];
-      onData?.(Buffer.from("  Local:   http://localhost:5173/\n"));
+      const listenerOf = (stream: typeof child.stdout) =>
+        stream.on.mock.calls.find(([event]) => event === "data")?.[1];
+      const onData = listenerOf(child.stdout);
+      const { outlivesClosedStderr, workOutlivesClosedStderr } =
+        await import("../utils/stepLines.js");
+      workOutlivesClosedStderr();
+      onData?.(Buffer.from("  Local:   http://localhost:51"));
+      expect(outlivesClosedStderr()).toBe(true);
+      listenerOf(child.stderr)?.(Buffer.from("a warning\n"));
+      onData?.(Buffer.from("73/\n"));
+      expect(outlivesClosedStderr()).toBe(false);
       const printed = () => log.mock.calls.flat().join("\n");
       await vi.waitFor(() => expect(printed()).toContain("http://localhost:5173/#project/"));
       expect(printed()).not.toContain("hf_key");

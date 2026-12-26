@@ -1,5 +1,6 @@
 // The one linkedom entry point: linkedom wrote <title>/<textarea> text raw, so "</title>" closed it on save.
 import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
+import { Parser } from "htmlparser2";
 import {
   Attr,
   Comment,
@@ -125,6 +126,29 @@ function closeEmptyOnWrite(): void {
   });
 }
 
+interface Reader {
+  htmlMode: boolean;
+  tagname: string;
+  stack: string[];
+  foreignContext: boolean[];
+  onselfclosingtag(end: number): void;
+}
+
+// htmlparser2 loses count of open drawings at "<desc />" and stray end tags, so the open elements answer for it.
+function closeSelfClosedOnRead(): void {
+  const reader = Parser.prototype as unknown as Reader;
+  const native = reader.onselfclosingtag;
+  reader.onselfclosingtag = function (this: Reader, end) {
+    if (this.htmlMode) {
+      const around = this.stack
+        .slice(1)
+        .find((name) => FOREIGN.has(name) || HTML_TO_HTMLPARSER2.has(name));
+      this.foreignContext = [FOREIGN.has(this.tagname) || FOREIGN.has(around ?? "")];
+    }
+    native.call(this, end);
+  };
+}
+
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
   write: (node: T["prototype"], written: string) => string,
@@ -163,6 +187,7 @@ function escapeTextOnWrite(): void {
   }
   readMarkupSetOnElements();
   closeEmptyOnWrite();
+  closeSelfClosedOnRead();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);
@@ -266,7 +291,11 @@ function readForeignText(root: Document | Element, html: string): void {
   const inDrawing = "localName" in root && (FOREIGN.has(root.localName) || insideForeign(root));
   if (!inDrawing && !/<(?:svg|math)[\s/>]/i.test(html)) return;
   let element = root.firstElementChild;
-  for (; element; element = nextInDocumentOrder(element, root)) holdAsRead(element);
+  for (; element; element = nextInDocumentOrder(element, root)) {
+    // A fragment skips the full document check that restores SVG title comments.
+    if ("localName" in root && restoreSvgTitle(element)) continue;
+    holdAsRead(element);
+  }
 }
 
 function readSimpleSvgTitle(title: Element): boolean {
@@ -294,15 +323,18 @@ function restoreTitleComments(title: Element): void {
   }
 }
 
-function readAsTextUnlikeBrowser(element: Element): boolean {
-  const name = element.localName.toLowerCase();
-  if (
-    name === "title" &&
+function restoreSvgTitle(element: Element): boolean {
+  return (
+    element.localName.toLowerCase() === "title" &&
     element instanceof SVGElement &&
     insideForeign(element) &&
     readSimpleSvgTitle(element)
-  )
-    return false;
+  );
+}
+
+function readAsTextUnlikeBrowser(element: Element): boolean {
+  const name = element.localName.toLowerCase();
+  if (restoreSvgTitle(element)) return false;
   if (TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER.has(name))
     return new RegExp(`</${name}[\\t\\n\\f\\r />]`, "i").test(element.innerHTML);
   return (

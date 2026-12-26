@@ -166,12 +166,26 @@ function buildExtractionFailureMetadata(
     const existing = grouped.get(key);
     if (existing) {
       existing.affectedElementCount += input.affectedElementCount;
+      if (
+        input.retryAfterSeconds !== undefined &&
+        input.retryAfterSeconds > (existing.retryAfterSeconds ?? -1)
+      ) {
+        existing.retryAfterSeconds = input.retryAfterSeconds;
+      }
     } else {
       grouped.set(key, { ...input });
     }
   }
 
   const allGroups = [...grouped.values()].sort(compareExtractionFailureGroups);
+  const groups = allGroups.slice(0, MAX_EXTRACTION_FAILURE_GROUPS);
+  // A capped report must still name the source that asked for the longest wait.
+  if (allGroups.length > groups.length) {
+    const longest = allGroups.reduce((a, b) =>
+      (b.retryAfterSeconds ?? -1) > (a.retryAfterSeconds ?? -1) ? b : a,
+    );
+    if (!groups.includes(longest)) groups[groups.length - 1] = longest;
+  }
   return {
     schemaVersion: 1,
     kindCounts: [...kindCounts]
@@ -180,7 +194,7 @@ function buildExtractionFailureMetadata(
         affectedElementCount,
       }))
       .sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)),
-    groups: allGroups.slice(0, MAX_EXTRACTION_FAILURE_GROUPS),
+    groups,
     omittedGroupCount: Math.max(0, allGroups.length - MAX_EXTRACTION_FAILURE_GROUPS),
   };
 }
