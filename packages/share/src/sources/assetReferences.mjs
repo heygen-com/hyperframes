@@ -246,7 +246,7 @@ function attributeReferences(tag, attrs, base, add, place) {
 }
 
 const LISTS = new Set(["video", "audio", "picture", "template"]);
-const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)(?=[\s/>])/gi;
+const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)(?=[ \t\n\f\r/>])/gi;
 
 /** @typedef {{ tag: string, place: Place }} List */
 
