@@ -223,9 +223,22 @@ function walkAlign(
 ) {
   const state = { inserts: [] as Insert[], next: 0 };
   for (const [n, el] of elements.entries()) {
+    if (el.localName !== "head" || el.firstChild) skipEmptyPairsTheReaderDropped(state, html, tags);
     if (!take(state, html, tags, el, minted[n] ?? null, existing[n] === "")) return null;
   }
+  skipEmptyPairsTheReaderDropped(state, html, tags);
   return state;
+}
+
+function skipEmptyPairsTheReaderDropped(
+  state: { next: number },
+  html: string,
+  tags: StartTag[],
+): void {
+  const isEmpty = (tag: StartTag | undefined, name: string) =>
+    tag?.name === name && html.startsWith(`</${name}`, tag.bracket + 1);
+  while (isEmpty(tags[state.next], "head") && isEmpty(tags[state.next + 1], "body"))
+    state.next += 2;
 }
 
 function take(

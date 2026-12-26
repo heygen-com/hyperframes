@@ -401,8 +401,9 @@ function settleHeadAndBody(document: Document): void {
 
 function readAsBrowser(document: Document, html: string): void {
   settleHeadAndBody(document);
-  for (const root of document.querySelectorAll("[data-composition-id]"))
-    dropEmptyPairOfAnEarlierSave(root);
+  if (/<body[^>]*><\/body/i.test(html))
+    for (const root of document.querySelectorAll("[data-composition-id]:not(html)"))
+      dropEmptyPairOfAnEarlierSave(root);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();
   readForeignText(document, html);

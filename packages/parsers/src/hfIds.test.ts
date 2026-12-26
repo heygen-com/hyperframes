@@ -38,12 +38,31 @@ describe("an empty head and body an earlier save left in a page", () => {
     expect(idOf(out, "p")).toMatch(/^hf-/);
   });
 
+  const root = (inside: string) =>
+    doc(
+      `<div data-composition-id='main'>${inside}<br/><IMG src='a.png'><p hidden="">a &nbsp; &copy;</p></div>`,
+    );
+
+  it("ensureHfIds drops them from the composition root", () => {
+    expect(ensureHfIds(root(PAIR))).toBe(ensureHfIds(root("")));
+  });
+
   it.each([
-    ["ensureHfIds", ensureHfIds],
-    ["stampHfIdsInPlace", stampHfIdsInPlace],
-  ])("%s drops them from the composition root", (_, stamp) => {
-    const root = (inside: string) => doc(`<div data-composition-id="main">${inside}<p>x</p></div>`);
-    expect(stamp(root(PAIR))).toBe(ensureHfIds(root("")));
+    ["one pair", PAIR],
+    ["two pairs", PAIR + PAIR],
+    ["a pair before a filled head", `${PAIR}<head><title>t</title></head>`],
+    ["a pair with ids", '<head data-hf-id="hf-1"></head><body data-hf-id="hf-2"></body>'],
+  ])("opening the page changes nothing but the ids: %s", (_, pairs) => {
+    const out = stampHfIdsInPlace(root(pairs));
+    const withoutIds = (html: string) => html.replace(/ data-hf-id="[^"]*"/g, "");
+    expect(withoutIds(out)).toBe(withoutIds(root(pairs)));
+    expect(idOf(out, "p")).toMatch(/^hf-/);
+    expect(stampHfIdsInPlace(out)).toBe(out);
+  });
+
+  it("a pair at the very end of a composition stays in place too", () => {
+    const page = doc(`<div data-composition-id='main'><p>x</p>${PAIR}</div>`);
+    expect(stampHfIdsInPlace(page).replace(/ data-hf-id="[^"]*"/g, "")).toBe(page);
   });
 
   it("a body with content or attributes keeps getting one", () => {

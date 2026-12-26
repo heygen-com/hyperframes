@@ -216,6 +216,12 @@ describe("@hyperframes/parsers/linkedom", () => {
       );
     });
 
+    it("a blank page whose html is the composition keeps its own head and body", () => {
+      const blank =
+        '<!DOCTYPE html><html data-composition-id="main"><head></head><body></body></html>';
+      expect(parseHTML(blank).document.querySelector("body")).not.toBeNull();
+    });
+
     it("goes from a duplicated composition too", () => {
       const pair = "<head></head><body></body>";
       const source = root(`${pair}<div data-composition-id="copy">${pair}${clips}</div>`);
