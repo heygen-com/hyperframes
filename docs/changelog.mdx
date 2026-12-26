@@ -11,7 +11,7 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 <Update
   label="HyperFrames v0.10.74"
   description="Released - 2026-12-26"
-  tags={["Release", "Player", "Producer", "CLI"]}
+  tags={["Release", "Core", "Producer", "CLI"]}
 >
 A move you saved for an element stays when the element animates into view. A long film is written once after its last frame, so a render on a slow disk is there sooner and stands still for less time near its end.
 
@@ -25,7 +25,7 @@ A move you saved for an element stays when the element animates into view. A lon
 
 ## Internal
 
-- **Docs:** The 0.10.73 notes say that a script in its own file that waits for `document.fonts.ready` can now start before the fonts are ready ([11f1f40059](https://github.com/heygen-com/hyperframes/commit/11f1f400594cb4aedb8e4770acabcea2e246912e), [#10927](https://github.com/heygen-com/hyperframes/pull/10927)).
+- **Docs:** The 0.10.73 notes say that a module file, or a file from another site, that waits for `document.fonts.ready` can now start before the fonts are ready ([11f1f40059](https://github.com/heygen-com/hyperframes/commit/11f1f400594cb4aedb8e4770acabcea2e246912e), [#10927](https://github.com/heygen-com/hyperframes/pull/10927)).
 - **Tests:** The `check` command tests no longer depend on their order, and the CSS scanner comparison runs in smaller batches ([dd41524422](https://github.com/heygen-com/hyperframes/commit/dd41524422f2f87757c4c62f3abdcb7e1f415f0b), [#10931](https://github.com/heygen-com/hyperframes/pull/10931)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.73...v0.10.74).
