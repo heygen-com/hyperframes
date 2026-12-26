@@ -126,6 +126,12 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Keep `data-composition-id` on exactly one element: the composition root. Remove it from metadata or duplicate hosts.
 
+### `duplicate_element_id`
+
+**Warning.** Several elements in one file share an `id` that a script uses. `getElementById` returns only the first, and a GSAP `"#id"` target animates all of them, so the wrong element can move: a curve that shares its section's `id` never draws. Repeats no script names are not reported, and repeated media ids are [`duplicate_media_id`](#duplicate_media_id).
+
+**Fix:** Give each element its own `id` and point the script at the one it means.
+
 ### `invalid_parent_traversal_in_asset_path`
 
 **Error.** Asset paths use `../` to traverse above the project root; render and preview clamp or misresolve them.

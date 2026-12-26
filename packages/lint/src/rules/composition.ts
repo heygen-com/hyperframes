@@ -1,12 +1,16 @@
 import { emptyStyleBlocks, hasScriptWithSrc, replaceBlockComments } from "../linearScans";
 import type { LintContext, HyperframeLintFinding, ExtractedBlock, OpenTag } from "../context";
+import type { AnyNode } from "acorn";
+import { simple } from "acorn-walk";
 import selectorParser from "postcss-selector-parser";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { subcompositionDimensionFindings } from "./subcompositionDimensions";
 import {
   findHtmlTag,
   extractTimelineRegistryKeys,
+  isMediaTag,
   parseHtmlStructure,
+  parseScript,
   readAttr,
   readDecodedAttr,
   readJsonAttr,
@@ -758,6 +762,51 @@ function isInsideInertTemplate(tag: OpenTag, tags: readonly OpenTag[]): boolean 
   return isInsideTag(tag, tags, "template");
 }
 
+function staticString(node: AnyNode): string | undefined {
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type !== "TemplateLiteral" || node.expressions.length > 0) return undefined;
+  return node.quasis[0]?.value.cooked ?? undefined;
+}
+
+/** Ids a script names: any `"#id"` string, or a bare `"id"` passed to a call, since lookups often go through a helper. */
+function idsNamedByScripts(scripts: readonly ExtractedBlock[]): Set<string> {
+  const ids = new Set<string>();
+  const addSelectorIds = (node: AnyNode) => {
+    for (const selector of staticString(node)?.split(",") ?? []) {
+      const id = /^\s*#(\S+)\s*$/.exec(selector)?.[1];
+      if (id) ids.add(id);
+    }
+  };
+  for (const script of scripts) {
+    const program = parseScript(blankInlinedLibraries(script.content));
+    if (!program) continue;
+    simple(program, {
+      Literal: addSelectorIds,
+      TemplateLiteral: addSelectorIds,
+      CallExpression(call) {
+        for (const argument of call.arguments) {
+          const text = staticString(argument);
+          if (text) ids.add(text);
+        }
+      },
+    });
+  }
+  return ids;
+}
+
+function repeatedElementIds(tags: readonly OpenTag[]): Array<[string, OpenTag[]]> {
+  const templates = tags.filter((tag) => tag.name === "template");
+  const tagsById = new Map<string, OpenTag[]>();
+  for (const tag of tags) {
+    const id = readDecodedAttr(tag.raw, "id");
+    if (!id || isInsideInertTemplate(tag, templates)) continue;
+    const sameId = tagsById.get(id);
+    if (sameId) sameId.push(tag);
+    else tagsById.set(id, [tag]);
+  }
+  return [...tagsById].filter(([, sameId]) => sameId.length > 1);
+}
+
 // `(?<![\w-])` not `\b`: the hyphen in a custom property is a word break, so a
 // plain boundary matches `--z-index: -1` and `--panel-z-index: -1`, which
 // declare variables and stack nothing. `-0` is excluded because it is not a
@@ -947,6 +996,28 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
       });
     }
 
+    return findings;
+  },
+
+  // duplicate_element_id: a warning, since nothing here shows which of the elements the script means.
+  ({ tags, scripts }) => {
+    const repeated = repeatedElementIds(tags);
+    if (repeated.length === 0) return [];
+    const named = idsNamedByScripts(scripts);
+    const findings: HyperframeLintFinding[] = [];
+    for (const [id, sameId] of repeated) {
+      const reportedAsMedia = sameId.filter((tag) => isMediaTag(tag.name)).length > 1;
+      if (reportedAsMedia || !named.has(id)) continue;
+      const names = [...new Set(sameId.map((tag) => `<${tag.name}>`))].join(", ");
+      findings.push({
+        code: "duplicate_element_id",
+        severity: "warning",
+        message: `id="${id}" is on ${sameId.length} elements (${names}) and a script uses it. getElementById() returns only the first, and a GSAP "#${id}" target animates all of them, so the wrong element can move.`,
+        elementId: id,
+        fixHint: "Give each element its own id and point the script at the one it means.",
+        snippet: truncateSnippet(sameId[1]?.raw ?? ""),
+      });
+    }
     return findings;
   },
 

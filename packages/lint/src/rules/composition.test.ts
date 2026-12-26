@@ -463,6 +463,71 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
     });
   });
 
+  describe("duplicate_element_id", () => {
+    const find = async (body: string, script = "") =>
+      (
+        await lintHyperframeHtml(`<!DOCTYPE html>
+<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="4">
+${body}
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    ${script}
+    window.__timelines = { main: tl };
+  </script>
+</body></html>`)
+      ).findings.filter((f) => f.code === "duplicate_element_id");
+    const sectionAndCurve = `<div id="b2"></div>
+<svg><path id="b2" d="M0 0 L9 9"/></svg>`;
+
+    it("warns when a section takes the lookup meant for a curve, at the element left out", async () => {
+      const findings = await find(
+        sectionAndCurve,
+        `tl.to(document.getElementById("b2"), { strokeDashoffset: 0, duration: 2 }, 0.5);`,
+      );
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({ severity: "warning", elementId: "b2", line: 5 });
+      expect(findings[0]?.message).toContain('id="b2" is on 2 elements (<div>, <path>)');
+    });
+
+    it.each([
+      `const $ = (id) => document.getElementById(id); tl.to($("b2"), { x: 1 });`,
+      `tl.to("#b2", { x: 1 });`,
+      `tl.to(["#title", "#b2"], { x: 1 });`,
+      `tl.to("#title, #b2", { x: 1 });`,
+      "tl.to(document.querySelector(`#b2`), { x: 1 });",
+    ])("warns for %s", async (script) => {
+      expect(await find(sectionAndCurve, script)).toHaveLength(1);
+    });
+
+    it.each([
+      ["no script uses the id", sectionAndCurve, `tl.to("#title", { x: 1 });`],
+      ["only a comment names it", sectionAndCurve, `// document.getElementById("b2")`],
+      ["a string shows code that names it", sectionAndCurve, `show('getElementById("b2")');`],
+      ["a parent picks one of them", sectionAndCurve, `tl.to("svg #b2", { x: 1 });`],
+      ["the word is not a lookup", sectionAndCurve, `const theme = { b2: "b2" };`],
+      [
+        "the copy is in an inert template",
+        `<div id="b2"></div><template><div id="b2"></div></template>`,
+        `tl.to("#b2", { x: 1 });`,
+      ],
+      [
+        "one scene file is mounted twice",
+        `<div id="a" data-composition-id="word" data-composition-src="word.html"></div>
+<div id="b" data-composition-id="word" data-composition-src="word.html"></div>`,
+        `tl.to("#a", { x: 1 }); tl.to("#b", { x: 1 });`,
+      ],
+      [
+        "duplicate_media_id already reports it",
+        `<video id="v1" src="a.mp4"></video><video id="v1" src="b.mp4"></video>`,
+        `tl.to("#v1", { opacity: 0 });`,
+      ],
+    ])("is quiet when %s", async (_case, body, script) => {
+      expect(await find(body, script)).toEqual([]);
+    });
+  });
+
   it("reports error when querySelector uses template literal variable", async () => {
     const html = `
 <html><body>
