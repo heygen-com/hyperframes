@@ -1,0 +1,76 @@
+{
+  "files": [
+    {
+      "path": "assets/claude/clock.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/b9490c0153757e82b8b5d96b18bac3622a6a3e8fcdb3bd2192f0e31aa8421c2f.webp",
+      "sha256": "b9490c0153757e82b8b5d96b18bac3622a6a3e8fcdb3bd2192f0e31aa8421c2f",
+      "bytes": 1637056
+    },
+    {
+      "path": "assets/claude/director.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/8573c96b085a18bdebae7f80e266add7b96c5ff6ec3e89e7cf01ca38c3de6b82.webp",
+      "sha256": "8573c96b085a18bdebae7f80e266add7b96c5ff6ec3e89e7cf01ca38c3de6b82",
+      "bytes": 1781288
+    },
+    {
+      "path": "assets/claude/heart.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/8ba09e9c429def43d0b73e14f03518ee46110a636d233c96e2b5e29ac435be45.webp",
+      "sha256": "8ba09e9c429def43d0b73e14f03518ee46110a636d233c96e2b5e29ac435be45",
+      "bytes": 1563800
+    },
+    {
+      "path": "assets/claude/hello.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/5e742b6edc03e2dd09cea75385565ffa2323318e1b0df76c12917d11f38fe6f1.webp",
+      "sha256": "5e742b6edc03e2dd09cea75385565ffa2323318e1b0df76c12917d11f38fe6f1",
+      "bytes": 1489376
+    },
+    {
+      "path": "assets/claude/spark.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/a8703b0ac89b168507070dac8dfa584a41548c35d482e0e4db8c1127cf6441f2.webp",
+      "sha256": "a8703b0ac89b168507070dac8dfa584a41548c35d482e0e4db8c1127cf6441f2",
+      "bytes": 1702428
+    },
+    {
+      "path": "assets/clock.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/526f874d6d8e0b5972d5b05ec66b032a223dbccbb39744e81d12c7a55e379626.webp",
+      "sha256": "526f874d6d8e0b5972d5b05ec66b032a223dbccbb39744e81d12c7a55e379626",
+      "bytes": 1063586
+    },
+    {
+      "path": "assets/codex.png",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/69fb4384e161be8a20dcb94a9ac34aea4fbfaeb67514110a71e7b0732eccb0fc.png",
+      "sha256": "69fb4384e161be8a20dcb94a9ac34aea4fbfaeb67514110a71e7b0732eccb0fc",
+      "bytes": 630021
+    },
+    {
+      "path": "assets/director.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/687976494ff76523990d9739804dabec13dd8ec1809e41b9e047138fa86dbe59.webp",
+      "sha256": "687976494ff76523990d9739804dabec13dd8ec1809e41b9e047138fa86dbe59",
+      "bytes": 1212498
+    },
+    {
+      "path": "assets/goblin.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/d01683359c9496d167a317f99dc71a560084d85ae525e63dbd93bc4de957f0df.webp",
+      "sha256": "d01683359c9496d167a317f99dc71a560084d85ae525e63dbd93bc4de957f0df",
+      "bytes": 1081528
+    },
+    {
+      "path": "assets/heart.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/2a5f550e9fb541e1c9f808f61f7a2a945b9085e517f6a86fc57b6553f5b9bae9.webp",
+      "sha256": "2a5f550e9fb541e1c9f808f61f7a2a945b9085e517f6a86fc57b6553f5b9bae9",
+      "bytes": 1009088
+    },
+    {
+      "path": "assets/hello.webp",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/d58127ab31bb361cc3824e3c10235d87fba502703770f38f201de984a955c44d.webp",
+      "sha256": "d58127ab31bb361cc3824e3c10235d87fba502703770f38f201de984a955c44d",
+      "bytes": 973418
+    },
+    {
+      "path": "assets/soundtrack.mp3",
+      "url": "https://static.heygen.ai/hyperframes-oss/registry-assets/e4a283551eca0b576cacd3d4cde118f4986b8731275a2b5d03964ec78010b468.mp3",
+      "sha256": "e4a283551eca0b576cacd3d4cde118f4986b8731275a2b5d03964ec78010b468",
+      "bytes": 1657772
+    }
+  ]
+}

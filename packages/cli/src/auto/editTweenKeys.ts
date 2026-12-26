@@ -2,7 +2,7 @@
 import { lexer } from "css-tree";
 import { words } from "./editPieces.js";
 import { type Ast, isAst, nameOf } from "./editScope.js";
-import { gsapKey, nestedKey, quietCss } from "./editSinks.js";
+import { framesWithin, gsapKey, holdsTweenVars, quietCss } from "./editSinks.js";
 
 const VENDOR = /^(webkit|moz|ms|o)-/;
 
@@ -17,24 +17,27 @@ const PLAIN = words("className scrollTop scrollLeft drawSVG morphSVG");
 const inert = (name: string, value: unknown, isNumber: (node: unknown) => boolean) =>
   name === "attr" || gsapKey(name) || PLAIN.has(name) || cssProperty(name) || isNumber(value);
 
-function nestedInto(value: unknown, isNumber: (node: unknown) => boolean, out: Ast[]): void {
+type IsNumber = (node: unknown) => boolean;
+
+function nestedInto(value: unknown, isNumber: IsNumber, out: Ast[], frames: boolean): void {
   if (!isAst(value)) return;
-  if (value.type === "ObjectExpression") strayInto(value, isNumber, out);
+  if (value.type === "ObjectExpression") strayInto(value, isNumber, out, frames);
   else if (value.type === "ArrayExpression")
-    for (const one of value.elements as unknown[]) nestedInto(one, isNumber, out);
+    for (const one of value.elements as unknown[]) nestedInto(one, isNumber, out, false);
 }
 
-function strayInto(vars: Ast, isNumber: (node: unknown) => boolean, out: Ast[]): void {
+function strayInto(vars: Ast, isNumber: IsNumber, out: Ast[], frames: boolean): void {
   for (const one of vars.properties as Ast[]) {
     if (one.type !== "Property" || one.computed) continue;
     const name = nameOf(one.key) ?? "";
-    if (nestedKey(name)) nestedInto(one.value, isNumber, out);
+    if (holdsTweenVars(name, one.value, frames))
+      nestedInto(one.value, isNumber, out, framesWithin(name, frames));
     else if (!inert(name, one.value, isNumber)) out.push(one);
   }
 }
 
 export function strayKeys(vars: Ast, isNumber: (node: unknown) => boolean): Ast[] {
   const out: Ast[] = [];
-  strayInto(vars, isNumber, out);
+  strayInto(vars, isNumber, out, false);
   return out;
 }

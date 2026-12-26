@@ -70,7 +70,7 @@ import {
   type RenderJob,
 } from "../../renderOrchestrator.js";
 import { wrapCaptureStageError } from "../captureStageError.js";
-import { reportFrameProgress, reportWorkerStartup } from "../shared.js";
+import { reportFrameProgress, reportFramesMoved, reportWorkerStartup } from "../shared.js";
 import { type ObservedCaptureModes, withWorkerPageErrors } from "../perfSummary.js";
 import type { SdrDiskCapturePlan } from "../capturePlan.js";
 import type { OpenStallAttempt } from "../observability.js";
@@ -438,6 +438,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
           progress.totalFrames,
         );
       },
+      onFramesMoved: (done, total) => reportFramesMoved(job, done, total, onProgress),
       cfg: captureCfg,
       log,
     }).catch((error: unknown) => {
@@ -601,7 +602,8 @@ function planTransientResume(
     retriesUsed: number;
   },
 ): number | null {
-  const failure = classifyCaptureFailure(error, { signal: ctx.abortSignal });
+  if (ctx.abortSignal?.aborted) return null;
+  const failure = classifyCaptureFailure(error);
   const missing = findMissingFrameRanges(ctx.rangeFrames, ctx.framesDir, ctx.frameExt);
   const [firstMissing] = missing;
   if (!firstMissing) return null;

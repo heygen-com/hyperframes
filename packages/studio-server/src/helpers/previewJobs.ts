@@ -3,7 +3,10 @@ import { isCompositionTooLargeError } from "@hyperframes/core/compiler/compositi
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { addScenePartsManifest } from "@hyperframes/core/compiler";
+import type { ParsedGsap } from "@hyperframes/parsers";
+import { findTimelineScript, parseGsapScriptAcorn } from "@hyperframes/parsers/gsap-parser-acorn";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { withPreviewRuntime } from "@hyperframes/core/compiler/html-document";
 import { injectStudioPreviewAugmentations, withPreviewBase } from "../routes/preview.js";
 import { withAssetStamps } from "./assetStamp.js";
@@ -17,6 +20,7 @@ import type {
   BuildJob,
   CompositionsJob,
   FinishJob,
+  GsapParseJob,
   PartsJob,
   SubCompositionJob,
 } from "./subCompositionBuild.js";
@@ -100,6 +104,21 @@ function compositions(
   return { compositions: found, unchecked };
 }
 
+function gsap({ html }: GsapParseJob): ParsedGsap {
+  const { document } = parseHTML(ensureHfIds(html));
+  const scripts = [
+    ...document.querySelectorAll("script:not([src])"),
+    ...Array.from(document.querySelectorAll("template")).flatMap((tmpl) =>
+      Array.from(tmpl.querySelectorAll("script:not([src])")),
+    ),
+  ];
+  const script = findTimelineScript(scripts);
+  if (!script) {
+    return { animations: [], timelineVar: "tl", preamble: "", postamble: "" };
+  }
+  return parseGsapScriptAcorn(script.textContent || "");
+}
+
 /** One build job's result, on whichever thread calls it (the build worker, or a test). */
 export function runPreviewJob(job: SubCompositionJob, timeLeftMs = Infinity) {
   switch (job.kind) {
@@ -113,6 +132,8 @@ export function runPreviewJob(job: SubCompositionJob, timeLeftMs = Infinity) {
       return parts(job);
     case "compositions":
       return compositions(job, timeLeftMs);
+    case "gsap":
+      return gsap(job);
     default:
       return job satisfies never;
   }

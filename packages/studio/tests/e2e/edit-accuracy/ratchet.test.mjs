@@ -179,6 +179,15 @@ describe("gate", () => {
     expect(g.ok).toBe(true);
   });
 
+  it("names the unsettled snapshot when the measured values match the passing runs", () => {
+    const unsettled = { ...run("a"), unsettled: ["reloaded"] };
+    const g = gate(base, base, [unsettled, run("a"), run("a"), run("b")]);
+    expect(g.ok).toBe(true);
+    expect(g.unstable[0].runs[0]).toContain("unsettled reloaded");
+    expect(g.unstable[0].runs[1]).not.toContain("unsettled");
+    expect(comment(g)).toContain("unsettled reloaded");
+  });
+
   it("reports a newly passing case that baseline.json does not bank, without failing on it", () => {
     const before = baseline({ a: good, b: { ...good, drop: 9 } });
     const g = gate(before, before, [run("a"), run("b")]);

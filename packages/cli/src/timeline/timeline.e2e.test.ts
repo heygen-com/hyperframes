@@ -12,8 +12,11 @@ import {
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lintHyperframeHtml } from "@hyperframes/lint";
 import { isClipVisibleAt } from "@hyperframes/core";
 import { beforeAll, describe, expect, it } from "vitest";
+import { layLive } from "../auto/layout.js";
+import { Work } from "../auto/work.js";
 import { warmTestExecutable } from "../utils/processTestUtils.js";
 
 const cliEntry = resolve(fileURLToPath(import.meta.url), "..", "..", "cli.ts");
@@ -237,6 +240,94 @@ describe.concurrent("timeline edit command", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // fails without the fix: two full-length treatments either appear as graphics or overlap on one lane.
+  it("trims, splits and deletes Auto preset captions as one clip", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-preset-timeline-"));
+    try {
+      const tag =
+        '<video id="clip" src="clip.mp4" data-start="0" data-duration="4" data-track-index="0">';
+      const index = join(dir, "index.html");
+      writeFileSync(
+        index,
+        `<html><head></head><body><div data-composition-id="main" data-duration="4" data-width="720" data-height="1280">${tag}</video></div></body></html>`,
+      );
+      const folder = join(dir, "presets", "bold");
+      const effects = ["running", "pop"].map((id) => ({ id, kind: "caption" }));
+      for (const { id } of effects) {
+        mkdirSync(join(folder, id, "template"), { recursive: true });
+        writeFileSync(join(folder, id, "effect.json"), JSON.stringify({ name: id }));
+        writeFileSync(
+          join(folder, id, "template", "index.html"),
+          "<html><body><script>const p = window.__EFFECT_PARAMS || {};</script></body></html>",
+        );
+      }
+      writeFileSync(
+        join(folder, "preset.json"),
+        JSON.stringify({ id: "bold", effects, captions: { running: "running" } }),
+      );
+      class LocalWork extends Work {
+        override async clip() {
+          return {
+            tag,
+            src: "clip.mp4",
+            path: join(dir, "clip.mp4"),
+            width: 720,
+            height: 1280,
+            seconds: 4,
+            sound: false,
+          };
+        }
+        override async words() {
+          return [
+            { text: "first", start: 0, end: 1 },
+            { text: "second", start: 2, end: 3 },
+          ];
+        }
+        override async motion() {
+          return { said: "", hands: false, heads: [], moves: [], fingers: [] };
+        }
+        override async shots() {
+          return [];
+        }
+      }
+      const work = new LocalWork(dir, {
+        project: dir,
+        library: dir,
+        clip: "clip.mp4",
+        run_id: "test",
+        style: "bold",
+      });
+      await work.write("captions.json", [{ treatment: "pop", from: 1, to: 1 }]);
+      expect(await layLive([], [], work)).toBe(2);
+      const html = () => readFileSync(index, "utf8");
+      expect(html().match(/data-track-kind="captions"/g)).toHaveLength(1);
+      expect(html().match(/data-composition-src=/g)).toHaveLength(1);
+      const captions = readFileSync(join(dir, "compositions/auto-captions.html"), "utf8");
+      expect(captions).toMatch(
+        /id="running-template"[^]*?"text":"first"[^]*?id="pop-template"[^]*?"text":"second"/,
+      );
+      const { findings } = await lintHyperframeHtml(html());
+      expect(
+        findings.filter(
+          ({ code }) => code === "multiple_caption_tracks" || code === "caption_track_kind_missing",
+        ),
+      ).toEqual([]);
+      const edit = async (...args: string[]) => {
+        const result = await run(dir, ...args);
+        expect(result.status, result.stderr + result.stdout).toBe(0);
+      };
+      await edit("trim", "#auto-auto-captions", "--duration", "3");
+      expect(html()).toContain('data-duration="3"');
+      await edit("split", "#auto-auto-captions", "2");
+      expect(html()).toContain('data-playback-start="2"');
+      await edit("delete", "#auto-auto-captions-2");
+      expect(html().match(/data-track-kind="captions"/g)).toHaveLength(1);
+      expect(html()).toContain('data-duration="2"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 
   it("keeps a sub-composition's place in both halves of a split", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-timeline-split-host-"));

@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { AudioElement } from "@hyperframes/engine";
+import { extractMediaMetadata, probeMediaProfile } from "@hyperframes/engine";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { inspectAudio, type AudioCheckDependencies } from "./checkAudio.js";
 import type { ProjectMedia } from "./projectMedia.js";
@@ -125,10 +127,85 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
     expect(probed).toEqual([join(dir, "talk.mp4")]);
   });
 
+  it("keeps the audio track of a video whose sound starts eight seconds in", async () => {
+    const file = join(dir, "late.ts");
+    const encode = ["-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-b:v", "6M"];
+    execFileSync(findFfBinary("ffmpeg")!, [
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc2=s=640x360:r=30:d=12",
+      "-itsoffset",
+      "8",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=d=4",
+      ...encode,
+      "-c:a",
+      "aac",
+      file,
+    ]);
+    expect((await extractMediaMetadata(file)).hasAudio).toBe(true);
+    expect((await probeMediaProfile(file)).hasAudioStream).toBe(true);
+    const findings = await inspectAudio(dir, "index.html", media([clip("late.ts", { end: 12 })]));
+    expect(findings).toEqual([]);
+  });
+
+  it("rejects a covered MP3 mistaken for a channel-less AAC stream", async () => {
+    // The uncompressed cover fills the probe window before the first audio packet.
+    const track = join(dir, "covered.mp3");
+    const cover = ["-f", "lavfi", "-i", "color=s=1024x1024:d=0.04"];
+    const streams = ["-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "png"];
+    const picture = ["-threads", "1", "-compression_level", "0", "-disposition:v", "attached_pic"];
+    execFileSync(findFfBinary("ffmpeg")!, [
+      "-v",
+      "error",
+      "-i",
+      join(dir, "tone.wav"),
+      ...cover,
+      ...streams,
+      ...picture,
+      track,
+    ]);
+    copyFileSync(track, join(dir, "covered.aac"));
+    expect(await codes(media([clip("covered.mp3")]))).toEqual([]);
+    const findings = await inspectAudio(dir, "index.html", media([clip("covered.aac")]));
+    expect(findings).toMatchObject([{ code: "audio_source_rejected", severity: "error" }]);
+    const { compileProject } = await import("@hyperframes/producer");
+    writeFileSync(
+      join(dir, "index.html"),
+      '<main data-composition-id="main" data-start="0" data-duration="3" data-width="640" data-height="360"><audio id="song" src="covered.aac" data-start="0" data-duration="3"></audio></main>',
+    );
+    await expect(compileProject(dir, { workDir: join(dir, "compiled") })).rejects.toMatchObject({
+      code: "ASSET_MEDIA_TYPE_MISMATCH",
+      files: [expect.objectContaining({ path: "covered.aac", expected: "audio" })],
+    });
+  });
+
+  it("rejects a WAV that declares a sample rate but contains no samples", async () => {
+    const name = wav("empty.wav", 0, silent);
+    expect(await codes(media([clip(name)]))).toEqual(["audio_source_rejected:#empty-wav"]);
+  });
+
+  it.each(["mp3", "aac", "ogg"])("rejects an error page saved as .%s", async (extension) => {
+    const src = `music.${extension}`;
+    writeFileSync(join(dir, src), "<html>404</html>");
+    const findings = await inspectAudio(dir, "index.html", media([clip(src)]));
+    expect(findings).toMatchObject([{ code: "audio_source_unreadable", severity: "error" }]);
+  });
+
   it("errors on a source the render cannot read as audio", async () => {
-    const [finding] = await inspectAudio(dir, "index.html", media([clip("notes.wav")]));
+    const [finding] = await inspectAudio(
+      dir,
+      "index.html",
+      media([clip("notes.wav?take=2#cut", { id: "notes-wav" })]),
+    );
     expect(finding).toMatchObject({
       code: "audio_source_unreadable",
+      message: expect.stringContaining("notes.wav cannot be read"),
       severity: "error",
       selector: "#notes-wav",
       time: 0,
@@ -142,6 +219,17 @@ describe.skipIf(!ffmpeg)("inspectAudio", () => {
         media([clip("cover.png"), clip("cover.png", { id: "camera-audio", type: "video" })]),
       ),
     ).toEqual(["audio_source_rejected:#cover-png", "audio_source_rejected:#camera"]);
+  });
+
+  // fails without the fix: it said render stops, and render now plays such a clip without sound.
+  it("warns on a video with no audio track", async () => {
+    const picture = ["-f", "lavfi", "-i", "testsrc2=size=64x64:rate=10:duration=1"];
+    execFileSync(findFfBinary("ffmpeg")!, ["-v", "error", ...picture, join(dir, "mute.mp4")]);
+    expect(await codes(media([clip("mute.mp4")]))).toEqual(["audio_clip_silent:#mute-mp4"]);
+    const video = media([clip("mute.mp4", { id: "camera-audio", type: "video" })]);
+    expect(await inspectAudio(dir, "index.html", video)).toMatchObject([
+      { selector: "#camera", fixHint: expect.stringMatching(/^Add muted to the video/) },
+    ]);
   });
 
   it("warns when a clip starts past the end of its file", async () => {

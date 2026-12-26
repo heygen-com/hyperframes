@@ -10,6 +10,8 @@ process.env.HOME = process.env.USERPROFILE = home;
 // bun keeps its transpiler cache under HOME, so each run would rewrite it cold from every spawned CLI; on a
 // congested Windows system disk that write burst held CLI spawns past their timeout. Transpile in memory.
 process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0";
+// Telemetry consent follows the time zone; tests pin it so they behave the same on any laptop.
+process.env.HYPERFRAMES_TELEMETRY_REGION = "other";
 for (const name of [
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",

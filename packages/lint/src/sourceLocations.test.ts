@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sourceLocationFor } from "./sourceLocations";
+import { createSourceLocator, sourceLocationFor } from "./sourceLocations";
 import { lintHyperframeHtml } from "./hyperframeLinter";
 import type { HyperframeLintFinding } from "./types";
 const finding = (fields: Partial<HyperframeLintFinding>): HyperframeLintFinding => ({
@@ -33,6 +33,13 @@ describe("original source locations", () => {
       sourceLocationFor("<div>x</div>\n<div>x</div>", finding({ snippet: "<div>x</div>" })),
     ).toEqual({});
     expect(sourceLocationFor("<html></html>", finding({}))).toEqual({});
+  });
+  it("locates unique IDs but leaves repeated decoded IDs ambiguous", () => {
+    const locate = createSourceLocator(
+      '<div id="first"></div>\n<p id="&#97;"></p><p id="a"></p><p id="&#97;"></p>',
+    );
+    expect(locate(finding({ elementId: "a" }))).toEqual({});
+    expect(locate(finding({ selector: "#first" }))).toEqual({ line: 1, column: 1 });
   });
   it("does not use a commented-out id", () => {
     expect(
