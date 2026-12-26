@@ -18,7 +18,7 @@ import { bindNodeRequestSignal } from "./vite.request-signal.js";
 import { type FSWatcher, watch } from "chokidar";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
 import { closeSharedBrowser } from "./vite.browser";
-import { previewConfigPayload } from "./vite.preview-config";
+import { previewConfigPayload, previewedProject } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
 import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
 import { previewChangeOwner } from "./vite.preview-watch";
@@ -124,6 +124,7 @@ function viteAllowsHost(host: string, allowedHosts: readonly string[]): boolean 
 export function devProjectApi(): Plugin {
   const dataDir = resolve(__dirname, "data/projects");
   const runtimePath = resolve(__dirname, "../core/dist/hyperframe.runtime.iife.js");
+  const previewed = previewedProject(process.env);
   let watching: FSWatcher | undefined;
 
   return {
@@ -136,7 +137,7 @@ export function devProjectApi(): Plugin {
       const watchedProjects = new Map<string, string>();
       try {
         for (const entry of readdirSync(dataDir, { withFileTypes: true })) {
-          const full = join(dataDir, entry.name);
+          const full = entry.name === previewed?.id ? previewed.dir : join(dataDir, entry.name);
           try {
             watchedProjects.set(
               lstatSync(full).isSymbolicLink() ? realpathSync(full) : full,
@@ -220,6 +221,7 @@ export function devProjectApi(): Plugin {
             // id and real root before the signature cache starts watching them.
             onResolveProject: (project) => watchedProjects.set(project.dir, project.id),
             followChanges,
+            previewed,
           });
           // Same env var as the CLI preview server: extra hosts whose
           // writes the API accepts (Codespaces, tunnels).

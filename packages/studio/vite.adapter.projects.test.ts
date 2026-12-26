@@ -129,6 +129,48 @@ describe("Studio's dev server records outside edits", () => {
   });
 });
 
+describe("Studio's dev server started for one project, beside another of the same folder name", () => {
+  const file = "http://localhost/projects/demo/files/note.txt";
+  async function twoDemos(linkNow: (data: string, own: string, other: string) => void) {
+    const { root, data, sessions } = fixture();
+    const [own, other] = ["own", "other"].map((parent) => {
+      const dir = join(root, parent, "demo");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "index.html"), parent);
+      writeFileSync(join(dir, "note.txt"), parent);
+      return dir;
+    }) as [string, string];
+    linkNow(join(data, "demo"), own, other);
+    writeFileSync(join(sessions, "talk.json"), JSON.stringify({ projectId: "demo" }));
+    const adapter = createViteAdapter(
+      data,
+      {} as ViteDevServer,
+      createProjectSignatureCache({ compute: () => "test" }),
+      { historyRoot: join(root, "history"), previewed: { id: "demo", dir: own } },
+    );
+    return { own, other, adapter, app: createStudioApi(adapter) };
+  }
+
+  it.each<[string, (link: string, own: string, other: string) => void]>([
+    ["leads to the other", (link, _own, other) => symlinkSync(other, link, "junction")],
+    ["is gone", () => {}],
+  ])("reads and deletes in its own folder when the shared link %s", async (_, linkNow) => {
+    const { own, other, adapter, app } = await twoDemos(linkNow);
+    expect(adapter.resolveProject("demo")?.dir).toBe(realpathSync(own));
+    expect(adapter.resolveProject("talk")?.dir).toBe(realpathSync(own));
+    expect(await (await app.request(file)).json()).toMatchObject({ content: "own" });
+    expect((await app.request(file, { method: "DELETE" })).status).toBe(200);
+    expect([own, other].map((dir) => existsSync(join(dir, "note.txt")))).toEqual([false, true]);
+  });
+
+  it("lists its own folder under that name", async () => {
+    const { own, adapter } = await twoDemos((link, _own, other) =>
+      symlinkSync(other, link, "junction"),
+    );
+    expect(await adapter.listProjects()).toMatchObject([{ id: "demo", dir: own }]);
+  });
+});
+
 describe("Studio's dev server retries a history whose folder changed while it opened", () => {
   it("opens it again on the next request", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-project-history-retry-"));
