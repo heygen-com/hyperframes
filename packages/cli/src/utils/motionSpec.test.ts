@@ -44,6 +44,19 @@ describe("findNestedMotionSpecs", () => {
       join(dir, "compositions", "scene-b.motion.json"),
     ]);
   });
+
+  it("skips sidecars inside a subfolder that has its own index.html project", () => {
+    const dir = tempDir("hf-motion-subproject-");
+    mkdirSync(join(dir, "compositions"));
+    mkdirSync(join(dir, "subproject", "scenes"), { recursive: true });
+    writeFileSync(join(dir, "index.html"), "<div></div>");
+    writeFileSync(join(dir, "compositions", "scene-a.motion.json"), "{}");
+    writeFileSync(join(dir, "subproject", "index.html"), "<div></div>");
+    writeFileSync(join(dir, "subproject", "index.motion.json"), "{}");
+    writeFileSync(join(dir, "subproject", "scenes", "intro.motion.json"), "{}");
+
+    expect(findNestedMotionSpecs(dir)).toEqual([join(dir, "compositions", "scene-a.motion.json")]);
+  });
 });
 
 describe("parseMotionSpec", () => {

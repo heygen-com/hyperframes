@@ -154,6 +154,12 @@ export function findNestedMotionSpecs(projectDir: string): string[] {
     } catch {
       continue;
     }
+    if (
+      dir !== projectDir &&
+      entries.some((entry) => entry.isFile() && entry.name === "index.html")
+    ) {
+      continue;
+    }
     for (const entry of entries) {
       if (entry.isDirectory()) {
         if (isSearchableDir(entry.name)) pending.push(join(dir, entry.name));
