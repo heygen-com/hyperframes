@@ -68,9 +68,11 @@ function docsDir(): string {
   return existsSync(devPath) ? devPath : builtPath;
 }
 
-function formatInlineCode(line: string): string {
-  // Replace inline backtick spans with accented text
-  return line.replace(/`([^`]+)`/g, (_match, code: string) => c.accent(code));
+export function formatInlineCode(line: string): string {
+  // Replace inline backtick spans with accented text and **bold** spans with bold text
+  return line
+    .replace(/`([^`]+)`/g, (_match, code: string) => c.accent(code))
+    .replace(/\*\*([^*]+)\*\*/g, (_match, text: string) => c.bold(text));
 }
 
 function renderMarkdown(content: string): void {
