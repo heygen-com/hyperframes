@@ -662,26 +662,26 @@ describe("local script files", () => {
     expect(codes).not.toContain("missing_timeline_registry");
   });
 
-  it.each([false, true])(
-    "checks a script shared with a template only when live: %s",
-    async (live) => {
-      const script = '<script src="lookup.js"></script>';
-      const project = makeProject(
-        validHtml().replace(
-          "</body>",
-          `
-      <div id="b2"></div><svg><path id="b2"/></svg>
-      <template>${script}</template>${live ? script : ""}
-    </body>`,
-        ),
-      );
-      writeFileSync(join(project, "lookup.js"), 'document.getElementById("b2");');
-      const findings = (await lintProject(project)).results
-        .flatMap((entry) => entry.result.findings)
-        .filter((finding) => finding.code === "duplicate_script_id");
-      expect(findings).toHaveLength(live ? 1 : 0);
-    },
-  );
+  it.each([
+    ['<template><script src="lookup.js"></script></template>', 0],
+    ['<template><script src="lookup.js"></script></template><script src="lookup.js"></script>', 1],
+    [
+      '<script type="text/plain" src="lookup.js"></script><script src="./lookup.js?v=2"></script>',
+      1,
+    ],
+  ])("checks a linked script only when live: %s", async (scripts, count) => {
+    const project = makeProject(
+      validHtml().replace(
+        "</body>",
+        `<div id="b2"></div><svg><path id="b2"/></svg>${scripts}</body>`,
+      ),
+    );
+    writeFileSync(join(project, "lookup.js"), 'document.getElementById("b2");');
+    const findings = (await lintProject(project)).results
+      .flatMap((entry) => entry.result.findings)
+      .filter((finding) => finding.code === "duplicate_script_id");
+    expect(findings).toHaveLength(count);
+  });
 
   it("reads a module script file as a module", async () => {
     const project = projectWithScript(

@@ -25,6 +25,12 @@ function singleTargetId(node: CallExpression): string | undefined {
   if (method === "querySelector") return SIMPLE_ID.exec(arg.value.trim())?.[1];
 }
 
+// Project lint reads each local file once, even when its script tags use different query strings.
+function scriptKey(tag: string, index: number): string | number {
+  const src = readDecodedAttr(tag, "src");
+  return src === null ? index : src.split(/[?#]/, 1)[0]!.replace(/^\.\//, "");
+}
+
 function documentIds(tags: LintContext["tags"]) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
@@ -34,7 +40,7 @@ function documentIds(tags: LintContext["tags"]) {
     if (tag.index < templateEnd) continue;
     if (tag.name === "template") templateEnd = tag.closeIndex ?? Infinity;
     if (isScript(tag)) {
-      liveScripts.add(readDecodedAttr(tag.raw, "src") ?? tag.index);
+      liveScripts.add(scriptKey(tag.raw, tag.index));
     }
     const id = readDecodedAttr(tag.raw, "id");
     if (!id) continue;
@@ -59,9 +65,7 @@ export function duplicateScriptId({ tags, scripts, locate }: LintContext): Hyper
   for (const script of candidates) {
     if (!duplicates.size) break;
     // Project lint also supplies files linked only inside templates. Only direct, live script tags count.
-    const key =
-      script.index === -1 ? readDecodedAttr(`<script ${script.attrs}>`, "src") : script.index;
-    if (key === null || !liveScripts.has(key)) continue;
+    if (!liveScripts.has(scriptKey(`<script ${script.attrs}>`, script.index))) continue;
     const program = parseScript(blankInlinedLibraries(script.content));
     if (!program) continue;
     simple(program, {
