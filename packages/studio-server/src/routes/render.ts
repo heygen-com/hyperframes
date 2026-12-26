@@ -6,12 +6,11 @@ import {
   existsSync,
   lstatSync,
   readFileSync,
-  rmSync,
   unlinkSync,
   readdirSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { StudioApiAdapter, RenderJobState } from "../types.js";
 import { VALID_CANVAS_RESOLUTIONS, type CanvasResolution } from "@hyperframes/parsers";
@@ -33,30 +32,7 @@ import { parseSingleByteRange } from "../helpers/mediaRange.js";
 import { serveWhileOpen } from "../helpers/servedFiles.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
 
-const CLAIM = /^\..+\.starting$/;
-const CLAIM_MS = 10_000;
-
-/** False when another app here took the id first. An id names its second, so the claim need not outlive it long. */
-function claimId(rendersDir: string, id: string): boolean {
-  const claim = join(rendersDir, `.${id}.starting`);
-  try {
-    writeFileSync(claim, "", { flag: "wx" });
-  } catch (error) {
-    // A folder that takes no file fails the render itself, which says why.
-    return (error as NodeJS.ErrnoException).code !== "EEXIST";
-  }
-  setTimeout(() => rmSync(claim, { force: true }), CLAIM_MS).unref();
-  return true;
-}
-
-function removeClaimsOfQuitApps(rendersDir: string): void {
-  for (const name of readdirSync(rendersDir)) {
-    if (!CLAIM.test(name)) continue;
-    const claim = join(rendersDir, name);
-    const made = statSync(claim, { throwIfNoEntry: false })?.mtimeMs;
-    if (made !== undefined && Date.now() - made > 2 * CLAIM_MS) rmSync(claim, { force: true });
-  }
-}
+const unseenByOtherApps = () => randomBytes(3).toString("hex");
 
 const VALID_RESOLUTIONS = new Set<string>(VALID_CANVAS_RESOLUTIONS);
 const RENDER_MIME: Record<string, string> = {
@@ -98,11 +74,10 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
   const CANCEL_SETTLE_MS = 45_000;
 
   const nextFreeRenderJobId = (baseId: string, ext: string, rendersDir: string): string => {
-    removeClaimsOfQuitApps(rendersDir);
-    const isTaken = (id: string) =>
-      renderJobs.has(id) || existsSync(join(rendersDir, `${id}${ext}`)) || !claimId(rendersDir, id);
     let jobId = baseId;
-    for (let n = 2; isTaken(jobId); n++) jobId = `${baseId}-${n}`;
+    for (let n = 2; renderJobs.has(jobId) || existsSync(join(rendersDir, `${jobId}${ext}`)); n++) {
+      jobId = `${baseId}-${n}`;
+    }
     return jobId;
   };
 
@@ -229,7 +204,7 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     mkdirWithinProject(project.dir, rendersDir);
     const ext = FORMAT_EXT[format] ?? ".mp4";
     const jobId = nextFreeRenderJobId(
-      `${project.id}_${formatRenderOutputTimestamp(new Date())}`,
+      `${project.id}_${formatRenderOutputTimestamp(new Date())}-${unseenByOtherApps()}`,
       ext,
       rendersDir,
     );
