@@ -579,6 +579,7 @@ describe("removeElementFromHtml, rules that name the element by data-hf-id", () 
     'i:NOT([data-hf-id="hf-a"]){opacity:1}',
     ':is([data-hf-id="hf-a"],.keep){opacity:1}',
     '[data-hf-id="hf-a"]/*,*/,.keep{opacity:1}',
+    ":is(.hf-a, !){opacity:1}",
     ':where([data-hf-id="hf-a"],.keep){opacity:1}',
     'body:has([data-hf-id="hf-a"],.keep){opacity:1}',
     '[data-hf-id="hf-a" i]{opacity:1}',

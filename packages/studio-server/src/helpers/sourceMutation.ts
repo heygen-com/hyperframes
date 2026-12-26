@@ -101,6 +101,13 @@ function dropCssRulesFor(document: Document, element: Element): void {
     });
     return found;
   };
+  const stylesItAlone = ({ selector }: postcss.Rule): boolean => {
+    try {
+      return selectorParser().astSync(selector).nodes.every(namesElement);
+    } catch {
+      return false; // a selector the parser cannot read may style others
+    }
+  };
   for (const styleEl of document.querySelectorAll("style")) {
     const css = styleEl.textContent ?? "";
     if (![id, hfId].some((name) => name && css.includes(name))) continue;
@@ -112,7 +119,7 @@ function dropCssRulesFor(document: Document, element: Element): void {
     }
     let dropped = false;
     root.walkRules((rule) => {
-      if (selectorParser().astSync(rule.selector).nodes.every(namesElement)) {
+      if (stylesItAlone(rule)) {
         rule.remove();
         dropped = true;
       }
