@@ -361,6 +361,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-gl=angle");
     expect(args).toContain("--use-angle=d3d11");
     expect(args).toContain("--enable-gpu-rasterization");
+    expect(args).toContain("--force_high_performance_gpu");
     expect(args).not.toContain("--use-angle=swiftshader");
   });
 
@@ -813,6 +814,8 @@ describe("resolveBrowserGpuMode", () => {
     _resetAutoBrowserGpuModeCacheForTests();
     // A named shell skips discovery, which starts any older Chrome in the user's cache to test it.
     vi.stubEnv("PRODUCER_HEADLESS_SHELL_PATH", process.execPath);
+    // A desktop session's WAYLAND_DISPLAY adds a second Linux probe; these cases count one.
+    vi.stubEnv("WAYLAND_DISPLAY", undefined);
   });
 
   afterEach(() => {

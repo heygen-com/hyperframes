@@ -6,6 +6,7 @@ import {
   snapshotStartResolver,
   type SnapshotRange,
 } from "./snapshotSampling.js";
+import { wordArg } from "../utils/shellArg.js";
 
 /** A beat's frame lands this long after its start, once the entrance has settled. */
 const REVIEW_SETTLE_SEC = 0.3;
@@ -116,7 +117,7 @@ export function resolveReviewTimeline(
       : [];
     if (inner && innerScenes.length >= 2 && seamTimes(innerScenes, interval).length > 0) {
       notes.push(
-        `${id} holds several timed clips; run --review --composition ${inner} to review its cuts.`,
+        `${id} holds several timed clips; run --review --composition ${wordArg(inner, "<its id>")} to review its cuts.`,
       );
     }
   });

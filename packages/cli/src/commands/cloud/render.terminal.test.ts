@@ -109,6 +109,7 @@ describe.skipIf(process.platform === "win32")("cloud render on a terminal", () =
     expect(human.replace(colors, "")).not.toContain(esc);
     expect(human).toContain("media/a\\x1b]0;x.mp4 · would upload");
     expect(human).toContain("media/b\\x1b[1A.mp4 also stays in the zip");
+    expect(human).toMatch(/files · about .+ once media moves/);
     expect(human).toContain("Largest included files:");
     expect(human).toContain("clip\\x1b[2J.txt");
   });

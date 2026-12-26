@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   GSAP_CDN_VERSION,
   gsapCdnDist,
+  isGsapCoreUrl,
+  previewMotionPathSrc,
   motionPathPluginUrl,
   normalizeGsapBaseUrl,
   normalizeGsapLocalRoot,
@@ -107,4 +109,25 @@ describe("GSAP local root", () => {
   it("normalizes dot segments in a local root", () => {
     expect(normalizeGsapLocalRoot("/api/x/../vendor/npm//")).toBe("/api/vendor/npm");
   });
+});
+
+it("resolves preview scripts without URL.canParse", ({ onTestFinished }) => {
+  vi.stubGlobal(
+    "URL",
+    Object.defineProperty(class extends URL {}, "canParse", { value: undefined }),
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  expect(isGsapCoreUrl("vendor/gsap.min.js")).toBe(true);
+  expect(normalizeGsapBaseUrl("https://cdn.example/")).toBe("https://cdn.example");
+  const page = {
+    documentUrl: "https://studio.example/preview",
+    baseUrl: "https://studio.example/vendor/",
+    pageOwned: false,
+  };
+  expect(previewMotionPathSrc({ ...page, gsapFile: "gsap.min.js" })).toBe(
+    "https://studio.example/vendor/MotionPathPlugin.min.js",
+  );
+  expect(previewMotionPathSrc({ ...page, gsapFile: "https://[" })).toBeNull();
 });

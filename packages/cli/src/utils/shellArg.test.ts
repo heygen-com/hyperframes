@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { shellArg } from "./shellArg.js";
+import { pathArg, shellArg, wordArg } from "./shellArg.js";
 
 const WINDOWS_ROUND_TRIP = [
   "my-video",
@@ -174,4 +174,22 @@ describe("shellArg", () => {
       });
     },
   );
+});
+
+describe("pathArg and wordArg", () => {
+  it("a path that starts with a dash is no option, and a name that does gives the placeholder", () => {
+    expect(pathArg("-rf", "darwin")).toBe("./-rf");
+    expect(pathArg("-my film", "win32")).toBe('"./-my film"');
+    expect(pathArg("films/-a", "darwin")).toBe("films/-a");
+    expect(pathArg("\\\\server\\share\\film", "win32")).toBe("//server/share/film");
+    expect(pathArg("\\\\server\\share\\my film\\", "win32")).toBe('"//server/share/my film/"');
+    expect(pathArg("\\\\?\\C:\\film", "win32")).toBeNull();
+    expect(shellArg("a\\\\b", "win32")).toBeNull();
+    expect(pathArg("=ls", "darwin")).toBe('"=ls"');
+    expect(pathArg("=ls", "win32")).toBe('"=ls"');
+    expect(wordArg("--yes", "<name>", "darwin")).toBe("<name>");
+    expect(wordArg("Ann $x", "<name>", "darwin")).toBe("'Ann $x'");
+    expect(wordArg("Ann $x", "<name>", "win32")).toBe("<name>");
+    expect(wordArg("a\nb", "<name>", "darwin")).toBe("<name>");
+  });
 });

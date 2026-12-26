@@ -280,9 +280,41 @@ function removeMirrorLinks(
   return null;
 }
 
+/** The two stores an install writes real files to; links come from Claude's when it exists. */
+function skillStores(opts: { home?: string; env?: NodeJS.ProcessEnv }) {
+  const home = opts.home ?? homedir();
+  const bases = resolveBases(home, opts.env ?? process.env);
+  const claudeStore = join(bases.claudeHome, "skills");
+  const universalStore = join(home, ".agents", "skills");
+  const source = existsSync(claudeStore) ? claudeStore : universalStore;
+  return { bases, claudeStore, universalStore, source };
+}
+
+function agentSkillDirs(bases: Record<AgentDirBase, string>) {
+  return [...AGENT_GLOBAL_DIRS, ...EXTRA_GLOBAL_DIRS].map(({ agent, base, sub }) => ({
+    agent,
+    targetDir: join(bases[base], ...sub.split("/").filter(Boolean)),
+  }));
+}
+
+/** Every folder an install puts HyperFrames' skills in: the shared store, Claude Code's when it is
+ * installed, and the own folder of each other agent this machine has. */
+export function skillInstallFolders(
+  opts: { home?: string; env?: NodeJS.ProcessEnv } = {},
+): string[] {
+  const { bases, claudeStore, universalStore } = skillStores(opts);
+  const folders = [universalStore, ...(existsSync(bases.claudeHome) ? [claudeStore] : [])];
+  for (const { agent, targetDir } of agentSkillDirs(bases)) {
+    if (folders.includes(targetDir) || targetDir === claudeStore) continue;
+    if (!UNIVERSAL_STORE_READERS.has(agent) && existsSync(dirname(targetDir)))
+      folders.push(targetDir);
+  }
+  return folders;
+}
+
 /**
- * Mirror the global Claude store into every installed agent's global skills
- * dir. Best-effort and idempotent: a no-op when the store is absent, and per
+ * Mirror the global Claude store (the shared store when Claude Code is not installed) into every
+ * installed agent's global skills dir. Best-effort and idempotent: a no-op when the store is absent, and per
  * skill failures (permissions, races) don't abort the rest.
  */
 export function mirrorGlobalSkills(opts: {
@@ -291,14 +323,9 @@ export function mirrorGlobalSkills(opts: {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
 }): MirrorResult {
-  const home = opts.home ?? homedir();
   const platform = opts.platform ?? process.platform;
-  const bases = resolveBases(home, opts.env ?? process.env);
-
-  // The two stores the global --copy install writes as real files. The mirror
-  // reads from the Claude store and must never link/copy onto either of them.
-  const source = join(bases.claudeHome, "skills");
-  const universalStore = join(home, ".agents", "skills");
+  // The mirror reads from one of the install's two stores and never links or copies onto either.
+  const { bases, claudeStore, universalStore, source } = skillStores(opts);
   if (!existsSync(source)) return { source: null, mirrored: [], skipped: [] };
 
   // Mirror ONLY HyperFrames' own skills (by name), NEVER everything in the
@@ -310,7 +337,7 @@ export function mirrorGlobalSkills(opts: {
   const skills = listSkillDirs(source).filter((name) => allowed.has(name));
   if (skills.length === 0) return { source, mirrored: [], skipped: [] };
 
-  const protectedPaths = [source, universalStore].map((lexical) => ({
+  const protectedPaths = [claudeStore, universalStore].map((lexical) => ({
     lexical,
     canonical: canonicalCandidate(lexical),
   }));
@@ -323,24 +350,36 @@ export function mirrorGlobalSkills(opts: {
 
   const mirrored: { agent: string; dir: string }[] = [];
   const skipped: MirrorResult["skipped"] = [];
-  for (const { agent, base, sub } of [...AGENT_GLOBAL_DIRS, ...EXTRA_GLOBAL_DIRS]) {
-    const targetDir = join(bases[base], ...sub.split("/").filter(Boolean));
-    if (targetDir === source || targetDir === universalStore) continue; // install-owned
-    if (UNIVERSAL_STORE_READERS.has(agent)) {
-      // Already reads the universal store (#3294); drop links an older version mirrored here.
-      const skipReason = removeMirrorLinks(targetDir, source, universalStore, skills, () =>
-        targetSafety(targetDir, resolvedProtectedPaths),
-      );
-      if (skipReason) skipped.push({ agent, dir: targetDir, reason: skipReason });
-      continue;
-    }
-    if (!existsSync(dirname(targetDir))) continue; // agent not installed (no marker)
-    const attempt = mirrorInto(targetDir, source, skills, platform, () =>
+  const stores = { source, claudeStore, universalStore, skills, platform };
+  for (const { agent, targetDir } of agentSkillDirs(bases)) {
+    const outcome = mirrorAgent(agent, targetDir, stores, () =>
       targetSafety(targetDir, resolvedProtectedPaths),
     );
-    if (attempt.mirrored) mirrored.push({ agent, dir: targetDir });
-    else if (attempt.skipReason)
-      skipped.push({ agent, dir: targetDir, reason: attempt.skipReason });
+    if (outcome === "mirrored") mirrored.push({ agent, dir: targetDir });
+    else if (outcome) skipped.push({ agent, dir: targetDir, reason: outcome });
   }
   return { source, mirrored, skipped };
+}
+
+function mirrorAgent(
+  agent: string,
+  targetDir: string,
+  stores: {
+    source: string;
+    claudeStore: string;
+    universalStore: string;
+    skills: string[];
+    platform: NodeJS.Platform;
+  },
+  safety: () => MirrorSkipReason | null,
+): "mirrored" | MirrorSkipReason | null {
+  const { source, universalStore, skills } = stores;
+  if (targetDir === stores.claudeStore || targetDir === universalStore) return null; // install-owned
+  if (UNIVERSAL_STORE_READERS.has(agent)) {
+    // Already reads the universal store (#3294); drop links an older version mirrored here.
+    return removeMirrorLinks(targetDir, source, universalStore, skills, safety);
+  }
+  if (!existsSync(dirname(targetDir))) return null; // agent not installed (no marker)
+  const attempt = mirrorInto(targetDir, source, skills, stores.platform, safety);
+  return attempt.mirrored ? "mirrored" : (attempt.skipReason ?? null);
 }

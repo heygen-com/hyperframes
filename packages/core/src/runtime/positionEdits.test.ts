@@ -220,6 +220,7 @@ describe("installPositionEditsSeekReapply", () => {
     window.__player.renderSeek(2);
 
     expect(calls).toEqual([2]);
+    expect(el.style.getPropertyValue("translate")).toBe("5px 0px");
     // @ts-expect-error test global
     delete window.__player;
     el.remove();

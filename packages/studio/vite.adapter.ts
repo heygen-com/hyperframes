@@ -1,3 +1,4 @@
+import { terminalFailure } from "../core/src/terminalText";
 import { isValidProjectId } from "./src/utils/projectRouting";
 // Vite adapter that wires the shared Studio API to the local filesystem and build tools.
 
@@ -9,7 +10,7 @@ import {
   realpathSync,
   unlinkSync,
 } from "node:fs";
-import { basename, join, relative, resolve, isAbsolute, sep } from "node:path";
+import { join, relative, resolve, isAbsolute, sep } from "node:path";
 import type { ViteDevServer } from "vite";
 import {
   type ResolvedProject,
@@ -22,7 +23,8 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   DEFAULT_HISTORY_ROOT,
   openProjectHistory,
-  historyCache,
+  createHeldHistory,
+  type HeldHistory,
   originForListeningAddress,
 } from "@hyperframes/studio-server";
 import { encoderJobOptions } from "@hyperframes/studio-server/encoder-options";
@@ -115,23 +117,38 @@ export function createViteAdapter(
     historyRoot = DEFAULT_HISTORY_ROOT,
     openHistory = openProjectHistory,
     onResolveProject,
+    followChanges,
+    previewed,
   }: {
     historyRoot?: string;
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
+    followChanges?: (onChange: (changedPath: string) => void) => void;
+    /** The project this server was started for. */
+    previewed?: Pick<ResolvedProject, "id" | "dir">;
   } = {},
 ) {
-  const histories = historyCache((projectDir) =>
-    openHistory({ projectDir, historyRoot }).catch((error: unknown) => {
-      console.warn(`[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`);
-      // By name: the dev server's engine is its own module copy, so its error class is not this import's.
-      if (error instanceof Error && error.name === "HistoryClosedError")
-        histories.forget(projectDir);
-      return null;
-    }),
-  );
+  // Every preview of a folder with this name writes the same link in dataDir: only the last one's leads home.
+  const folderOf = (id: string) => (id === previewed?.id ? previewed.dir : resolve(dataDir, id));
+  const histories = new Map<string, HeldHistory>();
+  const historyOf = (projectDir: string) => {
+    let held = histories.get(projectDir);
+    if (!held)
+      histories.set(
+        projectDir,
+        (held = createHeldHistory({ projectDir, historyRoot, openHistory })),
+      );
+    return held;
+  };
+  followChanges?.((changedPath) => {
+    for (const [projectDir, held] of histories)
+      if (isPathWithin(projectDir, changedPath)) void held.noteChange(changedPath);
+  });
   // Commits any open edit when the dev server stops, so it keeps its label.
-  server.httpServer?.on("close", () => void histories.closeAll());
+  server.httpServer?.on(
+    "close",
+    () => void Promise.all([...histories.values()].map((held) => held.close())),
+  );
   let _bundler: ((dir: string, options?: BundleOptions) => Promise<string>) | null = null;
   let _producerModuleLoader: (() => Promise<typeof import("@hyperframes/producer")>) | null = null;
 
@@ -141,24 +158,25 @@ export function createViteAdapter(
         const mod = await server.ssrLoadModule("@hyperframes/core/compiler");
         _bundler = (dir, options) => mod.bundleToSingleHtml(dir, options);
       } catch (err) {
-        console.warn("[Studio] Failed to load compiler, previews will use raw HTML:", err);
+        console.warn(
+          "[Studio] Failed to load compiler, previews will use raw HTML:",
+          terminalFailure(err),
+        );
         _bundler = null as never;
       }
     }
     return _bundler;
   };
 
-  // The CLI's received-project rule, loaded from source: this adapter only runs in a source checkout.
+  // The CLI's render rule, loaded from source: this adapter only runs in a source checkout.
   const outsideAssetsAllowed = async (projectDir: string, entryFile: string | undefined) => {
     const mod = await server.ssrLoadModule(
-      resolve(__dirname, "../cli/src/utils/receivedRender.ts"),
+      resolve(__dirname, "../cli/src/utils/renderOutsideFiles.ts"),
     );
-    const decide: unknown = mod.outsideAssetsAllowed;
+    const decide: unknown = mod.outsideAssetsAllowedOrWarn;
     if (typeof decide !== "function")
-      throw new Error("receivedRender.ts has no outsideAssetsAllowed");
-    return (
-      decide(projectDir, entryFile, (line: string) => console.warn(`[studio] ${line}`)) === true
-    );
+      throw new Error("renderOutsideFiles.ts has no outsideAssetsAllowedOrWarn");
+    return decide(projectDir, entryFile) === true;
   };
 
   const getProducerModule = async () => {
@@ -188,7 +206,6 @@ export function createViteAdapter(
 
     // fallow-ignore-next-line complexity
     listProjects() {
-      if (!existsSync(dataDir)) return [];
       const sessionsDir = resolve(dataDir, "../sessions");
       const sessionMap = new Map<string, { sessionId: string; title: string }>();
       if (existsSync(sessionsDir)) {
@@ -206,20 +223,21 @@ export function createViteAdapter(
           }
         }
       }
-      return readdirSync(dataDir, { withFileTypes: true })
+      const linked = existsSync(dataDir) ? readdirSync(dataDir, { withFileTypes: true }) : [];
+      const ids = linked.filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => d.name);
+      return [...new Set(previewed ? [previewed.id, ...ids] : ids)]
         .filter(
-          (d) =>
-            isServableProjectId(d.name) &&
-            (d.isDirectory() || d.isSymbolicLink()) &&
-            (existsSync(join(dataDir, d.name, "index.html")) ||
-              existsSync(join(dataDir, d.name, `${d.name}.html`))),
+          (id) =>
+            isServableProjectId(id) &&
+            (existsSync(join(folderOf(id), "index.html")) ||
+              existsSync(join(folderOf(id), `${id}.html`))),
         )
-        .map((d) => {
-          const session = sessionMap.get(d.name);
+        .map((id) => {
+          const session = sessionMap.get(id);
           return {
-            id: d.name,
-            dir: join(dataDir, d.name),
-            title: session?.title ?? d.name,
+            id,
+            dir: folderOf(id),
+            title: session?.title ?? id,
             sessionId: session?.sessionId,
           } satisfies ResolvedProject;
         })
@@ -229,14 +247,17 @@ export function createViteAdapter(
     // Studio's undo runs on the project's history: opened once per project; a failed open stays off unless the folder
     // changed while it opened.
     history(project: ResolvedProject) {
-      return histories.get(project.dir);
+      return historyOf(project.dir).get();
+    },
+    historyState(project: ResolvedProject) {
+      return historyOf(project.dir).state();
     },
 
     // fallow-ignore-next-line complexity
     resolveProject(id: string) {
       if (!isServableProjectId(id)) return null;
-      let projectDir = resolve(dataDir, id);
-      if (!isPathWithin(dataDir, projectDir)) return null;
+      if (!isPathWithin(dataDir, resolve(dataDir, id))) return null;
+      let projectDir = folderOf(id);
       if (!existsSync(projectDir)) {
         const sessionsDir = resolve(dataDir, "../sessions");
         const sessionFile = resolve(sessionsDir, `${id}.json`);
@@ -245,8 +266,8 @@ export function createViteAdapter(
           try {
             const session = JSON.parse(readFileSync(sessionFile, "utf-8"));
             if (typeof session.projectId === "string" && isServableProjectId(session.projectId)) {
-              projectDir = resolve(dataDir, session.projectId);
-              if (!isPathWithin(dataDir, projectDir)) return null;
+              if (!isPathWithin(dataDir, resolve(dataDir, session.projectId))) return null;
+              projectDir = folderOf(session.projectId);
               if (existsSync(projectDir)) {
                 const project = {
                   id: session.projectId,

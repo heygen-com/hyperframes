@@ -7,6 +7,7 @@ import {
   typeAfterFonts,
 } from "../compiler/scriptRuns";
 import { postRuntimeMessage } from "./bridge";
+import { isWebKit } from "./mediaClock";
 import { applyTextBindings } from "./applyVariableBindings";
 
 /** Past the 3 s a font-display:block face holds text back, far under the engine's 45 s player-ready wait. */
@@ -48,8 +49,46 @@ function reportNoLayout(): void {
   });
 }
 
+const settled = (target: EventTarget): Promise<unknown> =>
+  new Promise((resolve) => {
+    for (const type of ["load", "error"]) target.addEventListener(type, resolve, { once: true });
+  });
+
+const IMPORT_RULE = 3;
+
+/** Whether a sheet and all it imports are there. Throws for one of another origin, which a page may not read. */
+const isWhole = (sheet: CSSStyleSheet | null): boolean =>
+  sheet !== null &&
+  Array.from(sheet.cssRules).every(
+    (rule) => rule.type !== IMPORT_RULE || isWhole((rule as CSSImportRule).styleSheet),
+  );
+
+async function sheetsArrive(): Promise<void> {
+  const owners = document.querySelectorAll<HTMLLinkElement | HTMLStyleElement>(
+    'style, link[rel~="stylesheet"][href]',
+  );
+  const isThere = (owner: HTMLLinkElement | HTMLStyleElement) =>
+    owner.disabled || (owner.tagName === "STYLE" && !owner.sheet) || isWhole(owner.sheet);
+  await Promise.all(Array.from(owners, (owner) => isThere(owner) || settled(owner)));
+}
+
+/** WebKit says ready only after the load event, which a video holds back. Rejects where only its word will do. */
+async function facesSettled(fonts: FontFaceSet, scripts: readonly string[]): Promise<void> {
+  if (scripts.some((text) => /\bfonts\b[^]*\bready\b/.test(text)))
+    throw new Error("a script waits for fonts.ready");
+  const seen = new Set<FontFace>();
+  let faces = Array.from(fonts);
+  await sheetsArrive();
+  do {
+    for (const face of faces) seen.add(face);
+    await Promise.allSettled(faces.map((face) => face.load()));
+    void document.body?.offsetHeight;
+    faces = Array.from(fonts).filter((face) => !seen.has(face) && face.status !== "unloaded");
+  } while (faces.length > 0);
+}
+
 /** Resolves once the page has layout and its web fonts are ready, or each timeout passes, reporting what it waited for. */
-export async function waitForFonts(): Promise<void> {
+export async function waitForFonts(scripts: readonly string[]): Promise<void> {
   const layout = waitForLayout();
   if (layout) await layout;
   const fonts = document.fonts;
@@ -60,8 +99,17 @@ export async function waitForFonts(): Promise<void> {
     if (face.status === "unloaded") void face.load().catch(() => {});
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const browserSays = fonts.ready.then(() => false);
   const timedOut = await Promise.race([
-    fonts.ready.then(() => false),
+    browserSays,
+    ...(isWebKit()
+      ? [
+          facesSettled(fonts, scripts).then(
+            () => false,
+            () => browserSays,
+          ),
+        ]
+      : []),
     new Promise<boolean>(
       (resolve) => (timer = wallSetTimeout(resolve, FONT_WAIT_TIMEOUT_MS, true)),
     ),
@@ -200,7 +248,7 @@ export async function runScriptsAfterFonts(
   afterRun?: () => void,
 ): Promise<void> {
   const waiting = scripts.map(served);
-  await waitForFonts();
+  await waitForFonts(waiting.map(({ text }) => text));
   applyTextBindings(document);
   const held: HeldListener[] = [];
   const release = [document, window].map((target) => holdPassedLoadEvents(target, held));

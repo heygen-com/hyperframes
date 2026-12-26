@@ -12,6 +12,7 @@ import {
 import { createFileAtomically } from "@hyperframes/core/atomic-file";
 import { readHolder, type Holder } from "./projectLock.js";
 import { liveOtherOwners, removeIfPresent, sameProcess } from "./renderLockOwners.js";
+import { pathArg } from "./shellArg.js";
 
 export interface RenderLockHolder extends Holder {
   project: string;
@@ -58,7 +59,7 @@ export class RenderLockFolderRefused extends Error {
       shared
         ? `${dir} is not a folder that this account or root owns with the sticky bit set, so another ` +
             "account could delete or replace render lock records in it. Point HYPERFRAMES_RENDER_LOCK_DIR " +
-            `at a folder that does not exist yet, or have its owner run: chmod 1777 ${dir}`
+            `at a folder that does not exist yet, or have its owner run: chmod 1777 ${pathArg(dir) ?? "<that folder>"}`
         : `${dir} is not a folder this account owns, so another account could delete or replace render ` +
             "lock records in it. Remove it, or point HYPERFRAMES_RENDER_LOCK_DIR at a folder for lock records.",
     );

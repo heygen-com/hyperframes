@@ -30,6 +30,8 @@ import {
   assertMotionPathNumbers,
   STUDIO_HOLD_MARKER,
   isStudioHoldSet,
+  isPlainWaypointNode,
+  UNREADABLE_MOTION_PATH,
 } from "./gsapSerialize";
 
 export { isStudioHoldSet };
@@ -948,7 +950,7 @@ interface MotionPathParseResult {
 function parseMotionPathNode(
   node: AstNode | undefined,
   scope: ScopeBindings,
-): MotionPathParseResult | undefined {
+): MotionPathParseResult | typeof UNREADABLE_MOTION_PATH | undefined {
   if (!node) return undefined;
 
   let pathNode: AstNode | undefined;
@@ -981,11 +983,10 @@ function parseMotionPathNode(
   const elements = pathNode.elements ?? [];
   const coords: Array<{ x: number; y: number }> = [];
   for (const elem of elements) {
-    if (!elem || elem.type !== "ObjectExpression") continue;
+    if (!isPlainWaypointNode(elem)) return UNREADABLE_MOTION_PATH;
     const rec = objectExpressionToRecord(elem, scope);
-    const x = typeof rec.x === "number" ? rec.x : undefined;
-    const y = typeof rec.y === "number" ? rec.y : undefined;
-    if (x !== undefined && y !== undefined) coords.push({ x, y });
+    if (typeof rec.x !== "number" || typeof rec.y !== "number") return UNREADABLE_MOTION_PATH;
+    coords.push({ x: rec.x, y: rec.y });
   }
 
   if (coords.length < 2) return undefined;
@@ -1044,7 +1045,9 @@ function tweenCallToAnimation(
 
     if (key === "motionPath") {
       const mpNode = findPropertyNode(call.varsArg, "motionPath");
-      motionPathResult = parseMotionPathNode(mpNode, scope);
+      const parsedPath = parseMotionPathNode(mpNode, scope);
+      if (parsedPath === UNREADABLE_MOTION_PATH) hasUnresolvedKeyframes = true;
+      else motionPathResult = parsedPath;
       continue;
     }
 
@@ -2953,7 +2956,7 @@ export function setArcPathInScript(
   config: ArcPathConfig,
 ): string {
   const loc = locateAnimation(script, animationId);
-  if (!loc) return script;
+  if (!loc || loc.target.animation.hasUnresolvedKeyframes) return script;
 
   const varsArg = loc.target.call.varsArg;
   const anim = loc.target.animation;
@@ -3399,6 +3402,15 @@ export function splitIntoPropertyGroups(
   return { script: result, ids: newIds };
 }
 
+/** Unroll replaces the whole loop, so only a loop whose body is this call alone is safe. */
+function holdsOnlyCall(body: AstNode | undefined, call: AstNode): boolean {
+  if (body === call) return true;
+  if (body?.type === "ExpressionStatement") return body.expression === call;
+  return (
+    body?.type === "BlockStatement" && body.body.length === 1 && holdsOnlyCall(body.body[0], call)
+  );
+}
+
 /**
  * Replace a dynamic loop that generates multiple tween calls with individual
  * static `tl.to()` calls — one per element. Finds the loop containing the
@@ -3470,7 +3482,14 @@ export function unrollDynamicAnimations(
 
   const replacement = calls.join("\n  ");
 
+  const call = loc.target.call.node;
+  if (call.callee?.object?.type === "CallExpression") return script;
   if (loopNode) {
+    const loopBody =
+      loopNode.type === "ExpressionStatement"
+        ? loopNode.expression.arguments?.[0]?.body
+        : loopNode.body;
+    if (!holdsOnlyCall(loopBody, call)) return script;
     // Replace the entire loop with the unrolled calls
     const start = loopNode.start ?? loopNode.range?.[0];
     const end = loopNode.end ?? loopNode.range?.[1];
