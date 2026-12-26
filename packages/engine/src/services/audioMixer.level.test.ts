@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
-import { MIXED_AUDIO_FILENAME, processCompositionAudio } from "./audioMixer.js";
+import { MIXED_AUDIO_FILENAME, parseAudioElements, processCompositionAudio } from "./audioMixer.js";
 
 const HAS_FFMPEG = spawnSync(getFfmpegBinary(), ["-version"], { encoding: "utf-8" }).status === 0;
 const tempDirs: string[] = [];
@@ -112,6 +112,58 @@ describe.skipIf(!HAS_FFMPEG)(
 
       expect(result.success).toBe(true);
       expect(meanVolumeDb(outputPath) - meanVolumeDb(sourcePath)).toBeGreaterThan(-0.3);
+    });
+
+    it("keeps late transport stream audio aligned across source trims", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-late-"));
+      tempDirs.push(dir);
+      const setup = spawnSync(getFfmpegBinary(), [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=640x360:r=30:d=12",
+        "-itsoffset",
+        "8",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=d=4",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "2",
+        "-preset",
+        "ultrafast",
+        "-b:v",
+        "6M",
+        "-c:a",
+        "aac",
+        join(dir, "late.ts"),
+      ]);
+      expect(setup.status, setup.stderr.toString()).toBe(0);
+      for (const [mediaStart, end] of [
+        [0, 12],
+        [4, 8],
+        [9, 3],
+        [0, 4],
+      ] as const) {
+        const work = mkdtempSync(join(dir, "mix-"));
+        const output = join(dir, `trim-${mediaStart}-${end}.m4a`);
+        const result = await processCompositionAudio(
+          parseAudioElements(
+            `<video id="clip" src="late.ts" data-start="0" data-duration="${end}" data-media-start="${mediaStart}" data-has-audio="true"></video>`,
+          ),
+          dir,
+          work,
+          output,
+          end,
+        );
+        expect(result.success, result.error).toBe(true);
+        if (mediaStart + end < 8) expect(meanVolumeDb(output)).toBeLessThan(-80);
+        else expect(firstAudibleSeconds(output)).toBeCloseTo(Math.max(0, 8 - mediaStart), 1);
+      }
     });
 
     it("places a delayed track on its authored start, not one AAC frame later", async () => {

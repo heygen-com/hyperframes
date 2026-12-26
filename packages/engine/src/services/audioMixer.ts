@@ -807,8 +807,10 @@ async function extractAudioSegment(
     !audioSidecarUrl &&
     metadata?.audioCodec === "opus" &&
     ffmpegStart < LONGEST_OPUS_PACKET_SECONDS;
+  const unknownAudioStart = metadata?.sampleRate === 0;
   const inputSeek =
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) &&
+    !unknownAudioStart &&
     !metadata?.misstatedByteRate &&
     !seekDropsFirstWebmOpusPacket;
   if (
