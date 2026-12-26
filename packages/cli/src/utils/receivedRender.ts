@@ -10,7 +10,7 @@ import {
 import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
 import { isOwnProject } from "./ownProjects.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 import {
   htmlReferences,
   cssReferences,
@@ -284,8 +284,8 @@ interface Refusal {
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
 
 function renderWithOutsideFiles(projectDir: string, entryFile: string | undefined): string {
-  const folder = shellArg(projectDir);
-  const page = entryFile === undefined ? "" : shellArg(`./${entryFile}`);
+  const folder = pathArg(projectDir);
+  const page = entryFile === undefined ? "" : pathArg(`./${entryFile}`);
   if (folder === null || page === null)
     return "hyperframes render with --include-outside-files (and --composition for a page other than index.html) from the project folder";
   return `hyperframes render ${folder}${page && ` --composition ${page}`} --include-outside-files`;
@@ -293,7 +293,7 @@ function renderWithOutsideFiles(projectDir: string, entryFile: string | undefine
 
 function notOwnProject(projectDir: string, entryFile: string | undefined): Refusal {
   const reason =
-    "This project has no received-files record and is not one you made on this machine, " +
+    "This project is not one you made on this machine, " +
     `${READS_NOTHING_OUTSIDE} If you trust it, run ${renderWithOutsideFiles(projectDir, entryFile)} once to add it to your own projects.`;
   return { reason, alwaysWarn: false };
 }
@@ -405,7 +405,7 @@ export interface OutsideAssetsRule {
   ownProjectsOnly?: boolean;
 }
 
-/** False when a received-files record of the project, an ancestor or a folder under the project cannot be read or found, lists a received file that is not positively media, a font or an image by extension and leading bytes, a project file reaches a received file under another kind of name, or `rule.ownProjectsOnly` holds and a project with no record is not on the own-projects list; `warn` then says why and names the references outside the project it refuses. */
+/** Whether a render may read outside the project. A record comes with the folder, so it can refuse but never allow. */
 export function outsideAssetsAllowed(
   projectDir: string,
   entryFile: string | undefined,
@@ -428,7 +428,8 @@ function* outsideAssetsRefusal(
   entryFile?: string,
 ): Steps<Refusal | null> {
   const record = yield* receivedRecordStatusSteps(absProjectDir);
-  if (record !== null) return yield* receivedRefusal(absProjectDir, record);
+  const refusal = record === null ? null : yield* receivedRefusal(absProjectDir, record);
+  if (refusal !== null) return refusal;
   return ownProjectsOnly && !isOwnProject(absProjectDir)
     ? notOwnProject(absProjectDir, entryFile)
     : null;

@@ -5,6 +5,9 @@
  * Turn and scale only soften; capture draws those truthfully, so it stays the first choice.
  */
 
+import type { Mover } from "./mover";
+import { isSvgGraphicsElement } from "../domRealm";
+import { svgInkMetrics } from "./ink";
 import { swallow } from "../diagnostics";
 import { scanMovers, whileCallbacksMuted } from "./discover";
 import { compositionFingerprint, coverageSampler } from "./fingerprint";
@@ -50,7 +53,7 @@ function node<K extends keyof SVGElementTagNameMap>(
 }
 
 /** Offset copies (a power of two), averaged in pairs so 8-bit filter buffers do not band, then softened. */
-function buildLayer(defs: Element, id: string, el: HTMLElement, copies: number): Layer {
+function buildLayer(defs: Element, id: string, el: Mover, copies: number): Layer {
   const filter = node(defs, "filter", {
     id,
     "color-interpolation-filters": "sRGB",
@@ -110,7 +113,7 @@ const CONTAINING_BLOCK_PROPERTIES = [
   "perspective",
 ] as const;
 
-function makesContainingBlock(el: HTMLElement): boolean {
+function makesContainingBlock(el: Mover): boolean {
   const style = getComputedStyle(el);
   return (
     CONTAINING_BLOCK_PROPERTIES.some((p) => (style[p] || "none") !== "none") ||
@@ -119,7 +122,7 @@ function makesContainingBlock(el: HTMLElement): boolean {
   );
 }
 
-const strip = (el: HTMLElement): string => el.style.filter.replace(OWN, "").trim();
+const strip = (el: Mover): string => el.style.filter.replace(OWN, "").trim();
 
 export function createFilterTier(
   host: CaptureMotionBlurHost,
@@ -136,9 +139,9 @@ export function createFilterTier(
   const measure = host.measure ?? host.seek;
   const readSeek = (t: number): void => measure(t, !readEvents);
   let defs: SVGSVGElement | null = null;
-  let movers: HTMLElement[] = [];
-  let fixedHolders = new Set<HTMLElement>();
-  let pads = new Map<HTMLElement, number>();
+  let movers: Mover[] = [];
+  let fixedHolders = new Set<Mover>();
+  let pads = new Map<Mover, number>();
   let reader: ReturnType<typeof createPoseReader> | null = null;
   let scanned: unknown;
   let scanMs = 0;
@@ -146,8 +149,8 @@ export function createFilterTier(
   let totalMs = 0;
   let rendering = false;
   let suspended = false;
-  const layers = new Map<HTMLElement, Layer>();
-  const styled = new Set<HTMLElement>();
+  const layers = new Map<Mover, Layer>();
+  const styled = new Set<Mover>();
 
   function applyDiscovery(next: HandedOffScan): void {
     scanned = next.timeline;
@@ -187,7 +190,7 @@ export function createFilterTier(
     });
   }
 
-  function drop(el: HTMLElement): void {
+  function drop(el: Mover): void {
     const rest = strip(el);
     if (rest) el.style.filter = rest;
     else el.style.removeProperty("filter");
@@ -198,7 +201,7 @@ export function createFilterTier(
     for (const el of [...styled]) drop(el);
   }
 
-  function layerOf(el: HTMLElement, copies: number): Layer {
+  function layerOf(el: Mover, copies: number): Layer {
     const kept = layers.get(el);
     if (kept?.offsets.length === copies) return kept;
     kept?.filter.remove();
@@ -218,7 +221,7 @@ export function createFilterTier(
     return layer;
   }
 
-  function show(el: HTMLElement, plan: FilterPlan): void {
+  function show(el: Mover, plan: FilterPlan): void {
     const layer = layerOf(el, plan.offsets.length);
     aim(layer, plan);
     const base = strip(el) || layer.css;
@@ -227,7 +230,7 @@ export function createFilterTier(
   }
 
   /** What each mover needs this frame; none for one that is still. */
-  function plansAt(t: number, engineMode: boolean): Array<[HTMLElement, FilterPlan]> {
+  function plansAt(t: number, engineMode: boolean): Array<[Mover, FilterPlan]> {
     if (!reader || host.timeline() !== scanned) discover(t);
     if (!reader) return [];
     const poseReader = reader;
@@ -246,11 +249,14 @@ export function createFilterTier(
         frameH: height,
       }),
     );
-    const plans: Array<[HTMLElement, FilterPlan]> = [];
+    const plans: Array<[Mover, FilterPlan]> = [];
     read.els.forEach((el, i) => {
       const frame = read.frames[i];
       if (fixedHolders.has(el) && !makesContainingBlock(el)) return;
-      const plan = frame && planFilter(frame, pads.get(el) ?? 0, width);
+      if (!frame) return;
+      const pad = pads.get(el) ?? 0;
+      const ink = isSvgGraphicsElement(el) ? svgInkMetrics(pad, frame.now) : pad;
+      const plan = planFilter(frame, ink, width);
       if (plan) plans.push([el, plan]);
     });
     return plans;

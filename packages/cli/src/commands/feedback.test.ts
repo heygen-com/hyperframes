@@ -12,6 +12,7 @@ const trackRenderFeedback = vi.hoisted(() => vi.fn());
 const trackFeedbackComment = vi.hoisted(() => vi.fn());
 const trackCatalogSearchMiss = vi.hoisted(() => vi.fn());
 vi.mock("../telemetry/events.js", () => ({
+  trackCommandFailure: vi.fn(),
   trackCatalogSearchMiss,
   trackFeedbackComment,
   trackRenderFeedback,
@@ -51,6 +52,68 @@ it("reports a catalog gap by the move wanted, never the query that was searched"
   );
   expect(JSON.stringify(mocks.submitCatalogSearchMiss.mock.lastCall)).not.toContain(query);
   expect(JSON.stringify(trackCatalogSearchMiss.mock.calls)).not.toContain(query);
+});
+
+async function runFeedback(rawArgs: string[]): Promise<void> {
+  const { runCommand } = await import("citty");
+  const { trackCommandFailures } = await import("../utils/command-failure-tracking.js");
+  const { default: feedback } = await import("./feedback.js");
+  await runCommand(await trackCommandFailures(async () => feedback)(), { rawArgs });
+}
+
+it("accepts the search-miss line older skills print, and sends only the move wanted", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  // `npx hyperframes feedback --search-miss "<query>" --wanted "<the move you needed>" --tier <tier>`
+  const query = "make a number count up";
+  await runFeedback(["--search-miss", query, "--wanted", "a counter", "--tier", "on-device"]);
+  expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wanted: "a counter", tier: "on-device" }),
+  );
+  expect(JSON.stringify(mocks.submitCatalogSearchMiss.mock.lastCall)).not.toContain(query);
+  expect(JSON.stringify(trackCatalogSearchMiss.mock.lastCall)).not.toContain(query);
+
+  await runFeedback(["--search-miss", "--wanted", "a typewriter", "--tier", "words"]);
+  expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wanted: "a typewriter", tier: "words" }),
+  );
+
+  await runFeedback(["--search-miss", "count", "up", "--wanted", "a tally", "--tier", "words"]);
+  expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wanted: "a tally", tier: "words" }),
+  );
+  expect(JSON.stringify(mocks.submitCatalogSearchMiss.mock.lastCall)).not.toContain("count");
+});
+
+it("refuses words left over from an unquoted --wanted rather than sending a cut-off move", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.submitCatalogSearchMiss.mockClear();
+  await expect(
+    runFeedback(["--search-miss", "--wanted", "fade", "in", "--tier", "words"]),
+  ).rejects.toBeInstanceOf(CliUsageError);
+  await expect(
+    runFeedback(["--search-miss", "q", "--wanted", "a", "counter"]),
+  ).rejects.toBeInstanceOf(CliUsageError);
+  expect(mocks.submitCatalogSearchMiss).not.toHaveBeenCalled();
+  expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain(
+    "quote all the words of --wanted",
+  );
+});
+
+it("sends the older line with an empty query", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  await runFeedback(["--search-miss", "", "--wanted", "a wipe", "--tier", "words"]);
+  expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wanted: "a wipe", tier: "words" }),
+  );
+});
+
+it("refuses a loose word when it is not a search miss", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.submitFeedback.mockClear();
+  await expect(runFeedback(["--rating", "8", "great", "tool"])).rejects.toBeInstanceOf(
+    CliUsageError,
+  );
+  expect(mocks.submitFeedback).not.toHaveBeenCalled();
 });
 
 it("tells person feedback from agent feedback, with the email only an app's env can attach", async () => {

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/parsers",
-  "version": "0.10.49",
+  "version": "0.10.75",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -401,7 +401,7 @@
     "acorn-walk": "^8.3.5",
     "entities": "^7.0.1",
     "htmlparser2": "^10.1.0",
-    "linkedom": "^0.18.12",
+    "linkedom": "0.18.12",
     "magic-string": "^0.30.21",
     "postcss": "^8.5.8",
     "recast": "^0.23.11"

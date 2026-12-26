@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   concatVideoFiles,
@@ -8,6 +8,7 @@ import {
   type StreamingEncoder,
   type StreamingEncoderResult,
 } from "@hyperframes/engine";
+import { removeIntermediate } from "../cleanup.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
@@ -142,7 +143,7 @@ export function createParallelSegmentEncoderPool(args: {
   };
 
   const cleanupDir = () => {
-    rmSync(args.segmentDir, { recursive: true, force: true });
+    removeIntermediate(args.segmentDir);
   };
 
   const abortAll = async (): Promise<void> => {

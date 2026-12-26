@@ -4562,6 +4562,20 @@ describe("gsap_group_selector_keyframes", () => {
     expect(finding?.message).toContain("shared keyframes");
   });
 
+  it("warns about a group tween inside another tween's callback", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#p", { x: 1, onStart() { tl.to("#a, #b", { keyframes: [{ x: 1 }, { x: 2 }] }); } }, 0);
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_group_selector_keyframes");
+    expect(finding?.message).toContain('"#a, #b"');
+  });
+
   it("does not warn when a tween uses a single selector with keyframes", async () => {
     const html = `
 <html><body>

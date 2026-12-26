@@ -15,7 +15,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "citty";
 
-const prompts = vi.hoisted(() => ({ errors: [] as string[] }));
+const prompts = vi.hoisted(() => ({ errors: [] as string[], asked: [] as string[] }));
+// Paths whose file id is set past 2^53, where a JS number can no longer tell neighbouring ids apart.
+const bigIds = vi.hoisted(() => new Map<string, bigint>());
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((path: string, options?: { bigint?: boolean }) => {
+    const stats = fs.statSync(path, options as never) as { ino: number | bigint };
+    const id = bigIds.get(String(path));
+    if (stats && id !== undefined) stats.ino = options?.bigint ? id : Number(id);
+    return stats;
+  }) as typeof fs.statSync;
+  return { ...fs, statSync, default: { ...fs, statSync } };
+});
 
 // A person at a terminal who answers yes to "already exists and is not empty. Overwrite?".
 vi.mock("../utils/attendedTerminal.js", async (importOriginal) => ({
@@ -27,7 +39,10 @@ vi.mock("@clack/prompts", () => ({
   cancel: () => undefined,
   note: () => undefined,
   isCancel: () => false,
-  confirm: async ({ message }: { message: string }) => message.includes("Overwrite?"),
+  confirm: async ({ message }: { message: string }) => {
+    prompts.asked.push(message);
+    return message.includes("Overwrite?");
+  },
   select: async () => "blank",
   spinner: () => ({ start: () => undefined, stop: () => undefined, message: () => undefined }),
   log: {
@@ -62,6 +77,7 @@ describe("init into a folder that already holds links", () => {
     mkdirSync(project);
     mkdirSync(outside);
     prompts.errors = [];
+    prompts.asked = [];
     vi.stubEnv("HYPERFRAMES_SKIP_SKILLS", "1");
     stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
     Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
@@ -124,6 +140,34 @@ describe("init into a folder that already holds links", () => {
       expect(readFileSync(audio, "utf-8")).toBe("the audio");
     },
   );
+
+  it("copies the audio over a different file whose 64-bit file id rounds to the same number", async () => {
+    const audio = join(dir, "track.mp3");
+    writeFileSync(audio, "the audio");
+    writeFileSync(join(project, "track.mp3"), KEPT);
+    bigIds.set(audio, 2n ** 53n);
+    bigIds.set(join(project, "track.mp3"), 2n ** 53n + 1n);
+    try {
+      await runInit(["--audio", audio]);
+    } finally {
+      bigIds.clear();
+    }
+    expect(readFileSync(join(project, "track.mp3"), "utf-8")).toBe("the audio");
+  });
+
+  it("starts a project in a folder that holds only its audio, on a disk that reports file id 0", async () => {
+    const audio = join(project, "track.mp3");
+    writeFileSync(audio, "the audio");
+    bigIds.set(audio, 0n);
+    try {
+      await runInit(["--audio", audio]);
+    } finally {
+      bigIds.clear();
+    }
+    expect(prompts.asked.filter((message) => message.includes("Overwrite?"))).toEqual([]);
+    expect(readFileSync(audio, "utf-8")).toBe("the audio");
+    expect(readFileSync(join(project, "index.html"), "utf-8")).toContain("<html");
+  });
 
   it.skipIf(noSymlinks)(
     "refuses a template folder whose name here is a link to another folder",

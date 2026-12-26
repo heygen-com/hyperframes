@@ -143,7 +143,7 @@ async function runOne(spec, browser, decoder, port) {
       spec,
       dir,
       files,
-      url: `http://127.0.0.1:${served.port}/#project/case`,
+      url: `http://127.0.0.1:${served.port}/${served.key ? `?hf_key=${served.key}` : ""}#project/case`,
       evidence,
       shots: opt.rerun || opt.shots,
       cpu: Number(opt.cpu),

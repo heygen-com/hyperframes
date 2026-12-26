@@ -90,7 +90,8 @@ interface UseAppHotkeysParams {
   readOptionalProjectFile: (path: string) => Promise<string>;
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: UseEditHistoryActionsOptions["showToast"];
+  replaceToast?: UseEditHistoryActionsOptions["replaceToast"];
   dismissToastsSaying?: UseEditHistoryActionsOptions["dismissToastsSaying"];
   syncHistoryPreviewAfterApply: UseEditHistoryActionsOptions["syncHistoryPreviewAfterApply"];
   showHistoryRestoreNow?: UseEditHistoryActionsOptions["showHistoryRestoreNow"];
@@ -134,6 +135,7 @@ export function useAppHotkeys({
   readProjectFile,
   writeProjectFile,
   showToast,
+  replaceToast,
   dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
@@ -157,11 +159,13 @@ export function useAppHotkeys({
   // ── Undo / Redo ──
 
   const fileHistory = useEditHistoryActions({
+    projectId,
     editHistory,
     readOptionalProjectFile,
     readProjectFile,
     writeProjectFile,
     showToast,
+    replaceToast,
     dismissToastsSaying,
     syncHistoryPreviewAfterApply,
     showHistoryRestoreNow,
@@ -184,6 +188,7 @@ export function useAppHotkeys({
         const restored = direction === "undo" ? captionState.undo() : captionState.redo();
         if (restored) {
           applyCaptionModelToIframe(restored);
+          fileHistory.stepped();
           showToast(`${direction === "undo" ? "Undid" : "Redid"} caption edit`, "info");
           return;
         }
@@ -191,7 +196,8 @@ export function useAppHotkeys({
       }
 
       // Beat edits interleave with file history by timestamp; handle them first.
-      if (tryApplyBeatHistory(direction, editHistory.state, showToast)) return;
+      if (tryApplyBeatHistory(direction, editHistory.state, showToast))
+        return fileHistory.stepped();
 
       await fileHistory[direction]();
     },

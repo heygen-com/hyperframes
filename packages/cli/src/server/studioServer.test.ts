@@ -257,7 +257,6 @@ describe("createStudioServer project history (D-491)", () => {
     },
   );
 
-  // A preview an agent starts inside a host app's run can outlive it; holding the lock, it refused every later run.
   it("never opens the history inside a host app's run, which owns it", async () => {
     const opens: unknown[] = [];
     historyState.open = async (options) => {
@@ -271,6 +270,7 @@ describe("createStudioServer project history (D-491)", () => {
       const historyUrl = `/api/projects/${encodeURIComponent(basename(projectDir))}/history`;
       expect((await server.app.request(historyUrl)).status).toBe(404);
       writeFileSync(join(projectDir, "index.html"), "changed");
+      mockWatcher.emit("change", "change", "index.html");
       await new Promise((settle) => setTimeout(settle, 500));
       expect(opens).toEqual([]);
       await server.shutdown();

@@ -14,6 +14,12 @@ const BASE_HTML = `
 </div>
 `.trim();
 
+const DRAWN = BASE_HTML.replace(
+  "<p ",
+  `<svg><g data-hf-id="hf-in"><path/></g><title data-hf-id="hf-titled">t</title>
+<foreignObject><div data-hf-id="hf-html"><svg><g data-hf-id="hf-deep"><path/></g></svg></div></foreignObject></svg><p `,
+);
+
 class TestPreviewAdapter implements PreviewAdapter {
   private selectionHandlers: Array<(ids: string[]) => void> = [];
 
@@ -295,6 +301,53 @@ describe("override-set replay on open", () => {
     expect(saved).toContain("x --&gt; &lt;i&gt;y&lt;/i&gt;</text>");
     expect(saved).toContain(".a > .b{}</style>");
     expect((await openComposition(saved)).serialize()).toBe(saved);
+  });
+
+  // linkedom ends a style at its first "</style>", a browser reads on to the end of the section.
+  const UNLIKE = `<style><![CDATA[.a{font-family:"</style><img src=x>"}]]></style>`;
+  it.each([
+    ["a drawing in the stage", "hf-stage", `<svg viewBox="0 0 9 9">${UNLIKE}<path/></svg>`],
+    ["a group in a drawing", "hf-in", `<g>${UNLIKE}</g>`],
+    ["a group after a stray </svg>", "hf-in", `</svg><g>${UNLIKE}</g>`],
+    ["a group after a stray </svg>, two drawings deep", "hf-deep", `</svg><g>${UNLIKE}</g>`],
+    ["an element in a drawing's title", "hf-titled", "<tspan>x</tspan>"],
+  ])("refuses what a page with it would not open with: %s", async (_, parent, html) => {
+    const comp = await openComposition(DRAWN);
+    const before = comp.serialize();
+    expect(comp.can({ type: "addElement", parent, index: 0, html })).toMatchObject({
+      ok: false,
+      code: "E_INVALID_HTML",
+    });
+    expect(comp.addElement(parent, 0, html)).toBe("");
+    expect(comp.serialize()).toBe(before);
+  });
+
+  it.each([
+    ["a drawing in the stage", "hf-stage", "<svg><style><![CDATA[.a > .b{}]]></style></svg>"],
+    ["a group in a drawing", "hf-in", "<g><style>.a > .b{}</style></g>"],
+    ["a group two drawings deep", "hf-deep", "<g><style>.a > .b{}</style></g>"],
+    ["HTML in a foreignObject", "hf-html", "<div><style>/* a <b> */.a{}</style></div>"],
+  ])("adds what a page with it opens with: %s", async (_, parent, html) => {
+    const comp = await openComposition(DRAWN);
+    const id = comp.addElement(parent, 0, html);
+    expect(id).not.toBe("");
+    const opened = await openComposition(comp.serialize());
+    expect(opened.serialize()).toContain(`data-hf-id="${id}"`);
+  });
+
+  it("keeps identical clips in a template independently editable", async () => {
+    const clip = '<video src="a.mp4" data-start="0" data-duration="6"></video>';
+    const comp = await openComposition(
+      `<template><div data-hf-id="s" data-composition-id="s1">${clip}</div></template>`,
+    );
+    const first = comp.addElement("s", 1, clip);
+    const second = comp.addElement("s", 1, clip);
+    expect(first).not.toBe("");
+    expect(second).not.toBe(first);
+    comp.removeElement(second);
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getElement(first)?.id).toBe(first);
+    expect(reopened.getElement(second)).toBeFalsy();
   });
 
   // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.
@@ -992,4 +1045,56 @@ describe("variable declarations (Composition API)", () => {
       { id: "brand-title", type: "string", label: "Title", default: "Hi" },
     ]);
   });
+});
+
+it("stamps inserted template content before the next edit", async () => {
+  const comp = await openComposition(BASE_HTML);
+  comp.addElement(
+    "hf-stage",
+    0,
+    '<div><template><div data-composition-id="scene"><video src="a.mp4"></video></div></template></div>',
+  );
+  expect(comp.serialize()).toMatch(/<video[^>]*data-hf-id=/);
+});
+
+it("reserves pinned IDs across an entire fragment before minting", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const probe = await openComposition(BASE_HTML);
+  const pinned = probe.addElement("hf-stage", 0, '<video src="a.mp4"></video>');
+  comp.addElement(
+    "hf-stage",
+    0,
+    `<div><video src="a.mp4"></video><video data-hf-id="${pinned}" src="a.mp4"></video></div>`,
+  );
+  expect(comp.serialize().split(`data-hf-id="${pinned}"`)).toHaveLength(2);
+});
+
+it("enforces the script rule in inserted template content", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const html =
+    '<div><template><div data-composition-id="scene"><script></script></div></template></div>';
+  expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
+  expect(comp.addElement("hf-stage", 0, html)).toBe("");
+});
+
+it("leaves runtime clone sources unstamped", async () => {
+  const comp = await openComposition(BASE_HTML);
+  comp.addElement("hf-stage", 0, '<div><template><span class="dot">dot</span></template></div>');
+  expect(comp.serialize()).toContain('<span class="dot">dot</span>');
+});
+
+it("applies the same insertion rule to plain template content", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const html = "<div><template><script></script></template></div>";
+  expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
+  expect(comp.addElement("hf-stage", 0, html)).toBe("");
+});
+
+it("refuses a template root that cannot be addressed for undo", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const before = comp.serialize();
+  const html = '<template><div data-composition-id="scene"></div></template>';
+  expect(comp.addElement("hf-stage", 0, html)).toBe("");
+  expect(comp.serialize()).toBe(before);
+  expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
 });

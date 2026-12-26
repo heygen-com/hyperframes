@@ -1,5 +1,5 @@
 import type { CDPSession, Page, Protocol } from "puppeteer-core";
-import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core";
+import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core/page-progress";
 import { createStallClock } from "../utils/stallClock.js";
 
 function isPingTimeout(error: unknown): boolean {
@@ -7,7 +7,7 @@ function isPingTimeout(error: unknown): boolean {
   return /\btimed out\b/i.test(message);
 }
 
-/** A page whose own script never returns stalls every session the same way, so it is not retried. */
+/** A page whose own script never returns stalls every session the same way, so one busy alone is not retried. */
 export class PageScriptBusyError extends Error {
   constructor(
     forMs: number,

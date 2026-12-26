@@ -279,13 +279,13 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 ### `timeline_track_too_dense`
 
-**Warning.** This file has more than 3 timed elements, whatever tracks they sit on (audio, video, caption cues and sub-composition mounts are not counted), which makes the timeline harder to read, iterate on, and diff.
+**Info.** This file has more than 3 timed elements, whatever tracks they sit on (audio, video, caption cues and sub-composition mounts are not counted), which makes the timeline harder to read, iterate on, and diff.
 
 **Fix:** Split the elements into sub-compositions and mount them from the parent with `data-composition-src`.
 
 ## Document, CSS and scripts
 
-Sources: `packages/lint/src/rules/core.ts` and `packages/lint/src/rules/rootPaths.ts`.
+Sources: `packages/lint/src/rules/core.ts`, `packages/lint/src/rules/rootPaths.ts` and `packages/lint/src/rules/sandboxedReads.ts`.
 
 ### `import_map_invalid`
 
@@ -298,6 +298,12 @@ Sources: `packages/lint/src/rules/core.ts` and `packages/lint/src/rules/rootPath
 **Warning.** A literal root-relative path in `fetch()`, `new URL()`, or a linked stylesheet can resolve during render but miss the project subpath in Studio preview.
 
 **Fix:** Make the path relative to the file that resolves it. For example, use `data/words.json` from the project entry page or `../assets/bg.png` from `styles/main.css`.
+
+### `sandboxed_preview_read`
+
+**Warning.** A script reads `localStorage`, `sessionStorage`, `document.cookie`, or a property of the page around the film, such as `window.parent.document`. Studio's preview keeps the film apart from that page, so the read throws a `SecurityError` and stops the script. Render still works. A read inside `try` with a `catch` is not reported, nor is one in a function that is only called from inside such a `try`, nor one in a callback of a promise chain that ends in `.catch()`. Each kind of read is reported once per file, so check for others of the same kind.
+
+**Fix:** Keep the value in a JavaScript variable, because a film starts fresh each time it plays. For a setting or a value from outside, declare it in `data-composition-variables` and read it with `window.__hyperframes.getVariables()`. To send a message to the page around the film, use `window.parent.postMessage()`, which is allowed. If the film can do without the value, wrap the read in `try`/`catch` with a fallback.
 
 ### `host_missing_composition_id`
 
@@ -428,6 +434,12 @@ To fade or hide something yourself, animate it on the timeline, or toggle a clas
 **Error.** A tag is missing its closing `>` before the next `<`, so the following element is swallowed as bogus attribute text and never becomes a real node.
 
 **Fix:** Close the previous tag's `>` before opening the next element.
+
+### `extra_closing_tag`
+
+**Error** when an extra closing tag leaves a timed element outside the composition root, otherwise **Warning**. A `div`, `section`, `main`, `article`, `template`, `svg` or `g` closing tag has no opening tag. An extra closing tag usually means an element closes early, so what follows it loses the root's font, color and other inherited styles.
+
+**Fix:** Remove the extra closing tag, or restore the opening tag that was deleted.
 
 ### `visible_markup_comment`
 
@@ -663,9 +675,9 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `audio_attribute_unreadable`
 
-**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `points` or whose `target` is missing or unknown, or a node whose `type` is missing or unknown. The audio mix fails on it, locally and in the cloud. **Warning** where the file shows that the mix never reads it (a muted video, a hidden or zero-length clip): the render leaves the whole attribute out there, a speed curve on a video included.
 
-**Fix:** Write it as `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute.
+**Fix:** Correct what the message names and keep the form `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute. A lane's `target` is `volume`, `rate`, `fx.<node id>.<parameter>` or `fx.preset.<preset id>`; it is never the id of a clip.
 
 ### `audio_carve_ungrouped_sources`
 
@@ -834,7 +846,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `video_audio_double_source`
 
-**Error.** An `<audio>` element and a `<video>` element point at the same source at the same time; the unmuted video already carries the sound, so playback echoes.
+**Error.** An `<audio>` element and a `<video>` element point at the same source at the same time; the unmuted video already carries the sound, so playback echoes. An overlap of about 2 ms or less is treated as rounding and not reported.
 
 **Fix:** Let the video carry its own sound (recommended), or mute the video and keep the separate `<audio>` when picture and sound must be cut independently.
 
@@ -1065,7 +1077,7 @@ Source: the project lint pass in `packages/lint/src/project.ts`, `packages/lint/
 
 ### `duplicate_audio_track`
 
-**Warning.** Two audible clips overlap in time on the same `data-track-index`. Both play at once: the render mixes every audible clip whatever its track, and `data-track-index` only picks the Studio lane, so Studio draws the two over each other in that lane. An overlap like this is either an accidental duplicate or two sounds sharing one lane.
+**Warning.** Two audible clips overlap in time on the same `data-track-index`. Both play at once: the render mixes every audible clip whatever its track, and `data-track-index` only picks the Studio lane, so Studio draws the two over each other in that lane. An overlap like this is either an accidental duplicate or two sounds sharing one lane. An overlap of about 2 ms or less is treated as rounding and not reported.
 
 **Fix:** If both should sound (a whoosh into a hit), give one its own `data-track-index`; the mix does not change. If one is a leftover duplicate, remove it or move it so the windows do not overlap.
 

@@ -45,6 +45,7 @@ import {
   useInspectorState,
 } from "./hooks/useStudioContextValue";
 import type { DomEditSelection } from "./components/editor/domEditing";
+import { exportOnceSaved } from "./components/renders/exportOnceSaved";
 import { StudioHeader } from "./components/StudioHeader";
 import { useGestureCommit } from "./hooks/useGestureCommit";
 import { useGestureTrailOverlay } from "./hooks/useGestureTrailOverlay";
@@ -94,7 +95,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     timelineDuration,
     timelineElements,
   );
-  const { toasts, showToast, dismissToast, dismissToastsSaying } = useToast();
+  const { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying } = useToast();
   const panelLayout = usePanelLayout({
     rightCollapsed: initialUrlStateRef.current.rightCollapsed,
     rightPanelTab: initialUrlStateRef.current.rightPanelTab,
@@ -244,7 +245,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     handleTimelineElementsDelete: timelineEditing.handleTimelineElementsDelete,
     handleDomEditElementDelete: domEditDeleteBridge,
     previewIframeRef,
-    waitForPendingDomEditSaves: previewPersistence.waitForPendingDomEditSaves,
   });
   const appHotkeys = useAppHotkeys({
     projectId,
@@ -260,6 +260,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     readProjectFile: fileManager.readProjectFile,
     writeProjectFile: fileManager.writeProjectFile,
     showToast,
+    replaceToast,
     dismissToastsSaying,
     syncHistoryPreviewAfterApply: previewPersistence.syncHistoryPreviewAfterApply,
     showHistoryRestoreNow: previewPersistence.showHistoryRestoreNow,
@@ -403,9 +404,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
       domEditSession.domEditSelection,
       gestureState === "recording",
     );
-  // The dock has no separate "railed by window width" state (it shrinks
-  // panels, never auto-hides the group), so rightCollapsed is already the
-  // value that decides whether the panel is actually showing.
+  // The dock never auto-hides panels, so rightCollapsed alone decides whether the panel shows.
   const inspectorButtonActive = !panelLayout.rightCollapsed && inspectorPanelActive;
   useStudioUrlState({
     projectId,
@@ -461,10 +460,10 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     [toolbarSession, timelineEditing.handleTimelineElementSplit],
   );
   const handleExport = useCallback(() => {
-    void previewPersistence
-      .waitForPendingDomEditSaves()
-      .then(() => renderQueue.startRender(undefined));
-  }, [previewPersistence, renderQueue]);
+    void exportOnceSaved(previewPersistence.waitForPendingDomEditSaves, showToast, () =>
+      renderQueue.startRender(undefined),
+    );
+  }, [previewPersistence, renderQueue, showToast]);
   const clearConsoleErrors = useCallback(() => setConsoleErrors(null), [setConsoleErrors]);
   const panels = useStudioSidePanels(
     {

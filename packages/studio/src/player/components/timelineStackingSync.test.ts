@@ -387,3 +387,62 @@ describe("computeStackingPatches — moved down under a clip it cannot get below
     expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
   });
 });
+
+// fails without the fix: a scene moved up a row rose over the caption on the top row, which then vanished.
+describe("moved up, a clip on a row above that painted over it still does", () => {
+  it("a caption with no z rises over the scene moved up under it", () => {
+    const els = [
+      el("caption", 0, 0, 10, 0, false, 2),
+      el("midday", 1, 3, 5, 0, false, 0),
+      el("morning", 2, 0, 5, 0, false, 1),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 1, caption: 2 });
+  });
+
+  it("two captions on two rows both stay over it, in their own order", () => {
+    const els = [
+      el("top", 0, 0, 10, 0, false, 3),
+      el("sub", 1, 0, 10, 0, false, 2),
+      el("midday", 2, 3, 5, 0, false, 0),
+      el("morning", 3, 0, 5, 0, false, 1),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 1, sub: 2, top: 2 });
+  });
+
+  it("a logo with its own higher z is left as it is", () => {
+    const els = [
+      el("logo", 0, 0, 10, 9, false, 2),
+      el("midday", 1, 3, 5, 0, false, 0),
+      el("morning", 2, 0, 5, 0, false, 1),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 1 });
+  });
+
+  it("a caption the moved clip painted over before stays under it", () => {
+    const els = [
+      el("caption", 0, 0, 10, 3, false, 2),
+      el("midday", 1, 3, 5, 4, false, 0),
+      el("morning", 2, 0, 5, 5, false, 1),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 6 });
+  });
+
+  it("with two rows below it, the caption above still rises over it", () => {
+    const els = [
+      el("caption", 0, 0, 10, 0, false, 3),
+      el("midday", 1, 3, 5, 0, false, 0),
+      el("morning", 2, 0, 5, 0, false, 1),
+      el("noon", 3, 2, 5, 0, false, 2),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 1, caption: 2 });
+  });
+
+  it("a clip below that the moved clip now covers stays under it, though it painted over a clip that rose", () => {
+    const els = [
+      el("caption", 0, 0, 10, 0, false, 2),
+      el("midday", 1, 3, 5, 0, false, 0),
+      el("badge", 2, 3, 5, 1, false, 1),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 2, caption: 3 });
+  });
+});

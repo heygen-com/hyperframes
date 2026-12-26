@@ -61,7 +61,7 @@ hyperframes cloud render --resolution 4k
 
 The CLI aims to keep the project ZIP under 190 MiB. Above that target, it uploads the largest media files it can link to HeyGen assets first, up to eight at a time. It rewrites those references in the ZIP to public, unsigned URLs. Anyone with a URL can fetch the media. The CLI reuses cached uploads when possible.
 
-The ZIP can be up to 2 GiB. Files without a recognized reference stay in it because a script or variable may select them at runtime. If the ZIP is still too large, the CLI stops and lists the largest remaining files. Large ZIPs stream through a temporary file on disk.
+The ZIP can be up to 3 GiB, and the files in it up to 3,200,739,328 bytes unzipped. Files without a recognized reference stay in it because a script or variable may select them at runtime. If the ZIP or its files are still too large, the CLI stops and lists the largest remaining files. Large ZIPs stream through a temporary file on disk.
 
 Check the ZIP size and planned asset uploads before rendering.
 

@@ -1435,6 +1435,23 @@ describe("audio-aware project rules", () => {
       );
     });
 
+    it.each([
+      ["2.6334", "2.6333", 0],
+      ["0.3", "0.298", 0],
+      ["2.02", "2", 1],
+    ])(
+      "reads a clip ending at %s before one starting at %s as %i overlaps",
+      async (end, start, count) => {
+        const clip = (id: string, at: string, duration: string) =>
+          `<audio id="${id}" src="${id}.wav" data-start="${at}" data-duration="${duration}" data-track-index="6"></audio>`;
+        const codes = await codesFor(composition(clip("a", "0", end) + clip("b", start, "3.3")), [
+          "a.wav",
+          "b.wav",
+        ]);
+        expect(codes.filter((code) => code === "duplicate_audio_track")).toHaveLength(count);
+      },
+    );
+
     it("stays quiet when one of the overlapping videos is muted", async () => {
       const codes = await codesFor(
         composition(video('data-has-audio="true"', 0) + video("muted", 2)),
