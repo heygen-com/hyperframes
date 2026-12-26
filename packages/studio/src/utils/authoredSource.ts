@@ -10,6 +10,10 @@ import {
   PREVIEW_VIDEO_CANVAS_ATTR,
   STUDIO_PREVIEW_LAZY_ATTR,
 } from "@hyperframes/core/studio-preview-mark";
+import { querySelectorAllSafely } from "../components/editor/domEditingDom";
+import type { DomEditSelection } from "../components/editor/domEditingTypes";
+
+type SavedTarget = "hfId" | "id" | "selector" | "selectorIndex";
 
 // Stamped as the preview stamps the files it serves, so a live element's hf-id finds its source.
 export function parseSavedSource(html: string): Document {
@@ -81,6 +85,18 @@ export function savedTiming(html: string): SavedTiming {
 
 function findAuthoredElementById(doc: Document, live: Element): Element | null {
   return live.id ? findByAttribute(doc, "id", live.id) : null;
+}
+
+export function authoredElementAsSaved(
+  doc: Document,
+  { hfId, id, selector, selectorIndex }: Pick<DomEditSelection, SavedTarget>,
+): Element | null {
+  return (
+    (hfId && findByAttribute(doc, "data-hf-id", hfId)) ||
+    (id && findByAttribute(doc, "id", id)) ||
+    (selector && querySelectorAllSafely(doc, selector)[selectorIndex ?? 0]) ||
+    null
+  );
 }
 
 const PATH_ATTRS = ["src", "href"];
