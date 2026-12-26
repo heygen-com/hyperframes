@@ -56,7 +56,6 @@ export async function inspectHdrAutoPromotion(
     const path = mediaPath(src, project.dir);
     if (path === null || seen.has(path)) continue;
     seen.add(path);
-    // As in render, the profile and color metadata share one cached ffprobe result.
     if (
       unreadableVideos &&
       "hasAudio" in source &&
