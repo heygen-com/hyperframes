@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CaptureWarning } from "../types.js";
-import { cloneCaptureWarning } from "./captureWarning.js";
+import { cloneCaptureWarning, redactCaptureWarnings } from "./captureWarning.js";
 
 describe("cloneCaptureWarning", () => {
   it("deep-clones every mutable warning-detail array", () => {
@@ -55,4 +55,36 @@ it("isolates nested audio subprocess evidence in warning snapshots", () => {
   });
   expect(source.details?.audioFailures).toHaveLength(1);
   expect(source.details?.audioFailures?.[0]?.subprocess?.exitCode).toBe(7);
+});
+
+it("copies warnings for callers without URL queries and leaves the kept ones as found", () => {
+  const signed =
+    "https://cdn.example.com/media/a.png?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+  const source: CaptureWarning = {
+    code: "media_readiness_timeout",
+    message: `1 image did not load: ${signed}`,
+    details: {
+      mediaType: "image",
+      sources: [signed, "assets/local.png"],
+      timeoutMs: 45000,
+      retryable: true,
+      failureReasons: ["timeout"],
+    },
+  };
+
+  const [copy] = redactCaptureWarnings([source]);
+
+  expect(copy).toEqual({
+    code: "media_readiness_timeout",
+    message: "1 image did not load: https://cdn.example.com/media/a.png?…",
+    details: {
+      mediaType: "image",
+      sources: ["https://cdn.example.com/media/a.png?…", "assets/local.png"],
+      timeoutMs: 45000,
+      retryable: true,
+      failureReasons: ["timeout"],
+    },
+  });
+  expect(source.message).toBe(`1 image did not load: ${signed}`);
+  expect(source.details?.sources).toEqual([signed, "assets/local.png"]);
 });

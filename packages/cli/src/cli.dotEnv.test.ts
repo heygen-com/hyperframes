@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -87,3 +87,18 @@ it.each(
     expect(observed).toEqual([browser, undefined, key]);
   },
 );
+
+it("deletes usage data that waits to be sent when a command starts with it turned off", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-cli-unsent-"));
+  dirs.push(dir);
+  vi.stubEnv("HYPERFRAMES_CONFIG_DIR", dir);
+  vi.stubEnv("HYPERFRAMES_NO_TELEMETRY", "1");
+  mkdirSync(join(dir, "unsent-events"));
+  writeFileSync(join(dir, "unsent-events", `${Date.now()}-a.json`), "{}");
+  vi.doMock("./commands/capture.js", () => ({
+    default: { meta: { name: "capture" }, run: () => {} },
+  }));
+  process.argv = [process.execPath, "cli.js", "capture"];
+  await import("./cli.js");
+  await vi.waitFor(() => expect(existsSync(join(dir, "unsent-events"))).toBe(false));
+});

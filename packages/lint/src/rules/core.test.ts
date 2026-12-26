@@ -426,6 +426,33 @@ describe("core rules", () => {
     expect(result.findings.find((f) => f.code === "root_missing_dimensions")).toBeUndefined();
   });
 
+  const rootFindings = async (body: string) =>
+    (await lintHyperframeHtml(`<html><body>${body}</body></html>`)).findings
+      .filter(({ code }) => code.startsWith("root_missing_"))
+      .map(({ code, elementId }) => `${code} ${elementId}`);
+  const ROOT =
+    '<div id="root" data-composition-id="c1" data-width="1920" data-height="1080"></div>';
+
+  it.each([
+    ["a sound", '<audio id="tone" src="a.mp3"></audio>'],
+    ["a picture", '<img id="logo" src="a.png">'],
+    ["a wrapper with children", '<div id="fonts"><span>a</span><span>b</span></div>'],
+    ["a picture with its own width", '<img id="logo" src="a.png" data-width="300">'],
+    ["a script with a width", '<script src="w.js" data-width="300"></script>'],
+    ["a mounted scene", '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>'],
+  ])("finds the root after %s in the body", async (_name, before) => {
+    expect(await rootFindings(before + ROOT)).toEqual([]);
+  });
+
+  it("still reports a root without markers when only a scene in or after it has them", async () => {
+    const scene = '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>';
+    for (const body of [`<div id="film">${scene}</div>`, `<div id="film"></div>${scene}`])
+      expect(await rootFindings(body)).toEqual([
+        "root_missing_composition_id film",
+        "root_missing_dimensions film",
+      ]);
+  });
+
   it("does not ask a sub-composition for its own size: a mounted one fills its host", async () => {
     const html = `<template id="scene-template">
   <div id="scene" data-composition-id="scene"><p>Hi</p></div>
@@ -1720,6 +1747,57 @@ describe("core rules", () => {
       expect(
         result.findings.find((f) => f.code === "unclosed_tag_swallowed_element"),
       ).toBeUndefined();
+    });
+  });
+
+  describe("extra_closing_tag", () => {
+    const lintExtra = async (rootContent: string, prefix = "") => {
+      const result = await lintHyperframeHtml(compositionWithBodyPrefix(prefix, rootContent));
+      return result.findings.filter((f) => f.code === "extra_closing_tag");
+    };
+
+    it("reports an extra </div> that closes the root early", async () => {
+      const timed = 'data-start="1" data-duration="1"';
+      const findings = await lintExtra(
+        `</div><div id="b" ${timed}></div><section ${timed}></section>`,
+      );
+      expect(findings).toMatchObject([{ severity: "error", elementId: "b" }]);
+      expect(findings[0]?.message).toContain("1 </div> with no opening <div>.");
+      expect(findings[0]?.message).toContain("sit outside it: #b, <section>.");
+      expect(await lintExtra("</div><div></div>")).toMatchObject([{ severity: "warning" }]);
+    });
+
+    it("only warns when the stray tag cannot have closed the root", async () => {
+      const html = compositionWithBodyPrefix("").replace(
+        "<script>",
+        '<audio data-start="0" data-duration="1"></audio></section><script>',
+      );
+      const { findings } = await lintHyperframeHtml(html);
+      expect(findings.filter((f) => f.code === "extra_closing_tag")).toMatchObject([
+        { severity: "warning", message: "This file has 1 </section> with no opening <section>." },
+      ]);
+    });
+
+    it("only warns when a browser ignores the stray tag, as inside a <template>", async () => {
+      const inside = '<template><div></div></div></template><div data-start="0"></div>';
+      expect(await lintExtra(inside)).toMatchObject([
+        { severity: "warning", message: "This file has 1 </div> with no opening <div>." },
+      ]);
+    });
+
+    it("ignores closing tags in comments, scripts, styles, attributes and raw text", async () => {
+      const hidden = `<!-- </div> --><script>const s = "</div>";</script><style>/* </div> */</style>
+        <p title="</div>"></p><textarea></div></textarea>`;
+      expect(await lintExtra(hidden)).toEqual([]);
+    });
+
+    it("accepts balanced markup, a <template> file and nested svg", async () => {
+      const balanced = "<section><svg><g><g/></g\n></svg><p><span>A</span\n></p></section>";
+      expect(await lintExtra(balanced)).toEqual([]);
+      expect(await lintExtra("", `<template><div>${balanced}</div></template>`)).toEqual([]);
+      const file = `<template><div data-composition-id="s">${balanced}</div></template>`;
+      const { findings } = await lintHyperframeHtml(file, { isSubComposition: true });
+      expect(findings.filter((f) => f.code === "extra_closing_tag")).toEqual([]);
     });
   });
 

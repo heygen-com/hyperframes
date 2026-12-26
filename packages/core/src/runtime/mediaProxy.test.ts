@@ -2238,30 +2238,23 @@ describe("preview quality: lighter copies of heavy files", () => {
       });
     });
 
-    // fails without the fix: the still was asked without the lighter-copy mark, so Studio's server refused it for a
-    // browser-safe H.264 file (422 browser_safe_codec) and the held clip showed black for as long as its copy took.
-    it("stands in its own frame from the server, asked as a lighter copy's still, while it is held", async () => {
-      const { el } = await waitingForItsCopy(making);
+    async function showAtOneSecond(el: HTMLVideoElement) {
       const media = await import("./media");
+      const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
       media.syncRuntimeMedia({
-        clips: [
-          {
-            el,
-            start: 0,
-            mediaStart: 4,
-            duration: 10,
-            end: 10,
-            volume: null,
-            playbackRate: 1,
-            loop: false,
-            sourceDuration: null,
-          },
-        ],
+        clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
         timeSeconds: 1,
         playing: false,
         playbackRate: 1,
         getCompositionDuration: () => 0,
       });
+    }
+
+    // fails without the fix: the still was asked without the lighter-copy mark, so Studio's server refused it for a
+    // browser-safe H.264 file (422 browser_safe_codec) and the held clip showed black for as long as its copy took.
+    it("stands in its own frame from the server, asked as a lighter copy's still, while it is held", async () => {
+      const { el } = await waitingForItsCopy(making);
+      await showAtOneSecond(el);
       await vi.advanceTimersByTimeAsync(2_000);
 
       const poster = new URL(el.getAttribute("poster")!, document.baseURI);
@@ -2277,22 +2270,9 @@ describe("preview quality: lighter copies of heavy files", () => {
     // clip came on screen, so a held clip showed nothing until then.
     it("puts its still up on the tick it comes on screen, not at the copy's next poll", async () => {
       const { el, showStillWhenDue } = await waitingForItsCopy(making);
-      const media = await import("./media");
       showStillWhenDue(el, true);
       expect(el.hasAttribute("poster")).toBe(false);
-      const clip = {
-        el,
-        start: 0,
-        mediaStart: 4,
-        duration: 10,
-        end: 10,
-        volume: null,
-        playbackRate: 1,
-      };
-      media.syncRuntimeMedia({
-        clips: [{ ...clip, loop: false, sourceDuration: null }],
-        ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
-      });
+      await showAtOneSecond(el);
       showStillWhenDue(el, false);
       expect(el.hasAttribute("poster")).toBe(false);
       showStillWhenDue(el, true);
@@ -2321,12 +2301,7 @@ describe("preview quality: lighter copies of heavy files", () => {
       const el = staged.video();
       staged.maybeProxyProactively(el);
       await vi.advanceTimersByTimeAsync(0);
-      const media = await import("./media");
-      const clip = { el, start: 0, mediaStart: 4, duration: 10, end: 10, volume: null };
-      media.syncRuntimeMedia({
-        clips: [{ ...clip, playbackRate: 1, loop: false, sourceDuration: null }],
-        ...{ timeSeconds: 1, playing: false, playbackRate: 1, getCompositionDuration: () => 0 },
-      });
+      await showAtOneSecond(el);
       return { ...staged, el, answers, finish: () => (made = true) };
     }
 
@@ -2360,6 +2335,30 @@ describe("preview quality: lighter copies of heavy files", () => {
       answers.at(-1)!(jpegStill());
       await vi.advanceTimersByTimeAsync(10);
       expect([answers.length, el.getAttribute("poster")]).toEqual([2, JPEG_STILL]);
+    });
+
+    it("keeps the visible frame through the copy swap and holds capture until the first picture", async () => {
+      const { el, showStillWhenDue, answers, finish } = await sealedHeld();
+      const seek = await import("./adapters/seek-dispatch");
+      showStillWhenDue(el, true);
+      answers[0]!(jpegStill());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.poster).toBe(JPEG_STILL);
+      const posters = postersAtLoad(el);
+      finish();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(isProxied(el)).toBe(true);
+      expect(posters).toEqual([JPEG_STILL]);
+      const captured = vi.fn();
+      void seek.waitForSeekCompletion().then(captured);
+      el.dispatchEvent(new Event("loadedmetadata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(el.poster).toBe(JPEG_STILL);
+      expect(captured).not.toHaveBeenCalled();
+      el.dispatchEvent(new Event("loadeddata"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(captured).toHaveBeenCalledOnce();
+      expect(el.hasAttribute("poster")).toBe(false);
     });
 
     // fails without the fix: a sealed still answered once its own copy was loading, before the copy drew, was dropped.

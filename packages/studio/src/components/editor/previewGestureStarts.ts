@@ -4,9 +4,11 @@ import {
   type OverlayRect,
 } from "./domEditOverlayGeometry";
 import { findElementForSelection, type DomEditSelection } from "./domEditing";
+import { neverItsNeighbour } from "./domEditSelectionRules";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import { resolveCenterResizeScale } from "./domEditResizeLocal";
 import {
+  resolveDomEditRotationGesture,
   type WaitingPressState,
   type GestureKind,
   type ResizeHandle,
@@ -162,6 +164,27 @@ export function createPreviewGestureStarts(
     };
   };
 
+  const drawTurnedBox = (
+    origin: OverlayRect | null,
+    grabbed: { x: number; y: number },
+  ): WaitingPressState["draw"] => {
+    if (!origin) return null;
+    const bounds = opts.overlayRef.current?.getBoundingClientRect();
+    const turn = {
+      centerX: (bounds?.left ?? 0) + origin.left + origin.width / 2,
+      centerY: (bounds?.top ?? 0) + origin.top + origin.height / 2,
+      startX: grabbed.x,
+      startY: grabbed.y,
+      actualAngle: origin.angle ?? 0,
+      snap: false,
+    };
+    return (dx, dy) => {
+      const pointer = { currentX: grabbed.x + dx, currentY: grabbed.y + dy };
+      const { angle } = resolveDomEditRotationGesture({ ...turn, ...pointer });
+      opts.setOverlayRect({ ...origin, angle });
+    };
+  };
+
   const startNow = (
     e: React.PointerEvent<HTMLElement>,
     at: EditMoment,
@@ -256,10 +279,14 @@ export function createPreviewGestureStarts(
         pollNow();
       });
     };
+    const waitedTooLong = () => {
+      if (performance.now() - since <= PRESS_WAIT_MAX_MS) return false;
+      // A change that never ends would hold every press; one sent since, by a press before this or an undo, still does.
+      giveUpOnPreviewChange(PRESS_WAIT_MAX_MS);
+      return !isPreviewChanging();
+    };
     const channelStep = (): "wait" | "lost" | "run" | "unanswered" => {
-      const overdue = performance.now() - since > PRESS_WAIT_MAX_MS;
-      if (overdue) giveUpOnPreviewChange();
-      if (isPreviewChanging() && !overdue) return "wait";
+      if (!waitedTooLong() && isPreviewChanging()) return "wait";
       askShownFrame();
       if (overChannel === undefined) return "wait";
       if (overChannel === UNANSWERED) return "unanswered";
@@ -269,9 +296,7 @@ export function createPreviewGestureStarts(
       if (press.after && !press.after.ended) return "wait";
       if (channel) return channelStep();
       const found = countFrame();
-      // A change that never ends (a save with no reply) would hold every press: run on the page shown.
-      const overdue = performance.now() - since > PRESS_WAIT_MAX_MS;
-      if (overdue) giveUpOnPreviewChange();
+      const overdue = waitedTooLong();
       // The waiting outline stays drawn while replay measures the live element separately.
       if (found === 0 || settledFrames > MAX_SETTLED_WAIT_FRAMES) return "lost";
       return overdue || shownFrames >= 2 ? "run" : "wait";
@@ -317,7 +342,8 @@ export function createPreviewGestureStarts(
   const shownSelection = (selection: DomEditSelection) => {
     const doc = opts.iframeRef.current?.contentDocument;
     if (!doc) return null;
-    const element = findElementForSelection(doc, selection, opts.activeCompositionPathRef.current);
+    const path = opts.activeCompositionPathRef.current;
+    const element = findElementForSelection(doc, neverItsNeighbour(selection), path);
     return element && { ...selection, element };
   };
   const shownRect = (element: HTMLElement) => {
@@ -392,6 +418,7 @@ export function createPreviewGestureStarts(
     const pressedRect = opts.overlayRectRef.current;
     let draw: WaitingPressState["draw"] = null;
     if (kind === "drag") draw = drawPressedBox(pressedRect);
+    if (kind === "rotate") draw = drawTurnedBox(pressedRect, { x: e.clientX, y: e.clientY });
     if (kind === "resize")
       draw = drawResizedBox(pressedRect, options?.resizeCorner ?? { x: e.clientX, y: e.clientY });
     return startOnShownPreview(

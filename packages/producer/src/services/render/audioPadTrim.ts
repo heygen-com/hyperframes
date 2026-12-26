@@ -23,6 +23,7 @@ import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-bina
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import {
+  FfprobeInterruptedError,
   DEFAULT_CONFIG,
   describeFfmpegFailure,
   encodeAac,
@@ -40,6 +41,7 @@ import {
 } from "@hyperframes/engine";
 import { redactKnownPaths, redactTelemetryString } from "@hyperframes/core";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
+import { EncoderInterruptedError } from "./encoderInterruption.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 
 /**
@@ -284,6 +286,7 @@ export async function padOrTrimAudioToVideoFrameCount(
         videoResult.reason,
         probePaths,
       )}`,
+      interruptionOf(videoResult.reason),
     );
   }
   if (audioResult.status === "rejected") {
@@ -295,6 +298,7 @@ export async function padOrTrimAudioToVideoFrameCount(
         audioResult.reason,
         probePaths,
       )}`,
+      interruptionOf(audioResult.reason),
     );
   }
 
@@ -562,17 +566,24 @@ async function enforceAacTruePeak(input: EnforceAacTruePeakInput): Promise<{
         err,
         scratchDir ? [input.audioPath, scratchDir] : [input.audioPath],
       )}`,
+      failureReason: interruptionOf(err),
     };
   } finally {
     if (scratchDir) removeScratch(scratchDir);
   }
 }
 
+const interruptionOf = (error: unknown) =>
+  error instanceof EncoderInterruptedError || error instanceof FfprobeInterruptedError
+    ? "external_interruption"
+    : undefined;
+
 function failResult(
   outputPath: string,
   target: number,
   source: number,
   error: string,
+  failureReason?: "external_interruption",
 ): PadTrimAudioResult {
   return {
     success: false,
@@ -581,6 +592,7 @@ function failResult(
     sourceDurationSeconds: source,
     operation: "copy",
     error,
+    failureReason,
   };
 }
 

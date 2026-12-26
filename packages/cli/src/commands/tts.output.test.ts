@@ -5,12 +5,18 @@ const ESC = String.fromCharCode(27);
 const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
-const fake = vi.hoisted(() => ({ lines: [] as string[], synthesize: vi.fn() }));
+const fake = vi.hoisted(() => ({
+  lines: [] as string[],
+  steps: [] as string[],
+  synthesize: vi.fn(),
+}));
 
 vi.mock("../tts/synthesize.js", () => ({ synthesize: fake.synthesize }));
 vi.mock("../ui/prompts.js", () => {
   const say = (message: string) => void fake.lines.push(message);
-  return { spinner: () => ({ start: say, stop: say, message: say }) };
+  const spinner = () => ({ start: say, stop: say, message: say });
+  const step = (message?: string) => void fake.steps.push(message ?? "(end)");
+  return { spinner, lineSpinner: () => ({ start: step, stop: step, message: step }) };
 });
 
 const { default: ttsCommand } = await import("./tts.js");
@@ -18,10 +24,10 @@ const { default: ttsCommand } = await import("./tts.js");
 const printed = (): string =>
   fake.lines.join("\n").replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
 
-const run = (): Promise<unknown> =>
+const run = (flags = {}): Promise<unknown> =>
   Promise.resolve(
     ttsCommand.run?.({
-      args: { input: "Hello", voice: `af_${ODD}`, lang: "es" },
+      args: { input: "Hello", voice: `af_${ODD}`, lang: "es", ...flags },
       rawArgs: [],
       cmd: ttsCommand,
     } as never),
@@ -29,6 +35,7 @@ const run = (): Promise<unknown> =>
 
 beforeEach(() => {
   fake.lines.length = 0;
+  fake.steps.length = 0;
   fake.synthesize.mockReset();
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     fake.lines.push(args.join(" "));
@@ -56,6 +63,31 @@ describe("tts output for people", () => {
     expect(printed()).toContain(`of speech → /out/${SHOWN}.wav`);
     expect(printed()).not.toContain(ESC);
     expect(printed()).not.toContain("\x07");
+  });
+
+  it("says its steps with --json too, and prints one result", async () => {
+    fake.synthesize.mockImplementation(
+      async (_text: string, _out: string, opts: { onProgress?: (msg: string) => void }) => {
+        opts.onProgress?.("Downloading the voice model...");
+        return { durationSeconds: 1, langApplied: true, outputPath: "/out/a.wav" };
+      },
+    );
+    await run({ json: true });
+    expect(fake.steps.slice(1)).toEqual(["Downloading the voice model...", "(end)"]);
+    expect(fake.lines).toHaveLength(1);
+    expect(JSON.parse(fake.lines[0]!)).toMatchObject({ ok: true, outputPath: "/out/a.wav" });
+  });
+
+  it("ends its steps before the JSON of a failure", async () => {
+    fake.synthesize.mockRejectedValue(new Error("no voice"));
+    let stepsBefore: string[] = [];
+    vi.mocked(console.log).mockImplementation((line: string) => {
+      stepsBefore = [...fake.steps];
+      fake.lines.push(line);
+    });
+    await expect(run({ json: true })).rejects.toThrow();
+    expect(stepsBefore.at(-1)).toBe("(end)");
+    expect(JSON.parse(fake.lines[0]!)).toMatchObject({ ok: false });
   });
 
   // fails without the fix: the failure reason is printed as it was thrown.

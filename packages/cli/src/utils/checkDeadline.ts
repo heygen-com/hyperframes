@@ -169,8 +169,9 @@ export class CheckDeadline {
     this.heartbeat = setInterval(() => {
       if (this.work) {
         const seconds = Math.round((Date.now() - this.work.since) / 1000);
-        const { phase } = this.work;
-        this.announce(phase, `still ${PHASE_LABELS[phase]} (${seconds} s in this step)`);
+        const { phase, detail } = this.work;
+        const step = detail ? ` — ${detail}` : "";
+        this.announce(phase, `still ${PHASE_LABELS[phase]}${step} (${seconds} s in this step)`);
       }
     }, HEARTBEAT_MS);
     this.heartbeat.unref();

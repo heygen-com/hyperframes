@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { AskError, type Asker, asked } from "./ask.js";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { type Clip, cutPart, keepFramesIn, readOnce, span, wordsOf } from "./clip.js";
@@ -248,7 +249,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
       const folder = place();
       const inProject = join(project, ".hyperframes", "auto");
       await expect(Work.create(folder, state())).rejects.toThrow(
-        `Leave out --out, or use ${inProject}.`,
+        `Leave out --out, or use --out ${pathArg(inProject)}.`,
       );
       await expect(Work.open(folder, undefined, project)).rejects.toThrow(/is outside the project/);
       expect(existsSync(folder)).toBe(false);

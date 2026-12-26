@@ -55,7 +55,8 @@ export type CaptureWarningCode =
   | "script_error_isolated"
   | "vfx_failure"
   | "live_map_detected"
-  | "hdr_effect_dropped";
+  | "hdr_effect_dropped"
+  | "hdr_colour_label_guessed";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
@@ -173,6 +174,7 @@ export interface CaptureOptions {
   compositionHash?: string;
   /** The frames of this session's task, [start, end); an interleaved task captures only some of them. */
   staticDedupFrameRange?: { start: number; end: number };
+  visibilityChunkIndex?: number;
   deferStaticDedup?: boolean;
   onStaticDedupActivity?: () => void;
   /**

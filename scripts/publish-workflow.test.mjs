@@ -65,12 +65,14 @@ test("stable publishing has one reviewed immutable event path", () => {
   assert.equal(checkout.with.ref, "${{ env.EXPECTED_RELEASE_SHA }}");
 });
 
-test("a release run waits behind another run of the same release, never behind main", () => {
+test("stable publishes share a queue while prereleases keep their version groups", () => {
   // A ref-wide group on main lets any later push cancel a release run that is still pending.
   assert.equal(config.concurrency, undefined);
   assert.deepEqual(publish.concurrency, {
-    group: "publish-${{ needs.release-source.outputs.version }}",
+    group:
+      "publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}",
     "cancel-in-progress": false,
+    queue: "max",
   });
 });
 
@@ -691,6 +693,16 @@ const stepOf = (job, name) => {
 };
 
 function runStep(step, { cwd, env = {}, path = process.env.PATH }) {
+  if (step.name === "Publish packages" && env.DIST_TAG === "latest") {
+    const preflight = stepOf(publish, "Check npm latest before creating a release");
+    assert.ok(publish.steps.indexOf(preflight) < publish.steps.indexOf(createReleaseTag));
+    assert.equal(preflight.if, "steps.version.outputs.dist_tag == 'latest'");
+    assert.equal(preflight.env.VERSION, "${{ steps.version.outputs.version }}");
+    assert.equal(preflight["working-directory"], "${{ runner.temp }}");
+    env = { ...env, RUNNER_TEMP: cwd };
+    const result = runStep(preflight, { cwd, env, path });
+    if (result.status !== 0) return result;
+  }
   return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
     cwd,
     encoding: "utf8",
@@ -1087,7 +1099,13 @@ test("an upload npm accepted but never kept is sent once more, and one it holds 
   const step = stepOf(publish, "Publish packages");
   // The fake npm keeps an upload only when KEEPS_PUBLISH names its number (1 = the first), then serves it from the
   // SERVES_AFTER-th view after that; a publish over a kept version is refused as npm does, as staged when STAGED is 1.
-  const run = ({ keepsPublish, servesAfter, staged = false, waitSeconds = "5" }) => {
+  const run = ({
+    keepsPublish,
+    servesAfter,
+    staged = false,
+    stable = false,
+    waitSeconds = "5",
+  }) => {
     const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-resend-"));
     try {
       const bin = join(temp, "bin");
@@ -1098,6 +1116,10 @@ test("an upload npm accepted but never kept is sent once more, and one it holds 
       writeFileSync(
         join(bin, "npm"),
         `#!/bin/sh
+if [ "$3" = dist-tags.latest ]; then
+  if grep -q "^npm publish" "${log}"; then echo 1.2.4; else echo 1.2.2; fi
+  exit 0
+fi
 echo "npm $1 $2" >> "${log}"
 if [ "$1" = publish ]; then
   [ -f "${kept}" ] && [ "$STAGED" = 1 ] && { echo "npm error 409 Conflict - Cannot publish over previously staged version" >&2; exit 1; }
@@ -1111,7 +1133,10 @@ echo "$INTEGRITY"
 `,
       );
       chmodSync(join(bin, "npm"), 0o755);
-      packTarball(temp, "core.tgz", { name: "@hyperframes/core", version: "1.2.3-alpha.1" });
+      packTarball(temp, "core.tgz", {
+        name: "@hyperframes/core",
+        version: stable ? "1.2.3" : "1.2.3-alpha.1",
+      });
       writeFileSync(
         join(temp, "publish-order.tsv"),
         `@hyperframes/core\t${join(temp, "core.tgz")}\n`,
@@ -1123,8 +1148,8 @@ echo "$INTEGRITY"
         cwd: temp,
         path: `${bin}:${process.env.PATH}`,
         env: {
-          VERSION: "1.2.3-alpha.1",
-          DIST_TAG: "alpha",
+          VERSION: stable ? "1.2.3" : "1.2.3-alpha.1",
+          DIST_TAG: stable ? "latest" : "alpha",
           NODE_AUTH_TOKEN: "",
           PUBLISH_POLL_SECONDS: "0",
           PUBLISH_RESEND_SECONDS: "0",
@@ -1142,6 +1167,10 @@ echo "$INTEGRITY"
     }
   };
 
+  const newer = run({ keepsPublish: 2, servesAfter: 1, stable: true });
+  assert.equal(newer.status, 1);
+  assert.equal(newer.publishes, 1);
+  assert.match(newer.stdout, /Refusing to move/);
   // fails without the fix: the dropped upload was waited on for the whole window and the release failed.
   const dropped = run({ keepsPublish: 2, servesAfter: 1 });
   assert.equal(dropped.status, 0, dropped.stdout + dropped.stderr);
@@ -1270,6 +1299,22 @@ function runPublishWaves(packages, env = {}) {
       join(bin, "npm"),
       `#!/bin/sh
 if [ "$1" = view ]; then
+  if [ "$3" = dist-tags.latest ]; then
+    name=$2
+    while [ "$#" -gt 1 ] && [ "$1" != --cache ]; do shift; done
+    [ "$1" = --cache ] && [ -d "$2" ] && mkdir "$2/seen" || exit 1
+    echo read >> "${log}.reads"
+    [ "$(grep -c read "${log}.reads")" -gt "\${READS_LOST:-0}" ] || { echo "npm error code \${READ_ERROR:-E503}" >&2; exit 1; }
+    [ "$LATEST" != never ] || { echo "npm error code E404" >&2; exit 1; }
+    if [ "$name" = "@hyperframes/first" ]; then echo 0.10.8; exit 0; fi
+    [ "$name" = "@hyperframes/core" ] && [ -n "$LATEST" ] || exit 1
+    if [ -s "${log}" ] && [ -n "$LATEST_AFTER" ]; then
+      echo "$LATEST_AFTER"
+    else
+      echo "$LATEST"
+    fi
+    exit 0
+  fi
   served="${log}.served.$(echo "$2" | sed 's|^@hyperframes/||; s|@[^@]*$||')"
   [ -f "$served" ] && cat "$served"
   exit $?
@@ -1287,7 +1332,7 @@ echo "end $name" >> "${log}"
     chmodSync(join(bin, "npm"), 0o755);
     const order = Object.entries(packages).map(([name, fields]) => {
       const file = `${name.replace(/^@hyperframes\//, "")}.tgz`;
-      packTarball(temp, file, { name, version: "1.2.3-alpha.1", ...fields });
+      packTarball(temp, file, { name, version: env.VERSION ?? "1.2.3-alpha.1", ...fields });
       return `${name}\t${join(temp, file)}\n`;
     });
     writeFileSync(join(temp, "publish-order.tsv"), order.join(""));
@@ -1298,6 +1343,7 @@ echo "end $name" >> "${log}"
         VERSION: "1.2.3-alpha.1",
         DIST_TAG: "alpha",
         NODE_AUTH_TOKEN: "",
+        NPM_READ_RETRY_SECONDS: "0",
         PUBLISH_RETRY_SECONDS: "0",
         ...env,
       },
@@ -1313,6 +1359,62 @@ echo "end $name" >> "${log}"
     rmSync(temp, { recursive: true, force: true });
   }
 }
+
+test("a delayed stable publish cannot move latest back, even by one patch", () => {
+  const publishStable = (LATEST) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", LATEST });
+  const mixed = runPublishWaves(
+    { "@hyperframes/first": {}, "@hyperframes/core": {} },
+    { VERSION: "0.10.9", DIST_TAG: "latest", LATEST: "0.10.10" },
+  );
+  assert.equal(mixed.status, 1);
+  assert.deepEqual(mixed.events, []);
+  for (const latest of ["0.10.10", "0.11.0", "1.0.0", "unknown", ""]) {
+    const run = publishStable(latest);
+    assert.notEqual(run.status, 0, latest);
+    assert.deepEqual(run.events, [], latest);
+  }
+  for (const latest of ["0.9.99", "0.10.9"]) {
+    const run = publishStable(latest);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(run.events, ["start core", "end core"]);
+  }
+});
+
+test("a stable publish reads latest three times before it gives up, and lets a new package through", () => {
+  const publish = (env) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", ...env });
+  const lostTwice = publish({ LATEST: "0.10.8", READS_LOST: "2" });
+  assert.equal(lostTwice.status, 0, lostTwice.stdout + lostTwice.stderr);
+  assert.deepEqual(lostTwice.events, ["start core", "end core"]);
+  const down = publish({ LATEST: "0.10.8", READS_LOST: "99" });
+  assert.equal(down.status, 1);
+  assert.deepEqual(down.events, []);
+  assert.match(down.stdout, /E503[^]*Cannot verify @hyperframes\/core@latest/);
+  const strayMissing = publish({ LATEST: "0.10.10", READS_LOST: "2", READ_ERROR: "E404" });
+  assert.equal(strayMissing.status, 1);
+  assert.deepEqual(strayMissing.events, []);
+  assert.match(strayMissing.stdout, /Refusing to move @hyperframes\/core@latest from 0\.10\.10/);
+  const added = publish({ LATEST: "never" });
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  assert.deepEqual(added.events, ["start core", "end core"]);
+});
+
+test("a newer latest stops the retry and the next dependency wave", () => {
+  const run = runPublishWaves(
+    { "@hyperframes/core": {}, "@hyperframes/first": { dependencies: deps("@hyperframes/core") } },
+    {
+      VERSION: "0.10.9",
+      DIST_TAG: "latest",
+      LATEST: "0.10.8",
+      LATEST_AFTER: "0.10.10",
+      FAIL: "core",
+    },
+  );
+  assert.notEqual(run.status, 0);
+  assert.deepEqual(run.events, ["start core", "end core"]);
+  assert.match(run.stdout, /Refusing to move @hyperframes\/core@latest/);
+});
 
 test("a package uploads only after the packages it depends on, and the rest upload together", () => {
   // fails without the fix: packages uploaded one at a time in list order, which can put a dependent first.

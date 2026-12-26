@@ -39,7 +39,9 @@ describe("signedInHeygenUsername", () => {
     expect(signedInHeygenUsername()).toBeUndefined();
     write({ api_key: "hg_x", user: { username: "Alice", email: "alice@example.com" } }, 2000);
     expect(signedInHeygenUsername()).toBe("Alice");
-    write({ api_key: "hg_x" }, 2001);
+    write({ api_key: "hg_x", user: { username: "alice@example.com" } }, 2001);
+    expect(signedInHeygenUsername()).toBeUndefined();
+    write({ api_key: "hg_x" }, 2002);
     expect(signedInHeygenUsername()).toBeUndefined();
     rmSync(join(dir, "credentials"));
     expect(signedInHeygenUsername()).toBeUndefined();

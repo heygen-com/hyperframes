@@ -192,9 +192,8 @@ export function stampProjectHfIdsAsync(projectDir: string): Promise<void> {
  * no-follow (POSIX) and the write renames a sibling temp file over it, so a symlink swapped
  * in at the path is never read or written through (CodeQL js/file-system-race).
  *
- * Falls back to read-only stamping when the file isn't writable (read-only
- * fs, sandbox) — serving stamped content without persisting is still correct;
- * ids are content-keyed so the SDK mints the same ones from the same bytes.
+ * Falls back to read-only stamping when the file isn't writable or its text holds U+FFFD. Serving
+ * it unsaved is still correct: ids are content-keyed, so the SDK mints the same from the same bytes.
  *
  * Returns null for missing, unreadable, oversized, changing or non-regular files.
  *
@@ -253,7 +252,14 @@ function* stampFile(filePath: string): Pass<string | null> {
     // quote style/whitespace even when no ids were minted.
     const idsBefore = (html.match(/\bdata-hf-id=/g) ?? []).length;
     const idsAfter = (normalized.match(/\bdata-hf-id=/g) ?? []).length;
-    if (writable && idsAfter > idsBefore && Buffer.byteLength(normalized) <= MAX_PAGE_BYTES)
+    // U+FFFD can stand for bytes that did not decode, and writing it back would lose them.
+    const lossless = !html.includes("\uFFFD");
+    if (
+      writable &&
+      lossless &&
+      idsAfter > idsBefore &&
+      Buffer.byteLength(normalized) <= MAX_PAGE_BYTES
+    )
       yield { kind: "replace", path: filePath, expected: html, content: normalized, mode };
     return normalized;
   } catch (err) {

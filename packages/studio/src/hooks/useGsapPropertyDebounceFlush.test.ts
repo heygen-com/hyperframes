@@ -3,6 +3,7 @@ import React, { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
+import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,7 +86,9 @@ describe("useGsapPropertyDebounce flush stability (finding #7)", () => {
 
   it("reports a rejected debounced flush instead of leaking an unhandled rejection", async () => {
     const error = new Error("save failed");
-    const commitMutationSafely = vi.fn().mockRejectedValue(error);
+    // As in Studio: the safe commit reports the failure and resolves, the plain one rejects.
+    const commitMutation = vi.fn().mockRejectedValue(error);
+    const commitMutationSafely = () => commitMutation().catch(() => {});
     const onFlushError = vi.fn();
     let queueEdit: (() => void) | null = null;
 
@@ -94,6 +97,7 @@ describe("useGsapPropertyDebounce flush stability (finding #7)", () => {
         sdkSession: null,
         sdkDeps: null,
         activeCompPath: "index.html",
+        commitMutation,
         onFlushError,
       });
       queueEdit = () => ops.updateGsapProperty(selection, "tw-1", "x", 42);
@@ -115,6 +119,10 @@ describe("useGsapPropertyDebounce flush stability (finding #7)", () => {
       { type: "update-property", animationId: "tw-1", property: "x", value: 42 },
       "Edit GSAP x",
     );
+
+    // fails without the fix: the refused value settled as saved, so an export went on without it.
+    act(() => queueEdit?.());
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "failed", error });
     act(() => root.unmount());
   });
 });

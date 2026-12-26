@@ -17,6 +17,8 @@ beforeAll(async () => {
     import("./utils/project.js"),
     import("./utils/render-success-state.js"),
   ]);
+  // Left loaded, they would keep the first test's stand-ins out.
+  vi.resetModules();
 }, 120_000);
 
 afterEach(async () => {
@@ -204,6 +206,37 @@ describe("CLI lifecycle", () => {
     }
   });
 
+  it("exits only when the end of the command is through, also when a timer asks for the exit", async () => {
+    const order: string[] = [];
+    mockInitCommand(
+      vi.fn(async () => (await import("./utils/commandResult.js")).scheduleCliExit(0)),
+    );
+    vi.doMock("./telemetry/index.js", () => ({
+      flushSync: vi.fn(),
+      incrementCommandCount: vi.fn(),
+      showTelemetryNotice: () => false,
+      shouldTrack: () => true,
+      trackCliError: vi.fn(),
+      trackCommand: vi.fn(),
+      trackCommandResult: vi.fn(),
+      sendWhileRunning: () => async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        order.push("last event out");
+      },
+    }));
+    const exitSpy = vi
+      .spyOn(process, "exit")
+      .mockImplementation((() => void order.push("exit")) as never);
+    try {
+      process.argv = ["node", "cli.ts", "init", "--json"];
+      await import("./cli.js");
+      await vi.waitFor(() => expect(order).toContain("exit"));
+      expect(order).toEqual(["last event out", "exit"]);
+    } finally {
+      exitSpy.mockRestore();
+    }
+  });
+
   it("hands queued events to flushSync even after finalizeCli has run", async () => {
     const flushSync = vi.fn();
     const trackCommandResult = vi.fn();
@@ -224,6 +257,35 @@ describe("CLI lifecycle", () => {
     expect(trackCommandResult).toHaveBeenCalledTimes(1);
     expect(flushSync).toHaveBeenCalled();
   });
+
+  it.each([
+    ["stderr", 0],
+    ["stdout", 1],
+  ] as const)(
+    "while a command says its steps, a closed %s ends it %d times",
+    async (name, ends) => {
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      const stream = process[name];
+      const fromOtherTests = stream.listeners("error") as (() => void)[];
+      stream.removeAllListeners("error");
+      let endedAtOnce: number | undefined;
+      try {
+        mockInitCommand(async () => {
+          const { workOutlivesClosedStderr } = await import("./utils/stepLines.js");
+          workOutlivesClosedStderr();
+          stream.emit("error", Object.assign(new Error("closed"), { code: "EPIPE" }));
+          endedAtOnce = exitSpy.mock.calls.length;
+        });
+        mockTelemetry({ trackCommandResult: vi.fn() });
+        process.argv = ["node", "cli.ts", "init", "--json"];
+        await import("./cli.js");
+        expect(endedAtOnce).toBe(ends);
+      } finally {
+        for (const listener of fromOtherTests) stream.on("error", listener);
+        exitSpy.mockRestore();
+      }
+    },
+  );
 
   it("keeps an EPIPE after a validated render scored as success", async () => {
     const trackCommandResult = vi.fn();
@@ -728,7 +790,7 @@ describe("CLI lifecycle", () => {
             "./telemetry/config.js",
           )),
           readConfigFresh: () => ({}),
-          writeConfigWithResult: () => ({ ok: false, error: "EACCES /ho\u0007me" }),
+          setTelemetryChoice: () => ({ ok: false, error: "EACCES /ho\u0007me" }),
         })),
     ],
     [
@@ -843,6 +905,30 @@ describe("CLI lifecycle", () => {
 
     await vi.waitFor(() => expect(launchBackgroundChecks).toHaveBeenCalledTimes(1));
     expect(checkForUpdate).not.toHaveBeenCalled();
+  });
+
+  it("starts no background check on the run that prints the telemetry notice", async () => {
+    const launchBackgroundChecks = vi.fn();
+    const printUpdateNotice = vi.fn();
+    mockInitCommand(vi.fn());
+    mockTelemetry({ showTelemetryNotice: vi.fn(() => true) });
+    vi.doMock("./utils/autoUpdate.js", () => ({
+      reportCompletedUpdate: vi.fn(),
+      scheduleBackgroundInstall: vi.fn(),
+    }));
+    vi.doMock("./utils/updateCheck.js", () => ({
+      cachedUpdateCheck: () => ({ current: "1.0.0", latest: "1.0.0", updateAvailable: false }),
+      printUpdateNotice,
+      printStalePinNotice: vi.fn(),
+    }));
+    vi.doMock("./utils/skillsUpdateCheck.js", () => ({ printSkillsUpdateNotice: vi.fn() }));
+    vi.doMock("./utils/backgroundChecks.js", () => ({ launchBackgroundChecks }));
+
+    process.argv = ["node", "cli.ts", "init"];
+    await import("./cli.js");
+
+    await vi.waitFor(() => expect(printUpdateNotice).toHaveBeenCalled());
+    expect(launchBackgroundChecks).not.toHaveBeenCalled();
   });
 });
 

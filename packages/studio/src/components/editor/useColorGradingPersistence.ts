@@ -7,6 +7,7 @@ import {
 } from "@hyperframes/core/color-grading";
 import {
   addStudioPendingEditFlushListener,
+  committingStudioPendingEdits,
   startStudioPendingEdit,
 } from "../../utils/studioPendingEdits";
 import { bumpDomEditCommitVersion } from "../../hooks/domEditCommitRunner";
@@ -107,6 +108,7 @@ export function useColorGradingPersistence({
         : null;
       pendingGradingRef.current = nextGrading;
       pendingIdentityRef.current = identityKeyRef.current;
+      if (committingStudioPendingEdits()) return void flushPendingPersist();
       const attemptIdentityKey = identityKeyRef.current;
       const isLatestAttempt = bumpDomEditCommitVersion(versionRef);
       timerRef.current = setTimeout(() => {
@@ -119,7 +121,7 @@ export function useColorGradingPersistence({
         );
       }, PERSIST_DELAY_MS);
     },
-    [identityKeyRef, persist],
+    [flushPendingPersist, identityKeyRef, persist],
   );
 
   const isPersistPending = useCallback(() => pendingValueRef.current !== undefined, []);

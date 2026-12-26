@@ -2111,6 +2111,83 @@ export function findTimelineScript<T extends { textContent: string | null }>(
   );
 }
 
+const isTimelineRegistry = (node: any): boolean =>
+  node?.type === "MemberExpression"
+    ? !node.computed && node.property.name === "__timelines"
+    : node?.type === "Identifier" && node.name === "__timelines";
+
+/** `registry = registry || {}`, `registry ??= {}` or `!registry`: uses that name no timeline. */
+function isRegistrySetup(parent: any, outer: any): boolean {
+  const isEmpty = (node: any) => node.type === "ObjectExpression" && node.properties.length === 0;
+  if (parent.type === "UnaryExpression") return true;
+  if (parent.type === "LogicalExpression")
+    return isEmpty(parent.right) && isTimelineRegistry(outer.left);
+  if (parent.type !== "AssignmentExpression" || outer.type !== "ExpressionStatement") return false;
+  const { right } = parent;
+  return isEmpty(right) || (right.type === "LogicalExpression" && isTimelineRegistry(right.left));
+}
+
+/** The registry reached or filled in a way that hides which timeline is registered. */
+function hidesRegistry(node: any): boolean {
+  if (node.type === "Literal") return node.value === "__timelines";
+  return (
+    node.type === "ObjectPattern" &&
+    node.properties.some((property: any) => property.key?.name === "__timelines")
+  );
+}
+
+/** Names bound exactly once in a script, to plain text no other script can change, with the scope they are seen in. */
+function collectFixedTexts(ast: any): Map<string, { text: string; scope: any }> {
+  const bound = new Map<string, number>();
+  const texts = new Map<string, { text: string; scope: any }>();
+  const bind = (name: string) => bound.set(name, (bound.get(name) ?? 0) + 1);
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[], type: string) => {
+    if (type === "VariablePattern") bind(node.name);
+    if (/^For(In|Of)Statement$/.test(node.type) && node.left.type === "Identifier")
+      bind(node.left.name);
+    if (node.type !== "VariableDeclarator" || typeof node.init?.value !== "string") return;
+    const { kind } = path.at(-2);
+    const scope = enclosingScopeNodeFromAncestors(path, kind !== "var");
+    if (kind === "const" || scope.type !== "Program")
+      texts.set(node.id.name, { text: node.init.value, scope });
+  });
+  for (const name of texts.keys()) if (bound.get(name) !== 1) texts.delete(name);
+  return texts;
+}
+
+function readSoleTimelineId(ast: any): string | null {
+  const texts = collectFixedTexts(ast);
+  const ids = new Set<unknown>();
+  const idOf = ({ computed, property }: any, path: any[]) => {
+    if (!computed) return property.name;
+    if (property.type !== "Identifier") return property.value;
+    const fixed = texts.get(property.name);
+    return fixed && path.includes(fixed.scope) ? fixed.text : undefined;
+  };
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[]) => {
+    if (hidesRegistry(node)) ids.add(undefined);
+    if (!isTimelineRegistry(node)) return;
+    const [outer, parent] = path.filter((entry, i) => entry !== path[i + 1]).slice(-3, -1);
+    const isKey = parent.type === "MemberExpression";
+    if (isKey && outer.type === "AssignmentExpression" && outer.left === parent)
+      ids.add(idOf(parent, path));
+    else if (isKey ? /Pattern|Property/.test(outer.type) : !isRegistrySetup(parent, outer))
+      ids.add(undefined);
+  });
+  const [id] = ids;
+  return ids.size === 1 && typeof id === "string" ? id : null;
+}
+
+/** The one id a script registers its timeline for, or null when any use of the registry leaves that in doubt. */
+export function soleTimelineId(script: string): string | null {
+  if (!script.includes("__timelines")) return null;
+  try {
+    return readSoleTimelineId(parseProgram(script));
+  } catch {
+    return null; // Not a script, or nested too deep to walk.
+  }
+}
+
 export function parseGsapScriptAcorn(script: string): ParsedGsap {
   const parsed = parseMemo.get(script) ?? parseGsapScriptAcornUncached(script);
   parseMemo.delete(script);

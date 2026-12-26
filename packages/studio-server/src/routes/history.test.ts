@@ -135,6 +135,29 @@ async function demoProject({ quietMs }: { quietMs?: number } = {}) {
 }
 
 describe("history routes", () => {
+  it("undoes and redoes an edit that also took an earlier version's empty tags out", async () => {
+    const pair = '<head data-hf-id="hf-1"></head><body data-hf-id="hf-2"></body>';
+    const damaged =
+      `<!DOCTYPE html>\n<html>\n<head>\n</head>\n<body>\n<div data-composition-id="main" data-duration="4">${pair}` +
+      `<video id="a" src="a.mp4" data-start="0" data-duration="4"></video></div>\n</body>\n</html>\n`;
+    const { file, api, post, put } = lazyHistoryProject();
+    expect((await put(damaged)).status).toBe(200);
+    await post("/checkpoint", {});
+    const split = await api.request("/projects/demo/file-mutations/split-element/index.html", {
+      method: "POST",
+      body: JSON.stringify({ target: { id: "a" }, splitTime: 2, newId: "b" }),
+    });
+    expect(await split.json()).toMatchObject({ ok: true, changed: true });
+    const repaired = readFileSync(file, "utf-8");
+    expect(repaired).not.toContain(pair);
+    expect(repaired).toContain('id="b"');
+    await post("/checkpoint", {});
+    expect((await post("/step", { direction: "back" })).status).toBe(200);
+    expect(readFileSync(file, "utf-8")).toBe(damaged);
+    expect((await post("/step", { direction: "forward" })).status).toBe(200);
+    expect(readFileSync(file, "utf-8")).toBe(repaired);
+  });
+
   it.each([
     ["outside", 0],
     ["agent turn", 0],
