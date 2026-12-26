@@ -840,11 +840,15 @@ async function extractAudioSegment(
       return { success: true, outputPath, durationMs: Date.now() - startMs };
     }
   }
-  const start = formatFilterNumber(ffmpegStart);
-  const timestampTrim = inputSeek
-    ? null
-    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`;
   const fromSidecar = audioSidecarUrl !== undefined && inputSeek && normalizedPlaybackRate === 1;
+  // Discarding video can reset a transport stream to its first audio packet, even after a seek.
+  const copyTimestamps =
+    !inputSeek || (!fromSidecar && (metadata?.audioStreamLeadSeconds ?? 0) > 0);
+  const trimStart = ffmpegStart + (metadata?.formatStartSeconds ?? 0);
+  const start = formatFilterNumber(trimStart);
+  const timestampTrim = copyTimestamps
+    ? `atrim=start=${start}:end=${formatFilterNumber(trimStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`
+    : null;
   const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : 0;
   const outputArgs = preparedAudioOutputArgs(
     metadata,
@@ -859,10 +863,10 @@ async function extractAudioSegment(
     metadata ? `0:a:${metadata.audioStream}` : null,
   );
   const readFrom = fromSidecar ? audioSidecarUrl : srcPath;
-
   const args = [
     ...(readsUrl ? FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE : []),
     ...urlInputArgs(readFrom),
+    ...(copyTimestamps ? ["-copyts"] : []),
     ...(inputSeek
       ? [
           "-ss",

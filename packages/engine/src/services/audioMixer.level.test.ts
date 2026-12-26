@@ -114,57 +114,78 @@ describe.skipIf(!HAS_FFMPEG)(
       expect(meanVolumeDb(outputPath) - meanVolumeDb(sourcePath)).toBeGreaterThan(-0.3);
     });
 
-    it("keeps late transport stream audio aligned across source trims", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "hf-late-"));
-      tempDirs.push(dir);
-      const setup = spawnSync(getFfmpegBinary(), [
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc2=s=640x360:r=30:d=12",
-        "-itsoffset",
-        "8",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=d=4",
-        "-c:v",
-        "libx264",
-        "-threads",
-        "2",
-        "-preset",
-        "ultrafast",
-        "-b:v",
-        "6M",
-        "-c:a",
-        "aac",
-        join(dir, "late.ts"),
-      ]);
-      expect(setup.status, setup.stderr.toString()).toBe(0);
-      for (const [mediaStart, end] of [
-        [0, 12],
-        [4, 8],
-        [9, 3],
-        [0, 4],
-      ] as const) {
-        const work = mkdtempSync(join(dir, "mix-"));
-        const output = join(dir, `trim-${mediaStart}-${end}.m4a`);
-        const result = await processCompositionAudio(
-          parseAudioElements(
-            `<video id="clip" src="late.ts" data-start="0" data-duration="${end}" data-media-start="${mediaStart}" data-has-audio="true"></video>`,
-          ),
-          dir,
-          work,
-          output,
-          end,
-        );
-        expect(result.success, result.error).toBe(true);
-        if (mediaStart + end < 8) expect(meanVolumeDb(output)).toBeLessThan(-80);
-        else expect(firstAudibleSeconds(output)).toBeCloseTo(Math.max(0, 8 - mediaStart), 1);
-      }
-    });
+    it.each([
+      { lead: 4, duration: 14, tone: 2, trim: 3 },
+      { lead: 8, duration: 12, tone: 4, trim: 4 },
+    ])(
+      "keeps a $lead s transport stream audio delay across source trims",
+      async ({ lead, duration, tone, trim }) => {
+        const dir = mkdtempSync(join(tmpdir(), "hf-late-"));
+        tempDirs.push(dir);
+        const setup = spawnSync(getFfmpegBinary(), [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          `testsrc2=s=640x360:r=30:d=${duration}`,
+          "-itsoffset",
+          String(lead),
+          "-f",
+          "lavfi",
+          "-i",
+          `sine=d=${tone}`,
+          "-c:v",
+          "libx264",
+          "-threads",
+          "2",
+          "-preset",
+          "ultrafast",
+          "-b:v",
+          "6M",
+          "-c:a",
+          "aac",
+          join(dir, "late.ts"),
+        ]);
+        expect(setup.status, setup.stderr.toString()).toBe(0);
+        const ramp = JSON.stringify({
+          version: 1,
+          lanes: [
+            {
+              target: "rate",
+              points: [
+                { t: 0, v: 1 },
+                { t: 0.5, v: 2 },
+              ],
+            },
+          ],
+        });
+        for (const [mediaStart, end, automation = ""] of [
+          [0, duration],
+          [trim, duration - trim],
+          [lead + 1, duration - lead - 1],
+          [lead + 1, 0.5, `data-automation='${ramp}'`],
+          [0, lead / 2],
+          ...(lead + tone < duration ? [[lead + tone + 1, 2] as const] : []),
+        ] as const) {
+          const work = mkdtempSync(join(dir, "mix-"));
+          const output = join(dir, `trim-${mediaStart}-${end}.m4a`);
+          const result = await processCompositionAudio(
+            parseAudioElements(
+              `<video id="clip" src="late.ts" data-start="0" data-duration="${end}" data-media-start="${mediaStart}" data-has-audio="true" ${automation}></video>`,
+            ),
+            dir,
+            work,
+            output,
+            end,
+          );
+          expect(result.success, result.error).toBe(true);
+          if (mediaStart + end < lead || mediaStart > lead + tone)
+            expect(meanVolumeDb(output)).toBeLessThan(-80);
+          else expect(firstAudibleSeconds(output)).toBeCloseTo(Math.max(0, lead - mediaStart), 1);
+        }
+      },
+    );
 
     it("places a delayed track on its authored start, not one AAC frame later", async () => {
       // The mix is AAC-encoded, and AAC encoders emit ~1024 priming samples. A

@@ -428,6 +428,7 @@ export interface AudioMetadata {
   /** Seconds after the file's media time 0 at which its last audio or video stream starts. */
   latestStreamLeadSeconds?: number;
   audioStreamLeadSeconds?: number;
+  formatStartSeconds?: number;
   mediaTimeOffsetSeconds?: number;
   audioStreamCount?: number;
   /** PCM whose header byte rate is not sample rate x channels x sample size: a seek by it lands at the wrong time. */
@@ -1765,6 +1766,7 @@ async function probeAudioMetadata(
     bitrate: output.format.bit_rate ? parseInt(output.format.bit_rate) : undefined,
     latestStreamLeadSeconds: latestStreamLeadSeconds(output),
     audioStreamLeadSeconds: streamLeadSeconds(output, audioStream),
+    formatStartSeconds: parseFloat(output.format.start_time ?? "") || 0,
     mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
     audioStreamCount: audioStreams.length,
     audioStream: audioStreamIndex,
