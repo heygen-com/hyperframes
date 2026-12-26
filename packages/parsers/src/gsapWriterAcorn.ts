@@ -184,21 +184,32 @@ function findTimelineDeclarationStatement(ast: Node, timelineVar: string): Node 
 
 // ── Property splice helpers ───────────────────────────────────────────────────
 
+function trailingCommaEnd(source: string, from: number): number {
+  for (const tok of tokenizer(source.slice(from), {
+    ecmaVersion: "latest",
+    sourceType: "script",
+  })) {
+    return tok.type === tokTypes.comma ? from + tok.end : from;
+  }
+  return from;
+}
+
 /**
- * Remove a property from a properties array, handling its comma.
- * `editableProps` must be the isObjectProperty-filtered subset in source order.
+ * Remove a property from a properties/elements array, handling its comma.
+ * `allProps` must be the full list in source order (including SpreadElement)
+ * so splicing never deletes or leaves stray commas beside sibling spreads.
  */
-function removeProp(ms: MagicString, propNode: Node, editableProps: Node[]): void {
-  const idx = editableProps.indexOf(propNode);
+function removeProp(ms: MagicString, propNode: Node, allProps: Node[]): void {
+  const idx = allProps.indexOf(propNode);
   if (idx === -1) return;
-  if (editableProps.length === 1) {
-    ms.remove(propNode.start, propNode.end);
+  if (allProps.length === 1) {
+    ms.remove(propNode.start, trailingCommaEnd(ms.original, propNode.end));
   } else if (idx === 0) {
     // First prop: remove from its start to next prop start (drops trailing ", ")
-    ms.remove(editableProps[0].start, editableProps[1].start);
+    ms.remove(allProps[0].start, allProps[1].start);
   } else {
     // Non-first: remove from prev prop end to this prop end (drops leading ", ")
-    ms.remove(editableProps[idx - 1].end, propNode.end);
+    ms.remove(allProps[idx - 1].end, propNode.end);
   }
 }
 
@@ -1838,7 +1849,7 @@ export function removeKeyframeFromScript(
     return ms.toString();
   }
 
-  const allProps = (kfNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = kfNode.properties ?? [];
   removeProp(ms, match.prop, allProps);
   return ms.toString();
 }
@@ -1965,7 +1976,7 @@ export function removePropertyFromAnimation(
   if (!objNode) return script;
   const propNode = findPropertyNode(objNode, property);
   if (!propNode) return script;
-  const allProps = (objNode.properties ?? []).filter((p: Node) => isObjectProperty(p));
+  const allProps: Node[] = objNode.properties ?? [];
   const ms = new MagicString(script);
   removeProp(ms, propNode, allProps);
   return ms.toString();
@@ -2196,7 +2207,7 @@ export function materializeKeyframesFromScript(
 
   const eachProp = findPropertyNode(call.varsArg, "easeEach");
   if (eachProp) {
-    const allProps = (call.varsArg.properties ?? []).filter((p: Node) => isObjectProperty(p));
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, eachProp, allProps);
   }
 
@@ -2535,8 +2546,8 @@ export function removeLabelFromScript(script: string, name: string): string {
  */
 function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): void {
   if (objNode?.type !== "ObjectExpression") return;
-  const allProps = (objNode.properties ?? []).filter(isObjectProperty);
-  const marked = allProps.map((p: Node) => keys.has(propKeyName(p) ?? ""));
+  const allProps: Node[] = objNode.properties ?? [];
+  const marked = allProps.map((p: Node) => isObjectProperty(p) && keys.has(propKeyName(p) ?? ""));
   let i = 0;
   while (i < allProps.length) {
     if (!marked[i]) {
@@ -2545,17 +2556,18 @@ function removePropsByKey(ms: MagicString, objNode: Node, keys: Set<string>): vo
     }
     const blockStart = i;
     while (i < allProps.length && marked[i]) i++;
-    ms.remove(...blockRemoveRange(allProps, blockStart, i));
+    ms.remove(...blockRemoveRange(ms.original, allProps, blockStart, i));
   }
 }
 
 function blockRemoveRange(
+  source: string,
   allProps: Node[],
   blockStart: number,
   blockEnd: number,
 ): [number, number] {
   if (blockStart === 0 && blockEnd === allProps.length)
-    return [allProps[0].start, allProps[allProps.length - 1].end];
+    return [allProps[0].start, trailingCommaEnd(source, allProps[allProps.length - 1].end)];
   if (blockStart === 0) return [allProps[0].start, allProps[blockEnd].start];
   return [allProps[blockStart - 1].end, allProps[blockEnd - 1].end];
 }
@@ -2597,7 +2609,7 @@ function disableArcPath(ms: MagicString, call: TweenCallInfo): boolean {
   if (!mpProp) return false;
   const { x, y } = readLastWaypointXY(mpProp.value);
   if (x === null && y === null) {
-    const allProps = (call.varsArg.properties ?? []).filter(isObjectProperty);
+    const allProps: Node[] = call.varsArg.properties ?? [];
     removeProp(ms, mpProp, allProps);
     return true;
   }
@@ -2640,18 +2652,16 @@ function enableArcPath(
   });
   const vars = call.varsArg;
   if (vars?.type !== "ObjectExpression") return false;
-  // Insert motionPath right after the opening `{` (appendRight at start+1) so the
-  // insertion point can never coincide with the end boundary of the x/y removal
-  // range. upsertProp would appendLeft at `end - 1`, which collides with a
-  // remove-range that ends at the same offset when x/y are the only props —
-  // MagicString then discards the append and the output loses everything.
-  const editable = (vars.properties ?? []).filter(isObjectProperty);
-  const survivesRemoval = editable.some((p: Node) => {
+  // Attach motionPath to the opening `{` (appendLeft at start+1) so it stays
+  // outside any removal range starting right after `{` in compact objects like `{x:100,...}`.
+  const allProps: Node[] = vars.properties ?? [];
+  const survivesRemoval = allProps.some((p: Node) => {
+    if (!isObjectProperty(p)) return true;
     const k = propKeyName(p);
     return k !== "x" && k !== "y";
   });
   const sep = survivesRemoval ? ", " : "";
-  ms.appendRight(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
+  ms.appendLeft(vars.start + 1, ` motionPath: ${motionPathCode}${sep}`);
   stripXYFromKeyframes(ms, findPropertyNode(call.varsArg, "keyframes"));
   removePropsByKey(ms, call.varsArg, new Set(["x", "y"]));
   return true;
