@@ -1,0 +1,11 @@
+SUNDAY QUESTION (easy): find C/R 🧠
+
+A single block G = 9 with unity negative feedback. What is the closed-loop transfer function C/R?
+A) 9
+B) 9/10
+C) 10/9
+D) 1/10
+
+Answer in the comments, then swipe for the solution 👉
+
+#controlsystems #feedback #blockdiagram #engineering #mechatronics

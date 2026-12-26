@@ -1,0 +1,13 @@
+One resistor. Ring or not? 🔔
+Same circuit, same step input. Only R changes, and the capacitor voltage goes from ringing to creeping.
+
+Series RLC, L = 10 mH, C = 1 μF:
+• R = 20 Ω → ζ = 0.1, rings (73% overshoot)
+• R = 200 Ω → ζ = 1, critical, the fastest with no overshoot
+• R = 1 kΩ → ζ = 5, overdamped, creeps up
+
+The rule: it rings only if R < 2√(L/C) = 200 Ω.
+
+Send this to the classmate who still thinks more resistance means more ringing. 📲
+
+#circuits #rlc #controlsystems #electricalengineering #engineeringstudent #MAEAcademy

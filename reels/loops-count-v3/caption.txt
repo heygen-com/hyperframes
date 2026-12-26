@@ -1,0 +1,9 @@
+Four loops, but not every pair counts. 🔁
+
+L1 and L2 share a node, so they touch. Every other pair is non-touching: 5 valid pairs out of 6, 2 valid triples out of 4, and no valid set of all four.
+Δ = 1 − ΣL + ΣLiLj − ΣLiLjLk = 1 + 7 + 15 + 9 = 32
+With forward gain P = 16, T = P/Δ = 1/2.
+
+How many valid pairs would there be if L3 and L4 also shared a node? 👇
+
+#controlsystems #masonsrule #signalflowgraph #engineering #mechatronics

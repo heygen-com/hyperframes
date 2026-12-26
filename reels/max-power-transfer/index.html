@@ -1,0 +1,993 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>Maximum Power Transfer</title>
+<style>
+@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#0A0A10;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;background:#0A0A10;overflow:hidden;
+  background-image:linear-gradient(#161622 2px,transparent 2px),linear-gradient(90deg,#161622 2px,transparent 2px);background-size:60px 60px}
+#flash0{position:absolute;left:0;top:0;width:1080px;height:700px;background:radial-gradient(ellipse at 50% 22%,rgba(255,0,68,.5),transparent 65%);opacity:0}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.panel{position:absolute;border-radius:28px;background:rgba(30,30,46,.55);border:1px solid rgba(255,255,255,.1)}
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}
+#banner{position:absolute;left:130px;top:1450px;width:820px;height:96px;border-radius:24px;background:rgba(255,0,68,.08);border:2px solid rgba(255,0,68,.55)}
+.ba{position:absolute;left:0;top:0;width:816px;height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;white-space:nowrap}
+.ba .l1{font-size:26px;color:rgba(255,255,255,.88);line-height:1.15}
+.ba .l2{font-size:38px;color:#FF0044;line-height:1.15;margin-top:2px}
+#card{position:absolute;border-radius:36px;background:rgba(30,30,46,.55);border:2px solid rgba(255,0,68,.5);overflow:hidden}
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="24.4" data-width="1080" data-height="1920" data-fps="60">
+
+<div id="flash0"></div>
+<div id="h-title" class="t "  style="left:30px;top:135px;width:1020px;height:90px;font-size:54px;color:#FF0044;text-shadow:0 0 22px rgba(255,0,68,.35)"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6861em;"></span><span class="mord text"><span class="mord text"><span class="mord textbf textit">MAXIMUM POWER TRANSFER</span></span></span></span></span></span></div>
+<div id="h-sub" class="t "  style="left:40px;top:211px;width:1000px;height:50px;font-size:35px;color:#B026FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">MATCH THE LOAD, GET THE MOST POWER</span></span></span></span></span></div>
+<div id="h-rule" style="position:absolute;left:480px;top:274px;width:120px;height:3px;border-radius:2px;background:linear-gradient(90deg,#FF0044,#B026FF,#0088FF)"></div>
+<div id="wm" class="t wm" data-layout-ignore  style="left:40px;top:720px;width:1000px;height:160px;font-size:130px;color:rgba(255,0,68,.12);"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">@MAE.Academy</span></span></span></span></span></div>
+<div class="panel" style="left:90px;top:340px;width:900px;height:240px"></div>
+<div class="panel" style="left:90px;top:595px;width:900px;height:460px"></div>
+<div class="panel" style="left:90px;top:1068px;width:900px;height:182px"></div>
+<div id="glow" style="position:absolute;left:90px;top:340px;width:900px;height:910px;border-radius:40px;background:radial-gradient(ellipse at center,rgba(176,38,255,.35),transparent 70%);opacity:0"></div>
+<div id="rw" style="position:absolute;left:90px;top:340px;width:900px;height:910px;border-radius:40px;background:radial-gradient(ellipse at center,rgba(255,0,68,.30),transparent 75%);opacity:0"></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<div id="lBat" class="t "  style="left:165px;top:352px;width:300px;height:40px;font-size:24px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">INSIDE THE BATTERY</span></span></span></span></span></div><div id="lV" class="t "  style="left:220px;top:480px;width:90px;height:40px;font-size:34px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">12</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord textit">V</span></span></span></span></span></div><div id="lRs" class="t "  style="left:295px;top:458px;width:180px;height:40px;font-size:36px;color:#FF0044;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">4</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">Ω</span></span></span></span></div><div id="lRL" class="t "  style="left:845px;top:420px;width:80px;height:40px;font-size:36px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lI" class="t "  style="left:570px;top:372px;width:50px;height:40px;font-size:34px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span></span></span></span></div><div id="lLine" class="t "  style="left:640px;top:852px;width:340px;height:40px;font-size:24px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">THE BATTERY’S LINE</span></span></span></span></span></div><div id="lVy" class="t "  style="left:155px;top:620px;width:120px;height:40px;font-size:30px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="mclose">)</span></span></span></span></div><div id="lIx" class="t "  style="left:500px;top:1020px;width:120px;height:40px;font-size:30px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mopen">(</span><span class="mord mathnormal">A</span><span class="mclose">)</span></span></span></span></div><div id="lPow" class="t "  style="left:290px;top:880px;width:220px;height:40px;font-size:26px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">POWER</span></span></span></span></span></div><div id="lWst" class="t "  style="left:290px;top:680px;width:220px;height:40px;font-size:26px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">WASTED</span></span></span></span></span></div><div id="lRay" class="t "  style="left:560px;top:880px;width:80px;height:40px;font-size:36px;color:#0088FF;opacity:0;background:rgba(10,10,16,.9);border-radius:10px;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lHV" class="t "  style="left:570px;top:722px;width:300px;height:40px;font-size:26px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">HALF THE VOLTAGE</span></span></span></span></span></div><div id="lHI" class="t "  style="left:570px;top:762px;width:300px;height:40px;font-size:26px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">HALF THE CURRENT</span></span></span></span></span></div><div id="lGP" class="t "  style="left:125px;top:1098px;width:180px;height:40px;font-size:26px;color:#0088FF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">POWER</span></span></span></span></span></div><div id="lMx" class="t "  style="left:739px;top:1072px;width:120px;height:40px;font-size:24px;color:#FFFFFF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">MAX</span></span></span></span></span></div><div id="lGE" class="t "  style="left:105px;top:1172px;width:230px;height:40px;font-size:26px;color:#B026FF;opacity:0;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">EFFICIENCY</span></span></span></span></span></div>
+<div id="c0" class="t " data-m="c0" style="left:110px;top:1260px;width:860px;height:90px;font-size:40px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE BEST LOAD MATCHES THE BATTERY</span></span></span></span></span></div><div id="c1" class="t " data-m="c1" style="left:110px;top:1260px;width:860px;height:90px;font-size:44px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A BATTERY LOSES VOLTAGE INSIDE</span></span></span></span></span></div><div id="c2" class="t " data-m="c2" style="left:110px;top:1260px;width:860px;height:90px;font-size:46px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7667em;vertical-align:-0.0833em;"></span><span class="mord text"><span class="mord textit">POWER = VOLTAGE </span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit"> CURRENT</span></span></span></span></span></div><div id="c3" class="t " data-m="c3" style="left:110px;top:1260px;width:860px;height:90px;font-size:42px;color:#FF0044;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">TINY LOAD: THE VOLTAGE COLLAPSES</span></span></span></span></span></div><div id="c4" class="t " data-m="c4" style="left:110px;top:1260px;width:860px;height:90px;font-size:42px;color:#B026FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">HUGE LOAD: THE CURRENT VANISHES</span></span></span></span></span></div><div id="c5" class="t " data-m="c5" style="left:110px;top:1260px;width:860px;height:90px;font-size:42px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SLIDE THE LOAD: THE AREA CHANGES</span></span></span></span></span></div><div id="c6" class="t " data-m="c6" style="left:110px;top:1260px;width:860px;height:90px;font-size:42px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">BEST: HALF VOLTAGE, HALF CURRENT</span></span></span></span></span></div><div id="c7" class="t " data-m="c7" style="left:110px;top:1260px;width:860px;height:90px;font-size:44px;color:#FF0044;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">BUT HALF THE POWER IS WASTED</span></span></span></span></span></div><div id="c8" class="t " data-m="c8" style="left:110px;top:1260px;width:860px;height:90px;font-size:44px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">MATCH IT WHEN POWER MATTERS</span></span></span></span></span></div><div id="cfin" class="t " data-m="cfin" style="left:110px;top:1260px;width:860px;height:90px;font-size:56px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">MATCH THE LOAD</span></span></span></span></span></div>
+<div id="fm0" class="t " data-m="fm0" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="f1" class="t " data-m="f1" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7667em;vertical-align:-0.0833em;"></span><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="f2" class="t " data-m="f2" style="left:100px;top:1340px;width:880px;height:100px;font-size:54px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span></span></span></span></div><div id="f3" class="t " data-m="f3" style="left:100px;top:1340px;width:880px;height:100px;font-size:46px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span></div><div id="f4" class="t " data-m="f4" style="left:100px;top:1340px;width:880px;height:100px;font-size:46px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord">∞</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span></div><div id="f5" class="t " data-m="f5" style="left:100px;top:1340px;width:880px;height:100px;font-size:38px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE LOAD IS THE SLOPE OF THE RAY</span></span></span></span></span></div><div id="f6" class="t " data-m="f6" style="left:100px;top:1340px;width:880px;height:100px;font-size:42px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">ma</span><span class="mord mathnormal mtight">x</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.3271em;vertical-align:-0.836em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.4911em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">4</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.836em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></div><div id="f7" class="t " data-m="f7" style="left:100px;top:1340px;width:880px;height:100px;font-size:46px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">η</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.0463em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8056em;vertical-align:-0.0556em;"></span><span class="mord">50%</span></span></span></span></div><div id="f8" class="t " data-m="f8" style="left:100px;top:1340px;width:880px;height:100px;font-size:34px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">ANTENNAS AND AMPLIFIERS USE THIS TRICK</span></span></span></span></span></div><div id="f9" class="t " data-m="f9" style="left:100px;top:1340px;width:880px;height:100px;font-size:54px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div>
+<div id="banner"><div id="bn0" class="ba" style="opacity:1"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">WHICH LOAD GETS THE MOST POWER FROM A BATTERY?</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">MAXIMUM POWER TRANSFER</span></span></span></span></span></div></div>
+<div id="bn1" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A BATTERY IS NOT PERFECT</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">IT HAS A RESISTANCE INSIDE</span></span></span></span></span></div></div>
+<div id="bn2" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE RECTANGLE UNDER THE LINE</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">ITS AREA IS THE POWER OF THE LOAD</span></span></span></span></span></div></div>
+<div id="bn3" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A TINY LOAD</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A FLAT RECTANGLE: NO POWER</span></span></span></span></span></div></div>
+<div id="bn4" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A HUGE LOAD</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A TALL THIN RECTANGLE: NO POWER</span></span></span></span></span></div></div>
+<div id="bn5" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SLIDE THE LOAD</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">WATCH THE AREA GROW, THEN SHRINK</span></span></span></span></span></div></div>
+<div id="bn6" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE FATTEST RECTANGLE</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">HALF THE VOLTAGE, HALF THE CURRENT</span></span></span></span></span></div></div>
+<div id="bn7" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE PRICE</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE RED HALF IS WASTED INSIDE</span></span></span></span></span></div></div>
+<div id="bn8" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">WHEN POWER MATTERS</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">ANTENNAS, AUDIO, SENSORS</span></span></span></span></span></div></div>
+<div id="bnF" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">MATCH THE LOAD</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">L</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div></div></div>
+<div id="card" style="left:90px;top:1430px;width:900px;height:230px;opacity:0">
+  <div id="ctaglow" style="position:absolute;left:100px;top:80px;width:700px;height:110px;border-radius:55px;background:radial-gradient(ellipse at center,rgba(0,136,255,.45),transparent 70%);opacity:0"></div>
+  <div id="ct1" class="t" style="left:0;top:12px;width:900px;height:60px;font-size:42px;color:#FF0044;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SAVE THIS</span></span></span></span></span><svg width="34" height="44" viewBox="0 0 24 32" style="margin-left:14px;flex:none"><path d="M3 2h18v28l-9-7-9 7z" fill="#FF0044"/></svg></div>
+  <div id="ct2" class="t "  style="left:10px;top:74px;width:880px;height:52px;font-size:35px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">WHAT LOAD DOES YOUR PHONE SEE?</span></span></span></span></span></div>
+  <div id="ct2b" class="t "  style="left:10px;top:128px;width:880px;height:44px;font-size:32px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">COMMENT BELOW </span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">↓</span></span></span></span></div>
+  <div id="ct3" class="t" style="left:0;top:180px;width:900px;height:44px;font-size:30px;color:rgba(255,255,255,.7);opacity:0"><svg width="30" height="30" viewBox="0 0 24 24" style="margin-right:14px;flex:none"><rect x="3" y="3" width="18" height="18" rx="5.5" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff" stroke-width="2"/><circle cx="17.2" cy="6.8" r="1.2" fill="#fff"/></svg><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">@MAE.ACADEMY</span></span></span></span></span></div>
+</div>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="24.4" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>
+window.__CFG = {"T":{"rewind0":1.6,"st":[2.4,4.6,6.8,8.8,11,13.2,15.6,17.8],"sw":[2.6,4.8,7,9,11.2,13.4,15.8,18],"pops":[2.8,3.4,11.2,13.4,15.8],"lock":19.8,"banF":20.6,"card":21.8,"pulse":23.4},"PC":[90,340,900,240],"PD":[90,595,900,460],"PM":[90,1068,900,182],"CIR":{"xl":200,"xr":800,"yt":425,"yb":525,"rs0":290,"rs1":410,"rl0":445,"rl1":505},"DIA":{"ix0":200,"ix1":920,"vy0":1010,"vy1":668,"imax":3,"vmax":12},"GAU":{"x0":340,"x1":850,"yp":1118,"ye":1192,"pmax":10},"DK":[[0,4],[1.6,4],[2.4,4],[7,4],[8,0.5],[9,0.5],[10.6,18],[11.2,18],[12.8,4],[13,4],[15.6,4],[16.8,10],[17.8,4],[40,4]],"V":12,"RS":4,"spark":[{"a":3.3190591404555905,"d":445.52596025168896,"r":5.173210889333859},{"a":3.3657923657105764,"d":280.40457613766193,"r":5.534586024354212},{"a":0.15301067321156683,"d":376.6371960937977,"r":5.833561000647023},{"a":1.3593019908983166,"d":450.4492089897394,"r":2.8208193597383797},{"a":5.2760531917873035,"d":298.5511239618063,"r":5.36256693454925},{"a":1.9709717288723738,"d":160.78771322965622,"r":4.2428793656872585},{"a":5.173372965760884,"d":223.6414997279644,"r":4.946246000821702},{"a":5.063488835182924,"d":370.31896635890007,"r":4.694673441117629},{"a":3.6843772160255046,"d":198.695675060153,"r":4.820825394708663},{"a":0.1737308363123859,"d":363.29002164304256,"r":2.6849480252712965},{"a":2.88680374575194,"d":176.18364118039608,"r":4.292180270073004},{"a":3.8291334032331683,"d":209.0677648037672,"r":4.8116271323524415},{"a":2.6908054573850824,"d":253.67024190723896,"r":5.804301654687151},{"a":2.175524337080989,"d":311.5361212939024,"r":4.558774645905942},{"a":5.9084637975417555,"d":322.37081594765186,"r":5.02521356951911},{"a":4.164547942549339,"d":463.5564750432968,"r":3.274797919555567},{"a":5.442368388099947,"d":345.7465011626482,"r":5.452101519680582},{"a":0.06572663446386022,"d":377.2192954272032,"r":5.705410310183652},{"a":3.420873810519559,"d":211.63735136389732,"r":5.617714524152689},{"a":1.12124919358093,"d":164.23229798674583,"r":5.7058445025468245},{"a":3.3399195330318157,"d":294.6962172538042,"r":3.660340516944416},{"a":0.8195541625890564,"d":230.71710638701916,"r":5.619801319902763},{"a":5.536993210792199,"d":348.13850961625576,"r":3.277781778248027},{"a":2.3657093123057344,"d":475.12957639992237,"r":2.667035605176352},{"a":3.708997537743585,"d":382.972666695714,"r":5.496703390963376},{"a":1.9291872863026218,"d":169.61725793778896,"r":5.225406750105321},{"a":0.8795951630120087,"d":187.1793097257614,"r":3.0178752036299556},{"a":1.6036804094175028,"d":246.51447720825672,"r":3.7427466723602265}]};
+// Timeline for "MAXIMUM POWER TRANSFER" (24.4 s): a source with an internal resistance feeds a load. The circuit, the power curve, where
+// the power goes and the efficiency are drawn on a canvas from the load resistance alone (hf-seek protocol). Text, counters and cards are
+// GSAP. Everything is a pure function of timeline time: no callbacks, no clocks, no randomness.
+(function () {
+  const CFG = window.__CFG;
+  const { T, CIR, DIA, GAU, DK, V, RS } = CFG;
+  const tl = gsap.timeline({ paused: true });
+  const ft = (target, from, to, at) =>
+    tl.fromTo(target, from, Object.assign({ immediateRender: false }, to), at);
+
+  // @CUES-BEGIN
+  const CUES = [
+    [0.0, "thump"], // opening impact on the finished picture
+    [1.6, "snap"], // rewind
+    [2.4, "click"], // a battery is not perfect
+    [2.6, "snap"], // it loses voltage inside
+    [2.8, "click"], // the inside of the battery
+    [3.4, "click"], // the battery's line
+    [4.6, "click"], // the rectangle under the line
+    [4.8, "snap"], // power = voltage x current
+    [6.8, "click"], // a tiny load
+    [7.0, "snap"],
+    [8.8, "click"], // a huge load
+    [9.0, "snap"],
+    [11.0, "click"], // slide the load
+    [11.2, "snap"],
+    [11.2, "click"], // the power gauge
+    [13.2, "click"], // the fattest rectangle
+    [13.4, "snap"],
+    [13.4, "click"], // half the voltage, half the current
+    [15.6, "click"], // the price
+    [15.8, "snap"],
+    [15.8, "click"], // the efficiency gauge
+    [17.8, "click"], // when power matters
+    [18.0, "snap"],
+    [19.8, "thump"], // lock
+    [20.6, "click"], // match the load
+    [21.8, "snap"], // CTA reveal
+    [23.4, "click"], // engagement pulse
+  ];
+  // @CUES-END
+  const EXPORT = [];
+  const used = new Set();
+  /** every cue is tied to the element that visibly appears at that instant (probed by verify.mjs) */
+  function hit(t, kind, sel) {
+    const i = CUES.findIndex((c) => c[0] === t && c[1] === kind);
+    if (i < 0) throw new Error(`visual event at ${t}s (${kind}) has no CUES entry`);
+    used.add(i);
+    EXPORT.push({ t, kind, sel });
+    return t;
+  }
+  let curBanner = "#bn0",
+    curCount = "#c0",
+    curForm = "#fm0";
+  function bnSwap(n, t) {
+    ft(curBanner, { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, t + 0.08);
+    curBanner = n;
+  }
+  function cswap(n, t, pop) {
+    if (curCount)
+      ft(
+        curCount,
+        { opacity: 1 },
+        { opacity: 0, duration: pop ? 0.12 : 0.05, ease: "power1.in" },
+        t,
+      );
+    ft(
+      n,
+      { opacity: 0, scale: pop ? 1.18 : 1.05 },
+      { opacity: 1, scale: 1, duration: pop ? 0.4 : 0.12, ease: pop ? "power3.out" : "power2.out" },
+      t,
+    );
+    curCount = n;
+  }
+  function fswap(n, t) {
+    if (curForm) ft(curForm, { opacity: 1 }, { opacity: 0, duration: 0.18, ease: "power1.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power1.out" }, t + 0.08);
+    curForm = n;
+  }
+  const pop = (sel, at, y) =>
+    ft(
+      sel,
+      { opacity: 0, y: y === undefined ? 10 : y },
+      { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" },
+      at,
+    );
+  const fade = (sel, at, d) =>
+    ft(sel, { opacity: 1 }, { opacity: 0, duration: d || 0.25, ease: "power1.in" }, at);
+
+  // ---------------------------------------------------------------- 0.0 - 2.4  the finished picture (the best load), then the rewind
+  gsap.set(["#lGP", "#lGE", "#lMx", "#lLine", "#lBat"], { opacity: 1 });
+  hit(0.0, "thump", "#flash0");
+  ft("#flash0", { opacity: 0.6 }, { opacity: 0, duration: 0.7, ease: "power2.out" }, 0);
+  hit(T.rewind0, "snap", "#rw");
+  ft("#rw", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.rewind0);
+  tl.fromTo(
+    "#rw",
+    { opacity: 1 },
+    { opacity: 0, duration: 0.7, ease: "power2.in", immediateRender: false },
+    T.rewind0 + 0.4,
+  );
+  fade("#c0", T.rewind0, 0.3);
+  fade("#fm0", T.rewind0, 0.3);
+  const HOOKED = ["#lGP", "#lGE", "#lMx", "#lLine", "#lBat"];
+  HOOKED.forEach((s) => fade(s, T.rewind0, 0.3));
+  curCount = null;
+  curForm = null;
+
+  /** one beat: the counter and the formula (the picture moves in the canvas) */
+  function beat(ci, at) {
+    hit(at, "snap", "#c" + ci);
+    cswap("#c" + ci, at, true);
+    fswap("#f" + ci, at + 0.3);
+  }
+  const bannerAt = (k) => {
+    hit(T.st[k], "click", "#bn" + (k + 1));
+    bnSwap("#bn" + (k + 1), T.st[k]);
+  };
+  const popAt = (i, sels) => {
+    hit(T.pops[i], "click", sels[0]);
+    sels.forEach((s) => pop(s, T.pops[i], 8));
+  };
+  bannerAt(0);
+  beat(1, T.sw[0]);
+  popAt(0, ["#lBat"]);
+  popAt(1, ["#lLine"]);
+  bannerAt(1);
+  beat(2, T.sw[1]);
+  bannerAt(2);
+  beat(3, T.sw[2]);
+  bannerAt(3);
+  beat(4, T.sw[3]);
+  bannerAt(4);
+  beat(5, T.sw[4]);
+  popAt(2, ["#lGP", "#lMx"]);
+  bannerAt(5);
+  beat(6, T.sw[5]);
+  popAt(3, ["#lHV", "#lHI"]);
+  fade("#lHV", T.st[6] - 0.1, 0.25);
+  fade("#lHI", T.st[6] - 0.1, 0.25);
+  bannerAt(6);
+  beat(7, T.sw[6]);
+  popAt(4, ["#lGE"]);
+  bannerAt(7);
+  beat(8, T.sw[7]);
+
+  // ---------------------------------------------------------------- the lock
+  const LK = T.lock;
+  hit(LK, "thump", "#glow");
+  ft("#glow", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power2.out" }, LK);
+  tl.fromTo(
+    "#glow",
+    { opacity: 1 },
+    { opacity: 0, duration: 1.0, ease: "power2.inOut", immediateRender: false },
+    LK + 0.2,
+  );
+  cswap("#cfin", LK + 0.3, true);
+  fswap("#f9", LK + 0.6);
+  hit(T.banF, "click", "#bnF");
+  bnSwap("#bnF", T.banF);
+
+  // ---------------------------------------------------------------- CTA
+  hit(T.card, "snap", "#card");
+  ft(curBanner, { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, T.card - 0.1);
+  ft("#banner", { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, T.card - 0.1);
+  ft("#card", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power1.out" }, T.card);
+  ft("#ct1", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 0.1);
+  ft("#ct2", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 0.4);
+  ft("#ct2b", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 0.7);
+  ft("#ct3", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 1.1);
+  hit(T.pulse, "click", "#ctaglow");
+  ft("#ctaglow", { opacity: 0 }, { opacity: 0.45, duration: 0.25, ease: "power2.out" }, T.pulse);
+  tl.fromTo(
+    "#ctaglow",
+    { opacity: 0.45 },
+    { opacity: 0, duration: 0.6, ease: "power2.in", immediateRender: false },
+    T.pulse + 0.35,
+  );
+
+  tl.to({}, { duration: 0.0001 }, 24.3999);
+  if (used.size !== CUES.length) throw new Error("some CUES entries have no visual event");
+  window.__CUES = EXPORT.sort((a, b) => a.t - b.t || a.kind.localeCompare(b.kind));
+
+  // ================================================================ canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR);
+  cvs.height = Math.round(1920 * DPR);
+
+  const BLUE = "#0088FF",
+    RED = "#FF0044",
+    PURPLE = "#B026FF",
+    WHITE = "#FFFFFF";
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const smooth = (v) => {
+    v = clamp01(v);
+    return v * v * (3 - 2 * v);
+  };
+  const easeOut = (v) => 1 - Math.pow(1 - clamp01(v), 3);
+  const box = (t, a, b, fi, fo) => smooth((t - a) / fi) * (1 - smooth((t - b) / fo));
+
+  function line(pts, color, width, alpha, blur, dash) {
+    if (pts.length < 2 || alpha <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function dot(x, y, r, color, alpha, blur) {
+    if (alpha <= 0.001 || r <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = blur === undefined ? 14 : blur;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.restore();
+  }
+  function arrowHead(x, y, ang, color, alpha, size) {
+    if (alpha <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.translate(x, y);
+    ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(size, 0);
+    ctx.lineTo(-size * 0.8, -size * 0.7);
+    ctx.lineTo(-size * 0.8, size * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  const hookA = (t) => (t < T.rewind0 ? 1 : 1 - smooth((t - T.rewind0) / 0.5));
+  /** alpha of something that is on screen in the finished picture, leaves with the rewind and returns at `start` */
+  const stageA = (t, start, fi) => (t < 2.1 ? hookA(t) : smooth((t - start) / (fi || 0.3)));
+
+  /** a number in the KaTeX digits followed by its unit in math italic */
+  function numText(num, unit, x, y, size, color, a, align) {
+    if (a <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.font = `${size}px KaTeX_Main`;
+    const wn = ctx.measureText(num).width;
+    let wu = 0;
+    if (unit) {
+      ctx.font = `italic ${size}px KaTeX_Math`;
+      wu = ctx.measureText(unit).width + size * 0.15;
+    }
+    const total = wn + wu;
+    const x0 = align === "right" ? x - total : align === "left" ? x : x - total / 2;
+    ctx.textAlign = "left";
+    ctx.font = `${size}px KaTeX_Main`;
+    ctx.fillText(num, x0, y);
+    if (unit) {
+      ctx.font = `italic ${size}px KaTeX_Math`;
+      ctx.fillText(unit, x0 + wn + size * 0.15, y);
+    }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- the load resistance: a monotone cubic through the keyframes
+  function monoEval(keys, t) {
+    const n = keys.length,
+      m = keys[0].length - 1;
+    if (t <= keys[0][0]) return keys[0].slice(1);
+    if (t >= keys[n - 1][0]) return keys[n - 1].slice(1);
+    let i = 0;
+    while (keys[i + 1][0] <= t) i++;
+    const t0 = keys[i][0],
+      t1 = keys[i + 1][0],
+      dt = t1 - t0,
+      u = (t - t0) / dt;
+    const h00 = (1 + 2 * u) * (1 - u) * (1 - u),
+      h10 = u * (1 - u) * (1 - u),
+      h01 = u * u * (3 - 2 * u),
+      h11 = u * u * (u - 1);
+    const out = [];
+    for (let c = 1; c <= m; c++) {
+      const sl = (a, b) => (keys[b][c] - keys[a][c]) / (keys[b][0] - keys[a][0]);
+      const tang = (k) => {
+        if (k === 0 || k === n - 1) return 0;
+        const s0 = sl(k - 1, k),
+          s1 = sl(k, k + 1);
+        return s0 * s1 <= 0 ? 0 : (2 * s0 * s1) / (s0 + s1);
+      };
+      out.push(
+        h00 * keys[i][c] + h10 * dt * tang(i) + h01 * keys[i + 1][c] + h11 * dt * tang(i + 1),
+      );
+    }
+    return out;
+  }
+  const rlAt = (t) => monoEval(DK, t)[0];
+
+  // the charge that has flowed (the position of the dots)
+  const DT = 0.01,
+    NT = Math.ceil(24.4 / DT) + 5;
+  const PH = new Float64Array(NT);
+  {
+    let ph = 0;
+    for (let i = 0; i < NT; i++) {
+      PH[i] = ph;
+      ph += (V / (RS + rlAt(i * DT))) * DT;
+    }
+  }
+  const tab = (arr, t) => {
+    const f = Math.max(0, t) / DT,
+      i = Math.min(NT - 2, Math.floor(f));
+    return arr[i] + (arr[i + 1] - arr[i]) * (f - i);
+  };
+
+  // ---------------------------------------------------------------- DOM labels that follow a point
+  const EL = {},
+    BASE = {};
+  ["lPow", "lWst", "lRay"].forEach((id) => {
+    EL[id] = document.getElementById(id);
+    BASE[id] = [
+      EL[id].offsetLeft + EL[id].offsetWidth / 2,
+      EL[id].offsetTop + EL[id].offsetHeight / 2,
+    ];
+  });
+  function labelAt(id, p, a, dx, dy) {
+    EL[id].style.opacity = String(Math.max(0, Math.min(1, 3.6 * a)));
+    EL[id].style.transform =
+      `translate(${(p[0] + (dx || 0) - BASE[id][0]).toFixed(1)}px,${(p[1] + (dy || 0) - BASE[id][1]).toFixed(1)}px)`;
+  }
+
+  // ================================================================ the circuit, with the inside of the battery
+  const loop = [
+    [CIR.xl, CIR.yt],
+    [CIR.xr, CIR.yt],
+    [CIR.xr, CIR.yb],
+    [CIR.xl, CIR.yb],
+  ];
+  const segLen = loop.map((p, i) => {
+    const q = loop[(i + 1) % 4];
+    return Math.hypot(q[0] - p[0], q[1] - p[1]);
+  });
+  const PER = segLen.reduce((a, b) => a + b, 0);
+  /** the point at distance s along the loop (clockwise from the top left corner) */
+  function onLoop(s) {
+    s = ((s % PER) + PER) % PER;
+    for (let i = 0; i < 4; i++) {
+      if (s <= segLen[i]) {
+        const p = loop[i],
+          q = loop[(i + 1) % 4],
+          u = s / segLen[i];
+        return [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u];
+      }
+      s -= segLen[i];
+    }
+    return loop[0];
+  }
+  function zigzag(x0, y0, x1, y1, amp, teeth) {
+    const pts = [[x0, y0]];
+    const dx = x1 - x0,
+      dy = y1 - y0,
+      len = Math.hypot(dx, dy),
+      nx = -dy / len,
+      ny = dx / len;
+    for (let i = 0; i < teeth; i++) {
+      const u = (i + 0.5) / teeth,
+        sgn = i % 2 ? 1 : -1;
+      pts.push([x0 + dx * u + nx * amp * sgn, y0 + dy * u + ny * amp * sgn]);
+    }
+    pts.push([x1, y1]);
+    return pts;
+  }
+  function rrectPath(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawCircuit(t, rl) {
+    const I = V / (RS + rl),
+      pw = I * I * RS,
+      pl = I * I * rl;
+    // the inside of the battery: a dashed box round the cell and its own resistance
+    const aBox = t < 2.1 ? hookA(t) : stageA(t, T.pops[0], 0.3);
+    if (aBox > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = aBox;
+      rrectPath(150, 398, 330, 150, 22);
+      ctx.fillStyle = "rgba(255,255,255,0.05)";
+      ctx.fill();
+      ctx.setLineDash([12, 9]);
+      ctx.strokeStyle = WHITE;
+      ctx.lineWidth = 3;
+      ctx.globalAlpha = 0.65 * aBox;
+      ctx.stroke();
+      ctx.restore();
+    }
+    const wire = (pts) => line(pts, WHITE, 4, 0.85, 6);
+    wire([
+      [CIR.xl, 448],
+      [CIR.xl, CIR.yt],
+      [CIR.rs0, CIR.yt],
+    ]);
+    wire([
+      [CIR.rs1, CIR.yt],
+      [CIR.xr, CIR.yt],
+      [CIR.xr, CIR.rl0],
+    ]);
+    wire([
+      [CIR.xr, CIR.rl1],
+      [CIR.xr, CIR.yb],
+      [CIR.xl, CIR.yb],
+      [CIR.xl, 502],
+    ]);
+    // the cell: two pairs of plates, the long plate is the positive terminal (top)
+    for (const [y, half] of [
+      [458, 24],
+      [468, 13],
+      [482, 24],
+      [492, 13],
+    ])
+      line(
+        [
+          [CIR.xl - half, y],
+          [CIR.xl + half, y],
+        ],
+        BLUE,
+        half > 20 ? 5 : 8,
+        1,
+        8,
+      );
+    for (const [y0, y1] of [
+      [448, 458],
+      [468, 482],
+      [492, 502],
+    ])
+      line(
+        [
+          [CIR.xl, y0],
+          [CIR.xl, y1],
+        ],
+        WHITE,
+        4,
+        0.85,
+        0,
+      );
+    numText("+", "", CIR.xl + 42, 458, 28, WHITE, 0.9, "center");
+    numText("−", "", CIR.xl + 42, 492, 28, WHITE, 0.9, "center");
+    // the internal resistance (red) and the load (blue); the glow is the heat: it grows with the power in each
+    const heatS = clamp01(pw / 36),
+      heatL = clamp01(pl / 9);
+    line(zigzag(CIR.rs0, CIR.yt, CIR.rs1, CIR.yt, 13, 7), RED, 5, 1, 6 + 36 * heatS);
+    line(zigzag(CIR.xr, CIR.rl0, CIR.xr, CIR.rl1, 13, 7), BLUE, 5, 1, 6 + 36 * heatL);
+    line(
+      [
+        [CIR.xr - 32, CIR.rl1 - 4],
+        [CIR.xr + 32, CIR.rl0 + 4],
+      ],
+      WHITE,
+      3,
+      0.8,
+      0,
+    );
+    arrowHead(CIR.xr + 32, CIR.rl0 + 4, Math.atan2(-(CIR.rl1 - CIR.rl0 - 8), 64), WHITE, 0.8, 10);
+    // the current: dots round the loop, their speed is the current
+    const phase = tab(PH, t) * 110;
+    const n = Math.round(PER / 36);
+    for (let j = 0; j < n; j++) {
+      const p = onLoop(phase + (j * PER) / n);
+      if (Math.abs(p[0] - CIR.xl) < 2 && p[1] > 448 && p[1] < 502) continue;
+      dot(p[0], p[1], 4.4, WHITE, 0.95, 10);
+    }
+    numText(I.toFixed(2), "A", 612, 392, 30, WHITE, 1, "left");
+    numText(rl.toFixed(1), "Ω", 885, 482, 30, BLUE, 1);
+  }
+
+  // ================================================================ the picture of the power rectangle
+  const IX = (i) => DIA.ix0 + (i / DIA.imax) * (DIA.ix1 - DIA.ix0);
+  const VY = (v) => DIA.vy0 - (v / DIA.vmax) * (DIA.vy0 - DIA.vy1);
+  /** a row of numbers with units and operators, centred on cx, on a dark pill so it stays readable over the rectangles */
+  function rowText(parts, cx, y, size, a) {
+    if (a <= 0.01) return;
+    ctx.save();
+    ctx.textBaseline = "middle";
+    const gap = 16;
+    const wid = parts.map((p) => {
+      ctx.font = `${size}px KaTeX_Main`;
+      const wn = ctx.measureText(p.s).width;
+      let wu = 0;
+      if (p.u) {
+        ctx.font = `italic ${size}px KaTeX_Math`;
+        wu = ctx.measureText(p.u).width + size * 0.15;
+      }
+      return [wn, wu];
+    });
+    const total = wid.reduce((s, w) => s + w[0] + w[1], 0) + gap * (parts.length - 1);
+    ctx.globalAlpha = a;
+    rrectPath(cx - total / 2 - 22, y - size * 0.85, total + 44, size * 1.7, 16);
+    ctx.fillStyle = "rgba(10,12,28,0.92)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.25)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    let x = cx - total / 2;
+    parts.forEach((p, i) => {
+      ctx.fillStyle = p.c || WHITE;
+      ctx.font = `${size}px KaTeX_Main`;
+      ctx.textAlign = "left";
+      ctx.fillText(p.s, x, y);
+      if (p.u) {
+        ctx.font = `italic ${size}px KaTeX_Math`;
+        ctx.fillText(p.u, x + wid[i][0] + size * 0.15, y);
+      }
+      x += wid[i][0] + wid[i][1] + gap;
+    });
+    ctx.restore();
+  }
+
+  function drawDiagram(t, rl) {
+    const hook = t < 2.1;
+    const I = V / (RS + rl),
+      VL = rl * I;
+    // axes, ticks and a faint grid
+    for (const v of [4, 8, 12])
+      line(
+        [
+          [DIA.ix0, VY(v)],
+          [DIA.ix1, VY(v)],
+        ],
+        "rgba(255,255,255,0.09)",
+        2,
+        1,
+        0,
+      );
+    for (const i of [1, 2, 3])
+      line(
+        [
+          [IX(i), DIA.vy0],
+          [IX(i), DIA.vy1],
+        ],
+        "rgba(255,255,255,0.09)",
+        2,
+        1,
+        0,
+      );
+    line(
+      [
+        [DIA.ix0, DIA.vy0],
+        [DIA.ix1 + 8, DIA.vy0],
+      ],
+      WHITE,
+      3,
+      0.7,
+      0,
+    );
+    line(
+      [
+        [DIA.ix0, DIA.vy0],
+        [DIA.ix0, DIA.vy1 - 8],
+      ],
+      WHITE,
+      3,
+      0.7,
+      0,
+    );
+    for (const v of [0, 4, 8, 12])
+      numText(String(v), "", DIA.ix0 - 24, VY(v), 22, "rgba(255,255,255,0.8)", 1, "center");
+    for (const i of [0, 1, 2, 3])
+      numText(String(i), "", IX(i), DIA.vy0 + 22, 22, "rgba(255,255,255,0.8)", 1, "center");
+
+    // the battery's line: the voltage left for the load falls as more current is drawn, V_L = V - I Rs
+    const pLine = hook ? 1 : clamp01((t - T.pops[1]) / 0.9);
+    const aLine = hook ? hookA(t) : 1;
+    if (pLine > 0.001) {
+      const e = easeOut(pLine);
+      line(
+        [
+          [IX(0), VY(V)],
+          [IX(0) + (IX(V / RS) - IX(0)) * e, VY(V) + (VY(0) - VY(V)) * e],
+        ],
+        WHITE,
+        5,
+        aLine,
+        12,
+      );
+    }
+
+    // the rectangles under and over the operating point: blue = power to the load, red = power wasted inside the battery
+    const aRect = hook ? hookA(t) : stageA(t, T.st[1] + 0.1, 0.4);
+    const px = IX(I),
+      py = VY(VL);
+    if (aRect > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = aRect;
+      ctx.fillStyle = "rgba(0,136,255,0.38)";
+      ctx.fillRect(IX(0), py, px - IX(0), DIA.vy0 - py);
+      ctx.fillStyle = "rgba(255,0,68,0.34)";
+      ctx.fillRect(IX(0), VY(V), px - IX(0), py - VY(V));
+      ctx.restore();
+      line(
+        [
+          [IX(0), DIA.vy0],
+          [px, DIA.vy0],
+          [px, py],
+          [IX(0), py],
+        ],
+        BLUE,
+        3,
+        aRect,
+        10,
+      );
+      line(
+        [
+          [IX(0), py],
+          [px, py],
+          [px, VY(V)],
+          [IX(0), VY(V)],
+        ],
+        RED,
+        3,
+        aRect,
+        10,
+      );
+    }
+    // the words inside the rectangles, shown only when there is room for them
+    const wR = px - IX(0),
+      hB = DIA.vy0 - py,
+      hR = py - VY(V);
+    labelAt(
+      "lPow",
+      [Math.max(IX(0) + 90, px - 74), DIA.vy0 - 26],
+      aRect * clamp01(Math.min(wR / 190, hB / 40) - 0.2),
+      0,
+      0,
+    );
+    labelAt(
+      "lWst",
+      [Math.max(IX(0) + 90, px - 74), VY(V) + 26],
+      aRect * clamp01(Math.min(wR / 190, hR / 40) - 0.2),
+      0,
+      0,
+    );
+
+    // the ray from the origin: its slope is the load resistance, and it meets the battery's line at the operating point
+    const aRay = hook ? hookA(t) : stageA(t, T.st[2], 0.3);
+    if (aRay > 0.01) {
+      const ex = IX(DIA.imax * 0.99);
+      const k = (py - DIA.vy0) / (px - IX(0));
+      line(
+        [
+          [IX(0), DIA.vy0],
+          [px, py],
+        ],
+        WHITE,
+        3,
+        0.85 * aRay,
+        8,
+      );
+      line(
+        [
+          [px, py],
+          [Math.min(ex, px + 220), Math.max(VY(V), py + k * Math.min(ex - px, 220))],
+        ],
+        WHITE,
+        2,
+        0.4 * aRay,
+        0,
+        [8, 8],
+      );
+      labelAt(
+        "lRay",
+        [IX(0) + (px - IX(0)) * 0.42, DIA.vy0 + (py - DIA.vy0) * 0.42],
+        aRay,
+        -46,
+        -8,
+      );
+    } else labelAt("lRay", [0, 0], 0, 0, 0);
+    // the operating point
+    const aDot = hook ? hookA(t) : stageA(t, T.st[1], 0.3);
+    dot(px, py, 11, WHITE, aDot, 14);
+    dot(px, py, 5.5, BLUE, aDot, 0);
+
+    // half the voltage and half the current: guides to the axes at the best load
+    const aHalf = box(t, T.pops[3], T.st[6], 0.3, 0.3);
+    if (aHalf > 0.01) {
+      line(
+        [
+          [IX(0), py],
+          [px, py],
+        ],
+        WHITE,
+        2,
+        0.8 * aHalf,
+        0,
+        [7, 7],
+      );
+      line(
+        [
+          [px, py],
+          [px, DIA.vy0],
+        ],
+        WHITE,
+        2,
+        0.8 * aHalf,
+        0,
+        [7, 7],
+      );
+    }
+
+    // the sum: V_L x I = P, written with the live numbers
+    const aEq = hook ? hookA(t) : stageA(t, T.st[1] + 0.2, 0.3);
+    rowText(
+      [
+        { s: VL.toFixed(1), u: "V", c: BLUE },
+        { s: "×" },
+        { s: I.toFixed(2), u: "A", c: WHITE },
+        { s: "=" },
+        { s: (VL * I).toFixed(1), u: "W", c: BLUE },
+      ],
+      700,
+      626,
+      30,
+      aEq,
+    );
+  }
+
+  // ================================================================ the gauges: power to the load, and efficiency
+  function drawGauges(t, rl) {
+    const hook = t < 2.1;
+    const p = (V * V * rl) / ((RS + rl) * (RS + rl)),
+      eta = rl / (RS + rl);
+    const gx = (u) => GAU.x0 + u * (GAU.x1 - GAU.x0);
+    const aP = hook ? hookA(t) : stageA(t, T.pops[2], 0.3);
+    if (aP > 0.01) {
+      line(
+        [
+          [GAU.x0, GAU.yp],
+          [GAU.x1, GAU.yp],
+        ],
+        "rgba(255,255,255,0.16)",
+        24,
+        aP,
+        0,
+      );
+      line(
+        [
+          [GAU.x0, GAU.yp],
+          [gx(p / GAU.pmax), GAU.yp],
+        ],
+        BLUE,
+        24,
+        aP,
+        12,
+      );
+      line(
+        [
+          [gx(0.9), GAU.yp - 24],
+          [gx(0.9), GAU.yp + 24],
+        ],
+        WHITE,
+        4,
+        aP,
+        8,
+      );
+      const near = clamp01(1 - Math.abs(p - 9) / 0.4);
+      if (near > 0.01) dot(gx(0.9), GAU.yp, 14 + 10 * near, WHITE, 0.6 * near * aP, 18);
+      numText(p.toFixed(1), "W", 965, GAU.yp, 34, BLUE, aP, "right");
+    }
+    const aE = hook ? hookA(t) : stageA(t, T.pops[4], 0.3);
+    if (aE > 0.01) {
+      line(
+        [
+          [GAU.x0, GAU.ye],
+          [GAU.x1, GAU.ye],
+        ],
+        "rgba(255,255,255,0.16)",
+        24,
+        aE,
+        0,
+      );
+      line(
+        [
+          [GAU.x0, GAU.ye],
+          [gx(eta), GAU.ye],
+        ],
+        PURPLE,
+        24,
+        aE,
+        12,
+      );
+      line(
+        [
+          [gx(0.5), GAU.ye - 24],
+          [gx(0.5), GAU.ye + 24],
+        ],
+        WHITE,
+        4,
+        aE,
+        8,
+      );
+      numText(String(Math.round(eta * 100)), "%", 965, GAU.ye, 34, PURPLE, aE, "right");
+    }
+  }
+
+  function drawLock(t) {
+    const u = t - T.lock;
+    if (u < 0 || u > 1.3) return;
+    const cx = 540,
+      cy = 800;
+    if (u < 0.5) {
+      const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, 700);
+      g.addColorStop(0, "rgba(176,38,255," + (0.3 * (1 - u / 0.5)).toFixed(3) + ")");
+      g.addColorStop(1, "rgba(176,38,255,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 1080, 1920);
+    }
+    if (u < 0.6) {
+      const x = 90 + 900 * easeOut(u / 0.55);
+      ctx.save();
+      ctx.globalAlpha = 1 - smooth((u - 0.45) / 0.15);
+      ctx.shadowColor = PURPLE;
+      ctx.shadowBlur = 22;
+      ctx.beginPath();
+      ctx.moveTo(x, 340);
+      ctx.lineTo(x, 1250);
+      ctx.strokeStyle = PURPLE;
+      ctx.lineWidth = 7;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+    }
+    [
+      [90, 340],
+      [990, 340],
+      [90, 1250],
+      [990, 1250],
+    ].forEach(([x, y], i) => {
+      const v = clamp01((u - 0.1 - i * 0.05) / 0.5);
+      if (v <= 0 || v >= 1) return;
+      const r = 20 * Math.sin(Math.PI * v) + 4;
+      ctx.save();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 4;
+      ctx.lineCap = "round";
+      ctx.shadowColor = "#fff";
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.moveTo(x - r, y);
+      ctx.lineTo(x + r, y);
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x, y + r);
+      ctx.stroke();
+      ctx.restore();
+    });
+    [
+      [PURPLE, 660, 0, 0.7],
+      [RED, 520, 0.1, 0.6],
+    ].forEach(([c, R, d0, dur]) => {
+      const v = clamp01((u - d0) / dur);
+      if (v <= 0 || v >= 1) return;
+      ctx.save();
+      ctx.globalAlpha = 1 - v;
+      ctx.strokeStyle = c;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 10 + R * easeOut(v), 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.restore();
+    });
+    CFG.spark.forEach((sp, i) => {
+      const v = clamp01((u - 0.05) / 0.8);
+      if (v <= 0 || v >= 1) return;
+      ctx.save();
+      ctx.globalAlpha = 1 - v;
+      ctx.fillStyle = i % 3 === 0 ? RED : i % 3 === 1 ? PURPLE : "#fff";
+      ctx.beginPath();
+      ctx.arc(
+        cx + Math.cos(sp.a) * sp.d * easeOut(v),
+        cy + Math.sin(sp.a) * sp.d * easeOut(v),
+        sp.r,
+        0,
+        2 * Math.PI,
+      );
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function draw(t) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, 1080, 1920);
+    const rl = rlAt(t);
+    drawCircuit(t, rl);
+    drawDiagram(t, rl);
+    drawGauges(t, rl);
+    drawLock(t);
+  }
+
+  window.__SCHED = T;
+  window.__draw = draw;
+  window.__timelines = window.__timelines || {};
+  window.__timelines["main"] = tl;
+  window.addEventListener("hf-seek", (ev) => draw(ev.detail.time));
+  draw(0);
+})();
+
+</script>
+</body>
+</html>

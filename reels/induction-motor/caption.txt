@@ -1,0 +1,21 @@
+The squirrel-cage induction motor, in 3D 🌀
+
+Ever wonder how a motor with no brushes and not a single wire to its rotor still spins at almost 3000 rpm?
+
+Here is how it unfolds step by step:
+1. Half a second in, the whole motor flies apart: end shields, frame, stator, and the rotor in its three pieces.
+2. The stator: a laminated iron core with 12 slots and three windings, a, b and c.
+3. The rotor: a shaft, an iron core and a cage of 20 bars shorted by two end rings. No wires reach it.
+4. Put back together, and the stator field is the only thing that reaches the rotor: it induces the current.
+5. Three currents, 120 degrees apart, feed the three windings (50 Hz, shown 100 times slower).
+6. One winding alone only pulsates along its own axis: it grows, shrinks and flips.
+7. Add the three and the result is one field of constant size, rotating at synchronous speed: 3000 rpm for 50 Hz and 2 poles.
+8. The rotating field sweeps past the bars and induces a current in each one (e = B l v).
+9. Current in a field gives force (F = i l B): every bar is pushed the same way, so the rotor follows the field.
+10. The rotor can never quite catch it: slip = 1/15 here, about 6.7 percent, so 2800 rpm. At exactly synchronous speed there is no emf, no current and no torque.
+
+A rotating magnetic field turns a stator with no moving part into the engine of industry.
+
+Pop quiz: what would the slip be if the rotor ran at exactly 2700 rpm on a 3000 rpm field? 👇
+
+#inductionmotor #electricalmachines #electricalengineering #3danimation #MAEAcademy

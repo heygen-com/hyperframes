@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Same twelve volts on both. The load slows the rotor. A slower rotor makes less back E M F. Current is supply minus back E M F, over resistance. So less back E M F means more current. Torque is k times current: the motor draws what the load demands."
+}

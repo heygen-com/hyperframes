@@ -1,0 +1,2 @@
+FIRST COMMENT (pin it):
+Build this exact circuit and watch the node voltage settle at 6 V in the MAE Academy circuit lab 👉 <EXACT maeacademy.org circuit-lab deep link — not in the repo, to be filled in>

@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Same voltage. Left counts up. Right guesses the middle. Above one point two eight volts? Yes, keep. Above one point nine two? No, clear. Each guess halves the range. Eight guesses, eight bits: one seventy three. One point seven three volts. Log two of two fifty six is eight."
+}

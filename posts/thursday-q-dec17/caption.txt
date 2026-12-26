@@ -1,0 +1,16 @@
+THURSDAY QUESTION (needs thinking): find C/R 🧠
+
+Three blocks in series, each with its own negative feedback loop:
+G1 = 2, H1 = 0.5
+G2 = 3, H2 = 1/3
+G3 = 4, H3 = 0.25
+
+What is C/R?
+A) 3
+B) 24/7
+C) 8
+D) 6
+
+Answer in the comments, then swipe for the solution 👉
+
+#controlsystems #masonsrule #blockdiagram #feedback #engineering #mechatronics

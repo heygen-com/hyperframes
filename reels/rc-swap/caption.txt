@@ -1,0 +1,11 @@
+Same two parts. Swap them. 🔁
+One 500 Hz square wave (0 to 1 V). R = 10 kΩ and C = 33 nF in both circuits, so τ = RC = 0.33 ms both times.
+
+• R in series, output across C → low-pass: the edges get rounded, the output swings between 0.05 V and 0.95 V.
+• C in series, output across R → high-pass: only the edges get through, as spikes of ±0.95 V that die out in about 1 ms.
+
+Rule: same τ, different job. The output is vC in one circuit and vR = vin − vC in the other.
+
+Send this to the friend who thinks a filter is a filter. 📲
+
+#circuits #rcfilter #lowpass #highpass #electricalengineering #engineeringstudent #MAEAcademy

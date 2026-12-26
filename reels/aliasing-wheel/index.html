@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=1080, height=1920"><title>Aliasing wheel</title>
+<style>@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;overflow:hidden;background-color:#F3F5FC;
+  background-image:linear-gradient(rgba(110,130,190,.10) 2px,transparent 2px),linear-gradient(90deg,rgba(110,130,190,.10) 2px,transparent 2px),
+    radial-gradient(1080px 1080px at 0% 0%,#FFC6DC 0%,rgba(255,198,220,0) 62%),
+    radial-gradient(972px 1094.3999999999999px at 100% 38%,#B9DCFF 0%,rgba(185,220,255,0) 64%),
+    radial-gradient(1080px 998.4000000000001px at 0% 100%,#D6C7FF 0%,rgba(214,199,255,0) 64%);
+  background-size:60px 60px,60px 60px,100% 100%,100% 100%,100% 100%}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.orb{position:absolute;border-radius:50%}
+.glass{position:absolute;overflow:hidden;
+  background:linear-gradient(135deg,rgba(255,255,255,.66) 0%,rgba(255,255,255,.30) 48%,rgba(255,255,255,.44) 100%);
+  -webkit-backdrop-filter:blur(26px) saturate(1.7);backdrop-filter:blur(26px) saturate(1.7);
+  border:1.5px solid rgba(255,255,255,.78);
+  box-shadow:0 34px 60px -26px rgba(70,80,170,.36),0 10px 22px -10px rgba(70,80,170,.22),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 46px rgba(255,255,255,.28)}
+.glass>i{position:absolute;display:block;pointer-events:none}
+.glass>i.tint{left:0;top:0;right:0;bottom:0;background:rgba(255,255,255,0)}
+.glass>i.sp{left:0;top:0;right:0;bottom:0;background:radial-gradient(120% 70% at 12% -8%,rgba(255,255,255,.75),rgba(255,255,255,0) 58%),radial-gradient(90% 60% at 100% 112%,rgba(255,255,255,.35),rgba(255,255,255,0) 60%)}
+.glass>i.sh{left:0;top:-12%;width:30%;height:124%;background:linear-gradient(100deg,rgba(255,255,255,0),rgba(255,255,255,.7) 50%,rgba(255,255,255,0));transform:translateX(-300%) skewX(-18deg)}
+.chip,.strip{box-shadow:0 18px 30px -16px rgba(70,80,170,.34),0 6px 12px -6px rgba(70,80,170,.2),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 30px rgba(255,255,255,.3)}
+.chip,.strip{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.56) 52%,rgba(255,255,255,.72) 100%)}
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}</style></head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="29" data-width="1080" data-height="1920" data-fps="60">
+<div id="orbs" data-layout-ignore><div class="orb" id="o1" style="left:-216px;top:76.8px;width:756px;height:756px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
+<div class="orb" id="o2" style="left:594px;top:576px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
+<div class="orb" id="o3" style="left:-259.2px;top:1267.2px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
+<div class="orb" id="o4" style="left:-80px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,70,120,.55),rgba(255,70,120,0))"></div>
+<div class="orb" id="o5" style="left:-120px;top:700px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(0,136,255,.45),rgba(0,136,255,0))"></div>
+<div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div></div>
+<style>.glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.82) 0%,rgba(255,255,255,.58) 48%,rgba(255,255,255,.68) 100%)}</style><div  class="glass " style="left:60px;top:330px;width:470px;height:540px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass " style="left:550px;top:330px;width:470px;height:540px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass " style="left:60px;top:885px;width:960px;height:410px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="29" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>window.__CFG = {"DUR":29,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"q":1.96,"wheel":4.16,"camB":6.82,"between":9.43,"almost":12.88,"eye":14.18,"alias":16.49,"slower":18.09,"fast":20.25,"back":21.76,"nine":23.05,"freezes":24.61,"rule":25.56,"R1":23.45,"D1":1.6,"H":27.5},"SEC":[[0,"hook"],[4.01,"stats"],[9.28,"arc"],[16.34,"freq"],[22.900000000000002,"knob"],[25.41,"card"],[28.25,"hook"]],"GEO":{"a":{"x":60,"y":330,"w":470,"h":540},"b":{"x":550,"y":330,"w":470,"h":540},"p":{"x":60,"y":885,"w":960,"h":410}},"CAP":{"x":90,"y":1310,"w":900,"h":88},"CAPS":[["Same wheel.",0,0.85],["Same speed.",0.86,1.85],["So why does this one spin backwards?",1.86,3.67],["The wheel turns nine times a second.",4.06,6.53],["Camera B takes only ten pictures a second.",6.72,9.14],["Between pictures it turns three hundred twenty-four degrees.",9.33,12.59],["Almost a full turn.",12.78,13.89],["Your eye sees thirty-six degrees back.",14.08,16.2],["That's aliasing.",16.39,17.8],["Sample slower than twice the frequency,",17.99,20.06],["and fast turns slow,",20.15,21.59],["or even backwards.",21.66,22.76],["At nine pictures a second,",22.95,24.32],["it freezes.",24.51,25.27],["Rule:",25.46,25.94],["Sample faster than twice the frequency.",26.03,28.4]],"TB":[1.1994118882018901e-23,0.1,0.2,0.29999999999999993,0.4,0.5,0.5999999999999999,0.7,0.8,0.8999999999999999,1,1.1,1.1999999999999997,1.2999999999999998,1.4,1.5,1.6,1.6999999999999997,1.7999999999999998,1.9,2,2.0999999999999996,2.2,2.3,2.3999999999999995,2.5,2.5999999999999996,2.7,2.8,2.8999999999999995,3,3.0999999999999996,3.2,3.3,3.3999999999999995,3.5,3.5999999999999996,3.6999999999999993,3.8,3.8999999999999995,4,4.1,4.199999999999999,4.299999999999999,4.4,4.5,4.6,4.699999999999999,4.799999999999999,4.9,5,5.1,5.199999999999999,5.299999999999999,5.4,5.5,5.6,5.699999999999999,5.799999999999999,5.9,6,6.1,6.199999999999999,6.299999999999999,6.4,6.5,6.6,6.699999999999999,6.799999999999999,6.899999999999999,7,7.1,7.199999999999999,7.299999999999999,7.399999999999999,7.5,7.6,7.699999999999999,7.799999999999999,7.899999999999999,8,8.099999999999998,8.2,8.3,8.399999999999999,8.5,8.599999999999998,8.7,8.8,8.899999999999999,9,9.099999999999998,9.2,9.3,9.399999999999999,9.5,9.599999999999998,9.7,9.8,9.899999999999999,10,10.099999999999998,10.2,10.3,10.399999999999999,10.5,10.599999999999998,10.7,10.8,10.899999999999999,11,11.099999999999998,11.2,11.3,11.399999999999999,11.5,11.599999999999998,11.7,11.8,11.899999999999999,12,12.099999999999998,12.2,12.3,12.399999999999999,12.5,12.599999999999998,12.7,12.8,12.899999999999999,13,13.099999999999998,13.2,13.299999999999997,13.399999999999999,13.5,13.599999999999998,13.7,13.799999999999997,13.899999999999999,14,14.099999999999998,14.2,14.299999999999997,14.399999999999999,14.5,14.599999999999998,14.7,14.799999999999997,14.899999999999999,15,15.099999999999998,15.2,15.299999999999997,15.399999999999999,15.5,15.599999999999998,15.7,15.799999999999997,15.899999999999999,16,16.1,16.199999999999996,16.299999999999997,16.4,16.5,16.6,16.699999999999996,16.799999999999997,16.9,17,17.1,17.199999999999996,17.299999999999997,17.4,17.5,17.6,17.699999999999996,17.799999999999997,17.9,18,18.1,18.199999999999996,18.299999999999997,18.4,18.5,18.6,18.699999999999996,18.799999999999997,18.9,19,19.1,19.199999999999996,19.299999999999997,19.4,19.5,19.6,19.699999999999996,19.799999999999997,19.9,20,20.1,20.199999999999996,20.299999999999997,20.4,20.5,20.6,20.699999999999996,20.799999999999997,20.9,21,21.1,21.199999999999996,21.299999999999997,21.4,21.5,21.6,21.699999999999996,21.799999999999997,21.9,22,22.1,22.199999999999996,22.299999999999997,22.4,22.5,22.6,22.699999999999996,22.799999999999997,22.9,23,23.1,23.199999999999996,23.299999999999997,23.4,23.50000401498415,23.600108194501566,23.70049893209557,23.801360809883718,23.902868194643567,24.005180134993566,24.108434361382955,24.21274034300091,24.31817157433678,24.42475757521668,24.53247647437132,24.64124943961078,24.750938484476187,24.861349141538973,24.97223898768359,25.083333333333336,25.194444444444443,25.305555555555557,25.416666666666664,25.52777777777778,25.638888888888886,25.75,25.861111111111107,25.97222222222222,26.08333333333333,26.194444444444443,26.30555555555555,26.416666666666664,26.52777777777778,26.638888888888886,26.75,26.861111111111107,26.97222222222222,27.08333333333333,27.194444444444443,27.30555555555555,27.416666666666664,27.527776907472415,27.638780783649885,27.749378636640962,27.85928010608825,27.96824834596675,28.076113132539746,28.182775803096924,28.288207208185476,28.39244078716243,28.495563014655225,28.597703071101876,28.699022980141677,28.79970886177525,28.899963486087692,29],"F":9};
+// Shared canvas helpers + header / banner / wash / drifting light for the light Liquid Glass reels (inlined into the page).
+// usage in anim.js:  const V = CV({ title, sub, titleSize, banner, stages, sheen });  ...  V.run((t) => { draw content using V.* });
+function CV(opt) {
+  const { DUR, COL, BT } = window.__CFG;
+  const RED = COL.red, BLUE = COL.blue, PURPLE = COL.purple, INK = COL.ink;
+  const TWO_PI = 2 * Math.PI;
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const ez = (x) => (1 - Math.cos(Math.PI * clamp(x))) / 2;
+  const seg = (t, a, b) => ez((t - a) / (b - a));
+  const lerp = (a, b, f) => a + (b - a) * f;
+  const backOut = (x, s = 1.9) => { x = clamp(x); const c = s + 1; return 1 + c * Math.pow(x - 1, 3) + s * Math.pow(x - 1, 2); };
+  const hexA = (hex, al) => "rgba(" + [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(",") + "," + al + ")";
+  const mix = (c0, c1, f) => { const p = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16)); const A = p(c0), B = p(c1); return "rgb(" + A.map((v, j) => Math.round(lerp(v, B[j], f))).join(",") + ")"; };
+  // ---- GSAP: drifting light (periods divide 18 s) + glass sheen
+  const tl = gsap.timeline({ paused: true });
+  const ft = (sel, from, to, at) => tl.fromTo(sel, from, Object.assign({ immediateRender: false }, to), at);
+  for (const [id, dx, dy, ds, P0] of [["#o1", 190, 140, 1.14, 6], ["#o2", -170, -120, 0.9, 6], ["#o3", 160, -170, 1.16, 18], ["#o4", -150, -110, 1.12, 6], ["#o5", 150, 120, 1.18, 3], ["#o6", -130, 150, 0.88, 9]]) {
+    const P = P0 * DUR / 18;
+    if (Math.abs(DUR / P - Math.round(DUR / P)) > 1e-9) throw new Error("orb period " + P + " does not divide " + DUR);
+    for (let c = 0; c < DUR / P; c++) {
+      ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
+      ft(id, { x: dx, y: dy, scale: ds }, { x: 0, y: 0, scale: 1, duration: P / 2, ease: "sine.inOut" }, c * P + P / 2);
+    }
+  }
+  for (const t0 of [0.02].concat(opt.sheen || [])) ft(".glass > .sh", { xPercent: -300 }, { xPercent: 560, duration: 1.1, ease: "power2.inOut", stagger: 0.05 }, t0);
+  tl.set(".glass > .sh", { xPercent: -300 }, DUR - 0.002);
+  tl.to({}, { duration: 0.0001 }, DUR - 0.0001);
+  // ---- canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR); cvs.height = Math.round(1920 * DPR);
+  const TB = []; window.__TB = TB;
+  function rec(s, x, y, w, h) { TB.push({ s, x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 }); }
+  function txt(s, x, y, size, color, a = 1, o = {}) {
+    if (a <= 0.002) return 0;
+    ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
+    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
+    if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
+    ctx.fillText(s, x, y);
+    const w = ctx.measureText(s).width; ctx.restore();
+    const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
+    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1));
+    return w;
+  }
+  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
+  function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  function glow(pts, color, w, a, blur, dash) {
+    if (a <= 0.002 || pts.length < 2) return;
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.stroke(); ctx.restore();
+  }
+  function dot(x, y, r, color, a, blur = 0) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; } ctx.beginPath(); ctx.arc(x, y, r, 0, TWO_PI); ctx.fill(); ctx.restore(); }
+  // ---- expressions: [ "text", {f:[num, den]}, ... ] centred at (cx, cy); returns the width. Fractions have a bar and two lines.
+  function expr(items, cx, cy, size, color, a = 1, o = {}) {
+    const gap = size * 0.22, fs = size * 0.74;
+    const ws = items.map((it) => (typeof it === "string" ? tw(it, size, { upright: true }) : Math.max(tw(it.f[0], fs, { upright: true }), tw(it.f[1], fs, { upright: true })) + size * 0.3));
+    const total = ws.reduce((s, w) => s + w, 0) + gap * (items.length - 1);
+    let x = o.align === "left" ? cx : cx - total / 2;
+    items.forEach((it, i) => {
+      const w = ws[i];
+      if (typeof it === "string") txt(it, x + w / 2, cy, size, it === "=" || /^[-+×−]/.test(it) ? (o.opColor || color) : color, a, { upright: true, noRec: true });
+      else {
+        const c = it.color || color;
+        txt(it.f[0], x + w / 2, cy - fs * 0.62, fs, c, a, { upright: true, noRec: true });
+        txt(it.f[1], x + w / 2, cy + fs * 0.62, fs, c, a, { upright: true, noRec: true });
+        ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, size * 0.06); ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x + size * 0.06, cy); ctx.lineTo(x + w - size * 0.06, cy); ctx.stroke(); ctx.restore();
+      }
+      x += w + gap;
+    });
+    rec(items.map((it) => (typeof it === "string" ? it : it.f.join("/"))).join(" "), (o.align === "left" ? cx + total / 2 : cx), cy, total, size * 2 * 0.9);
+    return total;
+  }
+  // ---- header (opening punch: big in frame 0, settles in 0.4 s, swells back at the end of the loop so the seam is closed)
+  function drawHeader(t) {
+    const p = t < 1 ? 1 + 0.1 * (1 - backOut(t / 0.42, 2.2)) : 1 + 0.1 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
+    const q = 1 + (p - 1) * 2;
+    const yT = opt.titleY || 122, yS = opt.subY || 196;
+    ctx.save(); ctx.translate(540, yT); ctx.scale(p, p); ctx.translate(-540, -yT);
+    txt(opt.title, 540, yT, opt.titleSize || 80, RED, 1, { bold: true, shadow: "rgba(255,0,68,.25)", scale: p });
+    ctx.restore();
+    ctx.save(); ctx.translate(540, yS); ctx.scale(q, q); ctx.translate(-540, -yS);
+    txt(opt.sub, 540, yS, opt.subSize || 38, PURPLE, 1, { scale: q });
+    ctx.restore();
+  }
+  function drawWash(t) {
+    const a = t < 1 ? 0.16 * (1 - ez(t / 0.45)) : 0.16 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
+    if (a <= 0.001) return;
+    ctx.save(); ctx.globalAlpha = a * 6.25;
+    const g = ctx.createRadialGradient(540, 420, 0, 540, 420, 1100); g.addColorStop(0, "rgba(255,0,68,.16)"); g.addColorStop(0.55, "rgba(176,38,255,.10)"); g.addColorStop(1, "rgba(0,136,255,0)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920); ctx.restore();
+  }
+  // ---- banner: stages [{ t0, l1, l2, c2, big }]; the outgoing text is gone before the incoming one appears
+  function drawBanner(t) {
+    const B = opt.banner, S = opt.stages;
+    let i = 0; for (let k = 0; k < S.length; k++) if (t >= S[k].t0) i = k;
+    const cur = S[i], prev = i > 0 ? S[i - 1] : S[S.length - 1];
+    const u = i > 0 ? t - cur.t0 : t - cur.t0 + 1e9;
+    const cy = B.y + B.h / 2;
+    const draw = (st, a, dy) => {
+      ctx.save(); ctx.translate(0, dy);
+      if (st.big) { txt(st.l1, 540, B.y + B.h * 0.31, 30, "rgba(20,33,61,.84)", a); txt(st.l2, 540, B.y + B.h * 0.71, st.size2 || 56, st.c2, a, { bold: true }); }
+      else { txt(st.l1, 540, B.y + B.h * 0.31, 30, "rgba(20,33,61,.84)", a); txt(st.l2, 540, B.y + B.h * 0.71, st.size2 || 42, st.c2, a); }
+      ctx.restore();
+    };
+    const dOut = clamp(u / 0.15), v = u - 0.15;
+    if (dOut < 1) draw(prev, 1 - dOut, -26 * ez(dOut));
+    if (v > 0) draw(cur, ez(v / 0.25), 40 * (1 - backOut(v / 0.65, 1.9)));
+  }
+  let cur = 0;
+  function run(content) {
+    function draw(t) {
+      TB.length = 0;
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, 1080, 1920);
+      drawHeader(t); content(t); drawBanner(t);
+      txt("@MAE.Academy", 540, opt.handleY || 1838, 30, "rgba(20,33,61,.45)", 1);
+      drawWash(t);
+    }
+    window.__SCHED = { DUR }; window.__draw = draw;
+    window.__timelines = window.__timelines || {}; window.__timelines["main"] = tl;
+    window.addEventListener("hf-seek", (ev) => { cur = ev.detail.time; draw(cur); });
+    const fonts = ["italic 40px KaTeX_Main", "40px KaTeX_Main", "bold italic 40px KaTeX_Main", "bold 40px KaTeX_Main", "italic 40px KaTeX_Math"];
+    Promise.all(fonts.map((f) => document.fonts.load(f))).then(() => draw(cur));
+    draw(0);
+  }
+  return { RED, BLUE, PURPLE, INK, BT, DUR, TWO_PI, clamp, ez, seg, lerp, backOut, hexA, mix, txt, tw, rec, rrect, glow, dot, expr, ctx, tl, ft, run };
+}
+
+// ALIASING WHEEL: two cameras film the same wheel (9 rev/s, one marked spoke). Every picture is a true sample: the spoke angle at the
+// camera's own sample time, held until its next picture. A: 30 pictures/s. B: 10 pictures/s (sample times from build.mjs: 10 -> 9 -> 10).
+(function () {
+  const { T, SEC, GEO, CAP, CAPS, TB, F } = window.__CFG;
+  const V = CV({ title: "SAME WHEEL · TWO CAMERAS", sub: "", titleSize: 54, titleY: 285, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: [{ t0: 0, l1: "", l2: "" }], handleY: 1440, sheen: [T.between - 0.1, T.alias - 0.1, T.rule - 0.1] });
+  const { RED, BLUE, PURPLE, BT, clamp, ez, seg, txt, tw, dot, ctx, rrect } = V;
+  const DUR = V.DUR, D2R = Math.PI / 180;
+  const INK = "rgba(20,33,61,.9)", INKF = "rgba(20,33,61,.72)";
+  const win = (t, a, b, e = 0.25) => seg(t, a, a + e) * (1 - seg(t, b, b + e));
+  // ---- sampling
+  const EPS = 1e-7;
+  const angAt = (ts) => (((360 * F * ts) % 360) + 360) % 360;
+  const sampleA = (t) => Math.floor(30 * t + EPS) / 30;                  // A: pictures at k / 30 s
+  function sampleB(t) { let lo = 0, hi = TB.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (TB[m] <= t + EPS) lo = m; else hi = m - 1; } return lo; }
+  const fsB = (t) => (t < T.R1 ? 10 : t < T.R1 + T.D1 ? 10 - ez((t - T.R1) / T.D1) : t < T.H ? 9 : 9 + ez((t - T.H) / (DUR - T.H)));
+  // ---- sections of the lower panel (sequential: the outgoing one is gone before the incoming one appears)
+  function secA(t, name) {
+    let a = 0;
+    for (let i = 0; i < SEC.length; i++) {
+      if (SEC[i][1] !== name) continue;
+      const s = SEC[i][0], e = i + 1 < SEC.length ? SEC[i + 1][0] : DUR + 1;
+      const fin = s <= 0 ? 1 : seg(t, s + 0.02, s + 0.3), fout = e > DUR ? 1 : 1 - seg(t, e - 0.28, e);
+      if (t >= s - 0.3 && t <= e + 0.3) a = Math.max(a, fin * fout * (t >= s ? 1 : 0));
+    }
+    return a;
+  }
+  // text with subscripts: "f_{s}/2"
+  function stxt(str, x, y, size, color, a, o = {}) {
+    if (a <= 0.002) return;
+    const runs = []; str.replace(/([^_]+)|_\{([^}]*)\}/g, (m0, b, sb) => { if (b) runs.push([b, 0]); else runs.push([sb, 1]); return ""; });
+    const fo = (r) => ({ bold: o.bold, upright: r[1] ? true : o.upright }), sz = (r) => (r[1] ? size * 0.62 : size);
+    const W = runs.reduce((w, r) => w + tw(r[0], sz(r), fo(r)), 0);
+    let xx = o.align === "left" ? x : o.align === "right" ? x - W : x - W / 2;
+    runs.forEach((r) => { txt(r[0], xx, y + (r[1] ? size * 0.3 : 0), sz(r), color, a, Object.assign(fo(r), { align: "left", noRec: true })); xx += tw(r[0], sz(r), fo(r)); });
+    V.rec(str, xx - W / 2, y, W, size * 1.2);
+  }
+  // ---- the wheel (no rim ticks: any marks with symmetry would alias on their own); 4 spokes, so every spoke agrees in direction
+  const R = 158;
+  function wheel(cx, cy, th, accent, ghost) {
+    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.strokeStyle = "rgba(20,33,61,.85)"; ctx.lineWidth = 10; ctx.shadowColor = "rgba(20,33,61,.18)"; ctx.shadowBlur = 18;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke();
+    ctx.lineWidth = 3; ctx.strokeStyle = accent; ctx.globalAlpha = 0.35; ctx.beginPath(); ctx.arc(cx, cy, R - 16, 0, 2 * Math.PI); ctx.stroke(); ctx.restore();
+    const spoke = (a, col, w, al) => { const r = (a - 90) * D2R; ctx.save(); ctx.globalAlpha = al; ctx.strokeStyle = col; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(cx + 24 * Math.cos(r), cy + 24 * Math.sin(r)); ctx.lineTo(cx + (R - 10) * Math.cos(r), cy + (R - 10) * Math.sin(r)); ctx.stroke(); ctx.restore(); };
+    if (ghost) ghost();
+    for (let k = 1; k < 4; k++) spoke(th + 90 * k, "#14213D", 8, 0.42);
+    spoke(th, RED, 13, 1);
+    const r = (th - 90) * D2R; dot(cx + (R - 10) * Math.cos(r), cy + (R - 10) * Math.sin(r), 17, RED, 1, 16);
+    dot(cx, cy, 26, "#14213D", 0.9); dot(cx, cy, 11, accent, 1);
+  }
+  function arcs(cx, cy, th, a) {          // B: the ghost of the last picture, the real 324 deg turn and the 36 deg the eye picks
+    if (a <= 0.003) return;
+    const tp = th - 324, rr = R + 26, c = (d) => (d - 90) * D2R;
+    const r = c(tp); ctx.save(); ctx.globalAlpha = 0.32 * a; ctx.strokeStyle = RED; ctx.lineWidth = 11; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(cx + 24 * Math.cos(r), cy + 24 * Math.sin(r)); ctx.lineTo(cx + (R - 10) * Math.cos(r), cy + (R - 10) * Math.sin(r)); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = 0.9 * a; ctx.strokeStyle = PURPLE; ctx.lineWidth = 5; ctx.setLineDash([12, 10]); ctx.beginPath(); ctx.arc(cx, cy, rr, c(tp), c(tp + 324), false); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = RED; ctx.lineWidth = 9; ctx.lineCap = "round"; ctx.shadowColor = RED; ctx.shadowBlur = 12; ctx.beginPath(); ctx.arc(cx, cy, rr, c(tp), c(tp - 36), true); ctx.stroke();
+    const e = c(th), hx = cx + rr * Math.cos(e), hy = cy + rr * Math.sin(e), tx = Math.sin(e), ty = -Math.cos(e);   // arrowhead pointing counter-clockwise
+    ctx.fillStyle = RED; ctx.beginPath(); ctx.moveTo(hx - tx * 20, hy - ty * 20); ctx.lineTo(hx + ty * 12, hy - tx * 12); ctx.lineTo(hx - ty * 12, hy + tx * 12); ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+  function cams(t) {
+    const A = GEO.a, B = GEO.b, cyy = A.y + 280;
+    txt("CAMERA A", A.x + 36, A.y + 46, 36, BLUE, 1, { upright: true, bold: true, align: "left" });
+    txt("30 fps", A.x + A.w - 36, A.y + 46, 40, BLUE, 1, { upright: true, bold: true, align: "right" });
+    const f = fsB(t), fl = Math.abs(f - Math.round(f)) < 0.005 ? String(Math.round(f)) : f.toFixed(1);
+    txt("CAMERA B", B.x + 36, B.y + 46, 36, PURPLE, 1, { upright: true, bold: true, align: "left" });
+    txt(fl + " fps", B.x + B.w - 36, B.y + 46, 40, PURPLE, 1, { upright: true, bold: true, align: "right" });
+    wheel(A.x + A.w / 2, cyy, angAt(sampleA(t)), BLUE);
+    const thB = angAt(TB[sampleB(t)]), aArc = secA(t, "arc") * seg(t, T.between, T.between + 0.3);
+    wheel(B.x + B.w / 2, cyy, thB, PURPLE, () => arcs(B.x + B.w / 2, cyy, thB, aArc));
+    // status tags
+    txt("FORWARD", A.x + A.w / 2, A.y + A.h - 46, 40, BLUE, 1, { upright: true, bold: true });
+    const frozen = t >= T.R1 + T.D1 - 0.02 && t < T.H + 0.25 ? 1 : 0, fz = t < T.H ? seg(t, T.R1 + T.D1 - 0.15, T.R1 + T.D1 + 0.1) : 1 - seg(t, T.H + 0.1, T.H + 0.35);
+    txt("BACKWARDS", B.x + B.w / 2, B.y + B.h - 46, 40, RED, 1 - fz, { upright: true, bold: true });
+    txt("FROZEN", B.x + B.w / 2, B.y + B.h - 46, 40, PURPLE, fz * (frozen || fz), { upright: true, bold: true });
+  }
+  // ================= lower panel
+  function panel(t) {
+    const P = GEO.p, cx = 540;
+    let a = secA(t, "hook");
+    if (a > 0.003) { txt("BOTH WHEELS: 9 rev/s", cx, P.y + 130, 52, INK, a, { upright: true, bold: true }); txt("B SPINS BACKWARDS?", cx, P.y + 255, 66, RED, a, { upright: true, bold: true }); }
+    a = secA(t, "stats");
+    if (a > 0.003) { txt("WHEEL: 9 turns / s", cx, P.y + 140, 58, RED, a * seg(t, T.wheel, T.wheel + 0.3), { upright: true, bold: true }); txt("CAMERA B: 10 pictures / s", cx, P.y + 260, 56, PURPLE, a * seg(t, T.camB, T.camB + 0.3), { upright: true, bold: true }); }
+    a = secA(t, "arc");
+    if (a > 0.003) {
+      txt("324° per picture", cx, P.y + 100, 62, PURPLE, a * seg(t, T.between, T.between + 0.3), { upright: true, bold: true });
+      txt("= 360° − 36°", cx, P.y + 205, 62, INK, a * seg(t, T.almost, T.almost + 0.3), { upright: true, bold: true });
+      txt("the eye picks 36° back", cx, P.y + 315, 50, RED, a * seg(t, T.eye, T.eye + 0.3), { upright: true, bold: true });
+    }
+    a = secA(t, "freq");
+    if (a > 0.003) {
+      txt("ALIASING", cx, P.y + 50, 48, RED, a * seg(t, T.alias, T.alias + 0.3), { upright: true, bold: true });
+      const X0 = 200, X1 = 980, hz = (f) => X0 + ((X1 - X0) * f) / 20, fa = a * seg(t, T.slower, T.slower + 0.3), fb = a * seg(t, T.fast, T.fast + 0.4);
+      [[P.y + 165, "A", BLUE, 15], [P.y + 315, "B", PURPLE, 5]].forEach(([y, nm, col, half]) => {
+        txt(nm, 112, y, 48, col, a, { upright: true, bold: true });
+        ctx.save(); ctx.globalAlpha = 0.6 * a; ctx.strokeStyle = "#14213D"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X0, y); ctx.lineTo(X1, y); ctx.stroke();
+        [0, 5, 10, 15, 20].forEach((f) => { ctx.beginPath(); ctx.moveTo(hz(f), y - 9); ctx.lineTo(hz(f), y + 9); ctx.stroke(); }); ctx.restore();
+        [0, 5, 10, 15, 20].forEach((f) => txt(f === 20 ? "20 Hz" : String(f), hz(f), y + 36, 32, INKF, a, { upright: true }));
+        // the fold at f_s / 2
+        ctx.save(); ctx.globalAlpha = 0.9 * fa; ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.setLineDash([9, 8]); ctx.beginPath(); ctx.moveTo(hz(half), y - 52); ctx.lineTo(hz(half), y + 14); ctx.stroke(); ctx.restore();
+        stxt("f_{s}/2", hz(half), y - 72, 34, col, fa, { bold: true });
+        const fold = nm === "B";
+        dot(hz(9), y, 13, RED, a * (fold ? 1 - 0.55 * fb : 1), 12);
+        txt("9 Hz", hz(9) + 22, y - 30, 34, RED, a * (fold ? 1 - 0.55 * fb : 1), { upright: true, bold: true, align: "left" });
+        if (fold && fb > 0.003) {      // 9 Hz folds about 5 Hz onto 10 - 9 = 1 Hz
+          const pts = []; for (let k = 0; k <= 40; k++) { const u = k / 40, x = hz(9) + (hz(1) - hz(9)) * u; pts.push([x, y - 8 - 28 * Math.sin(Math.PI * u)]); }
+          const n = Math.max(2, Math.round(40 * clamp((t - T.fast) / 0.8)) + 1), vis = pts.slice(0, n);
+          ctx.save(); ctx.globalAlpha = fb; ctx.strokeStyle = PURPLE; ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.beginPath(); vis.forEach(([x, yy], k) => (k ? ctx.lineTo(x, yy) : ctx.moveTo(x, yy))); ctx.stroke(); ctx.restore();
+          const land = seg(t, T.fast + 0.7, T.fast + 0.9) * a;
+          dot(hz(1), y, 13, PURPLE, land, 12); txt("1 Hz", hz(1) - 4, y - 34, 34, PURPLE, land, { upright: true, bold: true, align: "right" });
+        }
+      });
+    }
+    a = secA(t, "knob");
+    if (a > 0.003) {
+      const f = fsB(t), X0 = 230, X1 = 850, x = X0 + ((X1 - X0) * (f - 9)) / 1;
+      txt("CAMERA B", cx, P.y + 70, 44, PURPLE, a, { upright: true, bold: true });
+      txt(f.toFixed(1) + " pictures / s", cx, P.y + 165, 62, PURPLE, a, { upright: true, bold: true });
+      ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = "rgba(20,33,61,.14)"; rrect(X0, P.y + 258, X1 - X0, 14, 7); ctx.fill(); ctx.fillStyle = PURPLE; ctx.shadowColor = PURPLE; ctx.shadowBlur = 12; rrect(X0, P.y + 258, Math.max(14, x - X0), 14, 7); ctx.fill(); ctx.restore();
+      dot(x, P.y + 265, 26, "#FFFFFF", a, 14); dot(x, P.y + 265, 17, PURPLE, a);
+      txt("9", X0, P.y + 325, 40, INK, a, { upright: true, bold: true }); txt("10", X1, P.y + 325, 40, INK, a, { upright: true, bold: true });
+    }
+    a = secA(t, "card");
+    if (a > 0.003) {
+      stxt("f_{s} > 2f", cx, P.y + 150, 110, BLUE, a, { bold: true });
+      txt("A: 30 > 18", 300, P.y + 300, 50, BLUE, a, { upright: true, bold: true }); txt("B: 10 < 18", 780, P.y + 300, 50, RED, a, { upright: true, bold: true });
+    }
+  }
+  // ---- captions: one line, fitted inside the pill, key words in brand colour
+  const KEY = { "backwards?": RED, "backwards.": RED, "b": PURPLE, "aliasing.": RED, "freezes.": PURPLE, "back.": RED, "ten": PURPLE, "nine": RED, "faster": BLUE, "slower": RED };
+  const CS = 48, PADX = 44;
+  function captions(t) {
+    let k = -1; for (let j = 0; j < CAPS.length; j++) if (t >= CAPS[j][1] && t < (j + 1 < CAPS.length && CAPS[j + 1][1] - CAPS[j][2] < 0.6 ? CAPS[j + 1][1] : CAPS[j][2] + 0.04)) k = j;
+    if (k < 0) return;
+    const [s, a, b] = CAPS[k], nextGap = k + 1 < CAPS.length ? CAPS[k + 1][1] - b : 9;
+    const pillIn = (k > 0 && a - CAPS[k - 1][2] < 0.6) ? 1 : seg(t, a, a + 0.12), pillOut = nextGap < 0.6 ? 1 : 1 - seg(t, b - 0.04, b + 0.04);
+    const pa = pillIn * pillOut, ta = seg(t, a, a + 0.1) * (nextGap < 0.6 ? 1 : pillOut), dy = 8 * (1 - ez(clamp((t - a) / 0.18)));
+    const cx = CAP.x + CAP.w / 2, cy = CAP.y + CAP.h / 2;
+    ctx.save(); ctx.globalAlpha = pa * 0.9; ctx.fillStyle = "rgba(255,255,255,.94)"; ctx.shadowColor = "rgba(20,33,61,.12)"; ctx.shadowBlur = 18; rrect(CAP.x, CAP.y, CAP.w, CAP.h, 40); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = pa * 0.55; ctx.strokeStyle = RED; ctx.lineWidth = 3; rrect(CAP.x, CAP.y, CAP.w, CAP.h, 40); ctx.stroke(); ctx.restore();
+    const words = s.split(" "); let size = CS, W;
+    for (;;) { const sp = tw(" ", size, { bold: true }); W = words.reduce((w, x) => w + tw(x, size, { bold: true }), 0) + sp * (words.length - 1); if (W <= CAP.w - 2 * PADX || size <= 34) break; size -= 2; }
+    const sp = tw(" ", size, { bold: true }); let x = cx - W / 2;
+    words.forEach((wd) => { const col = KEY[wd.toLowerCase()] || INK; txt(wd, x, cy + 2 + dy, size, col, ta, { bold: true, align: "left" }); x += tw(wd, size, { bold: true }) + sp; });
+  }
+  V.run((t) => { cams(t); panel(t); captions(t); });
+})();
+</script></body></html>

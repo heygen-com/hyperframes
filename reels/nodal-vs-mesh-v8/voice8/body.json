@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Mesh: each loop adds all its resistors, minus each shared one times its neighbour's current, equals its source. Three loops, three equations, solved together: V is six volts. Nodal: every current leaving the top node adds to zero. One equation. V is six volts. Count before you solve. Here, one beats three."
+}

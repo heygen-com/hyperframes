@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Sine is tangent times cosine."
+}

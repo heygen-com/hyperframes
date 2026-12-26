@@ -1,0 +1,11 @@
+0.2% change. Can you see it? 🔍
+A strain gauge (350 Ω, gauge factor 2) stretched by 1000 µε changes its resistance by only 0.2%. Put it in a Wheatstone bridge with three 350 Ω resistors and 5 V excitation.
+
+• The gauge node moves from 2.5000 V to 2.5025 V, which is 0.05% of a 0–5 V scale: invisible.
+• The bridge output (node B minus node A) goes from 0 to 2.4975 mV ≈ Vex·(ΔR/R)/4 = 2.5 mV, half of a ±5 mV scale.
+
+Subtract a reference and the tiny change is all that is left. Then you can amplify it. (Checked: Vout = Vex·x/(4 + 2x) equals a nodal analysis of the bridge to 1e-16 V.)
+
+Send this to the friend who wants to read a strain gauge with a plain voltmeter. 📲
+
+#straingauge #sensors #instrumentation #wheatstonebridge #electricalengineering #mechatronics #engineeringstudent #MAEAcademy

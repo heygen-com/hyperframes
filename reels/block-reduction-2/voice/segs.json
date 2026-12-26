@@ -1,0 +1,71 @@
+{
+ "take": "take.wav",
+ "len": 21.88,
+ "segs": [
+  [
+   "All of this...",
+   0.08,
+   0.691
+  ],
+  [
+   "is just",
+   0.839,
+   1.265
+  ],
+  [
+   "ONE block.",
+   1.423,
+   1.96
+  ],
+  [
+   "Watch.",
+   2.9,
+   3.27
+  ],
+  [
+   "Parallel paths add:",
+   3.62,
+   5.17
+  ],
+  [
+   "G2 plus G4.",
+   5.58,
+   7.32
+  ],
+  [
+   "Slide the pickoff point past G3,",
+   7.77,
+   9.98
+  ],
+  [
+   "and H1 becomes H1 over G3.",
+   10.36,
+   13.23
+  ],
+  [
+   "Series blocks multiply.",
+   13.68,
+   14.98
+  ],
+  [
+   "A feedback loop becomes",
+   15.43,
+   16.86
+  ],
+  [
+   "G over 1 plus GH.",
+   17.04,
+   19.31
+  ],
+  [
+   "Series again.",
+   19.76,
+   20.4
+  ],
+  [
+   "One transfer function.",
+   20.8,
+   21.83
+  ]
+ ]
+}

@@ -1,0 +1,71 @@
+{
+ "take": "take.wav",
+ "len": 21.04,
+ "segs": [
+  [
+   "All of this...",
+   0.08,
+   0.691
+  ],
+  [
+   "is just",
+   0.839,
+   1.265
+  ],
+  [
+   "ONE block.",
+   1.423,
+   1.96
+  ],
+  [
+   "Watch.",
+   2.9,
+   3.43
+  ],
+  [
+   "Parallel blocks add:",
+   3.73,
+   5.36
+  ],
+  [
+   "G3 plus G4.",
+   5.61,
+   7.52
+  ],
+  [
+   "A feedback loop becomes",
+   8.52,
+   9.96
+  ],
+  [
+   "G over 1 plus GH.",
+   9.96,
+   12.27
+  ],
+  [
+   "Series blocks multiply.",
+   13.27,
+   14.79
+  ],
+  [
+   "Close the outer loop",
+   15.79,
+   16.8
+  ],
+  [
+   "the same way.",
+   16.83,
+   17.52
+  ],
+  [
+   "Six blocks.",
+   18.62,
+   19.4
+  ],
+  [
+   "One transfer function.",
+   19.75,
+   20.99
+  ]
+ ]
+}

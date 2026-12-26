@@ -1,0 +1,13 @@
+Turn one knob. Set the voltage. 🎛️
+A buck converter: 12 V in, 50 kHz switching, L = 100 µH, C = 100 µF, 10 Ω load. Only the duty cycle D changes.
+
+Vout = D × Vin
+• D = 10% → 1.2 V
+• D = 50% → 6 V
+• D = 90% → 10.8 V
+
+The pulses at the switch node get wider, and the L–C filter hands you their average. (Checked with a full switched-circuit simulation in continuous conduction: output within 0.1% of D × Vin, ripple 5.4 / 15.0 / 5.4 mV p-p at D = 10 / 50 / 90 %, = Vin·D(1−D)/(8LC·f²).)
+
+Send this to the friend who thinks you need a resistor divider to get 6 V from 12 V. 📲
+
+#powerelectronics #buckconverter #dcdc #electricalengineering #engineeringstudent #MAEAcademy

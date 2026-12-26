@@ -1,0 +1,11 @@
+Slow it down 5%. Torque triples. ⚙️
+A 4-pole, 50 Hz induction motor (230 V per phase, per-phase model: R1 = 0.3 Ω, R2′ = 0.4 Ω, X = 1.2 Ω, magnetising branch neglected). One knob: the shaft speed, from 1470 rpm down to 1100 rpm.
+
+• 1470 rpm (slip 2%) → 49 N·m
+• 1396.5 rpm (5% slower than that, slip 6.9%) → 152 N·m, that is × 3.1
+
+Torque follows T = 3V²(R2′/s) / (ωs((R1 + R2′/s)² + X²)): near the rated speed a small drop in speed means a lot more slip current, hence a lot more torque. That is why the motor holds its speed under load. (Checked: the closed form equals the complex-impedance computation. The "triples" claim is for this model and "5%" means 5% of the 1470 rpm speed, not 5 points of slip.)
+
+Send this to the friend who thinks an induction motor slows down a lot under load. 📲
+
+#inductionmotor #electricalmachines #electricaldrives #electricalengineering #mechatronics #engineeringstudent #MAEAcademy

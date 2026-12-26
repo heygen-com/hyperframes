@@ -1,0 +1,12 @@
+Same sine. Fewer samples. Wrong wave. 〰️
+A 1 kHz sine, sampled at a rate that drops from 12 kHz to 1.2 kHz. The purple dots are the samples, the red curve is the lowest-frequency sine (below fs/2) that passes through them.
+
+• fs = 12 kHz → the red curve sits on the blue one.
+• fs < 2 kHz (2 × 1 kHz) → it no longer does.
+• fs = 1.2 kHz → the samples say 200 Hz (inverted), not 1 kHz.
+
+Rule: sample faster than twice the highest frequency, or the signal shows up as a different one. (Checked: samples of the 1 kHz sine and of the alias sine agree to 1e-13 at 400 sample rates; alias = f0 − round(f0/fs)·fs.)
+
+Send this to the friend who thinks more dots always means the same wave. 📲
+
+#aliasing #nyquist #signalprocessing #sampling #electricalengineering #engineeringstudent #MAEAcademy

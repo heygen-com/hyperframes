@@ -1,0 +1,16 @@
+Solving a signal flow graph with Mason's rule, step by step 🧮
+
+Ever wonder how to get C/R from a signal flow graph with two forward paths and three loops, without solving a single node equation?
+
+Here is how it unfolds step by step:
+1. The forward paths: P1 = G1 G2 G3 G4 along the main line, and P2 = G5 G4 through the bypass.
+2. The individual loops: L1 = G2 H1, L2 = G3 H2 and L3 = G4 H3.
+3. Loops that do not touch: only L1 and L3 share no node, so Delta = 1 - (L1 + L2 + L3) + L1 L3.
+4. Delta of each path: P1 touches every loop, so Delta1 = 1. P2 misses L1, so Delta2 = 1 - L1.
+5. Assemble the answer: C/R = (P1 Delta1 + P2 Delta2) / Delta = [G1 G2 G3 G4 + G5 G4 (1 - G2 H1)] / [1 - (G2 H1 + G3 H2 + G4 H3) + G2 H1 G4 H3].
+
+Mason's rule turns a tangle of node equations into a short bookkeeping routine: paths, loops, non-touching loops.
+
+Pop quiz: if you add one more loop that only touches x1, which Delta changes? 👇
+
+#masonsrule #signalflowgraph #controlsystems #transferfunction #engineering

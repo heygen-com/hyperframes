@@ -1,0 +1,76 @@
+{
+ "take": "take.wav",
+ "len": 23.96,
+ "segs": [
+  [
+   "Two hundred fifty five steps...",
+   0.08,
+   1.43
+  ],
+  [
+   "or eight?",
+   1.753,
+   2.153
+  ],
+  [
+   "Same voltage.",
+   3.05,
+   3.8
+  ],
+  [
+   "Left counts up.",
+   4.25,
+   5.01
+  ],
+  [
+   "Right guesses the middle.",
+   5.51,
+   6.57
+  ],
+  [
+   "Above one point two eight volts?",
+   7.07,
+   8.88
+  ],
+  [
+   "Yes, keep.",
+   9.23,
+   10.1
+  ],
+  [
+   "Above one point nine two?",
+   10.6,
+   12.36
+  ],
+  [
+   "No, clear.",
+   12.71,
+   13.77
+  ],
+  [
+   "Each guess halves the range.",
+   14.27,
+   15.98
+  ],
+  [
+   "Eight guesses, eight bits:",
+   16.33,
+   17.8
+  ],
+  [
+   "One seventy three.",
+   18.15,
+   19.04
+  ],
+  [
+   "One point seven three volts.",
+   19.59,
+   21.03
+  ],
+  [
+   "Log two of two fifty six is eight.",
+   21.73,
+   23.91
+  ]
+ ]
+}

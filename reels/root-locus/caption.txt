@@ -1,0 +1,16 @@
+One gain knob decides if a control loop is stable or not 🎛️
+
+Ever wonder why turning up the gain of a feedback loop can suddenly make it oscillate and blow up? The answer is hiding in where the closed-loop poles sit.
+
+Here is how it unfolds step by step:
+1. K = 6: it never settles. The film opens on the critical gain: the poles touch the imaginary axis at plus or minus j times the square root of 2 and the oscillation neither grows nor decays.
+2. Too much gain: it blows up. For K above 6 the rightmost pole crosses into the right half plane and the oscillation grows without limit (at K = 10 the pair sits at +0.15 plus or minus 1.73j).
+3. Turn it down: it calms again. For K below 6 the poles come back to the left half plane.
+4. Low gain: stable and smooth. With K = 0.25 all three poles sit on the real axis (at about -0.16, -0.73 and -2.1) and the step response settles with no overshoot.
+5. More gain: it starts to ring. Two poles leave the real axis and swing toward the imaginary axis; at K = 2.5 they sit at -0.2 plus or minus 0.96j and the step overshoots by about 48 percent. Push it up to 6 and the loop starts over.
+
+The root locus shows at a glance how one parameter moves every pole, which is why it is the first stability tool control engineers reach for.
+
+Pop quiz: the readout 6 over K is the gain margin. What is it at K = 3, and how much more gain can you add before the loop goes unstable? 👇
+
+#ControlSystems #RootLocus #Stability #ControlEngineering #MAEAcademy

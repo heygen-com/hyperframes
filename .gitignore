@@ -135,6 +135,9 @@ packages/studio/data/
 !.claude/skills/seam-craft
 !.claude/skills/captions-overlay
 !.claude/skills/oversized-cursor
+!.claude/skills/theme-1
+!.claude/skills/export-4k
+!.claude/skills/auto-1
 
 .agents/*
 !.agents/plugins

@@ -1,0 +1,71 @@
+{
+ "take": "take.wav",
+ "len": 31.51,
+ "segs": [
+  [
+   "Twenty seven trig identities...",
+   0.08,
+   1.477
+  ],
+  [
+   "one hexagon.",
+   1.65,
+   2.657
+  ],
+  [
+   "Draw a hexagon, with a one in the middle.",
+   3.35,
+   5.82
+  ],
+  [
+   "Opposite corners multiply to one.",
+   6.12,
+   8.02
+  ],
+  [
+   "Each corner equals the next one, over the one after.",
+   8.82,
+   11.86
+  ],
+  [
+   "Tangent is sine over cosine.",
+   12.16,
+   14.13
+  ],
+  [
+   "Both directions, every corner.",
+   14.48,
+   16.47
+  ],
+  [
+   "Each corner is the product of its neighbors.",
+   17.07,
+   19.16
+  ],
+  [
+   "Sine is tangent times cosine.",
+   19.56,
+   21.88
+  ],
+  [
+   "Every corner.",
+   22.23,
+   22.87
+  ],
+  [
+   "Shade a triangle: the top two, squared, add up to the bottom one, squared.",
+   23.57,
+   28.78
+  ],
+  [
+   "Twenty seven identities.",
+   29.18,
+   30.48
+  ],
+  [
+   "One drawing.",
+   30.83,
+   31.46
+  ]
+ ]
+}

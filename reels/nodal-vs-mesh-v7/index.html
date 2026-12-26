@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=1080, height=1920"><title>Nodal vs mesh v7</title>
+<style>@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;overflow:hidden;background-color:#F3F5FC;
+  background-image:linear-gradient(rgba(110,130,190,.10) 2px,transparent 2px),linear-gradient(90deg,rgba(110,130,190,.10) 2px,transparent 2px),
+    radial-gradient(1080px 1080px at 0% 0%,#FFC6DC 0%,rgba(255,198,220,0) 62%),
+    radial-gradient(972px 1094.3999999999999px at 100% 38%,#B9DCFF 0%,rgba(185,220,255,0) 64%),
+    radial-gradient(1080px 998.4000000000001px at 0% 100%,#D6C7FF 0%,rgba(214,199,255,0) 64%);
+  background-size:60px 60px,60px 60px,100% 100%,100% 100%,100% 100%}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.orb{position:absolute;border-radius:50%}
+.glass{position:absolute;overflow:hidden;
+  background:linear-gradient(135deg,rgba(255,255,255,.66) 0%,rgba(255,255,255,.30) 48%,rgba(255,255,255,.44) 100%);
+  -webkit-backdrop-filter:blur(26px) saturate(1.7);backdrop-filter:blur(26px) saturate(1.7);
+  border:1.5px solid rgba(255,255,255,.78);
+  box-shadow:0 34px 60px -26px rgba(70,80,170,.36),0 10px 22px -10px rgba(70,80,170,.22),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 46px rgba(255,255,255,.28)}
+.glass>i{position:absolute;display:block;pointer-events:none}
+.glass>i.tint{left:0;top:0;right:0;bottom:0;background:rgba(255,255,255,0)}
+.glass>i.sp{left:0;top:0;right:0;bottom:0;background:radial-gradient(120% 70% at 12% -8%,rgba(255,255,255,.75),rgba(255,255,255,0) 58%),radial-gradient(90% 60% at 100% 112%,rgba(255,255,255,.35),rgba(255,255,255,0) 60%)}
+.glass>i.sh{left:0;top:-12%;width:30%;height:124%;background:linear-gradient(100deg,rgba(255,255,255,0),rgba(255,255,255,.7) 50%,rgba(255,255,255,0));transform:translateX(-300%) skewX(-18deg)}
+.chip,.strip{box-shadow:0 18px 30px -16px rgba(70,80,170,.34),0 6px 12px -6px rgba(70,80,170,.2),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 30px rgba(255,255,255,.3)}
+.chip,.strip{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.56) 52%,rgba(255,255,255,.72) 100%)}
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}</style></head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="24" data-width="1080" data-height="1920" data-fps="60">
+<div id="orbs" data-layout-ignore><div class="orb" id="o1" style="left:-216px;top:76.8px;width:756px;height:756px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
+<div class="orb" id="o2" style="left:594px;top:576px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
+<div class="orb" id="o3" style="left:-259.2px;top:1267.2px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
+<div class="orb" id="o4" style="left:-80px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,70,120,.55),rgba(255,70,120,0))"></div>
+<div class="orb" id="o5" style="left:-120px;top:700px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(0,136,255,.45),rgba(0,136,255,0))"></div>
+<div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div></div>
+<div  class="glass " style="left:60px;top:320px;width:960px;height:350px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass " style="left:60px;top:680px;width:960px;height:310px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass " style="left:60px;top:1002px;width:960px;height:448px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="24" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>window.__CFG = {"DUR":24,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"L":[0.1,3.561,9.117,13.661,17.216,19.667],"M":[{"start":3.686,"own":[4.021,4.287],"sh":[[6.318,6.461]],"src":[7.307,7.752],"end":13.661},{"start":3.686,"own":[4.474,4.847],"sh":[[6.318,6.461],[6.809,6.959]],"src":[7.793,8.041],"end":13.661},{"start":3.686,"own":[5.034,5.407],"sh":[[6.809,6.959]],"src":[8.082,8.33],"end":13.661}],"fly":0.3,"mAll":[0.349,0.77,1.191],"hook":[0.05,2.202],"qs":2.8609999999999998,"w":[9.117,9.548,10.048],"wend":10.677,"res":[10.73,11.164,11.499],"vlit":11.708,"vtf":[11.803,12.663],"mland":12.905,"nundim":13.661,"node":13.908,"arrow":[14.347,14.601,14.866,15.13],"sumzero":15.834,"nfly":[14.866,15.218,15.57,15.922],"zero":16.187,"step":17.553,"nres":18.502,"nland":18.696,"same":19.667,"end":19.902,"card1":20.137,"card2":20.473,"verdict":21.086,"clear":23,"back":23.5,"dimMesh":[13.661,19.667]},"GEO":{"circ":{"x":60,"y":250,"w":960,"h":350},"nod":{"x":60,"y":610,"w":960,"h":310},"mesh":{"x":60,"y":932,"w":960,"h":448}},"SHIFT":70,"CAP":{"x":90,"y":1490,"w":900,"h":104},"CAPS":[["Mesh needs three equations.",0,1.93],["Nodal needs one.",1.93,3.095],["Mesh:",3.561,3.987],["each loop takes",3.987,5.096],["its own resistors,",5.096,6.254],["minus the shared ones,",6.254,7.564],["equals its source.",7.564,8.653],["Three loops,",9.117,9.826],["three equations,",9.826,10.895],["solved together:",10.895,11.902],["V is six volts.",11.902,13.196],["Nodal:",13.661,14.207],["every current leaving",14.207,15.438],["the top node",15.438,15.993],["adds to zero.",15.993,16.751],["One equation.",17.216,18.023],["V is six volts.",18.023,19.202],["Count before you solve.",19.667,20.797],["Here, one beats three.",20.797,22.572]]};
+// Shared canvas helpers + header / banner / wash / drifting light for the light Liquid Glass reels (inlined into the page).
+// usage in anim.js:  const V = CV({ title, sub, titleSize, banner, stages, sheen });  ...  V.run((t) => { draw content using V.* });
+function CV(opt) {
+  const { DUR, COL, BT } = window.__CFG;
+  const RED = COL.red, BLUE = COL.blue, PURPLE = COL.purple, INK = COL.ink;
+  const TWO_PI = 2 * Math.PI;
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const ez = (x) => (1 - Math.cos(Math.PI * clamp(x))) / 2;
+  const seg = (t, a, b) => ez((t - a) / (b - a));
+  const lerp = (a, b, f) => a + (b - a) * f;
+  const backOut = (x, s = 1.9) => { x = clamp(x); const c = s + 1; return 1 + c * Math.pow(x - 1, 3) + s * Math.pow(x - 1, 2); };
+  const hexA = (hex, al) => "rgba(" + [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(",") + "," + al + ")";
+  const mix = (c0, c1, f) => { const p = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16)); const A = p(c0), B = p(c1); return "rgb(" + A.map((v, j) => Math.round(lerp(v, B[j], f))).join(",") + ")"; };
+  // ---- GSAP: drifting light (periods divide 18 s) + glass sheen
+  const tl = gsap.timeline({ paused: true });
+  const ft = (sel, from, to, at) => tl.fromTo(sel, from, Object.assign({ immediateRender: false }, to), at);
+  for (const [id, dx, dy, ds, P0] of [["#o1", 190, 140, 1.14, 6], ["#o2", -170, -120, 0.9, 6], ["#o3", 160, -170, 1.16, 18], ["#o4", -150, -110, 1.12, 6], ["#o5", 150, 120, 1.18, 3], ["#o6", -130, 150, 0.88, 9]]) {
+    const P = P0 * DUR / 18;
+    if (Math.abs(DUR / P - Math.round(DUR / P)) > 1e-9) throw new Error("orb period " + P + " does not divide " + DUR);
+    for (let c = 0; c < DUR / P; c++) {
+      ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
+      ft(id, { x: dx, y: dy, scale: ds }, { x: 0, y: 0, scale: 1, duration: P / 2, ease: "sine.inOut" }, c * P + P / 2);
+    }
+  }
+  for (const t0 of [0.02].concat(opt.sheen || [])) ft(".glass > .sh", { xPercent: -300 }, { xPercent: 560, duration: 1.1, ease: "power2.inOut", stagger: 0.05 }, t0);
+  tl.set(".glass > .sh", { xPercent: -300 }, DUR - 0.002);
+  tl.to({}, { duration: 0.0001 }, DUR - 0.0001);
+  // ---- canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR); cvs.height = Math.round(1920 * DPR);
+  const TB = []; window.__TB = TB;
+  function rec(s, x, y, w, h) { TB.push({ s, x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 }); }
+  function txt(s, x, y, size, color, a = 1, o = {}) {
+    if (a <= 0.002) return 0;
+    ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
+    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
+    if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
+    ctx.fillText(s, x, y);
+    const w = ctx.measureText(s).width; ctx.restore();
+    const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
+    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1));
+    return w;
+  }
+  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
+  function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  function glow(pts, color, w, a, blur, dash) {
+    if (a <= 0.002 || pts.length < 2) return;
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.stroke(); ctx.restore();
+  }
+  function dot(x, y, r, color, a, blur = 0) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; } ctx.beginPath(); ctx.arc(x, y, r, 0, TWO_PI); ctx.fill(); ctx.restore(); }
+  // ---- expressions: [ "text", {f:[num, den]}, ... ] centred at (cx, cy); returns the width. Fractions have a bar and two lines.
+  function expr(items, cx, cy, size, color, a = 1, o = {}) {
+    const gap = size * 0.22, fs = size * 0.74;
+    const ws = items.map((it) => (typeof it === "string" ? tw(it, size, { upright: true }) : Math.max(tw(it.f[0], fs, { upright: true }), tw(it.f[1], fs, { upright: true })) + size * 0.3));
+    const total = ws.reduce((s, w) => s + w, 0) + gap * (items.length - 1);
+    let x = o.align === "left" ? cx : cx - total / 2;
+    items.forEach((it, i) => {
+      const w = ws[i];
+      if (typeof it === "string") txt(it, x + w / 2, cy, size, it === "=" || /^[-+×−]/.test(it) ? (o.opColor || color) : color, a, { upright: true, noRec: true });
+      else {
+        const c = it.color || color;
+        txt(it.f[0], x + w / 2, cy - fs * 0.62, fs, c, a, { upright: true, noRec: true });
+        txt(it.f[1], x + w / 2, cy + fs * 0.62, fs, c, a, { upright: true, noRec: true });
+        ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, size * 0.06); ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x + size * 0.06, cy); ctx.lineTo(x + w - size * 0.06, cy); ctx.stroke(); ctx.restore();
+      }
+      x += w + gap;
+    });
+    rec(items.map((it) => (typeof it === "string" ? it : it.f.join("/"))).join(" "), (o.align === "left" ? cx + total / 2 : cx), cy, total, size * 2 * 0.9);
+    return total;
+  }
+  // ---- header (opening punch: big in frame 0, settles in 0.4 s, swells back at the end of the loop so the seam is closed)
+  function drawHeader(t) {
+    const p = t < 1 ? 1 + 0.1 * (1 - backOut(t / 0.42, 2.2)) : 1 + 0.1 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
+    const q = 1 + (p - 1) * 2;
+    const yT = opt.titleY || 122, yS = opt.subY || 196;
+    ctx.save(); ctx.translate(540, yT); ctx.scale(p, p); ctx.translate(-540, -yT);
+    txt(opt.title, 540, yT, opt.titleSize || 80, RED, 1, { bold: true, shadow: "rgba(255,0,68,.25)", scale: p });
+    ctx.restore();
+    ctx.save(); ctx.translate(540, yS); ctx.scale(q, q); ctx.translate(-540, -yS);
+    txt(opt.sub, 540, yS, opt.subSize || 38, PURPLE, 1, { scale: q });
+    ctx.restore();
+  }
+  function drawWash(t) {
+    const a = t < 1 ? 0.16 * (1 - ez(t / 0.45)) : 0.16 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
+    if (a <= 0.001) return;
+    ctx.save(); ctx.globalAlpha = a * 6.25;
+    const g = ctx.createRadialGradient(540, 420, 0, 540, 420, 1100); g.addColorStop(0, "rgba(255,0,68,.16)"); g.addColorStop(0.55, "rgba(176,38,255,.10)"); g.addColorStop(1, "rgba(0,136,255,0)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920); ctx.restore();
+  }
+  // ---- banner: stages [{ t0, l1, l2, c2, big }]; the outgoing text is gone before the incoming one appears
+  function drawBanner(t) {
+    const B = opt.banner, S = opt.stages;
+    let i = 0; for (let k = 0; k < S.length; k++) if (t >= S[k].t0) i = k;
+    const cur = S[i], prev = i > 0 ? S[i - 1] : S[S.length - 1];
+    const u = i > 0 ? t - cur.t0 : t - cur.t0 + 1e9;
+    const cy = B.y + B.h / 2;
+    const draw = (st, a, dy) => {
+      ctx.save(); ctx.translate(0, dy);
+      if (st.big) { txt(st.l1, 540, B.y + B.h * 0.31, 30, "rgba(20,33,61,.84)", a); txt(st.l2, 540, B.y + B.h * 0.71, st.size2 || 56, st.c2, a, { bold: true }); }
+      else { txt(st.l1, 540, B.y + B.h * 0.31, 30, "rgba(20,33,61,.84)", a); txt(st.l2, 540, B.y + B.h * 0.71, st.size2 || 42, st.c2, a); }
+      ctx.restore();
+    };
+    const dOut = clamp(u / 0.15), v = u - 0.15;
+    if (dOut < 1) draw(prev, 1 - dOut, -26 * ez(dOut));
+    if (v > 0) draw(cur, ez(v / 0.25), 40 * (1 - backOut(v / 0.65, 1.9)));
+  }
+  let cur = 0;
+  function run(content) {
+    function draw(t) {
+      TB.length = 0;
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, 1080, 1920);
+      drawHeader(t); content(t); drawBanner(t);
+      txt("@MAE.Academy", 540, 1838, 30, "rgba(20,33,61,.45)", 1);
+      drawWash(t);
+    }
+    window.__SCHED = { DUR }; window.__draw = draw;
+    window.__timelines = window.__timelines || {}; window.__timelines["main"] = tl;
+    window.addEventListener("hf-seek", (ev) => { cur = ev.detail.time; draw(cur); });
+    const fonts = ["italic 40px KaTeX_Main", "40px KaTeX_Main", "bold italic 40px KaTeX_Main", "bold 40px KaTeX_Main", "italic 40px KaTeX_Math"];
+    Promise.all(fonts.map((f) => document.fonts.load(f))).then(() => draw(cur));
+    draw(0);
+  }
+  return { RED, BLUE, PURPLE, INK, BT, DUR, TWO_PI, clamp, ez, seg, lerp, backOut, hexA, mix, txt, tw, rec, rrect, glow, dot, expr, ctx, tl, ft, run };
+}
+
+// NODAL vs MESH v4: 25 s voice-over; mesh first (aligned columns), then nodal; every term flies in from the part of the circuit it belongs to.
+(function () {
+  const { T, GEO, SHIFT, CAP } = window.__CFG;
+  const L = T.L, M = T.M;
+  const STAGES = [{ t0: 0, l1: "", l2: "" }];     // no banner text: the captions below replace it
+  const V = CV({ title: "NODAL vs MESH", sub: "", titleSize: 80, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: STAGES, titleY: 122 + SHIFT, sheen: [M[2].src[1] + 0.4, T.mland, T.nland, T.verdict] });
+  const { RED, BLUE, PURPLE, BT, clamp, ez, seg, backOut, mix, txt, tw, glow, dot, ctx, TWO_PI, rrect } = V;
+  const DUR = V.DUR, FLY = T.fly;
+  const INK = "rgba(20,33,61,.86)", INKF = "rgba(20,33,61,.62)", MC = [PURPLE, BT, RED];
+  const TOP = 325, BOT = 545, BX = [210, 420, 650, 860], WX = [300, 515, 755], WY = 435;
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const win = (t, a, b, e = 0.25) => seg(t, a, a + e) * (1 - seg(t, b, b + e));   // trapezoid: on between a and b
+  // ---------------------------------------------------------------- circuit geometry
+  const resPts = (x, y0, y1) => { const n = 6, p = [[x, y0]]; for (let k = 0; k < n; k++) p.push([x + (k % 2 ? -15 : 15), y0 + (k + 0.5) * (y1 - y0) / n]); p.push([x, y1]); return p; };
+  const PART = { R1: resPts(BX[0], 425, 495), R2: resPts(BX[1], 410, 480), R3: resPts(BX[2], 425, 495), R4: resPts(BX[3], 410, 480) };
+  const SRC = { S1: [BX[0], 390], S3: [BX[2], 390] };
+  const wire = (pts, a = 1) => glow(pts, INK, 5, a, 0);
+  function hlPart(id, col, a, dx = 0) {
+    if (a <= 0.003) return;
+    if (id[0] === "R") glow(PART[id].map((p) => [p[0] + dx, p[1]]), col, 9, a, 16);
+    else { const [x, y] = SRC[id]; glow([[x - 28 + dx, y - 7], [x + 28 + dx, y - 7]], col, 9, a, 16); glow([[x - 16 + dx, y + 8], [x + 16 + dx, y + 8]], col, 9, a, 16); }
+  }
+  // which parts light up while a term is being built: [id list, colour index list, lit, tf]
+  const OWN = [["R1", "R2"], ["R2", "R3"], ["R3", "R4"]];
+  const SHARED = [[0, 0, 1, 0], [1, 0, 1, 0], [1, 1, 2, 1], [2, 0, 1, 2]];        // [mesh, shared index, other mesh a, other mesh b] resolved below
+  const SHR = [["R2", 0, 1, M[0].sh[0]], ["R3", 1, 2, M[1].sh[1]]];
+  const SRCL = [["S1", 0, M[0].src], ["S3", 1, M[1].src], ["S3", 2, M[2].src]];
+  const hold = (t, lit, tf) => win(t, lit, tf + FLY + 0.6, 0.25);
+  function activity(t, k) {
+    return Math.max(win(t, M[k].start, M[k].end, 0.3), win(t, T.mAll[k], T.mAll[k] + 0.9, 0.2) * 0.9);
+  }
+  function circuit(t) {
+    const bl = [[150, TOP], [930, TOP]], bb = [[150, BOT], [930, BOT]];
+    const nodal = win(t, T.nundim + 0.3, T.end - 0.4, 0.3);
+    glow(bl, BT, 12, 0.3 * nodal * (0.55 + 0.45 * Math.sin(TWO_PI * t / 0.75)), 18);
+    wire(bl); wire(bb);
+    wire([[150, BOT], [150, 556]]); wire([[126, 556], [174, 556]]); wire([[134, 567], [166, 567]]); wire([[144, 578], [156, 578]]);
+    txt("0 V", 205, 568, 24, INKF, 1, { upright: true });
+    const plate = (x, y) => { glow([[x - 24, y - 7], [x + 24, y - 7]], INK, 6, 1, 0); glow([[x - 13, y + 8], [x + 13, y + 8]], INK, 6, 1, 0); txt("+", x + 36, y - 12, 26, RED, 1, { upright: true, noRec: true }); };
+    wire([[BX[0], TOP], [BX[0], 378]]); plate(BX[0], 390); wire([[BX[0], 400], [BX[0], 425]]); glow(PART.R1, INK, 5, 1, 0); wire([[BX[0], 495], [BX[0], BOT]]);
+    wire([[BX[1], TOP], [BX[1], 410]]); glow(PART.R2, INK, 5, 1, 0); wire([[BX[1], 480], [BX[1], BOT]]);
+    wire([[BX[2], TOP], [BX[2], 378]]); plate(BX[2], 390); wire([[BX[2], 400], [BX[2], 425]]); glow(PART.R3, INK, 5, 1, 0); wire([[BX[2], 495], [BX[2], BOT]]);
+    wire([[BX[3], TOP], [BX[3], 410]]); glow(PART.R4, INK, 5, 1, 0); wire([[BX[3], 480], [BX[3], BOT]]);
+    BX.forEach((x) => { dot(x, TOP, 9, "#14213D", 1); dot(x, BOT, 9, "#14213D", 1); });
+    const lab = (s, x, y, col = INK, size = 30) => txt(s, x, y, size, col, 1, { upright: true });
+    lab("12 V", 133, 390, RED); lab("2 Ω", 140, 460); lab("6 Ω", 372, 445); lab("2 V", 588, 390, RED); lab("4 Ω", 592, 460); lab("6 Ω", 922, 445);
+    // node voltage
+    const np = 1 + 0.3 * win(t, T.node, T.node + 0.6, 0.2) * (1 - backOut(clamp((t - T.node) / 0.5), 2));
+    ctx.save(); ctx.translate(130, 290); ctx.scale(np, np); ctx.translate(-130, -290); txt("V", 130, 290, 42, BT, 1, { math: true }); ctx.restore();
+    const lv = seg(t, T.nland, T.nland + 0.3) * (1 - seg(t, T.clear, T.clear + 0.5));
+    if (lv > 0.003) txt("= 6 V", 162, 290, 42, RED, lv, { upright: true, bold: true, align: "left" });
+    // ---- mesh windows: tint, clockwise loop run, i label
+    for (let k = 0; k < 3; k++) {
+      const act = activity(t, k), x0 = BX[k], x1 = BX[k + 1], col = MC[k];
+      if (act > 0.003) {
+        ctx.save(); ctx.globalAlpha = 0.13 * act; ctx.fillStyle = col; rrect(x0 + 8, TOP + 8, x1 - x0 - 16, BOT - TOP - 16, 22); ctx.fill(); ctx.restore();
+        const per = [[x0, TOP], [x1, TOP], [x1, BOT], [x0, BOT], [x0, TOP]], seglen = per.slice(1).map((p, i) => Math.hypot(p[0] - per[i][0], p[1] - per[i][1])), Lp = seglen.reduce((s, v) => s + v, 0);
+        const at = (u) => { let d = ((u % 1) + 1) % 1 * Lp; for (let i = 0; i < 4; i++) { if (d <= seglen[i]) { const f = d / seglen[i]; return [lerp(per[i][0], per[i + 1][0], f), lerp(per[i][1], per[i + 1][1], f)]; } d -= seglen[i]; } return per[0]; };
+        const u = ((t - M[k].start) / 1.5) % 1, trail = []; for (let j = 0; j <= 24; j++) trail.push(at(u - 0.28 + 0.28 * j / 24));
+        glow(trail, col, 9, 0.8 * act, 14); const [px, py] = at(u); dot(px, py, 13, "#FFFFFF", act, 14); dot(px, py, 8.5, col, act, 0);
+      }
+      const pts = []; for (let uu = 0; uu <= 1.0001; uu += 0.02) { const th = -0.6 * Math.PI + uu * 1.65 * Math.PI; pts.push([WX[k] + 30 * Math.cos(th), WY + 30 * Math.sin(th)]); }
+      const e = pts[pts.length - 1], d = [e[0] - pts[pts.length - 3][0], e[1] - pts[pts.length - 3][1]], an = Math.atan2(d[1], d[0]);
+      const ah = [[e[0] - 13 * Math.cos(an - 0.5), e[1] - 13 * Math.sin(an - 0.5)], e, [e[0] - 13 * Math.cos(an + 0.5), e[1] - 13 * Math.sin(an + 0.5)]];
+      const c = mix("rgba(20,33,61,.55)", col, clamp(act * 1.4));
+      const pop = 1 + 0.35 * win(t, T.mAll[k], T.mAll[k] + 0.5, 0.1) * (1 - backOut(clamp((t - T.mAll[k]) / 0.5), 2));
+      ctx.save(); ctx.translate(WX[k], WY); ctx.scale(pop, pop); ctx.translate(-WX[k], -WY);
+      glow(pts, c, 4, 1, 0); glow(ah, c, 4, 1, 0); txt(["i₁", "i₂", "i₃"][k], WX[k], WY + 2, 26, c, 1, { math: true }); ctx.restore();
+    }
+    // own resistors in their mesh colour; shared ones in both colours; sources
+    OWN.forEach((ids, k) => { const h = hold(t, M[k].own[0], M[k].own[1]); ids.forEach((id) => hlPart(id, MC[k], 0.9 * h)); });
+    SHR.forEach(([id, c1, c2, [lit, tf]]) => { const h = hold(t, lit, tf); hlPart(id, MC[c1], 0.95 * h, -5); hlPart(id, MC[c2], 0.95 * h, 5); });
+    SRCL.forEach(([id, c, [lit, tf]]) => { hlPart(id, MC[c], 0.95 * hold(t, lit, tf)); });
+    { const h = win(t, T.vlit, T.mland + 1.0, 0.3) * (0.75 + 0.25 * Math.sin(TWO_PI * t / 0.9)); hlPart("R2", MC[0], 0.95 * h, -5); hlPart("R2", MC[1], 0.95 * h, 5); }
+    // ---- nodal: one arrow per branch for the current leaving the node, tagged I1..I4
+    for (let k = 0; k < 4; k++) {
+      const a = seg(t, T.arrow[k], T.arrow[k] + 0.3) * (1 - seg(t, T.end - 0.5, T.end)), pop = 1 + 0.35 * (1 - backOut(clamp((t - T.arrow[k]) / 0.45), 2.2));
+      const hot = seg(t, T.nfly[k], T.nfly[k] + 0.15) * (1 - seg(t, T.nfly[k] + 0.6, T.nfly[k] + 0.9));
+      const all = win(t, T.sumzero, T.sumzero + 1.0, 0.2), hh = Math.max(hot, all * 0.8);
+      if (a < 0.003) continue;
+      const x = BX[k], y0 = TOP + 12, y1 = TOP + 44, col = mix("#0072DC", "#FF0044", hh);
+      ctx.save(); ctx.translate(x, (y0 + y1) / 2); ctx.scale(pop, pop); ctx.translate(-x, -(y0 + y1) / 2);
+      glow([[x, y0], [x, y1 - 4]], col, 7, a, hh > 0.01 ? 14 : 0); glow([[x - 11, y1 - 14], [x, y1 + 2], [x + 11, y1 - 14]], col, 7, a, hh > 0.01 ? 14 : 0);
+      ctx.restore();
+      txt("I" + "₁₂₃₄"[k], x + 30, (y0 + y1) / 2 + 2, 28, col, a, { math: true });
+    }
+    // ambient current dots (3 A up the left branch, 1 A down the others)
+    const P = [DUR / Math.round(DUR / 0.5), DUR / Math.round(DUR / 1.5), DUR / Math.round(DUR / 1.5), DUR / Math.round(DUR / 1.5)], dir = [1, -1, -1, -1], COL = [RED, BT, PURPLE, BT];
+    BX.forEach((x, k) => { for (let j = 0; j < 3; j++) { const u = (((t / P[k]) + j / 3) % 1 + 1) % 1, y = dir[k] > 0 ? BOT - (BOT - TOP) * u : TOP + (BOT - TOP) * u; dot(x, y, 7.5, "#FFFFFF", 0.85, 8); dot(x, y, 4.5, COL[k], 0.95, 0); } });
+    // branch currents beside the wires once both methods agree
+    const ca = seg(t, T.same, T.same + 0.4) * (1 - seg(t, T.clear, T.clear + 0.5));
+    if (ca > 0.003) [[252, 520, "3 A"], [462, 515, "1 A"], [692, 520, "1 A"], [902, 515, "1 A"]].forEach(([x, y, s], k) => { ctx.save(); ctx.globalAlpha = ca * 0.92; ctx.fillStyle = "rgba(255,255,255,.9)"; rrect(x - 36, y - 17, 72, 34, 17); ctx.fill(); ctx.restore(); txt(s, x, y + 1, 26, k === 0 ? RED : BT, ca, { upright: true, bold: true, noRec: true }); });
+  }
+  // ---------------------------------------------------------------- nodal equation pieces (fractions)
+  const FS = 0.74, MM = {};
+  const partW = (p, size) => (p.t !== undefined ? tw(p.t, size, MM) : Math.max(tw(p.f[0], size * FS, MM), tw(p.f[1], size * FS, MM)) + size * 0.3);
+  const groupW = (parts, size) => parts.reduce((s, p) => s + partW(p, size), 0) + 12 * (parts.length - 1);
+  function drawGroup(parts, cx, cy, size, col, a, sc = 1) {
+    if (a <= 0.003) return;
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(sc, sc); ctx.translate(-cx, -cy);
+    let x = cx - groupW(parts, size) / 2;
+    parts.forEach((p) => {
+      const w = partW(p, size);
+      if (p.t !== undefined) txt(p.t, x + w / 2, cy, size, col, a, { noRec: true });
+      else { const fs = size * FS; txt(p.f[0], x + w / 2, cy - fs * 0.62, fs, col, a, { noRec: true }); txt(p.f[1], x + w / 2, cy + fs * 0.62, fs, col, a, { noRec: true }); glow([[x + size * 0.05, cy], [x + w - size * 0.05, cy]], col, Math.max(3, size * 0.06), a, 0); }
+      x += w + 12;
+    });
+    ctx.restore();
+  }
+  function row(t, groups, y, size, a) {
+    const gap = 18, ws = groups.map((g) => groupW(g.parts, size)), total = ws.reduce((s, w) => s + w, 0) + gap * (groups.length - 1);
+    let x = 540 - total / 2;
+    groups.forEach((g, i) => {
+      const cx = x + ws[i] / 2; x += ws[i] + gap;
+      const p = clamp((t - g.tf) / FLY); if (p <= 0 || a <= 0.003) return;
+      const e = ez(p), sx = g.rise ? cx : g.src[0], sy = g.rise ? y + g.rise : g.src[1], px = lerp(sx, cx, e), py = lerp(sy, y, e), al = seg(t, g.tf, g.tf + 0.15) * a;
+      const fresh = clamp(1 - (t - g.tf - FLY) / 1.0);
+      drawGroup(g.parts, px, py, size, mix(g.base || INK, g.col || RED, Math.min(1, fresh * 1.2)), al, 1.22 - 0.22 * e);
+    });
+  }
+  const laneA = (t) => (t < T.end ? 1 - seg(t, T.end - 0.5, T.end) : 0);
+  const bar = (x, y, w, f, col, a) => { ctx.save(); ctx.globalAlpha = 1; ctx.fillStyle = "rgba(20,33,61,.12)"; rrect(x, y, w, 10, 5); ctx.fill(); ctx.globalAlpha = a; if (f > 0.004) { ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 10; rrect(x, y, Math.max(10, w * f), 10, 5); ctx.fill(); } ctx.restore(); };
+  const flash = (t, tl) => { const f = clamp((t - tl) / 0.9); return f > 0 && f < 1 ? 1 - f : 0; };
+  const outline = (z, col, al) => { if (al <= 0.003) return; ctx.save(); ctx.globalAlpha = al; ctx.strokeStyle = col; ctx.lineWidth = 8; ctx.shadowColor = col; ctx.shadowBlur = 24; rrect(z.x + 6, z.y + 6, z.w - 12, z.h - 12, 38); ctx.stroke(); ctx.restore(); };
+  const nodeTop = (k) => [BX[k], TOP + 30];
+  // ---- mesh rows in columns: the coefficient right-aligned, the unknown left-aligned, so i1 sits under i1, i2 under i2, = under =
+  const VX = [175, 350, 525], EQX = 640, RHSX = 790, ROWY = [104, 188, 272];
+  const ROWS = [
+    { cells: [{ c: 0, co: "8", v: "i₁", s: 0, ev: M[0].own, n: "own 2+6" }, { c: 1, co: "− 6", v: "i₂", s: 1, ev: M[0].sh[0], n: "shared 6" }], rhs: { val: "12", ev: M[0].src, n: "source 12" }, k: 0 },
+    { cells: [{ c: 0, co: "− 6", v: "i₁", s: 1, ev: M[1].sh[0], n: "shared 6" }, { c: 1, co: "+ 10", v: "i₂", s: 0, ev: M[1].own, n: "own 6+4" }, { c: 2, co: "− 4", v: "i₃", s: 1, ev: M[1].sh[1], n: "shared 4" }], rhs: { val: "−2", ev: M[1].src, n: "source −2" }, k: 1 },
+    { cells: [{ c: 1, co: "− 4", v: "i₂", s: 1, ev: M[2].sh[0], n: "shared 4" }, { c: 2, co: "+ 10", v: "i₃", s: 0, ev: M[2].own, n: "own 4+6" }], rhs: { val: "2", ev: M[2].src, n: "source 2" }, k: 2 },
+  ];
+  function tokenFly(t, ev, final, src, size, col, drawFn, a) {
+    const tf = ev[1], p = clamp((t - tf) / FLY); if (p <= 0 || a <= 0.003) return;
+    const e = ez(p), dx = lerp(src[0] - final[0], 0, e), dy = lerp(src[1] - final[1], 0, e), sc = 1.22 - 0.22 * e, fresh = clamp(1 - (t - tf - FLY) / 1.0);
+    ctx.save(); ctx.translate(final[0] + dx, final[1] + dy); ctx.scale(sc, sc); ctx.translate(-final[0], -final[1]);
+    drawFn(mix(INK, col, Math.min(1, fresh * 1.2)), seg(t, tf, tf + 0.15) * a);
+    ctx.restore();
+  }
+  function lanes(t) {
+    const N = GEO.nod, Mz = GEO.mesh, a = laneA(t), gt = t < T.clear ? 1 : 0;
+    txt("NODAL", 96, N.y + 44, 46, BT, 1, { bold: true, align: "left" }); txt("1 unknown: V", 300, N.y + 46, 30, INKF, 1, { align: "left" });
+    txt("MESH", 96, Mz.y + 44, 46, PURPLE, 1, { bold: true, align: "left" }); txt("3 unknowns: i₁ i₂ i₃", 262, Mz.y + 46, 30, INKF, 1, { align: "left" });
+    const mDone = M.map((m) => m.src[1] + FLY), mEq = gt * mDone.filter((x) => t >= x).length, nEq = t >= T.zero + FLY ? gt : 0;
+    txt("EQUATIONS " + nEq + " / 1", N.x + N.w - 36, N.y + 44, 32, BT, 1, { upright: true, bold: true, align: "right" });
+    txt("EQUATIONS " + mEq + " / 3", Mz.x + Mz.w - 36, Mz.y + 44, 32, PURPLE, 1, { upright: true, bold: true, align: "right" });
+    // ================= veils: the nodal lane waits (dimmed) until the voice says "nodal"; the mesh lane steps back while nodal is built
+    const vN = t < T.nundim ? 1 : (t < T.clear ? 1 - seg(t, T.nundim, T.nundim + 0.4) : seg(t, T.clear, T.clear + 0.6));
+    const vM = win(t, T.dimMesh[0] + 0.1, T.dimMesh[1], 0.4);
+    const veil = (z, al) => { if (al <= 0.003) return; ctx.save(); ctx.globalAlpha = al; ctx.fillStyle = "rgba(238,242,253,.86)"; rrect(z.x + 3, z.y + 3, z.w - 6, z.h - 6, 41); ctx.fill(); ctx.restore(); };
+    // ================= nodal lane
+    const f = (n, d) => ({ f: [n, d] }), ny = N.y + 112;
+    row(t, [
+      { parts: [f("V − 12", "2")], tf: T.nfly[0], src: nodeTop(0), col: RED },
+      { parts: [{ t: "+" }, f("V", "6")], tf: T.nfly[1], src: nodeTop(1), col: RED },
+      { parts: [{ t: "+" }, f("V − 2", "4")], tf: T.nfly[2], src: nodeTop(2), col: RED },
+      { parts: [{ t: "+" }, f("V", "6")], tf: T.nfly[3], src: nodeTop(3), col: RED },
+      { parts: [{ t: "= 0" }], tf: T.zero, src: [540, TOP], col: BT },
+    ], ny, 46, a);
+    row(t, [{ parts: [{ t: "→   13 V = 78" }], tf: T.step, rise: 26, col: BT, base: BT }], N.y + 180, 46, a);
+    row(t, [{ parts: [{ t: "V = 6 V" }], tf: T.nres, rise: 10, col: RED, base: RED }], N.y + 242, 56, a);
+    outline(N, RED, flash(t, T.nland) * a * 0.5);
+    bar(100, N.y + N.h - 20, 840, clamp((t - L[3]) / (T.nland - L[3])), BT, a);
+    veil(N, 0.7 * vN);      // drawn before the mesh content, so terms flying down to the mesh lane pass over it cleanly
+    // ================= mesh lane
+    ROWS.forEach((R, r) => {
+      const y = Mz.y + ROWY[r], col = MC[R.k], size = 42;
+      R.cells.forEach((cell) => {
+        const vx = VX[cell.c], coW = tw(cell.co, size, MM), vW = tw(cell.v, size, MM), cx = vx - 10 - coW / 2, src = cell.s === 0 ? [WX[R.k], WY] : (cell.ev === M[0].sh[0] ? PART.R2[3] : PART.R3[3]);
+        tokenFly(t, cell.ev, [vx - 10, y], src, size, col, (cc, al) => { txt(cell.co, vx - 10, y, size, cc, al, { align: "right", noRec: true }); txt(cell.v, vx, y, size, cc, al, { align: "left", noRec: true }); }, a);
+      });
+      const sx = R.k === 0 ? SRC.S1 : SRC.S3;
+      tokenFly(t, R.rhs.ev, [RHSX, y], sx, size, col, (cc, al) => { txt("=", EQX, y, size, cc, al, { align: "left", noRec: true }); txt(R.rhs.val, RHSX, y, size, cc, al, { align: "right", noRec: true }); }, a);
+      // notes stay on screen from the moment their term lands until the solve begins
+      const nt = (txtn, x, ev) => { const al = seg(t, ev[1] + FLY, ev[1] + FLY + 0.2) * (1 - seg(t, T.w[0] - 0.2, T.w[0])) * a; if (al > 0.003) txt(txtn, x, y + 36, 26, col, al, { upright: true }); };
+      R.cells.forEach((cell) => nt(cell.n, (2 * VX[cell.c] - 10 - tw(cell.co, size, MM) + tw(cell.v, size, MM)) / 2, cell.ev)); nt(R.rhs.n, (EQX + RHSX) / 2, R.rhs.ev);
+    });
+    // elimination steps replace each other in place (no cursor); then the three results fly in; then V
+    const WY0 = Mz.y + 334, WK = ["eq. 3  →  i₃ = (2 + 4 i₂) / 10", "eq. 1  →  i₁ = (12 + 6 i₂) / 8", "into eq. 2  →  −9 + 3.9 i₂ = −1.2"];
+    T.w.forEach((w0, k) => { const w1 = k < 2 ? T.w[k + 1] : T.wend, on = seg(t, w0, w0 + 0.3) * (1 - seg(t, w1 - 0.25, w1 + 0.05)) * a, dy = 14 * (1 - ez(clamp((t - w0) / 0.3))); if (on > 0.003) txt(WK[k], 96, WY0 + dy, 36, PURPLE, on, { align: "left" }); });
+    const RES = [["i₁ = 3 A", 250], ["i₂ = 2 A", 540], ["i₃ = 1 A", 830]];
+    RES.forEach(([s, x], k) => tokenFly(t, [0, T.res[k]], [x, WY0], [x, WY0 + 24], 40, PURPLE, (cc, al) => txt(s, x, WY0, 40, mix(cc, PURPLE, 0.6), al, { noRec: true }), a));
+    row(t, [{ parts: [{ t: "V = 6 (i₁ − i₂)" }], tf: T.vtf[0], rise: 10, col: RED, base: INK }, { parts: [{ t: "= 6 V" }], tf: T.vtf[1], rise: 10, col: RED, base: RED }], Mz.y + 390, 48, a);
+    outline(Mz, RED, flash(t, T.mland) * a * 0.5);
+    bar(100, Mz.y + Mz.h - 20, 840, clamp((t - L[1]) / (T.mland - L[1])), PURPLE, a);
+    veil(Mz, 0.62 * vM);
+    // ================= hook pops: "3 EQUATIONS" / "1 EQUATION"
+    const pop = (s, tp, z, col, te = tp + 1.6) => { const al = win(t, tp, te, 0.2); if (al <= 0.003) return; const sc = 1 + 0.4 * (1 - backOut(clamp((t - tp) / 0.5), 2.2)); ctx.save(); ctx.translate(540, z.y + z.h / 2); ctx.scale(sc, sc); ctx.translate(-540, -(z.y + z.h / 2)); txt(s, 540, z.y + z.h / 2 + 8, 64, col, al * gt, { upright: true, bold: true }); ctx.restore(); };
+    // v7: "3 EQUATIONS" stays until "one", so both counts stand side by side
+    pop("3 EQUATIONS", T.hook[0], Mz, PURPLE, T.hook[1] + 0.6); pop("1 EQUATION", T.hook[1], N, BT);
+    // ================= end card
+    const ea = seg(t, T.end, T.end + 0.4) * (1 - seg(t, T.clear, T.clear + 0.5));
+    if (ea > 0.003) {
+      const w = seg(t, T.verdict, T.verdict + 0.5), c1 = seg(t, T.card1, T.card1 + 0.35) * ea, c2 = seg(t, T.card2, T.card2 + 0.35) * ea;
+      const tok = (x, y, k, col, al) => { const s = 1 + 0.16 * Math.sin(TWO_PI * (t / 1.5 + k * 0.33)); dot(x, y, 26 * s, "#FFFFFF", al, 14); dot(x, y, 18 * s, col, al, 0); };
+      txt("NODES − 1  =  2 − 1", 96, N.y + 140, 44, INK, c1, { upright: true, align: "left" }); txt("1 EQUATION", 96, N.y + 218, 56, BT, c1, { upright: true, bold: true, align: "left" }); tok(880, N.y + 180, 0, BT, c1);
+      txt("ONE PER WINDOW", 96, Mz.y + 160, 44, INK, c2, { upright: true, align: "left" }); txt("3 EQUATIONS", 96, Mz.y + 245, 56, PURPLE, c2 * (1 - 0.45 * w), { upright: true, bold: true, align: "left" });
+      [770, 840, 910].forEach((x, k) => tok(x, Mz.y + 215, k, PURPLE, c2));
+      const pk = w * ea;
+      if (pk > 0.003) { outline(N, BT, 0.75 * pk); txt("1 < 3  →  NODAL HERE", 540, Mz.y + 372, 50, BT, pk, { upright: true, bold: true }); }
+    }
+  }
+  // sheen: a soft diagonal highlight sweeping across the lanes every few seconds (keeps long explanations alive)
+  function sweep(t) {
+    const per = DUR / Math.round(DUR / 1.75), x = -300 + 1700 * ((t % per) / per);
+    [GEO.circ, GEO.nod, GEO.mesh].forEach((z) => {
+      ctx.save(); rrect(z.x, z.y, z.w, z.h, 44); ctx.clip();
+      const g = ctx.createLinearGradient(x - 150, 0, x + 150, 0); g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255,.5)"); g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = g; ctx.fillRect(z.x, z.y, z.w, z.h); ctx.restore();
+    });
+  }
+  // the question under the title for the first two seconds, then the tagline (same state at 0 and at DUR)
+  function sub(t) {
+    const q = t < T.qs + 0.5 ? 1 - seg(t, T.qs, T.qs + 0.5) : seg(t, T.back, DUR);   // v7: the question holds through line 1
+    const p = t < 1 ? 1 + 0.2 * (1 - backOut(t / 0.42, 2.2)) : (t > DUR - 0.5 ? 1 + 0.2 * ez((t - (DUR - 0.5)) / 0.5) : 1);
+    ctx.save(); ctx.translate(540, 200); ctx.scale(p, p); ctx.translate(-540, -200);
+    txt("1 EQUATION OR 3?", 540, 200, 60, RED, clamp((q - 0.5) * 2), { bold: true });
+    ctx.restore();
+    txt("SAME CIRCUIT, SAME ANSWER", 540, 200, 38, PURPLE, clamp((0.5 - q) * 2), {});
+  }
+  // ---- captions synced to the voice (chunks and times from build.mjs): one line, always inside the pill, key words in brand colour
+  const CAPS = window.__CFG.CAPS;
+  const KEY = { "mesh": PURPLE, "mesh:": PURPLE, "nodal": BT, "nodal:": BT, "three": PURPLE, "three,": PURPLE, "one": BT, "one.": BT, "one,": BT, "six": RED, "volts.": RED, "zero.": BT, "three.": PURPLE };
+  const CS = 50, PADX = 48;
+  function captions(t) {
+    let k = -1; for (let j = 0; j < CAPS.length; j++) if (t >= CAPS[j][1] && t < CAPS[j][2] + 0.04) k = j;
+    if (k < 0) return;
+    const [s, a, b] = CAPS[k], nextGap = k + 1 < CAPS.length ? CAPS[k + 1][1] - b : 9;
+    const pillIn = (k > 0 && a - CAPS[k - 1][2] < 0.05) ? 1 : seg(t, a, a + 0.12);                 // the pill stays while chunks follow each other
+    const pillOut = nextGap < 0.05 ? 1 : 1 - seg(t, b - 0.04, b + 0.04);
+    const pa = pillIn * pillOut, ta = seg(t, a, a + 0.1) * pillOut, dy = 8 * (1 - ez(clamp((t - a) / 0.18)));
+    const cx = CAP.x + CAP.w / 2, cy = CAP.y + CAP.h / 2;
+    ctx.save(); ctx.globalAlpha = pa * 0.9; ctx.fillStyle = "rgba(255,255,255,.92)"; ctx.shadowColor = "rgba(20,33,61,.12)"; ctx.shadowBlur = 18; rrect(CAP.x, CAP.y, CAP.w, CAP.h, 40); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = pa * 0.55; ctx.strokeStyle = RED; ctx.lineWidth = 3; rrect(CAP.x, CAP.y, CAP.w, CAP.h, 40); ctx.stroke(); ctx.restore();
+    // fit: the whole chunk stays at least PADX inside the pill
+    const words = s.split(" "); let size = CS, W;
+    for (;;) { const sp = tw(" ", size, { bold: true }); W = words.reduce((w, x) => w + tw(x, size, { bold: true }), 0) + sp * (words.length - 1); if (W <= CAP.w - 2 * PADX || size <= 30) break; size -= 2; }
+    const sp = tw(" ", size, { bold: true }); let x = cx - W / 2;
+    words.forEach((wd) => { const col = (s === "One circuit." ? null : KEY[wd.toLowerCase()]) || INK; txt(wd, x, cy + 2 + dy, size, col, ta, { bold: true, align: "left" }); x += tw(wd, size, { bold: true }) + sp; });
+  }
+  V.run((t) => { ctx.save(); ctx.translate(0, SHIFT); sub(t); circuit(t); lanes(t); sweep(t); ctx.restore(); captions(t); });
+})();
+</script></body></html>

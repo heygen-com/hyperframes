@@ -1,0 +1,12 @@
+Same pulse. Wider kernel. 🔁
+Input: one rectangular pulse of width 1 and height 1. Kernel: a box of width w and area 1 (a moving average). The output is their convolution, and the only knob is w: 0.2 → 3.
+
+• Output width = pulse width + kernel width = 1 + w
+• Peak height = 1 while w ≤ 1, then 1/w
+• Area under the output stays 1 (area of pulse × area of kernel)
+
+Wider kernel: lower, wider, smoother. The corners of the pulse become ramps as long as the kernel. (Checked: the closed form equals a numerical convolution to 1e-13, with the area equal to 1 and the peak equal to min(1, 1/w) at 9 widths.)
+
+Send this to the friend who thinks smoothing doesn't change the shape. 📲
+
+#convolution #signalprocessing #filters #electricalengineering #mechatronics #engineeringstudent #MAEAcademy

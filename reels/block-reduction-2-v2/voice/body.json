@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Watch. Parallel paths add: G two plus G four. The loop closes around that pair: G over one plus G H. Series with G three. Series with G one. Five blocks. Four moves. One transfer function."
+}

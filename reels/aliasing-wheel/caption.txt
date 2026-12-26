@@ -1,0 +1,13 @@
+Same wheel. Same speed. So why does one spin backwards? 🎥
+
+The wheel turns 9 times a second.
+Camera A takes 30 pictures a second: 108° between pictures, so you see it go forward.
+Camera B takes only 10: 324° between pictures, almost a full turn, so your eye picks the short way, 36° back. It looks like 1 rev/s backwards (|9 − 10| = 1 Hz).
+
+That's aliasing: sample below twice the frequency (f_s < 2f) and fast motion folds into slow motion, or even reverses. At exactly 9 pictures a second the wheel looks frozen.
+
+Rule: f_s > 2f.
+
+Quiz: camera B at 8 pictures a second. Which way does the wheel turn, and how fast? 👇
+
+#signalprocessing #aliasing #nyquist #engineering #MAEAcademy

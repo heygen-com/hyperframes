@@ -1,0 +1,12 @@
+27 trig identities. One hexagon. 🔷
+
+Draw a hexagon: sin, cos, cot, csc, sec, tan around the edge, and a 1 in the middle. Every identity below comes from that single drawing.
+
+Opposite corners multiply to 1 → sin θ · csc θ = 1 (6 reciprocal forms)
+Each corner = the next one ÷ the one after, in both directions → tan θ = sin θ / cos θ = sec θ / csc θ (12 quotient forms)
+Each corner = the product of its two neighbours → sin θ = tan θ · cos θ (6 product forms)
+Shade a triangle: the top two corners squared add up to the bottom one squared → sin² θ + cos² θ = 1, tan² θ + 1 = sec² θ, 1 + cot² θ = csc² θ (3 forms)
+
+6 + 12 + 6 + 3 = 27.
+
+#trigonometry #mathtricks #engineering #mechatronics #MAEAcademy

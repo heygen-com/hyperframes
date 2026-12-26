@@ -1,0 +1,41 @@
+{
+ "take": "take.wav",
+ "len": 22.88,
+ "segs": [
+  [
+   "Same input.",
+   0.08,
+   0.75
+  ],
+  [
+   "Kernel twice as fast.",
+   0.92,
+   2.02
+  ],
+  [
+   "Why is the fast output only point four nine?",
+   2.28,
+   4.14
+  ],
+  [
+   "Flip the kernel, slide it across, and sum the overlap.",
+   4.64,
+   8.03
+  ],
+  [
+   "The slow kernel remembers, so its output climbs higher.",
+   8.73,
+   11.93
+  ],
+  [
+   "The fast one forgets. It peaks at just over half, 0.49 versus 0.86, and it fades twice as fast.",
+   12.63,
+   20.73
+  ],
+  [
+   "Kernel speed sets the memory.",
+   21.43,
+   22.83
+  ]
+ ]
+}

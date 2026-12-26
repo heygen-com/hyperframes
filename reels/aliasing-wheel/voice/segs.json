@@ -1,0 +1,91 @@
+{
+ "take": "take.wav",
+ "len": 28.4,
+ "segs": [
+  [
+   "Same wheel.",
+   0.06,
+   0.75
+  ],
+  [
+   "Same speed.",
+   0.86,
+   1.75
+  ],
+  [
+   "So why does this one spin backwards?",
+   1.86,
+   3.57
+  ],
+  [
+   "The wheel turns nine times a second.",
+   4.06,
+   6.43
+  ],
+  [
+   "Camera B takes only ten pictures a second.",
+   6.72,
+   9.04
+  ],
+  [
+   "Between pictures it turns 324 degrees.",
+   9.33,
+   12.49
+  ],
+  [
+   "Almost a full turn.",
+   12.78,
+   13.79
+  ],
+  [
+   "Your eye sees 36 degrees back.",
+   14.08,
+   16.1
+  ],
+  [
+   "That's",
+   16.39,
+   16.84
+  ],
+  [
+   "aliasing.",
+   17.05,
+   17.7
+  ],
+  [
+   "Sample slower than twice the frequency,",
+   17.99,
+   19.96
+  ],
+  [
+   "and fast turns slow,",
+   20.15,
+   21.49
+  ],
+  [
+   "or even backwards.",
+   21.66,
+   22.66
+  ],
+  [
+   "At nine pictures a second,",
+   22.95,
+   24.22
+  ],
+  [
+   "it freezes.",
+   24.51,
+   25.17
+  ],
+  [
+   "Rule:",
+   25.46,
+   25.84
+  ],
+  [
+   "sample faster than twice the frequency.",
+   26.03,
+   28.3
+  ]
+ ]
+}

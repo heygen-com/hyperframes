@@ -1,0 +1,18 @@
+Two loops that interlock. You can't reduce them until you move a takeoff point. 🧩
+Six blocks, two feedback loops, one parallel pair, one transfer function.
+
+Five moves, in this order:
+1. Parallel paths add: G₃ ∥ G₄ = G₃ + G₄
+2. Slide the takeoff point past that block: the tapped signal is now (G₃+G₄)·x, so H₁ becomes H₁ / (G₃ + G₄)
+3. Inner loop around G₂ and the pair: G₂(G₃+G₄) / (1 + G₂(G₃+G₄)H₂)
+4. Series with G₁: multiply
+5. Outer loop with H₁ / (G₃ + G₄)
+
+T = C/R = G₁G₂(G₃ + G₄) / (1 + G₁G₂H₁ + G₂(G₃ + G₄)H₂)
+
+Rule of thumb: move a takeoff point forward past a block G and the feedback path gets divided by G (move it back and it gets multiplied).
+(All feedback is negative. Every intermediate diagram and the result are checked against a direct solve of the signal equations, and against Mason's gain formula.)
+
+Quiz: with G₁ = 2, G₂ = 3, G₃ = 4, G₄ = 1, H₁ = 0.5, H₂ = 0.2, what is T? 👇
+
+#controlsystems #blockdiagram #transferfunction #controlengineering #MAEAcademy

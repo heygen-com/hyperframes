@@ -1,0 +1,52 @@
+[
+ {
+  "t": 3,
+  "kind": "click",
+  "sel": "#bn2"
+ },
+ {
+  "t": 3.2,
+  "kind": "snap",
+  "sel": "#c2"
+ },
+ {
+  "t": 7.25,
+  "kind": "click",
+  "sel": "#bn3"
+ },
+ {
+  "t": 7.5,
+  "kind": "snap",
+  "sel": "#c3"
+ },
+ {
+  "t": 11,
+  "kind": "click",
+  "sel": "#bn4"
+ },
+ {
+  "t": 11.2,
+  "kind": "snap",
+  "sel": "#c4"
+ },
+ {
+  "t": 14.25,
+  "kind": "click",
+  "sel": "#bn5"
+ },
+ {
+  "t": 14.5,
+  "kind": "snap",
+  "sel": "#c5"
+ },
+ {
+  "t": 15.75,
+  "kind": "click",
+  "sel": "#bn1"
+ },
+ {
+  "t": 16,
+  "kind": "snap",
+  "sel": "#c1"
+ }
+]
