@@ -5,13 +5,18 @@ const ESC = String.fromCharCode(27);
 const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
-const fake = vi.hoisted(() => ({ lines: [] as string[], synthesize: vi.fn() }));
+const fake = vi.hoisted(() => ({
+  lines: [] as string[],
+  steps: [] as string[],
+  synthesize: vi.fn(),
+}));
 
 vi.mock("../tts/synthesize.js", () => ({ synthesize: fake.synthesize }));
 vi.mock("../ui/prompts.js", () => {
   const say = (message: string) => void fake.lines.push(message);
   const spinner = () => ({ start: say, stop: say, message: say });
-  return { spinner, lineSpinner: spinner };
+  const step = (message?: string) => void fake.steps.push(message ?? "(end)");
+  return { spinner, lineSpinner: () => ({ start: step, stop: step, message: step }) };
 });
 
 const { default: ttsCommand } = await import("./tts.js");
@@ -30,6 +35,7 @@ const run = (flags = {}): Promise<unknown> =>
 
 beforeEach(() => {
   fake.lines.length = 0;
+  fake.steps.length = 0;
   fake.synthesize.mockReset();
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     fake.lines.push(args.join(" "));
@@ -67,9 +73,16 @@ describe("tts output for people", () => {
       },
     );
     await run({ json: true });
-    expect(fake.lines).toHaveLength(3);
-    expect(fake.lines[1]).toBe("Downloading the voice model...");
-    expect(JSON.parse(fake.lines[2]!)).toMatchObject({ ok: true, outputPath: "/out/a.wav" });
+    expect(fake.steps.slice(1)).toEqual(["Downloading the voice model...", "(end)"]);
+    expect(fake.lines).toHaveLength(1);
+    expect(JSON.parse(fake.lines[0]!)).toMatchObject({ ok: true, outputPath: "/out/a.wav" });
+  });
+
+  it("ends its steps before the JSON of a failure", async () => {
+    fake.synthesize.mockRejectedValue(new Error("no voice"));
+    await expect(run({ json: true })).rejects.toThrow();
+    expect(fake.steps.at(-1)).toBe("(end)");
+    expect(JSON.parse(fake.lines[0]!)).toMatchObject({ ok: false });
   });
 
   // fails without the fix: the failure reason is printed as it was thrown.
