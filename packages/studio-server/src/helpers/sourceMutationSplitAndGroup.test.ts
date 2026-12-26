@@ -576,6 +576,11 @@ describe("removeElementFromHtml, rules that name the element by data-hf-id", () 
   it.each([
     '[data-hf-id="hf-a"],[data-hf-id="hf-b"]{opacity:1}',
     'i:not([data-hf-id="hf-a"]){opacity:1}',
+    'i:NOT([data-hf-id="hf-a"]){opacity:1}',
+    ':is([data-hf-id="hf-a"],.keep){opacity:1}',
+    ':where([data-hf-id="hf-a"],.keep){opacity:1}',
+    'body:has([data-hf-id="hf-a"],.keep){opacity:1}',
+    '[data-hf-id="hf-a" i]{opacity:1}',
     '[data-hf-id^="hf-a"]{opacity:1}',
     '[title="hf-a"]{opacity:1}',
   ])("leaves %s, which styles others too", (css) => expect(styleAfter(page(css))).toBe(css));

@@ -80,10 +80,9 @@ function nameLeftBy(document: Document, element: Element, attribute: string): st
   return others.length ? null : value;
 }
 
-/** An id inside :not() excludes the element, so the rule styles the others. */
-function isInNot(node: selectorParser.Node): boolean {
-  for (let up = node.parent; up; up = up.parent as typeof up)
-    if (up.type === "pseudo" && up.value === ":not") return true;
+/** Inside brackets such as `:not()` or `:is()` a name does not say whom the rule styles: it may style others too. */
+function isInBrackets(node: selectorParser.Node): boolean {
+  for (let up = node.parent; up; up = up.parent as typeof up) if (up.type === "pseudo") return true;
   return false;
 }
 
@@ -95,13 +94,13 @@ function dropCssRulesFor(document: Document, element: Element): void {
   const isName = (node: selectorParser.Node): boolean => {
     if (node.type === "id") return node.value === id;
     if (node.type !== "attribute" || node.attribute !== "data-hf-id") return false;
-    return node.operator === "=" && node.value === hfId;
+    return node.operator === "=" && !node.insensitive && node.value === hfId;
   };
   const namesElement = (selector: string) => {
     let found = false;
     selectorParser((selectors) => {
       selectors.walk((node) => {
-        if (isName(node) && !isInNot(node)) found = true;
+        if (isName(node) && !isInBrackets(node)) found = true;
       });
     }).processSync(selector);
     return found;
