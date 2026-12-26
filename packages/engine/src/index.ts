@@ -82,6 +82,7 @@ export {
   explainDrawElementDisabled,
   resolveExtractCacheDir,
   defaultExtractCacheDir,
+  earlierExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
   type CaptureOverrides,
   type EngineConfig,

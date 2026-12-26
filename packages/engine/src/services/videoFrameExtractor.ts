@@ -96,7 +96,7 @@ import {
   isFfmpegFilterAvailable,
   isFfmpegHwaccelAvailable,
 } from "../utils/psnrFilterAvailability.js";
-import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
+import { DEFAULT_CONFIG, earlierExtractCacheDir, type EngineConfig } from "../config.js";
 import { unwrapTemplate } from "../utils/htmlTemplate.js";
 import { mediaIdPathSegment } from "../utils/mediaPathSegment.js";
 import {
@@ -3436,6 +3436,9 @@ export async function extractAllVideoFrames(
     breakdown.cacheGcEvictions = gcStats.evictedEntries;
     breakdown.cacheGcBytesFreed = gcStats.evictedBytes;
     breakdown.cacheAgedPartialsCleared = gcStats.agedPartialsRemoved;
+    const earlier = earlierExtractCacheDir();
+    if (earlier && existsSync(earlier))
+      gcExtractionCache(earlier, { maxBytes: 0, minAgeMs: EXTRACT_CACHE_MIN_AGE_MS });
   }
 
   const srcById = new Map(videos.map((video) => [video.id, video.src]));

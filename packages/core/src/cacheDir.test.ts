@@ -20,6 +20,7 @@ import {
   foreignWritableTree,
   hyperframesCacheDir,
   namedCacheDir,
+  renderWorkRoot,
   sealCacheInstall,
   trustedCacheRoot,
 } from "./cacheDir.js";
@@ -353,5 +354,30 @@ describe.skipIf(process.platform === "win32")("ensurePrivateCacheDir", () => {
     expect(assertPrivateCachePath(helper, root)).toBe(helper);
     chmodSync(dir, 0o777);
     expect(() => assertPrivateCachePath(helper, root)).toThrow(dir);
+  });
+});
+
+describe("renderWorkRoot", () => {
+  let local: string;
+  beforeEach(() => {
+    local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+    mkdirSync(join(local, "Temp"));
+    mkdirSync(join(local, "Chosen"));
+    symlinkSync(join(local, "Temp"), join(local, "TEMP~1"));
+  });
+  afterEach(() => rmSync(local, { recursive: true, force: true }));
+
+  it("goes beside Windows' own temp folder, also when that is named by its short name", () => {
+    const beside = join(local, "hyperframes", "work");
+    expect(renderWorkRoot("win32", join(local, "Temp"), local)).toBe(beside);
+    expect(renderWorkRoot("win32", join(local, "TEMP~1"), local)).toBe(beside);
+  });
+
+  it("keeps a temp folder someone chose, and every one on other systems", () => {
+    const chosen = join(local, "Chosen");
+    expect(renderWorkRoot("win32", chosen, local)).toBe(chosen);
+    expect(renderWorkRoot("win32", join(local, "gone"), local)).toBe(join(local, "gone"));
+    expect(renderWorkRoot("win32", join(local, "Temp"), undefined)).toBe(join(local, "Temp"));
+    expect(renderWorkRoot("darwin", join(local, "Temp"), local)).toBe(join(local, "Temp"));
   });
 });

@@ -13,8 +13,10 @@ import {
   writeFileSync,
   type Stats,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ownerRecordState, processOwnerRecord, type OwnerRecord } from "@hyperframes/engine";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { removeHalfFilmOf } from "./refusedRename.js";
@@ -146,6 +148,9 @@ export function reclaimAbandonedRenderDirs(
 export function createRenderWorkDir(prefix: string, outputDir: string): string {
   const workParent = dirname(prefix);
   ensureFolder(workParent);
-  for (const parent of new Set([outputDir, workParent])) reclaimAbandonedRenderDirs(parent);
+  // Versions up to 0.10.74 left theirs in the temp folder on Windows too.
+  const earlier = workParent === renderWorkRoot() ? [tmpdir()] : [];
+  for (const parent of new Set([outputDir, workParent, ...earlier]))
+    reclaimAbandonedRenderDirs(parent);
   return createOwnedRenderDir(prefix);
 }
