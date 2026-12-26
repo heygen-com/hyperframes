@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseGsapScriptAcorn } from "./gsapParserAcorn";
 import {
+  dedupePositionWritesInScript,
   editAnimationsInScript,
   removeAnimationFromScript,
   updateAnimationInScript,
@@ -134,5 +135,16 @@ describe("editAnimationsInScript", () => {
     // One tween at a time grows with the square: 400 tweens already take seconds.
     expect(performance.now() - started).toBeLessThan(5000);
     expect(parseGsapScriptAcorn(out).animations).toHaveLength(1500);
+  });
+});
+
+describe("dedupePositionWritesInScript", () => {
+  it("drops a write together with the one in its callback", () => {
+    const script = timeline(
+      `tl.to("#a", { x: 1, onStart() { if (tl) gsap.set("#a", { x: 5 }); } }, 0).to("#k", { x: 1 }, 1);\ntl.to("#a", { x: 9 }, 5);`,
+    );
+    expect(dedupePositionWritesInScript(script, "#a")).toBe(
+      timeline(`tl.to("#k", { x: 1 }, 1);\ntl.to("#a", { x: 9 }, 5);`),
+    );
   });
 });
