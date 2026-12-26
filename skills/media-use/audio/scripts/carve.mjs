@@ -308,13 +308,94 @@ const unescapeAttr = (value) =>
 
 const escapeAttr = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
-/** Every media element with a src, as {id, tag, kind}. */
+const RAW_TEXT_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "iframe",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
+]);
+const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
+const OPEN_TAG = /<([a-z][a-z0-9-]*)(?=[\s/>])/iy;
+const CLOSE_TAG = /<\/([a-z][a-z0-9-]*)(?=[\s>])/iy;
+
+function scanTagEnd(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** Every media element with a src, as {id, tag, kind, start, end}, skipping comments and raw text elements. */
 function mediaElements(html) {
   const found = [];
-  for (const match of html.matchAll(/<(audio|video)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
-    const tag = match[0];
-    const id = attrOf(tag, "id");
-    if (id && attrOf(tag, "src")) found.push({ id, tag, kind: match[1].toLowerCase() });
+  let foreignDepth = 0;
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      i = close < 0 ? html.length : close + 3;
+      continue;
+    }
+    CLOSE_TAG.lastIndex = lt;
+    const close = CLOSE_TAG.exec(html);
+    if (close) {
+      if (FOREIGN_ROOT_TAGS.has(close[1].toLowerCase()) && foreignDepth > 0) foreignDepth -= 1;
+      const closeEnd = html.indexOf(">", CLOSE_TAG.lastIndex);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    OPEN_TAG.lastIndex = lt;
+    const open = OPEN_TAG.exec(html);
+    if (!open) {
+      i = lt + 1;
+      continue;
+    }
+    const name = open[1].toLowerCase();
+    const end = scanTagEnd(html, OPEN_TAG.lastIndex);
+    if (end < 0) break;
+    const selfClosing = html
+      .slice(lt, end - 1)
+      .trimEnd()
+      .endsWith("/");
+    if (FOREIGN_ROOT_TAGS.has(name)) {
+      if (!selfClosing) foreignDepth += 1;
+      i = end;
+      continue;
+    }
+    if (RAW_TEXT_TAGS.has(name)) {
+      if (foreignDepth > 0 && selfClosing) {
+        i = end;
+        continue;
+      }
+      const closeRe = new RegExp(`</${name}(?:[\\s/>]|$)`, "gi");
+      closeRe.lastIndex = end;
+      const closeMatch = closeRe.exec(html);
+      if (!closeMatch) break;
+      const closeEnd = html.indexOf(">", closeMatch.index + closeMatch[0].length - 1);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    if (name === "audio" || name === "video") {
+      const tag = html.slice(lt, end);
+      const id = attrOf(tag, "id");
+      if (id && attrOf(tag, "src")) found.push({ id, tag, kind: name, start: lt, end });
+    }
+    i = end;
   }
   return found;
 }
@@ -667,7 +748,7 @@ async function main() {
   const nextTag = stripped.replace(/\/?>$/, (close) => `${written}${close}`);
   if (nextTag === stripped) fail("attribute write produced no change — refusing to save");
   try {
-    saveComposition(compPath, html.replace(bedTag, nextTag));
+    saveComposition(compPath, html.slice(0, bedEl.start) + nextTag + html.slice(bedEl.end));
   } catch (error) {
     fail(`could not save ${shown(args.comp)}: ${error.message}`);
   }

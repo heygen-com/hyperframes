@@ -729,3 +729,32 @@ test("a bed whose attributes are in single quotes keeps its own lane beside the 
       assert.ok(automation.lanes.length > 1, "the carve wrote no lanes");
     }
   }));
+
+test("carve skips scripts, iframes, comments, and custom elements, allows self-closing svg title, and preserves $&", () =>
+  inTempDir((dir) => {
+    assert.equal(tone(join(dir, "bed.wav"), 3, 220).status, 0);
+    assert.equal(tone(join(dir, "narration.wav"), 3, 1000).status, 0);
+    const svgLine = `<svg><title/></svg>`;
+    const iframeLine = `<iframe><audio id='music-bed' src='bed.wav'></audio></iframe>`;
+    const scriptLine = `<script>const tag = "<audio id='music-bed' src='bed.wav'></audio>";</script>`;
+    const commentLine = `<!-- <audio id="music-bed" src="bed.wav"></audio> -->`;
+    const customLine = `<audio-player id="music-bed" src="bed.wav"></audio-player>`;
+    writeFileSync(
+      join(dir, "index.html"),
+      `${svgLine}\n${iframeLine}\n${scriptLine}\n${commentLine}\n${customLine}\n` +
+        `<audio id="music-bed" src="bed.wav" title="hello $&"></audio>\n` +
+        `<audio id="narration" src="narration.wav"></audio>\n`,
+    );
+    const run = runCarve(dir);
+    assert.equal(run.status, 0, run.stderr);
+    const html = readFileSync(join(dir, "index.html"), "utf8");
+    const lines = html.trim().split("\n");
+    assert.equal(lines[0], svgLine);
+    assert.equal(lines[1], iframeLine);
+    assert.equal(lines[2], scriptLine);
+    assert.equal(lines[3], commentLine);
+    assert.equal(lines[4], customLine);
+    assert.ok(lines[5].includes('title="hello $&"'), lines[5]);
+    assert.ok(lines[5].includes("data-fx-carve="), lines[5]);
+    assert.equal((lines[5].match(/<audio\b/g) ?? []).length, 1, lines[5]);
+  }));
