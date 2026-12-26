@@ -228,7 +228,8 @@ export function usePreviewPersistence({
 
   const syncHistoryPreviewAfterApply = useCallback(
     async (restore: HistoryPreviewRestore) => {
-      if (!heldPreviewDoc()) removeUndoneClips(activeCompPathRef.current, restore.files);
+      if (!heldPreviewDoc())
+        removeUndoneClips(previewIframeRef.current, activeCompPathRef.current, restore.files);
       // Prefer an in-place soft reload for a soft-reloadable restore (the change
       // is confined to the active comp's element attributes / inline-style and/or
       // its GSAP script) — a full iframe remount blanks the frame black and

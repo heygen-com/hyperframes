@@ -72,13 +72,16 @@ describe("undo of an edit that added a clip", () => {
   const tag = '<p id="tag" class="clip" data-start="2" data-duration="5">Tag</p>';
   const copy = '<p id="tag-2" class="clip" data-start="7" data-duration="5">Tag</p>';
 
+  const idsIn = (doc: Document) => [...doc.querySelectorAll("[id]")].map(({ id }) => id);
+
   async function undo(
     files: Record<string, { previous: string; restored: string }>,
     clips: TimelineElement[],
     selected = ["index.html#tag-2"],
+    live = ensureHfIds(files["index.html"]!.previous),
   ) {
     const doc = document.implementation.createHTMLDocument("");
-    doc.body.innerHTML = page(tag, copy);
+    doc.body.innerHTML = live;
     const iframe = Object.assign(new EventTarget(), {
       contentWindow: { __timelines: {}, __player: { getTime: () => 1, seek: vi.fn() } },
       contentDocument: doc,
@@ -115,10 +118,13 @@ describe("undo of an edit that added a clip", () => {
     };
   }
 
-  it("takes that clip out of the timeline and the selection before the preview reloads", async () => {
+  it("takes that clip out of the timeline, the selection and the page before the preview reloads", async () => {
     const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
-    const { shown, selectedElementId, atReload } = await undo(files, [clip("tag"), clip("tag-2")]);
-    expect([shown, atReload]).toEqual([["tag"], [["tag"]]]);
+    const { shown, selectedElementId, atReload, doc } = await undo(files, [
+      clip("tag"),
+      clip("tag-2"),
+    ]);
+    expect([shown, atReload, idsIn(doc)]).toEqual([["tag"], [["tag"]], ["tag"]]);
     expect(selectedElementId).toBeNull();
   });
 
@@ -211,7 +217,7 @@ describe("undo of an edit that added a clip", () => {
       "index.html": { previous: page(box("box"), box("box-2")), restored: page(box("box")) },
     };
     const row = (id: string, hfId: string) => clip(id, { hfId });
-    const { shown } = await undo(
+    const { shown, doc } = await undo(
       files,
       [
         row("box", "hf-box"),
@@ -222,7 +228,10 @@ describe("undo of an edit that added a clip", () => {
       ["index.html#title"],
     );
     expect([...usePlayerStore.getState().selectedElementIds]).toEqual(["index.html#title"]);
-    expect(shown).toEqual(["box", "title"]);
+    expect([shown, idsIn(doc)]).toEqual([
+      ["box", "title"],
+      ["box", "title"],
+    ]);
   });
 
   it("deselects only the undone copy, in no step fewer than the clips that stay", async () => {
@@ -256,9 +265,9 @@ describe("undo of an edit that added a clip", () => {
         .hfId;
     const row = (id: string) => clip(id, { hfId: servedId(previous, id) });
     const files = { "index.html": { previous, restored } };
-    const { shown } = await undo(files, [row("tag"), row(ids[0]!)]);
+    const { shown, doc } = await undo(files, [row("tag"), row(ids[0]!)]);
     expect(row(ids[0]!).hfId).toBe(servedId(restored, "tag"));
-    expect(shown).toEqual(["tag"]);
+    expect([shown, idsIn(doc)]).toEqual([["tag"], ["tag"]]);
   });
 
   it("drops the picked keyframe when the selection moves on from the undone copy", async () => {
@@ -293,6 +302,32 @@ describe("undo of an edit that added a clip", () => {
     const { shown } = await undo(files, rows);
     expect(rows.map(({ id }) => id).sort()).toEqual(["tag", "tag", "tag-2"]);
     expect(shown.filter((id) => id === "tag")).toHaveLength(2);
+  });
+
+  it("takes nothing out of a page where the undone clip can't be told apart", async () => {
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    const twice = page(tag, copy, copy);
+    const stamped = twice.replaceAll('id="tag-2"', 'id="tag-2" data-hf-id="hf-c"');
+    const byHfId = await undo(files, [clip("tag"), clip("tag-2", { hfId: "hf-c" })], [], stamped);
+    const byId = await undo(files, [clip("tag"), clip("tag-2")], [], twice);
+    for (const { shown, doc } of [byHfId, byId])
+      expect([shown, idsIn(doc)]).toEqual([["tag"], ["tag", "tag-2", "tag-2"]]);
+  });
+
+  it("leaves the original in the page when the film's script already took the copy's child out", async () => {
+    const box = (id: string, child: string) =>
+      `<div id="${id}" data-hf-id="hf-${id}">${child}</div>`;
+    const title = (hfId: string) => `<p id="title" data-hf-id="${hfId}"></p>`;
+    const original = box("box", title("hf-t"));
+    const files = {
+      "index.html": {
+        previous: page(original, box("box-2", title("hf-u"))),
+        restored: page(original),
+      },
+    };
+    const rows = [clip("box-2", { hfId: "hf-box-2" }), clip("title", { hfId: "hf-u" })];
+    const { doc } = await undo(files, rows, [], page(original, box("box-2", "")));
+    expect(idsIn(doc)).toEqual(["box", "title"]);
   });
 });
 
