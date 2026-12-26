@@ -77,7 +77,6 @@ export interface TimelineGroupCommitOptions {
   suppressFailureToast?: boolean;
 }
 
-// A follow-up shift closes a gap relative to the earlier edit. A drag sets a destination.
 function moveKind(options?: TimelineGroupCommitOptions) {
   return options?.beforeTiming || options?.afterDelete ? "relative" : "move";
 }
