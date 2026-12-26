@@ -93,16 +93,14 @@ function dropCssRulesFor(document: Document, element: Element): void {
   const hfId = nameLeftBy(document, element, "data-hf-id");
   const isName = (node: selectorParser.Node): boolean => {
     if (node.type === "id") return node.value === id;
-    if (node.type !== "attribute" || node.attribute !== "data-hf-id") return false;
+    if (node.type !== "attribute" || node.attribute.toLowerCase() !== "data-hf-id") return false;
     return node.operator === "=" && !node.insensitive && node.value === hfId;
   };
-  const namesElement = (selector: string) => {
+  const namesElement = (selector: selectorParser.Selector) => {
     let found = false;
-    selectorParser((selectors) => {
-      selectors.walk((node) => {
-        if (isName(node) && !isInBrackets(node)) found = true;
-      });
-    }).processSync(selector);
+    selector.walk((node) => {
+      if (isName(node) && !isInBrackets(node)) found = true;
+    });
     return found;
   };
   for (const styleEl of document.querySelectorAll("style")) {
@@ -116,7 +114,7 @@ function dropCssRulesFor(document: Document, element: Element): void {
     }
     let dropped = false;
     root.walkRules((rule) => {
-      if (rule.selectors.length > 0 && rule.selectors.every(namesElement)) {
+      if (selectorParser().astSync(rule.selector).nodes.every(namesElement)) {
         rule.remove();
         dropped = true;
       }
