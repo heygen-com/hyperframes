@@ -1,3 +1,4 @@
+import { unmountedFiles } from "./checkCompositionLoads.js";
 import { terminalLines } from "@hyperframes/core";
 import { DEFAULT_CONFIG } from "@hyperframes/engine";
 import { BrowserCleanupError, onStopSignal } from "../browser/launch.js";
@@ -2222,12 +2223,11 @@ async function checkProject(
   try {
     const lintResult = await checkPageLint(project, options, dependencies);
     if (!("results" in lintResult)) return lintResult;
-    const lint = buildLintSection(lintResult);
     const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
     if (lintResult.unmountedEntry?.template || compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
-        lint,
+        buildLintSection(lintResult),
         emptyBrowserResult(),
         { kind: "none" },
         [],
@@ -2253,7 +2253,12 @@ async function checkProject(
       } catch (error) {
         const found = deadline.partialResult();
         const ran = Object.keys(found).filter((key) => key !== "mediaCopies");
-        browser = { ...emptyBrowserResult(), ...found, skipped: ran.length === 0 };
+        browser = {
+          ...emptyBrowserResult(),
+          ...found,
+          loadedCompositions: undefined,
+          skipped: ran.length === 0,
+        };
         browser.runtimeFindings = [...browser.runtimeFindings, runtimeFailure(error)];
       }
 
@@ -2262,7 +2267,7 @@ async function checkProject(
         : [];
       const report = buildReport(
         options,
-        lint,
+        buildLintSection(lintResult, options.includeUnmounted ? undefined : browser),
         browser,
         motion,
         specFindings,
@@ -2496,7 +2501,10 @@ function suggestedColor(fg: string, bg: string, requiredRatio: number): string {
   return `rgb(${suggested[0]},${suggested[1]},${suggested[2]})`;
 }
 
-function buildLintSection(result: PageLint): CheckReport["lint"] {
+function buildLintSection(
+  result: PageLint,
+  browser?: CheckBrowserResult,
+): CheckReport["lint"] {
   const findings = result.results.flatMap(({ file, result: fileResult }) =>
     fileResult.findings.map((finding) => ({
       code: finding.code,
@@ -2511,7 +2519,7 @@ function buildLintSection(result: PageLint): CheckReport["lint"] {
       fixHint: finding.fixHint,
     })),
   );
-  const unmounted = (result.unmountedCompositions ?? []).map((file) =>
+  const unmounted = unmountedFiles(result, browser).map((file) =>
     unmountedCompositionFinding(file, result.results[0]?.file ?? "index.html"),
   );
   if (result.unmountedEntry) {

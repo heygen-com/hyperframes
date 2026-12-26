@@ -60,7 +60,11 @@ const dependencies: CheckDependencies = {
 
 let extraLintWarning = false;
 
-async function check(target: ProjectDir, flags: string[] = []) {
+async function check(
+  target: ProjectDir,
+  flags: string[] = [],
+  runBrowserCheck = dependencies.runBrowserCheck,
+) {
   vi.restoreAllMocks();
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -70,6 +74,7 @@ async function check(target: ProjectDir, flags: string[] = []) {
       runPipeline: (resolved, options) =>
         runCheckPipeline(resolved, options, {
           ...dependencies,
+          runBrowserCheck,
           lintProject: async (dir, lintOptions) => {
             const result = await dependencies.lintProject(dir, lintOptions);
             if (!extraLintWarning) return result;
@@ -105,6 +110,38 @@ const unmountedCodes = (findings: CheckFinding[]) =>
   findings.filter((finding) => finding.code === "composition_unmounted");
 
 describe("check on compositions index.html does not mount", () => {
+  it.each(["timeout", "skipped", "partial"])(
+    "keeps static warnings on a %s browser pass",
+    async (state) => {
+      const target = project({
+        "index.html": scene("main", host("used", "compositions/used.html")),
+        "compositions/used.html": scene("used"),
+        "compositions/spare.html": scene("spare"),
+      });
+      const { printed } = await check(
+        target,
+        ["--json"],
+        async (project, options, motion, deadline) => {
+          const loadedCompositions = ["compositions/spare.html"];
+          if (state === "partial") {
+            deadline?.keepPartial(() => ({ loadedCompositions }));
+            throw new Error("Browser timed out");
+          }
+          const browser = await dependencies.runBrowserCheck(project, options, motion);
+          return {
+            ...browser,
+            loadedCompositions,
+            skipped: state === "skipped",
+            renderReadyTimedOut: state === "timeout",
+          };
+        },
+      );
+      expect(unmountedCodes(JSON.parse(printed).lint.findings).map((f) => f.sourceFile)).toEqual([
+        "compositions/spare.html",
+      ]);
+    },
+  );
+
   it("reports each one as a warning naming the file in --json", async () => {
     const target = project({
       "index.html": scene("main", host("used", "compositions/used.html")),

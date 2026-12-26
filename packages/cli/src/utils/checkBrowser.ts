@@ -1,3 +1,4 @@
+import { observeCompositionLoads, readCompositionLoads } from "./checkCompositionLoads.js";
 import { replaySampler } from "./restoredFrame.js";
 import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
@@ -581,6 +582,7 @@ export async function runBrowserCheck(
     const page = session.page;
     await waitForPreferredSeekTarget(page);
 
+    const readLoads = await observeCompositionLoads(page);
     // Two browsers decoding the same videos can both miss the frame deadline.
     let openedHelper: HelperSession | undefined;
     if (
@@ -636,12 +638,13 @@ export async function runBrowserCheck(
       const readAlone = (starts: number[]) =>
         readSceneStartsAlone(html, server.url, pageOptions, deadline, starts);
       drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
+      const loadedCompositions = await readCompositionLoads(readLoads, openedHelper);
       helperSession?.stop();
       const helper = await helperOpen?.catch(() => undefined);
       const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
       const broken = await abortedImagesStillBroken(page, merged);
       if (release) await page.close();
-      return { merged, broken };
+      return { merged, broken, loadedCompositions };
     };
     let finished: ReturnType<typeof finishPage> | undefined;
     const replay = replaySampler(page, server.url, held, launchSettleStart);
@@ -659,12 +662,13 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
-    const { merged, broken } = await (finished ?? finishPage(false));
+    const { merged, broken, loadedCompositions } = await (finished ?? finishPage(false));
     for (const unread of held.unread())
       merged.push({ code: "video_frame_unread", severity: "warning", ...unread });
     const unreachable = await networkChangesStillFailing(merged, server.url);
     return {
       ...result,
+      loadedCompositions,
       ...(mediaCopies && { mediaCopies }),
       timings: { ...result.timings, launchSettleMs },
       renderReadyTimedOut: session.renderReadyTimedOut,
@@ -746,6 +750,7 @@ function sampleWindow(drafts: RuntimeDraft[]): SampleWindow {
 }
 
 interface HelperSession {
+  readLoads: Awaited<ReturnType<typeof observeCompositionLoads>>;
   driver: CheckAuditDriver;
   sampleLog: SampleWindow;
 }
@@ -804,6 +809,9 @@ async function openHelperSession(
   });
   await waitForPreferredSeekTarget(session.page);
   return {
+    readLoads: session.renderReadyTimedOut
+      ? async () => undefined
+      : await observeCompositionLoads(session.page),
     driver: createPageDriver(
       session.page,
       clock,
