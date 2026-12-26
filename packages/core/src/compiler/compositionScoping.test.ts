@@ -1663,6 +1663,274 @@ describe("wrapScopedCompositionScript — authored source delimiters", () => {
   });
 });
 
+describe("wrapScopedCompositionScript — timeline registry assignment", () => {
+  it.each([
+    ["object literal", "window.__timelines = { card: window.__cardTl };"],
+    [
+      "empty reset then assign",
+      "window.__timelines = {}; window.__timelines.card = window.__cardTl;",
+    ],
+    ["object spread", "window.__timelines = { ...window.__timelines, card: window.__cardTl };"],
+    [
+      "aliased empty assignment",
+      "const reg = window.__timelines = {}; reg.card = window.__cardTl;",
+    ],
+    [
+      "aliased object literal mutation",
+      "const reg = window.__timelines = { card: window.__firstTl }; reg.card = window.__cardTl;",
+    ],
+    [
+      "repeated object spreads",
+      "window.__timelines = { ...window.__timelines, card: window.__firstTl }; window.__timelines = { ...window.__timelines, card: window.__cardTl };",
+    ],
+  ])("keeps host and sibling timelines and remaps duplicate mounts on %s", (_, script) => {
+    const dom = new JSDOM(`<div data-composition-id="card__hf2"></div>`, {
+      runScripts: "outside-only",
+    });
+    const win = dom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    const mainTl = { id: "main" };
+    const firstCardTl = { id: "card-1" };
+    const staleCardTl = { id: "card-stale" };
+    const secondCardTl = { id: "card-2" };
+    win.__timelines = { main: mainTl, card: firstCardTl };
+    win.__firstTl = staleCardTl;
+    win.__cardTl = secondCardTl;
+
+    win.eval(
+      wrapScopedCompositionScript(
+        script,
+        "card",
+        undefined,
+        '[data-composition-id="card__hf2"]',
+        "card__hf2",
+      ),
+    );
+
+    expect(win.__timelines).toEqual({
+      main: mainTl,
+      card: firstCardTl,
+      card__hf2: secondCardTl,
+    });
+  });
+
+  it("keeps host timelines when a single-mounted sub-composition assigns an object literal", () => {
+    const dom = new JSDOM(`<div data-composition-id="card"></div>`, {
+      runScripts: "outside-only",
+    });
+    const win = dom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    const mainTl = { id: "main" };
+    const cardTl = { id: "card-1" };
+    win.__timelines = { main: mainTl };
+    win.__cardTl = cardTl;
+
+    win.eval(
+      wrapScopedCompositionScript("window.__timelines = { card: window.__cardTl };", "card"),
+    );
+
+    expect(win.__timelines).toEqual({
+      main: mainTl,
+      card: cardTl,
+    });
+  });
+
+  it("propagates delete on window.__timelines and aliased objects without touching sibling mounts", () => {
+    const dupDom = new JSDOM(`<div data-composition-id="card__hf2"></div>`, {
+      runScripts: "outside-only",
+    });
+    const dupWin = dupDom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    dupWin.__timelines = { main: "host", card: "sibling" };
+    dupWin.eval(
+      wrapScopedCompositionScript(
+        `window.__timelines = { card: "second" }; delete window.__timelines.card;`,
+        "card",
+        undefined,
+        '[data-composition-id="card__hf2"]',
+        "card__hf2",
+      ),
+    );
+    expect(dupWin.__timelines).toEqual({ main: "host", card: "sibling" });
+
+    for (const [id, runtimeId, initial, expected] of [
+      ["card", undefined, { main: "host" }, { main: "host" }],
+      ["card", "card__hf2", { main: "host", card: "sibling" }, { main: "host", card: "sibling" }],
+    ] as const) {
+      const dom = new JSDOM(`<div data-composition-id="${runtimeId ?? id}"></div>`, {
+        runScripts: "outside-only",
+      });
+      const win = dom.window as unknown as Record<string, unknown> & {
+        eval: (code: string) => unknown;
+      };
+      win.__timelines = { ...initial };
+      win.eval(
+        wrapScopedCompositionScript(
+          `const registry = window.__timelines = {}; registry.card = "second"; delete registry.card;`,
+          id,
+          undefined,
+          `[data-composition-id="${runtimeId ?? id}"]`,
+          runtimeId,
+        ),
+      );
+      expect(win.__timelines).toEqual(expected);
+    }
+
+    const spreadDelDom = new JSDOM(`<div data-composition-id="card__hf2"></div>`, {
+      runScripts: "outside-only",
+    });
+    const spreadDelWin = spreadDelDom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    spreadDelWin.__timelines = { main: "host", card: "sibling" };
+    spreadDelWin.eval(
+      wrapScopedCompositionScript(
+        `const r = window.__timelines = { ...window.__timelines }; r.card = "second"; delete r.card;`,
+        "card",
+        undefined,
+        '[data-composition-id="card__hf2"]',
+        "card__hf2",
+      ),
+    );
+    expect(spreadDelWin.__timelines).toEqual({ main: "host", card: "sibling" });
+
+    for (const [id, runtimeId, initial, expectedKey] of [
+      ["card", undefined, { main: "host" }, "card"],
+      ["card", "card__hf2", { main: "host", card: "sibling" }, "card__hf2"],
+    ] as const) {
+      const dom = new JSDOM(`<div data-composition-id="${runtimeId ?? id}"></div>`, {
+        runScripts: "outside-only",
+      });
+      const win = dom.window as unknown as Record<string, unknown> & {
+        eval: (code: string) => unknown;
+      };
+      const sharedTl = { id: "reassigned" };
+      win.__timelines = { ...initial };
+      win.__sharedTl = sharedTl;
+      win.eval(
+        wrapScopedCompositionScript(
+          `const r = window.__timelines = { card: window.__sharedTl }; delete r.card; window.__timelines = { card: window.__sharedTl };`,
+          id,
+          undefined,
+          `[data-composition-id="${runtimeId ?? id}"]`,
+          runtimeId,
+        ),
+      );
+      expect(win.__timelines).toEqual({ ...initial, [expectedKey]: sharedTl });
+    }
+
+    const detachedDom = new JSDOM(`<div data-composition-id="card"></div>`, {
+      runScripts: "outside-only",
+    });
+    const detachedWin = detachedDom.window as unknown as Record<string, unknown> & {
+      eval: (code: string) => unknown;
+    };
+    detachedWin.__timelines = { main: "host" };
+    detachedWin.eval(
+      wrapScopedCompositionScript(
+        `const r = window.__timelines = { card: "v1" }; window.__timelines = { ...window.__timelines }; delete r.card; r.card = "stale";`,
+        "card",
+      ),
+    );
+    expect(detachedWin.__timelines).toEqual({ main: "host", card: "v1" });
+
+    const selfReassignDom = new JSDOM(`<div data-composition-id="card"></div>`, {
+      runScripts: "outside-only",
+    });
+    const selfReassignWin = selfReassignDom.window as unknown as {
+      __timelines?: Record<string, unknown>;
+      eval: (code: string) => unknown;
+    };
+    selfReassignWin.__timelines = { main: "host" };
+    selfReassignWin.eval(
+      wrapScopedCompositionScript(
+        `const r = window.__timelines = {}; window.__timelines = window.__timelines || {}; r.card = "v2";`,
+        "card",
+      ),
+    );
+    expect(selfReassignWin.__timelines).toEqual({ main: "host", card: "v2" });
+
+    const restoreDom = new JSDOM(`<div data-composition-id="card"></div>`, {
+      runScripts: "outside-only",
+    });
+    const restoreWin = restoreDom.window as unknown as {
+      __timelines?: Record<string, unknown>;
+      eval: (code: string) => unknown;
+    };
+    restoreWin.__timelines = { main: "host" };
+    restoreWin.eval(
+      wrapScopedCompositionScript(
+        `const r = window.__timelines = {}; window.__timelines = {}; window.__timelines = r; r.card = "restored";`,
+        "card",
+      ),
+    );
+    expect(restoreWin.__timelines).toEqual({ main: "host", card: "restored" });
+
+    // Restoring a spread alias on a duplicate mount must apply detached authored
+    // edits without letting the stale spread runtime key overwrite them.
+    const dupRestoreDom = new JSDOM(`<div data-composition-id="card__hf2"></div>`, {
+      runScripts: "outside-only",
+    });
+    const dupRestoreWin = dupRestoreDom.window as unknown as {
+      __timelines?: Record<string, unknown>;
+      eval: (code: string) => unknown;
+    };
+    dupRestoreWin.__timelines = { main: "host", card: "sibling", card__hf2: "old" };
+    dupRestoreWin.eval(
+      wrapScopedCompositionScript(
+        `const r = window.__timelines = { ...window.__timelines, card: "v1" }; window.__timelines = {}; r.card = "v2"; window.__timelines = r;`,
+        "card",
+        undefined,
+        '[data-composition-id="card__hf2"]',
+        "card__hf2",
+      ),
+    );
+    expect(dupRestoreWin.__timelines).toEqual({ main: "host", card: "sibling", card__hf2: "v2" });
+
+    const getterSetterDom = new JSDOM(`<div data-composition-id="shutter-slam"></div>`, {
+      runScripts: "outside-only",
+    });
+    const getterSetterWin = getterSetterDom.window as unknown as {
+      __timelines?: Record<string, unknown>;
+      __hookSweeps?: number;
+      eval: (code: string) => unknown;
+    };
+    getterSetterWin.__timelines = { main: "host" };
+    getterSetterWin.__hookSweeps = 0;
+    getterSetterWin.eval(
+      wrapScopedCompositionScript(
+        `var proxies = new WeakSet();
+        var held = window.__timelines;
+        Object.defineProperty(window, "__timelines", {
+          configurable: true,
+          enumerable: true,
+          get: function () { return held; },
+          set: function (v) {
+            var fresh = !!v && typeof v === "object" && !proxies.has(v);
+            held = fresh ? new Proxy(v, {
+              set: function (t, k, val) { t[k] = val; window.__hookSweeps++; return true; }
+            }) : v;
+            if (fresh) proxies.add(held);
+          },
+        });
+        if (held !== undefined) window.__timelines = held;`,
+        "shutter-slam",
+      ),
+    );
+    getterSetterWin.eval(
+      wrapScopedCompositionScript(
+        `window.__timelines = window.__timelines || {}; window.__timelines["shutter-slam"] = "tl";`,
+        "shutter-slam",
+      ),
+    );
+    expect(getterSetterWin.__timelines).toEqual({ main: "host", "shutter-slam": "tl" });
+    expect(getterSetterWin.__hookSweeps).toBe(1);
+  });
+});
+
 // fails without the fix: the scope went to String.replace as the replacement, so $' and $` in an id expanded.
 it.each(["a$'b", "a$`b", "a$&b"])(
   "scopes the id %s exactly as a plain id, its $ kept as text",
