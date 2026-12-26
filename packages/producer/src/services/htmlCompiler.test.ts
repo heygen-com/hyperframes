@@ -17,7 +17,7 @@ import { interpolateVolumeGain } from "@hyperframes/core/media-volume-envelope";
 import { redactTelemetryString } from "@hyperframes/core";
 import { _clearGoogleFontCssCacheForTests } from "@hyperframes/core/fonts/embed";
 import { defaultLogger } from "../logger.js";
-import { NotMediaPayloadError, _setDownloadFetchForTests } from "@hyperframes/engine";
+import { NotMediaPayloadError, _setDownloadFetchForTests, ownerFilesOf } from "@hyperframes/engine";
 import {
   collectExternalAssets,
   compileForRender,
@@ -4250,8 +4250,9 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
     // Original ffprobe diagnostic must still be present so failure classifiers
     // downstream (e.g. hyperframes_render_metrics.py) continue to match.
     expect(message).toMatch(/ffprobe|Invalid data|No video stream/i);
-    // The message stays redacted; the CLI names the file from this field instead.
-    expect((thrown as { mediaSrc?: unknown }).mediaSrc).toBe("assets/clip.mp4");
+    // The message stays redacted; the CLI names the file from these instead.
+    expect(thrown).toMatchObject({ mediaInputRejected: true });
+    expect(ownerFilesOf(thrown)).toEqual(["assets/clip.mp4"]);
   });
 
   it.each([
@@ -4277,7 +4278,7 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
         projectDir,
       ).catch((error: unknown) => error);
       expect(thrown).toBeInstanceOf(Error);
-      expect((thrown as { mediaSrc?: unknown }).mediaSrc).toBe(file);
+      expect(ownerFilesOf(thrown)).toEqual([file]);
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }

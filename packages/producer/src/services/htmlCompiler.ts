@@ -138,6 +138,7 @@ import {
   analyzeKeyframeIntervals,
   assertMediaPayload,
   createConcurrencyLimit,
+  isMediaInputRejected,
   isPrivateUnderAssetRoots,
   NotMediaPayloadError,
   parseMasterFxChain,
@@ -880,8 +881,8 @@ async function resolveMediaDuration(
   // dump to identify the offending source. Re-throwing with the `src`
   // (query-string redacted via `redactTelemetryString` so pre-signed URL
   // signatures never reach telemetry) makes the next occurrence diagnosable
-  // directly from the render error. Fail-fast semantics are preserved. A local
-  // src redacts to `[path]`, so `mediaSrc` gives the CLI the project-relative file.
+  // directly from the render error. Fail-fast semantics for the video branch
+  // are preserved — only the message is enriched.
   const withSrcContext = (error: unknown): Error => {
     // A NotMediaPayloadError already carries its own attribution AND the
     // routing metadata downstream keys on — `.code = "NOT_MEDIA_PAYLOAD"`,
@@ -895,9 +896,9 @@ async function resolveMediaDuration(
     const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
     if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
     if (error instanceof Error && error.stack) wrapped.stack = error.stack;
-    return isHttpUrl(src) || isHttpUrl(filePath)
-      ? wrapped
-      : Object.assign(wrapped, { mediaSrc: relative(projectDir, filePath).split(sep).join("/") });
+    return isMediaInputRejected(error)
+      ? Object.assign(wrapped, { mediaInputRejected: true })
+      : wrapped;
   };
 
   const probe = () =>
