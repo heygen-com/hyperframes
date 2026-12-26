@@ -1176,6 +1176,17 @@ describe("detectRenderModeHints", () => {
 </body></html>`;
   }
 
+  it("rejects two credits scenes instead of rendering the first", async () => {
+    const src = "compositions/scenes.html";
+    const projectDir = makeSubCompProject("hf-duplicate-scenes-", [{ id: "credits", src }], {
+      "scenes.html": `<template><div data-composition-id="credits">One</div></template>
+        <template><div data-composition-id="credits">Two</div></template>`,
+    });
+    await expect(
+      compileForRender(projectDir, join(projectDir, "index.html"), projectDir),
+    ).rejects.toThrow(/scenes\.html.*2 templates are rooted at credits/);
+  });
+
   it.each(["credits", " credits "])(
     "rejects empty credits after a valid intro in the same file: %s",
     async (id) => {

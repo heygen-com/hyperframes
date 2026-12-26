@@ -1,6 +1,6 @@
 import { rawCssUrlMatches, replaceMatches } from "@hyperframes/parsers/css-url-scans";
 import {
-  findSceneTemplate,
+  selectMountedTemplate,
   firstHtmlTemplate,
   isHtmlTemplate,
   templateContent,
@@ -211,7 +211,9 @@ function sceneOrFirstTemplateContent(
   hostId: string | null,
 ): DocumentFragment | null {
   const templates = Array.from(doc.querySelectorAll("template"));
-  const template = findSceneTemplate(templates, hostId) ?? firstHtmlTemplate(templates);
+  const selection = selectMountedTemplate(templates, hostId);
+  if (selection.ambiguity) throw new Error(selection.ambiguity);
+  const template = selection.template ?? firstHtmlTemplate(templates);
   return template ? templateContent(template) : null;
 }
 

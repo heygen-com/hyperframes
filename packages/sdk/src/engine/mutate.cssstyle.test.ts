@@ -198,6 +198,49 @@ describe("setClassStyle — CSS values with semicolons (data URIs)", () => {
   });
 });
 
+// ─── comments and at-rules ───────────────────────────────────────────────────
+
+describe("setClassStyle — authored CSS", () => {
+  function edit(css: string, styles: Record<string, string | null>) {
+    const parsed = fresh(css);
+    applyOp(parsed, { type: "setClassStyle", selector: ".title", styles });
+    return getStyleText(parsed);
+  }
+
+  it.each([
+    ["an apostrophe", "/* don't wrap */"],
+    ["a semicolon and a colon", "/* big; weight: bold */"],
+    ["braces", "/* {name} */"],
+  ])("keeps the rest of the sheet when a comment in the rule holds %s", (_, comment) => {
+    const css = (color: string) =>
+      `.title { ${comment} font-size: 64px; color: ${color}; }\n.sub { color: blue; }\n`;
+    expect(edit(css("red"), { color: "white" })).toBe(css("white"));
+  });
+
+  it("edits the rule under a comment instead of adding a second one", () => {
+    const css = (color: string) => `/* heading */\n.title {\n  color: ${color};\n}\n`;
+    expect(edit(css("red"), { color: "white" })).toBe(css("white"));
+  });
+
+  it("edits the rule itself, not its variant inside @media", () => {
+    const css = (color: string) =>
+      `@media print { .sub { top: 0; } .title { color: black; } }\n.title { color: ${color}; }\n`;
+    expect(edit(css("red"), { color: "white" })).toBe(css("white"));
+  });
+
+  it.each(["color: red;", "color: red"])("adds a property on its own line after %s", (last) => {
+    expect(edit(`.title {\n  ${last}\n}\n`, { "font-size": "64px" })).toBe(
+      ".title {\n  color: red;\n  font-size: 64px;\n}\n",
+    );
+  });
+
+  it("replaces an !important declaration that would win over the edit", () => {
+    expect(edit(".title { color: red !important; color: blue; }", { color: "white" })).toBe(
+      ".title { color: white; }",
+    );
+  });
+});
+
 // ─── DOM side-effect ─────────────────────────────────────────────────────────
 
 describe("setClassStyle — DOM mutation", () => {
@@ -210,5 +253,198 @@ describe("setClassStyle — DOM mutation", () => {
     });
     expect(getStyleText(parsed)).toContain("opacity: 1");
     expect(getStyleText(parsed)).not.toContain("opacity: 0");
+  });
+});
+
+// ─── repeated rules (#10874) ─────────────────────────────────────────────────
+
+describe("setClassStyle — repeated rules with the same selector", () => {
+  it("edits the last matching rule so a later duplicate cannot override the update", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    const result = applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { background: "#000" },
+    });
+    expect(result.forward).toHaveLength(1);
+    expect(getStyleText(parsed)).toBe(
+      ".title { font-size: 64px; }\n.title { background: #000; }\n",
+    );
+  });
+
+  it("writes a property originally set in an earlier rule into the last matching rule", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { "font-size": "48px" },
+    });
+    expect(getStyleText(parsed)).toBe(
+      ".title { font-size: 64px; }\n.title { background: #fff; font-size: 48px; }\n",
+    );
+  });
+
+  it("removes a property from every matching rule while leaving intervening rules intact", () => {
+    const repeated = [
+      ".title { background: #eee; font-size: 64px; }",
+      ".subtitle { background: #ccc; }",
+      ".title { background: #fff; color: #111; }",
+      "",
+    ].join("\n");
+    const parsed = fresh(repeated);
+    const result = applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { background: null },
+    });
+    expect(result.forward).toHaveLength(1);
+    expect(getStyleText(parsed)).toBe(
+      [
+        ".title { font-size: 64px; }",
+        ".subtitle { background: #ccc; }",
+        ".title { color: #111; }",
+        "",
+      ].join("\n"),
+    );
+
+    applyPatchesToDocument(parsed, result.inverse);
+    expect(getStyleText(parsed)).toBe(repeated);
+  });
+
+  it("removes a property declared only in an earlier repeated rule", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { "font-size": null },
+    });
+    expect(getStyleText(parsed)).toBe(".title { }\n.title { background: #fff; }\n");
+  });
+
+  it("handles mixed property set and removal across repeated rules in one op", () => {
+    const repeated = ".title { font-size: 64px; color: red; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { background: "#000", "font-size": null },
+    });
+    expect(getStyleText(parsed)).toBe(".title { color: red; }\n.title { background: #000; }\n");
+  });
+
+  it("matches repeated selectors with differing internal whitespace", () => {
+    const repeated = ".card  .title { color: red; }\n.card .title { color: blue; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".card .title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(parsed)).toBe(
+      ".card  .title { color: red; }\n.card .title { color: green; }\n",
+    );
+  });
+
+  it("returns EMPTY when removing an absent property or setting an unchanged last-rule value", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    expect(
+      applyOp(fresh(repeated), {
+        type: "setClassStyle",
+        selector: ".title",
+        styles: { opacity: null },
+      }).forward,
+    ).toHaveLength(0);
+    expect(
+      applyOp(fresh(repeated), {
+        type: "setClassStyle",
+        selector: ".title",
+        styles: { background: "#fff" },
+      }).forward,
+    ).toHaveLength(0);
+  });
+
+  it("ignores rules nested inside @media blocks when setting or removing a top-level rule", () => {
+    const withMedia = [
+      ".title { color: red; }",
+      "@media (prefers-reduced-motion: reduce) {",
+      "  .box { transition: none; }",
+      "  .title { color: blue; }",
+      "}",
+      "",
+    ].join("\n");
+
+    const setParsed = fresh(withMedia);
+    applyOp(setParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(setParsed)).toBe(
+      [
+        ".title { color: green; }",
+        "@media (prefers-reduced-motion: reduce) {",
+        "  .box { transition: none; }",
+        "  .title { color: blue; }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    const removeParsed = fresh(withMedia);
+    applyOp(removeParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: null },
+    });
+    expect(getStyleText(removeParsed)).toBe(
+      [
+        ".title { }",
+        "@media (prefers-reduced-motion: reduce) {",
+        "  .box { transition: none; }",
+        "  .title { color: blue; }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("handles an apostrophe or braces in a leading comment when setting or removing", () => {
+    const withComment = ["/* Don't move */", ".box { top: 0; }", ".title { color: red; }", ""].join(
+      "\n",
+    );
+
+    const setParsed = fresh(withComment);
+    applyOp(setParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(setParsed)).toBe(
+      ["/* Don't move */", ".box { top: 0; }", ".title { color: green; }", ""].join("\n"),
+    );
+
+    const removeParsed = fresh(withComment);
+    applyOp(removeParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: null },
+    });
+    expect(getStyleText(removeParsed)).toBe(
+      ["/* Don't move */", ".box { top: 0; }", ".title { }", ""].join("\n"),
+    );
+
+    const withBraceComment = ["/* { keep } */", ".title { color: red; }", ""].join("\n");
+    const braceParsed = fresh(withBraceComment);
+    applyOp(braceParsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(braceParsed)).toBe(
+      ["/* { keep } */", ".title { color: green; }", ""].join("\n"),
+    );
   });
 });

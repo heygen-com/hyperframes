@@ -61,6 +61,7 @@ export {
 };
 
 export type SubCompositionValidityReason =
+  | "ambiguous"
   | "empty"
   | "unparsable"
   | "no-content"
@@ -93,36 +94,50 @@ export function firstTemplateContent(root: ParentNode): DocumentFragment | null 
   return template ? templateContent(template) : null;
 }
 
+const ROOT_SELECTOR = "[data-composition-id]";
+
 export function findSceneTemplate<T extends SceneTemplateLike>(
   templates: ArrayLike<T>,
-  hostId?: string | null,
 ): T | undefined {
-  const candidates = Array.from(templates);
-  const selector = "[data-composition-id]";
+  return Array.from(templates).find((template) =>
+    templateContent(template)?.querySelector(ROOT_SELECTOR),
+  );
+}
+
+function rootedAt(template: SceneTemplateLike, hostId: string): boolean {
+  const roots = Array.from(templateContent(template)?.querySelectorAll(ROOT_SELECTOR) ?? []);
+  const root = roots[0];
+  return (
+    root?.getAttribute("data-composition-id")?.trim() === hostId &&
+    roots.every((element) => root.contains(element))
+  );
+}
+
+function isHelper(template: SceneTemplateLike): boolean {
+  const content = templateContent(template);
+  if (!content || content.querySelector(ROOT_SELECTOR)) return false;
+  return Array.from(content.childNodes).some(
+    (node) => node.nodeType === 1 || (node.nodeType === 3 && node.textContent?.trim()),
+  );
+}
+
+export function selectMountedTemplate<T extends SceneTemplateLike>(
+  templates: ArrayLike<T>,
+  hostId?: string | null,
+): { template: T | undefined; ambiguity?: never } | { ambiguity: string; template?: never } {
+  const candidates = Array.from(templates).filter(isHtmlTemplate);
   if (hostId) {
-    const named = candidates.find(
-      (template) =>
-        isHtmlTemplate(template) && "id" in template && template.id === `${hostId}-template`,
-    );
-    if (named) {
-      const content = templateContent(named);
-      if (!content || content.querySelector(selector)) return named;
-      const hasContent = Array.from(content.childNodes).some(
-        (node) => node.nodeType === 1 || (node.nodeType === 3 && node.textContent?.trim()),
-      );
-      if (!hasContent) return named;
-      const scenes = candidates.filter((candidate) => {
-        const roots = Array.from(templateContent(candidate)?.querySelectorAll(selector) ?? []);
-        const root = roots[0];
-        return (
-          root?.getAttribute("data-composition-id")?.trim() === hostId &&
-          roots.every((element) => root.contains(element))
-        );
-      });
-      return scenes.length === 1 ? scenes[0] : named;
-    }
+    const id = `${hostId}-template`;
+    const named = candidates.filter((candidate) => "id" in candidate && candidate.id === id);
+    if (named.length > 1) return { ambiguity: `${named.length} templates are named ${id}` };
+    const matches = candidates.filter((candidate) => rootedAt(candidate, hostId));
+    if (matches.length > 1)
+      return { ambiguity: `${matches.length} templates are rooted at ${hostId}` };
+    const explicit = named[0];
+    if (explicit && !isHelper(explicit)) return { template: explicit };
+    if (matches[0] || explicit) return { template: matches[0] ?? explicit };
   }
-  return candidates.find((template) => templateContent(template)?.querySelector(selector));
+  return { template: findSceneTemplate(candidates) };
 }
 
 function isInsideTemplate(template: Element, node: Element): boolean {
@@ -364,7 +379,10 @@ export function resolveSubCompositionContent(
   hostId?: string | null,
 ) {
   const templates = Array.from(document.querySelectorAll("template"));
-  const template = findSceneTemplate(templates, hostId) ?? firstHtmlTemplate(templates);
+  const selection = selectMountedTemplate(templates, hostId);
+  if (selection.ambiguity)
+    return { contentHtml: "", hasTemplate: true, ambiguity: selection.ambiguity };
+  const template = selection.template ?? firstHtmlTemplate(templates);
   if (template) return { contentHtml: template.innerHTML ?? "", hasTemplate: true };
 
   const body = document.querySelector("body");
@@ -424,7 +442,8 @@ export function createSubCompositionCheck(
 
   const results = new Map<string, SubCompositionValidity>();
   return (hostId) => {
-    const { contentHtml } = resolveSubCompositionContent(html, compDoc, hostId);
+    const { contentHtml, ambiguity } = resolveSubCompositionContent(html, compDoc, hostId);
+    if (ambiguity) return { ok: false, reason: "ambiguous", detail: ambiguity };
     const cached = results.get(contentHtml);
     if (cached) return cached;
     const result = checkContent(contentHtml, parseHtml);

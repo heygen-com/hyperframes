@@ -51,6 +51,20 @@ it("renders the scene when a helper uses the host template name", () => {
   expect(host.textContent).toBe("Scene");
 });
 
+it("refuses competing scene roots without substituting the first template", () => {
+  const document = makeHostDocument("credits");
+  const host = document.querySelector("[data-composition-src]")!;
+  const missing: string[] = [];
+  inlineSubCompositions(document, [host], {
+    resolveHtml: () => `<template><div data-composition-id="credits">One</div></template>
+      <template><div data-composition-id="credits">Two</div></template>`,
+    parseHtml: (html) => parseHTML(html).document,
+    onMissingComposition: (_, detail) => missing.push(detail ?? ""),
+  });
+  expect(missing).toEqual([expect.stringContaining("rooted at credits")]);
+  expect(host.textContent).not.toContain("One");
+});
+
 it("renders the named scene for each host sharing a template file", () => {
   const document = makeHostDocument("intro");
   const intro = document.querySelector("[data-composition-src]")!;

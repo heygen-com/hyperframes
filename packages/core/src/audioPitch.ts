@@ -72,17 +72,19 @@ export function atPitchRate(channels: readonly Float32Array[], sampleRate: numbe
   if (!length || !channels.length) return new Float32Array(0);
   const step = sampleRate / PITCH_RATE;
   const width = Math.max(1, Math.round(step));
-  const sums = new Float64Array(length + 1);
-  for (let i = 0; i < length; i++) {
-    let mixed = 0;
-    for (const channel of channels) mixed += channel[i]!;
-    sums[i + 1] = sums[i]! + mixed / channels.length;
-  }
+  const kept = width + 1;
+  const runningSums = new Float64Array(kept);
+  let summed = 0;
   const out = new Float32Array(Math.floor(length / step));
   for (let n = 0; n < out.length; n++) {
     const from = Math.floor(n * step);
     const to = Math.min(length, from + width);
-    out[n] = (sums[to]! - sums[from]!) / (to - from);
+    for (; summed < to; summed++) {
+      let mixed = 0;
+      for (const channel of channels) mixed += channel[summed]!;
+      runningSums[(summed + 1) % kept] = runningSums[summed % kept]! + mixed / channels.length;
+    }
+    out[n] = (runningSums[to % kept]! - runningSums[from % kept]!) / (to - from);
   }
   return out;
 }

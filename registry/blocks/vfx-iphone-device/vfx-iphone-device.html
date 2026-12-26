@@ -648,7 +648,7 @@
       function onReady() {
         Promise.all([waitForPaint(capPhoneCvs), waitForPaint(capLapCvs)]).then(function () {
           paintReady = true;
-          captureScreens();
+          render();
           window.__timelines = window.__timelines || {};
           window.__timelines["devices-canvas"] = tl;
         });

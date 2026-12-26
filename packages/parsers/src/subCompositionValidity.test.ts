@@ -41,6 +41,26 @@ describe("checkSubCompositionUsability", () => {
     expect(createSubCompositionCheck(html, parse)("card").ok).toBe(true);
   });
 
+  const credits = (id: string) =>
+    `<template id="${id}"><div data-composition-id="credits">Credits</div></template>`;
+  it.each([
+    [credits("credits-template") + credits("credits-template"), "named credits-template"],
+    [credits("credits-template") + credits("alternate"), "rooted at credits"],
+    [credits("one") + credits("two"), "rooted at credits"],
+    [
+      '<template id="credits-template">Helper</template>' + credits("credits-template"),
+      "named credits-template",
+    ],
+  ])("rejects ambiguous scenes in %s", (scenes, detail) => {
+    const check = createSubCompositionCheck(VALID_HTML + scenes, parse);
+    expect(check("intro")).toEqual({ ok: true });
+    expect(check("credits")).toEqual({
+      ok: false,
+      reason: "ambiguous",
+      detail: expect.stringContaining(detail),
+    });
+  });
+
   it("keeps an empty named scene authoritative over a valid sibling", () => {
     const html = VALID_HTML + '<template id="credits-template"> </template>';
     expect(createSubCompositionCheck(html, parse)("credits").reason).toBe("no-content");

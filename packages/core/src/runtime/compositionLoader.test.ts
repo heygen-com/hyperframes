@@ -82,6 +82,33 @@ describe("loadCompositions external hosts", () => {
     expect(host.querySelector("b")?.textContent).toBe(text);
   });
 
+  it("reports conflicting scene roots without mounting the first template or body", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<body><b>Fallback</b><template id="one"><div data-composition-id="credits">One</div></template>
+      <template id="two"><div data-composition-id="credits">Two</div></template></body>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    const onDiagnostic = vi.fn();
+    await loadFixture({ onDiagnostic });
+    expect(host.textContent).toBe("");
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "external_composition_load_failed",
+        details: expect.objectContaining({
+          errorMessage: expect.stringContaining("rooted at credits"),
+        }),
+      }),
+    );
+  });
+
+  it("prefers a matching outer root when the template has another name", async () => {
+    const host = appendExternalHost("scenes.html", "credits");
+    const scenes = `<template><div data-composition-id="intro">Intro</div></template>
+      <template id="outro"><div data-composition-id="credits">Credits</div></template>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(scenes));
+    await loadFixture();
+    expect(host.textContent).toBe("Credits");
+  });
+
   it("keeps the named credits markup when only the intro has a scene root", async () => {
     const host = appendExternalHost("scenes.html", "credits");
     const scenes = `<template id="intro-template"><div data-composition-id="intro"><b>Intro</b></div></template>
