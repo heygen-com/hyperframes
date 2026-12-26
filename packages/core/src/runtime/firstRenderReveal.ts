@@ -15,7 +15,6 @@ type Child = RuntimeTimelineChildLike & {
 };
 
 const plain = (child: Child) => (child.timeScale?.() ?? 1) === 1 && (child.repeat?.() ?? 0) === 0;
-// Match GSAP at both ends of a seek and when nested offsets add up to 0.1 + 0.2.
 export const roundGsapTime = (time: number) => Math.round(time * 1e7) / 1e7;
 const startOf = (child: Child, offset: number) =>
   roundGsapTime(offset + (child.startTime?.() ?? 0));
