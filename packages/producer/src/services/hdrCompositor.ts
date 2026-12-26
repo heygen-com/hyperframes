@@ -161,11 +161,25 @@ export async function readTransitionRanges(
     await page.evaluate((): unknown => window.__hf?.transitions ?? []),
     warn,
   );
-  return meta.map((t) => ({
-    ...t,
-    startFrame: Math.floor(t.time * fps),
-    endFrame: Math.ceil((t.time + t.duration) * fps),
-  }));
+  // Each entry counts from the start of the composition around its scenes; a scene can be a host itself.
+  const starts = await page.evaluate(
+    (sceneIds: string[]) =>
+      sceneIds.map((id) => {
+        const aroundScene = document.getElementById(id)?.parentElement;
+        const composition = aroundScene?.closest("[data-composition-id]");
+        return (composition && window.__hf?.clipWindow?.(composition)?.start) || 0;
+      }),
+    meta.map((t) => t.fromScene),
+  );
+  return meta.map((t, i) => {
+    const time = starts[i]! + t.time;
+    return {
+      ...t,
+      time,
+      startFrame: Math.floor(time * fps),
+      endFrame: Math.ceil((time + t.duration) * fps),
+    };
+  });
 }
 
 // ─── Video frame source ────────────────────────────────────────────────────

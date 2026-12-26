@@ -8,6 +8,7 @@ import {
   type HdrCompositeContext,
   blitHdrVideoLayer,
   drawPrecapturedFrame,
+  readTransitionRanges,
   sanitizeTransitionMeta,
   selectDomLayerShowIds,
 } from "./hdrCompositor.js";
@@ -233,6 +234,44 @@ describe("sanitizeTransitionMeta", () => {
     );
     expect(kept).toEqual([{ ...good, shader: "crossfade" }, good, good, good]);
     expect(sanitizeTransitionMeta({ length: 1 }, warn)).toEqual([]);
+  });
+});
+
+describe("readTransitionRanges", () => {
+  it("counts a sub-composition's transition from that sub-composition's start", async () => {
+    const parts: Record<string, { start: number }> = {
+      "in-film": { start: 0 },
+      late: { start: 2 },
+    };
+    const transition = { time: 1, duration: 0.5, ease: "none", shader: "glitch" };
+    vi.stubGlobal("window", {
+      __hf: {
+        transitions: [
+          { ...transition, fromScene: "in-film", toScene: "x" },
+          { ...transition, fromScene: "late", toScene: "y" },
+        ],
+        clipWindow: (part: { start: number }) => ({ start: part.start, end: 9 }),
+      },
+    });
+    vi.stubGlobal("document", {
+      getElementById: (id: string) => ({
+        closest: () => ({ start: 7 }),
+        parentElement: { closest: () => parts[id] },
+      }),
+    });
+    const page = { evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg) };
+
+    const ranges = await readTransitionRanges(
+      page as unknown as Parameters<typeof readTransitionRanges>[0],
+      30,
+      vi.fn(),
+    );
+    vi.unstubAllGlobals();
+
+    expect(ranges.map((r) => [r.fromScene, r.time, r.startFrame, r.endFrame])).toEqual([
+      ["in-film", 1, 30, 45],
+      ["late", 3, 90, 105],
+    ]);
   });
 });
 
