@@ -940,7 +940,7 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 
 ### `joined_script_split_by_letter`
 
-**Warning.** Arabic, Persian or Urdu text (or another script whose letters join) is split into one element per letter, in the markup or by a script. A browser joins letters only within one run of text, so each letter renders in its isolated form and words come out as separate, unjoined letters.
+**Warning.** Text in a script whose letters join or combine is split into one element per letter, in the markup or by a script. This covers joining scripts such as Arabic, Persian and Urdu, and Indic scripts such as Bengali and Devanagari. A browser joins and shapes letters only within one run of text. Arabic-script words come out as separate, unjoined letters. In Indic scripts, conjuncts and vowel signs fall apart.
 
 **Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
 
