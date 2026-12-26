@@ -1,7 +1,12 @@
 import type { CallExpression } from "acorn";
 import { simple } from "acorn-walk";
-import type { HyperframeLintFinding, LintContext, OpenTag } from "../context";
-import { blankInlinedLibraries, parseScript, readDecodedAttr } from "../utils";
+import type { HyperframeLintFinding, LintContext } from "../context";
+import {
+  blankInlinedLibraries,
+  executableScriptType,
+  parseScript,
+  readDecodedAttr,
+} from "../utils";
 
 const SIMPLE_ID = /^#((?:--|-?[a-zA-Z_\u0080-\u{10ffff}])[\w\u0080-\u{10ffff}-]*)$/u;
 
@@ -25,22 +30,17 @@ function singleTargetId(node: CallExpression): string | undefined {
   if (method === "querySelector") return SIMPLE_ID.exec(arg.value.trim())?.[1];
 }
 
-// Project lint reads each local file once, even when its script tags use different query strings.
-function scriptKey(tag: string, index: number): string | number {
-  const src = readDecodedAttr(tag, "src");
-  return src === null ? index : src.split(/[?#]/, 1)[0]!.replace(/^\.\//, "");
-}
-
 function documentIds(tags: LintContext["tags"]) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
-  const liveScripts = new Set<number | string>();
-  let templateEnd = -1;
+  const liveScripts = new Set<number>();
+  let inertEnd = -1;
   for (const tag of tags) {
-    if (tag.index < templateEnd) continue;
-    if (tag.name === "template") templateEnd = tag.closeIndex ?? Infinity;
-    if (isScript(tag)) {
-      liveScripts.add(scriptKey(tag.raw, tag.index));
+    if (tag.index < inertEnd) continue;
+    if (["template", "noscript", "iframe"].includes(tag.name))
+      inertEnd = tag.closeIndex ?? Infinity;
+    if (tag.name === "script" && executableScriptType(readDecodedAttr(tag.raw, "type"))) {
+      liveScripts.add(tag.index);
     }
     const id = readDecodedAttr(tag.raw, "id");
     if (!id) continue;
@@ -51,12 +51,6 @@ function documentIds(tags: LintContext["tags"]) {
   return { duplicates, liveScripts };
 }
 
-function isScript(tag: OpenTag): boolean {
-  if (tag.name !== "script") return false;
-  const type = readDecodedAttr(tag.raw, "type")?.trim() ?? "";
-  return !type || /^(module|(text|application)\/(java|ecma)script)$/i.test(type);
-}
-
 export function duplicateScriptId({ tags, scripts, locate }: LintContext): HyperframeLintFinding[] {
   const candidates = scripts.filter(({ content }) => /getElementById|querySelector/.test(content));
   if (!candidates.length) return [];
@@ -64,8 +58,7 @@ export function duplicateScriptId({ tags, scripts, locate }: LintContext): Hyper
   const findings: HyperframeLintFinding[] = [];
   for (const script of candidates) {
     if (!duplicates.size) break;
-    // Project lint also supplies files linked only inside templates. Only direct, live script tags count.
-    if (!liveScripts.has(scriptKey(`<script ${script.attrs}>`, script.index))) continue;
+    if (script.index === -1 ? script.inactive : !liveScripts.has(script.index)) continue;
     const program = parseScript(blankInlinedLibraries(script.content));
     if (!program) continue;
     simple(program, {

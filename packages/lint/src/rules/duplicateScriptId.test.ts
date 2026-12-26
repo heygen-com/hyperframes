@@ -44,6 +44,11 @@ describe("duplicate_script_id", () => {
     expect((await lint("", section + curve + data)).warnings).toEqual([]);
   });
 
+  it.each(["noscript", "iframe"])("counts the %s element but ignores its fallback", async (tag) => {
+    expect((await lint(lookup, section + `<${tag}>${curve}</${tag}>`)).warnings).toEqual([]);
+    expect((await lint(lookup, section + `<${tag} id="b2"></${tag}>`)).warnings).toHaveLength(1);
+  });
+
   it("keeps template contents separate from the live document", async () => {
     expect((await lint(lookup, section + `<template>${curve}</template>`)).warnings).toEqual([]);
     expect(
