@@ -11,7 +11,7 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 <Update
   label="HyperFrames v0.10.75"
   description="Released - 2026-12-26"
-  tags={["Release", "Player", "Producer", "CLI"]}
+  tags={["Release", "Studio", "Studio Server", "Engine"]}
 >
 In Studio, Play past the first clip no longer stands still for eight seconds, and a file changed from outside no longer takes the caret out of the field you type in. On Windows a render keeps its work files when another program clears the temp folder.
 
@@ -24,7 +24,7 @@ In Studio, Play past the first clip no longer stands still for eight seconds, an
 - **Playback:** In Studio, Play past the first clip no longer waits eight seconds for that clip after the player has let go of it. Clips still loading on screen where Play starts are waited for as before ([9ca2be640a](https://github.com/heygen-com/hyperframes/commit/9ca2be640a3e681be8b434a54a8c74c6d95e60f4), [#10940](https://github.com/heygen-com/hyperframes/pull/10940)).
 - **Editing:** When an agent, an editor or a git pull changes a file of the project, the caret stays in the field you are typing in. A half-typed value is still saved before the page reloads ([7a85afb234](https://github.com/heygen-com/hyperframes/commit/7a85afb234bd534f1ecaa152014390feab81278f), [#10925](https://github.com/heygen-com/hyperframes/pull/10925)).
 - **Editing:** A clip taken out by Undo leaves the timeline, the selection and the preview at once, not only after the preview has reloaded ([914e3f6af2](https://github.com/heygen-com/hyperframes/commit/914e3f6af2f22d9014d9b71277c84d10552eeee7), [#10926](https://github.com/heygen-com/hyperframes/pull/10926)).
-- **Editing:** Deleting a clip that came from a split also removes the style rules that select only that clip by its plain id. Rules left by earlier cuts stay ([2d2ff8608b](https://github.com/heygen-com/hyperframes/commit/2d2ff8608b278162500862392e278c01ee022140), [#10932](https://github.com/heygen-com/hyperframes/pull/10932)).
+- **Editing:** Deleting a clip also removes the style rules that select only that clip by its `data-hf-id`, which a split copies since v0.10.73. Rules left by earlier cuts stay ([2d2ff8608b](https://github.com/heygen-com/hyperframes/commit/2d2ff8608b278162500862392e278c01ee022140), [#10932](https://github.com/heygen-com/hyperframes/pull/10932)).
 - **Editing:** The empty `<head></head><body></body>` that earlier versions could write into a composition is taken out again by the next edit of that page ([6db7a3a16d](https://github.com/heygen-com/hyperframes/commit/6db7a3a16d18299273ee2cda7e1d92123c74254a), [#10921](https://github.com/heygen-com/hyperframes/pull/10921)).
 - **Render:** On Windows, a render keeps its work files and its picture cache beside the temp folder, in `%LOCALAPPDATA%\hyperframes\work`, so it no longer stops halfway when another program clears `%TEMP%`. If that folder cannot be written, the temp folder is used. A `TEMP` you point elsewhere is used as before ([0b5788b77b](https://github.com/heygen-com/hyperframes/commit/0b5788b77b0d3e3b65960ef3c16f3012ed9b89df), [#10938](https://github.com/heygen-com/hyperframes/pull/10938)).
 - **Render:** Two apps that export the same project in the same second each keep their own film ([137cb8775d](https://github.com/heygen-com/hyperframes/commit/137cb8775d63ce05829cc7a11deb23cd90d5c0e1), [#10937](https://github.com/heygen-com/hyperframes/pull/10937)).
