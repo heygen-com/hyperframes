@@ -108,6 +108,17 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     return runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, samples: 2 });
   };
 
+  it("starts the shared video wait before the page runs its first script", async () => {
+    const html = film('id="clip"').replace(
+      "<script>",
+      '<script>console.warn("video wait spent: " + window.__hfCheckVideoWait?.timedOut);',
+    );
+    const report = await checked("video-wait", html, { "clip.mp4": join(dir, "clip.mp4") });
+    expect(report.runtime.findings.map((finding) => finding.message)).toContainEqual(
+      expect.stringContaining("video wait spent: false"),
+    );
+  }, 120_000);
+
   // fails without the fix: with the film's other video drawn, the page had no way to ask for this one's copy.
   it("leaves a video only a script names to its browser copy", async () => {
     const clip = join(dir, "clip.mp4");

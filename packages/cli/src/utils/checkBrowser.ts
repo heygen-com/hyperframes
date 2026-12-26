@@ -494,6 +494,13 @@ async function heldVideosFor(
     : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
 }
 
+async function prepareCheckPage(page: Page, deadline?: CheckDeadline): Promise<void> {
+  await page.evaluateOnNewDocument(() => {
+    Reflect.set(window, "__hfCheckVideoWait", { timedOut: false });
+  });
+  await deadline?.preparePage(page);
+}
+
 export async function runBrowserCheck(
   project: ProjectDir,
   options: CheckOptions,
@@ -549,7 +556,7 @@ export async function runBrowserCheck(
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
         await held.beforeNavigate(page);
       },
       onLoaded: async (page) => {
@@ -770,7 +777,7 @@ async function openHelperSession(
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
       await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-      await deadline?.preparePage(page);
+      await prepareCheckPage(page, deadline);
       await owner.held.beforeNavigate(page);
     },
     onLoaded: owner.held.onLoaded,
@@ -962,7 +969,7 @@ async function withFindingCapturePage<T>(
       onBrowser: deadline?.ownBrowser,
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
         await held.beforeNavigate(page);
       },
       onLoaded: held.onLoaded,
@@ -1369,7 +1376,7 @@ async function readSceneStartsAlone(
       },
       beforeNavigate: async (page) => {
         await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
-        await deadline?.preparePage(page);
+        await prepareCheckPage(page, deadline);
       },
     });
     if (session.renderReadyTimedOut) return undefined;

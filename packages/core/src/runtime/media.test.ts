@@ -946,6 +946,48 @@ describe("syncRuntimeMedia", () => {
       },
     );
 
+    it.each(["check", "render"])("shares a full timeout only on check pages (%s)", async (mode) => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      if (mode === "check") vi.stubGlobal("__hfCheckVideoWait", { timedOut: false });
+      try {
+        let frames = 0;
+        const seek = (id: string) => {
+          const clip = seekColdVideo();
+          clip.el.id = id;
+          Object.defineProperty(clip.el, "getVideoPlaybackQuality", {
+            value: () => ({ totalVideoFrames: frames }),
+          });
+          return clip.el;
+        };
+        seek("stalled");
+        await vi.advanceTimersByTimeAsync(5000);
+        seek("slow");
+        for (let tick = 0; tick < 6; tick++) {
+          frames++;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(warn).toHaveBeenCalledTimes(tick === 5 ? 2 : 1);
+        }
+        const next = seek("next");
+        let landed = false;
+        void waitForSeekCompletion().then(() => (landed = true));
+        frames++;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(landed).toBe(mode === "check");
+        if (mode === "check")
+          expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("#next"));
+        else next.dispatchEvent(new Event("seeked"));
+        const quick = seek("quick");
+        quick.dispatchEvent(new Event("seeked"));
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(warn).toHaveBeenCalledTimes(mode === "check" ? 3 : 2);
+      } finally {
+        warn.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
     it("holds a reused video again after the previous composition drops its waits", async () => {
       const clip = seekColdVideo();
       resetSeekDispatchState();
