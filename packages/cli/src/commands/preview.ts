@@ -5,6 +5,7 @@ import { setCommandExitCode, requestCliExit } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { stripVTControlCharacters } from "node:util";
 import { randomBytes } from "node:crypto";
 import {
   STUDIO_TICKET_PARAM,
@@ -134,7 +135,7 @@ interface EmbeddedStudioOptions extends StudioLaunchOptions {
 }
 
 type StudioChildProcess = ChildProcessByStdio<null, Readable, Readable>;
-const STUDIO_CHILD_SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const STUDIO_CHILD_SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", "exit"] as const;
 type StudioShutdownSignal = (typeof STUDIO_CHILD_SHUTDOWN_SIGNALS)[number];
 interface StudioSignalTarget {
   once(event: StudioShutdownSignal, listener: () => void): unknown;
@@ -1576,8 +1577,11 @@ function attachStudioReadyHandler(
 ): void {
   let detected = false;
 
+  let printed = "";
+
   async function handleOutput(data: Buffer): Promise<void> {
-    const url = studioReadyUrl(data.toString());
+    printed += data.toString();
+    const url = studioReadyUrl(printed);
     if (!url || detected) return;
 
     detected = true;
@@ -1620,8 +1624,9 @@ function attachStudioReadyHandler(
 }
 
 export function studioReadyUrl(output: string): string | null {
-  const localLine = output.split(/\r?\n/).find((line) => line.includes("Local:"));
-  return localLine?.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+/)?.[0] ?? null;
+  const lines = stripVTControlCharacters(output).split(/\r?\n/);
+  const localLine = lines.find((line) => line.includes("Local:"));
+  return localLine?.match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+(?=\/)/)?.[0] ?? null;
 }
 
 export function reportPreviewShutdown(json: boolean): void {
