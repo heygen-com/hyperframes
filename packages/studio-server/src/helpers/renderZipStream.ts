@@ -3,6 +3,7 @@ import { join } from "node:path";
 import * as zlib from "node:zlib";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { contentDispositionHeader } from "./contentDisposition.js";
+import { serveWhileOpen } from "./servedFiles.js";
 
 const FRAME_FILENAME = /^frame_\d{6}\.png$/;
 const AUDIO_FILENAME = "audio.m4a";
@@ -218,7 +219,10 @@ async function* zipChunks(entries: readonly ArchiveEntry[]): AsyncGenerator<Uint
     if (entry.size > 0n) {
       // Bounded to the stat'd size so a file growing mid-download cannot push
       // the body past the advertised Content-Length.
-      const stream = createReadStream(entry.path, { start: 0, end: Number(entry.size - 1n) });
+      const stream = serveWhileOpen(
+        entry.path,
+        createReadStream(entry.path, { start: 0, end: Number(entry.size - 1n) }),
+      );
       try {
         for await (const chunk of stream) {
           if (!(chunk instanceof Uint8Array)) continue;

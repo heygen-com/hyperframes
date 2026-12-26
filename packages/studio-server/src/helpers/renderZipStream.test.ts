@@ -9,6 +9,7 @@ import {
   tableCrc32,
   updateCrc32,
 } from "./renderZipStream";
+import { isServing, stopServingFolder } from "./servedFiles";
 
 interface ParsedEntry {
   name: string;
@@ -156,6 +157,22 @@ describe("directoryZipResponse", () => {
     }
     const archive = Buffer.from(await directoryZipResponse(dir, "job").arrayBuffer());
     expect(parseZip64(archive).map((entry) => entry.name)).toEqual(["frame_000000.png"]);
+  });
+
+  it("lets go of the frame it is reading when the project folder is about to move", async () => {
+    const dir = sequence({ "frame_000000.png": "a".repeat(300_000) });
+    const frame = join(dir, "frame_000000.png");
+    const reader = directoryZipResponse(dir, "job").body!.getReader();
+    await reader.read();
+    await reader.read();
+    expect(isServing(frame)).toBe(true);
+    await stopServingFolder(dir);
+    expect(isServing(frame)).toBe(false);
+    await expect(
+      (async () => {
+        while (!(await reader.read()).done);
+      })(),
+    ).rejects.toThrow();
   });
 
   it("refuses a path that is not a directory", () => {
