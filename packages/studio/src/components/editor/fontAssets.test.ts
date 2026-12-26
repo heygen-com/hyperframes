@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { importedFontFaceCssFor, injectPreviewImportedFont } from "../../utils/studioFontHelpers";
 import { importedFontFaceCss, type ImportedFontAsset } from "./fontAssets";
 
@@ -8,6 +8,10 @@ const face = (file: string, extra: Partial<ImportedFontAsset> = {}): ImportedFon
   path: `assets/fonts/Poppins/${file}`,
   url: `/preview/assets/fonts/Poppins/${file}`,
   ...extra,
+});
+
+afterEach(() => {
+  document.head.innerHTML = "";
 });
 
 it("a face with no weight or style is written as before", () => {
@@ -40,7 +44,6 @@ it("two weights of one family are both drawn in the preview", () => {
 });
 
 it("two fonts whose file names have no Latin letters are both drawn in the preview", () => {
-  document.head.innerHTML = "";
   const font = (family: string): ImportedFontAsset => ({
     family,
     path: `assets/fonts/${family}.ttf`,

@@ -78,7 +78,6 @@ function collectDocumentFontFamilies(): string[] {
 }
 
 function fontSearchKey(value: string): string {
-  // NFC first: a family read from a macOS file name can be decomposed, a typed query is not.
   return value
     .normalize("NFC")
     .toLowerCase()
