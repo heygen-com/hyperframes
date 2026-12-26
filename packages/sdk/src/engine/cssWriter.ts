@@ -41,8 +41,7 @@ function parseCssRules(css: string): CssRule[] {
     while (j < len) {
       const ch = css[j]!;
       if (quote) {
-        if (ch === "\\" && j + 1 < len)
-          j++; // skip escaped char
+        if (ch === "\\" && j + 1 < len) j++; // skip escaped char
         else if (ch === quote) quote = null;
       } else if (ch === '"' || ch === "'") {
         quote = ch;
@@ -103,16 +102,38 @@ function normalizeSelector(sel: string): string {
   return sel.trim().replace(/\s+/g, " ");
 }
 
+function applyStylesToRule(
+  body: string,
+  styles: Record<string, string | null>,
+  includeWrites: boolean,
+): Record<string, string> | null {
+  const decls = parseDeclarations(body);
+  let changed = false;
+  for (const [prop, value] of Object.entries(styles)) {
+    if (value === null) {
+      if (Object.hasOwn(decls, prop)) {
+        delete decls[prop];
+        changed = true;
+      }
+    } else if (includeWrites && decls[prop] !== value) {
+      decls[prop] = value;
+      changed = true;
+    }
+  }
+  return changed ? decls : null;
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
  * Update or insert a CSS rule.
  *
- * Finds the first rule whose selector matches (after whitespace normalization)
- * and merges the given declarations into it. A null value removes the property.
- * If no matching rule exists, appends a new one.
+ * Writes non-null declarations into the last rule matching `selector` (after
+ * whitespace normalization) so later repeated rules cannot override the edit,
+ * and removes null declarations from every matching rule. If no matching rule
+ * exists, appends a new one.
  *
- * Returns the modified CSS string. Returns `css` unchanged when nothing changed.
+ * Returns the modified CSS string, or `css` unchanged when nothing changed.
  */
 export function upsertCssRule(
   css: string,
@@ -120,21 +141,20 @@ export function upsertCssRule(
   styles: Record<string, string | null>,
 ): string {
   const normalized = normalizeSelector(selector);
-  const rules = parseCssRules(css);
-  const idx = rules.findIndex((r) => normalizeSelector(r.selector) === normalized);
+  const matching = parseCssRules(css).filter((r) => normalizeSelector(r.selector) === normalized);
+  const lastRule = matching.at(-1);
 
-  if (idx !== -1) {
-    const rule = rules[idx]!;
-    const decls = parseDeclarations(rule.body);
-    for (const [prop, value] of Object.entries(styles)) {
-      if (value === null) {
-        delete decls[prop];
-      } else {
-        decls[prop] = value;
-      }
+  if (lastRule) {
+    let result = css;
+    for (let i = matching.length - 1; i >= 0; i--) {
+      const rule = matching[i];
+      if (!rule) continue;
+      const updated = applyStylesToRule(rule.body, styles, rule === lastRule);
+      if (!updated) continue;
+      const newRuleText = `${rule.selector} {${serializeDeclarations(updated)}}`;
+      result = result.slice(0, rule.start) + newRuleText + result.slice(rule.end);
     }
-    const newRuleText = `${rule.selector} {${serializeDeclarations(decls)}}`;
-    return css.slice(0, rule.start) + newRuleText + css.slice(rule.end);
+    return result;
   }
 
   // Append new rule — skip if all values are null (nothing to write).

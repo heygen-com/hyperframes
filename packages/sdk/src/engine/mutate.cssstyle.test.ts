@@ -212,3 +212,114 @@ describe("setClassStyle — DOM mutation", () => {
     expect(getStyleText(parsed)).not.toContain("opacity: 0");
   });
 });
+
+// ─── repeated rules (#10874) ─────────────────────────────────────────────────
+
+describe("setClassStyle — repeated rules with the same selector", () => {
+  it("edits the last matching rule so a later duplicate cannot override the update", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    const result = applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { background: "#000" },
+    });
+    expect(result.forward).toHaveLength(1);
+    expect(getStyleText(parsed)).toBe(
+      ".title { font-size: 64px; }\n.title { background: #000; }\n",
+    );
+  });
+
+  it("writes a property originally set in an earlier rule into the last matching rule", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { "font-size": "48px" },
+    });
+    expect(getStyleText(parsed)).toBe(
+      ".title { font-size: 64px; }\n.title { background: #fff; font-size: 48px; }\n",
+    );
+  });
+
+  it("removes a property from every matching rule while leaving intervening rules intact", () => {
+    const repeated = [
+      ".title { background: #eee; font-size: 64px; }",
+      ".subtitle { background: #ccc; }",
+      ".title { background: #fff; color: #111; }",
+      "",
+    ].join("\n");
+    const parsed = fresh(repeated);
+    const result = applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { background: null },
+    });
+    expect(result.forward).toHaveLength(1);
+    expect(getStyleText(parsed)).toBe(
+      [
+        ".title { font-size: 64px; }",
+        ".subtitle { background: #ccc; }",
+        ".title { color: #111; }",
+        "",
+      ].join("\n"),
+    );
+
+    applyPatchesToDocument(parsed, result.inverse);
+    expect(getStyleText(parsed)).toBe(repeated);
+  });
+
+  it("removes a property declared only in an earlier repeated rule", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { "font-size": null },
+    });
+    expect(getStyleText(parsed)).toBe(".title {}\n.title { background: #fff; }\n");
+  });
+
+  it("handles mixed property set and removal across repeated rules in one op", () => {
+    const repeated = ".title { font-size: 64px; color: red; }\n.title { background: #fff; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { background: "#000", "font-size": null },
+    });
+    expect(getStyleText(parsed)).toBe(".title { color: red; }\n.title { background: #000; }\n");
+  });
+
+  it("matches repeated selectors with differing internal whitespace", () => {
+    const repeated = ".card  .title { color: red; }\n.card .title { color: blue; }\n";
+    const parsed = fresh(repeated);
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".card .title",
+      styles: { color: "green" },
+    });
+    expect(getStyleText(parsed)).toBe(
+      ".card  .title { color: red; }\n.card .title { color: green; }\n",
+    );
+  });
+
+  it("returns EMPTY when removing an absent property or setting an unchanged last-rule value", () => {
+    const repeated = ".title { font-size: 64px; }\n.title { background: #fff; }\n";
+    expect(
+      applyOp(fresh(repeated), {
+        type: "setClassStyle",
+        selector: ".title",
+        styles: { opacity: null },
+      }).forward,
+    ).toHaveLength(0);
+    expect(
+      applyOp(fresh(repeated), {
+        type: "setClassStyle",
+        selector: ".title",
+        styles: { background: "#fff" },
+      }).forward,
+    ).toHaveLength(0);
+  });
+});
