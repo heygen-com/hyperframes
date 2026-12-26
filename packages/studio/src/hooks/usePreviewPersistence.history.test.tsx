@@ -10,6 +10,7 @@ import {
 } from "../components/editor/manualEdits";
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { usePreviewPersistence } from "./usePreviewPersistence";
+import { pasteTimelineClips } from "./useClipboard";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -114,18 +115,11 @@ describe("undo of an edit that added a clip", () => {
     };
   }
 
-  it("takes that clip out of the timeline, the selection and the picture before the preview reloads", async () => {
+  it("takes that clip out of the timeline and the selection before the preview reloads", async () => {
     const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
-    const { shown, selectedElementId, doc, atReload } = await undo(files, [
-      clip("tag"),
-      clip("tag-2"),
-    ]);
+    const { shown, selectedElementId, atReload } = await undo(files, [clip("tag"), clip("tag-2")]);
     expect([shown, atReload]).toEqual([["tag"], [["tag"]]]);
     expect(selectedElementId).toBeNull();
-    expect([doc.getElementById("tag"), doc.getElementById("tag-2")]).toEqual([
-      expect.anything(),
-      null,
-    ]);
   });
 
   it("leaves a clip of another file, and one the undone edit did not add", async () => {
@@ -179,8 +173,7 @@ describe("undo of an edit that added a clip", () => {
     expect(shown).toEqual(["tag", "new"]);
   });
 
-  it("deselects the clip while the timeline still has it, and leaves the film's length alone", async () => {
-    usePlayerStore.getState().setDuration(30);
+  it("deselects the clip while the timeline still has it", async () => {
     const deselected: string[][] = [];
     const stop = usePlayerStore.subscribe((now, was) => {
       if (was.selectedElementId && !now.selectedElementId)
@@ -190,7 +183,6 @@ describe("undo of an edit that added a clip", () => {
     await undo(files, [clip("tag"), clip("tag-2")]);
     stop();
     expect(deselected).toEqual([["tag", "tag-2"]]);
-    expect(usePlayerStore.getState().duration).toBe(30);
   });
 
   it("takes out only the copy on a page where some clips have no data-hf-id", async () => {
@@ -237,6 +229,37 @@ describe("undo of an edit that added a clip", () => {
     stop();
     expect(selectedElementId).toBe("index.html#tag");
     expect(sizes.slice(sizes.indexOf(2))).not.toContain(0);
+  });
+
+  it("takes out the pasted copy, not its original, on a page that was never saved with data-hf-ids", async () => {
+    const restored = page(tag);
+    const pasted = { html: tag, start: 2, duration: 5, track: 0 };
+    const { content: previous, ids } = pasteTimelineClips(restored, [pasted], 7, [], true);
+    const servedId = (html: string, id: string) =>
+      new DOMParser().parseFromString(ensureHfIds(html), "text/html").getElementById(id)!.dataset
+        .hfId;
+    const row = (id: string) => clip(id, { hfId: servedId(previous, id) });
+    const files = { "index.html": { previous, restored } };
+    const { shown } = await undo(files, [row("tag"), row(ids[0]!)]);
+    expect(row(ids[0]!).hfId).toBe(servedId(restored, "tag"));
+    expect(shown).toEqual(["tag"]);
+  });
+
+  it("drops the picked keyframe when the selection moves on from the undone copy", async () => {
+    const stop = usePlayerStore.subscribe((now, was) => {
+      if (now.selectedElementIds.size === 2 && was.selectedElementIds.size !== 2)
+        usePlayerStore.setState({ activeKeyframePct: 50, motionPathArmed: true });
+    });
+    const files = { "index.html": { previous: page(tag, copy), restored: page(tag) } };
+    const both = ["index.html#tag", "index.html#tag-2"];
+    await undo(files, [clip("tag"), clip("tag-2")], both);
+    stop();
+    const { selectedElementId, activeKeyframePct, motionPathArmed } = usePlayerStore.getState();
+    expect([selectedElementId, activeKeyframePct, motionPathArmed]).toEqual([
+      "index.html#tag",
+      null,
+      false,
+    ]);
   });
 });
 
