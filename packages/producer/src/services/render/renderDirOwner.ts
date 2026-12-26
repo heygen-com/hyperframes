@@ -9,13 +9,17 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ownerRecordState, processOwnerRecord, type OwnerRecord } from "@hyperframes/engine";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { removeHalfFilmOf } from "./refusedRename.js";
 
 const OWNER_FILE = "owner.json";
 const OWNER_RECORD_MAX_BYTES = 64 * 1024;
@@ -23,6 +27,11 @@ const OWNER_RECORD_MAX_BYTES = 64 * 1024;
 export const TRANSACTION_BACKUP = "backup";
 /** A `--debug` render's work dir, named by its job id. */
 export const RENDER_JOB_DIR = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+export function ensureFolder(dir: string): void {
+  if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  mkdirSync(toWin32LongPath(dir), { recursive: true });
+}
 
 /** A render's private temp dir, stamped with the process that owns it so a later sweep can tell it was abandoned. */
 export function createOwnedRenderDir(prefix: string): string {
@@ -109,6 +118,19 @@ export function listAbandonedRenderDirs(
     .filter((dir) => isAbandoned(dir, options.ownerlessIdleMs, now));
 }
 
+/** Half film outside first: the drawn one in here proves it. Owner record last: no reclaim without it. */
+export function removeTransactionDirectory(
+  directory: string,
+  remove: (path: string) => void = (path) =>
+    rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }),
+): void {
+  removeHalfFilmOf(directory);
+  if (!existsSync(toWin32LongPath(directory))) return;
+  for (const entry of readdirSync(toWin32LongPath(directory)))
+    if (entry !== OWNER_FILE) remove(join(directory, entry));
+  remove(directory);
+}
+
 /** Removes the dirs under `parent` left by renders that were killed outright (no cleanup ran). */
 export function reclaimAbandonedRenderDirs(
   parent: string,
@@ -116,7 +138,7 @@ export function reclaimAbandonedRenderDirs(
 ): void {
   for (const dir of listAbandonedRenderDirs(parent, options)) {
     try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      removeTransactionDirectory(dir);
     } catch {
       // Reclaiming a dead render's dir is best-effort; it must never fail the render that found it.
     }
@@ -125,7 +147,9 @@ export function reclaimAbandonedRenderDirs(
 
 export function createRenderWorkDir(prefix: string, outputDir: string): string {
   const workParent = dirname(prefix);
-  mkdirSync(toWin32LongPath(workParent), { recursive: true });
-  for (const parent of new Set([outputDir, workParent])) reclaimAbandonedRenderDirs(parent);
+  ensureFolder(workParent);
+  const whereVersionsUpTo01074LeftTheirs = workParent === renderWorkRoot() ? [tmpdir()] : [];
+  for (const parent of new Set([outputDir, workParent, ...whereVersionsUpTo01074LeftTheirs]))
+    reclaimAbandonedRenderDirs(parent);
   return createOwnedRenderDir(prefix);
 }

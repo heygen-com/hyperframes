@@ -18,6 +18,7 @@ import {
   buildArtifactExpectation,
   type ArtifactDurationProbe,
 } from "./artifactTransaction.js";
+import { createRenderWorkDir } from "./renderDirOwner.js";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "hf-artifact-transaction-"));
@@ -27,7 +28,32 @@ function transactionDirectories(dir: string): string[] {
   return readdirSync(dir).filter((name) => name.includes(".hf-transaction-"));
 }
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
+
 describe("ArtifactTransaction", () => {
+  it("leaves the output's folder alone when it exists, as a Windows drive root must be", () => {
+    const dir = tempDir();
+    vi.mocked(mkdirSync).mockClear();
+    const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file");
+
+    expect(mkdirSync).not.toHaveBeenCalled();
+    transaction.rollback();
+  });
+
+  it("leaves the temp folder alone when it exists, as one that is a drive root must be", () => {
+    const [temp, output] = [tempDir(), tempDir()];
+    vi.mocked(mkdirSync).mockClear();
+    const workDir = createRenderWorkDir(join(temp, "hf-render-"), output);
+
+    expect(dirname(workDir)).toBe(temp);
+    expect(
+      vi.mocked(mkdirSync).mock.calls.filter(([path]) => basename(String(path)) === basename(temp)),
+    ).toEqual([]);
+  });
+
   it("uses a private, atomically reserved sibling directory", () => {
     const dir = tempDir();
     const destination = join(dir, "render.mp4");

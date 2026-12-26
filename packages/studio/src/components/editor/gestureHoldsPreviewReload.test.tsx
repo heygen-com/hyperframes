@@ -23,6 +23,7 @@ import { readDragStamp } from "../../hooks/draggedGsapPosition";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { whileScriptWrites } from "../../player/previewReloading";
 import {
+  afterStudioPendingEdits,
   cancelNewestStudioWaitingPress,
   flushStudioPendingEdits,
   studioEditPutBack,
@@ -211,10 +212,22 @@ beforeEach(() => {
 // Writes a test leaves out would hold every later press in the file.
 const stuckWrites: Array<() => void> = [];
 
-afterEach(() => {
+function deferredWrite() {
+  const { promise: landed, resolve: land, reject: refuse } = Promise.withResolvers<void>();
+  stuckWrites.push(land);
+  return { landed, land, refuse };
+}
+
+function deferredScriptWrite() {
+  const { landed, land } = deferredWrite();
+  return { write: whileScriptWrites(() => landed), land };
+}
+
+afterEach(async () => {
   for (const land of stuckWrites.splice(0)) land();
   act(() => overlayRoot?.unmount());
   act(() => player?.root.unmount());
+  await new Promise<void>((resolve) => afterStudioPendingEdits(resolve));
   layout.group = [];
   document.body.innerHTML = "";
   resetPlayerStore();
@@ -303,8 +316,7 @@ describe("a reload during a drag", () => {
     "a refused %s (group: %s) is a failure to whoever waits for it",
     async (kind, group) => {
       const refusal = new Error("disk full");
-      let refuse: () => void = () => {};
-      const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+      const { landed, refuse } = deferredWrite();
       const { overlay } = mountEditor(group, { landed });
       const edit = group
         ? {
@@ -315,7 +327,7 @@ describe("a reload during a drag", () => {
       drag(edit);
       pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
       const drained = flushStudioPendingEdits();
-      await act(async () => refuse());
+      await act(async () => refuse(refusal));
       await expect(drained).resolves.toMatchObject({ status: "failed", error: refusal });
       await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
     },
@@ -326,8 +338,7 @@ describe("a reload during a drag", () => {
     async (kind) => {
       for (const newer of [false, true]) {
         const refusal = new Error("disk full");
-        let refuse: () => void = () => {};
-        const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+        const { landed, refuse } = deferredWrite();
         const { live, overlay } = mountEditor(false, { landed });
         const edit = edits[kind](overlay);
         drag(edit);
@@ -335,7 +346,7 @@ describe("a reload during a drag", () => {
         const drained = flushStudioPendingEdits();
         const [held] = marked(live.contentDocument!);
         if (newer) held!.setAttribute(STUDIO_MANUAL_EDIT_GESTURE_ATTR, "newer");
-        await act(async () => refuse());
+        await act(async () => refuse(refusal));
         await drained;
         expect(studioEditPutBack(refusal)).toBe(!newer);
       }
@@ -343,8 +354,8 @@ describe("a reload during a drag", () => {
   );
 
   it("requested while the drop is still saving shows the drop from a fresh load", async () => {
-    let land: () => void = () => {};
-    const { live, overlay } = mountEditor(false, { landed: new Promise((r) => (land = r)) });
+    const { landed, land } = deferredWrite();
+    const { live, overlay } = mountEditor(false, { landed });
     const edit = edits.move(overlay);
     drag(edit);
     pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
@@ -393,8 +404,7 @@ describe("a press while the preview reloads", () => {
 describe("a press while a script write is out", () => {
   it("waits for the write to land, then drags", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -411,8 +421,7 @@ describe("a press while a script write is out", () => {
   // fails without the fix: an arrow during the wait started a nudge that the drag then ran under.
   it("ignores an arrow pressed while a press waits, and saves only the drag", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     const arrow = new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true });
     act(() => void window.dispatchEvent(arrow));
@@ -430,8 +439,7 @@ describe("a press while a script write is out", () => {
 
   it("keeps a released press when the browser releases pointer capture", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -449,8 +457,7 @@ describe("a press while a script write is out", () => {
 
   it("keeps the released waiting box still while the pointer moves to the next handle", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -469,10 +476,8 @@ describe("a press while a script write is out", () => {
 
   it("keeps the newest waiting box in place when an earlier press replays", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    let landFirst: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
-    const firstSaved = new Promise<void>((resolve) => (landFirst = resolve));
+    const { write, land } = deferredScriptWrite();
+    const { landed: firstSaved, land: landFirst } = deferredWrite();
     const commit = editor.onPathOffsetCommit.getMockImplementation()!;
     editor.onPathOffsetCommit.mockImplementationOnce((...args) =>
       whileScriptWrites(async () => {
@@ -503,8 +508,7 @@ describe("a press while a script write is out", () => {
 
   it("runs a second press after the first one, never instead of it", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -525,8 +529,7 @@ describe("a press while a script write is out", () => {
 
   it("moves the element it pressed, even when another is selected before the write lands", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -542,8 +545,7 @@ describe("a press while a script write is out", () => {
 
   it("draws a waiting resize at the size it saves", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(corner(editor.overlay), "pointerdown", 300, 200);
     pointer(editor.overlay, "pointermove", 340, 200);
     pointer(editor.overlay, "pointerup", 340, 200);
@@ -564,8 +566,7 @@ describe("a press while a script write is out", () => {
   // fails without the fix: the outline stood still until the save had landed.
   it("turns a waiting rotate's outline with the pointer", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     const turn = editor.overlay.querySelector('[aria-label="Rotate selection"]')!;
     // The box's centre is (200, 150): a quarter turn goes from above it to its right.
     pointer(turn, "pointerdown", 200, 50);
@@ -583,8 +584,7 @@ describe("a press while a script write is out", () => {
 
   it("stops waiting on a write that never lands, and runs on the page shown", async () => {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     try {
       const editor = mountEditor(false);
       pointer(editor.box, "pointerdown", 150, 150);
@@ -613,8 +613,7 @@ describe("a press while a script write is out", () => {
 
   it("is what Cmd+Z undoes while it waits, so it never runs", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -637,14 +636,8 @@ describe("a press while a script write is out", () => {
   /** Two presses wait on a write; the first runs and starts its own write, so the second still waits. */
   function queuedBehindOneThatRan() {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    let landFirst: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
-    const firstSaved = new Promise<void>((resolve) => (landFirst = resolve));
-    stuckWrites.push(
-      () => land(),
-      () => landFirst(),
-    );
+    const { write, land } = deferredScriptWrite();
+    const { landed: firstSaved, land: landFirst } = deferredWrite();
     const commit = editor.onPathOffsetCommit.getMockImplementation()!;
     editor.onPathOffsetCommit.mockImplementationOnce((...args) =>
       whileScriptWrites(async () => {
@@ -674,9 +667,7 @@ describe("a press while a script write is out", () => {
 
   it("leaves Cmd+Z to history once the press it could take back has run", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
-    stuckWrites.push(() => land());
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -713,8 +704,7 @@ describe("a press while a script write is out", () => {
 
   it("lands a released drag when the window loses focus before the write does", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -732,8 +722,7 @@ describe("a press while a script write is out", () => {
 
   it("drops only the press still held when the window loses focus", async () => {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -775,9 +764,7 @@ describe("Escape on a drag queued behind a write", () => {
   /** A released drop whose write is still out, then a second press on the box. */
   function secondPressBehindAWrite() {
     const editor = mountEditor(false);
-    let land: () => void = () => {};
-    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
-    stuckWrites.push(() => land());
+    const { write, land } = deferredScriptWrite();
     pointer(editor.box, "pointerdown", 150, 150);
     pointer(editor.overlay, "pointermove", 190, 170);
     pointer(editor.overlay, "pointerup", 190, 170);
@@ -994,8 +981,8 @@ describe("an inline text edit", () => {
   it("holds a reload while open, and the reload after it shows the saved text", async () => {
     const live = makePreview(TWO_LAYERS);
     player = mountPlayerWithPreview(live);
-    let land: () => void = () => {};
-    const onCommit = vi.fn(() => new Promise<void>((resolve) => (land = resolve)));
+    const { landed, land } = deferredWrite();
+    const onCommit = vi.fn(() => landed);
     let controls: ReturnType<typeof useInlineTextEdit> | null = null;
     function Editor() {
       controls = useInlineTextEdit({ onCommit });

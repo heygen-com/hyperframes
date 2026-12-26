@@ -7,5 +7,6 @@ runs:
   steps:
     - shell: bash
       run: |
-        git fetch --no-tags --filter=blob:none --unshallow origin "$(git rev-parse HEAD)"
-        git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+        fetch() { git fetch --no-tags --filter=blob:none "$@" || git fetch --no-tags --filter=blob:none "$@"; }
+        fetch --unshallow origin "$(git rev-parse HEAD)"
+        fetch origin +refs/heads/main:refs/remotes/origin/main

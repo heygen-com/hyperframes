@@ -6,7 +6,7 @@
  * fallbacks for backward compatibility during migration.
  */
 
-import { tmpdir } from "node:os";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 import {
@@ -269,6 +269,14 @@ export interface EngineConfig {
   pageNavigationTimeout: number;
 
   // ── Runtime ──────────────────────────────────────────────────────────
+  /**
+   * Whether errors and log lines name files. When false they count them or keep the extension; `ownerFilesOf(error)` has the paths
+   * either way. Before the page opens, only the env setting counts. Not covered: names the page prints without an address, files
+   * over the size limit, audio mix and video extraction errors, and the engine's exported file server.
+   *
+   * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
+   */
+  fileNamesInErrors: boolean;
   /** Verify Hyperframe runtime SHA256 checksums. */
   verifyRuntime: boolean;
   /** Custom manifest path for Hyperframe runtime. */
@@ -279,7 +287,7 @@ export interface EngineConfig {
    * Directory where the content-addressed extraction cache persists frame
    * bundles keyed on (path, mtime, size, mediaStart, duration, fps, format).
    * Defaults on under the OS temp directory:
-   * `<tmpdir>/hyperframes-extract-cache-<uid>`.
+   * `hyperframes-extract-cache-<uid>` in the render work root.
    *
    * New entries publish atomically: frames are extracted into a unique
    * partial directory, the `.hf-complete` sentinel is written there, and the
@@ -524,6 +532,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   renderReadyTimeout: 15_000,
   pageNavigationTimeout: 60_000,
 
+  fileNamesInErrors: true,
   verifyRuntime: true,
 
   extractCacheMaxBytes: 2 * 1024 ** 3,
@@ -572,6 +581,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "enableStreamingEncode",
   "streamingEncodeDurationCapEnabled",
   "hdrAutoDetect",
+  "fileNamesInErrors",
   "verifyRuntime",
   "debug",
 ] as const;
@@ -792,10 +802,19 @@ export function validateEngineConfigSnapshot(value: unknown): asserts value is E
   parseEngineConfigSnapshot(value);
 }
 
+export function fileNamesInErrorsFromEnv(): boolean {
+  const raw = process.env.PRODUCER_FILE_NAMES_IN_ERRORS?.trim().toLowerCase();
+  return !(raw === "false" || raw === "off" || raw === "0");
+}
+
 /** The snapshot, validated, with any field added after it was written set to its default. */
 export function parseEngineConfigSnapshot(value: unknown): EngineConfig {
   if (!isPlainObject(value)) throw new Error("Engine config snapshot must be a plain object");
-  const config: Record<string, unknown> = { ...LATER_ENGINE_CONFIG_DEFAULTS, ...value };
+  const config: Record<string, unknown> = {
+    ...LATER_ENGINE_CONFIG_DEFAULTS,
+    ...value,
+    fileNamesInErrors: fileNamesInErrorsFromEnv(),
+  };
   validateRequiredEngineConfigFields(config);
   validateEngineConfigScalars(config);
   validateEngineConfigParallelism(config);
@@ -938,8 +957,8 @@ export const EXTRACT_CACHE_DIR_DISABLED_ALIASES: readonly string[] = ["off", "no
  * `HYPERFRAMES_EXTRACT_CACHE_DIR`. Exported so downstream tests can reproduce
  * the exact path without duplicating the uid-suffix idiom.
  */
-export function defaultExtractCacheDir(): string {
-  return join(tmpdir(), `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
+export function defaultExtractCacheDir(root: string = renderWorkRoot()): string {
+  return join(root, `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
 }
 
 /**
@@ -1248,6 +1267,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ),
     pageNavigationTimeout: resolvePageNavigationTimeout(),
 
+    fileNamesInErrors: fileNamesInErrorsFromEnv(),
     verifyRuntime: env("PRODUCER_VERIFY_HYPERFRAME_RUNTIME") !== "false",
     runtimeManifestPath: env("PRODUCER_HYPERFRAME_MANIFEST_PATH"),
 

@@ -1796,7 +1796,7 @@ describe("initSandboxRuntimeModular", () => {
       window.__player?.renderSeek(5);
 
       expect(video.style.visibility).toBe("visible");
-      expect(video.currentTime).toBe(mediaElementTime(2.5));
+      expect(video.currentTime).toBeCloseTo(mediaElementTime(2.5 - 1 / 30), 9);
       expect(video.paused).toBe(true);
       expect(video.play).not.toHaveBeenCalled();
     });

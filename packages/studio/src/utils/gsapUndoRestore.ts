@@ -68,7 +68,7 @@ function identityElementMap(root: ParentNode): Map<string, Element> | null {
 }
 
 // A sub-composition file wraps its markup in a template; the preview inlines that markup into its host.
-function parseRestoreSource(html: string): Document {
+export function parseRestoreSource(html: string): Document {
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const template of Array.from(doc.querySelectorAll("template")).filter(
     isCompositionTemplate,

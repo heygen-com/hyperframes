@@ -333,6 +333,7 @@ function spawnDetachedPreview(
         stdio: ["ignore", logFd, logFd],
         env: {
           ...projectEnvForChild(),
+          HYPERFRAMES_RENDER_OWNER_PID: undefined,
           ...(dependencies.projectName && {
             [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName,
             [PREVIEW_PROJECT_DIR_ENV]: projectDir,
@@ -783,10 +784,14 @@ export async function startBackgroundPreview(
   };
 }
 
-function logTail(logPath: string): string {
+export function logTail(logPath: string, count = 5): string {
   try {
     const text = stripVTControlCharacters(readFileSync(logPath, "utf8"));
-    const lines = text.trimEnd().split("\n").slice(-5);
+    const lines = text
+      .trimEnd()
+      .split("\n")
+      .filter((line) => !line.startsWith("@hf-"))
+      .slice(-count);
     return lines.join("").trim() ? `\n${lines.join("\n")}` : "";
   } catch {
     return "";

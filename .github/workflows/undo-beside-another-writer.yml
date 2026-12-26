@@ -7,9 +7,17 @@ on:
     paths:
       - packages/studio-server/src/history/projectHistory.ts
       - packages/studio-server/src/history/projectHistory.otherWriter.test.ts
+      - packages/studio-server/src/history/undoLeftovers.ts
+      - packages/studio-server/src/history/undoLeftovers.test.ts
+      - packages/studio-server/src/history/historyLog.ts
+      - packages/studio-server/src/history/historyLog.test.ts
       - packages/studio-server/src/history/stepWriter.ts
       - packages/studio-server/src/history/blobStore.ts
       - packages/studio-server/src/history/containedPath.ts
+      - packages/studio-server/src/history/trackedFiles.ts
+      - packages/core/src/renameWithRetry.ts
+      - packages/core/src/atomicFile.ts
+      - packages/core/src/safePath.ts
       - packages/studio-server/src/routes/history.ts
       - packages/cli/src/server/undoBesideAnotherWriter.*
       - .github/workflows/undo-beside-another-writer.yml
@@ -49,6 +57,9 @@ jobs:
         env:
           HF_SKIP_DTS: "1"
       - run: npx vitest run src/history/projectHistory.otherWriter.test.ts --reporter=verbose
+        working-directory: packages/studio-server
+      - name: What an undo cut off by a crash leaves
+        run: npx vitest run src/history/undoLeftovers.test.ts src/history/historyLog.test.ts --reporter=verbose
         working-directory: packages/studio-server
       - name: Undo and redo where a name's case does not matter
         if: runner.os == 'macOS'

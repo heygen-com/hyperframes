@@ -74,15 +74,18 @@ vi.mock("./containedPath", async (importOriginal) => {
       hooks.atFile?.(args[1]);
       return original.folderWithin(...args);
     },
-    removeWithin: (...[folder, path, check, displaced]: Parameters<typeof original.removeWithin>) =>
+    removeWithin: (
+      ...[folder, path, check, displaced, leaving]: Parameters<typeof original.removeWithin>
+    ) =>
       original.removeWithin(
         folder,
         path,
-        async (aside) => {
+        async (aside, asRead) => {
           hooks.setAside?.(path);
-          await check(aside);
+          await check(aside, asRead);
         },
         displaced,
+        leaving,
       ),
   };
 });
@@ -271,11 +274,7 @@ describe("another program at work on the very file an undo is writing", () => {
       const { projectDir, history, read, write, run } = await ready("undo");
       const names = readdirSync(projectDir);
       const before = history.list().length;
-      hooks.atFile = (path) => {
-        if (path !== "made.html") return;
-        hooks.atFile = null;
-        write("made.html", "their first save");
-      };
+      hooks.beforeRename = () => write("made.html", "their first save");
       hooks.setAside = () => {
         hooks.setAside = null;
         write("made.html", THEIRS);

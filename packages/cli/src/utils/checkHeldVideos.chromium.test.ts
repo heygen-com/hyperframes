@@ -10,14 +10,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { inspectHdrAutoPromotion } from "./hdrPromotion.js";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
-import { createPageDriver } from "./checkBrowser.js";
+import { captureFindingFrames, createPageDriver } from "./checkBrowser.js";
 import { framePixels } from "./framePixels.js";
 import { holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
-import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
+import { checkExitCode, DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 
 const ffmpeg = findFFmpeg();
@@ -42,7 +43,7 @@ const film = (video: string) => `<!doctype html><html><body style="margin:0;back
 
 /** Runs `use` on the film in `dir`, opened as check opens it, with its unplayable clip held. */
 async function onHeldPage(dir: string, use: (held: HeldVideos, page: Page) => Promise<void>) {
-  const html = film('id="clip"');
+  const html = readFileSync(join(dir, "index.html"), "utf8");
   const held = (await holdUnplayableVideos(dir, html, async () => 4))!;
   const server = await serveStaticProjectHtml(dir, html, undefined, [], false);
   const { browser, page } = await openSettledCompositionPage(html, server.url, {
@@ -107,6 +108,17 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     return runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, samples: 2 });
   };
 
+  it("starts the shared video wait before the page runs its first script", async () => {
+    const html = film('id="clip"').replace(
+      "<script>",
+      '<script>console.warn("video wait spent: " + window.__hfCheckVideoWait?.timedOut);',
+    );
+    const report = await checked("video-wait", html, { "clip.mp4": join(dir, "clip.mp4") });
+    expect(report.runtime.findings.map((finding) => finding.message)).toContainEqual(
+      expect.stringContaining("video wait spent: false"),
+    );
+  }, 120_000);
+
   // fails without the fix: with the film's other video drawn, the page had no way to ask for this one's copy.
   it("leaves a video only a script names to its browser copy", async () => {
     const clip = join(dir, "clip.mp4");
@@ -117,6 +129,125 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     const report = await checked("late", html, { "clip.mp4": clip, "late.mp4": clip });
     const contrast = report.contrast.findings.map(({ code, selector }) => `${code} ${selector}`);
     expect(contrast).toContain("contrast_aa_failure #title");
+  }, 120_000);
+
+  it.skipIf(process.platform === "win32")(
+    "does not blame a complete clip when ffprobe reaches its deadline",
+    async () => {
+      const probe = join(dir, "slow-probe");
+      writeFileSync(
+        probe,
+        '#!/bin/sh\n[ "$1" = "-v" ] || exit 1\nmkfifo "$0.started" && exec cat "$0.started"\n',
+        { mode: 0o700 },
+      );
+      const video = "slow-copy.mp4";
+      copyFileSync(join(dir, "clip.mp4"), join(dir, video));
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", probe);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
+        const pending = inspectHdrAutoPromotion(
+          { dir, name: "valid", indexPath: join(dir, "index.html") },
+          { videos: [{ src: video, hasAudio: false }], images: [] },
+          undefined,
+          inspection,
+        );
+        await vi.waitFor(() => expect(existsSync(probe + ".started")).toBe(true));
+        await vi.advanceTimersByTimeAsync(30_000);
+        await pending;
+        expect(inspection).toEqual({ unreadable: [], unchecked: [video] });
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not blame the clip when ffprobe cannot start",
+    async () => {
+      const nonExecutable = join(dir, "unavailable");
+      writeFileSync(nonExecutable, "", { mode: 0o600 });
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", nonExecutable);
+      try {
+        const video = "valid-copy.mp4";
+        copyFileSync(join(dir, "clip.mp4"), join(dir, video));
+        const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
+        await inspectHdrAutoPromotion(
+          { dir, name: "valid", indexPath: join(dir, "index.html") },
+          { videos: [{ src: video, hasAudio: false }], images: [] },
+          undefined,
+          inspection,
+        );
+        expect(inspection).toEqual({ unreadable: [], unchecked: [video] });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    ["muted", "ulimit -c 0; kill -ABRT $$"],
+    ["abort", "ulimit -c 0; kill -ABRT $$"],
+    ["missing", "echo 'dyld: Library not loaded' >&2; exit 127"],
+    ["loader", "echo 'error while loading shared libraries' >&2; exit 1"],
+  ])(
+    "keeps a complete clip inconclusive on ffprobe launch failure (%s)",
+    async (name, command) => {
+      const probe = join(dir, name);
+      writeFileSync(probe, `#!/bin/sh\n${command}\n`, { mode: 0o700 });
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", probe);
+      try {
+        const base = film('id="clip"').replace(/<h1.*<\/h1>/, "");
+        const html =
+          name === "muted"
+            ? base
+            : base
+                .replace(" muted", ' data-has-audio="true"')
+                .replace("clip.mp4", "clip.mp4?take=2#cut");
+        const report = await checked(name, html, { "clip.mp4": join(dir, "clip.mp4") });
+        expect(report.runtime.findings).not.toContainEqual(
+          expect.objectContaining({ code: "video_source_unreadable" }),
+        );
+        expect(report.runtime.findings).toContainEqual(
+          expect.objectContaining({
+            code: "video_source_unchecked",
+            severity: "info",
+            message: expect.stringContaining("clip.mp4"),
+          }),
+        );
+        if (name !== "muted") {
+          expect(report.audio.findings).toContainEqual(
+            expect.objectContaining({
+              code: "audio_source_unchecked",
+              severity: "info",
+              message: "Could not check the audio in clip.mp4 with ffprobe.",
+            }),
+          );
+        }
+        expect(checkExitCode(report)).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+    120_000,
+  );
+
+  it("fails check and names a video missing its MP4 index", async () => {
+    const broken = join(dir, "truncated.mp4");
+    const whole = readFileSync(join(dir, "clip.mp4"));
+    const end = whole.indexOf("moov") - 4;
+    expect(end).toBeGreaterThan(whole.indexOf("mdat"));
+    writeFileSync(broken, whole.subarray(0, end));
+    const report = await checked("truncated", film('id="clip"'), { "clip.mp4": broken });
+    const unread = report.runtime.findings.filter(({ code }) => code === "video_source_unreadable");
+    expect(unread).toHaveLength(1);
+    expect(unread[0]).toMatchObject({
+      severity: "error",
+      message: expect.stringContaining("clip.mp4"),
+    });
+    expect(unread[0]!.message).not.toContain(dir);
+    expect(checkExitCode(report)).toBe(1);
   }, 120_000);
 
   // fails without the fix: each look at the file added two warnings, all at 0 s, naming this computer's folders.
@@ -147,12 +278,33 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       "+faststart",
     ];
     expect(spawnSync(ffmpeg!, [...copied, whole]).status).toBe(0);
+    writeFileSync(join(own, "index.html"), film('id="clip"').replace(/<h1.*<\/h1>/, ""));
     const bytes = readFileSync(whole);
     writeFileSync(join(own, "clip.mp4"), bytes.subarray(0, bytes.indexOf("mdat") + 4));
     await onHeldPage(own, async (held, page) => {
-      await held.shoot(page, 1, async () => undefined);
+      const driver = createPageDriver(page, undefined, undefined, own, true, held);
+      await driver.initialize(false);
+      await driver.seek(1, true);
+      await page.evaluate(() =>
+        Reflect.set(window, "__hyperframesEmptyStageColor", () => [0, 0, 0, 255]),
+      );
+      expect(await driver.stageLook?.(() => driver.captureFrame())).toBe("unavailable");
       expect(held.unread().map(({ time }) => time)).toEqual([1]);
     });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await captureFindingFrames(
+        { dir: own, name: "missing", indexPath: join(own, "index.html") },
+        DEFAULT_CHECK_OPTIONS,
+        [{ time: 1, filename: "missing.png" }],
+      );
+      expect(result.written).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("A frame of clip.mp4 could not be read"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
   }, 120_000);
 
   it("keeps its browser copy when nothing names it for the drawing", async () => {

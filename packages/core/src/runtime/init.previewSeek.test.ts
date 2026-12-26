@@ -18,6 +18,8 @@ import type {
   PausedVideoFrameRequest,
 } from "./pausedVideoFrames";
 
+const COVERED = "video[data-hf-preview-video-frame]";
+
 function decoder(video: HTMLVideoElement, initiallyReady: boolean) {
   let time = 0;
   let ready = initiallyReady ? 4 : 0;
@@ -353,6 +355,72 @@ it("holds overlapping same-clip seeks too, and repositions a reloaded source at 
   expect(main.time?.()).toBe(2);
 });
 
+describe("a clip that changes while a jump waits for its picture", () => {
+  async function changed(change: (video: HTMLVideoElement) => void) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const made = film();
+    let landed = false;
+    void Promise.resolve(window.__player!.seek(6)).then(() => (landed = true));
+    for (const { video } of made.next) change(video);
+    await tick();
+    return { ...made, landed: () => landed };
+  }
+  async function tick() {
+    await Promise.resolve();
+    const frames = vi.mocked(window.requestAnimationFrame).mock.calls.splice(0);
+    for (const [frame] of frames) frame(0);
+  }
+
+  it("moved: the jump seeks to its new place and lands there", async () => {
+    const { main, next, landed } = await changed((video) => (video.dataset.start = "4"));
+    for (const { video } of next) expect(video.currentTime).toBeCloseTo(2, 3);
+    expect(main.time?.()).toBe(0);
+    for (const video of next) video.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([landed(), main.time?.()]).toEqual([true, 6]);
+  });
+
+  it("trimmed away from under the needle: the jump lands without it", async () => {
+    const { main, landed } = await changed((video) => (video.dataset.duration = "0.5"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([landed(), main.time?.()]).toEqual([true, 6]);
+  });
+
+  it("moved while iPhone still seeks it: the jump lands at its new place once that seek is done", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile Safari/604.1",
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { main, next } = film();
+    for (const video of next) video.presentAt(0);
+    let landed = false;
+    void Promise.resolve(window.__player!.seek(6)).then(() => (landed = true));
+    expect(next.map(({ video }) => video.seeking)).toEqual([true, true]);
+    for (const { video } of next) video.dataset.start = "4";
+    await tick();
+    for (const video of next) video.land();
+    for (const { video } of next) expect(video.currentTime).toBeCloseTo(2, 3);
+    for (const video of next) video.land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([landed, main.time?.()]).toEqual([true, 6]);
+  });
+
+  it("moved away and back over and over: the jump waits no longer than one that nobody disturbs", async () => {
+    const { next, landed } = await changed(() => {});
+    for (let i = 0; i < 32; i++) {
+      next[0]!.video.dataset.start = i % 2 ? "5" : "7";
+      await tick();
+      await vi.advanceTimersByTimeAsync(160);
+    }
+    expect(landed()).toBe(true);
+  });
+
+  it("another attribute changed: no second seek", async () => {
+    const { next } = await changed((video) => (video.dataset.volume = "0.5"));
+    expect(next.map(({ seeks }) => seeks.length)).toEqual([1, 1]);
+  });
+});
+
 it("holds a paused keepPlaying seek and normal seeks after a non-export renderSeek", async () => {
   const { main, old, next } = film();
   window.__player!.renderSeek(0.2);
@@ -503,7 +571,34 @@ it("keeps the complete picture and buffers beyond the handoff cap until native f
   for (const video of old) video.land();
   await vi.advanceTimersByTimeAsync(0);
   expect(window.__player!.isPlaying()).toBe(true);
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
+});
+
+it("keeps a picture under each video that Play uncovers until the browser has drawn it", async () => {
+  const { old, next } = film();
+  const { pending } = frameProvider([...old, ...next]);
+  const landed = window.__player!.seek(1);
+  pending.shift()!();
+  await landed;
+  const steps: FrameRequestCallback[] = [];
+  vi.mocked(window.requestAnimationFrame).mockImplementation((step) => steps.push(step));
+  const drawn: Array<() => void> = [];
+  for (const { video } of old) {
+    video.requestVideoFrameCallback = vi.fn((callback) =>
+      drawn.push(() => callback(0, {} as VideoFrameCallbackMetadata)),
+    );
+    video.cancelVideoFrameCallback = vi.fn();
+  }
+  window.__player!.play();
+  for (const video of old) video.land();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const under = () => old.map(({ video }) => video.previousElementSibling?.tagName === "CANVAS");
+  expect(window.__player!.isPlaying()).toBe(true);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
+  expect(under()).toEqual([true, true]);
+  for (const callback of drawn) callback();
+  for (const step of steps.splice(0)) step(0);
+  expect(under()).toEqual([false, false]);
 });
 
 it("settles a stalled paused fallback while retaining the last complete picture", async () => {
@@ -565,7 +660,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(4900);
     expect(window.__player!.isPlaying()).toBe(true);
     expect(main.time?.()).toBeGreaterThanOrEqual(3);
-    expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(1);
+    expect(document.querySelectorAll(COVERED)).toHaveLength(1);
     const held = document.querySelector("[data-hf-preview-video-canvas]")!;
     expect([held.getAttribute("width"), held.getAttribute("height")]).toEqual(["64", "36"]);
   },
@@ -618,7 +713,7 @@ it("reveals a delayed playing frame without chasing the moving clock with more s
     stalled.presentAt(3 + (i + 1) / 30);
   }
   expect(stalled.seeks).toHaveLength(seeks);
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
   expect(window.__player!.isPlaying()).toBe(true);
 });
 
@@ -660,7 +755,7 @@ it.each([1500, 2500].flatMap((lateMs) => [25, 40, 100, 600].map((seekMs) => ({ l
     expect(window.__player!.getTime() - target).toBeCloseTo(seekMs / 1000, 2);
     stalled.land();
     stalled.presentAt(target + 1 / 30);
-    expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+    expect(document.querySelectorAll(COVERED)).toHaveLength(0);
     expect(stalled.seeks).toHaveLength(seeks + 1);
     expect(Math.abs(stalled.video.currentTime - window.__player!.getTime())).toBeLessThan(
       Math.max(0.1, seekMs / 1000),
@@ -694,7 +789,7 @@ it("keeps a paused recovery covered until its static target seek lands", async (
   expect(stalled.video.previousElementSibling).toBe(picture);
   expect(stalled.video.currentTime).toBeCloseTo(3.5, 2);
   stalled.land();
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
 });
 
 it("publishes a late native recovery after a paused fallback wait has settled", async () => {
@@ -759,7 +854,7 @@ it("resumes a pending Play after its frame provider is replaced", async () => {
   for (const video of old) video.land();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(window.__player!.isPlaying()).toBe(true);
-  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+  expect(document.querySelectorAll(COVERED)).toHaveLength(0);
 });
 
 it("cancels the hard Play deadline when Pause restores provider ownership", async () => {
@@ -988,6 +1083,19 @@ it("refines the paused frame once after input settles, then warms native playbac
   expect(window.__player!.isPlaying()).toBe(false);
 });
 
+it("asks its frame provider and the video for the same last picture at the end of the film", async () => {
+  const { old, next } = film();
+  const { provider, pending } = frameProvider([...old, ...next]);
+  const landed = window.__player!.seek(10, { settled: true });
+  const asked = vi.mocked(provider.decode).mock.calls[0]![0].map(({ time }) => time);
+  pending.shift()!();
+  await landed;
+  const lastFrame = 5 - 1 / 30;
+  expect(asked).toEqual([expect.closeTo(lastFrame, 9), expect.closeTo(lastFrame, 9)]);
+  await vi.waitFor(() => expect(next.every(({ seeks }) => seeks.length > 0)).toBe(true));
+  for (const { seeks } of next) expect(seeks.at(-1)).toBeCloseTo(lastFrame, 4);
+});
+
 it("decodes frame-step seeks at settled quality immediately without a second refinement", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { old, next } = film();
@@ -1110,11 +1218,60 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   for (const clip of next) {
     clip.presentAt(0);
     clip.video.dispatchEvent(new Event("loadeddata"));
-    expect(clip.seeks.at(-1)).toBeCloseTo(5);
+    expect(clip.seeks.at(-1)).toBeCloseTo(5 - 1 / 30, 4);
     clip.land();
   }
   await seek;
   expect(window.__player!.getTime()).toBe(10);
+});
+
+it("wakes an idle iOS video for a paused seek also when the page calls it ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, metadataAt } of next) {
+    metadataAt(0);
+    Object.defineProperty(video, "networkState", { value: 1 });
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+  }
+  void window.__player!.seek(10);
+  for (const { video, seeks } of next) {
+    expect(seeks).toEqual([]);
+    expect(video.load).toHaveBeenCalledTimes(1);
+  }
+});
+
+it("holds a paused jump on iOS for clips still loading, also when the page calls them ready", async () => {
+  const { next } = safariPlayerFilm(true);
+  for (const { video, reload } of next) {
+    reload();
+    Object.assign(video, { browserReadyState: 0 });
+    Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  }
+  let landed = false;
+  void window.__player!.seek(10).then(() => (landed = true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(landed).toBe(false);
+  for (const { video, seeks } of next) {
+    Object.assign(video, { browserReadyState: 1 });
+    Object.defineProperty(video, "videoWidth", { value: 640, configurable: true });
+    Object.defineProperty(video, "networkState", { value: 1, configurable: true });
+    video.dispatchEvent(new Event("loadedmetadata"));
+    expect(video.load).toHaveBeenCalledTimes(1);
+    expect(seeks).toEqual([]);
+  }
+});
+
+it("lands a paused jump when the browser has the picture, though the page calls the video not ready", async () => {
+  const { next } = film();
+  let landed = false;
+  void window.__player!.seek(10).then(() => (landed = true));
+  for (const clip of next) {
+    clip.land();
+    Object.assign(clip.video, { browserReadyState: 4 });
+    Object.defineProperty(clip.video, "readyState", { value: 1, configurable: true });
+  }
+  await vi.waitFor(() => expect(landed).toBe(true), { timeout: 500 });
 });
 
 it("stops waking idle iOS videos when a load handler switches clips", async () => {
@@ -1957,6 +2114,13 @@ describe("in WebKit, which reports a seek before it paints, a cut on iOS", () =>
     expect(pictureOf(old)).toBe(true);
     next.presentAt(0);
     next.video.dispatchEvent(new Event("loadeddata"));
+    expect(
+      next.seeks.at(-1),
+      "one seek, so Safari never shows its first picture again",
+    ).toBeLessThan(0.001);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pictureOf(old), "the seek has not landed").toBe(true);
+    next.land();
     await vi.advanceTimersByTimeAsync(249);
     expect(pictureOf(old)).toBe(true);
     await vi.advanceTimersByTimeAsync(1);

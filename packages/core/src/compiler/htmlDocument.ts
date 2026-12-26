@@ -64,56 +64,6 @@ export function parseHTMLContent(html: string): Document {
   return parseHTML(`<!DOCTYPE html><html><head></head><body>${html}</body></html>`).document;
 }
 
-const HEAD_CONTENT = new Set([
-  "base",
-  "link",
-  "meta",
-  "noscript",
-  "script",
-  "style",
-  "template",
-  "title",
-]);
-const TEXT_NODE = 3;
-const COMMENT_NODE = 8;
-const DOCUMENT_TYPE_NODE = 10;
-
-const isBlankText = (node: ChildNode): boolean =>
-  node.nodeType === TEXT_NODE && /^[\t\n\f\r ]*$/.test(node.textContent ?? "");
-
-const goesInHead = (node: ChildNode): boolean =>
-  node.nodeType === COMMENT_NODE ||
-  isBlankText(node) ||
-  HEAD_CONTENT.has((node as Element).localName?.toLowerCase());
-
-export function addMissingDocumentTags(document: Document): void {
-  let root = document.documentElement;
-  if (root?.localName !== "html") {
-    const loose = [...document.childNodes].filter((node) => node.nodeType !== DOCUMENT_TYPE_NODE);
-    root = document.createElement("html");
-    root.append(...loose);
-    document.appendChild(root);
-  }
-  const headsABrowserIgnores = [...root.children].filter((el) => el.localName === "head").slice(1);
-  for (const ignored of headsABrowserIgnores) ignored.replaceWith(...ignored.childNodes);
-  const authored = (name: string) => [...root.children].find((el) => el.localName === name);
-  const authoredHead = authored("head");
-  const authoredBody = authored("body");
-  if (authoredHead && authoredBody) return;
-
-  const head = authoredHead ?? document.createElement("head");
-  const body = authoredBody ?? document.createElement("body");
-  const loose = [...root.childNodes].filter((node) => node !== head);
-  if (!authoredBody) loose.unshift(...head.childNodes);
-  const bodyAt = loose.indexOf(body);
-  const firstContent = loose.findIndex((node) => node === body || !goesInHead(node));
-  const contentAt = firstContent === -1 ? loose.length : firstContent;
-  head.append(...loose.slice(0, contentAt));
-  body.prepend(...loose.slice(contentAt, bodyAt === -1 ? undefined : bodyAt));
-  if (bodyAt !== -1) body.append(...loose.slice(bodyAt + 1));
-  root.append(head, body);
-}
-
 function lastIndexOfLower(text: string, token: string): number {
   for (
     let at = text.lastIndexOf(token.charAt(0));

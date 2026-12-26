@@ -251,6 +251,7 @@ export {
 export const EDITING_PROTOCOL_VERSION = 1 as const;
 export const DRAFT_CHROME = "draft-chrome";
 export const OFF_SCREEN_COPIES = "off-screen-copies";
+export const DUE_COPIES = "due-copies";
 /** Parent to frame, on the window: the ask every released editor sends; the runtime answers with a fresh port. */
 export const EDITING_CONNECT = "editing-connect";
 /** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
@@ -391,7 +392,7 @@ export interface EditingRequests {
   };
   "runtime-snapshot": { params: NoParams; result: EditingRuntimeSnapshot };
   /** `waited` is false when the runtime has no seek-completion hook. */
-  "wait-for-seek": { params: { offScreenCopies?: false }; result: { waited: boolean } };
+  "wait-for-seek": { params: { offScreenCopies?: false | "due" }; result: { waited: boolean } };
   /** Where a looping playback wraps to; null stops looping from a custom start. */
   "set-loop-start": { params: { seconds: number | null }; result: { applied: boolean } };
   /** The element `selector` first matches, or `handle` names. `styles` is null for none; empty values are left out. */
@@ -784,8 +785,10 @@ const PARAM_PARSERS: {
   hello: noParams,
   "runtime-snapshot": noParams,
   "wait-for-seek": (params) =>
-    isPlainRecord(params) && params.offScreenCopies === false && Object.keys(params).length === 1
-      ? { offScreenCopies: false }
+    isPlainRecord(params) &&
+    (params.offScreenCopies === false || params.offScreenCopies === "due") &&
+    Object.keys(params).length === 1
+      ? { offScreenCopies: params.offScreenCopies }
       : noParams(params),
   "set-loop-start": (params) => {
     if (!isPlainRecord(params) || Object.keys(params).join() !== "seconds") return null;
