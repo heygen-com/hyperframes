@@ -251,8 +251,8 @@ const ENDS =
   /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template|svg|foreignobject)(?=[ \t\n\f\r/>])/gi;
 
 /** @typedef {{ tag: string, place: Place }} List */
-/** A page, a template or an SVG: a list's closing tag closes nothing outside its own. `count`: its open lists by tag;
- * `ends`: the closing tags that end it or a scope around it.
+
+/** A page, a template or an SVG. `count`: its open lists by tag; `ends`: the closing tags that end it or one around it.
  * @typedef {{ tag: string, html: boolean, inTemplate: boolean, lists: List[], count: Map<string, number>,
  *   ends: Set<string>, outer?: Scope }} Scope */
 
