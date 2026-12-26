@@ -104,14 +104,23 @@ function holdSeekBarrierUntilVideoLands(el: HTMLMediaElement, target: number): v
       const frames = () =>
         (el as HTMLVideoElement).getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
       let previous = frames();
+      const timedOut = () => {
+        done();
+        if (el.seeking || browserReadyState(el) < el.HAVE_CURRENT_DATA) {
+          const name = el.id ? " #" + el.id : "";
+          console.warn(
+            `[hyperframes] video_frame_unread: Missing frame for video${name} at ${target} s.`,
+          );
+        }
+      };
       const checkProgress = () => {
         const current = frames();
-        if (!el.seeking || current <= previous) return done();
+        if (!el.seeking || current <= previous) return timedOut();
         previous = current;
         idle = wallSetTimeout(checkProgress, HOLD_CAP_MS);
       };
       const unsubscribe = onSeekDrop(done);
-      const limit = wallSetTimeout(done, VIDEO_SEEK_LIMIT_MS);
+      const limit = wallSetTimeout(timedOut, VIDEO_SEEK_LIMIT_MS);
       let idle = wallSetTimeout(checkProgress, HOLD_CAP_MS);
       for (const type of HOLD_END_EVENTS) el.addEventListener(type, done, true);
       heldVideo.set(el, { target, release: done });

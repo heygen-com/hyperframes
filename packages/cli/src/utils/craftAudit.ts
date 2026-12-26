@@ -118,7 +118,8 @@ export async function detectFirstFrameEmpty(
   const first = frames[0];
   if (!first || first.time > 1e-3) return [];
   if (first.painted && !first.coveredBy) return [];
-  if (stageLook && (await stageLook(0)) === "content") return [];
+  const look = await stageLook?.(0);
+  if (look === "content" || look === "unavailable") return [];
   if (first.coveredBy) {
     return [
       filmFinding(

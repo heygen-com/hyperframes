@@ -686,6 +686,11 @@ describe("text_below_floor", () => {
 describe("first_frame_empty", () => {
   const sees = (look: "stage" | "plain" | "content") => vi.fn(async () => look);
 
+  it("does not judge a missing video frame as an empty stage", async () => {
+    const first = frameAt(0, [], { painted: false });
+    expect(await detectFirstFrameEmpty([first], async () => "unavailable")).toEqual([]);
+  });
+
   it("warns when frame 0 paints nothing but the background", async () => {
     const findings = await detectFirstFrameEmpty([
       frameAt(0, [], { painted: false }),

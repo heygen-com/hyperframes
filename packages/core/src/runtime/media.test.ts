@@ -899,6 +899,9 @@ describe("syncRuntimeMedia", () => {
         vi.useFakeTimers();
         try {
           const clip = createMockClip({ start: 0, end: 10 });
+          const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+          onTestFinished(() => warn.mockRestore());
+          clip.el.id = "speaker";
           let totalVideoFrames = 150;
           Object.defineProperties(clip.el, {
             seeking: { value: true, configurable: true },
@@ -931,6 +934,11 @@ describe("syncRuntimeMedia", () => {
               await vi.advanceTimersByTimeAsync(1);
             }
           }
+          if (end === "seeked") expect(warn).not.toHaveBeenCalled();
+          else
+            expect(warn).toHaveBeenCalledWith(
+              "[hyperframes] video_frame_unread: Missing frame for video #speaker at 6.1 s.",
+            );
           expect(settled).toBe(true);
         } finally {
           vi.useRealTimers();
