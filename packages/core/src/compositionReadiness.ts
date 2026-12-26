@@ -332,8 +332,9 @@ export function computeReadinessInput(doc: Document, signal: AbortSignal): Promi
       return;
     }
     signal.addEventListener("abort", finish, { once: true });
+    const isGone = watchesPage(doc);
     const poll = () => {
-      if (win.__renderReady) {
+      if (isGone() || win.__renderReady) {
         finish();
         return;
       }
@@ -452,21 +453,21 @@ export function settleCompositionReadiness(
     timeoutId = setTimeout(() => resolve("timed-out"), timeoutMs);
   });
   const isGone = watchesPage(doc);
-  let goneId: ReturnType<typeof setInterval>;
-  const gone = new Promise<"gone">((resolve) => {
-    goneId = setInterval(() => isGone() && resolve("gone"), RENDER_READY_POLL_MS);
-  });
+  const goneId = setInterval(() => {
+    if (!isGone()) return;
+    clearInterval(goneId);
+    controller.abort();
+  }, RENDER_READY_POLL_MS);
   // A timeout win leaves the losing inputs' promises pending forever unless
   // told to stop: this abort is what lets computeReadinessInput clear its
   // poll timer and paintAndIdleReadinessInput cancel its rAF chain instead
   // of running for the life of the page.
-  const done = Promise.all(pending).then(() => "done" as const);
-  Promise.race([done, timeout, gone]).then((result) => {
+  // A closed page never reads as ready: its caller hears of it at the timeout, as of any page that never got there.
+  const done = Promise.all(pending).then(() => (isGone() ? timeout : ("done" as const)));
+  Promise.race([done, timeout]).then((result) => {
     clearTimeout(timeoutId);
     clearInterval(goneId);
     controller.abort();
-    // A preview that reloads must not have Play enabled by the page it replaces.
-    if (result === "gone" || isGone()) return;
     onSettled({ timedOut: result === "timed-out" });
   });
 }

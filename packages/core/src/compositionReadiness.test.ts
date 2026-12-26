@@ -1073,30 +1073,40 @@ describe("settleCompositionReadiness", () => {
   it.each([
     ["a clip loads", false],
     ["its script still computes", true],
-  ])("ends without a word once the page is gone while %s", async (_, computes) => {
-    vi.useFakeTimers();
-    const doc = docWith(
-      computes ? "" : '<video src="a.mp4" data-start="0" data-duration="5"></video>',
-    );
-    const page = Object.assign(Object.create(window), { __hf: {}, __renderReady: !computes });
-    let view: Window | null = page;
-    Object.defineProperty(doc, "defaultView", { get: () => view });
-    const settled = vi.fn();
-    settleCompositionReadiness(doc, settled, {
-      inputs: [mediaReadinessInput, computeReadinessInput],
-    });
-    await vi.advanceTimersByTimeAsync(500);
-    expect(vi.getTimerCount()).toBeGreaterThan(0);
+  ])(
+    "stops looking once the page is gone while %s, and says so at the timeout",
+    async (_, computes) => {
+      vi.useFakeTimers();
+      const doc = docWith(
+        computes ? "" : '<video src="a.mp4" data-start="0" data-duration="5"></video>',
+      );
+      const asked = vi.fn(() => !computes);
+      const page = Object.assign(Object.create(window), { __hf: {} });
+      Object.defineProperty(page, "__renderReady", { get: asked });
+      let view: Window | null = page;
+      Object.defineProperty(doc, "defaultView", { get: () => view });
+      const settled = vi.fn();
+      settleCompositionReadiness(doc, settled, {
+        inputs: [mediaReadinessInput, computeReadinessInput],
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
 
-    // A document has no window once its iframe is closed or shows another page.
-    view = null;
-    const looks = vi.spyOn(doc, "querySelectorAll");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(vi.getTimerCount()).toBe(0);
-    expect(settled).not.toHaveBeenCalled();
-    expect(looks).not.toHaveBeenCalled();
-    vi.useRealTimers();
-  });
+      // A document has no window once its iframe is closed or shows another page.
+      view = null;
+      const looks = vi.spyOn(doc, "querySelectorAll");
+      asked.mockClear();
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ timedOut: true });
+      expect(vi.getTimerCount()).toBe(0);
+      expect(looks).not.toHaveBeenCalled();
+      expect(asked).not.toHaveBeenCalled();
+      vi.useRealTimers();
+    },
+  );
 
   it("leaves the frames of the page that replaces it alone", async () => {
     vi.useFakeTimers();
@@ -1111,7 +1121,7 @@ describe("settleCompositionReadiness", () => {
     settleCompositionReadiness(doc, vi.fn(), { inputs: [paintAndIdleReadinessInput] });
     view = null;
     await vi.advanceTimersByTimeAsync(100);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
     expect(cancelled).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
