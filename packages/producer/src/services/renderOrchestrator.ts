@@ -1499,6 +1499,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   createBeforeCaptureHook: () => BeforeCaptureHook | null;
   abortSignal?: AbortSignal;
   onProgress?: (progress: ParallelProgress) => void;
+  onFrameMoveActivity?: () => void;
   /** Once every frame is drawn: how many of them are in `framesDir`. */
   onFramesMoved?: (done: number, total: number) => void;
   /** Workers take frames round-robin so an in-order consumer (the overlapped encoder) is never starved. */
@@ -1640,6 +1641,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           const allDrawn = inPlace + recorded.size >= options.totalFrames;
           const countMoved = () => {
             inPlace = Math.min(inPlace + 1, options.totalFrames);
+            options.onFrameMoveActivity?.();
             if (allDrawn) options.onFramesMoved?.(inPlace, options.totalFrames);
           };
           await Promise.all(moves.map(async (move) => (await move) && countMoved()));

@@ -80,6 +80,7 @@ import {
   addAnimationWithKeyframesToScript,
   updateAnimationInScript,
   removeAnimationFromScript,
+  editAnimationsInScript,
   removePropertyFromAnimation,
   addKeyframeToScript,
   removeKeyframeFromScript,
@@ -96,6 +97,7 @@ import {
   removeArcPathFromScript,
   unrollDynamicAnimations,
   unrollTarget,
+  isStandaloneTweenCall,
   clipQueryRoot,
   retimeClipTweensInScript,
   tweensLeftBehind,
@@ -844,9 +846,7 @@ function handleRemoveElement(
     result.inverse.push(patchAdd(path, { html, parentId, siblingIndex }));
 
     if (edit) {
-      for (const subtreeId of subtreeIds) {
-        edit.after = cascadeRemoveAnimations(edit.after, subtreeId);
-      }
+      edit.after = cascadeRemoveAnimations(edit.after, subtreeIds);
     }
   }
 
@@ -1270,15 +1270,11 @@ function handleRemoveVariableDeclaration(parsed: ParsedDocument, id: string): Mu
 
 // ─── GSAP selector helpers ───────────────────────────────────────────────────
 
-function selectorMatchesId(selector: string, id: HfId): boolean {
-  return (
-    selector === `[data-hf-id="${id}"]` ||
-    selector === `[data-hf-id='${id}']` ||
-    selector === `#${id}`
-  );
+function selectorsForId(id: HfId): string[] {
+  return [`[data-hf-id="${id}"]`, `[data-hf-id='${id}']`, `#${id}`];
 }
 
-// v1 limitation: selectorMatchesId uses bare-id matching across the whole script, so a
+// v1 limitation: selectorsForId uses bare-id matching across the whole script, so a
 // selector targeting "hf-leaf" will cascade-remove animations for both "hf-parent/hf-leaf"
 // and any other element whose scoped or bare id matches "hf-leaf". Acceptable for typical
 // single-comp use; sub-composition authors with leaf-id collisions should use
@@ -1296,19 +1292,17 @@ function collectSubtreeHfIds(el: Element): string[] {
   return ids;
 }
 
-function cascadeRemoveAnimations(script: string, id: HfId): string {
-  // Re-parse after each removal: animation ids are positional, so removing one
-  // tween renumbers the survivors — ids from a single up-front parse go stale and
-  // no-op, orphaning later tweens on the removed element. Same fix as
-  // stripGsapForId in htmlParser.ts (R3 #3); this is its SDK-side twin.
+function cascadeRemoveAnimations(script: string, ids: HfId[]): string {
+  const selectors = new Set(ids.flatMap(selectorsForId));
   let current = script;
   for (;;) {
-    const parsedGsap = parseGsapScriptAcornForWrite(current);
-    if (!parsedGsap) return current;
-    const match = parsedGsap.located.find((l) => selectorMatchesId(l.animation.targetSelector, id));
-    if (!match) return current;
-    const next = removeAnimationFromScript(current, match.id);
-    if (next === current) return current; // guard against a non-removing match
+    const located = parseGsapScriptAcornForWrite(current)?.located ?? [];
+    const remove = located
+      .filter(({ animation }) => selectors.has(animation.targetSelector))
+      .map(({ id }) => id);
+    const next = editAnimationsInScript(current, { remove });
+    // Two tweens can share an id, and an id names only the first: look again until nothing goes.
+    if (next === current) return current;
     current = next;
   }
 }
@@ -1461,7 +1455,7 @@ function scriptEdits(parsed: ParsedDocument) {
 // ─── Phase 3b handlers ───────────────────────────────────────────────────────
 
 // Build the GSAP target selector for an add op. The SDK's whole element↔tween
-// attribution is data-hf-id based (selectorMatchesId, cascadeRemoveAnimations,
+// attribution is data-hf-id based (selectorsForId, cascadeRemoveAnimations,
 // buildAnimationIdMap), so ALWAYS emit the canonical [data-hf-id="…"] form.
 //
 // Resolve the target first: a normal element resolves to itself (hf-id ==
@@ -1838,6 +1832,15 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
+function unrollVerdict(call: Parameters<typeof isStandaloneTweenCall>[0], animationId: string) {
+  if (isStandaloneTweenCall(call)) return null;
+  return canErr(
+    "E_TARGET_CHAINED",
+    `Animation "${animationId}" shares its statement with other code, such as a tween chained to it; unrolling it would delete that code.`,
+    "Split the chain into separate statements in the script, then unroll.",
+  );
+}
+
 function gsapAnimationMissing(
   parsed: ParsedDocument,
   animationId: string,
@@ -1846,7 +1849,8 @@ function gsapAnimationMissing(
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
   const written = parseGsapScriptAcornForWrite(slot.text);
-  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const unrolled = forUnroll && written ? unrollTarget(written, animationId) : undefined;
+  if (unrolled) return unrollVerdict(unrolled.call, animationId);
   const located = written?.located ?? [];
   if (
     located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))
