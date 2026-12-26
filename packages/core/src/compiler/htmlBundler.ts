@@ -102,6 +102,7 @@ import {
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
+  readAuthoredCompositionId,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
@@ -569,9 +570,7 @@ export type BundledHostCompositionIdentity = {
 
 function getBundledHostCompositionIdentity(host: Element): BundledHostCompositionIdentity {
   const currentCompositionId = (host.getAttribute("data-composition-id") || "").trim() || null;
-  const authoredCompositionId =
-    (host.getAttribute("data-hf-original-composition-id") || currentCompositionId || "").trim() ||
-    null;
+  const authoredCompositionId = readAuthoredCompositionId((name) => host.getAttribute(name));
   return {
     authoredCompositionId,
     runtimeCompositionId: currentCompositionId,

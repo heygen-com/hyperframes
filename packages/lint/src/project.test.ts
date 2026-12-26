@@ -245,6 +245,26 @@ describe("missing_or_empty_sub_composition", () => {
 </body></html>`;
   }
 
+  it.each([
+    'data-composition-id="credits"',
+    'data-composition-id=" credits "',
+    'data-composition-id="credits__hf1" data-hf-original-composition-id="credits"',
+  ])("checks a second host using an empty template in the same file: %s", async (attrs) => {
+    const src = "compositions/scenes.html";
+    const html = htmlWithSubComp(src).replace(
+      "</div>",
+      `</div><div data-composition-src="${src}" ${attrs}></div>`,
+    );
+    const project = makeProject(html, {
+      "scenes.html":
+        '<template id="scene-title-template"><div data-composition-id="scene-title">Intro</div></template><template id="credits-template"></template>',
+    });
+    const { results } = await lintProject(project);
+    expect(
+      results[0]!.result.findings.some((f) => f.code === "missing_or_empty_sub_composition"),
+    ).toBe(true);
+  });
+
   function validSubCompHtml(): string {
     return `<!doctype html><html><body>
   <div data-composition-id="scene-title" data-width="1920" data-height="1080">

@@ -1176,6 +1176,27 @@ describe("detectRenderModeHints", () => {
 </body></html>`;
   }
 
+  it.each(["credits", " credits "])(
+    "rejects empty credits after a valid intro in the same file: %s",
+    async (id) => {
+      const src = "compositions/scenes.html";
+      const projectDir = makeSubCompProject(
+        "hf-shared-scenes-",
+        [
+          { id: "intro", src },
+          { id, src },
+        ],
+        {
+          "scenes.html":
+            '<template id="intro-template"><div data-composition-id="intro">Intro</div></template><template id="credits-template"></template>',
+        },
+      );
+      await expect(
+        compileForRender(projectDir, join(projectDir, "index.html"), projectDir),
+      ).rejects.toThrow(/scenes\.html/);
+    },
+  );
+
   it("compileForRender aborts with EmptyCompositionError when a sub-composition file is empty", async () => {
     // The shared inliner (inlineSubCompositions.ts, packages/core) stays
     // tolerant of empty/unparsable sub-compositions — it skips the scene and

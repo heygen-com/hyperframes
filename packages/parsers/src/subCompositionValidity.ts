@@ -37,6 +37,7 @@
  */
 
 import {
+  readAuthoredCompositionId,
   collectExternalCompositionReferences,
   isHtmlTemplate,
   queryIncludingTemplates,
@@ -48,6 +49,7 @@ import {
 } from "./compositionGraph.js";
 
 export {
+  readAuthoredCompositionId,
   collectExternalCompositionReferences,
   isHtmlTemplate,
   queryIncludingTemplates,
@@ -380,24 +382,45 @@ export function checkSubCompositionUsability(
   html: string | null | undefined,
   parseHtml: (html: string) => ParsableDocumentLike,
 ): SubCompositionValidity {
+  return createSubCompositionCheck(html, parseHtml)();
+}
+
+export function createSubCompositionCheck(
+  html: string | null | undefined,
+  parseHtml: (html: string) => ParsableDocumentLike,
+): (hostId?: string | null) => SubCompositionValidity {
   if (html == null || !html.trim()) {
-    return {
+    return () => ({
       ok: false,
       reason: "empty",
       detail: "the file is empty (0 bytes or whitespace-only)",
-    };
+    });
   }
 
   const compDoc = parseHtml(html);
   if (!compDoc.documentElement) {
-    return {
+    return () => ({
       ok: false,
       reason: "unparsable",
       detail: "the file's contents could not be parsed as HTML",
-    };
+    });
   }
 
-  const { contentHtml } = resolveSubCompositionContent(html, compDoc);
+  const results = new Map<string, SubCompositionValidity>();
+  return (hostId) => {
+    const { contentHtml } = resolveSubCompositionContent(html, compDoc, hostId);
+    const cached = results.get(contentHtml);
+    if (cached) return cached;
+    const result = checkContent(contentHtml, parseHtml);
+    results.set(contentHtml, result);
+    return result;
+  };
+}
+
+function checkContent(
+  contentHtml: string,
+  parseHtml: (html: string) => ParsableDocumentLike,
+): SubCompositionValidity {
   if (!contentHtml.trim()) {
     return {
       ok: false,

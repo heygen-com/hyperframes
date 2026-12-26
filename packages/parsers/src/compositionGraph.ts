@@ -1,3 +1,9 @@
+export function readAuthoredCompositionId(read: (name: string) => string | null): string | null {
+  return (
+    (read("data-hf-original-composition-id") || read("data-composition-id") || "").trim() || null
+  );
+}
+
 export interface SceneTemplateLike {
   localName: string;
 }
