@@ -69,10 +69,11 @@ export function stillStandsIn(el: Element): boolean {
 }
 
 const choosingItsSource = new WeakSet<Element>();
-/** Given an address, a browser reads as "no source" until it has looked at it: that is not a failed clip yet. */
-export const isChoosingItsSource = (el: Element): boolean => choosingItsSource.has(el);
+/** Held, or just given its address: the browser reads as "no source", yet that is not a failed clip. */
+export const isChoosingItsSource = (el: Element): boolean =>
+  isHeldUntilDue(el) || (choosingItsSource.has(el) && el.hasAttribute("src"));
+const hasChosen = ({ target }: Event) => choosingItsSource.delete(target as Element);
 export function noteNewAddress(el: Element): void {
   choosingItsSource.add(el);
-  const chosen = () => choosingItsSource.delete(el);
-  el.addEventListener("loadstart", chosen, { once: true });
+  el.addEventListener("loadstart", hasChosen, { once: true });
 }

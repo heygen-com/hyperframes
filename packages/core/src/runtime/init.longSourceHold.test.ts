@@ -62,24 +62,28 @@ describe("later clips of a long file in the player on WebKit", () => {
     expect(unproxiedSrc(clip("v2"))).toBe(file);
   });
 
-  it("stay out of sight after a jump until they have a picture", () => {
+  const has = (id: string, state: Record<string, unknown>) => {
+    for (const [name, value] of Object.entries(state))
+      Object.defineProperty(clip(id), name, { value, writable: true, configurable: true });
+  };
+  const PICTURE = { networkState: 2, readyState: 4, videoWidth: 1920, seeking: false };
+
+  it.each([
+    ["they have a picture", { ...PICTURE, currentTime: 71 }, "loadeddata"],
+    ["their file turns out to be missing", {}, "error"],
+  ])("stay out of sight after a jump until %s", (_, state, says) => {
+    has("v0", { ...PICTURE, currentTime: 31 });
     window.__player?.seek(1);
-    const v2 = clip("v2");
+    expect(clip("v0").style.visibility).toBe("visible");
     // Between a new address and its loadstart a browser says there is no source.
-    Object.defineProperty(v2, "networkState", { value: 3, configurable: true });
+    has("v2", { networkState: 3 });
     window.__player?.seek(41);
     expect(src("v2")).toBe(`${file}#t=70`);
-    expect(v2.style.visibility).toBe("hidden");
-    v2.dispatchEvent(new Event("loadstart"));
-    Object.defineProperties(v2, {
-      networkState: { value: 2 },
-      readyState: { value: 4 },
-      videoWidth: { value: 1920 },
-      seeking: { value: false },
-      currentTime: { value: 71, writable: true },
-    });
-    v2.dispatchEvent(new Event("loadeddata"));
-    expect(v2.style.visibility).toBe("visible");
+    expect(clip("v2").style.visibility).toBe("hidden");
+    has("v2", state);
+    clip("v2").dispatchEvent(new Event("loadstart"));
+    clip("v2").dispatchEvent(new Event(says));
+    expect(clip("v2").style.visibility).toBe("visible");
   });
 
   it("get their src at their in-point when a paused seek lands on one", () => {
