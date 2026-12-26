@@ -234,7 +234,7 @@ function* referenceTargets(ref, visit, graph) {
     ref.value,
     bases,
     graph,
-    !missing || !ref.mount,
+    !missing || !(ref.mount || visit.framed),
     absent,
     ref.place,
   ))

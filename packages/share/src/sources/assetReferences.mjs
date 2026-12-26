@@ -246,7 +246,7 @@ function attributeReferences(tag, attrs, base, add, place) {
 }
 
 const LISTS = new Set(["video", "audio", "picture", "template"]);
-const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)\b/gi;
+const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)(?=[\s/>])/gi;
 
 /** @typedef {{ tag: string, place: Place }} List */
 
@@ -254,8 +254,8 @@ const LIST_END = /<!--[\s\S]*?(?:-->|$)|<\/(video|audio|picture|template)\b/gi;
  * @param {List[]} open @param {string} between */
 function closeLists(open, between) {
   for (const [, ended] of between.matchAll(LIST_END)) {
-    const at = open.map((list) => list.tag).lastIndexOf(ended?.toLowerCase());
-    if (at >= 0) open.length = at;
+    const tag = ended?.toLowerCase();
+    if (open.some((list) => list.tag === tag)) while (open.pop()?.tag !== tag);
   }
 }
 

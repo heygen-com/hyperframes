@@ -227,14 +227,15 @@ test("a file that is there reports its own missing files, also when only a dynam
   assert.deepEqual(deps.missing, [{ path: "gone.js", alternative: false }]);
 });
 
-test("a page in an iframe finds nothing beside the host page", async () => {
-  const files = { "d/p.html": '<img src="./a.png">', "a.png": "x" };
-  const framed = await sourceGraph({
-    ...files,
-    "index.html": page('<iframe src="d/p.html">'),
-  }).deps();
-  assert.deepEqual(framed.missing, [{ path: "d/a.png", alternative: false }]);
-});
+for (const src of ["./a.png", "a.png"])
+  test(`a page in an iframe finds nothing beside the host page: ${src}`, async () => {
+    const { missing } = await sourceGraph({
+      "index.html": page('<iframe src="d/p.html">'),
+      "d/p.html": `<img src="${src}">`,
+      "a.png": "x",
+    }).deps();
+    assert.deepEqual(missing, [{ path: "d/a.png", alternative: false }]);
+  });
 
 for (const [name, html, alternative] of [
   ["one file written three ways has none beside it", '<img srcset="./a 1x, a?x 2x, %61#y 3x">', []],
@@ -252,7 +253,7 @@ for (const [name, html, alternative] of [
   ],
   [
     "a template between two sources",
-    "<picture><source srcset=a><template><img src=c></template><source srcset=b></picture>",
+    "<picture><source srcset=a><template><template-x></template-x><img src=c></template><source srcset=b></picture>",
     ["a", "b"],
   ],
 ])
