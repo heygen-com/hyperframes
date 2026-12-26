@@ -44,19 +44,31 @@ const withoutIds = (html: string) => html.replace(/ data-hf-id="[^"]*"/g, "");
 
 /** Studio's file server, patching with the server's own patcher; null is a deleted file. */
 function fileServer() {
-  const state: { file: string | null } = { file: BODY };
+  const state: { file: string | null; asSaveArrives: () => void } = {
+    file: BODY,
+    asSaveArrives: () => {},
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       if (state.file === null) return jsonResponse({ error: "not found" }, 404);
       if (!requestUrl(input).includes("/patch-element/"))
         return jsonResponse({ content: state.file });
+      state.asSaveArrives();
       const patch = JSON.parse(String(init?.body)) as DomEditPatchBatch["patches"][0];
       const before = state.file;
       const { html, matched } = patchElementInHtml(before, patch.target, patch.operations);
       state.file = html;
       const changed = before !== html;
-      return jsonResponse({ ok: true, changed, matched, content: html, path: PATH, version: "v2" });
+      return jsonResponse({
+        ok: true,
+        changed,
+        matched,
+        before,
+        content: html,
+        path: PATH,
+        version: "v2",
+      });
     }),
   );
   return state;
@@ -188,6 +200,21 @@ describe.each([
     edit.type("Mine");
     const outside = `<h1 id="title">Theirs</h1><p id="other">theirs too</p>`;
     await edit.write(outside);
+    await edit.finish();
+    expect(withoutIds(edit.server.file!)).toBe(outside.replace("Theirs", "Mine"));
+    expect(edit.messages()).toEqual([TEXT_CHANGED_OUTSIDE]);
+    expect(edit.history).toHaveLength(1);
+    expect(edit.history[0]!.files[PATH]).toEqual({ before: outside, after: edit.server.file });
+  });
+
+  it("says so and one Undo restores the outside file when that file lands only as the save reaches the server", async () => {
+    const edit = await openEdit(sealed);
+    edit.type("Mine");
+    const outside = `<h1 id="title">Theirs</h1><p id="other">theirs too</p>`;
+    edit.server.asSaveArrives = () => {
+      edit.server.file = outside;
+      onFileChange({ path: PATH });
+    };
     await edit.finish();
     expect(withoutIds(edit.server.file!)).toBe(outside.replace("Theirs", "Mine"));
     expect(edit.messages()).toEqual([TEXT_CHANGED_OUTSIDE]);

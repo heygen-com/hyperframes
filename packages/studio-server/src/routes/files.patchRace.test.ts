@@ -122,6 +122,16 @@ describe("element edits with another writer racing them", () => {
     },
   );
 
+  it("patch-element returns the file its last try replaced, not the one its first try read", async () => {
+    const { post, path, read } = project();
+    hooks.transforming = () => {
+      hooks.transforming = undefined;
+      writeFileSync(path, saved(1));
+    };
+    const response = await post(...ROUTES["patch-element"]);
+    expect(await response.json()).toMatchObject({ before: saved(1), content: read() });
+  });
+
   it.each(Object.entries(ROUTES))(
     "%s refolds when a write lands while it takes its backup",
     async (_, [route, body]) => {
