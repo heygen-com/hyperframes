@@ -439,6 +439,7 @@ export function reportFramesMoved(
   total: number,
   onProgress: ProgressCallback | undefined,
 ): void {
+  noteCaptureActivity(job);
   reportThrottled(
     lastMoveReportAt,
     job,
@@ -533,7 +534,7 @@ export function forgetWorkerPhases(job: object): void {
 
 const captureActivityByJob = new WeakMap<object, number>();
 
-/** Counts capture work between frames (still checks, a chunk's video frames); the stall watcher reads it. */
+/** Counts completed work while the drawn frame count is unchanged, including moves after the last frame. */
 export function noteCaptureActivity(job: object): void {
   captureActivityByJob.set(job, (captureActivityByJob.get(job) ?? 0) + 1);
 }
