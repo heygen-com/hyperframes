@@ -96,6 +96,72 @@ describe("setClassStyle — update existing rule", () => {
     expect(newCss).toContain("translateX(-50px)");
   });
 
+  it("writes camelCase names as the CSS property, as setStyle does", () => {
+    const parsed = fresh();
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { fontSize: "14px", WebkitTextStroke: "1px red", "--accentColor": "red" },
+    });
+    expect(getStyleText(parsed)).toContain(
+      ".title { color: #fff; font-size: 14px; -webkit-text-stroke: 1px red; --accentColor: red; }",
+    );
+  });
+
+  it("reads a capitalized CSS name as that property", () => {
+    const parsed = fresh();
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".title",
+      styles: { COLOR: "red", "Font-Size": "14px" },
+    });
+    expect(getStyleText(parsed)).toContain(".title { color: red; font-size: 14px; }");
+  });
+
+  it("updates and removes existing capitalized CSS properties without affecting custom properties", () => {
+    const parsed = fresh(".caption { Font-Size: 32px; --Brand: red; --brand: blue; }\n");
+    applyOp(parsed, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { fontSize: "18px", "--brand": null },
+    });
+    expect(getStyleText(parsed).trim()).toBe(".caption { --Brand: red; font-size: 18px; }");
+
+    const parsedDelete = fresh(".caption { FoNt-SiZe: 32px; CoLoR: red; cOlOr: green; }\n");
+    applyOp(parsedDelete, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { "FoNt-SiZe": null, CoLoR: null },
+    });
+    expect(getStyleText(parsedDelete).trim()).toBe(".caption {}");
+
+    const parsedMixedUpdate = fresh(".caption { color: blue; }\n");
+    applyOp(parsedMixedUpdate, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { CoLoR: "red" },
+    });
+    expect(getStyleText(parsedMixedUpdate).trim()).toBe(".caption { color: red; }");
+
+    const parsedLowerMixed = fresh(".caption { cOlOr: red; }\n");
+    applyOp(parsedLowerMixed, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { cOlOr: null },
+    });
+    expect(getStyleText(parsedLowerMixed).trim()).toBe(".caption {}");
+
+    const parsedCssom = fresh(".caption { color: white; }\n");
+    applyOp(parsedCssom, {
+      type: "setClassStyle",
+      selector: ".caption",
+      styles: { webkitTextStroke: "1px red", cssFloat: "right" },
+    });
+    expect(getStyleText(parsedCssom).trim()).toBe(
+      ".caption { color: white; -webkit-text-stroke: 1px red; float: right; }",
+    );
+  });
+
   it("leaves other rules untouched", () => {
     const newCss = applyBoxOpacity1();
     expect(newCss).toContain(".title");

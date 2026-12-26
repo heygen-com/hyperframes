@@ -1,3 +1,5 @@
+import { toKebab } from "./model.js";
+
 /**
  * Hand-rolled flat-CSS rule editor.
  *
@@ -103,6 +105,34 @@ function normalizeSelector(sel: string): string {
   return sel.trim().replace(/\s+/g, " ");
 }
 
+function propertyKey(prop: string): string {
+  return prop.startsWith("--") ? prop : prop.toLowerCase();
+}
+
+function resolveDeclarationName(prop: string, decls: Record<string, string>): string {
+  if (prop.startsWith("--")) return prop;
+  const lower = prop.toLowerCase();
+  const hasExisting = Object.keys(decls).some(
+    (existing) => !existing.startsWith("--") && existing.toLowerCase() === lower,
+  );
+  return hasExisting ? lower : toKebab(prop);
+}
+
+function applyDeclarationEdits(
+  decls: Record<string, string>,
+  styles: Record<string, string | null>,
+): void {
+  for (const [rawProp, value] of Object.entries(styles)) {
+    const prop = resolveDeclarationName(rawProp, decls);
+    const target = propertyKey(prop);
+    for (const existing of Object.keys(decls)) {
+      if (propertyKey(existing) === target && existing !== prop) delete decls[existing];
+    }
+    if (value === null) delete decls[prop];
+    else decls[prop] = value;
+  }
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -126,21 +156,15 @@ export function upsertCssRule(
   if (idx !== -1) {
     const rule = rules[idx]!;
     const decls = parseDeclarations(rule.body);
-    for (const [prop, value] of Object.entries(styles)) {
-      if (value === null) {
-        delete decls[prop];
-      } else {
-        decls[prop] = value;
-      }
-    }
+    applyDeclarationEdits(decls, styles);
     const newRuleText = `${rule.selector} {${serializeDeclarations(decls)}}`;
     return css.slice(0, rule.start) + newRuleText + css.slice(rule.end);
   }
 
   // Append new rule — skip if all values are null (nothing to write).
   const newDecls: Record<string, string> = {};
-  for (const [prop, value] of Object.entries(styles)) {
-    if (value !== null) newDecls[prop] = value;
+  for (const [rawProp, value] of Object.entries(styles)) {
+    if (value !== null) newDecls[toKebab(rawProp)] = value;
   }
   if (!Object.keys(newDecls).length) return css;
 

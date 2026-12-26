@@ -731,6 +731,17 @@ describe("single-dispatch undo reverses the inverse patch list", () => {
     comp.undo();
     expect(comp.getElement("hf-title")?.inlineStyles.fontSize).toBe("64px");
   });
+
+  it("setStyle with a capitalized CSS name replaces that property, and undo restores it", async () => {
+    const comp = await openComposition(BASE_HTML);
+    const original = comp.serialize();
+    comp.setStyle("hf-title", { Color: "green", "Font-Size": "96px" });
+    expect(comp.serialize()).toBe(
+      original.replace("color: #fff; font-size: 64px", "color: green; font-size: 96px"),
+    );
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+  });
 });
 
 // ─── setSelection / getSelection / selectionchange ───────────────────────────
