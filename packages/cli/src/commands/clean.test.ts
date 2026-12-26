@@ -131,6 +131,30 @@ describe("cleanLeftovers", () => {
     expect(existsSync(debugNotes)).toBe(true);
   });
 
+  it("clears the frame cache an earlier version left in Windows' temp folder, never through a link", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const name = `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`;
+      const earlier = join(scratch, "tmp", name);
+      const linked = join(scratch, "linked");
+      const own = plant(linked, "film.partial-backup", undefined, true);
+      symlinkSync(linked, earlier, "junction");
+      await run({ global: true });
+      expect(existsSync(own)).toBe(true);
+
+      rmSync(earlier);
+      const left = plant(earlier, "hfcache-old.partial-1", undefined, true);
+      const inUse = process.env["HYPERFRAMES_EXTRACT_CACHE_DIR"];
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", earlier);
+      expect((await run({ dryRun: true, global: true })).removed).toHaveLength(1);
+      vi.stubEnv("HYPERFRAMES_EXTRACT_CACHE_DIR", inUse);
+      await run({ global: true });
+      expect(existsSync(left)).toBe(false);
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("removes the half film a killed render was copying out, and only counts it in a dry run", async () => {
     const dead = spawnSync(process.execPath, ["-e", ""]).pid;
     const staging = plant(renders, ".half.hf-transaction-Hh12Qa", dead);

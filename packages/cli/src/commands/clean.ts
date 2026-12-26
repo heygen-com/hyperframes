@@ -1,12 +1,14 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { defineCommand } from "../utils/defineCommand.js";
 import {
   EXTRACT_CACHE_MIN_AGE_MS,
   directorySizeBytes,
   gcExtractionCache,
+  defaultExtractCacheDir,
   resolveExtractCacheDir,
 } from "@hyperframes/engine";
 import {
@@ -27,6 +29,7 @@ import { loadProducer } from "../utils/producer.js";
 import { redactHome } from "./doctor.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { resolveProject } from "../utils/project.js";
+import { sameFile } from "../utils/sameFile.js";
 
 export const examples: Example[] = [
   ["See what this project left on disk, remove nothing", "hyperframes clean --dry-run"],
@@ -224,8 +227,7 @@ async function sweepHistoryCopies(
   }
 }
 
-function sweepExtractCache(sweep: Sweep): void {
-  const extractCache = resolveExtractCacheDir().dir;
+function sweepExtractCache(sweep: Sweep, extractCache: string | undefined): void {
   if (!extractCache) return;
   const swept = gcExtractionCache(extractCache, {
     maxBytes: 0,
@@ -239,6 +241,14 @@ function sweepExtractCache(sweep: Sweep): void {
     bytes: swept.evictedBytes,
     scope: "global",
   });
+}
+
+function sweepExtractCacheWindowsKeptUpTo01074(sweep: Sweep, temp: string): void {
+  if (process.platform !== "win32") return;
+  const dir = defaultExtractCacheDir(temp);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  const current = resolveExtractCacheDir().dir;
+  if (!current || !sameFile(current, dir)) sweepExtractCache(sweep, dir);
 }
 
 /** What HyperFrames left in the project, or machine-wide with `global`, that nothing running uses. */
@@ -290,15 +300,17 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     if (isProject(other)) await attempt(sweep, () => sweepProxies(sweep, other, "global"));
   }
   const temp = realDir(tempDir);
-  if (temp !== project && !otherProjects.has(temp))
-    dropAbandoned("Render leftovers", temp, "global");
+  for (const parent of new Set([temp, realDir(renderWorkRoot(process.platform, tempDir))]))
+    if (parent !== project && !otherProjects.has(parent))
+      dropAbandoned("Render leftovers", parent, "global");
   dropAbandoned("Cloud upload leftovers", temp, "global", { names: CLOUD_ZIP_DIR });
   dropAbandoned("Debug renders", options.debugDir ?? resolveRenderDebugDir(), "global", {
     names: RENDER_JOB_DIR,
     ownerlessIdleMs: OWNERLESS_IDLE_MS,
   });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
-  await attempt(sweep, () => sweepExtractCache(sweep));
+  await attempt(sweep, () => sweepExtractCache(sweep, resolveExtractCacheDir().dir));
+  await attempt(sweep, () => sweepExtractCacheWindowsKeptUpTo01074(sweep, temp));
   return sweep.result;
 }
 

@@ -6,7 +6,7 @@
  * fallbacks for backward compatibility during migration.
  */
 
-import { tmpdir } from "node:os";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 import {
@@ -287,7 +287,7 @@ export interface EngineConfig {
    * Directory where the content-addressed extraction cache persists frame
    * bundles keyed on (path, mtime, size, mediaStart, duration, fps, format).
    * Defaults on under the OS temp directory:
-   * `<tmpdir>/hyperframes-extract-cache-<uid>`.
+   * `hyperframes-extract-cache-<uid>` in the render work root.
    *
    * New entries publish atomically: frames are extracted into a unique
    * partial directory, the `.hf-complete` sentinel is written there, and the
@@ -957,8 +957,8 @@ export const EXTRACT_CACHE_DIR_DISABLED_ALIASES: readonly string[] = ["off", "no
  * `HYPERFRAMES_EXTRACT_CACHE_DIR`. Exported so downstream tests can reproduce
  * the exact path without duplicating the uid-suffix idiom.
  */
-export function defaultExtractCacheDir(): string {
-  return join(tmpdir(), `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
+export function defaultExtractCacheDir(root: string = renderWorkRoot()): string {
+  return join(root, `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
 }
 
 /**
