@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { compareFiles } from "./fileId.js";
 
 const userCacheRoot = () => join(homedir(), ".cache", "hyperframes");
 
@@ -93,7 +94,7 @@ function isSameFolder(a: string, b: string): boolean {
   const [one, other] = [a, b].map((path) =>
     statSync(path, { bigint: true, throwIfNoEntry: false }),
   );
-  return one !== undefined && one.dev === other?.dev && one.ino === other.ino;
+  return compareFiles(one, other) === "same";
 }
 
 export function renderWorkRoot(
