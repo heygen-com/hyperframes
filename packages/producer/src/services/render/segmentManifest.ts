@@ -17,18 +17,31 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   assertPrivateCachePath,
   ensurePrivateCacheDir,
   hyperframesCacheDir,
 } from "@hyperframes/core/cache-dir";
 import { isSafePath, realpath } from "@hyperframes/core/safe-path";
-import { isPathInside } from "@hyperframes/parsers/asset-paths";
+import { isPathInside, rewriteSrcsetUrls } from "@hyperframes/parsers/asset-paths";
+import {
+  cleanAssetUrl,
+  isRemoteOrInlineUrl,
+  isUnresolvedAssetPlaceholder,
+  resolveAuthoredAssetFile,
+  resolveExistingLocalAsset,
+} from "@hyperframes/parsers/asset-resolution";
+import { cssImportMatches, cssUrlMatches } from "@hyperframes/parsers/css-url-scans";
+import {
+  decodeAuthoredAttribute,
+  scanHtmlOpeningTags,
+} from "@hyperframes/parsers/html-attribute-spans";
 import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
-import { canonicalJsonStringify } from "./stages/planHash.js";
+import { canonicalJsonStringify, sha256File, sha256Hex } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { createOwnedRenderDir, reclaimAbandonedRenderDirs } from "./renderDirOwner.js";
 import { isKeyedSetting, type CaptureMode, type EngineConfig } from "@hyperframes/engine";
@@ -66,6 +79,7 @@ export interface SegmentManifest {
 
 export interface SegmentPlanHashInput {
   compositionHash: string;
+  referencedAssetHash: string;
   cliVersion: string;
   totalFrames: number;
   segmentFrames: number;
@@ -130,6 +144,7 @@ const MANIFEST_FILENAME = "segments.json";
 export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
   const ordered = [
     input.compositionHash,
+    input.referencedAssetHash,
     input.cliVersion,
     String(input.totalFrames),
     String(input.segmentFrames),
@@ -154,6 +169,238 @@ export function computeSegmentPlanHash(input: SegmentPlanHashInput): string {
   const delivery = [input.maxBitrate, input.bufferSize, input.gopSize].map((v) => v ?? "");
   if (delivery.some((v) => v !== "")) ordered.push(...delivery.map(String));
   return createHash("sha256").update(ordered.join(" ")).digest("hex").slice(0, 16);
+}
+
+export interface ReferencedAssetHashInput {
+  htmlDocuments: readonly string[];
+  projectDir: string;
+  externalAssets?: ReadonlyMap<string, string>;
+  subCompositions?: ReadonlyMap<string, string>;
+}
+
+interface AssetTarget {
+  key: string;
+  filePath?: string;
+  localStylesheetPath?: string;
+}
+
+const ASSET_URL_ATTRS = new Set(["src", "href", "poster", "xlink:href"]);
+
+function isRegularFile(path: string): boolean {
+  return statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+function isSkippableAssetUrl(trimmed: string): boolean {
+  return !trimmed || isRemoteOrInlineUrl(trimmed) || isUnresolvedAssetPlaceholder(trimmed);
+}
+
+function addAttrAssetUrls(name: string, value: string, urls: Set<string>): void {
+  if (name === "srcset") {
+    rewriteSrcsetUrls(value, (url) => {
+      urls.add(url);
+      return url;
+    });
+    return;
+  }
+  if (ASSET_URL_ATTRS.has(name)) urls.add(value);
+}
+
+function collectTagAssetUrls(html: string, urls: Set<string>): void {
+  for (const tag of scanHtmlOpeningTags(html)) {
+    if (!tag.closed) continue;
+    for (const attr of tag.attributes) {
+      if (attr.kind !== "value") continue;
+      const value = decodeAuthoredAttribute(attr.value).trim();
+      if (value) addAttrAssetUrls(attr.name, value, urls);
+    }
+  }
+}
+
+function collectCssAssetUrls(source: string, urls: Set<string>): void {
+  for (const match of cssUrlMatches(source)) {
+    const url = match.parts[2];
+    if (url) urls.add(url);
+  }
+  for (const match of cssImportMatches(source)) {
+    const url = match.parts[2] ?? match.parts[4];
+    if (url) urls.add(url);
+  }
+}
+
+function collectHtmlAssetUrls(html: string): Set<string> {
+  const urls = new Set<string>();
+  collectTagAssetUrls(html, urls);
+  collectCssAssetUrls(html, urls);
+  return urls;
+}
+
+function assetKey(path: string): string {
+  return path.split(/[\\/]+/).join("/");
+}
+
+function missingAssetKey(url: string): string {
+  return assetKey(cleanAssetUrl(url)).replace(/^\.\//, "").replace(/^\//, "");
+}
+
+function externalAssetTarget(input: ReferencedAssetHashInput, trimmed: string): AssetTarget | null {
+  const external =
+    input.externalAssets?.get(trimmed) ?? input.externalAssets?.get(cleanAssetUrl(trimmed));
+  if (!external) return null;
+  return {
+    key: assetKey(cleanAssetUrl(trimmed)),
+    filePath: isRegularFile(external) ? external : undefined,
+  };
+}
+
+function localFileTarget(projectDir: string, resolved: string | null): AssetTarget | null {
+  if (!resolved || !isPathInside(resolved, projectDir) || !isRegularFile(resolved)) return null;
+  return {
+    key: assetKey(relative(projectDir, resolved)),
+    filePath: resolved,
+    localStylesheetPath: /\.css$/i.test(resolved) ? resolved : undefined,
+  };
+}
+
+function localAssetTarget(
+  projectDir: string,
+  trimmed: string,
+  baseFile?: string,
+): AssetTarget | null {
+  if (!projectDir) return null;
+  const resolved = baseFile
+    ? resolveAuthoredAssetFile(projectDir, baseFile, trimmed)
+    : (resolveExistingLocalAsset(projectDir, trimmed)?.resolved ?? null);
+  return localFileTarget(projectDir, resolved);
+}
+
+function resolveDocumentAsset(
+  input: ReferencedAssetHashInput,
+  url: string,
+  baseFile?: string,
+): AssetTarget | null {
+  const trimmed = url.trim();
+  if (isSkippableAssetUrl(trimmed)) return null;
+  const found =
+    externalAssetTarget(input, trimmed) ?? localAssetTarget(input.projectDir, trimmed, baseFile);
+  if (found) return found;
+  const key = missingAssetKey(trimmed);
+  return key ? { key } : null;
+}
+
+function recordAssetTarget(
+  target: AssetTarget,
+  projectDir: string,
+  entries: Map<string, string>,
+  visitedStylesheets: Set<string>,
+): void {
+  if (!entries.has(target.key)) {
+    entries.set(target.key, target.filePath ? sha256File(target.filePath) : "missing");
+  }
+  if (target.localStylesheetPath) {
+    collectStylesheetAssets(
+      projectDir,
+      target.localStylesheetPath,
+      target.key,
+      entries,
+      visitedStylesheets,
+    );
+  }
+}
+
+function addStylesheetRef(
+  projectDir: string,
+  stylesheetKey: string,
+  url: string,
+  entries: Map<string, string>,
+  visitedStylesheets: Set<string>,
+): void {
+  const trimmed = url.trim();
+  if (isSkippableAssetUrl(trimmed)) return;
+  const target = localFileTarget(
+    projectDir,
+    resolveAuthoredAssetFile(projectDir, stylesheetKey, trimmed),
+  );
+  if (target) recordAssetTarget(target, projectDir, entries, visitedStylesheets);
+}
+
+function collectStylesheetAssets(
+  projectDir: string,
+  stylesheetPath: string,
+  stylesheetKey: string,
+  entries: Map<string, string>,
+  visitedStylesheets: Set<string>,
+): void {
+  if (visitedStylesheets.has(stylesheetKey)) return;
+  visitedStylesheets.add(stylesheetKey);
+  let text: string;
+  try {
+    text = readFileSync(stylesheetPath, "utf-8");
+  } catch {
+    return;
+  }
+  const urls = new Set<string>();
+  collectCssAssetUrls(text, urls);
+  for (const url of urls) {
+    addStylesheetRef(projectDir, stylesheetKey, url, entries, visitedStylesheets);
+  }
+}
+
+function addDocumentAssets(
+  input: ReferencedAssetHashInput,
+  html: string,
+  entries: Map<string, string>,
+  visitedStylesheets: Set<string>,
+  baseFile?: string,
+): void {
+  for (const url of collectHtmlAssetUrls(html)) {
+    const target = resolveDocumentAsset(input, url, baseFile);
+    if (target) recordAssetTarget(target, input.projectDir, entries, visitedStylesheets);
+  }
+}
+
+function addExternalAssets(
+  externalAssets: ReadonlyMap<string, string> | undefined,
+  entries: Map<string, string>,
+): void {
+  if (!externalAssets) return;
+  for (const [relPath, absPath] of externalAssets) {
+    const key = assetKey(relPath);
+    if (!entries.has(key)) {
+      entries.set(key, isRegularFile(absPath) ? sha256File(absPath) : "missing");
+    }
+  }
+}
+
+function addSubCompositions(
+  input: ReferencedAssetHashInput,
+  entries: Map<string, string>,
+  visitedStylesheets: Set<string>,
+): void {
+  if (!input.subCompositions) return;
+  for (const [srcPath, html] of input.subCompositions) {
+    entries.set(`subcomp:${assetKey(srcPath)}`, sha256Hex(html));
+    addDocumentAssets(input, html, entries, visitedStylesheets, srcPath);
+  }
+}
+
+/** Content hash of local assets referenced from compiled HTML, sub-compositions, and linked stylesheets. */
+export function hashReferencedAssets(input: ReferencedAssetHashInput): string {
+  const entries = new Map<string, string>();
+  const visitedStylesheets = new Set<string>();
+  for (const html of input.htmlDocuments) {
+    addDocumentAssets(input, html, entries, visitedStylesheets);
+  }
+  addSubCompositions(input, entries, visitedStylesheets);
+  addExternalAssets(input.externalAssets, entries);
+  const hash = createHash("sha256");
+  hash.update("hyperframes-referenced-assets-v1\0", "utf8");
+  for (const key of [...entries.keys()].sort()) {
+    hash.update(key, "utf8");
+    hash.update("\0", "utf8");
+    hash.update(entries.get(key) ?? "", "utf8");
+    hash.update("\0", "utf8");
+  }
+  return hash.digest("hex");
 }
 
 export function segmentDirFor(projectDir: string, planHash: string): string {
