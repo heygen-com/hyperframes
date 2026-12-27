@@ -750,6 +750,97 @@ describe("processCompositionAudio", () => {
     },
   );
 
+  it.each(["clip", "group"])(
+    "keeps a %s fade out of effect parameter automation",
+    async (scope) => {
+      const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
+      tempDirs.push(baseDir);
+      writeFileSync(join(baseDir, "bed.wav"), "stub");
+      const fade = {
+        target: "volume",
+        points: [
+          { t: 0, v: 0 },
+          { t: 2, v: 1 },
+        ],
+      };
+      const gain = {
+        target: "fx.g.gain",
+        points: [
+          { t: 0, v: 0 },
+          { t: 2, v: -6 },
+        ],
+      };
+      const rate = {
+        target: "rate",
+        points: [
+          { t: 0, v: 1 },
+          { t: 2, v: 2 },
+        ],
+      };
+      const preset = { ...fade, target: "fx.preset.voice" };
+      const fxChain = JSON.stringify({
+        version: 1,
+        nodes: [{ type: "gain", id: "g", fromPreset: "voice", params: { gain: -3 } }],
+      });
+      const group = scope === "group";
+      for (const { lanes, effects } of [
+        { lanes: [fade], effects: [] },
+        { lanes: [fade, rate], effects: [] },
+        { lanes: [gain], effects: [gain] },
+        { lanes: [fade, rate, gain, preset], effects: [gain, preset] },
+        { lanes: [{ ...gain, target: "fx.removed.gain" }], effects: [] },
+      ]) {
+        const automation = JSON.stringify({ version: 1, lanes });
+        const result = await processCompositionAudio(
+          [
+            {
+              id: "bed",
+              src: "bed.wav",
+              start: 1,
+              end: 3,
+              mediaStart: 0,
+              layer: 0,
+              volume: 1,
+              type: "audio",
+              ...(group
+                ? { groupId: "bus", groupFxChain: fxChain, groupAutomation: automation }
+                : { fxChain, automation }),
+            },
+          ],
+          baseDir,
+          join(baseDir, "work"),
+          join(baseDir, "out.m4a"),
+          3,
+        );
+
+        expect(result.success).toBe(true);
+        expect(applyAudioFxChainMock).toHaveBeenCalledTimes(1);
+        const options = applyAudioFxChainMock.mock.calls[0]?.[3];
+        if (effects.length) {
+          expect(options).toHaveProperty("automation", { version: 1, lanes: effects });
+        } else {
+          expect(options).not.toHaveProperty("automation");
+        }
+        if (lanes.includes(fade)) {
+          const start = group ? 0 : 1;
+          expect(options).toMatchObject({
+            envelope: {
+              trackStart: start,
+              keyframes: [
+                { time: start, volume: 0 },
+                { time: start + 2, volume: 1 },
+                ...(group ? [{ time: 3, volume: 1 }] : []),
+              ],
+            },
+          });
+        } else {
+          expect(options).not.toHaveProperty("envelope");
+        }
+        applyAudioFxChainMock.mockClear();
+      }
+    },
+  );
+
   it("reports how long each phase of the mix took", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));

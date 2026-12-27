@@ -55,9 +55,11 @@ import {
   isBentSegment,
   volumeSegmentSampleCount,
   parseAutomation,
+  parseAutomationTarget,
   resolveAutomation,
   sampleAutomationLane,
   VOLUME_TARGET,
+  type HfAutomation,
   type HfAutomationLane,
 } from "@hyperframes/core/audio-automation";
 import { chainTailSeconds } from "@hyperframes/core/audio-fx-tail";
@@ -536,6 +538,15 @@ function ffmpegFailure(
           : describeFfmpegFailure(result, timeoutMs)),
     ),
   };
+}
+
+function effectAutomation(automation: HfAutomation | null): { automation?: HfAutomation } {
+  if (!automation) return {};
+  const lanes = automation.lanes.filter(({ target }) => {
+    const kind = parseAutomationTarget(target)?.kind;
+    return kind === "fx" || kind === "preset";
+  });
+  return lanes.length ? { automation: { ...automation, lanes } } : {};
 }
 
 /**
@@ -1614,7 +1625,7 @@ async function renderAudioGroupBus(
         {
           trackId: groupId,
           signal: effectiveSignal,
-          ...(automation ? { automation } : {}),
+          ...effectAutomation(automation),
           ...(envelope ? { envelope } : {}),
         },
       );
@@ -1937,7 +1948,7 @@ export async function processCompositionAudio(
               {
                 trackId: element.id,
                 signal: effectiveSignal,
-                ...(automation ? { automation } : {}),
+                ...effectAutomation(automation),
                 ...(envelope ? { envelope } : {}),
                 ...(gainBeforeFx ? { inputGain: clipGain(element.volume ?? 1, tweened) } : {}),
               },
