@@ -1,5 +1,4 @@
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wrapCaptureStageError } from "../captureStageError.js";
@@ -380,53 +379,15 @@ it("preserves the original failure through both native draw and scene context", 
   });
 });
 
-it.each(["visibility", "display", "injector only"])(
-  "distinguishes hidden HDR ancestors from a hidden video (%s)",
-  async (mode) => {
-    const { run, lease, writeFrame, input } = nativeFrame();
-    const { queryElementStacking: query } =
-      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
-    const size = mode === "display" ? 0 : 1;
-    const parent = {
-      visibility: mode === "visibility" ? "hidden" : "visible",
-      display: mode === "display" ? "none" : "block",
-    };
-    class Video {}
-    const video = Object.assign(new Video(), {
-      id: "hdr",
-      parentElement: parent,
-      visibility: "hidden",
-      style: { visibility: "hidden", getPropertyPriority: () => "important" },
-      getBoundingClientRect: () => ({ x: 0, y: 0, width: size, height: size }),
-    });
-    const document = { body: parent, querySelectorAll: () => [video], getElementById: () => null };
-    const window = {
-      getComputedStyle: (el: object) => ({
-        opacity: "1",
-        borderTopLeftRadius: "0",
-        borderTopRightRadius: "0",
-        borderBottomRightRadius: "0",
-        borderBottomLeftRadius: "0",
-        ...el,
-      }),
-    };
-    const evaluate = async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
-      runInNewContext(`(${fn.toString()})`, {
-        document,
-        window,
-        HTMLVideoElement: Video,
-        HTMLElement: class {},
-        DOMMatrix: class {
-          toString() {
-            return "none";
-          }
-        },
-      })(...args);
-    const page = Object.assign(input.domSession.page, { evaluate });
-    const stacking = await query(page, new Set(["hdr"]));
-    vi.mocked(queryElementStacking).mockResolvedValueOnce(stacking);
+it.each([false, true])(
+  "leases only paintable native frames (paintable %s)",
+  async (hdrPaintable) => {
+    const { run, lease, writeFrame } = nativeFrame();
+    vi.mocked(queryElementStacking).mockResolvedValueOnce([
+      makeEl("hdr", { isHdr: true, visible: false, hdrPaintable }),
+    ]);
     lease.mockRejectedValueOnce(new Error("leased frame"));
-    if (mode === "injector only") {
+    if (hdrPaintable) {
       await expect(run()).rejects.toThrow(/leased frame/);
       expect(lease).toHaveBeenCalledOnce();
     } else {

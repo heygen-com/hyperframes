@@ -11,7 +11,11 @@ import { type Page } from "puppeteer-core";
 import { promises as fs } from "fs";
 import { type FrameLookupTable } from "./videoFrameExtractor.js";
 import { touchCacheDir } from "./extractionCache.js";
-import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
+import {
+  type InjectedVideo,
+  injectVideoFramesBatch,
+  syncVideoFrameVisibility,
+} from "./screenshotService.js";
 import { type BeforeCaptureHook } from "./frameCapture.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
@@ -941,16 +945,12 @@ export async function queryElementStacking(
         );
       }
 
-      function nativeVideoCanPaint(el: Element, rect: DOMRect): boolean {
+      function canHoldNativeFrame(el: Element, rect: DOMRect): boolean {
         if (!(el instanceof HTMLVideoElement) || rect.width <= 0 || rect.height <= 0) return false;
-        const { style } = el;
-        if (
-          style.visibility !== "hidden" ||
-          style.getPropertyPriority("visibility") !== "important"
-        )
-          return false;
         return (
-          !!el.parentElement && window.getComputedStyle(el.parentElement).visibility === "visible"
+          (el as InjectedVideo).__hfHostVisible === true &&
+          !!el.parentElement &&
+          window.getComputedStyle(el.parentElement).visibility === "visible"
         );
       }
 
@@ -1000,7 +1000,9 @@ export async function queryElementStacking(
           visible,
           renderFrameVisible,
           isHdr: isHdrEl,
-          ...(isHdrEl && { hdrPaintable: visible || nativeVideoCanPaint(el, rect) }),
+          ...(isHdrEl && {
+            hdrPaintable: visible || renderFrameVisible || canHoldNativeFrame(el, rect),
+          }),
           clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM
