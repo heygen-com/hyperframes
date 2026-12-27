@@ -40,19 +40,6 @@
         display: inline;
         isolation: isolate;
       }
-      .hf-inline-highlight::after {
-        content: "";
-        position: absolute;
-        left: -0.05em;
-        right: -0.05em;
-        bottom: 0.06em;
-        height: 0.35em;
-        background: var(--hf-highlight-color);
-        border-radius: 3px;
-        transform: scaleX(var(--hf-highlight-scale));
-        transform-origin: left center;
-        z-index: -1;
-      }
     </style>
   </head>
   <body>
@@ -131,18 +118,18 @@
         position: relative;
         display: inline;
         z-index: 0;
-      }
-      .hf-inline-highlight::after {
-        content: "";
-        position: absolute;
-        left: -0.08em;
-        right: -0.08em;
-        bottom: 0.05em;
-        height: var(--hf-highlight-height, 0.38em);
-        background: var(--hf-highlight-color, #fff06a);
-        transform: scaleX(var(--hf-highlight-scale));
-        transform-origin: var(--hf-highlight-origin, left center);
-        z-index: -1;
+        margin-inline: -0.08em;
+        padding-inline: 0.08em;
+        background-image: linear-gradient(
+          to top,
+          transparent 0.05em,
+          var(--hf-highlight-color, #fff06a) 0.05em,
+          var(--hf-highlight-color, #fff06a) calc(0.05em + var(--hf-highlight-height, 0.38em)),
+          transparent 0
+        );
+        background-position: var(--hf-highlight-origin, left center);
+        background-repeat: no-repeat;
+        background-size: calc(var(--hf-highlight-scale) * 100%) 100%;
       }
     </style>
   </body>
