@@ -54,6 +54,10 @@ const job = createRenderJob({
 });
 ```
 
+For an `<audio>` clip with a percent-encoded `data:` URL, the producer reads each
+`%HH` escape as one byte. This preserves binary samples such as `%FF` in a WAV
+when the clip is mixed into the export.
+
 ## Compile a project
 
 Use `compileProject` to inspect the static HTML, dimensions and media before capture.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "puppeteer-core";
@@ -93,6 +93,61 @@ describe("materializeBlobAudioSources", () => {
 });
 
 describe("materializeDataAudioSources", () => {
+  it("preserves all 256 escaped byte values and reuses a clip at the total limit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rt-bytes-"));
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    const src = `data:audio/mpeg,${bytes.toString("hex").replace(/../g, "%$&")}`;
+    const other = "data:audio/mpeg,%00";
+    const audios = [
+      { id: "clip", src },
+      { id: "repeat", src },
+      { id: "extra", src: other },
+    ];
+    try {
+      materializeDataAudioSources({
+        audios,
+        compiledDir: dir,
+        limits: { maxPerClipBytes: 256, maxTotalBytes: 256 },
+      });
+      expect(audios[0]!.src).toEndWith(".mp3");
+      expect(readFileSync(join(dir, audios[0]!.src))).toEqual(bytes);
+      expect(audios[1]!.src).toBe(audios[0]!.src);
+      expect(audios[2]!.src).toBe(other);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts literal UTF-8 and escaped bytes together without treating plus as space", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rt-mixed-"));
+    const payload = "é+,%00%Ff";
+    const audios = [{ id: "mixed", src: `data:audio/mp4,${payload}` }];
+    try {
+      materializeDataAudioSources({ audios, compiledDir: dir, limits: { maxPerClipBytes: 6 } });
+      expect(audios[0]!.src).toEndWith(".m4a");
+      expect(readFileSync(join(dir, audios[0]!.src))).toEqual(
+        Buffer.from([195, 169, 43, 44, 0, 255]),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes no file for malformed escapes or a decoded byte over the limit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rt-invalid-"));
+    const sources = ["", "%", "%A", "%0g", "%zz", "a%00b", "%00é"].map(
+      (body) => `data:audio/wav,${body}`,
+    );
+    const audios = sources.map((src, i) => ({ id: String(i), src }));
+    try {
+      materializeDataAudioSources({ audios, compiledDir: dir, limits: { maxPerClipBytes: 2 } });
+      expect(audios.map(({ src }) => src)).toEqual(sources);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("decodes base64 and percent-encoded data URIs, deduplicates, and rejects invalid or oversized inputs", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-rt-data-"));
     const payload = Buffer.from("RIFFDATA", "ascii");

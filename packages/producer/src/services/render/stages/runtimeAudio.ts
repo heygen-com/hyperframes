@@ -65,14 +65,39 @@ function decodeBase64Within(raw: string, maxBytes: number): Buffer | null {
   return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? bytes : null;
 }
 
+function hexDigit(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 65 + 10;
+  if (code >= 97 && code <= 102) return code - 97 + 10;
+  return -1;
+}
+
+function percentByte(payload: string, at: number): number {
+  const high = hexDigit(payload.charCodeAt(at + 1));
+  const low = hexDigit(payload.charCodeAt(at + 2));
+  return high < 0 || low < 0 ? -1 : high * 16 + low;
+}
+
 function decodePercentWithin(payload: string, maxBytes: number): Buffer | null {
   if (payload.length > maxBytes * 3) return null;
-  try {
-    const bytes = Buffer.from(decodeURIComponent(payload), "utf8");
-    return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? bytes : null;
-  } catch {
-    return null;
+  const bytes = Buffer.alloc(Math.min(maxBytes, Buffer.byteLength(payload)));
+  let written = 0;
+  for (let i = 0; i < payload.length; ) {
+    if (written >= bytes.length) return null;
+    if (payload[i] === "%") {
+      const byte = percentByte(payload, i);
+      if (byte < 0) return null;
+      bytes[written++] = byte;
+      i += 3;
+      continue;
+    }
+    const next = payload.indexOf("%", i);
+    const literal = payload.slice(i, next < 0 ? payload.length : next);
+    if (Buffer.byteLength(literal) > bytes.length - written) return null;
+    written += bytes.write(literal, written);
+    i += literal.length;
   }
+  return written > 0 ? bytes.subarray(0, written) : null;
 }
 
 function parseDataHeader(header: string): { isBase64: boolean; mimeType: string } {
@@ -235,7 +260,7 @@ export async function materializeBlobAudioSources(input: {
 }
 
 /**
- * Decodes inline `data:` audio URIs into `compiledDir/__hf_runtime_audio/` so FFmpeg can read them.
+ * Writes inline audio for FFmpeg, preserving raw bytes such as %FF in a percent-encoded WAV.
  */
 export function materializeDataAudioSources(input: {
   audios: AudioSrcTarget[];
