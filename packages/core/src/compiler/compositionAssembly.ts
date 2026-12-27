@@ -124,6 +124,8 @@ export interface CompositionAssemblyInput<TElement extends AssemblyAttributed> {
    * composition's entire stylesheet on mount while its render stayed correct.
    */
   contentNode: AssemblyQueryable<TElement>;
+  /** Nested mounts are not competing scene roots inside a template. */
+  templateRoots?: TElement[];
 
   /**
    * The parsed document's `<head>`, when the composition was loaded as a full
@@ -224,10 +226,12 @@ export function planCompositionAssembly<
 >(input: CompositionAssemblyInput<TElement>): CompositionAssemblyPlan<TElement> {
   const { contentNode, head, documentElement, hasTemplate, compositionId } = input;
 
-  const compositionRoots = toArray(contentNode.querySelectorAll(COMPOSITION_ROOT_SELECTOR));
+  const compositionRoots =
+    input.templateRoots ?? toArray(contentNode.querySelectorAll(COMPOSITION_ROOT_SELECTOR));
   const innerRoot = compositionId
-    ? (compositionRoots.find((root) => root.getAttribute(COMPOSITION_ID_ATTR) === compositionId) ??
-      null)
+    ? (compositionRoots.find(
+        (root) => root.getAttribute(COMPOSITION_ID_ATTR)?.trim() === compositionId,
+      ) ?? null)
     : (compositionRoots[0] ?? null);
 
   // The id declared inside the content, even when the host asked for a

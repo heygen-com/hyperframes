@@ -147,6 +147,34 @@ test("duckKeyframes shapes attack and release from base volume", () => {
   );
 });
 
+function volumeAt(lane, t) {
+  const points = lane.lanes[0].points;
+  const after = points.findIndex((point) => point.t >= t);
+  if (after === -1) return points.at(-1).v;
+  if (after === 0) return points[0].v;
+  const [a, b] = [points[after - 1], points[after]];
+  return a.v + ((b.v - a.v) * (t - a.t)) / (b.t - a.t);
+}
+
+test("a release longer than the pause leaves the next speech ducked", () => {
+  const spans = [
+    { start: 1, end: 3 },
+    { start: 3.7, end: 6 },
+  ];
+  const keyframes = duckKeyframes(spans, { release: 1 });
+  assert.deepEqual(keyframes[1], { time: 3, volume: 0.775, duration: 0.7 });
+  const lane = duckLane(keyframes);
+  assert.equal(volumeAt(lane, 2), 0.25);
+  assert.equal(volumeAt(lane, 5), 0.25);
+  assert.equal(volumeAt(lane, 7), 1);
+});
+
+test("an attack longer than the speech still gives the volume back", () => {
+  const lane = duckLane(duckKeyframes([{ start: 1, end: 1.3 }], { attack: 1 }));
+  assert.equal(volumeAt(lane, 1.3), 0.25);
+  assert.equal(volumeAt(lane, 1.7), 1);
+});
+
 test("duckLane turns composition-time keyframes into clip-local ramps", () => {
   const keyframes = [
     { time: 3, volume: 0.15, duration: 0.15 },
