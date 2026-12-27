@@ -405,9 +405,9 @@ describe("generateGsapTimelineScript", () => {
   });
 
   it.each(["default", "keyframe"])(
-    "pauses generated media at data-duration on the %s timeline path",
+    "seeks from the source trim and pauses at the clip end on the %s timeline path",
     (path) => {
-      const element = makeVideoElement({ startTime: 1, duration: 1 });
+      const element = makeVideoElement({ startTime: 1, duration: 1, mediaStartTime: 2 });
       const keyframes =
         path === "keyframe"
           ? { "vid-1": [{ id: "kf1", time: 0, properties: { opacity: 1 } }] }
@@ -416,6 +416,7 @@ describe("generateGsapTimelineScript", () => {
       const doc = new DOMParser().parseFromString(html, "text/html");
       const video = doc.querySelector("video")!;
       Object.defineProperty(video, "paused", { value: false, configurable: true });
+      let time = 1.5;
       let pauses = 0;
       video.pause = () => {
         pauses += 1;
@@ -428,7 +429,7 @@ describe("generateGsapTimelineScript", () => {
           onUpdate = callback;
           return timeline;
         },
-        time: () => 2,
+        time: () => time,
         paused: () => false,
       };
       const script = doc.querySelector("script:not([src])")?.textContent ?? "";
@@ -436,6 +437,10 @@ describe("generateGsapTimelineScript", () => {
       new Function("gsap", "document", script)({ timeline: () => timeline }, doc);
       onUpdate?.();
 
+      expect(video.currentTime).toBeCloseTo(2.5 + MEDIA_ELEMENT_LEAD_SECONDS, 6);
+      expect(pauses).toBe(0);
+      time = 2;
+      onUpdate?.();
       expect(pauses).toBe(1);
     },
   );
