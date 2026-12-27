@@ -1,7 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { type Stats, existsSync, statSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  type BigIntStats,
+  type Stats,
+  existsSync,
+  statSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { fileContentVersion, hashOfVersion, onFileOverwritten } from "../helpers/fileVersion.js";
@@ -14,7 +23,14 @@ import {
   listProjectFilesAtAsync,
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
-import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
+import {
+  hashFile,
+  hashPrefix,
+  openBlobStore,
+  readBlob,
+  SETTLE_MS,
+  type BlobStore,
+} from "./blobStore.js";
 import {
   LEFT_FILE,
   comparedWithNote,
@@ -397,11 +413,48 @@ function withoutHiddenPaths(log: HistoryLog, ignores?: (path: string) => boolean
   return log;
 }
 
-const hashIfPresent = (path: string) =>
-  hashFile(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+type PendingImport = { file: BigIntStats; prefix: string | null; owner?: string };
+
+async function readImportPrefixes(path: string, size: bigint, earlierSize?: bigint) {
+  return (
+    (await hashPrefix(path, size, earlierSize).catch(nullIfMissing)) ?? {
+      prefix: null,
+      earlier: null,
+    }
+  );
+}
+
+async function continuesImport(
+  path: string,
+  pending: PendingImport,
+  now: BigIntStats | null,
+  earlierPrefix?: string | null,
+): Promise<boolean> {
+  const first = pending.file;
+  if (!now) return false;
+  if (now.size > first.size) {
+    // An in-place replacement can grow too. Check every byte that preceded the window.
+    if (compareFiles(first, now) !== "same" || pending.prefix === null) return false;
+    const previous =
+      earlierPrefix === undefined
+        ? (await readImportPrefixes(path, first.size)).prefix
+        : earlierPrefix;
+    return previous === pending.prefix;
+  }
+  // A replacement can start between stat and opening the stream.
+  return (
+    unchangedFile(first, now) &&
+    first.ctimeNs === now.ctimeNs &&
+    (earlierPrefix === undefined || earlierPrefix === pending.prefix)
+  );
+}
+
+function nullIfMissing(error: NodeJS.ErrnoException): null {
+  if (error.code === "ENOENT") return null;
+  throw error;
+}
+
+const hashIfPresent = (path: string) => hashFile(path).catch(nullIfMissing);
 
 function dropKeptOutside(entry: HistoryEntry, ignores?: (path: string) => boolean): boolean {
   const kept = Object.entries(entry.keptInPlace ?? {});
@@ -571,6 +624,8 @@ class Engine {
     (path, hash) => this.seen.note(path, hash),
   );
   windows: Group[] = [];
+  changingMedia = new Set<string>();
+  predatesWindow = new Map<string, PendingImport>();
   owed: HistoryEntry[] = [];
   refused: { error: unknown } | null = null;
   outside: Group | null = null;
@@ -1488,6 +1543,7 @@ class Engine {
     }
     const sweptAt = this.now();
     const { scope, listed } = await this.sweepListing(asItStands, reads);
+    this.changingMedia.clear();
     try {
       const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt, whileWriting);
       this.keepUntrusted(listed, waiting);
@@ -1511,12 +1567,11 @@ class Engine {
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
     const inScope = scope && this.goneIfUnlisted(scope, seen);
-    const removed = [...this.tracked.keys()]
-      .filter((path) => !present.has(path) && (!inScope || inScope(path)))
-      .map((path) => {
-        const standing = standingAt(this.dir, path);
-        return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
-      });
+    const gone = (path: string) => !present.has(path) && (!inScope || inScope(path));
+    const removed = [...this.tracked.keys()].filter(gone).map((path) => {
+      const standing = standingAt(this.dir, path);
+      return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
+    });
     // A file in the way of a removal (a/b over file a, or the reverse) appeared no earlier than that removal.
     const appearedAt = (file: (typeof seen)[number]): number | undefined => {
       const blocked = removed
@@ -1560,6 +1615,7 @@ class Engine {
       await this.record(path, known.hash, null, when);
       changed = true;
     }
+    this.forgetMissingMedia(gone);
     if (changed) this.saveStatCache();
     return waiting;
   }
@@ -1646,6 +1702,16 @@ class Engine {
     return (stat !== "" && known?.stat === stat) || known?.read === statOf(file);
   }
 
+  forgetMissingMedia(gone: (path: string) => boolean): void {
+    for (const path of this.predatesWindow.keys()) {
+      if (gone(path)) this.predatesWindow.delete(path);
+    }
+  }
+
+  noteChangingMedia(file: ListedFile): void {
+    if (isUncopied(file.path, file.size)) this.changingMedia.add(file.path);
+  }
+
   async observe(
     file: ListedFile,
     stat: string,
@@ -1653,15 +1719,20 @@ class Engine {
     whileWriting: WhileWriting,
   ): Promise<boolean> {
     const { path } = file;
-    if (this.standsAsRead(file, stat)) return false;
+    if (this.standsAsRead(file, stat)) {
+      this.predatesWindow.delete(path);
+      return false;
+    }
     const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
     const copied = await this.storeIfPresent(path, false, whileWriting);
+    if (copied === "changing") this.noteChangingMedia(file);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { hash, read, settled } = copied;
     this.trackRead(path, hash, stat, read, settled);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
+    else this.predatesWindow.delete(path);
     return known.hash !== hash || known.stat !== stat || known.read !== read;
   }
 
@@ -1695,6 +1766,23 @@ class Engine {
     });
   }
 
+  async windowForWrite(path: string, after: string | null) {
+    const pending = this.predatesWindow.get(path);
+    this.predatesWindow.delete(path);
+    const stillPending =
+      pending &&
+      after &&
+      !this.overwritten.get(path)?.has(after) &&
+      (await continuesImport(
+        join(this.dir, path),
+        pending,
+        await stat(join(this.dir, path), { bigint: true }).catch(nullIfMissing),
+      ));
+    return stillPending
+      ? this.windows.find((open) => open.id === pending.owner)
+      : this.windows.at(-1);
+  }
+
   async record(
     path: string,
     before: string | null,
@@ -1704,7 +1792,7 @@ class Engine {
     const endedBeforeThisWrite = this.windows.filter((open) => !takesWrite(open, when));
     if (endedBeforeThisWrite.length) await this.commitOutside();
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
-    const window = this.windows.at(-1);
+    const window = await this.windowForWrite(path, after);
     if (window) this.touch(window, when);
     if (window) await this.filePendingUnder(path, window);
     addChange(window ?? this.outsideGroup(), path, before, after);
@@ -2464,6 +2552,22 @@ class Engine {
     });
   }
 
+  async rememberPendingImports() {
+    // A deferred read belongs to the writer before this window only while the same file remains.
+    for (const path of this.changingMedia) {
+      const abs = join(this.dir, path);
+      const file = await stat(abs, { bigint: true }).catch(nullIfMissing);
+      if (!file) continue;
+      const earlier = this.predatesWindow.get(path);
+      const read = await readImportPrefixes(abs, file.size, earlier?.file.size);
+      const owner =
+        earlier && (await continuesImport(abs, earlier, file, read.earlier))
+          ? earlier.owner
+          : this.windows.at(-1)?.id;
+      this.predatesWindow.set(path, { file, prefix: read.prefix, owner });
+    }
+  }
+
   beginWindow(
     who: HistoryWho,
     label: string,
@@ -2485,6 +2589,7 @@ class Engine {
       }
       this.throwRefused(); // its caller could never close it
       const window = { ...this.newGroup(who, label), idleMs };
+      await this.rememberPendingImports();
       this.windows.push(window);
       this.touch(window, { at: this.now() });
       const close = () => this.queue(() => this.sweepAndEnd(window));
