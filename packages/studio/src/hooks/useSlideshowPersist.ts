@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
-import { persistSlideshowManifest, SlideshowConflictError } from "../utils/setSlideshowManifest";
+import { persistSlideshowManifest, isSlideshowConflict } from "../utils/setSlideshowManifest";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
@@ -128,7 +128,7 @@ export function useSlideshowPersist({
           .catch((error: unknown) => {
             draft.failed = true;
             // Only the write transaction can confirm a conflict. Code can still return an older read.
-            if (error instanceof SlideshowConflictError && baseline?.draft === draft)
+            if (baseline?.draft === draft && isSlideshowConflict(error, baseline.html))
               baseline.pending.delete(baseline.key);
             throw error;
           })

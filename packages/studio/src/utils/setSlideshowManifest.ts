@@ -1,3 +1,4 @@
+import { StudioFileConflictError } from "./studioSaveDiagnostics";
 /**
  * setSlideshowManifest — Studio persist helper for the slideshow JSON island.
  *
@@ -31,7 +32,16 @@ import type { StudioEditIds } from "./studioPendingEdits";
 // blocks (global + case-insensitive) so we can strip every stale island in one pass.
 const ISLAND_RE = slideshowIslandRegex("gi");
 
-export class SlideshowConflictError extends Error {}
+class SlideshowConflictError extends Error {}
+
+export function isSlideshowConflict(error: unknown, expected: string | null) {
+  return (
+    error instanceof SlideshowConflictError ||
+    (error instanceof StudioFileConflictError &&
+      typeof error.currentContent === "string" &&
+      slideshowChanged(expected, error.currentContent))
+  );
+}
 
 function slideshowChanged(expected: string | null | undefined, current: string) {
   return (

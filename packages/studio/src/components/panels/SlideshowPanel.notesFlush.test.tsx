@@ -1,3 +1,4 @@
+import { StudioFileConflictError } from "../../utils/studioSaveDiagnostics";
 // @vitest-environment happy-dom
 import { parseSlideshowManifest } from "@hyperframes/core/slideshow";
 import { useActiveDeck, useSlideshowPersist } from "../../hooks/useSlideshowPersist";
@@ -381,3 +382,39 @@ it("keeps Retry when Code finishes loading an older copy after a failed edit", a
   expect(parseSlideshowManifest(read())?.slides).toHaveLength(3);
   await act(async () => root.unmount());
 });
+
+it.each([true, false])(
+  "handles a conflict during the write with changed slides: %s",
+  async (changed) => {
+    const { root, read, switchTo, external, writeProjectFile } = await mountDeck(
+      "other deck",
+      Promise.resolve(),
+    );
+    writeProjectFile.mockImplementationOnce(async (filePath, attemptedContent) => {
+      if (changed) external();
+      throw new StudioFileConflictError({
+        filePath,
+        attemptedContent,
+        currentContent: read() + "<!-- elsewhere -->",
+        currentVersion: null,
+      });
+    });
+    await toggleSlide("Second");
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    await switchTo("B.html");
+    await switchTo("A.html");
+    if (changed) {
+      await toggleSlide("Third");
+      expect(parseSlideshowManifest(read())?.slides).toEqual([
+        { sceneId: "first", notes: "changed elsewhere" },
+        { sceneId: "third" },
+      ]);
+    } else {
+      await act(async () =>
+        document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
+      );
+      expect(parseSlideshowManifest(read())?.slides).toHaveLength(2);
+    }
+    await act(async () => root.unmount());
+  },
+);
