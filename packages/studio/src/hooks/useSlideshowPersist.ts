@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
-import { persistSlideshowManifest } from "../utils/setSlideshowManifest";
+import { persistSlideshowManifest, slideshowChanged } from "../utils/setSlideshowManifest";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
@@ -60,6 +60,7 @@ export function useActiveDeck({
       setLoaded(null);
       return;
     }
+    setLoaded((last) => (last?.path === path && last.projectId === projectId ? last : null));
     let current = true;
     void readProjectFile(path).then(
       (html) => {
@@ -76,10 +77,17 @@ export function useActiveDeck({
   const disk = loaded?.path === path && loaded.projectId === projectId ? loaded.html : null;
   const html = source ?? disk;
   const [pending] = useState(() => new Map<string, DeckBaseline>());
-  const baseline = useMemo(() => {
+  const baseline = useMemo<DeckBaseline>(() => {
     const key = JSON.stringify([projectId, path]);
-    return pending.get(key) ?? { html, key, pending };
+    const saved = pending.get(key);
+    if (saved && !(saved.draft?.failed && html !== null && slideshowChanged(saved.html, html)))
+      return saved;
+    return { html, key, pending };
   }, [html, path, projectId, pending]);
+  useEffect(() => {
+    const old = pending.get(baseline.key);
+    if (old?.draft?.failed && old !== baseline && html !== null) pending.delete(baseline.key);
+  }, [baseline, pending, html]);
   return { path, html, baseline };
 }
 

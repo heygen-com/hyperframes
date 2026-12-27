@@ -170,6 +170,7 @@ async function mountDeck(kind: string, held?: Promise<void>) {
   return {
     root,
     writeProjectFile,
+    readProjectFile,
     original,
     switchTo: (target: string) => act(async () => root.render(<Panel target={target} />)),
     read: () => active,
@@ -315,5 +316,48 @@ it("can retry a refused write from the panel that reopened the deck", async () =
   expect(document.querySelector('[role="alert"]')).toBeNull();
   expect(writeProjectFile).toHaveBeenCalledTimes(2);
   expect(parseSlideshowManifest(read())?.slides).toHaveLength(2);
+  await act(async () => root.unmount());
+});
+
+it("loads the changed deck after a conflict so the next edit can save", async () => {
+  const { root, read, external, switchTo, writeProjectFile } = await mountDeck(
+    "other deck",
+    Promise.resolve(),
+  );
+  external();
+  await toggleSlide("Second");
+  expect(writeProjectFile).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  await switchTo("B.html");
+  await switchTo("A.html");
+  await toggleSlide("Third");
+  expect(parseSlideshowManifest(read())?.slides).toEqual([
+    { sceneId: "first", notes: "changed elsewhere" },
+    { sceneId: "third" },
+  ]);
+  await act(async () => root.unmount());
+});
+
+it("keeps Retry when the previous visit still has an old read of the deck", async () => {
+  const { root, read, switchTo, readProjectFile, writeProjectFile } = await mountDeck(
+    "other deck",
+    Promise.resolve(),
+  );
+  const slowRead = () => new Promise<string>(() => {});
+  const readDisk = async () => read();
+  readProjectFile.mockImplementationOnce(readDisk).mockImplementationOnce(slowRead);
+  await toggleSlide("Second");
+  expect(parseSlideshowManifest(read())?.slides).toHaveLength(2);
+  writeProjectFile.mockRejectedValueOnce(new Error("refused"));
+  await toggleSlide("Third");
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  readProjectFile.mockImplementationOnce(slowRead);
+  await switchTo("B.html");
+  await switchTo("A.html");
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
+  );
+  expect(parseSlideshowManifest(read())?.slides).toHaveLength(3);
   await act(async () => root.unmount());
 });
