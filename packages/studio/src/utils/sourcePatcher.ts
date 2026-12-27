@@ -127,6 +127,8 @@ export interface PatchOperation {
 export interface PatchTarget {
   id?: string | null;
   hfId?: string;
+  attributeIndex?: number;
+  trackIndex?: string;
   selector?: string;
   selectorIndex?: number;
 }
@@ -253,14 +255,31 @@ function replaceTagAtMatch(html: string, match: TagMatch, newTag: string): strin
   return `${html.slice(0, match.start)}${newTag}${html.slice(match.end)}`;
 }
 
-function findTagByAttribute(html: string, name: string, value: string): TagMatch | null {
-  const found = scanHtmlOpeningTags(html).find((tag) => {
+function findTagByAttribute(
+  html: string,
+  name: string,
+  value: string,
+  target?: PatchTarget,
+): TagMatch | null {
+  const tags = scanHtmlOpeningTags(html).filter((tag) => {
     const attr = tag.attributes.find((attr) => attr.name === name);
     return tag.closed && attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === value;
   });
+  const found = tags.length > 1 ? repeatedTag(tags, target) : tags[0];
   return found
     ? { tag: html.slice(found.start, found.bodyEnd), start: found.start, end: found.bodyEnd }
     : null;
+}
+
+function repeatedTag(tags: ReturnType<typeof scanHtmlOpeningTags>, target?: PatchTarget) {
+  if (target?.trackIndex !== undefined) {
+    const onTrack = tags.filter((tag) => {
+      const attr = tag.attributes.find((attr) => attr.name === "data-track-index");
+      return attr?.kind === "value" && decodeAuthoredAttribute(attr.value) === target.trackIndex;
+    });
+    if (onTrack.length === 1) return onTrack[0];
+  }
+  return tags[target?.attributeIndex ?? 0];
 }
 
 function findTagByClass(html: string, target: PatchTarget): TagMatch | null {
@@ -287,12 +306,12 @@ export function servedSource(html: string, target: PatchTarget): string {
 
 export function findTagByTarget(html: string, target: PatchTarget): TagMatch | null {
   if (target.hfId) {
-    const result = findTagByAttribute(html, "data-hf-id", target.hfId);
+    const result = findTagByAttribute(html, "data-hf-id", target.hfId, target);
     if (result) return result;
   }
 
   if (target.id) {
-    const result = findTagByAttribute(html, "id", target.id);
+    const result = findTagByAttribute(html, "id", target.id, target);
     if (result) return result;
   }
 
@@ -463,7 +482,7 @@ export function applyPatch(html: string, elementId: string, op: PatchOperation):
 
 export function applyPatchByTarget(html: string, target: PatchTarget, op: PatchOperation): string {
   const source = servedSource(html, target);
-  if (target.id) {
+  if (target.id && target.attributeIndex === undefined) {
     const patchedById = applyPatch(source, target.id, op);
     if (patchedById !== source || (!target.selector && !target.hfId)) {
       return patchedById;

@@ -318,6 +318,37 @@ describe("an edit to a picked element without an id", () => {
     expect(inRoot.synced.map((changed) => Object.keys(changed))).toEqual([["index.html"]]);
   });
 
+  it("saves the picked paragraph even when both already have the same source id", () => {
+    const pair =
+      '<section><p data-hf-id="copy">One</p></section><section><p data-hf-id="copy">Two</p></section>';
+    const files = { "index.html": SAVED.replace("</body>", pair + "</body>") };
+    const { iframe, picker, synced } = mountPicker(files, "section:nth-of-type(2) > p", pair);
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: { sourceIndex: 1, selector: "section:nth-of-type(2) > p", tagName: "p" },
+    });
+    act(() => picker().setTextContent("Edited"));
+    expect(synced).toEqual([{ "index.html": files["index.html"].replace(">Two<", ">Edited<") }]);
+  });
+
+  it("uses the picked file when a mounted paragraph repeats the page's id", () => {
+    const first = '<p id="caption" data-hf-id="copy">One</p>';
+    const second = first.replace("One", "Two");
+    const mounted =
+      first + `<section data-composition-file="compositions/b.html">${second}</section>`;
+    const files = {
+      "index.html": SAVED.replace("</body>", first + "</body>"),
+      "compositions/b.html": second,
+    };
+    const { iframe, picker, synced } = mountPicker(files, "section > p", mounted);
+    pickerMessage(iframe.contentWindow, {
+      type: "element-picked",
+      elementInfo: { id: "caption", selector: "section > p", tagName: "p" },
+    });
+    act(() => picker().setTextContent("Edited"));
+    expect(synced).toEqual([{ "compositions/b.html": second.replace("Two", "Edited") }]);
+  });
+
   it("keeps both of two edits made before the host rerenders", () => {
     const { picker, synced } = mountPicker({ "index.html": SAVED });
     act(() => {

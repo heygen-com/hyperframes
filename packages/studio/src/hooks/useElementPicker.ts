@@ -1,8 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useMountEffect } from "./useMountEffect";
 import {
-  resolveSourceFile,
-  applyPatch,
   applyPatchByTarget,
   readTagSnippetByTarget,
   type PatchOperation,
@@ -14,7 +12,12 @@ import {
 import { frameOrigins } from "../player/lib/bridgePlayback";
 import { previewComputedStyles, previewFrameOpaque } from "../player/lib/previewChannel";
 import { escapeHtmlText } from "../components/editor/domEditingLayers";
-import { writePicked, type PickedSource, type PickedWrite } from "./elementPickerWrites";
+import {
+  previewedPath,
+  writePicked,
+  type PickedSource,
+  type PickedWrite,
+} from "./elementPickerWrites";
 import { PICKED_STYLE_PROPERTIES, readComputedStyles } from "./elementPickerStyles";
 import {
   createElementPickerHoverLabel,
@@ -26,6 +29,8 @@ export interface PickedElement {
   id: string | null;
   tagName: string;
   selector: string;
+  sourceFile?: string | null;
+  sourceIndex?: number;
   label: string;
   boundingBox: { x: number; y: number; width: number; height: number };
   textContent: string | null;
@@ -301,14 +306,9 @@ export function useElementPicker(
     (picked: PickedElement, source: PickedSource, op: PatchOperation) => {
       const opts = optionsRef.current;
       if (!opts?.workspaceFiles || !opts.onSyncFiles) return;
-      // No id: the preview's hf-id names the element, in the file it was served from.
       const pending = pendingWritesRef.current;
       const files = withPendingWrites(opts.workspaceFiles, pending);
-      const patch = picked.id
-        ? patchById(files, picked.id, picked.selector, op)
-        : source.hfId
-          ? patchByHfId(files, source.hfId, source.ownFile, op)
-          : null;
+      const patch = patchPicked(files, picked, source, op);
       if (!patch || patch.after === patch.before) return;
       recordPendingWrite(pending, patch.path, opts.workspaceFiles[patch.path], patch.after);
       opts.onSyncFiles({ [patch.path]: patch.after });
@@ -490,6 +490,12 @@ function toPickedElement(el: PickedElementInfo, iframe: HTMLIFrameElement): Pick
     id: el.id ?? null,
     tagName: el.tagName ?? "div",
     selector: el.selector ?? "",
+    sourceFile:
+      el.sourceFile ??
+      (el.dataAttributes?.["data-composition-file"]
+        ? (previewedPath(iframe) ?? "index.html")
+        : undefined),
+    sourceIndex: el.sourceIndex,
     label: el.label ?? el.tagName ?? "Element",
     boundingBox: el.boundingBox ?? { x: 0, y: 0, width: 0, height: 0 },
     textContent: el.textContent ?? null,
@@ -505,27 +511,28 @@ interface SourcePatch {
   after: string;
 }
 
-function patchById(
+function patchPicked(
   files: Record<string, string>,
-  id: string,
-  selector: string,
+  picked: PickedElement,
+  source: PickedSource,
   op: PatchOperation,
 ): SourcePatch | null {
-  const path = resolveSourceFile(id, selector, files);
-  const before = path ? files[path] : undefined;
-  return path && before ? { path, before, after: applyPatch(before, id, op) } : null;
-}
-
-function patchByHfId(
-  files: Record<string, string>,
-  hfId: string,
-  ownFile: string,
-  op: PatchOperation,
-): SourcePatch | null {
-  const matches = Object.keys(files).filter(
-    (file) => readTagSnippetByTarget(files[file] ?? "", { hfId }) !== undefined,
-  );
-  const path = matches.includes(ownFile) ? ownFile : matches.length === 1 ? matches[0] : undefined;
-  const before = path ? files[path] : undefined;
-  return path && before ? { path, before, after: applyPatchByTarget(before, { hfId }, op) } : null;
+  // Sealed element descriptions shorten long attributes. The pick has the full value.
+  const hfId = picked.dataAttributes["data-hf-id"] ?? source.hfId;
+  if (!picked.id && !hfId) return null;
+  const target = {
+    ...(picked.id ? { id: picked.id } : { hfId: hfId! }),
+    attributeIndex: picked.sourceIndex,
+    trackIndex: picked.dataAttributes["data-track-index"],
+  };
+  const matches = (path: string) => readTagSnippetByTarget(files[path] ?? "", target) !== undefined;
+  let path = picked.sourceFile || source.ownFile;
+  if (!files[path]) path = path.replace(/^\.\//, "");
+  if (!matches(path)) {
+    const candidates = Object.keys(files).filter(matches);
+    if (candidates.length !== 1) return null;
+    path = candidates[0]!;
+  }
+  const before = files[path]!;
+  return { path, before, after: applyPatchByTarget(before, target, op) };
 }

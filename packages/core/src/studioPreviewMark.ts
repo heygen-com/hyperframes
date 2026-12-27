@@ -141,9 +141,12 @@ export interface PreviewTarget {
   sourceFile?: string;
 }
 
+export function previewElementSourceHost(el: Element): Element | null {
+  return el.parentElement?.closest("[data-composition-file]") ?? null;
+}
+
 export function previewElementSourceFile(el: Element): string | undefined {
-  const host = el.parentElement?.closest("[data-composition-file]");
-  return host?.getAttribute("data-composition-file") || undefined;
+  return previewElementSourceHost(el)?.getAttribute("data-composition-file") || undefined;
 }
 
 export function previewElementFinder(

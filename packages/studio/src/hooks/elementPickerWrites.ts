@@ -8,7 +8,7 @@ import {
 } from "../player/lib/previewElements";
 import { getSourceFileForElement } from "../components/editor/domEditingDom";
 
-const previewedPath = (iframe: HTMLIFrameElement) =>
+export const previewedPath = (iframe: HTMLIFrameElement) =>
   compositionPathOfPreviewUrl(iframe.getAttribute("src") ?? "");
 
 export interface PickedSource {
