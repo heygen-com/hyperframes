@@ -1218,10 +1218,20 @@
   // Two solid text blocks whose boxes overlap by more than a fifth of the
   // smaller block read as a collision — unreadable, and invisible to the
   // overflow checks, which only compare an element against its container.
+  function isCopyStackedOnSameText(a, b) {
+    if (textContentFor(a.element) !== textContentFor(b.element)) return false;
+    const larger = Math.max(rectsArea(a.rects), rectsArea(b.rects));
+    return fragmentIntersectionArea(a.rects, b.rects) >= larger * 0.8;
+  }
+
   function overlapIssue(a, b, time) {
-    if (isNested(a.element, b.element)) return null;
-    if (isManagedFlowOverlap(a.element, b.element)) return null;
+    // Cheapest test first: this runs for every pair of on-screen text blocks, while
+    // `isNested` walks `contains` and `isManagedFlowOverlap` reads computed styles.
+    // The rects are already measured, so a pair that cannot collide skips the rest.
     if (!overlapsByAFifth(a.rects, b.rects)) return null;
+    if (isNested(a.element, b.element)) return null;
+    if (isCopyStackedOnSameText(a, b)) return null;
+    if (isManagedFlowOverlap(a.element, b.element)) return null;
     if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
     return {
       // Warning at the per-sample level: a single-sample overlap is usually an
@@ -1351,12 +1361,13 @@
   }
 
   // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a frame-sized
-  // cover counts: a label's own pill over a headline is a collision.
+  // cover or one that holds the whole text counts: a label's own pill over part of a headline is a collision.
   function isSolidScene(element, covered, frame) {
     // An SVG shape paints its fill, never its CSS background.
     if (element.ownerSVGElement) return false;
     const box = element.getBoundingClientRect();
-    if (box.width < frame.width - 2 || box.height < frame.height - 2) return false;
+    const fillsFrame = box.width >= frame.width - 2 && box.height >= frame.height - 2;
+    if (!fillsFrame && !holdsWholeText(box, covered)) return false;
     if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
       return false;
     if (!paintsItsWholeRect(element)) return false;
@@ -1368,6 +1379,13 @@
       if (!isUnset(clipPath) && !/^(inset|circle|ellipse)\(/.test(clipPath)) return false;
     }
     return true;
+  }
+
+  function holdsWholeText(box, element) {
+    return visibleTextClientRects(element, true).every(
+      ({ left, top, right, bottom }) =>
+        left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom,
+    );
   }
 
   // Whether the background fills the bounding rect: not on a hidden box, at a rounded corner, or once turned.

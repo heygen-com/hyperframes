@@ -17,7 +17,7 @@ import {
 } from "./normalize.js";
 import { detectSpeechOnset } from "./transcribe.js";
 
-function tmpFile(name: string, content: string): string {
+function tmpFile(name: string, content: string | Uint8Array): string {
   const dir = mkdtempSync(join(tmpdir(), "hf-normalize-test-"));
   dirs.push(dir);
   const path = join(dir, name);
@@ -95,6 +95,8 @@ describe("detectFormat", () => {
   });
 });
 
+const KOREAN_SRT = "1\n00:00:00,500 --> 00:00:02,000\n안녕하세요, 여러분.\n";
+
 describe("loadTranscript", () => {
   it.each([
     ["00:00:01.000", "00:00:03.500", "align:start"],
@@ -119,6 +121,35 @@ describe("loadTranscript", () => {
       words: [],
       format: "words-json",
     });
+  });
+
+  it.each([".srt", ".vtt"])("refuses a %s file that is not UTF-8 instead of garbling it", (ext) => {
+    const header = ext === ".vtt" ? "WEBVTT\n\n" : "1\n";
+    const time = ext === ".vtt" ? "00:00.500 --> 00:02.000" : "00:00:00,500 --> 00:00:02,000";
+    // "안녕하세요" in CP949, the encoding of most Korean subtitles from older tools
+    const korean = Buffer.from("bec8b3e7c7cfbcbcbfe4", "hex");
+    const path = tmpFile(
+      `subtitles.utf8${ext}`,
+      Buffer.concat([Buffer.from(`${header}${time}\n`), korean, Buffer.from("\n")]),
+    );
+    expect(() => loadTranscript(path)).toThrow(/is not UTF-8 text.*CP949.*iconv -f CP949/s);
+    // The suggested command must not redirect onto a fixed name: the shell would truncate
+    // an input already called subtitles.utf8.srt before iconv reads it.
+    expect(() => loadTranscript(path)).toThrow(
+      `iconv -f CP949 -t UTF-8 "${path}" > <new-file>${ext}`,
+    );
+  });
+
+  it.each([
+    ["UTF-8 with a BOM", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(KOREAN_SRT)])],
+    [
+      "UTF-16LE with a BOM",
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(KOREAN_SRT, "utf16le")]),
+    ],
+  ])("reads a Korean SRT saved as %s", (_, bytes) => {
+    expect(loadTranscript(tmpFile("korean.srt", bytes)).words).toEqual([
+      { text: "안녕하세요, 여러분.", start: 0.5, end: 2, id: "w0" },
+    ]);
   });
 
   it("still rejects a JSON array that is not a word list", () => {
@@ -302,6 +333,25 @@ describe("loadTranscript", () => {
   ])("keeps braces that only read as an override without their HTML: %j", (payload, expected) => {
     const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
     expect(loadTranscript(tmpFile("inside.srt", source)).words[0]?.text).toBe(expected);
+  });
+
+  it.each([
+    ["srt", "00:00:01,125000", "00:00:02,875750"],
+    ["vtt", "00:00:01.125000", "00:00:02.875750 align:start"],
+    ["vtt", "00:01.125000", "00:02.875750"],
+  ])("keeps extra fractional digits in %s timestamps below one second (%s)", (ext, start, end) => {
+    const header = ext === "srt" ? "1" : "WEBVTT\n";
+    const source = [header, start + " --> " + end, "First cue"].join("\n");
+    const { words } = loadTranscript(tmpFile("precision." + ext, source));
+    expect(words[0]?.start).toBeCloseTo(1.125, 6);
+    expect(words[0]?.end).toBeCloseTo(2.87575, 6);
+    expect(formatSrt(words)).toContain("00:00:01,125 --> 00:00:02,876");
+  });
+
+  it("reads short decimal fractions in SRT cues", () => {
+    const source = "1\n00:00:01,5 --> 00:00:02,05\nFirst cue";
+    const { words } = loadTranscript(tmpFile("short.srt", source));
+    expect(words[0]).toMatchObject({ start: 1.5, end: 2.05 });
   });
 
   it("parses SRT files", () => {
@@ -654,6 +704,54 @@ Render video. Built for agents.
     expect(cues).toEqual([{ text: "你好世界", start: 0, end: 1 }]);
   });
 
+  it("counts Hangul, Han and kana as two columns of a cue's width budget", () => {
+    // whisper.cpp small, --language ko, on macOS `say -v Yuna`; Korean gets no punctuation
+    const korean = [
+      ["안녕하세요", 0.01, 1.06],
+      ["여러분", 1.06, 1.47],
+      ["오늘은", 1.72, 2.06],
+      ["서울", 2.16, 2.33],
+      ["여행", 2.33, 2.57],
+      ["코스를", 2.57, 2.9],
+      ["소개해", 3.01, 3.23],
+      ["드릴게요", 3.33, 4.32],
+      ["첫", 4.57, 4.72],
+      ["번째는", 4.72, 5.21],
+      ["경복궁입니다", 5.21, 6.56],
+    ].map(([text, start, end]) => ({
+      text: text as string,
+      start: start as number,
+      end: end as number,
+    }));
+    expect(wordsToCues(korean).map((c) => c.text)).toEqual([
+      "안녕하세요 여러분 오늘은 서울 여행 코스를",
+      "소개해 드릴게요 첫 번째는 경복궁입니다",
+    ]);
+
+    const japanese = Array.from(
+      "今日は東京の美術館を三つ回ってから夜は浅草で食事をしました",
+      (ch, i) => ({
+        text: ch,
+        start: i * 0.2,
+        end: i * 0.2 + 0.2,
+      }),
+    );
+    const cues = wordsToCues(japanese);
+    expect(cues.map((c) => c.text).join("")).toBe(japanese.map((w) => w.text).join(""));
+    expect(cues.map((c) => [...c.text].length)).toEqual([21, 8]);
+  });
+
+  it("still fits 42 Latin characters in a cue", () => {
+    const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");
+    const cues = wordsToCues(
+      words.map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.3 })),
+    );
+    expect(cues.map((c) => c.text)).toEqual([
+      "one two three four five six seven eight", // 39 + " nine" = 44
+      "nine ten eleven twelve",
+    ]);
+  });
+
   it("joins short supplementary Han tokens without spaces and keeps longer cues separate", () => {
     const tokens = [
       { text: "𠮷𠮷", start: 0, end: 0.4 },
@@ -832,6 +930,90 @@ describe("whisper-cpp fragment merging", () => {
     const { words } = loadTranscript(path);
     expect(words).toHaveLength(1);
     expect(words[0]?.text).toBe("shinin'");
+  });
+
+  it.each([
+    [[" 17", " M", " figures"], "17 M figures"],
+    [[" Plan", " B", " was", " better"], "Plan B was better"],
+    [[" Vitamin", " C", " is", " good"], "Vitamin C is good"],
+    [[" '", "Let", " him", " in", "'"], "'Let him in'"],
+  ])("keeps spaced tokens as separate words: %j", (tokens, expected) => {
+    const path = tmpFile(
+      "spaced.json",
+      JSON.stringify({
+        transcription: [
+          {
+            tokens: tokens.map((text, i) => ({
+              text,
+              offsets: { from: i * 100, to: i * 100 + 100 },
+            })),
+          },
+        ],
+      }),
+    );
+    const { words } = loadTranscript(path);
+    expect(words.map((word) => word.text).join(" ")).toBe(expected);
+  });
+});
+
+describe("whisper-cpp opening punctuation", () => {
+  const load = (tokens: string[]) => {
+    const timed = tokens.map((text, i) => ({
+      text,
+      offsets: { from: i * 100, to: (i + 1) * 100 },
+    }));
+    const json = JSON.stringify({ transcription: [{ tokens: timed }] });
+    return loadTranscript(tmpFile("opening.json", json)).words;
+  };
+
+  it.each([
+    [
+      [" said", ' "', "hello", " there", '"', " and"],
+      ["said", '"hello', 'there"', "and"],
+    ],
+    [
+      [" Rock", " '", "n", "'", " roll"],
+      ["Rock", "'n'", "roll"],
+    ],
+    [
+      [" is", " -", "5", " degrees"],
+      ["is", "-5", "degrees"],
+    ],
+    [
+      [" or", " .", "5"],
+      ["or", ".5"],
+    ],
+  ])("starts a word at punctuation attached to the next token: %j", (tokens, expected) => {
+    expect(load(tokens).map((w) => w.text)).toEqual(expected);
+  });
+
+  it.each([
+    [
+      [" well", " -", " maybe"],
+      ["well-", "maybe"],
+    ],
+    [
+      [" there", ' "', " and"],
+      ['there"', "and"],
+    ],
+    [[" there", ' "', "."], ['there".']],
+    [[" there", ' "', "[_TT_150]"], ['there"']],
+    [[" there", ' "'], ['there"']],
+    [
+      [" said", ' "', "你好"],
+      ['said"', "你好"],
+    ],
+  ])("keeps other spaced punctuation on the previous word: %j", (tokens, expected) => {
+    expect(load(tokens).map((w) => w.text)).toEqual(expected);
+  });
+
+  it("times a quoted word from its opening quote and exports the space before it", () => {
+    const words = load([" said", ' "', "hello", '"']);
+    expect(words).toEqual([
+      { text: "said", start: 0, end: 0.1, id: "w0" },
+      { text: '"hello"', start: 0.1, end: 0.4, id: "w1" },
+    ]);
+    expect(formatSrt(words)).toBe('1\n00:00:00,000 --> 00:00:00,400\nsaid "hello"\n');
   });
 });
 
@@ -1209,10 +1391,68 @@ describe("patchCaptionHtml", () => {
       ]);
     });
 
-    it("tolerates <meta content>, comments and text next to scripts", () => {
-      const html = `<!doctype html><html><head><meta name="viewport" content="width=1920"><!-- <script>const script = [1];</script> --></head><body>text<script>const script = [];</script></body></html>`;
+    it("fills the script in a nested template without changing an identical HTML comment", () => {
+      const backup = "<!-- <script>const script = [];</script> -->";
+      const before = `<meta name="viewport" content="width=1920">\r\n${backup}\r\n<template><template><script>\r\nconst script = `;
+      const after = ";\r\n</script></template></template>";
+      const html = before + "[]" + after;
       const dir = write("captions.html", html);
       expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+      const result = readFileSync(join(dir, "captions.html"), "utf8");
+      expect(result.startsWith(before)).toBe(true);
+      expect(result.endsWith(after)).toBe(true);
+      expect(JSON.parse(result.slice(before.length, -after.length))).toEqual(words);
+    });
+
+    const demo = 'var WORDS = [{ text: "demo", start: 0, end: 1 }];';
+    it.each([`// ${demo}`, `/* ${demo} */`, `const example = '${demo}';`])(
+      "leaves a copy in %s intact and updates the live words",
+      (example) => {
+        const dir = write("caption-x.html", `<script>${example}\n${demo}</script>`);
+        expect(patchCaptionHtml(dir, words).filled).toEqual(["caption-x.html"]);
+        const html = readFileSync(join(dir, "caption-x.html"), "utf8");
+        expect(html.startsWith(`<script>${example}\n`)).toBe(true);
+        const code = html.slice("<script>".length, -"</script>".length);
+        expect(new Script(code + "\nWORDS.map(w => w.text)").runInNewContext()).toEqual([
+          "Hello",
+          "there",
+        ]);
+      },
+    );
+
+    it("skips inert and external scripts before a module", () => {
+      const ignored =
+        '<script type="text/plain">const script = [];</script><script src="app.js">const script = [];</script>';
+      const dir = write(
+        "captions.html",
+        ignored + '<script type="module">const script = [];</script>',
+      );
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+      const result = readFileSync(join(dir, "captions.html"), "utf8");
+      expect(result.startsWith(ignored)).toBe(true);
+      expect(result.slice(ignored.length)).toContain('"Hello"');
+    });
+
+    it("does not report a commented-out list as filled", () => {
+      const html = "<script>// const script = [];\n</script>";
+      const dir = write("caption-x.html", html);
+      const patch = patchCaptionHtml(dir, words);
+      expect(patch.filled).toEqual([]);
+      expect(patch.skipped.map(({ file }) => file)).toEqual(["caption-x.html"]);
+      expect(readFileSync(join(dir, "caption-x.html"), "utf8")).toBe(html);
+    });
+
+    it("raises the declared duration without changing examples or caption text", () => {
+      const dir = write(
+        "caption-x.html",
+        `<script>var DURATION = 5;</script><script>// var DURATION = 8;\n${demo}\nvar DURATION = 8;</script>`,
+      );
+      patchCaptionHtml(dir, [{ text: "var DURATION = 8;", start: 0, end: 12 }]);
+      const result = readFileSync(join(dir, "caption-x.html"), "utf8");
+      expect(result).toContain("<script>var DURATION = 5;</script>");
+      expect(result).toContain("// var DURATION = 8;");
+      expect(result).toContain('"text": "var DURATION = 8;"');
+      expect(result).toContain("\nvar DURATION = 12;</script>");
     });
 
     // fails without it: a parser that skips <template> content stopped filling every shipped example with captions

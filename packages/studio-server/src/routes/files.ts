@@ -3330,6 +3330,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         changed: true,
         matched,
         elementId: element.elementId,
+        before: originalContent,
         content: patched,
         path: ctx.filePath,
         version,

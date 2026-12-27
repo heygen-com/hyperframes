@@ -164,6 +164,7 @@ import {
 } from "@hyperframes/core/fonts/embed";
 import { prepareAnimatedGifInputs } from "./animatedGifPrep.js";
 import { prepareHeifImageInputs } from "./heifImagePrep.js";
+import { shortenedAudioSlotWarnings, type ShortenedAudioSlot } from "./audioSlotWarnings.js";
 import {
   createStudioPositionSeekReapplyScript,
   htmlHasStudioPositionEdits,
@@ -889,9 +890,10 @@ async function resolveMediaDuration(
     // `.owner = "user"`, `.retryable = false`, `.elementFingerprints`. Wrapping
     // it in a bare Error drops all four, flipping a user-input bug to
     // generic/system/retryable: it pages ops and re-runs the render. Pass it
-    // through untouched.
-    if (error instanceof NotMediaPayloadError || error instanceof FfprobeInterruptedError)
-      return error;
+    // through with only the project file beside it.
+    if (error instanceof FfprobeInterruptedError) return error;
+    if (error instanceof NotMediaPayloadError)
+      return projectPath ? withProjectFile(error, projectDir, projectPath) : error;
     const originalMessage = error instanceof Error ? error.message : String(error);
     const wrapped = new Error(`${originalMessage} [src=${redactTelemetryString(shownFile(src))}]`);
     if (projectPath) withProjectFile(wrapped, projectDir, projectPath);
@@ -1058,24 +1060,21 @@ async function compileHtmlFile(
     }),
   );
   const clampList: ResolvedDuration[] = [];
+  const shortenedSlots: ShortenedAudioSlot[] = [];
   for (const r of clampResults) {
     if (
       r.maxDuration != null &&
       shouldClampResolvedMediaDuration(r.tagName, r.duration, r.maxDuration)
     ) {
       clampList.push({ id: r.id, duration: r.maxDuration });
-      // This clip's `data-duration` is being silently shortened to its source.
-      // Surface it so the author can confirm the longer slot wasn't intended.
-      // ponytail: top-level only — sub-composition audio still gets clamped;
-      // thread `log` through parseSubCompositions to warn for it too.
-      log?.warn(
-        `[compile] Audio "${r.id}" (${shownFile(redactUrlQueryStrings(r.src))}) is ${r.maxDuration.toFixed(2)}s but its ` +
-          `data-duration is ${r.duration.toFixed(2)}s, so the slot is shortened to the media ` +
-          `length. Set data-duration to ~${r.maxDuration.toFixed(2)}s, trim data-media-start, ` +
-          `or use a longer/looping source if that isn't intended.`,
-      );
+      shortenedSlots.push({ ...r, maxDuration: r.maxDuration });
     }
   }
+  // These clips' `data-duration` is being silently shortened to their source.
+  // Surface it so the author can confirm the longer slot wasn't intended.
+  // ponytail: top-level only — sub-composition audio still gets clamped;
+  // thread `log` through parseSubCompositions to warn for it too.
+  for (const warning of shortenedAudioSlotWarnings(shortenedSlots)) log?.warn(warning);
 
   if (clampList.length > 0) {
     compiledHtml = clampDurations(compiledHtml, clampList);
