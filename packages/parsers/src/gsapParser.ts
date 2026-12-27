@@ -9,7 +9,7 @@
  * full surface for tests and server-side consumers.
  */
 import * as recast from "recast";
-import { parse as babelParse } from "@babel/parser";
+import { parse as babelParse, parseExpression } from "@babel/parser";
 import {
   type ArcPathConfig,
   type ArcPathSegment,
@@ -1908,6 +1908,40 @@ export interface SplitAnimationsResult {
   skippedSelectors: string[];
 }
 
+const isSourceValue = (value: unknown): value is string =>
+  typeof value === "string" && value.startsWith("__raw:");
+
+// Extras keep even literal settings such as stagger: { each: 0.1 } as source.
+function literalSetting(node: AstNode): boolean {
+  switch (node.type) {
+    case "ObjectExpression":
+      return node.properties.every(
+        (p: AstNode) => p.type === "ObjectProperty" && !p.computed && literalSetting(p.value),
+      );
+    case "ArrayExpression":
+      return node.elements.every((e: AstNode | null) => !e || literalSetting(e));
+    case "UnaryExpression":
+      return node.operator === "-" && node.argument.type === "NumericLiteral";
+    default:
+      return ["NumericLiteral", "StringLiteral", "BooleanLiteral", "NullLiteral"].includes(
+        node.type,
+      );
+  }
+}
+
+function movesExpression(anim: GsapAnimation): boolean {
+  if (isSourceValue(anim.ease) || Object.values(anim.properties).some(isSourceValue)) return true;
+  if (Object.values(anim.fromProperties ?? {}).some(isSourceValue)) return true;
+  return Object.values(anim.extras ?? {}).some((value) => {
+    if (!isSourceValue(value)) return false;
+    try {
+      return !literalSetting(parseExpression(value.slice(6)));
+    } catch {
+      return true;
+    }
+  });
+}
+
 // fallow-ignore-next-line complexity
 export function splitAnimationsInScript(
   script: string,
@@ -1928,6 +1962,10 @@ export function splitAnimationsInScript(
   if (matching.length === 0) return { script, skippedSelectors };
 
   let result = script;
+  const skipExpression = () => ({
+    script,
+    skippedSelectors: [...skippedSelectors, `${originalSelector} (expression at split)`],
+  });
   const newElementStart = opts.splitTime;
   const inheritedProps: Record<string, number | string> = {};
 
@@ -1999,6 +2037,9 @@ export function splitAnimationsInScript(
       continue;
     }
 
+    // A new fromTo after the last tween can land outside the block that defines getX in x: getX().
+    if (movesExpression(anim)) return skipExpression();
+
     // Spans the split — use linear interpolation to compute mid-values,
     // then .fromTo() on the clone so both halves play the correct range.
     // For .fromTo() tweens we have explicit from-values; for .to() tweens
@@ -2040,6 +2081,7 @@ export function splitAnimationsInScript(
     }
   }
 
+  if (Object.values(inheritedProps).some(isSourceValue)) return skipExpression();
   if (Object.keys(inheritedProps).length > 0) {
     result = insertInheritedStateSet(result, newSelector, newElementStart, inheritedProps);
   }

@@ -2698,6 +2698,44 @@ describe("splitAnimationsInScript", () => {
 
   const split = (script: string, o = opts) => splitAnimationsInScript(script, o).script;
 
+  it.each([
+    'tl.to("#el1", { x: getX(), duration: 1 }, 0)',
+    'tl.to("#el1", { x: getX(), duration: 4 }, 0)',
+    'tl.fromTo("#el1", { x: getX() }, { x: 80, duration: 4 }, 0)',
+    'tl.to("#el1", { keyframes: { "100%": { x: getX() } }, duration: 1 }, 0)',
+    'tl.to("#el1", { x: 50, ease: getX(), duration: 4 }, 0)',
+    'tl.to("#el1", { x: 50, stagger: { each: getX() }, duration: 4 }, 0)',
+  ])(
+    "leaves the entire script intact when a split would move a local expression in %s",
+    (tween) => {
+      const script = `${baseScript}
+{
+  const getX = () => 30;
+  ${tween};
+}
+tl.to("#el1", { y: 10, duration: 1 }, 3);`;
+      const result = splitAnimationsInScript(script, opts);
+      expect(result.script).toBe(script);
+      expect(result.skippedSelectors).toContain("#el1 (expression at split)");
+    },
+  );
+
+  it("retargets a later call in place and inherits a literal even with other expressions nearby", () => {
+    const script = `${baseScript}
+const getX = () => 30;
+tl.to("#el1", { x: 10, stagger: { each: 0.2, from: "center" }, duration: 4 }, 0);
+tl.to("#el1", { y: getX(), duration: 1 }, 3);
+tl.to("#other", { x: getX(), duration: 1 }, 0);`;
+    const result = splitAnimationsInScript(script, opts);
+    expect(result.skippedSelectors).toEqual([]);
+    expect(result.script).toContain('tl.to("#el1-split", { y: getX(), duration: 1 }, 3)');
+    expect(result.script).toContain('tl.to("#other", { x: getX(), duration: 1 }, 0)');
+    const clone = parseGsapScript(result.script).animations.filter(
+      (a) => a.targetSelector === "#el1-split",
+    );
+    expect(clone.find((a) => a.method === "set")?.properties.x).toBe(5);
+  });
+
   it("keeps animation entirely in first half and adds set for inherited state", () => {
     const script = `${baseScript}\ntl.to("#el1", { x: 100, duration: 1 }, 0);`;
     const result = split(script);
