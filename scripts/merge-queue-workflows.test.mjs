@@ -25,6 +25,8 @@ test("only the workflows that report required checks run on merge queue groups",
 });
 
 test("a hung fetch cannot take a pull request out of the queue or stop a release", () => {
+  const policy = (env) => [env.GIT_HTTP_LOW_SPEED_LIMIT, env.GIT_HTTP_LOW_SPEED_TIME];
+  const defaults = ["1", "30"];
   for (const file of [
     "ci.yml",
     "player-perf.yml",
@@ -33,9 +35,20 @@ test("a hung fetch cannot take a pull request out of the queue or stop a release
     "regression.yml",
     "windows-render.yml",
   ]) {
-    const { env } = parse(readFileSync(join(workflowsDir, file), "utf8"));
-    assert.ok(Number(env?.GIT_HTTP_LOW_SPEED_LIMIT) > 0, file);
-    const seconds = Number(env?.GIT_HTTP_LOW_SPEED_TIME);
-    assert.ok(seconds > 0 && seconds <= 60, file);
+    const { env = {}, jobs } = parse(readFileSync(join(workflowsDir, file), "utf8"));
+    assert.deepEqual(policy(env), defaults, file);
+
+    // A five-byte keepalive every five seconds can mask a stalled checkout at 1 B/s.
+    let checkouts = 0;
+    for (const [name, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("actions/checkout@")) continue;
+        const own = !step.with?.repository;
+        const effective = policy({ ...env, ...job.env, ...step.env });
+        assert.deepEqual(effective, own ? ["2", "30"] : defaults, `${file} ${name}`);
+        if (own) checkouts++;
+      }
+    }
+    assert.ok(checkouts > 0, `${file} must check out this repository`);
   }
 });

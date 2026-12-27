@@ -17,7 +17,7 @@ on:
       - "v*-*"
 
 env:
-  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
+  # Checkout raises the limit to 2 B/s so a five-byte keepalive every five seconds cannot mask a stall.
   GIT_HTTP_LOW_SPEED_LIMIT: "1"
   GIT_HTTP_LOW_SPEED_TIME: "30"
   # Every package a release publishes; the publish job orders uploads by their dependencies. The CLI is packed from
@@ -205,6 +205,8 @@ jobs:
     if: needs.release-source.outputs.sha != ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: &checkout-env
+          GIT_HTTP_LOW_SPEED_LIMIT: "2"
         with:
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
       - run: >-
@@ -236,6 +238,7 @@ jobs:
       sha256: ${{ steps.zip.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: *checkout-env
         with:
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           persist-credentials: false
@@ -283,6 +286,7 @@ jobs:
       sha256: ${{ steps.image.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: *checkout-env
         with:
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
           persist-credentials: false
@@ -346,6 +350,7 @@ jobs:
     if: needs.release-source.outputs.sha != ''
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: *checkout-env
         with:
           fetch-depth: 0
           # Pin every release to an immutable ref: main may advance before this job starts, so check out
@@ -516,6 +521,7 @@ jobs:
     steps:
       # Only git reads this checkout, for the release tag, which needs the release commit alone.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env: *checkout-env
         with:
           fetch-depth: 1
           ref: ${{ env.EXPECTED_RELEASE_SHA }}
