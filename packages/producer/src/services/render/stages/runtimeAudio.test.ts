@@ -133,9 +133,50 @@ describe("materializeDataAudioSources", () => {
     }
   });
 
-  it("writes no file for malformed escapes or a decoded byte over the limit", () => {
+  it.each([
+    ["%", [37]],
+    ["%A", [37, 65]],
+    ["%0g", [37, 48, 103]],
+    ["%zz%FF", [37, 122, 122, 255]],
+    ["%%23#skip", [37, 35]],
+  ] as const)("keeps literal percent signs in %s at the byte limit", (body, bytes) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rt-literal-"));
+    const audios = [{ id: "literal", src: `data:audio/wav,${body}` }];
+    try {
+      materializeDataAudioSources({
+        audios,
+        compiledDir: dir,
+        limits: { maxPerClipBytes: bytes.length },
+      });
+      expect(audios[0]!.src).toEndWith(".wav");
+      expect(readFileSync(join(dir, audios[0]!.src))).toEqual(Buffer.from(bytes));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["data:audio/wav,AB", "data:audio/wav;base64,QUI="])(
+    "ignores fragments before decoding and counting repeated clips from %s",
+    (src) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-rt-fragment-"));
+      const audios = [
+        { id: "first", src: src + "#one" },
+        { id: "second", src: src + "#two" },
+      ];
+      try {
+        materializeDataAudioSources({ audios, compiledDir: dir, limits: { maxTotalBytes: 2 } });
+        expect(audios[0]!.src).toEndWith(".wav");
+        expect(readFileSync(join(dir, audios[0]!.src), "utf8")).toBe("AB");
+        expect(audios[1]!.src).toBe(audios[0]!.src);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("writes no file for an empty payload or a decoded byte over the limit", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-rt-invalid-"));
-    const sources = ["", "%", "%A", "%0g", "%zz", "a%00b", "%00é"].map(
+    const sources = ["", "#empty", "%0g", "%zz", "a%00b", "%00é"].map(
       (body) => `data:audio/wav,${body}`,
     );
     const audios = sources.map((src, i) => ({ id: String(i), src }));

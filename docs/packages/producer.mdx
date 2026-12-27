@@ -55,8 +55,9 @@ const job = createRenderJob({
 ```
 
 For an `<audio>` clip with a percent-encoded `data:` URL, the producer reads each
-`%HH` escape as one byte. This preserves binary samples such as `%FF` in a WAV
-when the clip is mixed into the export.
+`%HH` escape as one byte, preserving binary samples such as `%FF` in a WAV.
+A stray `%` stays literal. A `#` starts the URL fragment, so use `%23` for a
+hash byte in the clip.
 
 ## Compile a project
 

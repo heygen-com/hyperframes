@@ -86,7 +86,11 @@ function decodePercentWithin(payload: string, maxBytes: number): Buffer | null {
     if (written >= bytes.length) return null;
     if (payload[i] === "%") {
       const byte = percentByte(payload, i);
-      if (byte < 0) return null;
+      if (byte < 0) {
+        bytes[written++] = 0x25;
+        i++;
+        continue;
+      }
       bytes[written++] = byte;
       i += 3;
       continue;
@@ -274,7 +278,9 @@ export function materializeDataAudioSources(input: {
 
   for (const audio of input.audios) {
     if (!/^data:/i.test(audio.src)) continue;
-    const cached = cachedByUri.get(audio.src);
+    const fragment = audio.src.indexOf("#");
+    const uri = fragment < 0 ? audio.src : audio.src.slice(0, fragment);
+    const cached = cachedByUri.get(uri);
     if (cached) {
       audio.src = cached;
       continue;
@@ -286,7 +292,7 @@ export function materializeDataAudioSources(input: {
       });
       continue;
     }
-    const decoded = decodeDataAudioUri(audio.src, clipLimit);
+    const decoded = decodeDataAudioUri(uri, clipLimit);
     if (!decoded.ok) {
       input.log?.warn("[Probe] Could not materialize data audio source", {
         id: audio.id,
@@ -296,7 +302,7 @@ export function materializeDataAudioSources(input: {
     }
     remaining -= decoded.bytes.byteLength;
     const relativePath = writeRuntimeAudio(input.compiledDir, decoded.bytes, decoded.mimeType);
-    cachedByUri.set(audio.src, relativePath);
+    cachedByUri.set(uri, relativePath);
     audio.src = relativePath;
   }
 }
