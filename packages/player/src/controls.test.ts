@@ -232,6 +232,21 @@ describe("createControls scrubbing", () => {
     teardown();
   });
 
+  it.each([
+    ["middle", 1],
+    ["right", 2],
+  ])("leaves the film alone when the scrubber gets a %s press", (_name, button) => {
+    const { api, calls, scrubber, teardown } = setup();
+    api.updatePlaying(true);
+
+    scrubber.dispatchEvent(new MouseEvent("mousedown", { button, clientX: 20 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 70 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { button }));
+
+    expect(calls).toEqual([]);
+    teardown();
+  });
+
   it("plays on once after a touch scrub, without the tap replaying as mouse events", () => {
     const { api, calls, scrubber, teardown } = setup();
     api.updatePlaying(true);
@@ -257,6 +272,28 @@ describe("createControls scrubbing", () => {
 
     expect(calls).toEqual(["pause", "scrub start", "seek 0.4", "scrub end", "play"]);
     teardown();
+  });
+
+  it("sets the volume on a left press only", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const volumes: number[] = [];
+    const api = createControls(host, {
+      ...noopCallbacks(),
+      onVolumeChange: (volume) => volumes.push(volume),
+    });
+    const slider = host.querySelector<HTMLElement>(".hfp-volume-slider")!;
+    slider.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+
+    for (const button of [2, 1, 0]) {
+      slider.dispatchEvent(new MouseEvent("mousedown", { button, clientX: 40 }));
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 90 }));
+      document.dispatchEvent(new MouseEvent("mouseup", { button }));
+    }
+
+    expect(volumes).toEqual([0.4, 0.9]);
+    api.destroy();
+    host.remove();
   });
 
   it("leaves the volume alone once the system interrupts its drag", () => {
