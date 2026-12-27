@@ -2,7 +2,7 @@ import { useCallback, useRef } from "react";
 import { useCaptionStore } from "../store";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { trackEvent } from "../../telemetry/client";
-import type { CaptionStyle } from "../types";
+import type { CaptionModel, CaptionStyle } from "../types";
 import type { useProjectFileWriter } from "../../hooks/useProjectFileWriter";
 import { StudioSaveHttpError } from "../../utils/studioSaveDiagnostics";
 
@@ -63,6 +63,69 @@ function buildOverrides(model: {
   return entries;
 }
 
+function restoreStyle(
+  saved: CaptionOverrideEntry,
+  initial: Partial<CaptionStyle>,
+  current: Partial<CaptionStyle>,
+) {
+  const style = { ...current };
+  // The read can finish mid-drag. Only restore fields the edit left alone.
+  function restore<K extends keyof CaptionStyle>(key: K, value: CaptionStyle[K] | undefined) {
+    if (value !== undefined && current[key] === initial[key]) style[key] = value;
+  }
+  restore("x", saved.x);
+  restore("y", saved.y);
+  restore("scaleX", saved.scale);
+  restore("scaleY", saved.scale);
+  restore("rotation", saved.rotation);
+  restore("activeColor", saved.activeColor);
+  restore("dimColor", saved.dimColor);
+  restore("opacity", saved.opacity);
+  restore("fontSize", saved.fontSize);
+  restore("fontWeight", saved.fontWeight);
+  restore("fontFamily", saved.fontFamily);
+  return style;
+}
+
+function restoreModels(initial: CaptionModel, overrides: CaptionOverrideEntry[]) {
+  const allSegIds: string[] = [];
+  const segIdByWordId = new Map<string, string>();
+  for (const groupId of initial.groupOrder) {
+    const group = initial.groups.get(groupId);
+    if (!group) continue;
+    for (const segId of group.segmentIds) {
+      allSegIds.push(segId);
+      const seg = initial.segments.get(segId);
+      if (seg?.wordId) segIdByWordId.set(seg.wordId, segId);
+    }
+  }
+
+  // Undo and Redo must start from the same saved positions as the live edit.
+  return (model: CaptionModel) => {
+    const newSegments = new Map(model.segments);
+    for (const override of overrides) {
+      const segId =
+        (override.wordId ? segIdByWordId.get(override.wordId) : undefined) ??
+        allSegIds[override.wordIndex];
+      if (!segId) continue;
+      const seg = newSegments.get(segId);
+      if (!seg) continue;
+
+      const original = initial.segments.get(segId);
+      if (!original) continue;
+      const style = restoreStyle(override, original.style, seg.style);
+      newSegments.set(segId, { ...seg, style });
+    }
+
+    return { ...model, segments: newSegments };
+  };
+}
+
+interface PendingRestore {
+  retry?: () => Promise<void>;
+  flush?: (restore: (model: CaptionModel) => CaptionModel) => void;
+}
+
 /**
  * Auto-saves caption overrides to caption-overrides.json on every model change.
  * Also provides loadOverrides for reading existing overrides on edit mode entry.
@@ -72,16 +135,20 @@ export function useCaptionSync(files: CaptionFiles) {
   filesRef.current = files;
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const loading = useRef<PendingRestore | null>(null);
+  const waitingSave = useRef<PendingRestore | null>(null);
   // Flag to suppress auto-save during loadOverrides
   const suppressSaveRef = useRef(false);
 
   // True while an edit is debounced or a PUT is in flight — guards tab close.
   const pendingRef = useRef(false);
-  // Bumped on every new edit: a PUT's success may only clear the pending flag
-  // when no newer edit re-armed the debounce while it was in flight.
-  const editSeqRef = useRef(0);
-
   const save = useCallback(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+    if (waitingSave.current) {
+      void waitingSave.current.retry?.();
+      return;
+    }
     const state = useCaptionStore.getState();
     // Note: deliberately no isEditMode guard — exiting caption mode (or any
     // path that fires the flush) must still write the last edits; the model
@@ -90,45 +157,57 @@ export function useCaptionSync(files: CaptionFiles) {
       pendingRef.current = false;
       return;
     }
-    const seqAtSave = editSeqRef.current;
-    filesRef.current
-      .writeProjectFile(OVERRIDES_FILE, JSON.stringify(buildOverrides(state.model), null, 2))
-      .then(() => {
-        // A newer edit may have re-armed the debounce while this save was in
-        // flight — its beforeunload/unmount flush still needs pending=true.
-        if (editSeqRef.current === seqAtSave) pendingRef.current = false;
-        const s = useCaptionStore.getState();
-        if (s.syncError) s.setSyncError(null);
-      })
-      .catch((error: unknown) => {
-        // Caption auto-save is a data-loss path: surface it to the user, not
-        // just telemetry. pendingRef stays true so beforeunload still warns.
-        trackEvent("studio_caption_autosave_failed", {
-          error_name: error instanceof Error ? error.name : typeof error,
-          error: String(error),
+    const load = loading.current ?? {};
+    waitingSave.current = load;
+    const { model } = state;
+    const writer = filesRef.current;
+    const write = async (merged: CaptionModel) => {
+      delete load.retry;
+      await writer
+        .writeProjectFile(OVERRIDES_FILE, JSON.stringify(buildOverrides(merged), null, 2))
+        .then(() => {
+          if (waitingSave.current !== load) return;
+          waitingSave.current = null;
+          pendingRef.current = false;
+          const s = useCaptionStore.getState();
+          if (s.syncError && !loading.current?.retry) s.setSyncError(null);
+        })
+        .catch((error: unknown) => {
+          if (waitingSave.current !== load) return;
+          load.retry = () => write(merged);
+          trackEvent("studio_caption_autosave_failed", {
+            error_name: error instanceof Error ? error.name : typeof error,
+            error: String(error),
+          });
+          const held =
+            error instanceof StudioSaveHttpError && error.heldFile ? error.message : null;
+          useCaptionStore.getState().setSyncError(held ?? "Caption changes couldn't be saved");
         });
-        const held = error instanceof StudioSaveHttpError && error.heldFile ? error.message : null;
-        useCaptionStore.getState().setSyncError(held ?? "Caption changes couldn't be saved");
-      });
+    };
+    if (!loading.current) {
+      void write(model);
+      return;
+    }
+    load.flush = (restore) => {
+      if (waitingSave.current === load) void write(restore(model));
+    };
+    void load.retry?.();
   }, []);
 
   // Auto-save on model changes with 800ms debounce
   useMountEffect(() => {
-    let prevModel = useCaptionStore.getState().model;
-
-    const unsub = useCaptionStore.subscribe((state) => {
-      if (!state.isEditMode || state.model === prevModel || !state.model) return;
-      prevModel = state.model;
-
-      // Skip save when loadOverrides just updated the model
-      if (suppressSaveRef.current) {
-        suppressSaveRef.current = false;
+    const unsub = useCaptionStore.subscribe((state, prev) => {
+      if (!state.model || state.sourceFilePath !== prev.sourceFilePath) {
+        loading.current = null;
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        debounceRef.current = null;
         return;
       }
+      if (!state.isEditMode || state.model === prev.model || suppressSaveRef.current) return;
 
       if (debounceRef.current) clearTimeout(debounceRef.current);
+      waitingSave.current = null;
       pendingRef.current = true;
-      editSeqRef.current++;
       debounceRef.current = setTimeout(save, 800);
     });
 
@@ -146,7 +225,11 @@ export function useCaptionSync(files: CaptionFiles) {
     window.addEventListener("beforeunload", handleBeforeUnload);
 
     // Let the caption error banner retry the save directly.
-    useCaptionStore.getState().setRetrySave(save);
+    useCaptionStore.getState().setRetrySave(() => {
+      const load = loading.current;
+      if (load && !load.flush && !debounceRef.current) void load.retry?.();
+      else save();
+    });
 
     return () => {
       unsub();
@@ -157,6 +240,7 @@ export function useCaptionSync(files: CaptionFiles) {
         debounceRef.current = null;
         if (pendingRef.current) save();
       }
+      loading.current = null;
       useCaptionStore.getState().setRetrySave(null);
     };
   });
@@ -164,66 +248,56 @@ export function useCaptionSync(files: CaptionFiles) {
   const loadOverrides = useCallback(async () => {
     const state = useCaptionStore.getState();
     if (!state.model || !state.sourceFilePath) return;
-    let content: string;
-    try {
-      content = await filesRef.current.readOptionalProjectFile(OVERRIDES_FILE);
-    } catch {
-      return; // network failure fetching an optional file — nothing to restore
-    }
-    if (!content) return;
-
-    try {
-      const overrides: CaptionOverrideEntry[] = JSON.parse(content);
-      if (!Array.isArray(overrides)) throw new Error("not an array");
-
-      const model = state.model;
-      const allSegIds: string[] = [];
-      const segIdByWordId = new Map<string, string>();
-      for (const groupId of model.groupOrder) {
-        const group = model.groups.get(groupId);
-        if (!group) continue;
-        for (const segId of group.segmentIds) {
-          allSegIds.push(segId);
-          const seg = model.segments.get(segId);
-          if (seg?.wordId) segIdByWordId.set(seg.wordId, segId);
-        }
+    const load: PendingRestore = {};
+    loading.current = load;
+    const initial = state.model;
+    const reader = filesRef.current;
+    async function read() {
+      delete load.retry;
+      let content: string;
+      try {
+        content = await reader.readOptionalProjectFile(OVERRIDES_FILE);
+      } catch {
+        load.retry = read;
+        if (loading.current === load || waitingSave.current === load)
+          useCaptionStore.getState().setSyncError("Caption changes couldn't be saved");
+        return;
       }
-
-      const newSegments = new Map(model.segments);
-      for (const override of overrides) {
-        const segId =
-          (override.wordId ? segIdByWordId.get(override.wordId) : undefined) ??
-          allSegIds[override.wordIndex];
-        if (!segId) continue;
-        const seg = newSegments.get(segId);
-        if (!seg) continue;
-
-        const style: Partial<CaptionStyle> = { ...seg.style };
-        if (override.x !== undefined) style.x = override.x;
-        if (override.y !== undefined) style.y = override.y;
-        if (override.scale !== undefined) {
-          style.scaleX = override.scale;
-          style.scaleY = override.scale;
+      const active = loading.current === load;
+      if (!active && waitingSave.current !== load) return;
+      try {
+        const overrides: CaptionOverrideEntry[] = content ? JSON.parse(content) : [];
+        if (!Array.isArray(overrides)) throw new Error("not an array");
+        const restore = overrides.length
+          ? restoreModels(initial, overrides)
+          : (m: CaptionModel) => m;
+        const { model, past, future } = useCaptionStore.getState();
+        if (active && model && overrides.length) {
+          suppressSaveRef.current = true;
+          useCaptionStore.setState({
+            model: restore(model),
+            past: past.map(restore),
+            future: future.map(restore),
+          });
         }
-        if (override.rotation !== undefined) style.rotation = override.rotation;
-        if (override.activeColor !== undefined) style.activeColor = override.activeColor;
-        if (override.dimColor !== undefined) style.dimColor = override.dimColor;
-        if (override.opacity !== undefined) style.opacity = override.opacity;
-        if (override.fontSize !== undefined) style.fontSize = override.fontSize;
-        if (override.fontWeight !== undefined) style.fontWeight = override.fontWeight;
-        if (override.fontFamily !== undefined) style.fontFamily = override.fontFamily;
-
-        newSegments.set(segId, { ...seg, style });
+        if (active) {
+          loading.current = null;
+          if (!waitingSave.current?.retry) useCaptionStore.getState().setSyncError(null);
+        }
+        load.flush?.(restore);
+      } catch {
+        load.retry = read;
+        if (active || waitingSave.current === load)
+          useCaptionStore
+            .getState()
+            .setSyncError(
+              "caption-overrides.json is corrupt, so earlier caption edits didn't load",
+            );
+      } finally {
+        suppressSaveRef.current = false;
       }
-
-      suppressSaveRef.current = true;
-      useCaptionStore.getState().setModel({ ...model, segments: newSegments });
-    } catch {
-      // File exists but is unreadable — previous edits would silently not load.
-      useCaptionStore
-        .getState()
-        .setSyncError("caption-overrides.json is corrupt, so earlier caption edits didn't load");
     }
+    await read();
   }, []);
 
   return { save, loadOverrides };
