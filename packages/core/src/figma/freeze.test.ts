@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exceedsFreezeCap, freezeBytes, MAX_FREEZE_BYTES } from "./freeze";
+import { exceedsFreezeCap, freezeBytes, freezeLocalFile, MAX_FREEZE_BYTES } from "./freeze";
 
 const dirs: string[] = [];
 function scratch(): string {
@@ -28,6 +28,21 @@ describe("freezeBytes", () => {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     expect(freezeBytes(bytes, dest)).toBe(4);
     expect(Array.from(readFileSync(dest))).toEqual([1, 2, 3, 4]);
+  });
+
+  it("leaves a taken destination intact for both bytes and local copies", () => {
+    const dir = scratch();
+    const dest = join(dir, "project.png");
+    const source = join(dir, "render.png");
+    writeFileSync(dest, "original");
+    writeFileSync(source, "new");
+    expect(() => freezeBytes(new Uint8Array([1]), dest)).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    );
+    expect(() => freezeLocalFile(source, dest)).toThrow(
+      expect.objectContaining({ code: "EEXIST" }),
+    );
+    expect(readFileSync(dest, "utf8")).toBe("original");
   });
 
   it("throws on empty bytes", () => {
