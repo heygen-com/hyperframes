@@ -50,6 +50,35 @@ describe("manifest", () => {
     expect(nextId(p, "image")).toBe("image_002");
   });
 
+  it("counts unlisted files and pending reservations even before the first record", () => {
+    const p = project();
+    const dir = join(p, ".media", "images");
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "IMAGE_005.JPG"), "photo");
+    appendFileSync(join(dir, "icon_030.svg"), "icon");
+    expect(nextId(p, "image")).toBe("image_006");
+    appendFileSync(join(dir, "image_006.png.hfabc123.tmp"), "");
+    expect(nextId(p, "image")).toBe("image_007");
+  });
+
+  it("ignores unrelated file numbers too large for the shared inventory", () => {
+    const p = project();
+    const dir = join(p, ".media", "images");
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, "image_9007199254740991.jpg"), "photo");
+    expect(nextId(p, "image")).toBe("image_001");
+  });
+
+  it("preserves both records when the last row has no final newline", () => {
+    const p = project();
+    mkdirSync(join(p, ".media"));
+    const old = rec("image_001", "1:2");
+    const added = rec("image_002", "3:4");
+    appendFileSync(manifestPath(p), JSON.stringify(old));
+    appendRecord(p, added);
+    expect(readManifest(p)).toEqual([old, added]);
+  });
+
   it("skips a manifest line that doesn't match the record shape", () => {
     const p = project();
     appendRecord(p, rec("image_001", "1:2"));
