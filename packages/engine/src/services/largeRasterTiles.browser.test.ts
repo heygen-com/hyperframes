@@ -10,7 +10,7 @@ const SIZE = { width: 1280, height: 720 };
 
 // A camera zoomed far into glowing titles: Chrome runs each title's whole filter once per raster tile it covers.
 const PAGE = `<body style="margin:0;overflow:hidden;background:#112">
-<div style="position:absolute;inset:0;display:flex;gap:12px;align-items:center;justify-content:center;transform:scale(9)">
+<div id="titles" style="visibility:hidden;position:absolute;inset:0;display:flex;gap:12px;align-items:center;justify-content:center;transform:scale(9)">
 ${["ONE", "TWO", "SIX"].map((word) => `<b style="font:900 40px sans-serif;color:#fff;filter:drop-shadow(0 0 54px #f0a)">${word}</b>`).join("")}
 </div></body>`;
 
@@ -26,8 +26,11 @@ async function rasterTasks(largeRasterTiles: boolean): Promise<number> {
   try {
     const page = await browser.newPage();
     await page.setViewport(SIZE);
-    await page.tracing.start({ categories: ["cc", "disabled-by-default-devtools.timeline"] });
+    // A busy machine paints a page more than once while it loads, so only the titles' own paint is traced.
     await page.setContent(PAGE);
+    await page.screenshot();
+    await page.tracing.start({ categories: ["cc", "disabled-by-default-devtools.timeline"] });
+    await page.$eval("#titles", (titles) => ((titles as HTMLElement).style.visibility = "visible"));
     await page.screenshot();
     const trace = await page.tracing.stop();
     if (!trace) throw new Error("no trace");
