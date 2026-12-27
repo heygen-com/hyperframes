@@ -4,14 +4,15 @@
  * T1 — parse→serialize round-trip (DOM/timing model only).
  * Scope: GSAP script fidelity is T6 territory; these tests cover element structure and timing.
  */
-import { describe, it, expect } from "vitest";
+import { assert, describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGsapTimelinesAcorn } from "./gsapTimelinesAcorn.js";
 import { parseHtml } from "./htmlParser.js";
-import { firstTemplateContent, resolveSubCompositionContent } from "./subCompositionValidity.js";
+import { outerCompositionRoots, resolveSubCompositionContent } from "./subCompositionValidity.js";
 import { maxEndTime, serialize } from "../tests/roundtrip.js";
+import { planCompositionAssembly } from "../../core/src/compiler/compositionAssembly.js";
 import { generateHyperframesHtml } from "@hyperframes/core/generators";
 
 describe("T1 — parse→serialize round-trip (DOM/timing)", () => {
@@ -103,6 +104,25 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
   ]);
   const thread = "thread-message-stack";
 
+  function resolveScene(html: string, compositionId: string) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    const { contentHtml, hasTemplate } = resolveSubCompositionContent(html, doc, compositionId);
+    const contentNode = parser.parseFromString(contentHtml, "text/html");
+    const { innerRoot, scriptSources } = planCompositionAssembly<Element>({
+      contentNode,
+      templateRoots: hasTemplate ? outerCompositionRoots(contentNode) : undefined,
+      head: doc.head,
+      hasTemplate,
+      compositionId,
+    });
+    assert(
+      innerRoot?.getAttribute("data-composition-id") === compositionId,
+      `Missing scene ${compositionId}`,
+    );
+    return { contentHtml, innerRoot, hasTemplate, scriptSources };
+  }
+
   it("discovers at least 200 registry blocks", () => {
     expect(blockNames.length).toBeGreaterThanOrEqual(200);
     expect(blockNames).toEqual(expect.arrayContaining([...scriptOnly.keys(), thread]));
@@ -114,13 +134,19 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
     if (compositionId) {
       it(`${name}: has its composition and an inline timeline`, () => {
         const html = readFileSync(blockFile, "utf8");
-        const doc = new DOMParser().parseFromString(html, "text/html");
-        const scope = firstTemplateContent(doc) ?? doc;
-        const root = scope.querySelector("[data-composition-id]");
-        expect(root?.getAttribute("data-composition-id")).toBe(compositionId);
-        expect(scope.querySelector("[data-start]")).toBeNull();
-        const script = parseHtml(html).gsapScript ?? "";
+        const scene = resolveScene(html, compositionId);
+        expect(scene.innerRoot.hasAttribute("data-start")).toBe(false);
+        expect(scene.innerRoot.querySelector("[data-start]")).toBeNull();
+
+        // A full document runs head scripts. A template only runs its own scripts.
+        const script = parseHtml(scene.hasTemplate ? scene.contentHtml : html).gsapScript ?? "";
         expect(script).toContain("gsap.timeline");
+        const inline = scene.scriptSources.filter(
+          (el) =>
+            !el.hasAttribute("src") &&
+            el.getAttribute("type")?.trim().toLowerCase() !== "importmap",
+        );
+        expect(inline.some((el) => el.textContent?.trim() === script)).toBe(true);
         const timelines = parseGsapTimelinesAcorn(script);
         expect(timelines.some((timeline) => timeline.animations.length > 0)).toBe(true);
       });
@@ -131,10 +157,9 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
       let html = readFileSync(blockFile, "utf8");
       // The compiler mounts the thread's timed root and driver from a template.
       if (name === thread) {
-        const doc = new DOMParser().parseFromString(html, "text/html");
-        const root = firstTemplateContent(doc)?.querySelector("[data-composition-id]");
-        expect(root?.getAttribute("data-composition-id")).toBe(thread);
-        html = resolveSubCompositionContent(html, doc).contentHtml;
+        const scene = resolveScene(html, thread);
+        expect(scene.hasTemplate).toBe(true);
+        html = scene.innerRoot.outerHTML;
       }
       const parsed = parseHtml(html);
       if (name === thread) expect(parsed.elements).toHaveLength(2);
