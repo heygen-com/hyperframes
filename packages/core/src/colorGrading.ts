@@ -1587,5 +1587,5 @@ export function hasHfColorGradingAuthoredValues(
 ): grading is NormalizedHfColorGrading {
   if (!grading) return false;
   if (grading.secondaries?.length) return true;
-  return isHfColorGradingActive(grading);
+  return isHfColorGradingActive(grading.intensity === 0 ? { ...grading, intensity: 1 } : grading);
 }

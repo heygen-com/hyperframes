@@ -6319,6 +6319,18 @@ export function initSandboxRuntimeModular(): void {
       offScreen === "due" ? needsCopySoon : offScreen === false ? needsCopy : undefined,
     );
   };
+  if ((window as Window & { __HF_RENDER_CAPTURE_MODE?: boolean }).__HF_RENDER_CAPTURE_MODE) {
+    const measureAudio = (time: number) => {
+      seekRootChildrenAndAdapters(state.capturedTimeline, time, {
+        suppressEvents: true,
+        measuringDomPosesOnly: true,
+      });
+    };
+    window.__hfSeekAudioProbe = measureAudio;
+    runtimeCleanupCallbacks.push(() => {
+      if (window.__hfSeekAudioProbe === measureAudio) delete window.__hfSeekAudioProbe;
+    });
+  }
   window.__hfWaitForSeekCompletion = waitForFinalFrame;
   runtimeCleanupCallbacks.push(() => {
     deferredGpuSeekTime = null;
