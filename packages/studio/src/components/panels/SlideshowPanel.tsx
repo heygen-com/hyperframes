@@ -8,7 +8,6 @@ import {
   inStudioEdit,
 } from "../../utils/studioPendingEdits";
 import { useDomEditSelectionContext } from "../../contexts/DomEditContext";
-import { useFileManagerContext } from "../../contexts/FileManagerContext";
 import { generateId } from "../../utils/generateId";
 import { formatModifiers } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
@@ -163,6 +162,8 @@ export function isPanelUndoKey(
 // ── Component ─────────────────────────────────────────────────────────────
 
 export interface SlideshowPanelProps {
+  compHtml?: string;
+  baseline?: { html: string | null };
   /** Scenes from the live clip manifest (passed from StudioRightPanels). */
   scenes: import("./slideshowPanelHelpers").SceneInfo[];
   /** Called with the updated manifest after every discrete edit; notes use onPersistNotes. */
@@ -173,10 +174,13 @@ export interface SlideshowPanelProps {
 
 type SectionKey = "slides" | "inspector" | "branches" | "hotspot";
 
-export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowPanelProps) {
-  const { editingFile } = useFileManagerContext();
-  const compHtml = editingFile?.content ?? null;
-
+export function SlideshowPanel({
+  compHtml,
+  baseline,
+  scenes,
+  onPersist,
+  onPersistNotes,
+}: SlideshowPanelProps) {
   const [manifest, setManifest] = useState<SlideshowManifest>(() => {
     if (!compHtml) return { slides: [] };
     return safeParseManifest(compHtml);
@@ -206,7 +210,11 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
   // so a flush always writes to the composition the notes were typed in.
   const notesCtrlRef = useRef<NotesController>(makeSlideshowNotesController());
 
+  const previousBaseline = useRef(baseline);
   useEffect(() => {
+    const acknowledged = previousBaseline.current?.html;
+    previousBaseline.current = baseline;
+    if (compHtml && acknowledged === compHtml) return;
     if (!compHtml) {
       // Flush any pending notes for the OLD composition before clearing state.
       notesCtrlRef.current.flush();
@@ -224,7 +232,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     undoStackRef.current = [];
     setUndoDepth(0);
     setPersistError(false);
-  }, [compHtml]);
+  }, [compHtml, baseline]);
 
   /** Discrete actions (toggle, reorder, add/delete, hotspot): persist immediately. */
   const applyManifest = useCallback(
@@ -330,6 +338,22 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
   const handleSetNotes = useCallback(
     (notes: string) => {
       if (!selectedSceneId) return;
+      const sequence = selectedSequenceId ?? undefined;
+      const includesSlide = (snapshot: SlideshowManifest) => {
+        const slides =
+          sequence === undefined
+            ? snapshot.slides
+            : snapshot.slideSequences?.find((s) => s.id === sequence)?.slides;
+        return slides?.some((s) => s.sceneId === selectedSceneId);
+      };
+      const history = undoStackRef.current;
+      if (includesSlide(manifestRef.current)) {
+        for (let i = history.length - 1; i >= 0; i--) {
+          const snapshot = history[i]!;
+          if (!includesSlide(snapshot)) break;
+          history[i] = setSlideNotes(snapshot, selectedSceneId, notes, sequence);
+        }
+      }
       applyNotesManifest(
         setSlideNotes(manifestRef.current, selectedSceneId, notes, selectedSequenceId ?? undefined),
       );
@@ -479,7 +503,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
       </SectionHeader>
       {expandedSections.has("inspector") && (
         <>
-          {selectedSceneId ? (
+          {selectedSceneId && (selectedSequenceId === null || selectedSlide) ? (
             <SlideInspector
               sceneId={selectedSceneId}
               slide={selectedSlide}

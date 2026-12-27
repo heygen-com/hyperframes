@@ -1,5 +1,8 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { parseSlideshowManifest } from "@hyperframes/core/slideshow";
+import { useActiveDeck, useSlideshowPersist } from "../../hooks/useSlideshowPersist";
+import { buildSlideshowIslandHtml } from "../../utils/setSlideshowManifest";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { flushStudioPendingEdits, openStudioEdit } from "../../utils/studioPendingEdits";
@@ -91,3 +94,139 @@ it.each([
   await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
   expect(persist).not.toHaveBeenCalled();
 });
+
+async function mountDeck(kind: string) {
+  const deck = (notes: string) =>
+    "<html><body>" +
+    buildSlideshowIslandHtml({ slides: [{ sceneId: "first", notes }] }) +
+    "</body></html>";
+  const original =
+    kind === "malformed"
+      ? deck("recoverable").replace('"slides": [', '"slides": [oops')
+      : deck("notes A");
+  let active =
+    kind === "empty then valid"
+      ? original.replace(
+          "<body>",
+          '<body><script type="application/hyperframes-slideshow+json"> </script>',
+        )
+      : original;
+  const editingFile =
+    kind === "other deck"
+      ? { path: "B.html", content: deck("notes B") }
+      : { path: "A.html", content: kind === "loading" ? null : active };
+  const readProjectFile = vi.fn(async (path: string) => {
+    expect(path).toBe("A.html");
+    return active;
+  });
+  const writeProjectFile = vi.fn(async (_path: string, data: string) => {
+    active = data;
+  });
+  function Panel() {
+    const [refreshKey, reload] = useState(0);
+    const { path, html, baseline } = useActiveDeck({
+      activeCompPath: null,
+      compositions: ["A.html", "B.html"],
+      editingFile,
+      readProjectFile,
+      projectId: "test",
+      refreshKey,
+    });
+    const save = useSlideshowPersist({
+      sdkSession: {} as never,
+      activeCompPath: path,
+      baseline,
+      readProjectFile,
+      writeProjectFile,
+      recordEdit: async () => {},
+      reloadPreview: () => reload((n) => n + 1),
+    });
+    return (
+      html && (
+        <SlideshowPanel
+          compHtml={html}
+          baseline={baseline}
+          scenes={[
+            { id: "first", label: "First", start: 0, duration: 1 },
+            { id: "second", label: "Second", start: 1, duration: 1 },
+          ]}
+          onPersist={save}
+          onPersistNotes={save}
+        />
+      )
+    );
+  }
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(<Panel />));
+  return {
+    root,
+    writeProjectFile,
+    original,
+    read: () => active,
+    external: () => {
+      active = deck("changed elsewhere");
+    },
+  };
+}
+async function toggleSlide(label: string) {
+  await act(async () =>
+    document
+      .querySelector<HTMLInputElement>(`[aria-label="Include ${label} as main-line slide"]`)!
+      .click(),
+  );
+}
+it.each(["pending", "saved", "readded"])(
+  "keeps the right notes on Undo with %s edits",
+  async (kind) => {
+    const { root, read } = await mountDeck("other deck");
+    if (kind === "readded") await toggleSlide("First");
+    await toggleSlide(kind === "readded" ? "First" : "Second");
+    act(() => document.querySelector<HTMLElement>('[role="button"][aria-pressed]')!.click());
+    const area = document.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        area,
+        "updated",
+      );
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    if (kind === "saved")
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(450);
+      });
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('button[title^="Undo last"]')!.click(),
+    );
+
+    if (kind === "readded")
+      await act(async () =>
+        document.querySelector<HTMLButtonElement>('button[title^="Undo last"]')!.click(),
+      );
+    await act(async () => root.unmount());
+    expect(parseSlideshowManifest(read())?.slides).toEqual([
+      { sceneId: "first", notes: kind === "readded" ? "notes A" : "updated" },
+    ]);
+  },
+);
+it.each(["other deck", "malformed", "same deck", "loading", "newer notes", "empty then valid"])(
+  "keeps the active deck's notes with %s",
+  async (kind) => {
+    const { root, read, writeProjectFile, original, external } = await mountDeck(kind);
+    if (kind === "newer notes") external();
+    const before = read();
+    await toggleSlide("Second");
+    const active = read();
+    if (kind === "other deck") expect(document.body.textContent).toContain("Undo (1)");
+    await act(async () => root.unmount());
+    if (["malformed", "newer notes", "empty then valid"].includes(kind)) {
+      expect(writeProjectFile).not.toHaveBeenCalled();
+      expect(active).toBe(before);
+      return;
+    }
+    expect(writeProjectFile).toHaveBeenCalledWith("A.html", active, original);
+    expect(parseSlideshowManifest(active)?.slides).toEqual([
+      { sceneId: "first", notes: "notes A" },
+      { sceneId: "second" },
+    ]);
+  },
+);

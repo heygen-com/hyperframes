@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import type { EditingFile } from "../utils/studioHelpers";
+import { resolveMasterCompositionPath } from "../utils/studioUrlState";
+import { useEffect, useMemo, useState } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
@@ -7,6 +9,7 @@ import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
 export interface UseSlideshowPersistParams {
+  baseline?: { html: string | null };
   sdkSession: Composition | null;
   activeCompPath: string | null;
   readProjectFile: (path: string) => Promise<string>;
@@ -24,7 +27,52 @@ export interface UseSlideshowPersistParams {
   coalesceKey?: string;
 }
 
+export function useActiveDeck({
+  activeCompPath,
+  compositions,
+  editingFile,
+  readProjectFile,
+  projectId,
+  refreshKey,
+}: Pick<UseSlideshowPersistParams, "activeCompPath" | "readProjectFile"> & {
+  compositions: string[];
+  editingFile: EditingFile | null;
+  projectId: string | null;
+  refreshKey: number;
+}) {
+  const path = activeCompPath ?? resolveMasterCompositionPath(compositions);
+  const source = editingFile?.path === path ? editingFile.content : null;
+  const [loaded, setLoaded] = useState<{
+    path: string;
+    projectId: string | null;
+    html: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!path || source !== null) {
+      setLoaded(null);
+      return;
+    }
+    let current = true;
+    void readProjectFile(path).then(
+      (html) => {
+        if (current) setLoaded({ path, projectId, html });
+      },
+      () => {
+        if (current) setLoaded(null);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [path, projectId, readProjectFile, refreshKey, source]);
+  const disk = loaded?.path === path && loaded.projectId === projectId ? loaded.html : null;
+  const html = source ?? disk;
+  const baseline = useMemo(() => ({ html, path, projectId }), [html, path, projectId]);
+  return { path, html, baseline };
+}
+
 export function useSlideshowPersist({
+  baseline,
   sdkSession,
   activeCompPath,
   readProjectFile,
@@ -37,16 +85,21 @@ export function useSlideshowPersist({
   return useMemo(
     () => (manifest: SlideshowManifest) =>
       openTrackedStudioEdit(async (editIds) => {
-        if (!sdkSession) return;
-        const path = activeCompPath ?? "index.html";
+        if (!sdkSession || !activeCompPath) throw new Error("No active slideshow");
+        const path = activeCompPath;
         const originalContent = await readProjectFile(path);
         await persistSlideshowManifest({
           manifest,
+          baseline,
           originalContent,
           targetPath: path,
           deps: {
             editHistory: { recordEdit },
             writeProjectFile,
+            refresh: (after) => {
+              if (baseline) baseline.html = after;
+              reloadPreview();
+            },
             reloadPreview,
             readProjectFile,
             publishSession: publishSdkSession,
@@ -56,6 +109,7 @@ export function useSlideshowPersist({
         });
       }),
     [
+      baseline,
       sdkSession,
       activeCompPath,
       readProjectFile,

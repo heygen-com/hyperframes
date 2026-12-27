@@ -57,6 +57,7 @@ export interface PersistSlideshowArgs {
    * (e.g. per-keystroke notes changes) collapse to a single undo entry.
    */
   coalesceKey?: string;
+  baseline?: { html: string | null };
   editIds: StudioEditIds;
 }
 
@@ -78,9 +79,19 @@ export async function persistSlideshowManifest(args: PersistSlideshowArgs): Prom
 
   await persistSdkSerialize(
     (current) => {
+      const expected = args.baseline?.html;
+      if (
+        expected != null &&
+        JSON.stringify(expected.match(ISLAND_RE)) !== JSON.stringify(current.match(ISLAND_RE))
+      ) {
+        throw new Error("Slideshow changed since it was opened");
+      }
       // Strip ALL existing islands (handles the case where two stale islands
       // accumulated) then insert exactly one fresh island.
-      const stripped = current.replace(ISLAND_RE, "");
+      const stripped = current.replace(ISLAND_RE, (island) => {
+        if (!parseSlideshowManifest(island)) throw new Error("Empty slideshow island");
+        return "";
+      });
       const bodyClose = stripped.lastIndexOf("</body>");
       return bodyClose !== -1
         ? stripped.slice(0, bodyClose) + islandHtml + "\n" + stripped.slice(bodyClose)
