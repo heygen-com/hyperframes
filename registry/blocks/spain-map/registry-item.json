@@ -5,6 +5,7 @@
   "title": "Spain Map",
   "description": "Animated Spain choropleth by autonomous community with staggered reveals and gradient legend — D3 conic conformal projection",
   "tags": ["data", "map", "geography", "spain", "europe", "choropleth"],
+  "license": "Apache-2.0 AND ISC",
   "dimensions": {
     "width": 1920,
     "height": 1080
@@ -15,6 +16,26 @@
       "path": "spain-map.html",
       "target": "compositions/spain-map.html",
       "type": "hyperframes:composition"
+    },
+    {
+      "path": "lib/d3-7.9.0.iife.js",
+      "target": "compositions/lib/d3-7.9.0.iife.js",
+      "type": "hyperframes:asset"
+    },
+    {
+      "path": "lib/d3-7.9.0.LICENSE.txt",
+      "target": "compositions/lib/d3-7.9.0.LICENSE.txt",
+      "type": "hyperframes:asset"
+    },
+    {
+      "path": "lib/topojson-client-3.1.0.iife.js",
+      "target": "compositions/lib/topojson-client-3.1.0.iife.js",
+      "type": "hyperframes:asset"
+    },
+    {
+      "path": "lib/topojson-client-3.1.0.LICENSE.txt",
+      "target": "compositions/lib/topojson-client-3.1.0.LICENSE.txt",
+      "type": "hyperframes:asset"
     }
   ],
   "preview": {

@@ -4,6 +4,7 @@ import {
   readSvgReferenceAliases,
   type SvgReferenceAlias,
 } from "./svgSelectorAliases";
+import { createHash } from "node:crypto";
 import { readExternalScriptAttributes, type ExternalScriptAttributes } from "./externalScripts";
 import { parseImportMap, type ImportMap } from "./importMaps";
 import {
@@ -72,7 +73,12 @@ const isSwapSafeLibrary = (src: string) =>
   URL.canParse(src) && SWAP_SAFE_LIBRARY_URL.test(new URL(src).href);
 // GSAP's published file copied into a project, known by its license banner: it only defines globals too.
 const GSAP_BANNER_RE = /^\s*\/\*!\s*\*\s*GSAP \d+\.\d+\.\d+\s*\*\s*https:\/\/gsap\.com\b/;
-export const isLibraryCopy = (script: string) => GSAP_BANNER_RE.test(script);
+// D3 defines functions that mention documentElement. Only the unedited map library can skip the scene checks.
+const D3_7_9_0_SHA256 = "f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539";
+export const isLibraryCopy = (script: string) =>
+  GSAP_BANNER_RE.test(script) ||
+  (script.startsWith("// https://d3js.org ") &&
+    createHash("sha256").update(script).digest("hex") === D3_7_9_0_SHA256);
 
 // Waits on the page's fonts, ready or loading named faces: each settles once, leaving nothing behind.
 const STRING_ARG = String.raw`(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')`;

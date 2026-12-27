@@ -103,7 +103,7 @@ The US map encodings combine — asking to "shade states *and* draw flows betwee
 *Rendered from the prompt above, unedited.*
 
 <Note>
-  The US, Spain and world map blocks include their boundary data. The Spain map uses [Natural Earth 1:10m Admin 1](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-1-states-provinces/) boundaries grouped into 17 autonomous communities and two autonomous cities. For a self-contained render, bake the projected geometry into the composition and bundle any libraries and fonts it uses.
+  The US, Spain and world map blocks include their boundary data. The blocks that use D3 and TopoJSON install both libraries in `compositions/lib/`. Keep that folder with the map when moving it to another project. The Spain map uses [Natural Earth 1:10m Admin 1](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-1-states-provinces/) boundaries grouped into 17 autonomous communities and two autonomous cities. For an offline render, also bundle any fonts you need.
 </Note>
 
 **Pick the encoding, don't just say "map."** Choropleth (color), bubble (size), hex (equal weight), and flow (arcs) tell different stories from the same data.
