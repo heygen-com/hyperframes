@@ -656,6 +656,50 @@ test("music whose first sound fails to download uses the next sound the search f
   cleanup();
 });
 
+test("music stops before the next match when a partial file cannot be removed", () => {
+  setup();
+  try {
+    const sounds = ["first", "next"].map((id) => ({
+      id,
+      audio_url: `https://cdn.heygen.test/${id}.mp3`,
+      description: "calm piano",
+      score: 0.8,
+    }));
+    const partial = join(tmp, ".media/audio/bgm/bgm_001.mp3");
+    const lock = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const partial = ${JSON.stringify(partial)};
+const { writeFileSync, rmSync } = fs;
+fs.writeFileSync = (path, data, options) => {
+  if (path !== partial) return writeFileSync(path, data, options);
+  writeFileSync(path, data.subarray(0, 4), options);
+  throw new Error("short write");
+};
+fs.rmSync = (path, options) => {
+  if (path === partial) throw Object.assign(new Error("partial file busy"), { code: "EBUSY" });
+  return rmSync(path, options);
+};
+syncBuiltinESMExports();`;
+    const result = spawnResolve(
+      ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+      {
+        env: signedInEnv(tmp),
+        nodeArgs: [
+          `--import=data:text/javascript,${encodeURIComponent(lock)}`,
+          ...heygenSoundsImport(sounds, join(tmp, "sounds.log")),
+        ],
+      },
+    );
+    assert.equal(readFileSync(partial, "utf8"), "ID3 ");
+    assert.equal(result.status, 1, result.stdout);
+    assert.deepEqual(JSON.parse(result.stdout), { ok: false, error: "partial file busy" });
+    assert.doesNotMatch(result.stderr, /trying the next match/);
+    assert.deepEqual(readManifest(tmp), []);
+  } finally {
+    cleanup();
+  }
+});
+
 test("music whose sign-in HeyGen refuses, with no heygen CLI, says to sign in again", () => {
   setup();
   const result = spawnResolve(

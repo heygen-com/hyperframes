@@ -374,34 +374,33 @@ function localizeImportedRecord(record, localPath) {
 async function freezeFirstDownloadable(projectDir, type, first) {
   const candidates = [first, ...(first.alternatives ?? [])];
   for (const [index, candidate] of candidates.entries()) {
-    try {
-      return {
-        searchResult: candidate,
-        reserved: await freezeIntoProject(projectDir, type, candidate),
-      };
-    } catch (error) {
-      if (!candidate.url || index === candidates.length - 1) throw error;
-      console.error(
-        terminalText(
-          `media-use: could not download ${candidate.url} (${error.message}); trying the next match`,
-        ),
-      );
-    }
+    const ext = candidate.ext || extFromUrl(candidate.url || "") || defaultExt(type);
+    let downloadError;
+    const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
+      try {
+        await freezeIntoProject(candidate, reservation.fullPath);
+        return reservation;
+      } catch (error) {
+        if (!candidate.url || index === candidates.length - 1) throw error;
+        // A short write can leave a locked partial file. Only try another
+        // match after the reservation has successfully removed it.
+        downloadError = error;
+        return null;
+      }
+    });
+    if (reserved) return { searchResult: candidate, reserved };
+    console.error(
+      terminalText(
+        `media-use: could not download ${candidate.url} (${downloadError.message}); trying the next match`,
+      ),
+    );
   }
 }
 
-function freezeIntoProject(projectDir, type, result) {
-  const ext = result.ext || extFromUrl(result.url || "") || defaultExt(type);
-  return withReservedFile(projectDir, type, ext, async (reservation) => {
-    if (result.localPath) {
-      freezeLocalFile(result.localPath, reservation.fullPath);
-    } else if (result.url) {
-      await freezeUrl(result.url, reservation.fullPath);
-    } else {
-      throw new Error("provider returned no url or localPath");
-    }
-    return reservation;
-  });
+function freezeIntoProject(result, fullPath) {
+  if (result.localPath) return freezeLocalFile(result.localPath, fullPath);
+  if (result.url) return freezeUrl(result.url, fullPath);
+  throw new Error("provider returned no url or localPath");
 }
 
 async function run() {
