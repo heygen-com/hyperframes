@@ -89,6 +89,12 @@ function showUnchangedMutationFeedback(
   }
 }
 
+function reportRequestError(error: unknown, showToast?: ShowToast) {
+  if (!(error instanceof GsapMutationHttpError) || !showToast) return;
+  showToast(formatGsapMutationRejectionToast(error), "error");
+  markStudioSaveErrorAlreadyToasted(error);
+}
+
 async function runMutationRequest(
   mutations: Record<string, unknown>[],
   options: CommitMutationOptions,
@@ -110,11 +116,8 @@ async function runMutationRequest(
     showUnchangedMutationFeedback(mutations, result, showToast);
     return result;
   } catch (error) {
-    if (error instanceof GsapMutationHttpError) {
-      showToast?.(formatGsapMutationRejectionToast(error), "error");
-      markStudioSaveErrorAlreadyToasted(error);
-    }
-    if (options.skipReload) return;
+    reportRequestError(error, showToast);
+    if (options.skipReload && !mutations[0]?.gestureId) return;
     throw error;
   }
 }

@@ -1631,8 +1631,8 @@ async function applyGsapMutations(
     const version = fileContentVersion(beforeHtml);
     c.header("ETag", version);
     const original = gestures?.original(key);
-    if (saved !== version || original === undefined)
-      return c.json({ ok: true, changed: false, gestureSaved: true, version });
+    if (saved !== version)
+      return c.json({ ok: true, changed: false, gestureSaved: true, version: saved });
     const scriptText = extractGsapScriptBlock(beforeHtml)?.scriptText ?? "";
     return c.json({
       ok: true,
@@ -1643,6 +1643,13 @@ async function applyGsapMutations(
       scriptText,
       parsed: parseGsapScriptAcorn(scriptText),
     });
+  }
+  if (
+    key &&
+    "gestureVersion" in firstMutation &&
+    firstMutation.gestureVersion !== fileContentVersion(beforeHtml)
+  ) {
+    return c.json({ error: "File changed since recording stopped" }, 412);
   }
   const prepared = await prepareGsapMutationScript(c, res, beforeHtml, firstMutation);
   if (prepared instanceof Response) return prepared;

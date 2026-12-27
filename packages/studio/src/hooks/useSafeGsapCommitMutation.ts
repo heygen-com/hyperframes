@@ -50,6 +50,8 @@ export function useSafeGsapCommitMutation(
       // than an unhandled rejection.
       commitMutation(selection, mutation, options).catch((error) => {
         trackGsapSaveFailure(error, selection, mutation, options.label);
+        // Recording owns retry decisions and reports its own failure.
+        if (mutation.gestureId) throw error;
         showToast?.(`Couldn't save animation: ${getStudioSaveErrorMessage(error)}`, "error");
       }),
     [commitMutation, trackGsapSaveFailure, showToast],

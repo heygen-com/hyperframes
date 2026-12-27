@@ -3,6 +3,9 @@
  * Extracted from App.tsx to keep file sizes under the 600-line limit.
  */
 import { useState, useCallback, useRef, useEffect } from "react";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import { isStudioSaveErrorAlreadyToasted } from "../utils/studioSaveDiagnostics";
+import { recordingVersion, definiteRefusal, saveRecordingGroup } from "./gsapScriptCommitHelpers";
 import { createStudioWriteToken } from "../utils/studioFileVersion";
 import { useGestureRecording } from "./useGestureRecording";
 import { simplifyGestureSamples } from "../utils/rdpSimplify";
@@ -109,10 +112,18 @@ interface RecordingWrite {
 }
 
 interface RecordingSave {
+  attempts: number;
+  version?: string;
   selection: DomEditSelection;
   writes: RecordingWrite[];
   count: number;
   method: "button" | "keyboard";
+}
+
+function canRetry(recording: RecordingSave, error: unknown) {
+  return (
+    recording.version && recording.attempts > 0 && recording.attempts < 3 && !definiteRefusal(error)
+  );
 }
 
 let gestureRecordingCommitCounter = 0;
@@ -182,32 +193,44 @@ export function useGestureCommit({
   );
 
   const saveRecording = useCallback(
-    async (recording: RecordingSave) => {
-      const { selection, writes, count } = recording;
-      const writer = domEditSessionRef.current.commitMutation;
-      if (!writer) throw new Error("No animation writer");
-      const outcome = observeGsapGesture((_selection, mutation, options) =>
-        writer(mutation, options, selection),
-      );
-      while (writes.length) {
-        const { mutation, options } = writes[0]!;
-        let saved = false;
-        await outcome.commit!(selection, mutation, {
-          ...options,
-          onResult: (result) => {
-            saved =
-              result.ok &&
-              (result.changed === true ||
-                ("gestureSaved" in result && result.gestureSaved === true));
-          },
-        });
-        if (!saved) throw new Error("Recording not saved");
-        writes.shift();
-      }
-      pendingSaves.current.delete(projectId);
-      trackPreviewEditResult("gesture_recording", recording.method, outcome.finish());
-      showToast(`Recorded ${countOf(count, "keyframe")}`, "info");
-    },
+    (recording: RecordingSave) =>
+      openTrackedStudioEdit(async () => {
+        const { selection, writes, count } = recording;
+        const writer = domEditSessionRef.current.commitMutation;
+        if (!writer) {
+          pendingSaves.current.delete(projectId);
+          throw new Error("No animation writer");
+        }
+        try {
+          if (projectId && !recording.version)
+            recording.version = await recordingVersion(projectId, selection.sourceFile);
+          const outcome = observeGsapGesture((_selection, mutation, options) =>
+            writer(mutation, options, selection),
+          );
+          while (writes.length) {
+            const { mutation, options } = writes[0]!;
+            recording.attempts++;
+            const { saved, unchanged, version } = await saveRecordingGroup(
+              outcome.commit!,
+              selection,
+              mutation,
+              options,
+              recording.version,
+            );
+            if (unchanged) pendingSaves.current.delete(projectId);
+            if (!saved) throw new Error("Recording not saved");
+            recording.version = version;
+            writes.shift();
+            recording.attempts = 0;
+          }
+          pendingSaves.current.delete(projectId);
+          trackPreviewEditResult("gesture_recording", recording.method, outcome.finish());
+          showToast(`Recorded ${countOf(count, "keyframe")}`, "info");
+        } catch (error) {
+          if (!canRetry(recording, error)) pendingSaves.current.delete(projectId);
+          throw error;
+        }
+      }),
     [domEditSessionRef, showToast, projectId],
   );
 
@@ -431,6 +454,7 @@ export function useGestureCommit({
         mutation.gestureId = createStudioWriteToken();
       }
       const recording = {
+        attempts: 0,
         selection: sel,
         writes,
         count: sortedPcts.length,
@@ -440,7 +464,8 @@ export function useGestureCommit({
       await saveRecording(recording);
     } catch (err) {
       console.error("[GR:error]", err);
-      showToast(`Gesture commit failed: ${err}`, "error");
+      if (!isStudioSaveErrorAlreadyToasted(err))
+        showToast(`Gesture commit failed: ${err}`, "error");
     } finally {
       store.requestSeek(recordingStartTimeRef.current);
       if (!pendingSaves.current.has(projectId)) gestureRecording.clearSamples();
@@ -537,7 +562,12 @@ export function useGestureCommit({
             gestureRecording.clearSamples();
             startRecording(method);
           })
-          .catch((err) => showToast(`Gesture commit failed: ${err}`, "error"))
+          .catch((err) => {
+            if (start === pendingStartRef.current && !pendingSaves.current.has(projectId))
+              gestureRecording.clearSamples();
+            if (!isStudioSaveErrorAlreadyToasted(err))
+              showToast(`Gesture commit failed: ${err}`, "error");
+          })
           .finally(() => {
             commitInFlightRef.current = false;
           });

@@ -1,9 +1,10 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it } from "vitest";
+import { fileContentVersion } from "../helpers/fileVersion";
 import { registerFileRoutes } from "./files";
 import { stubAdapter } from "./stubAdapter.test-helpers";
 
@@ -151,6 +152,9 @@ it.each(["add", "replace", "undo", "later", "removed"])(
     const replace = kind === "replace" || kind === "removed";
     const hono = app(replace ? 'tl.set("#b",{x:30},2);' : 'tl.to("#a",{x:30,duration:1},0);');
     const hold = (await animations(hono)).find((a) => a.method === "set");
+    const currentVersion = () =>
+      fileContentVersion(readFileSync(join(dirs.at(-1)!, "comp.html"), "utf8"));
+    const firstVersion = currentVersion();
     const add = (gestureId: string) =>
       hono.request("http://localhost/projects/demo/gsap-mutations/comp.html", {
         method: "POST",
@@ -159,6 +163,7 @@ it.each(["add", "replace", "undo", "later", "removed"])(
           type: replace ? "replace-with-keyframes" : "add-with-keyframes",
           animationId: hold?.id,
           gestureId,
+          gestureVersion: gestureId === "first" ? firstVersion : currentVersion(),
           targetSelector: "#b",
           duration: 1,
           position: 2,
@@ -190,5 +195,37 @@ it.each(["add", "replace", "undo", "later", "removed"])(
         scriptText: original.scriptText,
       });
     }
+  },
+);
+
+it.each(['tl.set("#b",{x:777},2);', "", 'tl.set("#b",{x:30},3);'])(
+  "refuses to replay an unsaved recording over %s",
+  async (replacement) => {
+    const old = 'tl.set("#b",{x:30},2);';
+    const hono = app(old);
+    const path = join(dirs.at(-1)!, "comp.html");
+    const initial = readFileSync(path, "utf8");
+    const hold = (await animations(hono)).find((a) => a.method === "set")!;
+    const updated = initial.replace(old, replacement);
+    writeFileSync(path, updated);
+    const reply = await hono.request("http://localhost/projects/demo/gsap-mutations/comp.html", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "replace-with-keyframes",
+        animationId: hold.id,
+        gestureId: "retry",
+        gestureVersion: fileContentVersion(initial),
+        targetSelector: "#b",
+        duration: 1,
+        position: 2,
+        keyframes: [
+          { percentage: 0, properties: { x: 0 } },
+          { percentage: 100, properties: { x: 80 } },
+        ],
+      }),
+    });
+    expect(reply.status).toBe(412);
+    expect(readFileSync(path, "utf8")).toBe(updated);
   },
 );
