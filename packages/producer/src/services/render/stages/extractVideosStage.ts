@@ -723,7 +723,7 @@ export function appendAutoDetectedVideoAudio(
       playbackRate: video.playbackRate,
       loop: video.loop,
       layer: 0,
-      volume: 1.0,
+      volume: video.volume ?? 1,
       type: "video",
     });
     existingAudioSrcs.add(video.src);

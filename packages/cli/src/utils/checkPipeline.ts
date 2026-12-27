@@ -49,7 +49,6 @@ import {
   isSettledOnFinalFrame,
   longestContiguousRunMs,
   dedupeLayoutIssues,
-  isGuidanceIssue,
   limitLayoutIssues,
   mergeSampleTimes,
   type FinalFrameAuditContext,
@@ -65,7 +64,12 @@ import {
   type Canvas,
   type MotionFrame,
 } from "./motionAudit.js";
-import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
+import {
+  findMotionSpec,
+  findNestedMotionSpecs,
+  readMotionSpec,
+  type MotionAssertion,
+} from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
 import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
@@ -80,6 +84,7 @@ import {
 } from "../commands/contrast-bg.js";
 import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
+import { COMPOSITION_UNMOUNTED, strictWarningTotal } from "./checkVerdict.js";
 import type {
   AnchoredLayoutIssue,
   CheckAnchor,
@@ -1849,13 +1854,24 @@ async function matchToComponents(
   if (!driver.matchComponents)
     throw new Error("Component filtering unavailable in this check driver");
   const targets = new Map<string, ComponentFinding>();
-  for (const { selector, containerSelector } of sampled) {
+  for (const { selector, containerSelector } of sampled.flatMap(findingOrItsElements)) {
     if (selector === FILM_SELECTOR) continue;
     targets.set(componentKey({ selector, containerSelector }), { selector, containerSelector });
   }
   const matches = await driver.matchComponents(components, [...targets.values()]);
   const matchOf = new Map([...targets.keys()].map((key, index) => [key, matches[index]]));
-  for (const anchor of anchors) anchor.componentMatch = matchOf.get(componentKey(anchor)) ?? true;
+  for (const anchor of anchors) {
+    const matched = findingOrItsElements(anchor).map((target) => matchOf.get(componentKey(target)));
+    anchor.componentMatch = matched.some((match) => match !== false);
+  }
+}
+
+function findingOrItsElements(
+  finding: ComponentFinding & { elements?: { selector: string }[] },
+): ComponentFinding[] {
+  return finding.elements?.length
+    ? finding.elements.map(({ selector }) => ({ selector }))
+    : [finding];
 }
 
 async function probeSettledFinalFrameIssues(
@@ -1990,7 +2006,6 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
-  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,
@@ -2026,6 +2041,7 @@ export async function runAuditGrid(
     grid,
     collected.layoutIssues,
   );
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
@@ -2114,8 +2130,9 @@ export async function runCheckPipeline(
     }
 
     const motion = dependencies.resolveMotionSpec(project.dir);
-    const specFindings =
-      motion.kind === "invalid"
+    const ignoredMotionSpecs = findNestedMotionSpecs(project.dir);
+    const specFindings = [
+      ...(motion.kind === "invalid"
         ? [
             findingAtRoot(
               "motion_spec_invalid",
@@ -2124,7 +2141,17 @@ export async function runCheckPipeline(
               relative(project.dir, motion.path) || "index.motion.json",
             ),
           ]
-        : [];
+        : []),
+      ...ignoredMotionSpecs.map((path) => {
+        const file = (relative(project.dir, path) || path).replace(/\\/g, "/");
+        return findingAtRoot(
+          "motion_spec_ignored",
+          "warning",
+          `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. Move its assertions into index.motion.json, or apply them to the root timeline.`,
+          file,
+        );
+      }),
+    ];
 
     const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
@@ -2421,8 +2448,6 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 
-const COMPOSITION_UNMOUNTED = "composition_unmounted";
-
 function unmountedCompositionFinding(file: string): CheckFinding {
   return {
     ...findingAtRoot(
@@ -2457,14 +2482,6 @@ function buildReport(
   const contrastSection = section(browser.contrastFindings);
   const craftSection = section<CraftFinding>(browser.craft.findings);
   const audioSection = section(audioFindings);
-  const warningCount =
-    lint.warningCount +
-    audioSection.warningCount +
-    runtime.warningCount +
-    layout.warningCount +
-    motionSection.warningCount +
-    contrastSection.warningCount +
-    craftSection.warningCount;
   const errorCount =
     lint.errorCount +
     audioSection.errorCount +
@@ -2473,16 +2490,15 @@ function buildReport(
     motionSection.errorCount +
     contrastSection.errorCount +
     craftSection.errorCount;
-  // Craft findings are judgment calls a film may break on purpose, so --strict gates defects only.
-  const guidanceWarnings = layout.findings.filter(
-    (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
-  ).length;
-  // A draft left in compositions/ is reported, never gated: --strict skips it too.
-  const unmountedWarnings = lint.findings.filter(
-    (finding) => finding.code === COMPOSITION_UNMOUNTED,
-  ).length;
-  const strictWarningCount =
-    warningCount - craftSection.warningCount - guidanceWarnings - unmountedWarnings;
+  const strictWarningCount = strictWarningTotal({
+    lint,
+    runtime,
+    layout,
+    motion: motionSection,
+    contrast: contrastSection,
+    craft: craftSection,
+    audio: audioSection,
+  });
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,

@@ -185,6 +185,7 @@ export interface CreateHyperframesRenderRequest {
   callback_id?: string | null;
   callback_url?: string | null;
   reverse_session_id?: string | null;
+  files?: Array<HyperframesRenderFile>;
 }
 
 export interface CreateHyperframesRenderResponse {
@@ -497,6 +498,11 @@ export interface HyperframesRenderDetail {
   failure_message?: string | null;
   failure_code?: string | null;
   failure_detail?: string | null;
+}
+
+export interface HyperframesRenderFile {
+  path: string;
+  asset: AssetId;
 }
 
 export type HyperframesRenderStatus = "queued" | "rendering" | "completed" | "failed";

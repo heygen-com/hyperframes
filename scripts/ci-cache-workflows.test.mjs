@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -755,3 +756,58 @@ test("studio build preserves prior dist and cleans staging when either branch fa
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+const auditJob = load(join(workflowsDir, "ci.yml")).jobs.fallow;
+const auditScript = "scripts/ci/fallow-audit.sh";
+
+test("the audit keeps full history and reserves time after checkout", () => {
+  const checkout = auditJob.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkout.with["fetch-depth"], 0);
+  assert.equal(checkout.with.filter, undefined);
+  assert.equal(checkout.with["sparse-checkout"], undefined);
+  assert.ok(checkout["timeout-minutes"] > 5);
+  assert.ok(checkout["timeout-minutes"] < auditJob["timeout-minutes"]);
+});
+
+test("local commits and CI use the same audit", () => {
+  const hook = load(join(root, "lefthook.yml"))["pre-commit"].jobs.find(
+    (step) => step.name === "fallow",
+  );
+  assert.ok(hook.run.includes(auditScript));
+  assert.ok(auditJob.steps.find((step) => step.id === "audit").run.includes(auditScript));
+});
+
+test(
+  "an audit removes only its own cache and preserves findings",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "audit test "));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const bin = join(cwd, "node_modules/.bin");
+    mkdirSync(bin, { recursive: true });
+    const tmp = join(cwd, "tmp");
+    const sibling = "fallow-audit-base-cache-other";
+    mkdirSync(join(tmp, sibling), { recursive: true });
+    const sentinel = join(tmp, sibling, "active");
+    writeFileSync(sentinel, "running");
+    writeFileSync(
+      join(bin, "fallow"),
+      '#!/bin/sh\nmkdir "$TMPDIR/fallow-audit-base-cache-test" || exit 9\necho "$@"\nexit "$RESULT"\n',
+      { mode: 0o755 },
+    );
+    for (const status of [0, 7]) {
+      const result = spawnSync("bash", [join(root, auditScript), "--format", "pr-comment-github"], {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, TMPDIR: tmp, RESULT: String(status) },
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(
+        result.stdout.trim(),
+        "audit --base origin/main --fail-on-issues --format pr-comment-github",
+      );
+      assert.deepEqual(readdirSync(tmp), [sibling]);
+      assert.equal(readFileSync(sentinel, "utf8"), "running");
+    }
+  },
+);

@@ -13,4 +13,11 @@ describe("authoredTrack and isAudioClip", () => {
     expect(isAudioClip(" MUSIC ")).toBe(true);
     expect(isAudioClip("div", "image.png")).toBe(false);
   });
+
+  it("checks the source path's extension, not the query or fragment", () => {
+    expect(isAudioClip("video", "assets/clip.mp4?download=music.mp3")).toBe(false);
+    expect(isAudioClip("img", "assets/art.png#notes.wav")).toBe(false);
+    expect(isAudioClip("div", "assets/music.OPUS?v=2#loop")).toBe(true);
+    expect(isAudioClip("audio", "assets/download?track=1")).toBe(true);
+  });
 });
