@@ -506,16 +506,18 @@ test("use imports from the user tier into a fresh project and copies frame.md", 
   });
 });
 
-test("use finds a recipe saved under the older a-z folder name, and prefers the new one", () => {
+test("use names a recipe saved under the older a-z folder name and changes nothing", () => {
   withSandbox(({ project, root }) => {
-    const save = (name) =>
-      freezeRecipe({ projectDir: project, name, workflow: "product-launch-video" });
-    save("t promo");
+    freezeRecipe({ projectDir: project, name: "v2", workflow: "product-launch-video" });
     const fresh = join(root, "fresh-project");
     mkdirSync(fresh, { recursive: true });
-    assert.equal(useRecipe({ projectDir: fresh, name: "Été promo" }).recipe.name, "t-promo");
-    save("Été promo");
-    assert.equal(useRecipe({ projectDir: fresh, name: "Été promo" }).recipe.name, "été-promo");
+    writeFileSync(join(fresh, "frame.md"), "# Mine\n");
+    assert.throws(
+      () => useRecipe({ projectDir: fresh, name: "신규 v2" }),
+      /^Error: "신규 v2" isn't saved\. An older recipe is saved as "v2"; use that name to open it\.$/,
+    );
+    assert.deepEqual(readdirSync(fresh), ["frame.md"]);
+    assert.equal(readFileSync(join(fresh, "frame.md"), "utf8"), "# Mine\n");
   });
 });
 
