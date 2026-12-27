@@ -255,6 +255,19 @@ describe("classifyPageError", () => {
     expect(session.dataRequestFailed).toBe(marked);
   });
 
+  // fails without the fix: a page whose process died left no line, only the failed calls after it
+  it("logs and keeps a page crash", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { session, pageListeners } = await listenedSession();
+      pageListeners.get("error")?.(new Error("Page crashed!"));
+      expect(stderr).toHaveBeenCalledWith("[Browser:CRASH] Page crashed!");
+      expect(session.browserConsoleBuffer).toContain("[Browser:CRASH] Page crashed!");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   // fails without the fix: the page's text was logged and kept at whatever length it sent, in unbounded lists
   it("logs and keeps the page's console and error text only up to a fixed size", async () => {
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});

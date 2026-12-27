@@ -290,6 +290,7 @@ export interface RenderObservabilitySummary {
 const MAX_EVENTS = 160;
 /** String fields accepted into render trace data: fixed words, ids or hashes, never free text or a file's name. */
 const ALLOWED_STRING_DATA_KEYS = new Set([
+  "largeRasterTiles",
   "browserGpuMode",
   "captureMode",
   "captureOperation",
