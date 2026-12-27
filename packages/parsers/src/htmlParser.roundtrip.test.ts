@@ -87,13 +87,15 @@ describe("T1 — parse→serialize round-trip (DOM/timing)", () => {
 });
 
 describe("T1 — registry block round-trips (DOM/timing)", () => {
-  const BLOCKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../../../registry/blocks");
+  const BLOCKS_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../../registry/blocks");
 
-  const blockNames = existsSync(BLOCKS_DIR)
-    ? readdirSync(BLOCKS_DIR, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name)
-    : [];
+  const blockNames = readdirSync(BLOCKS_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+
+  it("discovers at least 200 registry blocks", () => {
+    expect(blockNames.length).toBeGreaterThanOrEqual(200);
+  });
 
   for (const name of blockNames) {
     it(`${name}: round-trip preserves element count`, () => {
@@ -106,16 +108,13 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
     });
   }
 
-  // GSAP smoke: verify the includeScripts path survives parse→generate on a block known
-  // to contain <script> tags. Verbatim script fidelity is T6 territory; this catches R1
-  // accidentally breaking the script-generation path entirely.
-  it("generates scripts when includeScripts is true (GSAP smoke)", () => {
+  it("generates scripts with an inline GSAP timeline when includeScripts is true", () => {
     const name = "liquid-glass-notification";
     const blockFile = join(BLOCKS_DIR, name, `${name}.html`);
-    if (!existsSync(blockFile)) return;
     const html = readFileSync(blockFile, "utf8");
     expect(html).toMatch(/<script/);
     const parsed = parseHtml(html);
+    expect(parsed.elements.length).toBeGreaterThan(0);
     const out = generateHyperframesHtml(parsed.elements, maxEndTime(parsed.elements), {
       compositionId: "test-comp",
       resolution: parsed.resolution,
@@ -124,6 +123,6 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
       stageZoomKeyframes: parsed.stageZoomKeyframes,
       includeScripts: true,
     });
-    expect(out).toMatch(/<script/);
+    expect(parseHtml(out).gsapScript).toContain("gsap.timeline");
   });
 });
