@@ -385,6 +385,27 @@ describe("declarationFromDraft", () => {
     }
   });
 
+  it.each([
+    ['"21:9"', "21:9"],
+    ['"21:9" : Ultra', "Ultra"],
+    ['"21:9"  : Wide: TV', "Wide: TV"],
+  ])("reads a newly typed ratio in %s", (line, label) => {
+    expect(
+      declarationFromDraft({
+        ...EMPTY_DRAFT,
+        type: "enum",
+        id: "shape",
+        optionsRaw: `fit:Fit\n${line}`,
+      }),
+    ).toMatchObject({
+      default: "fit",
+      options: [
+        { value: "fit", label: "Fit" },
+        { value: "21:9", label },
+      ],
+    });
+  });
+
   it("keeps the quotes in a plain value typed into a new declaration", () => {
     expect(
       declarationFromDraft({
