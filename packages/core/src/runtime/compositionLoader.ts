@@ -41,7 +41,9 @@ import {
   readDeclaredDefaults,
   warnUnknownEnumValues,
   readRenderOverrides,
+  withSavedCssNames,
 } from "./getVariables";
+import { savedCssVariableNames } from "../tokenSlug";
 import { isElementNode, isHtmlElement, isLinkElement, isStyleElement } from "./domRealm";
 import { COMPOSITION_SRC_ATTR, dropAuthoredCompositionFiles } from "../compositionSource";
 
@@ -1015,9 +1017,10 @@ function stashInstanceVariables(
   if (Object.keys(merged).length > 0) {
     if (!window.__hfVariablesByComp) window.__hfVariablesByComp = {};
     window.__hfVariablesByComp[runtimeScopeCompositionId] = merged;
+    const saved = savedCssVariableNames(Object.keys(merged));
     applyCssVariables(params.host, {
-      ...filterVariablesIfAbsent(params.host, merged, window),
-      ...readRenderOverrides(),
+      ...filterVariablesIfAbsent(params.host, withSavedCssNames(merged, saved), window),
+      ...withSavedCssNames(readRenderOverrides(), saved),
     });
   } else if (window.__hfVariablesByComp) {
     delete window.__hfVariablesByComp[runtimeScopeCompositionId];

@@ -19,7 +19,7 @@
  *
  *     const { title = "Untitled", theme = "light" } = getVariables<MyVars>();
  */
-import { cssVariableName, detectSlugCollisions } from "../tokenSlug";
+import { cssVariableName, detectSlugCollisions, savedCssVariableNames } from "../tokenSlug";
 import { scopedVariablesFor } from "./variableScope";
 
 export function getVariables<
@@ -226,6 +226,16 @@ export function applyCssVariables(target: Element, variables: Record<string, unk
   if (applied.length > 0) target.setAttribute(APPLIED_VARS_ATTR, applied.join(" "));
 }
 
+/** `variables`, plus each value under its saved CSS name. That name is its own `cssVariableName`, so it works as an id. */
+export function withSavedCssNames(
+  variables: Record<string, unknown>,
+  saved: Map<string, string> = savedCssVariableNames(Object.keys(variables)),
+): Record<string, unknown> {
+  const out = { ...variables };
+  for (const [id, name] of saved) if (Object.hasOwn(variables, id)) out[name] = variables[id];
+  return out;
+}
+
 /** Keep only variables whose CSS custom property is not already defined. */
 export function filterVariablesIfAbsent(
   target: Element,
@@ -292,11 +302,14 @@ export function injectCompositionCssVariables(doc: Document): void {
  * always win). Returns the declared ids for collision reporting. */
 function applyDeclaredForElement(
   el: Element,
-  overrides: Record<string, unknown>,
+  renderOverrides: Record<string, unknown>,
   view: Window | null,
 ): string[] {
   if (!hasInlineStyle(el)) return [];
-  const declared = readDeclaredDefaults(el);
+  const declaredDefaults = readDeclaredDefaults(el);
+  const saved = savedCssVariableNames(Object.keys(declaredDefaults));
+  const declared = withSavedCssNames(declaredDefaults, saved);
+  const overrides = withSavedCssNames(renderOverrides, saved);
   const toApply: Record<string, unknown> = {};
   for (const [id, value] of Object.entries(declared)) {
     if (id in overrides) continue; // overrides applied below, always win
@@ -312,7 +325,7 @@ function applyDeclaredForElement(
     if (id in declared) toApply[id] = value;
   }
   applyCssVariables(el, toApply);
-  return Object.keys(declared);
+  return Object.keys(declaredDefaults);
 }
 
 /** Parse a host element's `data-variable-values` JSON attribute (per-instance

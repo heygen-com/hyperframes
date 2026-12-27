@@ -326,4 +326,35 @@ describe("variables named in another script", () => {
     expect(css).toContain("--브랜드-배경: #222222;");
     expect(css).not.toContain("--브랜드-강조");
   });
+
+  const compile = (ids: string[], pageCss = "", overrides: Record<string, unknown> = {}) => {
+    const declared = ids.map((id, i) => ({ id, type: "color", label: id, default: `#${i}11111` }));
+    const { document } = parseHTML(
+      `<!doctype html><html><head><style>${pageCss}</style></head><body><div id="root"></div></body></html>`,
+    );
+    document
+      .getElementById("root")!
+      .setAttribute("data-composition-variables", JSON.stringify(declared));
+    emitRootCompositionVariableStyles(document, { scene: { [ids[0]!]: "#abcdef" } }, overrides);
+    return document.querySelector("style[data-hf-composition-variables]")?.textContent;
+  };
+
+  it("keeps the old name that a saved var(--figma-primary, …) reads, with the changed value", () => {
+    const id = "figma:브랜드/primary";
+    const css = compile([id]);
+    expect(css).toContain("--figma-primary: #011111;");
+    expect(css).toContain("--figma-primary: #abcdef;");
+    expect(
+      compile([id], "", { [id]: "#00ff99" })?.match(/--figma-primary: #00ff99;/g),
+    ).toHaveLength(2);
+  });
+
+  it("leaves the old name out when variables share it or the page's own CSS sets it", () => {
+    expect(compile(["브랜드/primary", "강조/primary"])).not.toMatch(/--primary: #[01]11111/);
+    expect(compile(["브랜드/primary"], ":root { --primary: red; }")).not.toContain("--primary: #");
+    const set = compile(["브랜드/primary"], ":root { --primary: red; }", {
+      "브랜드/primary": "#00ff99",
+    });
+    expect(set).toContain("--primary: #00ff99;");
+  });
 });
