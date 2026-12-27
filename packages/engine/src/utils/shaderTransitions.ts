@@ -19,7 +19,7 @@ const PQ_C2 = 18.8515625;
 const PQ_C3 = 18.6875;
 
 /** PQ EOTF: decode PQ signal (0-1) → linear light (0-1, normalized to 10000 nits). */
-function pqEotf(signal: number): number {
+export function pqEotf(signal: number): number {
   const sp = Math.pow(Math.max(0, signal), 1 / PQ_M2);
   const num = Math.max(sp - PQ_C1, 0);
   const den = PQ_C2 - PQ_C3 * sp;
@@ -27,13 +27,13 @@ function pqEotf(signal: number): number {
 }
 
 /** PQ OETF: encode linear light (0-1) → PQ signal (0-1). */
-function pqOetf(linear: number): number {
+export function pqOetf(linear: number): number {
   const lp = Math.pow(Math.max(0, linear), PQ_M1);
   return Math.pow((PQ_C1 + PQ_C2 * lp) / (1 + PQ_C3 * lp), PQ_M2);
 }
 
 /** HLG OETF inverse: decode HLG signal (0-1) → linear scene light (0-1). */
-function hlgEotf(signal: number): number {
+export function hlgEotf(signal: number): number {
   const a = 0.17883277;
   const b = 1 - 4 * a;
   const c = 0.5 - a * Math.log(4 * a);
@@ -44,7 +44,7 @@ function hlgEotf(signal: number): number {
 }
 
 /** HLG OETF: encode linear scene light (0-1) → HLG signal (0-1). */
-function hlgOetf(linear: number): number {
+export function hlgOetf(linear: number): number {
   const a = 0.17883277;
   const b = 1 - 4 * a;
   const c = 0.5 - a * Math.log(4 * a);

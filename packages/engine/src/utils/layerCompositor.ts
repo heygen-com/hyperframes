@@ -11,12 +11,13 @@ import type { ElementStackingInfo } from "../services/videoFrameInjector.js";
 export type { ElementStackingInfo };
 
 export type CompositeLayer =
-  | { type: "dom"; elementIds: string[] }
+  | { type: "dom"; elementIds: string[]; overHdr?: NonNullable<ElementStackingInfo["overHdr"]> }
   | { type: "hdr"; element: ElementStackingInfo };
 
 /**
  * Group z-sorted elements into composite layers. Adjacent DOM elements merge
- * into a single layer; each HDR video/image is its own layer.
+ * into a single layer; each HDR video/image is its own layer, and so is a DOM
+ * element whose blend mode or backdrop filter reads HDR pixels under it.
  *
  * Elements are sorted by \`zIndex\` ascending (back to front). Ties fall
  * through to V8's stable sort, which preserves \`querySelectorAll\` DOM order —
@@ -44,9 +45,11 @@ export function groupIntoLayers(elements: ElementStackingInfo[]): CompositeLayer
   for (const el of sorted) {
     if (el.isHdr) {
       layers.push({ type: "hdr", element: el });
+    } else if (el.overHdr) {
+      layers.push({ type: "dom", elementIds: [el.id], overHdr: el.overHdr });
     } else {
       const last = layers[layers.length - 1];
-      if (last && last.type === "dom") {
+      if (last && last.type === "dom" && !last.overHdr) {
         last.elementIds.push(el.id);
       } else {
         layers.push({ type: "dom", elementIds: [el.id] });
