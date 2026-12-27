@@ -49,14 +49,32 @@ const motionFor = (selector: string) =>
 const motionPage = (id: string) =>
   `<html><body><div data-composition-id="main" data-width="320" data-height="180" data-duration="2" data-no-timeline><div id="${id}">Visible</div></div></body></html>`;
 
-it("does not run the landscape motion assertions on a portrait page", async () => {
-  writeFileSync(join(dir, "portrait.html"), motionPage("tallbox"));
-  writeFileSync(join(dir, "index.motion.json"), motionFor("#widebox"));
-  const project = resolveCheckProject(join(dir, "portrait.html"));
-  const report = await runCheckPipeline(project, DEFAULT_CHECK_OPTIONS);
-  expect(report.motion.specPath).toBeUndefined();
-  expect(report.motion.enabled).toBe(false);
-});
+it.each([
+  ["index.html", "film.motion.json", "index.motion.json"],
+  ["index.9x16.html", "index.motion.json", "index.9x16.motion.json"],
+])(
+  "warns about skipped motion assertions for %s without running them",
+  async (page, skipped, expected) => {
+    writeFileSync(join(dir, page), motionPage("tallbox"));
+    writeFileSync(join(dir, skipped), motionFor("#widebox"));
+    const report = await runCheckPipeline(
+      resolveCheckProject(join(dir, page)),
+      DEFAULT_CHECK_OPTIONS,
+    );
+    expect(report.motion.specPath).toBeUndefined();
+    expect(report.motion.enabled).toBe(false);
+    expect(report.motion.findings).toMatchObject([
+      {
+        code: "motion_spec_ignored",
+        severity: "warning",
+        sourceFile: skipped,
+        message: expect.stringContaining(expected),
+      },
+    ]);
+    expect(report.motion.findings[0]?.message).toContain(page);
+    expect(report.motion.findings[0]?.message).toContain(skipped);
+  },
+);
 
 it.each(["index", "index.9x16"])("checks only the motion file for %s.html", async (entry) => {
   writeFileSync(join(dir, "index.html"), motionPage("widebox"));
@@ -69,6 +87,7 @@ it.each(["index", "index.9x16"])("checks only the motion file for %s.html", asyn
   );
   expect(report.motion.specPath).toBe(join(dir, entry + ".motion.json"));
   expect(report.motion.enabled).toBe(true);
+  expect(report.motion.findings.map((f) => f.code)).not.toContain("motion_spec_ignored");
 });
 
 it("checks mounted scenes and honors include-unmounted for the selected page", async () => {

@@ -1896,7 +1896,8 @@ that freezes. Motion assertions can. When you check an HTML file, only
 the matching `*.motion.json` file beside it runs. For example, `check index.9x16.html`
 uses `index.9x16.motion.json` and `check compositions/scene.html` uses
 `compositions/scene.motion.json`. If the matching file is missing, no motion
-assertions run.
+assertions run. If the project root contains other motion files, `check` warns
+about each one it skipped and names the file the selected page expects.
 
 Checking a folder still looks for a motion file at the project root. To run a
 nested scene’s assertions, check that scene directly.

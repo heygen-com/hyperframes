@@ -66,7 +66,8 @@ import {
 } from "./motionAudit.js";
 import {
   findMotionSpec,
-  findNestedMotionSpecs,
+  findIgnoredMotionSpecs,
+  motionSpecForEntry,
   readMotionSpec,
   type MotionAssertion,
 } from "./motionSpec.js";
@@ -2155,10 +2156,11 @@ async function checkPageLint(
 }
 
 function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
-  const ignoredMotionSpecs = findNestedMotionSpecs(
-    project.dir,
-    motion.kind === "none" ? undefined : motion.path,
-  );
+  const missingEntry = motion.kind === "none" ? selectedEntry(project) : undefined;
+  const ignoredMotionSpecs = findIgnoredMotionSpecs(project.dir, {
+    selected: motion.kind === "none" ? undefined : motion.path,
+    includeRoot: !!missingEntry,
+  });
   return [
     ...(motion.kind === "invalid"
       ? [
@@ -2175,7 +2177,9 @@ function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
       return findingAtRoot(
         "motion_spec_ignored",
         "warning",
-        `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. To evaluate this file, check its HTML page directly.`,
+        missingEntry && !file.includes("/")
+          ? `Skipped ${file}. ${missingEntry} expects ${motionSpecForEntry(missingEntry)}.`
+          : `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. To evaluate this file, check its HTML page directly.`,
         file,
       );
     }),

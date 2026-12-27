@@ -107,6 +107,14 @@ export function parseMotionSpec(raw: unknown): MotionSpecParse {
   return { ok: true, spec };
 }
 
+function isMotionSpecName(name: string): boolean {
+  return name.endsWith(".motion.json");
+}
+
+export function motionSpecForEntry(entryFile: string): string {
+  return entryFile.replace(/\.html?$/i, ".motion.json");
+}
+
 /**
  * A selected file uses only its own sidecar. For a directory with several sidecars,
  * prefer the one whose basename matches a composition html file; otherwise
@@ -116,12 +124,12 @@ export function parseMotionSpec(raw: unknown): MotionSpecParse {
  */
 export function findMotionSpec(projectDir: string, entryFile?: string): string | null {
   if (entryFile) {
-    const sidecar = join(projectDir, entryFile.replace(/\.html?$/i, ".motion.json"));
+    const sidecar = join(projectDir, motionSpecForEntry(entryFile));
     return existsSync(sidecar) ? sidecar : null;
   }
   if (!existsSync(projectDir)) return null;
   const entries = readdirSync(projectDir);
-  const sidecars = entries.filter((name) => name.endsWith(".motion.json")).sort();
+  const sidecars = entries.filter(isMotionSpecName).sort();
   if (!sidecars[0]) return null;
   if (sidecars.length === 1) return join(projectDir, sidecars[0]);
   const htmlBases = new Set(
@@ -146,8 +154,10 @@ export function readMotionSpec(path: string): MotionSpecParse {
   return parseMotionSpec(raw);
 }
 
-/** Sidecars below the project root; findMotionSpec reads only the entry composition's. */
-export function findNestedMotionSpecs(projectDir: string, selected?: string): string[] {
+export function findIgnoredMotionSpecs(
+  projectDir: string,
+  { selected, includeRoot = false }: { selected?: string; includeRoot?: boolean } = {},
+): string[] {
   if (!existsSync(projectDir)) return [];
   const found: string[] = [];
   const pending = [projectDir];
@@ -155,10 +165,12 @@ export function findNestedMotionSpecs(projectDir: string, selected?: string): st
     const dir = pending.pop()!;
     const entries = readDirEntries(dir);
     if (!entries || (dir !== projectDir && hasIndexHtml(entries))) continue;
-    collectMotionSpecs(dir, entries, pending, found);
+    collectMotionSpecs(dir, entries, pending, found, dir === projectDir && includeRoot);
   }
   return found
-    .filter((path) => dirname(path) !== projectDir && !isSelectedSpec(path, selected))
+    .filter(
+      (path) => (includeRoot || dirname(path) !== projectDir) && !isSelectedSpec(path, selected),
+    )
     .sort();
 }
 
@@ -186,11 +198,15 @@ function collectMotionSpecs(
   entries: Dirent[],
   pending: string[],
   found: string[],
+  includeLinks: boolean,
 ): void {
   for (const entry of entries) {
     if (entry.isDirectory() && isSearchableDir(entry.name)) {
       pending.push(join(dir, entry.name));
-    } else if (entry.isFile() && entry.name.endsWith(".motion.json")) {
+    } else if (
+      isMotionSpecName(entry.name) &&
+      (entry.isFile() || (includeLinks && entry.isSymbolicLink()))
+    ) {
       found.push(join(dir, entry.name));
     }
   }
