@@ -134,7 +134,7 @@ import type {
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
-import { alternateEntry, type ProjectDir } from "./project.js";
+import { selectedEntry, type ProjectDir } from "./project.js";
 import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
 import {
   bufferLongFramesInPage,
@@ -470,7 +470,7 @@ function proxyFailedDraft(message: string): RuntimeDraft {
 
 async function loadCheckHtmlWithDeferredMedia(project: ProjectDir): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  const entryFile = alternateEntry(project);
+  const entryFile = selectedEntry(project);
   const html = entryFile
     ? await bundleWithLocalizedFonts(project.dir, undefined, { entryFile })
     : await bundleWithLocalizedFonts(project.dir);
@@ -886,7 +886,7 @@ export async function captureFindingFrames(
         return withCapturePreviewMark(
           await bundleWithLocalizedFonts(project.dir, undefined, {
             ...bundleOptions,
-            entryFile: alternateEntry(project),
+            entryFile: selectedEntry(project),
           }),
         );
       })

@@ -27,7 +27,7 @@ import { CliUsageError, failUsage, setCommandExitCode } from "../utils/commandRe
 import { swallowedFlagUsageError } from "../utils/reject-unknown-flags.js";
 import { formatLayoutIssue } from "../utils/layoutAudit.js";
 import { resolveSnapshotTarget } from "./snapshotEntry.js";
-import { alternateEntry, type ProjectDir } from "../utils/project.js";
+import { selectedEntry, type ProjectDir } from "../utils/project.js";
 import { withMeta } from "../utils/updateCheck.js";
 import {
   DEFAULT_CHECK_OPTIONS,
@@ -81,8 +81,8 @@ export interface CheckCommandDependencies {
 }
 
 export function resolveCheckProject(arg: string | undefined): ProjectDir {
-  const { project, entryFile } = resolveSnapshotTarget(arg);
-  return entryFile ? { ...project, indexPath: entryFile } : project;
+  const { project, singleFile } = resolveSnapshotTarget(arg);
+  return singleFile ? { ...project, indexPath: singleFile, fileSelected: true } : project;
 }
 
 const DEFAULT_COMMAND_DEPENDENCIES: CheckCommandDependencies = {
@@ -112,7 +112,7 @@ const DEFAULT_COMMAND_DEPENDENCIES: CheckCommandDependencies = {
     const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
     await readersRestWhileThisRuns(project.dir, historyDeps.historyRoot).catch(() => undefined);
     const html = await bundleWithLocalizedFonts(project.dir, undefined, {
-      entryFile: alternateEntry(project),
+      entryFile: selectedEntry(project),
     });
     return (await preResolveHostileMediaProxies(project.dir, html, options.autoProxy)).files;
   },
@@ -426,7 +426,7 @@ async function checkOrReplay(
   return withProjectLock(project.dir, "check", async () => {
     const keyNow = async () =>
       checkCacheable(options)
-        ? checkCacheKey(project.dir, options, VERSION, await identify(), alternateEntry(project))
+        ? checkCacheKey(project.dir, options, VERSION, await identify(), selectedEntry(project))
         : undefined;
     const key = await keyNow();
     const cached = key ? readCachedPass(project.dir, key) : undefined;

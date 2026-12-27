@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, type Dirent } from "node:fs";
 import { readJsonFileText } from "./jsonFlag.js";
 import { basename, dirname, join } from "node:path";
+import { sameFile } from "./sameFile.js";
 
 /**
  * Declarative motion-verification spec (issue #1437). A sidecar JSON file
@@ -107,13 +108,17 @@ export function parseMotionSpec(raw: unknown): MotionSpecParse {
 }
 
 /**
- * Locate a `*.motion.json` sidecar in the project dir. When several exist,
+ * A selected file uses only its own sidecar. For a directory with several sidecars,
  * prefer the one whose basename matches a composition html file; otherwise
  * take the first alphabetically. Throws when multiple sidecars each match a
  * different composition — the bundler and this resolver would diverge silently.
  * Returns null when none is present.
  */
-export function findMotionSpec(projectDir: string): string | null {
+export function findMotionSpec(projectDir: string, entryFile?: string): string | null {
+  if (entryFile) {
+    const sidecar = join(projectDir, entryFile.replace(/\.html?$/i, ".motion.json"));
+    return existsSync(sidecar) ? sidecar : null;
+  }
   if (!existsSync(projectDir)) return null;
   const entries = readdirSync(projectDir);
   const sidecars = entries.filter((name) => name.endsWith(".motion.json")).sort();
@@ -142,7 +147,7 @@ export function readMotionSpec(path: string): MotionSpecParse {
 }
 
 /** Sidecars below the project root; findMotionSpec reads only the entry composition's. */
-export function findNestedMotionSpecs(projectDir: string): string[] {
+export function findNestedMotionSpecs(projectDir: string, selected?: string): string[] {
   if (!existsSync(projectDir)) return [];
   const found: string[] = [];
   const pending = [projectDir];
@@ -152,7 +157,16 @@ export function findNestedMotionSpecs(projectDir: string): string[] {
     if (!entries || (dir !== projectDir && hasIndexHtml(entries))) continue;
     collectMotionSpecs(dir, entries, pending, found);
   }
-  return found.filter((path) => dirname(path) !== projectDir).sort();
+  return found
+    .filter((path) => dirname(path) !== projectDir && !isSelectedSpec(path, selected))
+    .sort();
+}
+
+function isSelectedSpec(path: string, selected?: string): boolean {
+  if (!selected) return false;
+  if (path === selected) return true;
+  const fold = (file: string) => file.normalize("NFC").toLowerCase();
+  return fold(path) === fold(selected) && sameFile(path, selected, false);
 }
 
 function readDirEntries(dir: string): Dirent[] | null {

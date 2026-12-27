@@ -35,7 +35,7 @@ import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { trackCheckReport, trackCommandFailure } from "../telemetry/events.js";
 import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
-import { alternateEntry, isUnderCompositions, type ProjectDir } from "./project.js";
+import { selectedEntry, isUnderCompositions, type ProjectDir } from "./project.js";
 import { lintProject, type ProjectLintResult } from "./lintProject.js";
 import {
   buildLayoutSampleTimes,
@@ -2093,7 +2093,7 @@ export async function runCheckPipeline(
   dependencies: CheckDependencies = DEFAULT_DEPENDENCIES,
 ): Promise<CheckReport> {
   const report = await checkProject(project, options, dependencies);
-  const entry = alternateEntry(project);
+  const entry = selectedEntry(project);
   if (entry) {
     report.entryFile = entry;
     // Browser probes use index.html for the root. Keep explicit nested scene paths.
@@ -2125,7 +2125,7 @@ async function checkPageLint(
   let lintResult: PageLint;
   const lintStartedAt = Date.now();
   try {
-    const entry = alternateEntry(project);
+    const entry = selectedEntry(project);
     lintResult = await dependencies.lintProject(
       project.dir,
       {
@@ -2155,7 +2155,10 @@ async function checkPageLint(
 }
 
 function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
-  const ignoredMotionSpecs = findNestedMotionSpecs(project.dir);
+  const ignoredMotionSpecs = findNestedMotionSpecs(
+    project.dir,
+    motion.kind === "none" ? undefined : motion.path,
+  );
   return [
     ...(motion.kind === "invalid"
       ? [
@@ -2172,7 +2175,7 @@ function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
       return findingAtRoot(
         "motion_spec_ignored",
         "warning",
-        `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. Move its assertions into index.motion.json, or apply them to the root timeline.`,
+        `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. To evaluate this file, check its HTML page directly.`,
         file,
       );
     }),
@@ -2231,7 +2234,7 @@ async function checkProject(
       );
     }
 
-    const motion = dependencies.resolveMotionSpec(project.dir);
+    const motion = dependencies.resolveMotionSpec(project);
     const specFindings = motionSpecFindings(project, motion);
     const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
@@ -2832,8 +2835,8 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return Object.keys(value).every((key) => typeof Reflect.get(value, key) === "string");
 }
 
-function resolveMotionSpec(projectDir: string): MotionSpecResolution {
-  const path = findMotionSpec(projectDir);
+function resolveMotionSpec(project: ProjectDir): MotionSpecResolution {
+  const path = findMotionSpec(project.dir, selectedEntry(project));
   if (!path) return { kind: "none" };
   const result = readMotionSpec(path);
   return result.ok
@@ -2970,7 +2973,7 @@ async function inspectProjectMediaIn(
 }
 
 function collectMedia(project: ProjectDir): Promise<ProjectMedia> {
-  return collectProjectMedia(project.dir, alternateEntry(project));
+  return collectProjectMedia(project.dir, selectedEntry(project));
 }
 
 async function inspectAudio(project: ProjectDir, media: ProjectMedia): Promise<CheckFinding[]> {

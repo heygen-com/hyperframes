@@ -21,7 +21,12 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { contrastRatio, parseColorRGBA } from "./contrast-bg.js";
-import { createCheckCommand, parseCheckRange, parseSafeZone } from "./check.js";
+import {
+  createCheckCommand,
+  parseCheckRange,
+  parseSafeZone,
+  resolveCheckProject,
+} from "./check.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 import { LINUX_ARM_BROWSER_STEPS } from "../utils/errorMessage.js";
 import { readConfig } from "../telemetry/config.js";
@@ -4973,7 +4978,7 @@ describe("check cache", () => {
     writeFileSync(join(dir, "index.html"), "<html>one</html>");
     const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
     const command = createCheckCommand({
-      resolveProject: () => ({ dir, name: "p", indexPath: join(dir, "index.html") }),
+      resolveProject: (arg) => resolveCheckProject(arg ?? dir),
       runPipeline,
       prepareMedia: vi.fn(async () => []),
       withMeta: (value) => value,
@@ -4993,6 +4998,15 @@ describe("check cache", () => {
     await run();
     await run();
     expect(runPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a selected index page separate from a directory's motion checks", async () => {
+    const { dir, runPipeline, run } = setup(reportWithFindings());
+    writeFileSync(join(dir, "film.motion.json"), "{}");
+    await run();
+    await run(join(dir, "index.html"));
+    await run(join(dir, "index.html"));
+    expect(runPipeline).toHaveBeenCalledTimes(2);
   });
 
   it("re-runs after one byte of the composition changes", async () => {

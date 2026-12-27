@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -43,6 +43,30 @@ describe("findNestedMotionSpecs", () => {
       join(dir, "compositions", "scene-a.motion.json"),
       join(dir, "compositions", "scene-b.motion.json"),
     ]);
+  });
+
+  it("does not warn about the selected file under another spelling", () => {
+    const dir = tempDir("motion-case-");
+    const folder = join(dir, "compositions");
+    mkdirSync(folder);
+    const listed = join(folder, "scene.motion.json");
+    const selected = join(folder, "Scene.motion.json");
+    const other = join(folder, "other.motion.json");
+    writeFileSync(listed, "{}");
+    writeFileSync(other, "{}");
+    // On case-sensitive volumes give both spellings the same file identity.
+    if (!existsSync(selected)) linkSync(listed, selected);
+    expect(findNestedMotionSpecs(dir, selected)).toEqual([other]);
+  });
+
+  it("still warns for a scene sharing its assertions with the root by hard link", () => {
+    const dir = tempDir("motion-linked-");
+    const root = join(dir, "index.motion.json");
+    const scene = join(dir, "compositions", "scene.motion.json");
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(root, "{}");
+    linkSync(root, scene);
+    expect(findNestedMotionSpecs(dir, root)).toEqual([scene]);
   });
 
   it("skips sidecars inside a subfolder that has its own index.html project", () => {
@@ -139,6 +163,20 @@ describe("parseMotionSpec", () => {
 });
 
 describe("findMotionSpec", () => {
+  it("pairs a nested HTML file with its own sidecar, even with a dotted name", () => {
+    const dir = tempDir("motion-entry-");
+    const entry = "compositions/scene.9x16.HTM";
+    const sidecar = join(dir, "compositions/scene.9x16.motion.json");
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(join(dir, entry), "<div></div>");
+    writeFileSync(join(dir, "index.motion.json"), "{}");
+    expect(findMotionSpec(dir, entry)).toBeNull();
+    writeFileSync(sidecar, "{}");
+    expect(findMotionSpec(dir, entry)).toBe(sidecar);
+    expect(findNestedMotionSpecs(dir, sidecar)).toEqual([]);
+    expect(findMotionSpec(dir)).toBe(join(dir, "index.motion.json"));
+  });
+
   it("returns null when no sidecar is present", () => {
     const dir = tempDir("motion-none-");
     writeFileSync(join(dir, "main.html"), "<div></div>");

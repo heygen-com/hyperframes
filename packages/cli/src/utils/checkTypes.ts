@@ -508,7 +508,7 @@ export interface CheckDependencies {
     options?: ProjectLintOptions,
     entryFile?: string,
   ): Promise<ProjectLintResult>;
-  resolveMotionSpec(projectDir: string): MotionSpecResolution;
+  resolveMotionSpec(project: ProjectDir): MotionSpecResolution;
   runBrowserCheck(
     project: ProjectDir,
     options: CheckOptions,

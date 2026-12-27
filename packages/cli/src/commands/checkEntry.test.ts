@@ -34,10 +34,41 @@ it("reads the media document from the same entry", async () => {
 });
 
 it("keeps the default entry and rejects non-HTML files", () => {
-  expect(resolveCheckProject(join(dir, "index.html"))).toEqual(resolveCheckProject(dir));
+  expect(resolveCheckProject(join(dir, "index.html"))).toEqual({
+    ...resolveCheckProject(dir),
+    fileSelected: true,
+  });
   const file = join(dir, "notes.txt");
   writeFileSync(file, "notes");
   expect(() => resolveCheckProject(file)).toThrow(/not an HTML file/);
+});
+
+const motionFor = (selector: string) =>
+  JSON.stringify({ assertions: [{ kind: "appearsBy", selector, bySec: 1 }] });
+
+const motionPage = (id: string) =>
+  `<html><body><div data-composition-id="main" data-width="320" data-height="180" data-duration="2" data-no-timeline><div id="${id}">Visible</div></div></body></html>`;
+
+it("does not run the landscape motion assertions on a portrait page", async () => {
+  writeFileSync(join(dir, "portrait.html"), motionPage("tallbox"));
+  writeFileSync(join(dir, "index.motion.json"), motionFor("#widebox"));
+  const project = resolveCheckProject(join(dir, "portrait.html"));
+  const report = await runCheckPipeline(project, DEFAULT_CHECK_OPTIONS);
+  expect(report.motion.specPath).toBeUndefined();
+  expect(report.motion.enabled).toBe(false);
+});
+
+it.each(["index", "index.9x16"])("checks only the motion file for %s.html", async (entry) => {
+  writeFileSync(join(dir, "index.html"), motionPage("widebox"));
+  writeFileSync(join(dir, "index.9x16.html"), motionPage("tallbox"));
+  writeFileSync(join(dir, "index.motion.json"), motionFor("#widebox"));
+  writeFileSync(join(dir, "index.9x16.motion.json"), motionFor("#tallbox"));
+  const report = await runCheckPipeline(
+    resolveCheckProject(join(dir, entry + ".html")),
+    DEFAULT_CHECK_OPTIONS,
+  );
+  expect(report.motion.specPath).toBe(join(dir, entry + ".motion.json"));
+  expect(report.motion.enabled).toBe(true);
 });
 
 it("checks mounted scenes and honors include-unmounted for the selected page", async () => {
@@ -72,10 +103,17 @@ it("checks a mounted template as a scene when selected directly", async () => {
   );
   writeFileSync(
     file,
-    '<template id="scene-template"><div data-composition-id="scene" data-width="1920" data-height="1080" data-duration="5">Scene</div></template>',
+    '<template id="scene-template"><div data-composition-id="scene" data-width="1920" data-height="1080" data-duration="5"><div id="label">Scene</div></div></template>',
   );
   writeFileSync(join(dir, "compositions/other.html"), '<div data-composition-id="other"></div>');
+  writeFileSync(join(dir, "index.motion.json"), motionFor("#widebox"));
+  const sidecar = join(dir, "compositions/scene.motion.json");
+  writeFileSync(sidecar, motionFor("#label"));
+  writeFileSync(join(dir, "compositions/other.motion.json"), motionFor("#other"));
   const report = await runCheckPipeline(resolveCheckProject(file), DEFAULT_CHECK_OPTIONS);
+  expect(report.motion.specPath).toBe(sidecar);
+  const ignored = report.motion.findings.filter((f) => f.code === "motion_spec_ignored");
+  expect(ignored.map((f) => f.sourceFile)).toEqual(["compositions/other.motion.json"]);
   expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
     "composition_unmounted",
   );
