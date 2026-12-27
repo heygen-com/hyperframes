@@ -217,6 +217,7 @@ for (const busy of ["marker", "staging directory"]) {
     const remove = fs.rmSync;
     const finalPath = join(projectDir, ".media/luts/grade_001.cube");
     let attempts = 0;
+    t.mock.method(Atomics, "wait", () => "timed-out");
     t.mock.method(fs, "rmSync", (path, options) => {
       const target =
         busy === "marker" ? path.startsWith(finalPath + ".hf") : path.includes(".lut-download-");
@@ -245,6 +246,6 @@ for (const busy of ["marker", "staging directory"]) {
     assert.equal(frozen.metadata.provenance.via, "url");
     assert.equal(frozen.fullPath, finalPath);
     assert.deepEqual(readFileSync(finalPath), body);
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 8);
   });
 }

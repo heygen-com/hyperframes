@@ -376,19 +376,21 @@ async function freezeFirstDownloadable(projectDir, type, first) {
   for (const [index, candidate] of candidates.entries()) {
     const ext = candidate.ext || extFromUrl(candidate.url || "") || defaultExt(type);
     let downloadError;
-    const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
-      try {
-        await freezeIntoProject(candidate, reservation.fullPath);
-        return reservation;
-      } catch (error) {
-        if (!candidate.url || index === candidates.length - 1) throw error;
-        // A short write can leave a locked partial file. Only try another
-        // match after the reservation has successfully removed it.
-        downloadError = error;
-        return null;
-      }
-    });
-    if (reserved) return { searchResult: candidate, reserved };
+    try {
+      const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
+        try {
+          await freezeIntoProject(candidate, reservation.fullPath);
+          return reservation;
+        } catch (error) {
+          downloadError = error;
+          throw error;
+        }
+      });
+      return { searchResult: candidate, reserved };
+    } catch (error) {
+      // A different error means reserving or rolling back the file failed.
+      if (error !== downloadError || !candidate.url || index === candidates.length - 1) throw error;
+    }
     console.error(
       terminalText(
         `media-use: could not download ${candidate.url} (${downloadError.message}); trying the next match`,

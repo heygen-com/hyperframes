@@ -15,7 +15,13 @@ import {
 import { randomBytes } from "node:crypto";
 import { debuglog } from "node:util";
 import { basename, join } from "node:path";
-import { ownFolder, replaceFile, sleepMs, writeTempBeside } from "./link-safe-write.mjs";
+import {
+  ownFolder,
+  removeRidingFileHolds,
+  replaceFile,
+  sleepMs,
+  writeTempBeside,
+} from "./link-safe-write.mjs";
 
 export { ownFolder, replaceFile, writeTempBeside };
 
@@ -285,48 +291,54 @@ function reservedFile(projectDir, type, ext) {
   return { ...allocation, fullPath: join(projectDir, allocation.localPath) };
 }
 
-function removeReservedPath(path, options = { force: true }) {
-  try {
-    rmSync(path, options);
-  } catch (error) {
-    if (error.code !== "EBUSY") throw error;
-    rmSync(path, options);
-  }
-}
-
 // A leftover marker or staging folder must not send a finished download
 // through provider fallback. The finished file already holds its own id.
 export function discardReservationTemp(path, options) {
   try {
-    removeReservedPath(path, options);
+    removeRidingFileHolds(path, options);
   } catch (error) {
     debuglog("media-use")(error);
   }
 }
 
-function releaseReservation({ fullPath, markerPath }, result) {
-  if (result == null) removeReservedPath(fullPath);
-  discardReservationTemp(markerPath);
+function releaseReservation({ fullPath, localPath, markerPath }, result, writeError) {
+  try {
+    if (result == null) removeRidingFileHolds(fullPath);
+  } catch (cause) {
+    const reason = writeError == null ? "no file was produced" : (writeError.message ?? writeError);
+    throw new Error(
+      `Could not save ${localPath} (${reason}). Could not remove the partial file (${cause.message}).`,
+      { cause },
+    );
+  } finally {
+    discardReservationTemp(markerPath);
+  }
 }
 
 export function withReservedFileSync(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
-  let result;
+  let result, writeError;
   try {
     result = populate(reservation);
     return result;
+  } catch (error) {
+    writeError = error;
+    throw error;
   } finally {
-    releaseReservation(reservation, result);
+    releaseReservation(reservation, result, writeError);
   }
 }
 
 export async function withReservedFile(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
-  let result;
+  let result, writeError;
   try {
     result = await populate(reservation);
     return result;
+  } catch (error) {
+    writeError = error;
+    throw error;
   } finally {
-    releaseReservation(reservation, result);
+    releaseReservation(reservation, result, writeError);
   }
 }

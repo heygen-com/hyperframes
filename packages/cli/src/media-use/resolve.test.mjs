@@ -656,10 +656,10 @@ test("music whose first sound fails to download uses the next sound the search f
   cleanup();
 });
 
-test("music stops before the next match when a partial file cannot be removed", () => {
+function checkLockedPartial(ids) {
   setup();
   try {
-    const sounds = ["first", "next"].map((id) => ({
+    const sounds = ids.map((id) => ({
       id,
       audio_url: `https://cdn.heygen.test/${id}.mp3`,
       description: "calm piano",
@@ -692,12 +692,25 @@ syncBuiltinESMExports();`;
     );
     assert.equal(readFileSync(partial, "utf8"), "ID3 ");
     assert.equal(result.status, 1, result.stdout);
-    assert.deepEqual(JSON.parse(result.stdout), { ok: false, error: "partial file busy" });
+    const response = JSON.parse(result.stdout);
+    assert.equal(response.ok, false);
+    assert.match(response.error, /short write/);
+    assert.match(response.error, /partial file busy/);
+    assert.ok(response.error.includes(".media/audio/bgm/bgm_001.mp3"));
+    assert.deepEqual(readdirSync(dirname(partial)), ["bgm_001.mp3"]);
     assert.doesNotMatch(result.stderr, /trying the next match/);
     assert.deepEqual(readManifest(tmp), []);
   } finally {
     cleanup();
   }
+}
+
+test("music stops before the next match when a partial file cannot be removed", () => {
+  checkLockedPartial(["first", "next"]);
+});
+
+test("music reports both failures and the partial path on the last match", () => {
+  checkLockedPartial(["first"]);
 });
 
 test("music whose sign-in HeyGen refuses, with no heygen CLI, says to sign in again", () => {
