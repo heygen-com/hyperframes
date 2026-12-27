@@ -26,6 +26,7 @@ const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
 };
 
 const BASE64_BODY = /^[A-Za-z0-9+/]*={0,2}$/;
+const ASCII_WHITESPACE = new Set([9, 10, 12, 13, 32]);
 
 interface AudioSrcTarget {
   id: string;
@@ -56,10 +57,13 @@ function sameOriginBlobPrefix(fileServerUrl: string): string | null {
   }
 }
 
-function decodeBase64Within(raw: string, maxBytes: number): Buffer | null {
-  const compact = raw.replace(/\s+/g, "");
-  if (compact.length === 0 || compact.length % 4 === 1) return null;
+function decodeBase64Within(raw: string, maxBytes: number, source: "data" | "blob"): Buffer | null {
   const maxChars = Math.ceil(maxBytes / 3) * 4;
+  const compact =
+    source === "data" && raw.includes("%")
+      ? compactEscapedBase64(raw, maxChars)
+      : raw.replace(/\s+/g, "");
+  if (!compact || compact.length % 4 === 1) return null;
   if (compact.length > maxChars || !BASE64_BODY.test(compact)) return null;
   const bytes = Buffer.from(compact, "base64");
   return bytes.byteLength > 0 && bytes.byteLength <= maxBytes ? bytes : null;
@@ -76,6 +80,22 @@ function percentByte(payload: string, at: number): number {
   const high = hexDigit(payload.charCodeAt(at + 1));
   const low = hexDigit(payload.charCodeAt(at + 2));
   return high < 0 || low < 0 ? -1 : high * 16 + low;
+}
+
+function compactEscapedBase64(raw: string, maxChars: number): string | null {
+  const compact = Buffer.alloc(Math.min(raw.length, maxChars));
+  let written = 0;
+  for (let i = 0; i < raw.length; i++) {
+    let byte = raw.charCodeAt(i);
+    if (byte === 0x25) {
+      byte = percentByte(raw, i);
+      i += 2;
+    }
+    if (ASCII_WHITESPACE.has(byte)) continue;
+    if (byte < 0 || byte > 127 || written === compact.length) return null;
+    compact[written++] = byte;
+  }
+  return compact.toString("latin1", 0, written);
 }
 
 function decodePercentWithin(payload: string, maxBytes: number): Buffer | null {
@@ -128,7 +148,7 @@ function decodeDataAudioUri(uri: string, maxBytes: number): DecodedAudio {
   if (!payload) return { ok: false, reason: "empty" };
   const { isBase64, mimeType } = parseDataHeader(uri.slice(5, comma));
   const bytes = isBase64
-    ? decodeBase64Within(payload, maxBytes)
+    ? decodeBase64Within(payload, maxBytes, "data")
     : decodePercentWithin(payload, maxBytes);
   return bytes ? { ok: true, bytes, mimeType } : { ok: false, reason: "invalid_or_too_large" };
 }
@@ -214,7 +234,7 @@ async function materializeOneBlob(
     });
     return null;
   }
-  const bytes = decodeBase64Within(read.base64, clipLimit);
+  const bytes = decodeBase64Within(read.base64, clipLimit, "blob");
   if (!bytes) {
     log?.warn("[Probe] Blob audio payload was empty, invalid, or exceeded limit", {
       id: audio.id,

@@ -174,6 +174,49 @@ describe("materializeDataAudioSources", () => {
     },
   );
 
+  it.each([
+    ["UklG%0ARg%3D%3d", "52494646"],
+    ["%09%2B%2f8A%0D%0A", "fbff00"],
+    ["U%20k\nlG%0CRg==", "52494646"],
+    ["%41%41%3D%3D" + "%0A".repeat(12), "00"],
+  ])("decodes escaped base64 %s at the exact audio byte limit", (body, hex) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rt-escaped-"));
+    const src = `data:audio/wav;base64,${body}`;
+    const audios = [{ id: "pulse", src }];
+    const expected = Buffer.from(hex, "hex");
+    try {
+      materializeDataAudioSources({
+        audios,
+        compiledDir: dir,
+        limits: { maxPerClipBytes: expected.length - 1 },
+      });
+      expect(readdirSync(dir)).toEqual([]);
+      materializeDataAudioSources({
+        audios,
+        compiledDir: dir,
+        limits: { maxTotalBytes: expected.length },
+      });
+      expect(audios[0]!.src).toEndWith(".wav");
+      expect(readFileSync(join(dir, audios[0]!.src))).toEqual(expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid or twice-escaped base64 without writing partial audio", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rt-bad-b64-"));
+    const audios = ["%zz", "%FF", "%A0", "%250A", "%", "%0%0A9"].map((suffix) => ({
+      id: suffix,
+      src: `data:audio/wav;base64,UklG${suffix}Rg==`,
+    }));
+    try {
+      materializeDataAudioSources({ audios, compiledDir: dir });
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("writes no file for an empty payload or a decoded byte over the limit", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-rt-invalid-"));
     const sources = ["", "#empty", "%0g", "%zz", "a%00b", "%00é"].map(

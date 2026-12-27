@@ -58,6 +58,8 @@ For an `<audio>` clip with a percent-encoded `data:` URL, the producer reads eac
 `%HH` escape as one byte, preserving binary samples such as `%FF` in a WAV.
 A stray `%` stays literal. A `#` starts the URL fragment, so use `%23` for a
 hash byte in the clip.
+For base64 audio, the producer decodes URL escapes before reading the base64
+data. A line break written as `%0A` is treated like a line break in the source.
 
 ## Compile a project
 
