@@ -1196,21 +1196,23 @@ function cssRuleSubjects(
   return rules;
 }
 
+const CSS_TRANSFORM_VALUE = /(?<![\w-])(?:-webkit-)?transform\s*:\s*([^;]+)/;
+const CSS_OPACITY_ZERO = /(?<![\w-])(?:-webkit-)?opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/;
+
 function collectCssOpacityZeroSelectors(
   styles: LintContext["styles"],
   tags: OpenTag[],
 ): Set<string> {
   const selectors = new Set<string>();
-  const opacityExactlyZero = /opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/;
 
   for (const { declarations, subjects } of cssRuleSubjects(styles)) {
-    if (!declarations.some((declaration) => opacityExactlyZero.test(declaration))) continue;
+    if (!declarations.some((declaration) => CSS_OPACITY_ZERO.test(declaration))) continue;
     for (const subject of subjects) selectors.add(subject);
   }
 
   for (const tag of tags) {
     const inlineStyle = readAttr(tag.raw, "style");
-    if (!inlineStyle || !opacityExactlyZero.test(inlineStyle)) continue;
+    if (!inlineStyle || !CSS_OPACITY_ZERO.test(inlineStyle)) continue;
     const id = readAttr(tag.raw, "id");
     if (id) selectors.add(`#${id}`);
     for (const cls of readAttr(tag.raw, "class")?.split(/\s+/).filter(Boolean) ?? []) {
@@ -1627,7 +1629,7 @@ export const gsapRules: LintRule<LintContext>[] = [
 
     // Check <style> blocks for transform rules
     for (const { declarations, subjects } of cssRuleSubjects(styles)) {
-      const tMatch = declarations.join(";").match(/transform\s*:\s*([^;]+)/);
+      const tMatch = declarations.join(";").match(CSS_TRANSFORM_VALUE);
       if (!tMatch || !tMatch[1]) continue;
       const transformVal = tMatch[1].trim();
       for (const subject of subjects) {
@@ -1640,7 +1642,7 @@ export const gsapRules: LintRule<LintContext>[] = [
     for (const tag of tags) {
       const inlineStyle = readAttr(tag.raw, "style");
       if (!inlineStyle) continue;
-      const tMatch = inlineStyle.match(/transform\s*:\s*([^;]+)/);
+      const tMatch = inlineStyle.match(CSS_TRANSFORM_VALUE);
       if (!tMatch || !tMatch[1]) continue;
       const transformVal = tMatch[1].trim();
       // Derive selectors from the tag's id and all classes

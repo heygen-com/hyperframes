@@ -794,6 +794,32 @@ describe("GSAP rules", () => {
     expect(finding?.fixHint).toMatch(/xPercent/);
   });
 
+  it.each([
+    ["style block", "text-transform: uppercase; transform: translate(-50%, -50%)", ""],
+    ["inline style", "", "text-transform: uppercase; transform: translate(-50%, -50%)"],
+    ["prefixed transform", "text-transform: uppercase; -webkit-transform: translateX(-50%)", ""],
+  ])("finds the CSS transform after a text-transform in a %s", async (_name, css, inline) => {
+    const html = `
+<html><body>
+  <div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+    <div id="title" style="${inline}">Hello</div>
+  </div>
+  <style>
+    #title { ${css} }
+  </style>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#title", { x: 100, duration: 0.4 }, 0.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_css_transform_conflict");
+    expect(finding?.selector).toBe("#title");
+    expect(finding?.message).toContain("transform: translate");
+  });
+
   it("warns for every selector of a comma list with a CSS scale transform, not only the last", async () => {
     const html = `
 <html><body>
@@ -2097,6 +2123,32 @@ describe("GSAP rules", () => {
     const result = await lintHyperframeHtml(html);
     const finding = result.findings.find((f) => f.code === "gsap_from_opacity_noop");
     expect(finding).toBeDefined();
+  });
+
+  it.each([
+    ["fill-opacity: 0", ""],
+    ["stroke-opacity: 0", ""],
+    ["--panel-opacity: 0", ""],
+    ["", "fill-opacity: 0"],
+  ])("accepts a fade from opacity 0 when only another opacity is 0 (%s%s)", async (css, inline) => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080">
+    <svg viewBox="0 0 10 10"><path id="mark" d="M0 0L9 9" style="${inline}" /></svg>
+  </div>
+  <style>
+    #mark { stroke: #fff; ${css} }
+  </style>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.from("#mark", { opacity: 0, duration: 0.5 }, 0.2);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_from_opacity_noop");
+    expect(finding).toBeUndefined();
   });
 
   it("errors when a style block's LAST declaration is opacity:0 without a semicolon", async () => {
