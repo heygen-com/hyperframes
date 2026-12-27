@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync, renameSync, rmSync } from "node:fs";
+import { existsSync, statSync, rmSync } from "node:fs";
 import { resolve, join, extname, basename, sep } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -15,6 +15,7 @@ import {
   ownTypeDir,
   withMediaLock,
   writeTempBeside,
+  discardReservationTemp,
   withReservedFile,
   withReservedFileSync,
 } from "./lib/manifest.mjs";
@@ -44,6 +45,7 @@ import { analyzeMediaGrade, formatMeasuredNote } from "./lib/grade-analyzer.mjs"
 import { FfBinarySettingError, ffmpegBinary, ffprobeBinary } from "./lib/ff-binaries.mjs";
 import {
   freezeLibraryLut,
+  publishValidatedLut,
   isLibraryLutOfflineMiss,
   matchColorLook,
 } from "./lib/lut-preset-provider.mjs";
@@ -711,15 +713,14 @@ function freezeGeneratedLut(
   return withReservedFileSync(projectDir, type, ".cube", ({ id, localPath, fullPath }) => {
     let tmpPath = null;
     try {
-      // Write + validate at a temp file, then atomic rename, so a crash between write and
-      // validate can't leave an invalid .cube at the final path.
       tmpPath = writeTempBeside(fullPath, buildCube(params));
       const check = validateCubeFile(tmpPath);
       if (!check.ok) throw new Error(check.error);
-      renameSync(tmpPath, fullPath);
+      publishValidatedLut(tmpPath, fullPath);
     } catch (err) {
-      if (tmpPath) rmSync(tmpPath, { force: true });
       throw new Error(`${validationErrorPrefix}: ${err.message}`);
+    } finally {
+      if (tmpPath) discardReservationTemp(tmpPath);
     }
     return {
       id,

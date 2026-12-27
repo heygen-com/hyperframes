@@ -1929,6 +1929,32 @@ test("lut --params builds, validates, and freezes a cube", () => {
   cleanup();
 });
 
+test("a custom LUT leaves another file created during validation intact", () => {
+  setup();
+  try {
+    const target = join(tmp, ".media/luts/lut_001.cube");
+    const collision = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const target = ${JSON.stringify(target)};
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...args) => {
+  if (String(path).startsWith(target + ".hf")) fs.writeFileSync(target, "other", { flag: "wx" });
+  return read(path, ...args);
+};
+syncBuiltinESMExports();`;
+    const result = spawnResolve(
+      ["-t", "lut", "--params", JSON.stringify({ contrast: 0.2 }), "-p", tmp, "--json"],
+      { nodeArgs: [`--import=data:text/javascript,${encodeURIComponent(collision)}`] },
+    );
+    assert.equal(readFileSync(target, "utf8").slice(0, 12), "other");
+    assert.equal(result.status, 1);
+    assert.match(JSON.parse(result.stdout).error, /EEXIST/);
+    assert.deepEqual(readdirSync(dirname(target)), ["lut_001.cube"]);
+  } finally {
+    cleanup();
+  }
+});
+
 test("grade --params returns a grading block with a frozen valid cube", () => {
   setup();
   const out = runResolve([

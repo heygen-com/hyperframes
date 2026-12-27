@@ -294,17 +294,19 @@ function reservedFile(projectDir, type, ext) {
   let created;
   function write(bytes) {
     const fd = openSync(fullPath, "wx");
+    created = null;
     try {
-      created = null;
-      created = fstatSync(fd, { bigint: true });
       writeFileSync(fd, bytes);
     } finally {
-      closeSync(fd);
+      try {
+        created = fstatSync(fd, { bigint: true });
+      } finally {
+        closeSync(fd);
+      }
     }
   }
   function removePartial() {
     if (created === undefined) return;
-    let original;
     removeRidingFileHolds(fullPath, { force: true }, () => {
       const current = lstatSync(fullPath, { bigint: true, throwIfNoEntry: false });
       if (!current) return false;
@@ -314,8 +316,7 @@ function reservedFile(projectDir, type, ext) {
       if (fileId(current) !== fileId(created) || current.birthtimeNs !== created.birthtimeNs) {
         return false;
       }
-      original ??= current;
-      return current.size === original.size && current.mtimeNs === original.mtimeNs;
+      return current.size === created.size && current.mtimeNs === created.mtimeNs;
     });
   }
   return { ...allocation, fullPath, write, removePartial };

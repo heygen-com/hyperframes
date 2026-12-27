@@ -181,6 +181,62 @@ test("url library entries respect localOnly and freeze through fetch", async () 
   }
 });
 
+for (const source of ["download", "params"]) {
+  test(`keeps a competing file during preset publication from ${source}`, async (t) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "mu-lut-collision-"));
+    const directory = join(projectDir, ".media/luts");
+    const other = join(directory, "grade_001.cube");
+    const saveOther = () => writeFileSync(other, "another preset", { flag: "wx" });
+    const match = matchColorLook("teal orange blockbuster");
+    if (source === "download") {
+      t.mock.method(mediaTransport, "fetch", async () => {
+        saveOther();
+        return new Response(buildCube({ contrast: 0.2 }));
+      });
+    } else {
+      const read = fs.readFileSync;
+      t.mock.method(fs, "readFileSync", (path, ...args) => {
+        if (String(path).startsWith(other + ".hf")) saveOther();
+        return read(path, ...args);
+      });
+      syncBuiltinESMExports();
+    }
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      rmSync(projectDir, { recursive: true, force: true });
+    });
+    const selected = source === "download" ? { ...match, params: undefined } : match;
+    const result = freezeLibraryLut(selected, {
+      projectDir,
+      type: "grade",
+      localOnly: source === "params",
+    });
+    const outcome = await result.catch((error) => error);
+    assert.equal(readFileSync(other, "utf8").slice(0, 20), "another preset");
+    assert.match(outcome.message, /EEXIST/);
+    assert.deepEqual(readdirSync(directory), ["grade_001.cube"]);
+  });
+}
+
+test("a volume without hard links still saves a validated preset exclusively", async (t) => {
+  const projectDir = mkdtempSync(join(tmpdir(), "mu-lut-copy-"));
+  const denied = t.mock.method(fs, "linkSync", () => {
+    throw Object.assign(new Error("no links"), { code: "EISDIR" });
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+  const match = matchColorLook("teal orange blockbuster");
+  const frozen = await freezeLibraryLut(match, { projectDir, type: "grade", localOnly: true });
+  assert.equal(denied.mock.callCount(), 1);
+  assert.equal(validateCubeFile(frozen.fullPath).ok, true);
+  assert.deepEqual(readdirSync(join(projectDir, ".media/luts")), ["grade_001.cube"]);
+});
+
 test("failed URL library freeze releases its reservation", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "mu-lut-failure-"));
   const originalFetch = globalThis.fetch;

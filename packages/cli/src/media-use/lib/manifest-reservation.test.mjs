@@ -59,6 +59,18 @@ for (const [name, reserve] of [
   ["download", (dir, write) => withReservedFile(dir, "video", ".mp4", async (r) => write(r))],
 ]) {
   describe(name, () => {
+    test("keeps a rewrite made before the first rollback attempt", async (t) => {
+      const state = projectWithBusyFile(t);
+      await reserve(state.project, (file) => {
+        Object.assign(state, file);
+        file.write("partial");
+        fs.writeFileSync(file.fullPath, "new contents");
+        return null;
+      });
+      assert.equal(fs.readFileSync(state.fullPath, "utf8"), "new contents");
+      assert.equal(fs.existsSync(state.markerPath), false);
+    });
+
     for (const change of ["replacement", "rewrite"]) {
       test(`keeps a ${change} of the partial during a retry`, async (t) => {
         const state = projectWithBusyFile(t, "fullPath");

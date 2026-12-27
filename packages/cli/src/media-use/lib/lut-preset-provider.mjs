@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import {
   discardReservationTemp,
@@ -210,6 +218,25 @@ function offlineLibraryMiss(match) {
   return err;
 }
 
+const NO_HARD_LINKS = new Set([
+  "EPERM",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "ENOSYS",
+  "EXDEV",
+  "EISDIR",
+  "EACCES",
+]);
+
+export function publishValidatedLut(temp, destination) {
+  try {
+    linkSync(temp, destination);
+  } catch (error) {
+    if (!NO_HARD_LINKS.has(error.code) || !lstatSync(temp).isFile()) throw error;
+    copyFileSync(temp, destination, constants.COPYFILE_EXCL);
+  }
+}
+
 export async function freezeLibraryLut(match, { projectDir, type, localOnly = false }) {
   if (!match || match.kind !== "library") {
     throw new Error("freezeLibraryLut requires a library match");
@@ -228,12 +255,10 @@ export async function freezeLibraryLut(match, { projectDir, type, localOnly = fa
           const tmpDir = mkdtempSync(join(dirname(fullPath), ".lut-download-"));
           const tmpPath = join(tmpDir, "download.cube");
           try {
-            // Download + validate in a private directory, then atomically rename. A crash
-            // (SIGKILL/OOM) between write and validate can't orphan an invalid .cube
-            // at the final path — only a validated cube is ever renamed into place.
+            // Keep unvalidated bytes private until the destination can be claimed exclusively.
             await freezeUrl(match.url, tmpPath);
             assertValidCubeFile(tmpPath, `downloaded library LUT ${match.id} failed validation`);
-            renameSync(tmpPath, fullPath);
+            publishValidatedLut(tmpPath, fullPath);
             return libraryRecord(match, { id, localPath, fullPath, via: "url" });
           } finally {
             discardReservationTemp(tmpDir, { recursive: true, force: true });
@@ -254,20 +279,17 @@ export async function freezeLibraryLut(match, { projectDir, type, localOnly = fa
       try {
         const cube = buildCube(match.params);
         assertValidCubeText(cube, `invalid library LUT ${match.id}`);
-        // Write + validate at a temp file, then atomic rename — same no-orphan guarantee
-        // as the url path above.
         tmpPath = writeTempBeside(fullPath, cube);
         assertValidCubeFile(tmpPath, `invalid frozen LUT ${localPath}`);
-        renameSync(tmpPath, fullPath);
+        publishValidatedLut(tmpPath, fullPath);
         return libraryRecord(match, {
           id,
           localPath,
           fullPath,
           via: match.url ? "params-fallback" : "params",
         });
-      } catch (error) {
+      } finally {
         if (tmpPath) discardReservationTemp(tmpPath);
-        throw error;
       }
     });
   }
