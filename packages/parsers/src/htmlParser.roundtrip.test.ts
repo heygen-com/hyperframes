@@ -5,10 +5,12 @@
  * Scope: GSAP script fidelity is T6 territory; these tests cover element structure and timing.
  */
 import { describe, it, expect } from "vitest";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseGsapTimelinesAcorn } from "./gsapTimelinesAcorn.js";
 import { parseHtml } from "./htmlParser.js";
+import { firstTemplateContent, resolveSubCompositionContent } from "./subCompositionValidity.js";
 import { maxEndTime, serialize } from "../tests/roundtrip.js";
 import { generateHyperframesHtml } from "@hyperframes/core/generators";
 
@@ -93,16 +95,50 @@ describe("T1 — registry block round-trips (DOM/timing)", () => {
     .filter((d) => d.isDirectory())
     .map((d) => d.name);
 
+  // These scenes animate through their own scripts and have no timed HTML elements.
+  const scriptOnly = new Map([
+    ["code-snippet-apple-terminal-pro", "code-snippet-apple-terminal-pro"],
+    ["code-snippet-dark-2026", "vscode-dark-2026"],
+    ["code-snippet-dark-modern", "vscode-dark-modern"],
+  ]);
+  const thread = "thread-message-stack";
+
   it("discovers at least 200 registry blocks", () => {
     expect(blockNames.length).toBeGreaterThanOrEqual(200);
+    expect(blockNames).toEqual(expect.arrayContaining([...scriptOnly.keys(), thread]));
   });
 
   for (const name of blockNames) {
+    const blockFile = join(BLOCKS_DIR, name, `${name}.html`);
+    const compositionId = scriptOnly.get(name);
+    if (compositionId) {
+      it(`${name}: has its composition and an inline timeline`, () => {
+        const html = readFileSync(blockFile, "utf8");
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const scope = firstTemplateContent(doc) ?? doc;
+        const root = scope.querySelector("[data-composition-id]");
+        expect(root?.getAttribute("data-composition-id")).toBe(compositionId);
+        expect(scope.querySelector("[data-start]")).toBeNull();
+        const script = parseHtml(html).gsapScript ?? "";
+        expect(script).toContain("gsap.timeline");
+        const timelines = parseGsapTimelinesAcorn(script);
+        expect(timelines.some((timeline) => timeline.animations.length > 0)).toBe(true);
+      });
+      continue;
+    }
+
     it(`${name}: round-trip preserves element count`, () => {
-      const blockFile = join(BLOCKS_DIR, name, `${name}.html`);
-      expect(existsSync(blockFile)).toBe(true);
-      const html = readFileSync(blockFile, "utf8");
+      let html = readFileSync(blockFile, "utf8");
+      // The compiler mounts the thread's timed root and driver from a template.
+      if (name === thread) {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const root = firstTemplateContent(doc)?.querySelector("[data-composition-id]");
+        expect(root?.getAttribute("data-composition-id")).toBe(thread);
+        html = resolveSubCompositionContent(html, doc).contentHtml;
+      }
       const parsed = parseHtml(html);
+      if (name === thread) expect(parsed.elements).toHaveLength(2);
+      else expect(parsed.elements.length).toBeGreaterThan(0);
       const reparsed = parseHtml(serialize(parsed));
       expect(reparsed.elements).toHaveLength(parsed.elements.length);
     });
