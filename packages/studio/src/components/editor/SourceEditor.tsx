@@ -11,7 +11,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, foldGutter, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import type { Extension } from "@codemirror/state";
+import type { Extension, Text } from "@codemirror/state";
 import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
@@ -58,13 +58,38 @@ function detectLanguage(filePath: string): string {
 }
 
 // Keep the selection and existing Undo history mapped through the changed range.
-function externalChange(current: string, next: string) {
+function externalChange(current: string, next: string, offset = 0) {
   let from = 0;
   const shorter = Math.min(current.length, next.length);
   while (from < shorter && current[from] === next[from]) from++;
   let suffix = 0;
   while (suffix < shorter - from && current.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
-  return { from, to: current.length - suffix, insert: next.slice(from, next.length - suffix) };
+  return {
+    from: offset + from,
+    to: offset + current.length - suffix,
+    insert: next.slice(from, next.length - suffix),
+  };
+}
+
+// A single save can insert an asset above the caret and renumber tracks below it.
+function externalChanges(state: EditorState, next: string) {
+  const current = state.doc.toString();
+  const change = externalChange(current, next);
+  const head = state.selection.main.head;
+  if (head <= change.from || head >= change.to) return change;
+  const line = state.doc.lineAt(head);
+  const start = next.indexOf(line.text);
+  if (
+    !line.text ||
+    start < 0 ||
+    start !== next.lastIndexOf(line.text) ||
+    current.indexOf(line.text) !== current.lastIndexOf(line.text)
+  )
+    return change;
+  return [
+    externalChange(current.slice(0, line.from), next.slice(0, start)),
+    externalChange(current.slice(line.to), next.slice(start + line.length), line.to),
+  ];
 }
 
 interface SourceEditorProps {
@@ -85,7 +110,7 @@ export const SourceEditor = memo(function SourceEditor({
   revealOffset,
 }: SourceEditorProps) {
   const files = useFileManagerContextOptional();
-  const localEdit = useRef(false);
+  const accepted = useRef<Text | null>(null);
   const editorRef = useRef<EditorView | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onChangeRef = useRef(onChange);
@@ -103,7 +128,6 @@ export const SourceEditor = memo(function SourceEditor({
       }
       if (!node) return;
       containerRef.current = node;
-      localEdit.current = false;
 
       const lang = language ?? (filePath ? detectLanguage(filePath) : "html");
 
@@ -111,7 +135,6 @@ export const SourceEditor = memo(function SourceEditor({
         if (!update.docChanged || !onChangeRef.current) return;
         // Ignore programmatic external syncs — only real user edits should save.
         if (update.transactions.some((tr) => tr.annotation(ExternalSync))) return;
-        localEdit.current = true;
         onChangeRef.current(update.state.doc.toString());
       });
 
@@ -135,6 +158,7 @@ export const SourceEditor = memo(function SourceEditor({
         ],
       });
 
+      accepted.current = state.doc;
       editorRef.current = new EditorView({ state, parent: node });
     },
     [filePath, language, readOnly],
@@ -145,7 +169,7 @@ export const SourceEditor = memo(function SourceEditor({
     if (!view) return;
     const next = view.state.toText(content);
     if (view.state.doc.eq(next)) {
-      localEdit.current = false;
+      accepted.current = next;
       return;
     }
     // The standalone editor has no file manager. Its matching prop is the save acknowledgement.
@@ -153,13 +177,14 @@ export const SourceEditor = memo(function SourceEditor({
     if (
       files
         ? pending && pending.projectId === files.projectIdRef.current && pending.path === filePath
-        : localEdit.current
+        : accepted.current && !view.state.doc.eq(accepted.current)
     )
       return;
     view.dispatch({
-      changes: externalChange(view.state.doc.toString(), next.toString()),
+      changes: externalChanges(view.state, next.toString()),
       annotations: [ExternalSync.of(true), Transaction.addToHistory.of(false)],
     });
+    accepted.current = view.state.doc;
   }, [content, filePath, files]);
 
   useEffect(() => {

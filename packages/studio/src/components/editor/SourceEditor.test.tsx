@@ -137,3 +137,30 @@ it("recognizes the saved text with different line endings", () => {
   refresh(updated + "\r\n");
   expect(view.state.doc.toString()).toBe(updated + "\n");
 });
+
+it("accepts a new image after a local edit was undone before a save", () => {
+  const { focus, type, refresh, view, change } = openEditor();
+  focus();
+  type("!");
+  act(() => {
+    undo(view);
+  });
+  refresh(page);
+  refresh(updated);
+  type("?");
+  expect(change).toHaveBeenLastCalledWith(updated + "?");
+});
+
+it("keeps the caret on unchanged text between an insertion and a later track change", () => {
+  const { view, focus, refresh, change } = openEditor();
+  const before = '<main>\n  <h1>Title</h1>\n  <video data-track="1"></video>\n</main>';
+  const after = before
+    .replace("<main>", '<main>\n  <img src="sun.png">')
+    .replace('track="1"', 'track="2"');
+  refresh(before);
+  focus();
+  act(() => view.dispatch({ selection: { anchor: before.indexOf("Title") } }));
+  refresh(after);
+  act(() => view.dispatch(view.state.replaceSelection("A")));
+  expect(change).toHaveBeenCalledExactlyOnceWith(after.replace("Title", "ATitle"));
+});
