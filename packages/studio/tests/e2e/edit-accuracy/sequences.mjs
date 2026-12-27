@@ -10,6 +10,7 @@ import {
   inStudio,
   chord,
   controlDrag,
+  loadProjectPage,
   measure,
   measureShown,
   nextFrame,
@@ -676,7 +677,7 @@ async function measureSequence(
   // A late write must not land under the reload.
   await waitForFiles(ctx.A, { timeout: 15_000 });
 
-  await page.reload();
+  await loadProjectPage(ctx.A);
   // The reload opens at the case's playhead; the steps may have left it elsewhere.
   const opened = await openStudio(ctx.A);
   const reloaded = state.time === ctx.A.playhead ? opened : await seekTo(ctx.A, state.time);
