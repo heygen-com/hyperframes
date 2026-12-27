@@ -173,11 +173,14 @@ Use `--plan` first when you want to inspect the kept segment JSON before encodin
 
 ## Ducking (declare in-composition / bake for export)
 
-B1, declare ducking in the composition. `audio-duck.mjs` emits a volume lane
-as a `data-automation` attribute. Add it to the background `<audio>` element;
-the source file stays untouched. Lane times are clip-local, so pass
-`--composition` to let the script subtract the element's `data-start`.
-Lane values multiply the clip volume. With `data-volume="0.6"`, a lane value of 0.25 plays at 0.15.
+B1, declare ducking in the composition. Use this example for a background
+`<audio>` clip with a fixed `data-volume`, no `data-automation` attribute and
+no GSAP volume tween. Replacing an existing attribute discards its lanes,
+and a volume lane takes precedence over a volume tween.
+
+`audio-duck.mjs` prints a `data-automation` attribute to add to the clip.
+Pass `--composition` to subtract the clip's `data-start` from the lane times.
+With `data-volume="0.6"`, a lane value of 0.25 plays at 0.15.
 
 ```bash
 node <SKILL_DIR>/scripts/audio-duck.mjs \
