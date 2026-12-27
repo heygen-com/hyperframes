@@ -75,16 +75,15 @@ function run() {
     gap: Number(args.gap),
     offsets,
   });
-  const keyframes = duckKeyframes(spans, {
+  const envelope = {
     duck: Number(args.duck),
     attack: Number(args.attack),
     release: Number(args.release),
-    baseVolume,
-  });
-
-  const lane = duckLane(keyframes, { clipStart, baseVolume });
+  };
+  const lane = duckLane(duckKeyframes(spans, envelope), { clipStart });
 
   if (args.json) {
+    const keyframes = duckKeyframes(spans, { ...envelope, baseVolume });
     console.log(JSON.stringify({ spans, keyframes, lane }));
     return;
   }
