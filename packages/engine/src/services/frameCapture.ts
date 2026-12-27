@@ -102,6 +102,7 @@ import {
 } from "./pageTextBounds.js";
 import {
   beginFrameCapture,
+  PENDING_FRAME_RETRIES,
   forgetBeginFrameCapture,
   ensureRenderFrameSiblings,
   getCdpSession,
@@ -172,7 +173,7 @@ import type { CompositionLengthSource } from "@hyperframes/core/runtime/composit
 import { assertVariablesMatchPage } from "./variablesCheck.js";
 import { logRenderTrace } from "../utils/renderTrace.js";
 import { describeLateImage, type RawResourceTiming } from "./lateImageTiming.js";
-import { isCompositionScriptStartupError } from "./captureFailure.js";
+import { classifyCaptureFailure, isCompositionScriptStartupError } from "./captureFailure.js";
 export { isMemoryExhaustionError, isTransientBrowserError } from "./captureFailure.js";
 
 export type { CaptureOptions, CaptureResult, CaptureBufferResult, CapturePerfSummary };
@@ -854,13 +855,8 @@ export const LOCKED_WARMUP_TICKS = 60;
  *
  *   - Unlocked: exits as soon as `state.running` flips to `false`. Tick count
  *     varies with wall-clock page-load time.
- *   - Locked: ignores `state.running` entirely and exits once it has driven
- *     exactly `LOCKED_WARMUP_TICKS` iterations. Caller awaits this promise
- *     after page-readiness so `session.beginFrameTimeTicks` is identical
- *     across hosts.
- *   - `tick` errors are swallowed (Chrome's `beginFrame` is best-effort
- *     during page load — the page hasn't installed CDP listeners yet). When
- *     `tick` throws, the iteration count does NOT advance.
+ *   - Locked: waits for exactly `LOCKED_WARMUP_TICKS` accepted ticks.
+ *     A loading page may reject ticks. Once ready, retries are bounded.
  *
  * `intervalMs` is the BeginFrame interval (≈33ms at 30fps).
  *
@@ -1001,16 +997,37 @@ export async function cancelWarmupOnError<T>(
   }
 }
 
+export class BeginFrameWarmupError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "BeginFrameWarmupError";
+  }
+}
+
+export async function finishWarmup(
+  state: WarmupTickState,
+  loop: Promise<void>,
+  onSetupPassed?: () => void,
+): Promise<void> {
+  state.running = false;
+  try {
+    await loop;
+  } catch (error) {
+    // A replacement browser must know that this page passed setup even though capture never began.
+    onSetupPassed?.();
+    throw new BeginFrameWarmupError(error);
+  }
+}
+
 export async function driveWarmupTicks(
   options: WarmupTickOptions,
   state: WarmupTickState,
 ): Promise<void> {
   const sleep = options.sleep ?? realSleep;
+  let failures = 0;
   while (!state.cancelled) {
     if (options.lockWarmupTicks) {
-      // Locked mode exits on the iteration count, ignoring `state.running` —
-      // the caller flips `running=false` after page-readiness but we keep
-      // ticking until LOCKED_WARMUP_TICKS so the count is host-independent.
+      // Only accepted frames advance the clock, even after the page is ready.
       if (state.ticks >= LOCKED_WARMUP_TICKS) return;
     } else {
       // Unlocked mode is wall-clock-bounded.
@@ -1020,9 +1037,15 @@ export async function driveWarmupTicks(
     try {
       await options.tick(state.ticks * options.intervalMs, options.intervalMs);
       state.ticks += 1;
+      failures = 0;
       ticked = true;
-    } catch {
-      // Page not ready yet; keep spinning.
+    } catch (error) {
+      if (options.lockWarmupTicks && !state.running) {
+        failures++;
+        if (failures > PENDING_FRAME_RETRIES || classifyCaptureFailure(error).kind !== "unknown") {
+          throw error;
+        }
+      }
     }
     if (!(options.lockWarmupTicks && !state.running && ticked)) await sleep(options.intervalMs);
   }
@@ -4173,8 +4196,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   // fails with "Another frame is pending". Locked mode additionally needs the
   // await to reach the exact LOCKED_WARMUP_TICKS count before deriving the
   // baseline below.
-  warmupState.running = false;
-  await warmupLoopPromise.catch(() => {});
+  await finishWarmup(warmupState, warmupLoopPromise, session.options.onSetupPassed);
 
   // Preserve the legacy baseline when it is already safe. Otherwise continue
   // from the clock actually used by warmup, then reserve capture-rate headroom

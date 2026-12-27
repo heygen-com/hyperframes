@@ -178,7 +178,7 @@ export function forgetBeginFrameCapture(page: Page): void {
   lastFrameCache.delete(page);
 }
 
-const PENDING_FRAME_RETRIES = 5;
+export const PENDING_FRAME_RETRIES = 5;
 
 async function sendBeginFrame(
   client: import("puppeteer-core").CDPSession,
