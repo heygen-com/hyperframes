@@ -1,13 +1,31 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { checkAuditDriver } from "./check.test-helpers.js";
 import { resolveCheckProject } from "./check.js";
 import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "../utils/checkPipeline.js";
 import { collectProjectMedia } from "../utils/projectMedia.js";
 
+const findAmbiguousSelectors = vi.fn(async (_selectors: string[]) => []);
+
+vi.mock(import("../capture/captureCompositionFrame.js"), async (original) => ({
+  ...(await original()),
+  prelaunchCompositionBrowser: () => ({
+    launched: Promise.resolve(undefined),
+    take: async () => undefined,
+    discard: async () => undefined,
+  }),
+}));
+
+vi.mock(import("../utils/checkBrowser.js"), () => ({
+  runBrowserCheck: (_project, options, motion, runGrid) =>
+    runGrid({ ...checkAuditDriver(), findAmbiguousSelectors }, options, motion),
+}));
+
 let dir: string;
 beforeEach(() => {
+  findAmbiguousSelectors.mockClear();
   dir = mkdtempSync(join(tmpdir(), "check-entry-"));
   writeFileSync(join(dir, "index.html"), '<div data-composition-id="wide">Landscape</div>');
   writeFileSync(join(dir, "portrait.html"), "<html><body>Portrait</body></html>");
@@ -63,6 +81,7 @@ it.each([
     );
     expect(report.motion.specPath).toBeUndefined();
     expect(report.motion.enabled).toBe(false);
+    expect(findAmbiguousSelectors).not.toHaveBeenCalled();
     expect(report.motion.findings).toMatchObject([
       {
         code: "motion_spec_ignored",
@@ -87,6 +106,10 @@ it.each(["index", "index.9x16"])("checks only the motion file for %s.html", asyn
   );
   expect(report.motion.specPath).toBe(join(dir, entry + ".motion.json"));
   expect(report.motion.enabled).toBe(true);
+  expect(report.motion.samples).toBeGreaterThan(0);
+  expect(findAmbiguousSelectors).toHaveBeenCalledWith([
+    entry === "index" ? "#widebox" : "#tallbox",
+  ]);
   expect(report.motion.findings.map((f) => f.code)).not.toContain("motion_spec_ignored");
 });
 
@@ -131,6 +154,7 @@ it("checks a mounted template as a scene when selected directly", async () => {
   writeFileSync(join(dir, "compositions/other.motion.json"), motionFor("#other"));
   const report = await runCheckPipeline(resolveCheckProject(file), DEFAULT_CHECK_OPTIONS);
   expect(report.motion.specPath).toBe(sidecar);
+  expect(findAmbiguousSelectors).toHaveBeenCalledWith(["#label"]);
   const ignored = report.motion.findings.filter((f) => f.code === "motion_spec_ignored");
   expect(ignored.map((f) => f.sourceFile)).toEqual(["compositions/other.motion.json"]);
   expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
