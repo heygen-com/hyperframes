@@ -123,6 +123,12 @@ describe("parseMotionSpec", () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.errors[0]).toContain("greater than");
+
+    const equalResult = parseMotionSpec({
+      assertions: [{ kind: "visibleDuring", selector: "#limit", fromSec: 2, toSec: 2 }],
+    });
+    expect(equalResult.ok).toBe(false);
+    if (!equalResult.ok) expect(equalResult.errors[0]).toContain("greater than");
   });
 
   it("rejects visibleDuring when fromSec or toSec is negative or invalid", () => {

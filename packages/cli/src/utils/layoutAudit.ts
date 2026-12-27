@@ -48,7 +48,8 @@ export type LayoutIssueCode =
   | "motion_off_frame"
   | "motion_frozen"
   | "motion_selector_missing"
-  | "motion_selector_ambiguous";
+  | "motion_selector_ambiguous"
+  | "motion_hidden_in_window";
 
 export type LayoutIssueSeverity = "error" | "warning" | "info";
 

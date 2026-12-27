@@ -200,6 +200,19 @@ function visibleDuring(
     if (sample && sample.visible && sample.opacity >= APPEAR_OPACITY) continue;
     return [hiddenInWindowIssue(selector, frame.time, fromSec, toSec, sample, checked === 1)];
   }
+  if (checked === 0) {
+    return [
+      {
+        code: "motion_hidden_in_window",
+        severity: "error",
+        time: fromSec,
+        selector,
+        message: `${selector} has no sampled frames between ${round(fromSec)}s and ${round(toSec)}s`,
+        rect: ZERO_RECT,
+        fixHint: "Ensure the composition duration covers the visibleDuring window.",
+      },
+    ];
+  }
   return [];
 }
 

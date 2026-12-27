@@ -243,6 +243,25 @@ describe("visibleDuring", () => {
     const issue = expectOne(evaluateMotion(f, [assertion], CANVAS));
     expect(issue.code).toBe("motion_selector_missing");
   });
+
+  it("flags an element that hides at the inclusive toSec boundary", () => {
+    const f = frames([2, 3, 4], (t) => ({
+      data: { "#limit": t === 4 ? hidden : visible() },
+    }));
+    const issue = expectOne(evaluateMotion(f, [assertion], CANVAS));
+    expect(issue.code).toBe("motion_hidden_in_window");
+    expect(issue.time).toBe(4);
+  });
+
+  it("flags when no sampled frames fall inside the window", () => {
+    const f = frames([0.5, 1, 1.5], () => ({
+      data: { "#limit": visible() },
+    }));
+    const issue = expectOne(evaluateMotion(f, [assertion], CANVAS));
+    expect(issue.code).toBe("motion_hidden_in_window");
+    expect(issue.time).toBe(2);
+    expect(issue.message).toContain("no sampled frames");
+  });
 });
 
 describe("evaluateMotion edge cases", () => {
