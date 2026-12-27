@@ -1360,14 +1360,15 @@
     return coverAt !== -1 && (textAt === -1 || coverAt < textAt);
   }
 
-  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a frame-sized
-  // cover or one that holds the whole text counts: a label's own pill over part of a headline is a collision.
+  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a cover as wide
+  // or as tall as the frame, such as one half of a split screen, or one that holds the whole text counts: a
+  // label's own pill over part of a headline is a collision.
   function isSolidScene(element, covered, frame) {
     // An SVG shape paints its fill, never its CSS background.
     if (element.ownerSVGElement) return false;
     const box = element.getBoundingClientRect();
-    const fillsFrame = box.width >= frame.width - 2 && box.height >= frame.height - 2;
-    if (!fillsFrame && !holdsWholeText(box, covered)) return false;
+    const spansFrame = box.width >= frame.width - 2 || box.height >= frame.height - 2;
+    if (!spansFrame && !holdsWholeText(box, covered)) return false;
     if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
       return false;
     if (!paintsItsWholeRect(element)) return false;

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import {
@@ -154,16 +154,17 @@ test(
     skip: FFMPEG_SKIP,
   },
   () => {
-    const dir = mkdtempSync(join(tmpdir(), "mu-grade-shell-"));
-    const sentinel = join(process.cwd(), "mu-grade-shell-sentinel.png");
+    const dir = resolve(mkdtempSync(join(tmpdir(), "mu-grade-shell-")));
+    const sentinel = join(dir, "mu-grade-shell-sentinel.png");
+    const prevCwd = process.cwd();
     try {
-      if (existsSync(sentinel)) unlinkSync(sentinel);
+      process.chdir(dir);
       const file = makeFrame(dir, "frame; touch mu-grade-shell-sentinel.png", "orange");
       const result = analyzeMediaGrade(file);
       assert.ok(result.measured.frames >= 1);
       assert.equal(existsSync(sentinel), false);
     } finally {
-      if (existsSync(sentinel)) unlinkSync(sentinel);
+      process.chdir(prevCwd);
       rmSync(dir, { recursive: true, force: true });
     }
   },

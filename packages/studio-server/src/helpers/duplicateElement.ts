@@ -3,7 +3,7 @@ import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
   findTargetElement,
   dedupeClonedCompositionId,
-  isHTMLElement,
+  isHTMLElementOrSvgClip,
   nextUniqueId,
   parseSourceDocument,
   type SourceMutationTarget,
@@ -24,7 +24,8 @@ export function duplicateElementInHtml(
 ): DuplicateElementResult {
   const { document, wrappedFragment } = parseSourceDocument(source);
   const element = findTargetElement(document, target);
-  if (!element || !element.parentElement) return { html: source, matched: false, newId: null };
+  if (!element?.parentElement || !isHTMLElementOrSvgClip(element))
+    return { html: source, matched: false, newId: null };
   const duration = element.hasAttribute("data-duration")
     ? numericAttribute(element, "data-duration")
     : fallbackDuration;
@@ -35,8 +36,7 @@ export function duplicateElementInHtml(
   }
   const uniqueId = nextUniqueId(document, newId);
   rippleElements(document, element, at, duration, track);
-  const clone = element.cloneNode(true);
-  if (!isHTMLElement(clone)) return { html: source, matched: false, newId: null };
+  const clone = element.cloneNode(true) as Element;
   clone.setAttribute("id", uniqueId);
   dedupeClonedCompositionId(document, clone);
   stripStableIds(clone);

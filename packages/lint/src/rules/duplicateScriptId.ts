@@ -1,7 +1,10 @@
 import type { CallExpression } from "acorn";
 import { urlHashRefMatches } from "@hyperframes/parsers/css-url-scans";
 import { simple } from "acorn-walk";
-import { findSceneTemplate, isHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  readAuthoredCompositionId,
+  selectMountedTemplate,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { parseLintHtml } from "../readableHtml";
 import { buildLintContext, type HyperframeLintFinding, type LintContext } from "../context";
 import {
@@ -61,16 +64,12 @@ function* liveTags(tags: LintContext["tags"]) {
 
 function sceneContent(html: string) {
   const { document } = parseLintHtml(html);
-  const templates = [...document.querySelectorAll("template")].filter(isHtmlTemplate);
-  const named = new Map<string, Element>();
-  for (const template of templates) {
-    if (template.id && !named.has(template.id)) named.set(template.id, template);
-  }
-  const fallback = findSceneTemplate(templates);
+  const templates = document.querySelectorAll("template");
   const selections = new Map<Element | undefined, ReturnType<typeof selectRoot>>();
   return (hostId: string | null) => {
-    const template = (hostId ? named.get(`${hostId}-template`) : undefined) ?? fallback;
-    const select = selections.get(template) ?? selectRoot(template?.innerHTML ?? html);
+    const { template, ambiguity } = selectMountedTemplate(templates, hostId);
+    if (ambiguity) return;
+    const select = selections.get(template) ?? selectRoot(template?.innerHTML ?? html, !!template);
     selections.set(template, select);
     return select(hostId);
   };
@@ -85,17 +84,24 @@ function addReferences(raw: string, references: Set<string>) {
   }
 }
 
-function selectRoot(html: string) {
+function isCssStyle(tag: LintContext["tags"][number]): boolean {
+  if (tag.name !== "style") return false;
+  const type = readDecodedAttr(tag.raw, "type");
+  return !type || type.toLowerCase() === "text/css";
+}
+
+function selectRoot(html: string, hasTemplate: boolean) {
   const { tags, styles } = buildLintContext(html);
   const roots = new Map<string, LintContext["tags"][number]>();
+  let rootEnd = -1;
   const styleIndexes = new Set<number>();
   for (const { tag } of liveTags(tags)) {
-    if (tag.name === "style") {
-      const type = readDecodedAttr(tag.raw, "type");
-      if (!type || type.toLowerCase() === "text/css") styleIndexes.add(tag.index);
-    }
-    const id = readDecodedAttr(tag.raw, "data-composition-id");
-    if (id !== null && !roots.has(id)) roots.set(id, tag);
+    if (isCssStyle(tag)) styleIndexes.add(tag.index);
+    if (tag.index < rootEnd) continue;
+    const id = readDecodedAttr(tag.raw, "data-composition-id")?.trim();
+    if (id === undefined) continue;
+    if (hasTemplate) rootEnd = tag.closeIndex ?? tag.index;
+    if (!roots.has(id)) roots.set(id, tag);
   }
   const sceneStyles = styles.filter((style) => styleIndexes.has(style.index));
   const visits = new Map<number, number>();
@@ -166,7 +172,7 @@ function* mountedTags(tags: LintContext["tags"], scenes?: ReadonlyMap<string, st
       const { html, src } = mount;
       const select = contents.get(html) ?? sceneContent(html);
       contents.set(html, select);
-      const children = select(readDecodedAttr(tag.raw, "data-composition-id"));
+      const children = select(readAuthoredCompositionId((name) => readDecodedAttr(tag.raw, name)));
       if (children) queue.push({ ...children, ancestry: [...ancestry, src] });
     }
   }

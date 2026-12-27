@@ -179,6 +179,7 @@ export {
   percentileOf,
   prepareCaptureSessionForReuse,
   deriveBeginFrameProbeTimeTicks,
+  BeginFrameWarmupError,
   type CaptureSession,
   isTransientBrowserError,
   isMemoryExhaustionError,

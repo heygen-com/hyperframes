@@ -16,6 +16,8 @@ export function gsapWriteFile(
 }
 
 export interface MutationResult {
+  version?: string;
+  gestureSaved?: boolean;
   ok: boolean;
   changed?: boolean;
   mutationChanges?: boolean[];
