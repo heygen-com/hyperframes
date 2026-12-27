@@ -298,6 +298,28 @@ describe("driveWarmupTicks — locked", () => {
     },
   );
 
+  it("stops after a caller cancels during a pending frame wait", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop rendering");
+    const state = { running: false, ticks: 10, signal: controller.signal };
+    let attempts = 0;
+    const loop = driveWarmupTicks(
+      {
+        intervalMs: 33,
+        lockWarmupTicks: true,
+        tick: async () => {
+          attempts++;
+          throw new Error("Another frame is pending");
+        },
+        sleep: async () => controller.abort(reason),
+      },
+      state,
+    );
+    const failure = await finishWarmup(state, loop).catch((error: unknown) => error);
+    expect(attempts).toBe(1);
+    expect(failure).toBe(reason);
+  });
+
   it("bounds repeated pending frames even when the page is ready", async () => {
     const state = { running: false, ticks: 0 };
     const pending = new Error("Another frame is pending");

@@ -23,6 +23,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { availableParallelism } from "os";
 import { join } from "path";
+import { setTimeout as sleepMs } from "node:timers/promises";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
@@ -346,7 +347,7 @@ export interface CaptureSession {
   beginFrameNoDamageCount: number;
   beginFrameSeekPresented?: boolean;
   /** Optional producer config — when set, overrides module-level env var constants. */
-  config?: Partial<EngineConfig>;
+  config?: Partial<EngineConfig> & { signal?: AbortSignal };
   /** True if running on SwiftShader (detected at init). Undefined before init. */
   isSwiftShader?: boolean;
   /** True when the browser uses CPU/software rasterization (software GPU mode, disableGpu, or lowMemoryMode). */
@@ -865,6 +866,7 @@ export const LOCKED_WARMUP_TICKS = 60;
  * the single source of truth.
  */
 export interface WarmupTickState {
+  signal?: AbortSignal;
   running: boolean;
   ticks: number;
   /** Set when session init fails: stops the loop in either mode, since a closed page fails every tick. */
@@ -878,8 +880,6 @@ export interface WarmupTickOptions {
   /** Injectable so tests can advance "time" without real setTimeout. */
   sleep?: (ms: number) => Promise<void>;
 }
-
-const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Derive the current simulated frame time from a warmup state. Single source
@@ -1013,19 +1013,22 @@ export async function finishWarmup(
   try {
     await loop;
   } catch (error) {
+    state.signal?.throwIfAborted();
     // A replacement browser must know that this page passed setup even though capture never began.
     onSetupPassed?.();
     throw new BeginFrameWarmupError(error);
   }
+  state.signal?.throwIfAborted();
 }
 
 export async function driveWarmupTicks(
   options: WarmupTickOptions,
   state: WarmupTickState,
 ): Promise<void> {
-  const sleep = options.sleep ?? realSleep;
+  const sleep = options.sleep ?? ((ms: number) => sleepMs(ms, undefined, { signal: state.signal }));
   let failures = 0;
   while (!state.cancelled) {
+    state.signal?.throwIfAborted();
     if (options.lockWarmupTicks) {
       // Only accepted frames advance the clock, even after the page is ready.
       if (state.ticks >= LOCKED_WARMUP_TICKS) return;
@@ -4196,6 +4199,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   // fails with "Another frame is pending". Locked mode additionally needs the
   // await to reach the exact LOCKED_WARMUP_TICKS count before deriving the
   // baseline below.
+  if (lockWarmupTicks) warmupState.signal = session.config?.signal;
   await finishWarmup(warmupState, warmupLoopPromise, session.options.onSetupPassed);
 
   // Preserve the legacy baseline when it is already safe. Otherwise continue
