@@ -3026,6 +3026,10 @@ h1 { font-size: 2rem; }`;
   });
 });
 
+function audioTrack(id: string) {
+  return { id, start: 0, end: 0 };
+}
+
 describe("walks over a long film", () => {
   class TestAudioElement {
     dataset = { start: "0", duration: "60", volume: "0.5" };
@@ -3086,6 +3090,53 @@ describe("walks over a long film", () => {
     return { calls, page };
   }
 
+  it("samples each scene's copy of the same video name at its own time", async () => {
+    const first = new TestAudioElement("clip");
+    const second = new TestAudioElement("clip");
+    first.dataset.volume = "0";
+    second.dataset.volume = "0";
+    for (const el of [first, second]) el.dataset.duration = "1";
+    const { page } = open(
+      () => 0,
+      (time) => {
+        first.volume = Math.min(time, 1);
+        second.volume = 1 - Math.max(0, time - 1);
+      },
+      { getElementById: (id: string) => (id === "clip" ? first : null) },
+    );
+    stand("HTMLVideoElement", TestAudioElement);
+    Object.assign(window, { __hfMediaEl: (id: string) => (id === "clip__hf2" ? second : null) });
+    const fades = await discoverAudioVolumeAutomationFromTimeline(
+      page(),
+      [
+        { id: "clip", start: 0, end: 1 },
+        { id: "clip__hf2", start: 1, end: 2 },
+      ],
+      2,
+      2,
+    );
+    expect(
+      fades.map(({ id, keyframes }) => [id, keyframes.map(({ time, volume }) => [time, volume])]),
+    ).toEqual([
+      [
+        "clip",
+        [
+          [0, 0],
+          [0.5, 0.5],
+          [1, 1],
+        ],
+      ],
+      [
+        "clip__hf2",
+        [
+          [1, 1],
+          [1.5, 0.5],
+          [2, 0],
+        ],
+      ],
+    ]);
+  });
+
   it("reads volume changes in short browser calls, also when the film turns slow half way", async () => {
     const audio = new TestAudioElement("music");
     const { page, calls } = open(
@@ -3097,7 +3148,7 @@ describe("walks over a long film", () => {
 
     const [automation] = await discoverAudioVolumeAutomationFromTimeline(
       page(),
-      ["music"],
+      [audioTrack("music")],
       60,
       30,
       (done, total) => walked.push(done / total),
@@ -3122,7 +3173,12 @@ describe("walks over a long film", () => {
         { getElementById: (id: string) => clips.get(id) },
       );
       clips.get("b")!.dataset.duration = "30";
-      return discoverAudioVolumeAutomationFromTimeline(page(betweenCalls), ["a", "b"], 60, 1);
+      return discoverAudioVolumeAutomationFromTimeline(
+        page(betweenCalls),
+        ["a", "b"].map(audioTrack),
+        60,
+        1,
+      );
     };
 
     const undisturbed = await read();
@@ -3184,7 +3240,12 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
     globalThis.HTMLVideoElement = TestVideoElement as any;
     try {
       const page = { evaluate: async (fn: (arg: any) => unknown, arg: unknown) => fn(arg) } as any;
-      const [automation] = await discoverAudioVolumeAutomationFromTimeline(page, ["music"], 10, 1);
+      const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        [audioTrack("music")],
+        10,
+        1,
+      );
       expect(automation?.keyframes).toContainEqual({ time: 7, volume: 1 });
     } finally {
       globalThis.window = previous.window;
@@ -3232,7 +3293,12 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
         evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
       } as any;
 
-      const [automation] = await discoverAudioVolumeAutomationFromTimeline(page, ["music"], 3, 10);
+      const [automation] = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        [audioTrack("music")],
+        3,
+        10,
+      );
 
       expect(automation?.keyframes).toContainEqual({ time: 1, volume: 0.8 });
       expect(automation?.keyframes).toContainEqual({ time: 1.1, volume: 0.2 });
@@ -3288,14 +3354,14 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
 
       const result = await discoverAudioVolumeAutomationFromTimeline(
         page,
-        ["bg-video-audio"],
+        [{ id: "bg-video", start: 0, end: 0.25 }],
         1,
         2,
       );
 
       expect(result).toEqual([
         {
-          id: "bg-video-audio",
+          id: "bg-video",
           keyframes: [
             { time: 0, volume: 0 },
             { time: 0.5, volume: 0.5 },
@@ -3352,12 +3418,17 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
         evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
       } as any;
 
-      const [alone] = await discoverAudioVolumeAutomationFromTimeline(page, ["clip-0"], 2, 10);
+      const [alone] = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        [audioTrack("clip-0")],
+        2,
+        10,
+      );
       const rewind = 1;
       const seeksPerWalk = seeks - rewind;
       seeks = 0;
 
-      const all = await discoverAudioVolumeAutomationFromTimeline(page, ids, 2, 10);
+      const all = await discoverAudioVolumeAutomationFromTimeline(page, ids.map(audioTrack), 2, 10);
 
       expect(seeksPerWalk).toBeGreaterThan(1);
       expect(seeks).toBe(2 * seeksPerWalk + rewind);
