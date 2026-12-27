@@ -21,4 +21,5 @@ export {
   trackAuthLoginFailed,
   identifyUser,
 } from "./events.js";
+export { dropUnsent } from "./unsentEvents.js";
 export { getSystemMeta, getShmSizeMb, getFreeDiskMb, bytesToMb } from "./system.js";

@@ -9,6 +9,7 @@ import {
 import {
   chmod,
   copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -26,6 +27,7 @@ import { unchangedFile } from "@hyperframes/core/file-id";
 import { isWindowsHold, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import { stopServingAndClose } from "../helpers/servedFiles.js";
 import { assertLandedIn, assertStillWithin, folderWithin } from "./containedPath.js";
+import { ChangedMeanwhileError } from "./historyRefused.js";
 
 /** File contents stored once by sha256, text and binary alike. */
 export interface BlobStore {
@@ -46,7 +48,22 @@ export interface BlobStore {
   ): Promise<BigIntStats | null>;
   bytes(): number;
   size(hash: string): number;
-  keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
+  keep(
+    path: string,
+    absPath: string,
+    remove: boolean,
+    hash: string,
+    isRead?: boolean,
+  ): Promise<"kept" | "changed">;
+  readAhead(
+    path: string,
+    absPath: string,
+    hash: string,
+    uncopied: boolean,
+  ): Promise<{ stat: BigIntStats; isCopied: boolean } | null>;
+  /** A second name for a file that stays where it is: what clean-up drops here is then never its only one. */
+  linkIn(path: string, absPath: string, hash: string): Promise<void>;
+  moveBack(setAsideHash: string, root: string, onlyPath: string): Promise<boolean>;
   release(held: Iterable<readonly [hash: string, path: string]>): Promise<void>;
   prune(keep: ReadonlySet<string>): Promise<void>;
   drop(hashes: Iterable<string>): Promise<void>;
@@ -291,6 +308,12 @@ export async function openBlobStore(
     holds.delete(hash);
   };
 
+  const setAside = (path: string, hash: string, size: number) => {
+    asideSizes.set(hash, size);
+    total += size;
+    holds.set(hash, new Set([path]));
+  };
+
   const file = (hash: string, size: number) => {
     if (!sizes.has(hash)) total += size;
     sizes.set(hash, size);
@@ -365,7 +388,7 @@ export async function openBlobStore(
     });
   };
 
-  return {
+  const store: BlobStore = {
     async put(absPath, pinned = false, onRead = () => {}) {
       for (let read = 0; read < READS_BEFORE_LEAVING_IT; read += 1) {
         const hash = await putIfUnchanged(absPath, pinned, onRead);
@@ -379,16 +402,53 @@ export async function openBlobStore(
     read: (hash) => readChecked(pathOf(hash), hash),
     writeTo: async (hash, root, path, beforeReplace) =>
       cloneOrCopy(pathOf(hash), hash, root, path, beforeReplace),
+    async moveBack(hash, root, path) {
+      if (sizes.has(hash) || !asideSizes.has(hash) || holds.get(hash)!.size > 1) return false;
+      const to = join(folderWithin(root, path, true)!, basename(path));
+      const isTaken = async () => (await lstat(to).catch(() => null)) !== null;
+      if (await isTaken()) return false;
+      let isMoved = true;
+      await renameWithRetryAsync(blobPath(asideDir, hash), to, {
+        rename: async (from, at) => {
+          if (await isTaken()) throw new ChangedMeanwhileError(path);
+          await rename(from, at);
+        },
+      }).catch((error) => {
+        if (error instanceof ChangedMeanwhileError) throw error;
+        isMoved = false;
+      });
+      if (isMoved) await forgetAside(hash);
+      return isMoved;
+    },
     async release(held) {
       for (const [hash, path] of held) {
         holds.get(hash)?.delete(path);
         if (holds.get(hash)?.size === 0) await forgetAside(hash);
       }
     },
-    async keep(path, absPath, remove, hash) {
+    async readAhead(path, absPath, hash, uncopied) {
+      const before = await stat(absPath, { bigint: true });
+      const isSame = async () => {
+        const now = await stat(absPath, { bigint: true });
+        return unchangedFile(before, now) && before.ctimeNs === now.ctimeNs;
+      };
+      if ((await hashUnlessMoved(absPath, onBytes)) !== hash || !(await isSame())) return null;
+      const isCopied =
+        uncopied && !store.has(hash) && (await stat(dir, { bigint: true })).dev !== before.dev;
+      if (isCopied && (await store.keep(path, absPath, false, hash, true)) !== "kept") return null;
+      return { stat: before, isCopied };
+    },
+    async linkIn(path, absPath, hash) {
+      const to = blobPath(asideDir, hash);
+      await mkdir(dirname(to), { recursive: true });
+      await link(absPath, to);
+      setAside(path, hash, (await stat(to)).size);
+    },
+    async keep(path, absPath, remove, hash, isRead = false) {
       const before = await stat(absPath);
       const same = async () => unchanged(before, await stat(absPath));
-      if ((await hashUnlessMoved(absPath, onBytes)) !== hash || !(await same())) return "changed";
+      if (!isRead && (await hashUnlessMoved(absPath, onBytes)) !== hash) return "changed";
+      if (!(await same())) return "changed";
       if (sizes.has(hash)) return "kept";
       if (asideSizes.has(hash)) {
         holds.get(hash)!.add(path);
@@ -414,10 +474,7 @@ export async function openBlobStore(
         }
         await renameWithRetryAsync(temp, to);
       }
-      const size = (await stat(to)).size;
-      asideSizes.set(hash, size);
-      total += size;
-      holds.set(hash, new Set([path]));
+      setAside(path, hash, (await stat(to)).size);
       return "kept";
     },
     bytes: () => total,
@@ -436,4 +493,5 @@ export async function openBlobStore(
       for (const hash of [...asideSizes.keys()]) if (!keep.has(hash)) await forgetAside(hash);
     },
   };
+  return store;
 }

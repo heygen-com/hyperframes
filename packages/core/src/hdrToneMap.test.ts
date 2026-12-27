@@ -5,6 +5,7 @@ import {
   hdrToSdrToneMapFilter,
   keyframeTransferArgs,
   parseKeyframeTransfers,
+  readsConstantLuminanceAsMislabelled,
   toneMapReferenceNits,
 } from "./hdrToneMap";
 
@@ -42,6 +43,14 @@ describe("hdrToSdrToneMapFilter", () => {
     expect(hdrToSdrToneMapFilter({ colorPrimaries: "reserved" }, {})).toBe(
       `setparams=colorspace=bt2020nc:color_primaries=bt2020,${toneMap(100)}`,
     );
+  });
+
+  it("reads constant luminance as its non-constant twin, which zscale can convert", () => {
+    const constant = { ...PQ, colorSpace: "bt2020c" };
+    const asTwin = `setparams=colorspace=bt2020nc,${toneMap(100)}`;
+    expect(hdrToSdrToneMapFilter(constant, constant)).toBe(asTwin);
+    expect(hdrToSdrToneMapFilter(PQ, constant)).toBe(asTwin);
+    expect(hdrToSdrToneMapFilter(constant, PQ)).toBe(toneMap(100));
   });
 
   it("maps a stream at BT.2408's 203-nit HLG reference white only when every keyframe is HLG", () => {
@@ -130,6 +139,33 @@ it.skipIf(!HAS_ZSCALE)(
     expect(new Set(pictures).size).toBe(1);
   },
 );
+
+it.each([
+  ["bt2020nc", "bt2020c", true],
+  ["bt2020c", "unknown", true],
+  ["bt2020c", undefined, true],
+  ["bt2020c", "bt2020nc", false],
+  ["bt2020nc", "unknown", false],
+  [undefined, undefined, false],
+])("probed %s and first frame %s is taken for mislabelled: %s", (probed, first, mislabelled) => {
+  expect(readsConstantLuminanceAsMislabelled({ colorSpace: probed }, { colorSpace: first })).toBe(
+    mislabelled,
+  );
+});
+
+it.skipIf(!HAS_ZSCALE)("converts a constant-luminance picture as its non-constant twin", () => {
+  const picture = (colorSpace: string) => {
+    const colour = { ...PQ, colorSpace };
+    const filter = `format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=${colorSpace}:range=tv,${hdrToSdrToneMapFilter(colour, colour, undefined, 1)}`;
+    const run = spawnSync("ffmpeg", [
+      ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:d=0.04", "-frames:v", "1"],
+      ...["-vf", filter, "-pix_fmt", "gbrp", "-f", "rawvideo", "pipe:1"],
+    ]);
+    expect(run.stdout.length, run.stderr.toString()).toBe(320 * 180 * 3);
+    return createHash("sha256").update(run.stdout).digest("hex");
+  };
+  expect(picture("bt2020c")).toBe(picture("bt2020nc"));
+});
 
 // ffmpeg before 8 bundles an older zimg that maps HLG white near 174, outside the tolerance.
 describe.skipIf(!HAS_ZSCALE || FFMPEG_MAJOR < 8)("hdrToSdrToneMapFilter on HLG grey", () => {

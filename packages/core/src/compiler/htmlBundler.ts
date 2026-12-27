@@ -56,7 +56,6 @@ import { rewriteSrcsetUrls } from "./srcset.js";
 import { compileHtml, type MediaDurationProber } from "./htmlCompiler";
 import { closeRoundedCuts } from "./roundedCuts";
 import {
-  addMissingDocumentTags,
   RUNTIME_BOOTSTRAP_ATTR,
   escapeInlineScriptSource,
   insertRuntimeTag,
@@ -1240,7 +1239,6 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const withInterceptor = injectInterceptor(compiled, options?.runtime ?? "inline");
   const document = parseHTMLContent(withInterceptor);
-  addMissingDocumentTags(document);
 
   if (resolve(sourceDir) !== resolve(projectDir)) {
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);

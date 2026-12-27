@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join, posix, win32 } from "node:path";
+import { spawnSync } from "node:child_process";
+import { dirname, join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   CaptureOptions,
@@ -121,6 +122,7 @@ import {
 } from "./render/shared.js";
 import { formatCaptureFrameName, toExternalAssetKey } from "../utils/paths.js";
 import { ObservedCaptureModes } from "./render/perfSummary.js";
+import { createOwnedRenderDir, createRenderWorkDir } from "./render/renderDirOwner.js";
 
 describe("resolveRenderWorkDirPrefix", () => {
   it("uses a short system temp prefix on Windows instead of the output path", () => {
@@ -129,6 +131,32 @@ describe("resolveRenderWorkDirPrefix", () => {
     expect(resolveRenderWorkDirPrefix(outputPath, "long-render-job-id", "win32", "C:/Temp")).toBe(
       join("C:/Temp", "hf-render-"),
     );
+  });
+
+  it("makes the work folder beside Windows' own temp folder and clears a dead one left in it", () => {
+    const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+    const temp = join(local, "Temp");
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    vi.stubEnv("LOCALAPPDATA", local);
+    vi.stubEnv("TMPDIR", temp);
+    vi.stubEnv("TEMP", temp);
+    try {
+      mkdirSync(temp);
+      const dead = createOwnedRenderDir(join(temp, "hf-render-"));
+      const owner = JSON.parse(readFileSync(join(dead, "owner.json"), "utf-8"));
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      writeFileSync(join(dead, "owner.json"), JSON.stringify({ ...owner, pid }));
+
+      const prefix = resolveRenderWorkDirPrefix(join(local, "out", "final.mp4"), "job-id");
+      const workDir = createRenderWorkDir(prefix, local);
+
+      expect(dirname(workDir)).toBe(join(local, "hyperframes", "work"));
+      expect(existsSync(dead)).toBe(false);
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(local, { recursive: true, force: true });
+    }
   });
 
   it("keeps macOS frames out of the project folder, which a sync client may be watching", () => {
@@ -396,6 +424,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
           return [];
         },
       );
+      const onFrameMoveActivity = vi.fn();
       const onFramesMoved = vi.fn();
       const result = await executeDiskCaptureWithAdaptiveRetry({
         serverUrl: "http://localhost:0",
@@ -410,6 +439,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
         cfg: cfg as EngineConfig,
         log: makeLog(),
         dedupPerfs: [],
+        onFrameMoveActivity,
         onFramesMoved,
       }).then(
         () => undefined,
@@ -418,7 +448,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       const frames = readdirSync(framesDir).sort();
       const read = (frame: number) =>
         readFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "utf8");
-      return { result, frames, read, onFramesMoved };
+      return { result, frames, read, onFrameMoveActivity, onFramesMoved };
     }
     const name = (frame: number) => formatCaptureFrameName(frame, "jpg");
     /** Any move started before has run by now: file calls are taken in order. */
@@ -473,6 +503,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
       expect(run.result).toBe(stopped);
       expect(run.frames).toEqual([0, 2].map(name));
       expect(paths.some((path) => existsSync(path))).toBe(false);
+      expect(run.onFrameMoveActivity).toHaveBeenCalledTimes(2);
       expect(run.onFramesMoved).not.toHaveBeenCalled();
     });
 
@@ -5294,6 +5325,25 @@ describe("applyRenderWarningPolicy", () => {
     const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
     const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
     expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    const guessed = {
+      code: "hdr_colour_label_guessed" as const,
+      message: "sea.mp4 may look wrong",
+    };
+    expect(() => applyRenderWarningPolicy(strict(), [guessed])).not.toThrow();
+    const noSound = {
+      code: "audio_processing_failed" as const,
+      message: "No such file",
+      details: { retryable: false },
+    };
+    const job = strict();
+    expect(() => applyRenderWarningPolicy(job, [guessed, dropped, noSound])).toThrow(
+      expect.objectContaining({
+        code: "RENDER_BLOCKED",
+        message: expect.stringContaining("blocked by 1 correctness warning:"),
+        warnings: [expect.objectContaining({ code: "audio_processing_failed" })],
+      }),
+    );
+    expect(job.warnings).toHaveLength(3);
     expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
       RenderQualityError,
     );

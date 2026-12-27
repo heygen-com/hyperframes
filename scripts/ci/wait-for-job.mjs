@@ -18,10 +18,22 @@ export async function waitForJob(
   { intervalMs = 15_000, timeoutMs = 600_000 } = {},
 ) {
   const deadline = Date.now() + timeoutMs;
-  while (jobVerdict(readJobs(), name) === "wait") {
+  for (;;) {
+    const { jobs, cause } = readOrCause(readJobs);
+    if (jobs && jobVerdict(jobs, name) === "go") return;
     if (Date.now() >= deadline)
-      throw new Error(`"${name}" did not finish in ${timeoutMs / 1000} s.`);
+      throw new Error(`"${name}" did not finish in ${timeoutMs / 1000} s.`, { cause });
     await sleep(intervalMs);
+  }
+}
+
+// GitHub can answer 404 or 502 here for a moment; that says nothing about the job.
+function readOrCause(readJobs) {
+  try {
+    return { jobs: readJobs() };
+  } catch (cause) {
+    console.warn(`Could not read this run's jobs, asking again: ${cause.message}`);
+    return { cause };
   }
 }
 

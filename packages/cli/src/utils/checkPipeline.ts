@@ -49,7 +49,6 @@ import {
   isSettledOnFinalFrame,
   longestContiguousRunMs,
   dedupeLayoutIssues,
-  isGuidanceIssue,
   limitLayoutIssues,
   mergeSampleTimes,
   type FinalFrameAuditContext,
@@ -80,6 +79,7 @@ import {
 } from "../commands/contrast-bg.js";
 import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
+import { COMPOSITION_UNMOUNTED, strictWarningTotal } from "./checkVerdict.js";
 import type {
   AnchoredLayoutIssue,
   CheckAnchor,
@@ -1849,13 +1849,24 @@ async function matchToComponents(
   if (!driver.matchComponents)
     throw new Error("Component filtering unavailable in this check driver");
   const targets = new Map<string, ComponentFinding>();
-  for (const { selector, containerSelector } of sampled) {
+  for (const { selector, containerSelector } of sampled.flatMap(findingOrItsElements)) {
     if (selector === FILM_SELECTOR) continue;
     targets.set(componentKey({ selector, containerSelector }), { selector, containerSelector });
   }
   const matches = await driver.matchComponents(components, [...targets.values()]);
   const matchOf = new Map([...targets.keys()].map((key, index) => [key, matches[index]]));
-  for (const anchor of anchors) anchor.componentMatch = matchOf.get(componentKey(anchor)) ?? true;
+  for (const anchor of anchors) {
+    const matched = findingOrItsElements(anchor).map((target) => matchOf.get(componentKey(target)));
+    anchor.componentMatch = matched.some((match) => match !== false);
+  }
+}
+
+function findingOrItsElements(
+  finding: ComponentFinding & { elements?: { selector: string }[] },
+): ComponentFinding[] {
+  return finding.elements?.length
+    ? finding.elements.map(({ selector }) => ({ selector }))
+    : [finding];
 }
 
 async function probeSettledFinalFrameIssues(
@@ -1896,6 +1907,7 @@ export async function runAuditGrid(
   enter("samples");
   await driver.initialize(options.contrast);
   const grid = await buildSampleGrid(driver, options);
+  if (options.snapshots) driver.planPictures?.(grid.contrastSamples);
   const plan = await planMotionSampling(
     driver,
     options.range ? { kind: "none" } : motion,
@@ -2097,7 +2109,7 @@ export async function runCheckPipeline(
     });
 
     const lint = buildLintSection(lintResult);
-    const { hdr, audio } = await inspectProjectMedia(project, dependencies);
+    const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
     if (compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
@@ -2108,6 +2120,7 @@ export async function runCheckPipeline(
         [],
         hdr,
         await audio,
+        videos,
       );
     }
 
@@ -2153,6 +2166,7 @@ export async function runCheckPipeline(
         snapshotFiles,
         hdr,
         await audio,
+        videos,
       );
       outcome = {
         kind: "report",
@@ -2418,8 +2432,6 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 
-const COMPOSITION_UNMOUNTED = "composition_unmounted";
-
 function unmountedCompositionFinding(file: string): CheckFinding {
   return {
     ...findingAtRoot(
@@ -2441,6 +2453,7 @@ function buildReport(
   snapshotFiles: string[],
   hdr: CheckReport["hdr"] = { autoPromotion: null, inspection: "available" },
   audioFindings: CheckFinding[] = [],
+  videoFindings: CheckFinding[] = [],
 ): CheckReport {
   const shaping = options.components?.length
     ? { ...options, maxIssues: Number.MAX_SAFE_INTEGER }
@@ -2448,19 +2461,11 @@ function buildReport(
   const layout = shapeLayoutSection(browser.layoutIssues, browser, shaping);
   const shapedMotion = shapeLayoutFindings(browser.motionIssues, shaping);
   const motionFindings: CheckFinding[] = [...shapedMotion.findings, ...extraMotionFindings];
-  const runtime = section(browser.runtimeFindings);
+  const runtime = section([...videoFindings, ...browser.runtimeFindings]);
   const motionSection = section(motionFindings);
   const contrastSection = section(browser.contrastFindings);
   const craftSection = section<CraftFinding>(browser.craft.findings);
   const audioSection = section(audioFindings);
-  const warningCount =
-    lint.warningCount +
-    audioSection.warningCount +
-    runtime.warningCount +
-    layout.warningCount +
-    motionSection.warningCount +
-    contrastSection.warningCount +
-    craftSection.warningCount;
   const errorCount =
     lint.errorCount +
     audioSection.errorCount +
@@ -2469,16 +2474,15 @@ function buildReport(
     motionSection.errorCount +
     contrastSection.errorCount +
     craftSection.errorCount;
-  // Craft findings are judgment calls a film may break on purpose, so --strict gates defects only.
-  const guidanceWarnings = layout.findings.filter(
-    (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
-  ).length;
-  // A draft left in compositions/ is reported, never gated: --strict skips it too.
-  const unmountedWarnings = lint.findings.filter(
-    (finding) => finding.code === COMPOSITION_UNMOUNTED,
-  ).length;
-  const strictWarningCount =
-    warningCount - craftSection.warningCount - guidanceWarnings - unmountedWarnings;
+  const strictWarningCount = strictWarningTotal({
+    lint,
+    runtime,
+    layout,
+    motion: motionSection,
+    contrast: contrastSection,
+    craft: craftSection,
+    audio: audioSection,
+  });
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,
@@ -2832,22 +2836,22 @@ async function captureFindingCrops(
 function inspectProjectMedia(
   project: ProjectDir,
   dependencies: CheckDependencies,
-): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   return fromEmptyFolder(() => inspectProjectMediaIn(project, dependencies));
 }
 
 async function inspectProjectMediaIn(
   project: ProjectDir,
   dependencies: CheckDependencies,
-): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   const media = (dependencies.collectMedia ?? collectMedia)(project);
   let hdr: CheckReport["hdr"];
+  const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
   try {
     const found = await media;
-    const promotion = (dependencies.inspectHdrAutoPromotion ?? inspectHdrAutoPromotion)(
-      project,
-      found,
-    );
+    const promotion = dependencies.inspectHdrAutoPromotion
+      ? dependencies.inspectHdrAutoPromotion(project, found)
+      : inspectHdrAutoPromotion(project, found, undefined, inspection);
     const remote = remoteMediaNotInspected(found);
     hdr = {
       autoPromotion: await promotion,
@@ -2860,7 +2864,25 @@ async function inspectProjectMediaIn(
   const audio = media
     .then((found) => (dependencies.inspectAudio ?? inspectAudio)(project, found))
     .catch((error: unknown) => audioCheckFailure(project, error));
-  return { hdr, audio };
+  const videos = inspection.unreadable.map((file) =>
+    findingAtRoot(
+      "video_source_unreadable",
+      "error",
+      `Render cannot read the video file ${file}. Replace it with a complete copy.`,
+      relative(project.dir, project.indexPath),
+    ),
+  );
+  for (const file of inspection.unchecked) {
+    videos.push(
+      findingAtRoot(
+        "video_source_unchecked",
+        "info",
+        `Could not check the video file ${file} with ffprobe.`,
+        relative(project.dir, project.indexPath),
+      ),
+    );
+  }
+  return { hdr, audio, videos };
 }
 
 function collectMedia(project: ProjectDir): Promise<ProjectMedia> {
@@ -2892,6 +2914,5 @@ const DEFAULT_DEPENDENCIES: CheckDependencies = {
   captureFindingCrops,
   captureFindingFrames,
   collectMedia,
-  inspectHdrAutoPromotion,
   inspectAudio,
 };

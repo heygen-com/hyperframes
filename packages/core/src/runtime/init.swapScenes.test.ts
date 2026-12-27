@@ -1960,6 +1960,7 @@ describe("the preview's scene window", () => {
     expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
     const video = sceneHost("s2").querySelector("video")!;
     ready.add(video);
+    Object.assign(video, { browserReadyState: 4 });
     video.dispatchEvent(new Event("seeked"));
     await landed;
     expect(root.time?.()).toBe(5);

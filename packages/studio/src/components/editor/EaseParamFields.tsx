@@ -54,6 +54,7 @@ export function EaseBezierField({
   }, [text]);
 
   const commit = (raw: string) => {
+    if (raw === text) return;
     const tokens = raw.trim().split(/[\s,]+/);
     const nums = tokens.map(Number);
     if (tokens.length !== 4 || nums.some((value) => !Number.isFinite(value))) {
@@ -131,6 +132,7 @@ function NumericCommitInput({
   const [draft, setDraft] = useState(String(value));
   useEffect(() => setDraft(String(value)), [value]);
   const commit = () => {
+    if (draft === String(value)) return;
     if (draft.trim() === "") {
       setDraft(String(value));
       return;

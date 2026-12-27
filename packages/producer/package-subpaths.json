@@ -24,6 +24,12 @@
       "runtime": "./dist/s3.js",
       "types": "./dist/s3.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./bridge": {
+      "source": "./src/bridge.ts",
+      "runtime": "./dist/bridge.js",
+      "types": "./dist/bridge.d.ts",
+      "environments": ["browser", "bun", "node"]
     }
   }
 }

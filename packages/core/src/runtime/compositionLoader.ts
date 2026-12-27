@@ -645,7 +645,11 @@ async function mountCompositionContent(params: {
     styles,
     isCurrent,
     runScripts: async () => {
-      if (scriptPayloads.length > 0) await waitForFonts();
+      if (scriptPayloads.length > 0) {
+        await waitForFonts(
+          scriptPayloads.map((one) => (one.kind === "external" ? "" : one.content)),
+        );
+      }
       if (!isCurrent()) return;
       applyTextBindings(document, params.host);
       for (const scriptPayload of scriptPayloads) {

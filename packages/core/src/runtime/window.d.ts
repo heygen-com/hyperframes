@@ -103,11 +103,11 @@ declare global {
     /**
      * Await GPU work registered synchronously by `hf-seek` listeners through
      * `event.detail.waitUntil(...)`; `videoFrames: false` skips the video-frame holds, `offScreenCopies: false`
-     * only those of clips not shown now, which may never load.
+     * only those of clips not shown now, which may never load, and `"due"` those not due soon either.
      */
     __hfWaitForSeekCompletion?: (options?: {
       videoFrames?: boolean;
-      offScreenCopies?: boolean;
+      offScreenCopies?: boolean | "due";
       timeoutMs?: number;
     }) => Promise<void>;
     /**

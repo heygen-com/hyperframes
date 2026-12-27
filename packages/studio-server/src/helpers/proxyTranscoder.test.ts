@@ -3135,6 +3135,40 @@ describe("resolveProxy", () => {
     expect(statuses[3]).toBe("rejected");
   });
 
+  it("settles the remaining batch when the first source is missing or outside the project", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxies } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const valid = join(projectDir, "valid.mov");
+    writeFileSync(valid, "valid-video");
+    const outsideDir = mkdtempSync(join(tmpdir(), "hf-proxy-outside-src-"));
+    const outside = join(outsideDir, "escape.mov");
+    writeFileSync(outside, "outside-video");
+
+    try {
+      for (const badPath of [join(projectDir, "missing.mov"), outside]) {
+        const told: PromiseSettledResult<string>[] = [];
+        const batch = resolveProxies(
+          projectDir,
+          [
+            { sourcePath: badPath, variant: "h264" },
+            { sourcePath: valid, variant: "h264" },
+          ],
+          (index, result) => {
+            told[index] = result;
+          },
+        );
+        await answerUntilIdle(calls, (call) => succeed(call));
+        const results = await batch;
+
+        expect(results.map((r) => r.status)).toEqual(["rejected", "fulfilled"]);
+        expect(told).toEqual(results);
+      }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
   describe("queue order and callers that leave", () => {
     // Each clip holds its own name.
     const clipOf = (call: SpawnCall) => call.input;

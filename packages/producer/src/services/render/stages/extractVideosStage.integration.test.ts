@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,3 +95,43 @@ describe("deferring range extraction beside a variable-frame-rate source", () =>
     expect(cfr.framePaths.size).toBe(90);
   }, 60_000);
 });
+
+it("says once in the render's warnings that a clip's colours may be wrong, also when it is extracted again", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-guessed-colour-"));
+  onTestFinished(() => rmSync(projectDir, { recursive: true, force: true }));
+  const made = spawnSync("ffmpeg", [
+    ..."-v error -y -f lavfi -i testsrc2=s=64x36:r=30:d=1 -pix_fmt yuv420p -c:v libx264".split(" "),
+    "-bsf:v",
+    "h264_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=10",
+    join(projectDir, "sea.mp4"),
+  ]);
+  expect(made.status, made.stderr.toString()).toBe(0);
+  const job = createRenderJob({ fps: 30, quality: "standard", hdrMode: "force-sdr" });
+  const cut = { src: "sea.mp4", start: 0, end: 1, mediaStart: 0, loop: false, hasAudio: false };
+  for (const run of ["first", "again"]) {
+    const compiledDir = join(projectDir, run);
+    mkdirSync(compiledDir);
+    await runExtractVideosStage({
+      projectDir,
+      compiledDir,
+      job,
+      cfg: resolveConfig({}),
+      composition: {
+        duration: 1,
+        width: 64,
+        height: 36,
+        videos: [
+          { id: "a", ...cut },
+          { id: "b", ...cut },
+        ],
+        audios: [],
+        images: [],
+      },
+      abortSignal: undefined,
+      assertNotAborted: () => {},
+    });
+  }
+  expect(job.warnings.map(({ code, message }) => [code, message])).toEqual([
+    ["hdr_colour_label_guessed", expect.stringMatching(/^sea\.mp4 has an unusual color label/)],
+  ]);
+}, 60_000);

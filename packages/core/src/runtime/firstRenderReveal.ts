@@ -3,6 +3,7 @@ import { CLIP_HIDDEN_ATTR } from "./timedClipHide";
 import type { RuntimeTimelineChildLike } from "./types";
 
 type Child = RuntimeTimelineChildLike & {
+  timeline?: Child;
   timeScale?: () => number;
   repeat?: () => number;
   totalDuration?: () => number;
@@ -15,8 +16,11 @@ type Child = RuntimeTimelineChildLike & {
 };
 
 const plain = (child: Child) => (child.timeScale?.() ?? 1) === 1 && (child.repeat?.() ?? 0) === 0;
-const startOf = (child: Child, offset: number) => offset + (child.startTime?.() ?? 0);
-const endOf = (child: Child, start: number) => start + (child.totalDuration?.() ?? Infinity);
+export const roundGsapTime = (time: number) => Math.round(time * 1e7) / 1e7;
+const startOf = (child: Child, offset: number) =>
+  roundGsapTime(offset + (child.startTime?.() ?? 0));
+const endOf = (child: Child, start: number) =>
+  roundGsapTime(start + (child.totalDuration?.() ?? Infinity));
 const targetsOf = (child: Child) => child.targets?.() ?? [];
 
 function addHiddenClipsHolding(target: unknown, clips: Set<Element>): void {
@@ -25,35 +29,43 @@ function addHiddenClipsHolding(target: unknown, clips: Set<Element>): void {
 }
 
 /**
- * The hidden clips holding a target of a tween that starts in (from, to], so renders for the first time on a seek
- * there. Null when a nested timeline is scaled or repeats, as its children's times are then not plain offsets.
+ * The hidden clips around targets that can draw for the first time during this seek.
+ * Null when a nested timeline is scaled or repeats, as its children's times are then not plain offsets.
  */
 export function clipsFirstRenderedIn(
   timeline: RuntimeTimelineChildLike,
   from: number,
   to: number,
   hasOwnClock: (nested: object) => boolean = () => false,
+  targets?: Set<Element>,
 ): Set<Element> | null {
   const clips = new Set<Element>();
   const overlaps = (start: number, end: number) => end > from && start <= to;
   const timelinesIn = (parent: Child) =>
     (parent.getChildren?.(false, false, true) ?? []).filter((nested) => !hasOwnClock(nested));
-  // ignoreBeforeTime leaves out tweens that started before the span, which were drawn already.
-  const tweensIn = (parent: Child, offset: number) =>
-    parent.getChildren?.(false, true, false, from - offset) ?? [];
-  const addTargets = (tween: Child, offset: number) => {
+  const addTargets = (tween: Child) => {
+    for (const target of targetsOf(tween)) {
+      if (isElementNode(target)) targets?.add(target);
+      addHiddenClipsHolding(target, clips);
+    }
+  };
+  // GSAP staggers draw through a private timeline, sometimes just after the exact start frame.
+  const visitTween = (tween: Child, offset: number, insideTween: boolean): boolean => {
     const start = startOf(tween, offset);
-    if (start > from && start <= to)
-      for (const target of targetsOf(tween)) addHiddenClipsHolding(target, clips);
+    if (start > to) return true;
+    if (start > from || (insideTween && start === from)) addTargets(tween);
+    if (!tween.timeline) return true;
+    return plain(tween) && (endOf(tween, start) <= from || visit(tween.timeline, start, true));
   };
   // Timelines wholly before the span were drawn already and ones after it are not reached, so neither is opened.
-  const visit = (parent: Child, offset: number): boolean => {
+  const visit = (parent: Child, offset: number, insideTween = false): boolean => {
     const nestedPlain = timelinesIn(parent).every((nested) => {
       const start = startOf(nested, offset);
       return plain(nested) && (!overlaps(start, endOf(nested, start)) || visit(nested, start));
     });
-    if (nestedPlain) for (const tween of tweensIn(parent, offset)) addTargets(tween, offset);
-    return nestedPlain;
+    if (!nestedPlain) return false;
+    const tweens = (parent.getChildren?.(false, true, false) ?? []) as Child[];
+    return tweens.every((tween) => visitTween(tween, offset, insideTween));
   };
   return visit(timeline as Child, 0) ? clips : null;
 }
