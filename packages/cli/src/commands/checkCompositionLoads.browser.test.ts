@@ -142,6 +142,12 @@ it("counts nested hosts", async () => {
   expect((await check("", "ab", host("b", 0))).warnings).toEqual([]);
 }, 60000);
 
+it("counts only nested files from the selected outer scene", async () => {
+  const templates = `<template id="a-template"><div data-composition-id="other">${host("c", 0)}</div></template>
+    <template><div data-composition-id="a">${host("b", 0)}</div></template>`;
+  expect((await check("", "abc", templates)).warnings).toEqual(c);
+}, 60000);
+
 it("counts a file once across duplicate hosts", async () => {
   expect((await check(second + host("repeat", 2, "./b"), "abc")).warnings).toEqual(c);
 }, 60000);
