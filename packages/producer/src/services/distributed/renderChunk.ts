@@ -257,10 +257,10 @@ export interface RenderChunkOptions {
   maxCaptureWorkers?: number;
   interleaveCapture?: boolean;
   /**
-   * `false` never draws in large raster tiles. Otherwise a `frameRange` part does, and so does any
-   * retry after a stalled capture: filtered layers draw far faster, while edges can shift slightly.
+   * `true`: a `frameRange` part draws in large raster tiles, a whole chunk only when retried after a
+   * stalled capture (needs more than one worker and a new frame). Faster filters, slight edge shifts.
    */
-  largeRasterTiles?: false;
+  largeRasterTiles?: boolean;
   signal?: AbortSignal;
   logger?: ProducerLogger;
 }
@@ -938,7 +938,7 @@ export async function renderChunk(
       setupPassedEarlier = true;
     };
     captureOptions.visibilityChunkIndex = chunkIndex;
-    const mayUseLargeTiles = options?.largeRasterTiles !== false;
+    const mayUseLargeTiles = options?.largeRasterTiles === true;
     let largeTiles: LargeRasterTilesReason | undefined;
     const useLargeTiles = (reason: LargeRasterTilesReason) => {
       largeTiles ??= reason;

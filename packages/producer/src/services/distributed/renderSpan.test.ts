@@ -137,7 +137,7 @@ describe("renderSpan capture modes", () => {
       expect(seenOptions).toHaveLength(1);
       expect(seenOptions[0]?.signal).toBe(cancel.signal);
       // A span is an ordinary render of a chunk's part, not one already split for being slow.
-      expect(seenOptions[0]?.largeRasterTiles).toBe(false);
+      expect(seenOptions[0]?.largeRasterTiles).toBeUndefined();
     } finally {
       planned.mockRestore();
       rendered.mockRestore();

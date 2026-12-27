@@ -82,18 +82,23 @@ afterEach(() => {
 
 const frameRange = { startFrame: 120, endFrame: 240 };
 
-it("draws a whole chunk in Chrome's own tiles until a capture stalls", async () => {
-  expect(await tiles({})).toEqual({ first: undefined, afterStall: true });
+it("draws a part of a split chunk in large tiles from the start when asked to", async () => {
+  expect(await tiles({ frameRange, largeRasterTiles: true })).toEqual({
+    first: true,
+    afterStall: true,
+  });
 });
 
-it("draws a part of a split chunk in large tiles from the start", async () => {
-  expect(await tiles({ frameRange })).toEqual({ first: true, afterStall: true });
+it("draws a whole chunk in Chrome's own tiles until a capture stalls when asked to", async () => {
+  expect(await tiles({ largeRasterTiles: true })).toEqual({ first: undefined, afterStall: true });
 });
 
-it("never draws in large tiles for a caller that rules them out, not even after a stall", async () => {
+// fails without the fix: a caller that only passes a frame range gets large tiles it never asked for
+it("never draws in large tiles for a caller that does not ask, not even after a stall", async () => {
   const never = { first: undefined, afterStall: undefined };
+  expect(await tiles({})).toEqual(never);
+  expect(await tiles({ frameRange })).toEqual(never);
   expect(await tiles({ frameRange, largeRasterTiles: false })).toEqual(never);
-  expect(await tiles({ largeRasterTiles: false })).toEqual(never);
 });
 
 // fails without the fix: the reason is text, and a trace line drops text under a name it does not know

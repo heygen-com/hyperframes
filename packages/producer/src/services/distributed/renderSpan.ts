@@ -109,7 +109,6 @@ export async function renderSpan(
       const part = join(partsDir, `part-${String(parts.length).padStart(4, "0")}.mp4`);
       const { captureMode, launchCaptureMode } = await renderChunk(planDir, slice.index, part, {
         frameRange: range,
-        largeRasterTiles: false,
         ...(config.abortSignal && { signal: config.abortSignal }),
       });
       parts.push(part);
