@@ -43,6 +43,11 @@ describe("ownerFilesOf", () => {
     expect(ownerFilesOf(error)).toEqual(["art/a.heic"]);
   });
 
+  it("takes the files again for an error two elements share", () => {
+    const error = withOwnerPaths(new Error("stopped"), ["a.mp4"]);
+    expect(ownerFilesOf(withOwnerPaths(error, ["a.mp4"]))).toEqual(["a.mp4"]);
+  });
+
   it("has at most three files, each once", () => {
     const urls = ["a", "a", "b", "c", "d"].map((name) => `${PAGE}/${name}.png`);
     expect(filesOf(...urls)).toEqual(["a.png", "b.png", "c.png"]);

@@ -68,8 +68,8 @@ export const GSAP_ROWS: Row[] = [
   },
   {
     id: "g",
-    name: "call starts gsap.to(label)",
-    setup: `label.style.opacity="0.2";tl.call(fire(()=>{gsap.to(label,{opacity:1})}),[],0.5)`,
+    name: "call starts an endless gsap.to(label), which outlasts a slow read",
+    setup: `label.style.opacity="0.2";tl.call(fire(()=>{gsap.to(label,{opacity:1,repeat:-1})}),[],0.5)`,
     read: `"tweensOf="+gsap.getTweensOf(label).length`,
   },
   {

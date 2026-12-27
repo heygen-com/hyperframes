@@ -320,7 +320,10 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): V 
 const rawTagAttrCache = new Map<string, Map<string, string>>();
 const decodedTagAttrCache = new Map<string, Map<string, string>>();
 
-function parseTagAttributes(tagSource: string, decodeEntities: boolean): Map<string, string> {
+export function parseTagAttributes(
+  tagSource: string,
+  decodeEntities: boolean,
+): ReadonlyMap<string, string> {
   const cache = decodeEntities ? decodedTagAttrCache : rawTagAttrCache;
   const cached = cache.get(tagSource);
   if (cached) return cached;

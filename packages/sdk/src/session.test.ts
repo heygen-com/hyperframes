@@ -669,6 +669,57 @@ describe("batch rollback on throw", () => {
   });
 });
 
+// ─── repeated inline declarations ─────────────────────────────────────────────
+
+describe("inline styles that declare a property more than once", () => {
+  const open = (style: string) =>
+    openComposition(BASE_HTML.replace("color: #fff; font-size: 64px", style), { coalesceMs: 0 });
+  const styleOf = (html: string) => /data-hf-id="hf-title"[^>]*style="([^"]*)"/.exec(html)?.[1];
+
+  it.each([
+    "color: red !important; color: blue",
+    "display: -moz-box !important; display: block",
+    "background: red; background-color: blue; background: green",
+  ])("keeps every declaration of %s through an unrelated edit and its undo", async (style) => {
+    const comp = await open(style);
+    comp.setStyle("hf-title", { opacity: "0.5" });
+    expect(styleOf(comp.serialize())).toBe(`${style}; opacity: 0.5`);
+    comp.undo();
+    expect(styleOf(comp.serialize())).toBe(style);
+  });
+
+  it("reads and replaces the declaration that wins", async () => {
+    const comp = await open("color: red !important; color: blue; font-size: 48px");
+    expect(comp.getElement("hf-title")?.inlineStyles.color).toBe("red !important");
+    comp.setStyle("hf-title", { color: "green" });
+    expect(styleOf(comp.serialize())).toBe("color: green; font-size: 48px");
+    comp.undo();
+    expect(styleOf(comp.serialize())).toBe("color: red !important; font-size: 48px");
+  });
+
+  it.each([
+    ["COLOR: red !important", "color: green"],
+    ["color: red !important /* brand */; color: blue", "color: green"],
+    ["font-size: 20px; fontSize: 30px", "font-size: 20px; fontSize: 30px; color: green"],
+  ])("edits %s as CSS reads it", async (style, edited) => {
+    const comp = await open(style);
+    comp.setStyle("hf-title", { color: "green" });
+    expect(styleOf(comp.serialize())?.toLowerCase()).toBe(edited.toLowerCase());
+  });
+
+  it("sets a property the page declared under an invalid name", async () => {
+    const comp = await open("fontSize: 48px");
+    comp.setStyle("hf-title", { fontSize: "96px" });
+    expect(styleOf(comp.serialize())).toBe("fontSize: 48px; font-size: 96px");
+  });
+
+  it("removes every declaration of a cleared property", async () => {
+    const comp = await open("height: 100vh; height: 100dvh; color: red");
+    comp.setStyle("hf-title", { height: null });
+    expect(styleOf(comp.serialize())).toBe("color: red");
+  });
+});
+
 // ─── canUndo / canRedo ────────────────────────────────────────────────────────
 
 describe("canUndo / canRedo", () => {
@@ -766,6 +817,32 @@ describe("single-dispatch undo reverses the inverse patch list", () => {
     expect(comp.getElement("hf-title")?.inlineStyles.fontSize).toBe("96px");
     comp.undo();
     expect(comp.getElement("hf-title")?.inlineStyles.fontSize).toBe("64px");
+  });
+
+  it("setStyle with a capitalized CSS name replaces that property, and undo restores it", async () => {
+    const comp = await openComposition(BASE_HTML);
+    const original = comp.serialize();
+    comp.setStyle("hf-title", { Color: "green", "Font-Size": "96px" });
+    expect(comp.serialize()).toBe(
+      original.replace("color: #fff; font-size: 64px", "color: green; font-size: 96px"),
+    );
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+  });
+
+  it("setStyle keeps untouched vendor-prefixed declarations and round-trips removal on undo", async () => {
+    const html = `<div data-hf-id="hf-stage" data-hf-root data-duration="5">
+  <div data-hf-id="hf-box" style="-o-object-fit: cover; -o-transform: none; -khtml-opacity: 1; -epub-hyphens: auto"></div>
+</div>`;
+    const comp = await openComposition(html);
+    comp.setStyle("hf-box", { width: "200px" });
+    expect(comp.serialize()).toContain(
+      'style="-o-object-fit: cover; -o-transform: none; -khtml-opacity: 1; -epub-hyphens: auto; width: 200px"',
+    );
+    comp.setStyle("hf-box", { "-o-transform": null });
+    expect(comp.serialize()).not.toContain("-o-transform");
+    comp.undo();
+    expect(comp.serialize()).toContain("-o-transform: none");
   });
 });
 

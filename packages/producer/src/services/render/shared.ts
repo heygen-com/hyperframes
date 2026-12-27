@@ -432,6 +432,13 @@ export function reportStageFramesProgress(
 
 const lastMoveReportAt = new WeakMap<RenderJob, number>();
 
+export function frameMoveCallbacks(job: RenderJob, onProgress: ProgressCallback | undefined) {
+  return {
+    onFrameMoveActivity: () => noteCaptureActivity(job),
+    onFramesMoved: (done: number, total: number) => reportFramesMoved(job, done, total, onProgress),
+  };
+}
+
 /** After capture: the workers' frames brought into one folder. */
 export function reportFramesMoved(
   job: RenderJob,
@@ -533,7 +540,7 @@ export function forgetWorkerPhases(job: object): void {
 
 const captureActivityByJob = new WeakMap<object, number>();
 
-/** Counts capture work between frames (still checks, a chunk's video frames); the stall watcher reads it. */
+/** Counts completed work while the drawn frame count is unchanged, including moves after the last frame. */
 export function noteCaptureActivity(job: object): void {
   captureActivityByJob.set(job, (captureActivityByJob.get(job) ?? 0) + 1);
 }
