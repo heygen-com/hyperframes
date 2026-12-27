@@ -14,6 +14,9 @@ export const EXCLUDED_TAGS = new Set([
 export const isNonContentElement = (el: { tagName: string }): boolean =>
   EXCLUDED_TAGS.has(el.tagName.toLowerCase());
 
+const isEmptyTagOfAnEarlierSave = (el: Element): boolean =>
+  /^(?:head|body)$/i.test(el.tagName) && !el.attributes.length && !el.firstChild;
+
 // 32-bit FNV-1a. Pure, deterministic, no crypto, no Math.random.
 function fnv1a(str: string): number {
   let h = 0x811c9dc5;
@@ -165,14 +168,57 @@ export function walkCompositionDescendants(
   walk(rootElement);
 }
 
+/** Every element of the file in document order: under each top element of an unfinished page, and in every template.
+ * `editable`: under `scope`, and not in a plain template's content. A scope outside the file is walked after it. */
+function walkFile(
+  document: Document,
+  scope: Element | null,
+  visit: (el: Element, editable: boolean) => void,
+): void {
+  const waiting: Element[] = [];
+  const inScope: boolean[] = [];
+  const add = (children: ArrayLike<Element>, editable: boolean): void => {
+    for (let i = children.length - 1; i >= 0; i--) {
+      waiting.push(children[i]!);
+      inScope.push(editable);
+    }
+  };
+  let hasMetScope = !scope;
+  const walk = (): void => {
+    for (let el = waiting.pop(); el; el = waiting.pop()) {
+      const isTemplate = el.tagName.length === 8 && el.tagName.toLowerCase() === "template";
+      const editable = inScope.pop()! && (!isTemplate || isCompositionTemplate(el));
+      visit(el, editable);
+      if (el === scope) hasMetScope = true;
+      add(childElementsOf(el), editable || el === scope);
+    }
+  };
+  add(document.children, false);
+  walk();
+  if (hasMetScope || !scope) return;
+  add(childElementsOf(scope), true);
+  walk();
+}
+
+/** Every data-hf-id in the file. */
+export function hfIdsOf(document: Document): Set<string> {
+  const ids = new Set<string>();
+  walkFile(document, null, (el) => {
+    const id = getContractAttribute(el, "data-hf-id");
+    if (id) ids.add(id);
+  });
+  return ids;
+}
+
 // Internal DOM-only assignment: callers retain their parser and document identity.
-export function assignHfIds(body: Element): void {
+export function assignHfIds(scope: Element, document: Document = scope.ownerDocument): void {
   const assigned = new Set<string>();
   const missing: Element[] = [];
-  walkCompositionDescendants(body, (el) => {
+  walkFile(document, scope, (el, editable) => {
     const existing = getContractAttribute(el, "data-hf-id");
     if (existing) assigned.add(existing);
-    else if (!EXCLUDED_TAGS.has(el.tagName.toLowerCase())) missing.push(el);
+    else if (editable && !isNonContentElement(el) && !isEmptyTagOfAnEarlierSave(el))
+      missing.push(el);
   });
   for (let i = 0; i < missing.length; i++) {
     const el = missing[i]!;

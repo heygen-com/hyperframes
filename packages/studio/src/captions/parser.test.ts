@@ -81,6 +81,21 @@ const EMPTY_SOURCE = ``;
 // ---------------------------------------------------------------------------
 
 describe("extractTranscript", () => {
+  it.each([
+    "",
+    "\nconst next = 1;",
+    "\r\nconst next = 1;",
+    "\u2028const next = 1;",
+    "\u2029const next = 1;",
+    " /* a\nline break */ const next = 1;",
+    "}",
+  ])("reads a static transcript with an implicit semicolon before %j", (suffix) => {
+    const prefix = suffix === "}" ? "function captions() { " : "";
+    expect(
+      extractTranscript(`${prefix}const TRANSCRIPT = [{text: "hello", start: 0, end: 1}]${suffix}`),
+    ).toEqual([{ text: "hello", start: 0, end: 1 }]);
+  });
+
   describe("TRANSCRIPT variable", () => {
     it("extracts words from a standard TRANSCRIPT array", () => {
       const words = extractTranscript(STANDARD_CAPTION_SOURCE);
@@ -208,6 +223,8 @@ describe("extractTranscript", () => {
     "[{ text: `hello ${getText()}`, start: 0, end: 1 }];",
     "[{ text: 'hello', start: 0, end: 1, extra: { run: getText() } }];",
     "[{ text: 'hello', start: 0, end: 1 }].map(transform);",
+    "[{ text: 'hello', start: 0, end: 1 }]\n.map(transform);",
+    "[{ text: 'hello', start: 0, end: 1 }]\n[0];",
     "[{ text: 'hello', start: 0, end: 1 }], run();",
   ])("rejects malformed or executable initializers: %s", (initializer) => {
     expect(extractTranscript(`const TRANSCRIPT = ${initializer}`)).toEqual([]);

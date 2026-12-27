@@ -49,7 +49,6 @@ import {
   isSettledOnFinalFrame,
   longestContiguousRunMs,
   dedupeLayoutIssues,
-  isGuidanceIssue,
   limitLayoutIssues,
   mergeSampleTimes,
   type FinalFrameAuditContext,
@@ -65,8 +64,14 @@ import {
   type Canvas,
   type MotionFrame,
 } from "./motionAudit.js";
-import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
+import {
+  findMotionSpec,
+  findNestedMotionSpecs,
+  readMotionSpec,
+  type MotionAssertion,
+} from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
+import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
@@ -79,6 +84,7 @@ import {
 } from "../commands/contrast-bg.js";
 import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
+import { COMPOSITION_UNMOUNTED, strictWarningTotal } from "./checkVerdict.js";
 import type {
   AnchoredLayoutIssue,
   CheckAnchor,
@@ -109,6 +115,8 @@ import type {
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  LayoutOptions,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 
@@ -583,7 +591,11 @@ async function collectSampleAt(
   // that render time — never a stale bbox from an earlier/later sample.
   const issuesAtTime: AnchoredLayoutIssue[] = [];
   if (sets.layout.has(time)) {
-    const layoutIssues = await driver.collectLayout(time, options.tolerance, options.layout);
+    const layoutIssues = await driver.collectLayout(
+      time,
+      options.tolerance,
+      layoutOptions(options),
+    );
     collected.layoutIssues.push(...layoutIssues);
     issuesAtTime.push(...layoutIssues);
     collected.layoutStateSignatures.push({
@@ -610,6 +622,10 @@ async function collectSampleAt(
   if (sets.contrast.has(time))
     await collectContrastAt(driver, options, time, issuesAtTime, collected);
   return collected;
+}
+
+function layoutOptions({ layout, faces }: CheckOptions): LayoutOptions | undefined {
+  return faces === false ? { ...layout, faces } : layout;
 }
 
 async function buildSampleSets(
@@ -870,19 +886,9 @@ async function collectMotionOverlapSamples(
     const craftStart = performance.now();
     // The render's last frame lands before the duration, where the runtime has already unmounted clips.
     const craftTimes = buildCraftSampleTimes(grid.duration).filter((time) => time < grid.duration);
-    const last = craftTimes.length - 1;
-    for (let index = 0, sampled = 1; index <= last; sampled += 1) {
-      const time = craftTimes[index]!;
-      progress(`craft frame at ${time}s`);
-      await driver.seekGeometry(time, { draws: true });
-      collected.craftFrames.push(...(await collectCraftFrame(driver, time)));
-      progress();
-      report("craft", index + 1, craftTimes.length);
-      index =
-        index === last
-          ? last + 1
-          : Math.min(last, index + craftStride(craftStart, sampled, last - index));
-    }
+    collected.craftFrames.push(
+      ...(await collectCraftFrames(driver, craftTimes, craftStart, progress, report)),
+    );
     collected.craftMs = Math.round(performance.now() - craftStart);
   }
   const overlapStart = performance.now();
@@ -905,6 +911,46 @@ const CRAFT_SAMPLE_FPS = 8;
 const CRAFT_MAX_SAMPLES = 600;
 const CRAFT_BUDGET_MS = 90_000;
 const CRAFT_MAX_STRIDE = 12;
+const CRAFT_BATCH = 16;
+
+async function collectCraftFrames(
+  driver: CheckAuditDriver,
+  craftTimes: number[],
+  craftStart: number,
+  progress: (detail?: string) => void,
+  report: CheckProgress,
+): Promise<CraftFrame[]> {
+  const frames: CraftFrame[] = [];
+  const last = craftTimes.length - 1;
+  const batchSize = driver.collectLeadingCraftFrames ? CRAFT_BATCH : 1;
+  let at = -1;
+  while (at < last) {
+    const stride = frames.length > 0 ? craftStride(craftStart, frames.length, last - at) : 1;
+    const picks: number[] = [];
+    for (let next = at; next < last && picks.length < batchSize; ) {
+      next = Math.min(last, next + stride);
+      picks.push(next);
+    }
+    const times = picks.map((index) => craftTimes[index]!);
+    progress(`craft frames from ${times[0]}s`);
+    const taken = driver.collectLeadingCraftFrames
+      ? await driver.collectLeadingCraftFrames(times)
+      : await seekCraftFrame(driver, times[0]!);
+    if (taken.length === 0) throw new Error(`no craft frame at ${times[0]}s`);
+    frames.push(...taken);
+    progress();
+    for (const index of picks.slice(0, taken.length)) {
+      report("craft", index + 1, craftTimes.length);
+      at = index;
+    }
+  }
+  return frames;
+}
+
+async function seekCraftFrame(driver: CheckAuditDriver, time: number): Promise<CraftFrame[]> {
+  await driver.seekGeometry(time, { draws: true });
+  return collectCraftFrame(driver, time);
+}
 
 function craftStride(startedAt: number, sampled: number, remaining: number): number {
   const spent = performance.now() - startedAt;
@@ -1659,7 +1705,11 @@ export function reportingProgress<T extends object>(
       const member = Reflect.get(target, name);
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
-        enter("analysis", String(name));
+        const timed = ["seek", "seekGeometry", "collectCraftFrame", "collectLayout"].includes(
+          String(name),
+        );
+        const at = timed && typeof args[0] === "number" ? ` at ${Number(args[0].toFixed(4))}s` : "";
+        enter("analysis", String(name) + at);
         return member.apply(target, args);
       };
     },
@@ -1668,9 +1718,11 @@ export function reportingProgress<T extends object>(
 
 async function textOverFace(
   collected: GridSamples,
+  faces: boolean,
   onFile: () => void,
   stop?: AbortSignal,
 ): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  if (!faces) return { issues: [], faceCheck: { ran: false, reason: "--no-faces" } };
   if (collected.textOverVideoUnavailable) {
     return {
       issues: [],
@@ -1682,6 +1734,91 @@ async function textOverFace(
   }
   const { findTextOverFace } = await import("./textOverFace.js");
   return findTextOverFace(collected.textOverVideo, undefined, onFile, stop);
+}
+
+const OVERLAY_PROBES_MAX = 120;
+const OVERLAY_SAMPLES_MAX = 20;
+
+interface Stretch {
+  from: number;
+  to: number;
+}
+
+function stretchesBetween(edges: number[], end: number): Stretch[] {
+  const cuts = mergeSampleTimes(edges.filter((time) => time >= 0 && time <= end));
+  return cuts.slice(1).map((to, index) => ({ from: cuts[index] ?? 0, to }));
+}
+
+/** Away from the ends of the stretch, where a card may still fade or slide. */
+function isClearIn({ from, to }: Stretch, time: number): boolean {
+  const fade = (to - from) / 5;
+  return time >= from + fade && time < to - fade;
+}
+
+/**
+ * The times worth a full look: where a graphic is in front of a video for the first time, so a logo on screen
+ * throughout costs none. Heights with more graphics than there are looks, as captions have, get what is left.
+ */
+async function firstCoveredTimes(
+  driver: CheckAuditDriver,
+  overlays: OverlayReader,
+  times: number[],
+  seen: Set<string>,
+): Promise<number[]> {
+  const { height } = await driver.getCanvas();
+  const perBand = new Map<number, number>();
+  const probes: Array<{ time: number; bands: number[] }> = [];
+  for (const time of times) {
+    await driver.seekGeometry(time);
+    const bands: number[] = [];
+    for (const { selector, middle } of await overlays.graphicsInFront()) {
+      if (seen.has(selector)) continue;
+      seen.add(selector);
+      const band = Math.round((10 * middle) / height);
+      bands.push(band);
+      perBand.set(band, (perBand.get(band) ?? 0) + 1);
+    }
+    if (bands.length > 0) probes.push({ time, bands });
+  }
+  const isRare = ({ bands }: { bands: number[] }) =>
+    bands.some((band) => (perBand.get(band) ?? 0) <= OVERLAY_SAMPLES_MAX);
+  const timesOf = (wanted: boolean) =>
+    probes.filter((probe) => isRare(probe) === wanted).map(({ time }) => time);
+  const rare = evenlyPicked(timesOf(true), OVERLAY_SAMPLES_MAX);
+  const left = OVERLAY_SAMPLES_MAX - rare.length;
+  return left > 0 ? mergeSampleTimes([...rare, ...evenlyPicked(timesOf(false), left)]) : rare;
+}
+
+async function collectOverlaysBetweenSamples(
+  driver: CheckAuditDriver,
+  options: CheckOptions,
+  grid: SampleGrid,
+  sampled: TextOverVideoCandidate[],
+  detectorLoads: () => Promise<boolean>,
+): Promise<TextOverVideoCandidate[]> {
+  const { overlays } = driver;
+  if (!overlays || options.faces === false || options.at?.length || options.range) return [];
+  const detectorIsNeededAnyway = sampled.length > 0;
+  if (detectorIsNeededAnyway && !(await detectorLoads())) return [];
+  const stretches = stretchesBetween(await overlays.clipEdgesIfVideo(), grid.duration);
+  const middles = stretches
+    .filter((stretch) => !grid.layoutSamples.some((time) => isClearIn(stretch, time)))
+    .map(({ from, to }) => (from + to) / 2);
+  const seen = sampled.filter(
+    ({ kind, time }) => kind === "graphic" && stretches.some((stretch) => isClearIn(stretch, time)),
+  );
+  const times = await firstCoveredTimes(
+    driver,
+    overlays,
+    evenlyPicked(middles, OVERLAY_PROBES_MAX),
+    new Set(seen.map(({ selector }) => selector)),
+  );
+  const found: TextOverVideoCandidate[] = [];
+  for (const time of times) {
+    await driver.seek(time, false);
+    found.push(...(await overlays.candidates(time)));
+  }
+  return found;
 }
 
 /** The anchored issue for each of `issues`, taken from `anchored`, which resolved the selectors of `sampled`. */
@@ -1717,13 +1854,24 @@ async function matchToComponents(
   if (!driver.matchComponents)
     throw new Error("Component filtering unavailable in this check driver");
   const targets = new Map<string, ComponentFinding>();
-  for (const { selector, containerSelector } of sampled) {
+  for (const { selector, containerSelector } of sampled.flatMap(findingOrItsElements)) {
     if (selector === FILM_SELECTOR) continue;
     targets.set(componentKey({ selector, containerSelector }), { selector, containerSelector });
   }
   const matches = await driver.matchComponents(components, [...targets.values()]);
   const matchOf = new Map([...targets.keys()].map((key, index) => [key, matches[index]]));
-  for (const anchor of anchors) anchor.componentMatch = matchOf.get(componentKey(anchor)) ?? true;
+  for (const anchor of anchors) {
+    const matched = findingOrItsElements(anchor).map((target) => matchOf.get(componentKey(target)));
+    anchor.componentMatch = matched.some((match) => match !== false);
+  }
+}
+
+function findingOrItsElements(
+  finding: ComponentFinding & { elements?: { selector: string }[] },
+): ComponentFinding[] {
+  return finding.elements?.length
+    ? finding.elements.map(({ selector }) => ({ selector }))
+    : [finding];
 }
 
 async function probeSettledFinalFrameIssues(
@@ -1741,7 +1889,7 @@ async function probeSettledFinalFrameIssues(
   const settleTime = finalFrameSettleTime(grid.duration, finalTime);
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
-  const earlier = await driver.collectLayout(settleTime, options.tolerance, options.layout);
+  const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
   return [
     ...new Set(
       candidates
@@ -1764,6 +1912,7 @@ export async function runAuditGrid(
   enter("samples");
   await driver.initialize(options.contrast);
   const grid = await buildSampleGrid(driver, options);
+  if (options.snapshots) driver.planPictures?.(grid.contrastSamples);
   const plan = await planMotionSampling(
     driver,
     options.range ? { kind: "none" } : motion,
@@ -1823,7 +1972,21 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
-  const overFace = await textOverFace(collected, () => enter("analysis", "faces under text"), stop);
+  const lookingForFaces = () => enter("analysis", "faces under text and graphics");
+  collected.textOverVideo.push(
+    ...(await collectOverlaysBetweenSamples(
+      analysing,
+      options,
+      grid,
+      collected.textOverVideo,
+      async () => {
+        lookingForFaces();
+        const { faceDetectorLoads } = await import("./textOverFace.js");
+        return faceDetectorLoads(stop);
+      },
+    )),
+  );
+  const overFace = await textOverFace(collected, options.faces !== false, lookingForFaces, stop);
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
   const craft = craftEnabled(analysing, options)
@@ -1833,8 +1996,7 @@ export async function runAuditGrid(
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),
-          stillnessJudgedElsewhere:
-            noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
+          stillnessJudgedElsewhere: noTimeline || wholeCompositionKeepsMoving(plan.assertions),
         },
         async (time) => {
           await analysing.seekGeometry(time, { draws: true });
@@ -1879,6 +2041,7 @@ export async function runAuditGrid(
     grid,
     collected.layoutIssues,
   );
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
@@ -1951,7 +2114,7 @@ export async function runCheckPipeline(
     });
 
     const lint = buildLintSection(lintResult);
-    const { hdr, audio } = await inspectProjectMedia(project, dependencies);
+    const { hdr, audio, videos } = await inspectProjectMedia(project, dependencies);
     if (compositionCannotLoad(lintResult)) {
       return buildReport(
         options,
@@ -1962,12 +2125,14 @@ export async function runCheckPipeline(
         [],
         hdr,
         await audio,
+        videos,
       );
     }
 
     const motion = dependencies.resolveMotionSpec(project.dir);
-    const specFindings =
-      motion.kind === "invalid"
+    const ignoredMotionSpecs = findNestedMotionSpecs(project.dir);
+    const specFindings = [
+      ...(motion.kind === "invalid"
         ? [
             findingAtRoot(
               "motion_spec_invalid",
@@ -1976,7 +2141,17 @@ export async function runCheckPipeline(
               relative(project.dir, motion.path) || "index.motion.json",
             ),
           ]
-        : [];
+        : []),
+      ...ignoredMotionSpecs.map((path) => {
+        const file = (relative(project.dir, path) || path).replace(/\\/g, "/");
+        return findingAtRoot(
+          "motion_spec_ignored",
+          "warning",
+          `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. Move its assertions into index.motion.json, or apply them to the root timeline.`,
+          file,
+        );
+      }),
+    ];
 
     const deadline = new CheckDeadline(idleWindow(options.timeout), options.budget);
     const forgetStop = onStopSignal(deadline.stop);
@@ -2007,6 +2182,7 @@ export async function runCheckPipeline(
         snapshotFiles,
         hdr,
         await audio,
+        videos,
       );
       outcome = {
         kind: "report",
@@ -2272,8 +2448,6 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 
-const COMPOSITION_UNMOUNTED = "composition_unmounted";
-
 function unmountedCompositionFinding(file: string): CheckFinding {
   return {
     ...findingAtRoot(
@@ -2295,6 +2469,7 @@ function buildReport(
   snapshotFiles: string[],
   hdr: CheckReport["hdr"] = { autoPromotion: null, inspection: "available" },
   audioFindings: CheckFinding[] = [],
+  videoFindings: CheckFinding[] = [],
 ): CheckReport {
   const shaping = options.components?.length
     ? { ...options, maxIssues: Number.MAX_SAFE_INTEGER }
@@ -2302,19 +2477,11 @@ function buildReport(
   const layout = shapeLayoutSection(browser.layoutIssues, browser, shaping);
   const shapedMotion = shapeLayoutFindings(browser.motionIssues, shaping);
   const motionFindings: CheckFinding[] = [...shapedMotion.findings, ...extraMotionFindings];
-  const runtime = section(browser.runtimeFindings);
+  const runtime = section([...videoFindings, ...browser.runtimeFindings]);
   const motionSection = section(motionFindings);
   const contrastSection = section(browser.contrastFindings);
   const craftSection = section<CraftFinding>(browser.craft.findings);
   const audioSection = section(audioFindings);
-  const warningCount =
-    lint.warningCount +
-    audioSection.warningCount +
-    runtime.warningCount +
-    layout.warningCount +
-    motionSection.warningCount +
-    contrastSection.warningCount +
-    craftSection.warningCount;
   const errorCount =
     lint.errorCount +
     audioSection.errorCount +
@@ -2323,16 +2490,15 @@ function buildReport(
     motionSection.errorCount +
     contrastSection.errorCount +
     craftSection.errorCount;
-  // Craft findings are judgment calls a film may break on purpose, so --strict gates defects only.
-  const guidanceWarnings = layout.findings.filter(
-    (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
-  ).length;
-  // A draft left in compositions/ is reported, never gated: --strict skips it too.
-  const unmountedWarnings = lint.findings.filter(
-    (finding) => finding.code === COMPOSITION_UNMOUNTED,
-  ).length;
-  const strictWarningCount =
-    warningCount - craftSection.warningCount - guidanceWarnings - unmountedWarnings;
+  const strictWarningCount = strictWarningTotal({
+    lint,
+    runtime,
+    layout,
+    motion: motionSection,
+    contrast: contrastSection,
+    craft: craftSection,
+    audio: audioSection,
+  });
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,
@@ -2686,22 +2852,22 @@ async function captureFindingCrops(
 function inspectProjectMedia(
   project: ProjectDir,
   dependencies: CheckDependencies,
-): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   return fromEmptyFolder(() => inspectProjectMediaIn(project, dependencies));
 }
 
 async function inspectProjectMediaIn(
   project: ProjectDir,
   dependencies: CheckDependencies,
-): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]> }> {
+): Promise<{ hdr: CheckReport["hdr"]; audio: Promise<CheckFinding[]>; videos: CheckFinding[] }> {
   const media = (dependencies.collectMedia ?? collectMedia)(project);
   let hdr: CheckReport["hdr"];
+  const inspection = { unreadable: [] as string[], unchecked: [] as string[] };
   try {
     const found = await media;
-    const promotion = (dependencies.inspectHdrAutoPromotion ?? inspectHdrAutoPromotion)(
-      project,
-      found,
-    );
+    const promotion = dependencies.inspectHdrAutoPromotion
+      ? dependencies.inspectHdrAutoPromotion(project, found)
+      : inspectHdrAutoPromotion(project, found, undefined, inspection);
     const remote = remoteMediaNotInspected(found);
     hdr = {
       autoPromotion: await promotion,
@@ -2714,7 +2880,25 @@ async function inspectProjectMediaIn(
   const audio = media
     .then((found) => (dependencies.inspectAudio ?? inspectAudio)(project, found))
     .catch((error: unknown) => audioCheckFailure(project, error));
-  return { hdr, audio };
+  const videos = inspection.unreadable.map((file) =>
+    findingAtRoot(
+      "video_source_unreadable",
+      "error",
+      `Render cannot read the video file ${file}. Replace it with a complete copy.`,
+      relative(project.dir, project.indexPath),
+    ),
+  );
+  for (const file of inspection.unchecked) {
+    videos.push(
+      findingAtRoot(
+        "video_source_unchecked",
+        "info",
+        `Could not check the video file ${file} with ffprobe.`,
+        relative(project.dir, project.indexPath),
+      ),
+    );
+  }
+  return { hdr, audio, videos };
 }
 
 function collectMedia(project: ProjectDir): Promise<ProjectMedia> {
@@ -2746,6 +2930,5 @@ const DEFAULT_DEPENDENCIES: CheckDependencies = {
   captureFindingCrops,
   captureFindingFrames,
   collectMedia,
-  inspectHdrAutoPromotion,
   inspectAudio,
 };

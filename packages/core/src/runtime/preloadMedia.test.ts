@@ -38,6 +38,8 @@ function videoReading(state: { networkState: number; readyState?: number; code?:
   return video;
 }
 
+const SAFARI = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
+
 describe("a video the render replaces with extracted frames", () => {
   const ids = window as Window & { __HF_RENDER_FRAME_VIDEO_IDS?: readonly string[] };
   afterEach(() => delete ids.__HF_RENDER_FRAME_VIDEO_IDS);
@@ -320,7 +322,6 @@ describe("prefetching an upcoming clip", () => {
   const CHROME = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36";
   const EDGE = `${CHROME} Edg/120.0`;
   const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
-  const SAFARI = "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15";
   const ANDROID_CHROME =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
   const IOS_CHROME =
@@ -378,10 +379,37 @@ describe("preparing upcoming video playback", () => {
     element.remove();
   });
 
+  // fails without the fix: the clip was sought at its cut, and what it had loaded was from the wrong place.
+  // load() reports an abort for the empty element before it opens the file.
+  it.each([
+    ["Chrome", "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36", 6],
+    ["Firefox", "Gecko/20100101 Firefox/140.0", 6],
+    ["Safari, where an early seek can hang", SAFARI, 0],
+  ])("moves a clip to second 6 once load() has opened it: %s", (_, agent, second) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+    const element = video();
+    prepareUpcomingMedia(element, () => true);
+    for (const type of ["abort", "emptied", "loadedmetadata"])
+      element.dispatchEvent(new Event(type));
+    expect(element.currentTime).toBe(second && mediaElementTime(second));
+    element.remove();
+  });
+
   it("cancels preparation when the clip leaves the preload window", () => {
     const element = video();
     prepareUpcomingMedia(element, () => true);
     releaseMedia(element);
+    element.dispatchEvent(new Event("loadedmetadata"));
+    expect(element.currentTime).toBe(0);
+    element.remove();
+  });
+
+  it("leaves a clip alone that stops being due while load() opens it", () => {
+    let due = true;
+    const element = video();
+    prepareUpcomingMedia(element, () => due);
+    element.dispatchEvent(new Event("abort"));
+    due = false;
     element.dispatchEvent(new Event("loadedmetadata"));
     expect(element.currentTime).toBe(0);
     element.remove();

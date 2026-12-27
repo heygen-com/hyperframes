@@ -575,6 +575,18 @@ describe("color grading", () => {
     });
   });
 
+  it("keeps a zero-strength preset for the next edit without activating it", () => {
+    const off = normalizeHfColorGrading({ preset: "warm-daylight", intensity: 0 });
+    expect(isHfColorGradingActive(off)).toBe(false);
+    expect(hasHfColorGradingAuthoredValues(off)).toBe(true);
+    const saved = JSON.parse(serializeHfColorGrading(off));
+    expect(saved).toMatchObject({ preset: "warm-daylight", intensity: 0 });
+    expect(normalizeHfColorGrading({ ...saved, intensity: 1 })).toEqual(
+      normalizeHfColorGrading({ preset: "warm-daylight", intensity: 1 }),
+    );
+    expect(hasHfColorGradingAuthoredValues(normalizeHfColorGrading({ intensity: 0 }))).toBe(false);
+  });
+
   it("treats zero global intensity as inactive even with LUT data", () => {
     const grading = normalizeHfColorGrading({
       intensity: 0,

@@ -1244,6 +1244,8 @@ export interface BuildChromeArgsOptions {
   requiresWebGpu?: boolean;
   injectsVideoFrames?: boolean;
   sandbox?: boolean;
+  deviceScaleFactor?: number;
+  largeRasterTiles?: boolean;
 }
 
 const CANVAS_DRAW_ELEMENT_FEATURE_FLAG = "--enable-features=CanvasDrawElement";
@@ -1276,6 +1278,19 @@ function frameRateLimitArgs(platform: NodeJS.Platform, injectsVideoFrames?: bool
   return platform === "darwin" && injectsVideoFrames === false
     ? [DISABLE_FRAME_RATE_LIMIT_FLAG]
     : [];
+}
+
+const MIN_LARGE_RASTER_TILE_PX = 512;
+
+/** Chrome redoes a filter once per raster tile, so a quarter of the frame each draws zoomed glows far faster. */
+function largeRasterTileArgs(options: BuildChromeArgsOptions): string[] {
+  if (!options.largeRasterTiles) return [];
+  const half = (cssPx: number) =>
+    Math.max(MIN_LARGE_RASTER_TILE_PX, Math.ceil((cssPx * (options.deviceScaleFactor ?? 1)) / 2));
+  return [
+    `--default-tile-width=${half(options.width)}`,
+    `--default-tile-height=${half(options.height)}`,
+  ];
 }
 
 export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuConfig): string[] {
@@ -1363,7 +1378,7 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu keeps CPU compositing
   // until https://issues.chromium.org/issues/535256667 lands (also covers disableGpu=true).
   if (browserGpuMode === "software" && !softwareWebGpu) {
-    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu");
+    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu", ...largeRasterTileArgs(options));
   }
 
   // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
@@ -1493,7 +1508,12 @@ function getBrowserGpuArgs(
     case "darwin":
       return ["--use-gl=angle", "--use-angle=metal", "--enable-gpu-rasterization"];
     case "win32":
-      return ["--use-gl=angle", "--use-angle=d3d11", "--enable-gpu-rasterization"];
+      return [
+        "--use-gl=angle",
+        "--use-angle=d3d11",
+        "--enable-gpu-rasterization",
+        "--force_high_performance_gpu",
+      ];
     case "linux":
       // Chrome 131+ headless shell only accepts (gl=angle, angle=gl-egl);
       // the old --use-gl=egl causes the GPU process to exit silently.

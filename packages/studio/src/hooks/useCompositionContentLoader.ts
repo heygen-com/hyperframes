@@ -1,5 +1,5 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { studioApiFetch } from "../utils/studioApiFetch";
 
 /**
@@ -20,9 +20,23 @@ export function useCompositionContentLoader({
   setActiveCompPath: (path: string | null) => void;
   showToast: (message: string, tone?: "error" | "info") => void;
 }) {
+  const latestRequestRef = useRef(0);
+  // Undefined while unmounted; StrictMode remounts restore it, keeping a mount-time load current.
+  const mountedForProjectRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    mountedForProjectRef.current = projectId;
+    return () => {
+      mountedForProjectRef.current = undefined;
+    };
+  }, [projectId]);
+
   return useCallback(
     (comp: string) => {
       if (!projectId) return;
+      const requestId = ++latestRequestRef.current;
+      const isCurrent = () =>
+        latestRequestRef.current === requestId && mountedForProjectRef.current === projectId;
       setActiveCompPath(comp.endsWith(".html") ? comp : null);
       setEditingFile({ path: comp, content: null });
       studioApiFetch(buildProjectApiPath(projectId, `/files/${encodeURIComponent(comp)}`))
@@ -31,10 +45,12 @@ export function useCompositionContentLoader({
           return r.json();
         })
         .then((data: { content?: string }) => {
+          if (!isCurrent()) return;
           if (typeof data.content !== "string") throw new Error(`No content returned for ${comp}`);
           setEditingFile({ path: comp, content: data.content });
         })
         .catch((err) => {
+          if (!isCurrent()) return;
           showToast(err instanceof Error ? err.message : `Failed to load ${comp}`, "error");
         });
     },

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { removeTreeWithRetryAsync } from "@hyperframes/core/remove-tree";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
@@ -39,13 +40,15 @@ beforeEach(() => {
   vi.stubEnv("HYPERFRAMES_CACHE_DIR", mkdtempSync(join(tmpdir(), "hf-studio-lock-cache-")));
 });
 
-afterEach(() => {
+afterEach(async () => {
   server?.watcher.close();
+  // A render that just ended may still be writing its state into the folder.
+  await server?.shutdown();
   server = undefined;
   vi.unstubAllEnvs();
   delete process.env.PRODUCER_HEADLESS_SHELL_PATH;
   vi.clearAllMocks();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) await removeTreeWithRetryAsync(dir);
 });
 
 /** A render that ends when `end()` is called. */

@@ -61,7 +61,7 @@ describe("a sealed run judged against the same head's unsealed run", () => {
     const stored = baseline({ a: good, b: { ...good, drop: 2 } });
     const sealed = [run("a"), run("b", 2)];
     expect(gate(stored, stored, sealed).ok).toBe(true);
-    const unsealed = bankable([run("a"), run("b")]);
+    const unsealed = bankable([run("a"), run("b"), run("b"), run("b")], stored);
     const sameHead = baseline(Object.fromEntries(unsealed.map((r) => [r.id, entry(r)])));
     const cross = gate(sameHead, sameHead, sealed);
     expect([cross.ok, cross.regressed]).toEqual([false, ["b"]]);
@@ -78,7 +78,9 @@ describe("quarantine", () => {
     expect(gate(base, base, failing, {})).toMatchObject({ regressed: ["a"], ok: false });
     expect(gate(base, base, failing, {}).results).toEqual({ a: false, b: true });
     const fresh = baseline({});
-    expect(gate(fresh, fresh, [run("a"), run("b")], q)).toMatchObject({
+    expect(
+      gate(fresh, fresh, [run("a"), run("a"), run("a"), run("b"), run("b"), run("b")], q),
+    ).toMatchObject({
       unbanked: ["b"],
       ok: true,
     });
@@ -112,7 +114,7 @@ describe("gate", () => {
 
   it("banks for each case a run that agrees with its 2 of 3 verdict, not its first run", () => {
     const runs = [run("a", 9), run("b"), run("a"), run("b", 9), run("a"), run("b", 9)];
-    const banked = bankable(runs);
+    const banked = bankable(runs, base);
     const g = gate(base, baseline({}), runs);
     expect(banked.map((r) => [r.id, accurate(entry(r))])).toEqual([
       ["a", true],
@@ -124,19 +126,41 @@ describe("gate", () => {
     expect(g.regressed).toEqual(["b"]);
   });
 
-  it("re-runs every case whose verdict differs from the base branch, in either direction", () => {
-    const mixed = baseline({ a: good, b: good, d: { ...good, drop: 9 } });
-    expect(flipped(mixed, [run("a", 3), run("b"), run("c", 3), run("d")])).toEqual(["a", "d"]);
+  it("re-runs every case but those that pass both here and on the base branch", () => {
+    const mixed = baseline({ a: good, b: good, d: { ...good, drop: 9 }, e: { ...good, drop: 9 } });
+    const results = [run("a", 3), run("b"), run("notInBase", 3), run("d"), run("e", 3)];
+    expect(flipped(mixed, results)).toEqual(["a", "notInBase", "d", "e"]);
   });
 
-  it("banks a newly passing case only when it passes 2 of 3 runs, and lists a lucky pass as unstable", () => {
+  it("lets a new case into baseline.json only when all its runs agree, and leaves known cases at 2 of 3", () => {
+    const base = baseline({ known: good });
+    const head = baseline({ known: good, half: good });
+    const judged = (...halfDrops) =>
+      gate(base, head, [
+        ...[0, 9, 0].map((drop) => run("known", drop)),
+        ...halfDrops.map((drop) => run("half", drop)),
+      ]);
+    // Every outcome of three runs of a case that misses half the time.
+    const outcomes = [0, 9].flatMap((a) => [0, 9].flatMap((b) => [0, 9].map((c) => [a, b, c])));
+    expect(outcomes.filter((drops) => judged(...drops).ok)).toEqual([[0, 0, 0]]);
+    expect(judged(0, 9, 0).bankedUnstable).toEqual(["half"]);
+    expect(judged(0, 0, 0).regressed).toEqual([]);
+    expect(gate(base, base, [run("known"), run("half"), run("half", 9), run("half")]).ok).toBe(
+      true,
+    );
+  });
+
+  it("only suggests banking a previously failing case after every run passes", () => {
     const before = baseline({ a: good, b: { ...good, drop: 9 } });
     const lucky = gate(before, before, [run("a"), run("b"), run("b", 9), run("b", 9)]);
     expect(lucky.newlyPassing).toEqual([]);
     expect(lucky.unbanked).toEqual([]);
     expect(lucky.unstable.map((u) => u.id)).toEqual(["b"]);
     expect(lucky.ok).toBe(true);
-    const real = gate(before, before, [run("a"), run("b"), run("b"), run("b", 9)]);
+    const mixed = gate(before, before, [run("a"), run("b"), run("b"), run("b", 9)]);
+    expect(mixed.unbanked).toEqual([]);
+    expect(mixed.ok).toBe(true);
+    const real = gate(before, before, [run("a"), run("b"), run("b"), run("b")]);
     expect(real.unbanked).toEqual(["b"]);
     expect(real.ok).toBe(true);
   });
@@ -190,10 +214,26 @@ describe("gate", () => {
 
   it("reports a newly passing case that baseline.json does not bank, without failing on it", () => {
     const before = baseline({ a: good, b: { ...good, drop: 9 } });
-    const g = gate(before, before, [run("a"), run("b")]);
+    const g = gate(before, before, [run("a"), run("b"), run("b"), run("b")]);
     expect(g).toMatchObject({ unbanked: ["b"], ok: true });
     expect(comment(g)).toContain("- b");
-    expect(gate(before, base, [run("a"), run("b")]).unbanked).toEqual([]);
+    expect(gate(before, base, [run("a"), run("b"), run("b"), run("b")]).unbanked).toEqual([]);
+  });
+
+  it("rejects a new pass with no evidence on a full grid but respects a partial grid", () => {
+    const head = baseline({ a: good, b: good, fresh: good });
+    const runs = [run("a"), run("b")];
+    expect(gate(base, head, runs)).toMatchObject({ ok: false, overclaimed: ["fresh"] });
+    expect(gate(base, head, runs, {}, new Set(["a", "b"])).ok).toBe(true);
+  });
+
+  it("keeps a promoted case with no runs in the missing list", () => {
+    const before = baseline({ a: good, b: { ...good, drop: 9 } });
+    expect(gate(before, base, [run("a")])).toMatchObject({
+      ok: false,
+      overclaimed: ["b"],
+      missing: ["b"],
+    });
   });
 
   it("fails when baseline.json claims a pass the run does not reproduce", () => {
@@ -241,6 +281,20 @@ describe("teleport in the gate", () => {
   });
 });
 
+it("lists for the base build's runs only the cases the base branch passes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "edit-accuracy-flipped-"));
+  const [base, results] = [join(dir, "base.json"), join(dir, "results.json")];
+  writeFileSync(base, JSON.stringify(baseline({ a: good, known: { ...good, drop: 9 } })));
+  writeFileSync(results, JSON.stringify({ cases: [run("a", 3), run("known", 3), run("new", 3)] }));
+  const listed = (...flags) => {
+    const script = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
+    const args = [script, "flipped", ...flags, base, results];
+    return spawnSync(process.execPath, args, { encoding: "utf8" }).stdout.trim().split("\n");
+  };
+  expect(listed()).toEqual(["a", "known", "new"]);
+  expect(listed("--passing-on-base")).toEqual(["a"]);
+});
+
 describe("gate command, as CI runs it", () => {
   const script = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
   /** Runs `gate --shards <shards>` over the given shard results; returns its exit code, comment and verdict. */
@@ -252,7 +306,15 @@ describe("gate command, as CI runs it", () => {
       const path = join(dir, `shard-${i}.json`);
       writeFileSync(
         path,
-        JSON.stringify({ meta: { grid: `${grid} shard ${i + 1}/${shards}` }, cases }),
+        JSON.stringify({
+          meta: {
+            studio: "test",
+            build: "test",
+            bench: "test",
+            grid: `${grid} shard ${i + 1}/${shards}`,
+          },
+          cases,
+        }),
       );
       return path;
     });
@@ -266,12 +328,45 @@ describe("gate command, as CI runs it", () => {
     );
     const report = JSON.parse(readFileSync(join(out, "gate.json"), "utf8"));
     return {
+      out,
       code: run.status,
       comment: readFileSync(join(out, "comment.md"), "utf8"),
       verdict: report.verdict,
       report,
     };
   }
+
+  it.each([1, 2])(
+    "never promotes a new case after an interrupted rerun with %i passes",
+    (count) => {
+      const cases = [run("a"), run("b"), ...Array.from({ length: count }, () => run("new"))];
+      const g = runGate(1, [cases], "full");
+      const written = JSON.parse(readFileSync(join(g.out, "baseline.json"), "utf8"));
+      expect(accurate(written.cases.new)).toBe(false);
+      expect(accurate(written.cases.a)).toBe(true);
+      expect(g.report.unbanked).toEqual([]);
+      const base = baseline({ a: good, b: good });
+      const claimed = baseline({ ...base.cases, new: good });
+      expect(gate(base, claimed, cases).ok).toBe(false);
+    },
+  );
+
+  it("writes a passing baseline only for steady new cases and known majority passes", () => {
+    const cases = [run("a", 9), run("a"), run("a"), run("b")];
+    for (const id of ["first", "second", "third", "steady"]) {
+      for (const position of ["first", "second", "third"])
+        cases.push(run(id, id === position ? 9 : 0));
+    }
+    const g = runGate(1, [cases], "full");
+    expect(g.code).toBe(0);
+    const written = JSON.parse(readFileSync(join(g.out, "baseline.json"), "utf8"));
+    expect(
+      Object.keys(written.cases)
+        .filter((id) => accurate(written.cases[id]))
+        .sort(),
+    ).toEqual(["a", "b", "steady"]);
+    expect(gate(baseline({ a: good, b: good }), written, cases).ok).toBe(true);
+  });
 
   it("says the shards did not run when none reported results, never that accuracy fell", () => {
     const g = runGate(5, []);

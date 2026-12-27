@@ -10,6 +10,7 @@ import {
 } from "../utils/studioSaveDiagnostics";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import { useDelayedStudioEdit } from "./useDelayedStudioEdit";
 
 const FAILURE_BURST_MS = 5_000;
 
@@ -52,6 +53,7 @@ export function useEditorSave({
   showToast,
 }: UseEditorSaveOptions): EditorSaveHandle {
   const saveRafRef = useRef<number | null>(null);
+  const delayedSave = useDelayedStudioEdit("commit");
   const refreshRafRef = useRef<number | null>(null);
   // One error toast per burst of failures — every keystroke retries the save,
   // and error toasts persist until dismissed, so don't stack duplicates.
@@ -151,12 +153,13 @@ export function useEditorSave({
       pendingCandidateRef.current = candidate;
 
       if (saveRafRef.current != null) cancelAnimationFrame(saveRafRef.current);
+      delayedSave.open(() => persistCandidate(candidate));
       saveRafRef.current = requestAnimationFrame(() => {
         saveRafRef.current = null;
-        void persistCandidate(candidate);
+        void delayedSave.commitHeld();
       });
     },
-    [editingPathRef, projectIdRef, persistCandidate],
+    [delayedSave, editingPathRef, projectIdRef, persistCandidate],
   );
 
   const flushPendingSave = useCallback(async (): Promise<EditorSaveDrainResult> => {
@@ -169,16 +172,17 @@ export function useEditorSave({
       return inFlightRef.current;
     }
     if (candidate) {
-      return persistCandidate(candidate);
+      return delayedSave.commit(() => persistCandidate(candidate));
     }
     return (await inFlightRef.current) ?? { status: "clean" };
-  }, [persistCandidate]);
+  }, [delayedSave, persistCandidate]);
 
   const discardPendingSave = useCallback(() => {
     if (saveRafRef.current != null) cancelAnimationFrame(saveRafRef.current);
     saveRafRef.current = null;
     pendingCandidateRef.current = null;
-  }, []);
+    delayedSave.drop();
+  }, [delayedSave]);
 
   return {
     saveRafRef,

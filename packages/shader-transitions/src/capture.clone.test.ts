@@ -29,6 +29,73 @@ describe("forceSceneVisibleInClone", () => {
 
     expect(getComputedStyle(scene.querySelector("p") as HTMLElement).visibility).toBe("visible");
   });
+
+  it.each([
+    ["display:", "block"],
+    ["display:flex", "flex"],
+  ])("lays out a scene the runtime hid with display:none (mark %s)", (mark, display) => {
+    document.body.innerHTML = `<div id="scene" data-start="5" data-hf-clip-hidden="${mark}" style="visibility: hidden; display: none"><p>Title</p></div>`;
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene).display).toBe(display);
+  });
+
+  it.each([
+    ["display:", "block"],
+    ["display:flex", "flex"],
+  ])("lays out a timed clip inside the scene hidden the same way (mark %s)", (mark, display) => {
+    document.body.innerHTML = `<div id="scene" data-start="0" data-hf-clip-hidden><h1 data-start="0" data-hf-clip-hidden="${mark}" style="visibility: hidden; display: none">Title</h1></div>`;
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    const title = scene.querySelector("h1") as HTMLElement;
+    expect(getComputedStyle(title).display).toBe(display);
+    expect(getComputedStyle(title).visibility).toBe("visible");
+  });
+
+  it("keeps the caption that ended out of a scene that is on screen", () => {
+    document.body.innerHTML =
+      '<div id="scene" data-start="0"><h1 data-start="0" data-duration="2" data-hf-clip-hidden="display:" style="visibility: hidden; display: none">A</h1><h1 data-start="2" data-duration="2">B</h1></div>';
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    const captions = Array.from(scene.querySelectorAll("h1"));
+    expect(captions.map((el) => getComputedStyle(el).display)).toEqual(["none", "block"]);
+  });
+
+  it("keeps a clip that is not due when a hidden scene enters out of the picture", () => {
+    document.body.innerHTML =
+      '<div id="scene" data-start="4" data-hf-clip-hidden><h1 data-start="8" data-hf-clip-hidden style="visibility: hidden; display: none">Later</h1></div>';
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene.querySelector("h1") as HTMLElement).display).toBe("none");
+  });
+
+  it("keeps a timed clip the author hid out of the picture", () => {
+    document.body.innerHTML =
+      '<div id="scene" data-start="0" data-hf-clip-hidden><h1 data-start="0" data-hidden data-hf-clip-hidden="display:" style="display: none">Title</h1></div>';
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene.querySelector("h1") as HTMLElement).display).toBe("none");
+  });
+
+  it("keeps a scene the author hid out of the picture", () => {
+    document.body.innerHTML =
+      '<div id="scene" data-start="5" data-hidden data-hf-clip-hidden="display:" style="display: none"></div>';
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene).display).toBe("none");
+  });
 });
 
 describe("captureScene with html-in-canvas", () => {

@@ -709,9 +709,10 @@ export function parseAudioElements(html: string): AudioElement[] {
 
 const FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE = ["-xerror"];
 const SIDECAR_WARM_UP_SECONDS = 1;
+const MATROSKA_WARM_UP_SECONDS = 0.5;
+const LONGEST_OPUS_PACKET_SECONDS = 0.12;
 
-/** Decode `duration` s of audio from `mediaStart` in Chrome's media time. Until every stream has
- * started, an input seek snaps audio to the video's first keyframe, so read by timestamp instead. */
+/** Read by timestamp until all streams start. Seeking earlier snaps audio to the first video keyframe. */
 async function extractAudioSegment(
   srcPath: string,
   outputPath: string,
@@ -802,8 +803,21 @@ async function extractAudioSegment(
     }
   }
   const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
+  const canUseSidecar = audioSidecarUrl !== undefined && normalizedPlaybackRate === 1;
+  // Seeking right to a Matroska video keyframe can skip the audio packet spanning the cut.
+  const matroskaLead = !canUseSidecar && metadata?.hasMatroskaVideo ? MATROSKA_WARM_UP_SECONDS : 0;
+  const sourceSeek = ffmpegStart - matroskaLead;
+  const seekDropsFirstWebmOpusPacket =
+    (!audioSidecarUrl || matroskaLead > 0) &&
+    metadata?.audioCodec === "opus" &&
+    sourceSeek < LONGEST_OPUS_PACKET_SECONDS;
+  const transportClockPeriodSeconds = 2 ** 33 / 90_000;
+  const followTransportClock = metadata?.hasTransportVideo === true;
   const inputSeek =
-    ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) && !metadata?.misstatedByteRate;
+    !followTransportClock &&
+    sourceSeek >= (metadata?.latestStreamLeadSeconds ?? 0) &&
+    !metadata?.misstatedByteRate &&
+    !seekDropsFirstWebmOpusPacket;
   if (
     !readsUrl &&
     !audioSidecarUrl &&
@@ -835,14 +849,14 @@ async function extractAudioSegment(
   const timestampTrim = inputSeek
     ? null
     : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`;
-  const fromSidecar = audioSidecarUrl !== undefined && inputSeek && normalizedPlaybackRate === 1;
-  const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : 0;
+  const fromSidecar = canUseSidecar && inputSeek;
+  const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : matroskaLead;
   const outputArgs = preparedAudioOutputArgs(
     metadata,
     normalizedPlaybackRate,
     duration,
     [
-      warmUp > 0 ? `atrim=start=${warmUp},asetpts=PTS-STARTPTS` : timestampTrim,
+      timestampTrim ?? (warmUp > 0 ? `atrim=start=${warmUp},asetpts=PTS-STARTPTS` : null),
       ...(options?.padToDuration ? ["apad"] : []),
     ]
       .filter(Boolean)
@@ -854,6 +868,9 @@ async function extractAudioSegment(
   const args = [
     ...(readsUrl ? FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE : []),
     ...urlInputArgs(readFrom),
+    ...(followTransportClock
+      ? ["-dts_delta_threshold", formatFfmpegSeconds(transportClockPeriodSeconds)]
+      : []),
     ...(inputSeek
       ? [
           "-ss",
@@ -869,6 +886,22 @@ async function extractAudioSegment(
   if (normalizedPlaybackRate !== 1 || options?.padToDuration)
     args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
+  if (followTransportClock) {
+    args.push(
+      "-map",
+      "0:V:0",
+      "-c:v",
+      "copy",
+      "-map",
+      `0:a:${metadata.audioStream}`,
+      "-af",
+      `atrim=end=${formatFilterNumber(ffmpegStart + sourceDuration)},apad=pad_len=1`,
+      "-shortest",
+      "-f",
+      "null",
+      "-",
+    );
+  }
 
   const result = await runFfmpeg(args, { signal, timeout: ffmpegProcessTimeout });
 

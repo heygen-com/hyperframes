@@ -49,9 +49,15 @@ export const adapterRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> 
     // Matches any import/from whose specifier contains "three" (bare 'three', or a
     // URL/path like .../+esm, esm.sh/three, three.module.js), mirroring the loose
     // /three/i treatment of <script src>.
-    const hasThreeModuleImport = texts.some((t) =>
-      /\b(?:import|from)\s*[^;\n]*['"][^'"]*three[^'"]*['"]/i.test(t),
-    );
+    const hasThreeModuleImport = texts.some((t) => {
+      const onOneLine = t.replace(/\b(import|from)\s+/gi, "$1 ");
+      return [...onOneLine.matchAll(/\b(?:import|from)([^;\n]*)/gi)].some(([, rest = ""]) =>
+        rest
+          .split(/['"]/)
+          .slice(1, -1)
+          .some((quoted) => /three/i.test(quoted)),
+      );
+    });
 
     if (!usesThree || hasThreeScript || hasThreeImportMap || hasThreeModuleImport) return [];
     return [

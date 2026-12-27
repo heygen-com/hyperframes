@@ -180,6 +180,20 @@ export function forgetBeginFrameCapture(page: Page): void {
 
 const PENDING_FRAME_RETRIES = 5;
 
+function isPendingFrame(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("Another frame is pending");
+}
+
+export function beginFrameRetryDelayMs(
+  error: unknown,
+  attempt: number,
+  otherDelayMs?: number,
+): number | undefined {
+  if (attempt >= PENDING_FRAME_RETRIES) return undefined;
+  return isPendingFrame(error) ? 50 * 2 ** attempt : otherDelayMs;
+}
+
 async function sendBeginFrame(
   client: import("puppeteer-core").CDPSession,
   params: Parameters<typeof client.send<"HeadlessExperimental.beginFrame">>[1],
@@ -188,13 +202,12 @@ async function sendBeginFrame(
     try {
       return await client.send("HeadlessExperimental.beginFrame", params);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const isPending = msg.includes("Another frame is pending");
-      if (isPending && attempt < PENDING_FRAME_RETRIES) {
-        await new Promise((r) => setTimeout(r, 50 * 2 ** attempt));
+      const delayMs = beginFrameRetryDelayMs(err, attempt);
+      if (delayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
-      if (isPending) {
+      if (isPendingFrame(err)) {
         throw new Error(
           `[BeginFrame] Frame still pending after ${PENDING_FRAME_RETRIES} retries: CPU overloaded by parallel renders. ` +
             `Reduce concurrent renders or use --docker for isolation.`,
@@ -914,8 +927,8 @@ async function injectResolvedVideoFramesBatch(
       // shorter than the host's authored data-duration, where the runtime
       // truncates visibility but the replacement <img> must hold its last
       // frame) — those must NOT be skipped here.
-      const ancestorHiddenCache = new Map<HTMLElement, boolean>();
-      const isVisualAncestorHidden = (el: HTMLElement): boolean => {
+      const ancestorHiddenCache = new Map<Element, boolean>();
+      const isVisualAncestorHidden = (el: Element): boolean => {
         const cached = ancestorHiddenCache.get(el);
         if (cached !== undefined) return cached;
         let hidden = false;
@@ -1105,6 +1118,11 @@ async function injectResolvedVideoFramesBatch(
         (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(
           reseekGpuTime,
         );
+      }
+      try {
+        if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds, isVisualAncestorHidden);
+      } catch {
+        return injectedIds;
       }
       return injectedIds;
     },

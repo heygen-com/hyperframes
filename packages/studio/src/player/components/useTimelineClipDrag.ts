@@ -1,3 +1,4 @@
+import { playsFromPointerClip } from "../lib/timelineClipFocus";
 import { useRef, useState, useCallback, useMemo, useEffect } from "react";
 import { matchesKey } from "./studioShortcuts";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -38,6 +39,7 @@ import { useTimelineClipCapabilities } from "./timelineReadOnly";
 import { timelineClipFocusId } from "./timelineNavigationIdentity";
 import {
   handleClipPickupKeyboardEvent,
+  listenForClipPickup,
   scrollKeyboardInsertRow,
   timelineKeyboardEventTarget,
 } from "./useTimelineKeyboardActor";
@@ -497,7 +499,6 @@ export function useTimelineClipDrag({
       lifecycleRef,
     }),
   );
-
   useEffect(() => {
     const movePickup = (drag: DraggedClipState, step: -1 | 1, viewport: HTMLDivElement | null) => {
       const audioTracks = getTimelineElementIndexes(elementsRef.current).audioTracks;
@@ -533,6 +534,7 @@ export function useTimelineClipDrag({
       const target = timelineKeyboardEventTarget(event.target, viewport);
       const key = target?.dataset.elId;
       if (key === undefined || !onMoveElementRef.current) return;
+      if (playsFromPointerClip(event)) return;
       const element = getTimelineElementIndexes(elementsRef.current).byKey.get(key);
       if (!element || !getClipCapabilities(element).canMove) return;
       event.preventDefault();
@@ -556,8 +558,9 @@ export function useTimelineClipDrag({
       if (!matchesKey(event, "pickupClip") || event.repeat) return;
       if (viewport) pickup(event, viewport);
     };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    return listenForClipPickup(scrollRef, handleKeyDown, () => {
+      if (draggedClipRef.current?.pointerId === null) cancelGestureRef.current();
+    });
   }, [
     getClipCapabilities,
     publishDraggedClip,

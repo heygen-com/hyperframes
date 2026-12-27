@@ -9,8 +9,17 @@ import {
   openProjectHistory,
   recordedHistoryDir,
 } from "@hyperframes/studio-server/history";
+import * as historyEngine from "@hyperframes/studio-server/history";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { endTurn, historyDeps, withOwner, writeTurn, type Turn } from "./historyOwner.js";
+import {
+  endTurn,
+  historyDeps,
+  withOwner,
+  withReader,
+  writeTurn,
+  type Reader,
+  type Turn,
+} from "./historyOwner.js";
 import { findPreviewServerForProject } from "./studioSelectionClient.js";
 
 // The scan itself is stood in for: a real listener on the preview ports also hears every other test that scans them.
@@ -25,16 +34,27 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-async function openHistory(): Promise<string> {
+function historyProject(): string {
   const dir = tempDir("hf-history-owner-");
   writeFileSync(join(dir, "index.html"), "A");
   historyDeps.historyRoot = tempDir("hf-history-owner-root-");
-  return withOwner(dir, async (owner) => owner.via);
+  return dir;
+}
+
+async function openHistory(): Promise<string> {
+  return withOwner(historyProject(), async (owner) => owner.via);
 }
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(findPreviewServerForProject).mockClear();
+});
+
+it("opens the history of a project whose index.html was emptied, so it can be brought back", async () => {
+  vi.stubEnv("HYPERFRAMES_NO_PREVIEW_DISCOVERY", "1");
+  const dir = historyProject();
+  writeFileSync(join(dir, "index.html"), "");
+  expect(await withOwner(dir, async (_owner, _turn, projectDir) => projectDir)).toBe(dir);
 });
 
 describe("preview discovery for history", () => {
@@ -51,6 +71,37 @@ describe("preview discovery for history", () => {
     expect(await openHistory()).toBe("direct");
     expect(findPreviewServerForProject).toHaveBeenCalled();
   });
+});
+
+describe("saved history", () => {
+  const original = { ...historyDeps };
+  afterEach(() => Object.assign(historyDeps, original));
+
+  it.each(["EDQUOT", "ENOSPC"])(
+    "warns and reads saved history once when owner open fails with %s",
+    async (code) => {
+      const dir = historyProject();
+      await withOwner(dir, async () => {});
+      writeFileSync(join(dir, "index.html"), "Retitled");
+      const saved = await withOwner(dir, (owner) => owner.list());
+      expect(saved).toHaveLength(1);
+
+      const open = vi
+        .spyOn(historyEngine, "openProjectHistory")
+        .mockRejectedValueOnce(Object.assign(new Error(code), { code, syscall: "write" }));
+      const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const read = vi.fn(async (reader: Reader) => reader.list());
+        const entries = await withReader(dir, read);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(entries).toEqual(saved);
+        expect(warning).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/could not write/i));
+      } finally {
+        warning.mockRestore();
+        open.mockRestore();
+      }
+    },
+  );
 });
 
 async function recordingPreview(proves = true) {

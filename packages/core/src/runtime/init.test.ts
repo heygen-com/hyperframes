@@ -1796,7 +1796,7 @@ describe("initSandboxRuntimeModular", () => {
       window.__player?.renderSeek(5);
 
       expect(video.style.visibility).toBe("visible");
-      expect(video.currentTime).toBe(mediaElementTime(2.5));
+      expect(video.currentTime).toBeCloseTo(mediaElementTime(2.5 - 1 / 30), 9);
       expect(video.paused).toBe(true);
       expect(video.play).not.toHaveBeenCalled();
     });
@@ -5590,6 +5590,42 @@ describe("initSandboxRuntimeModular", () => {
     expect(seekTimes[seekTimes.length - 1]).toBe(0);
   });
 
+  it("posts assets-ready past a stalled opening picture, but not where a play range goes back to it", async () => {
+    document.body.innerHTML = `<div data-composition-id="root" data-root="true" data-duration="5" data-width="1920" data-height="1080">
+      <img data-start="0" data-duration="1"></div>`;
+    const img = document.querySelector("img")!;
+    Object.defineProperty(img, "complete", { value: false });
+    img.decode = () => new Promise<void>(() => {});
+    window.__timelines = { root: createMockTimeline(5) };
+    const types: unknown[] = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation((message: unknown) => {
+      types.push((message as { type?: unknown } | null)?.type);
+    });
+
+    initSandboxRuntimeModular();
+    const range = (startSeconds: number, endSeconds: number | null) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: "hf-parent",
+            type: "control",
+            action: "set-play-range",
+            startSeconds,
+            endSeconds,
+          },
+        }),
+      );
+    range(0, 2);
+    window.__player!.seek(3);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(types).not.toContain("assets-ready");
+
+    range(0, null);
+    window.__player!.seek(3);
+    await vi.waitFor(() => expect(types).toContain("assets-ready"), { timeout: 4000 });
+  });
+
   it("posts assets-ready once, after the timeline, and only once a pending image settles", async () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "root");
@@ -6362,9 +6398,37 @@ describe("initSandboxRuntimeModular", () => {
       initSandboxRuntimeModular();
 
       expect(title.style.display).toBe("none");
+      expect(title.getAttribute("data-hf-clip-hidden")).toBe("display:");
       expect(title.style.position).toBe("absolute");
       expect(title.style.top).toBe("");
       expect(title.style.left).toBe("");
+    });
+
+    it("notes the display of a hidden scene's clips only where the scene's copy shows them", () => {
+      const root = makeRoot();
+      const clip = (id: string, start: number, duration: number, inner = "") =>
+        `<div id="${id}" style="position: ${inner ? "absolute" : "relative"}" data-start="${start}" data-duration="${duration}">${inner}</div>`;
+      root.innerHTML =
+        clip("out", 0, 4, clip("a", 0, 2) + clip("b", 2, 2)) +
+        clip(
+          "in",
+          4,
+          6,
+          clip("title", 4, 6) +
+            clip("sub", 4, 6, clip("first", 4, 2) + clip("late", 8, 2)) +
+            clip("later-sub", 6, 4, clip("nested", 6, 2)),
+        );
+      window.__timelines = { main: createMockTimeline(10) };
+      initSandboxRuntimeModular();
+      const noted = (time: number, scene: string) => {
+        window.__player?.renderSeek(time);
+        const clips = document.querySelectorAll(`#${scene} [data-hf-clip-hidden^="display:"]`);
+        return Array.from(clips, (el) => el.id);
+      };
+
+      expect(noted(3, "in")).toEqual(["title", "first"]);
+      expect(noted(1, "in")).toEqual(["title", "first"]);
+      expect(noted(5, "out")).toEqual(["b"]);
     });
 
     it("sizes an empty clip that starts later like one showing at load", () => {

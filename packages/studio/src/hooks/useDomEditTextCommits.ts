@@ -1,3 +1,10 @@
+import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
+import {
+  outsideTextChange,
+  sameTextAsWritten,
+  sayingTypedWords,
+  TEXT_CHANGED_OUTSIDE,
+} from "./savedText";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
@@ -284,11 +291,12 @@ export function useDomEditTextCommits({
       openedOn?: DomEditSelection,
     ) => {
       const persist = inCapturedStudioEdit(persistDomEditOperations);
+      const outside = outsideTextChange(element);
       const sealed = previewStandIn(element);
       // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
         const back = landedTextFor(element);
-        if (back === undefined) return drawFileAgain(reloadPreview);
+        if (back === undefined || namesChildren(back)) return drawFileAgain(reloadPreview);
         if (sealed)
           void editPreviewElement(sealed.iframe, sealed.handle, { html: back, expect: html });
         else if (element.isConnected && element.innerHTML === html) element.innerHTML = back;
@@ -330,19 +338,38 @@ export function useDomEditTextCommits({
         },
         persist: async () => {
           const result = await claim.write(async () => {
+            let landed = html;
             const saved = await persist(selection, operations, {
               label: "Edit text",
               skipRefresh: true,
               shouldSave: claim.shouldSave,
+              onReplaced: outside.onReplaced,
+              onWritten: (file) => (landed = sameTextAsWritten(file, selection, html)),
             });
-            claim.landed(html);
+            if (landed !== html && claim()) {
+              if (sealed)
+                await editPreviewElement(sealed.iframe, sealed.handle, {
+                  html: landed,
+                  expect: html,
+                }).drawn;
+              else if (element.innerHTML === html) element.innerHTML = landed;
+            }
+            claim.landed(landed);
             return saved;
           });
-          if (result?.changed) trackPreviewFeatureUsed("text_edit", "field");
+          if (!result?.changed) return;
+          trackPreviewFeatureUsed("text_edit", "field");
+          if (await outside.found(selection)) showToast(TEXT_CHANGED_OUTSIDE, "info");
         },
         shouldRevert: () => claim(),
         revert: putBack,
-        onError: (error) => reportDomEditPersistFailure(selection, operations, error, showToast),
+        onError: (error) =>
+          reportDomEditPersistFailure(
+            selection,
+            operations,
+            error,
+            sayingTypedWords(showToast, html),
+          ),
         // Re-select only what is still selected: the selection may have moved on, or a host cleared it.
         shouldResync: () => claim() && latestRef.current.selection?.element === element,
         resync: () =>

@@ -144,8 +144,9 @@ describe("cloudrun output for people", () => {
       },
     );
     await run({ subcommand: "render", target: join(work, "project"), ...size });
-    for (const shown of ["left out ", "renderId=id-", "gs://out/", "cloudrun progress exec-"])
+    for (const shown of ["left out ", "renderId=id-", "gs://out/"])
       expect(printed()).toContain(`${shown}${SHOWN}`);
+    expect(printed()).toContain("cloudrun progress <execution name>");
     expectNoControlCharacters();
   });
 

@@ -152,6 +152,8 @@ export function useDomEditPersist({
         if (originalContent === null) return null;
         const patchData = await postPatchElement(pid, targetPath, patchBody, showToast);
         if (!patchData.changed) return { patchData, patchedContent: null, finalContent: null };
+        const before = patchData.before ?? originalContent;
+        options?.onReplaced?.(before);
 
         const patchedContent =
           typeof patchData.content === "string" ? patchData.content : originalContent;
@@ -170,7 +172,7 @@ export function useDomEditPersist({
         await editHistory.recordEdit({
           ...history,
           targets: [editContextTarget(targetPath, selection)],
-          files: { [targetPath]: { before: originalContent, after: finalContent } },
+          files: { [targetPath]: { before, after: finalContent } },
           editIds,
         });
         return { patchData, patchedContent, finalContent };
@@ -201,6 +203,7 @@ export function useDomEditPersist({
         );
       }
       forceReloadSdkSession?.();
+      options?.onWritten?.(finalContent);
 
       if (!options?.skipRefresh) {
         reloadPreview();

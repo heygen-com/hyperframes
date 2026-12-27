@@ -118,7 +118,8 @@ export async function detectFirstFrameEmpty(
   const first = frames[0];
   if (!first || first.time > 1e-3) return [];
   if (first.painted && !first.coveredBy) return [];
-  if (stageLook && (await stageLook(0)) === "content") return [];
+  const look = await stageLook?.(0);
+  if (look === "content" || look === "unavailable") return [];
   if (first.coveredBy) {
     return [
       filmFinding(
@@ -183,7 +184,7 @@ export function detectDeadStretches(frames: CraftFrame[], duration: number): Cra
   return findings;
 }
 
-function deadStretch(start: number, end: number): CraftFinding {
+export function deadStretch(start: number, end: number): CraftFinding {
   const length = end - start;
   return filmFinding(
     "dead_stretch",
@@ -416,14 +417,25 @@ function lineCandidates(frames: CraftFrame[], duration: number, canvas: Canvas):
   return candidates;
 }
 
+function lineProbe(probe: CraftProbe | undefined, canvas: Canvas) {
+  if (!probe) return undefined;
+  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
+  const seen = new Map<number, Set<number>>();
+  return async (time: number) => {
+    const existing = seen.get(time);
+    if (existing) return existing;
+    const blocks = new Set(readableBlocks(await probe(time), readHeight).keys());
+    seen.set(time, blocks);
+    return blocks;
+  };
+}
+
 async function refineWindow(
   candidate: LineCandidate,
-  probe: CraftProbe,
-  canvas: Canvas,
+  blocksAt: NonNullable<ReturnType<typeof lineProbe>>,
 ): Promise<LineWindow> {
-  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
   const visibleAt = async (time: number) => {
-    const blocks = readableBlocks(await probe(time), readHeight);
+    const blocks = await blocksAt(time);
     return [...candidate.track.blockKeys].some((key) => blocks.has(key));
   };
   const window = { ...candidate.window };
@@ -457,11 +469,12 @@ export async function detectLineUnread(
   probe?: CraftProbe,
 ): Promise<CraftFinding[]> {
   const candidates = lineCandidates(frames, duration, canvas);
+  const blocksAt = lineProbe(probe, canvas);
   const failing: FailingLine[] = [];
   for (const [index, candidate] of candidates.entries()) {
     const window =
-      probe && index < T.maxRefinedLines
-        ? await refineWindow(candidate, probe, canvas)
+      blocksAt && index < T.maxRefinedLines
+        ? await refineWindow(candidate, blocksAt)
         : candidate.window;
     const held = windowSeconds(window);
     if (held >= candidate.floor - T.measureToleranceSec) continue;
@@ -488,6 +501,8 @@ export async function detectLineUnread(
   }
   return findings;
 }
+
+const CAPTIONS_EXEMPT = `or, if it is a caption timed to speech, put data-track-kind="captions" on its clip or host so this check skips it`;
 
 /** Final lines that start together are one closing card; a line that starts later keeps its own finding. */
 function groupClosingCards(failing: FailingLine[], step: number): FailingLine[][] {
@@ -536,7 +551,7 @@ function closingCardFinding(group: FailingLine[], frames: CraftFrame[]): CraftFi
   const finding = lineUnreadFinding(candidate, window, held, error, frames);
   return {
     ...finding,
-    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.`,
+    message: `The film's closing card (${group.length} lines) is on screen ${measured}, under the ${seconds(candidate.floor)} its longest line ${quote(candidate.text, 60)} needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`,
     elements,
   };
 }
@@ -554,8 +569,8 @@ function lineUnreadFinding(
   const measured = `${seconds(held)} (±${Math.max(0.01, error).toFixed(2)} s)`;
   const target = lineTargetSec(words);
   const message = finalLine
-    ? `The film's last line ${quoted} (${wordLabel}) is on screen ${measured}, under the ${seconds(floor)} a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.`
-    : `${quoted} (${wordLabel}) is on screen ${measured}, under its ${seconds(floor)} floor: hold it about 0.5 s + 0.3 s a word (${seconds(target)} here) before it leaves or changes; see references/motion.md.`;
+    ? `The film's last line ${quoted} (${wordLabel}) is on screen ${measured}, under the ${seconds(floor)} a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends, ${CAPTIONS_EXEMPT}; see references/motion.md.`
+    : `${quoted} (${wordLabel}) is on screen ${measured}, under its ${seconds(floor)} floor: hold it about 0.5 s + 0.3 s a word (${seconds(target)} here) before it leaves or changes, ${CAPTIONS_EXEMPT}; see references/motion.md.`;
   const firstSeen = track.seen.get(candidate.firstIndex);
   const rect = firstSeen?.rect;
   return {
@@ -670,21 +685,23 @@ export function detectTextBelowFloor(
     });
   }
   const shortSide = Math.min(canvas.width, canvas.height);
-  return groupBySourceFile(small).map((group) => smallTextFinding(group, floorPx, shortSide));
+  return groupBySize(small).map((group) => smallTextFinding(group, floorPx, shortSide));
 }
 
 function longestRun(runs: [number, number][]): [number, number] {
   return runs.reduce((best, run) => (run[1] - run[0] > best[1] - best[0] ? run : best), [0, -1]);
 }
 
-/** One finding per file (a scene, with sub-compositions), anchored on its smallest text. */
-function groupBySourceFile(small: SmallText[]): SmallText[][] {
-  const groups = new Map<string, SmallText[]>();
-  for (const entry of small)
-    groups.set(entry.sourceFile, [...(groups.get(entry.sourceFile) ?? []), entry]);
-  return [...groups.values()].map((group) =>
-    group.sort((a, b) => a.fontPx - b.fontPx || a.time - b.time),
-  );
+// One finding per rounded size across files: a style shared by many scene files is one fix, not one per file.
+function groupBySize(small: SmallText[]): SmallText[][] {
+  const groups = new Map<number, SmallText[]>();
+  for (const entry of small) {
+    const size = Math.round(entry.fontPx);
+    groups.set(size, [...(groups.get(size) ?? []), entry]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, group]) => group.sort((a, b) => a.fontPx - b.fontPx || a.time - b.time));
 }
 
 function quote(text: string, max: number): string {
@@ -694,10 +711,14 @@ function quote(text: string, max: number): string {
 function smallTextFinding(group: SmallText[], floorPx: number, shortSide: number): CraftFinding {
   const [smallest] = group;
   if (!smallest) throw new Error("text_below_floor group is empty");
+  const size = Math.round(smallest.fontPx);
+  const files = new Set(group.map((entry) => entry.sourceFile)).size;
   const subject =
     group.length === 1
-      ? `${quote(smallest.text, 48)} renders at ${Math.round(smallest.fontPx)} px for ${seconds(smallest.seconds)}`
-      : `${group.length} text elements stay under it for 0.5 s or more, the smallest ${quote(smallest.text, 40)} at ${Math.round(smallest.fontPx)} px`;
+      ? `${quote(smallest.text, 48)} renders at ${size} px for ${seconds(smallest.seconds)}`
+      : files === 1
+        ? `${group.length} text elements stay under it for 0.5 s or more, all at about ${size} px (e.g. ${quote(smallest.text, 40)})`
+        : `${group.length} text elements in ${files} files stay under it for 0.5 s or more, all at about ${size} px (e.g. ${quote(smallest.text, 40)} in ${smallest.sourceFile})`;
   const byTime = [...group].sort((a, b) => a.time - b.time);
   return {
     code: "text_below_floor",
@@ -719,6 +740,7 @@ function smallTextFinding(group: SmallText[], floorPx: number, shortSide: number
       fontPx: round(entry.fontPx),
       time: round(entry.time),
       seconds: round(entry.seconds),
+      sourceFile: entry.sourceFile,
     })),
   };
 }
