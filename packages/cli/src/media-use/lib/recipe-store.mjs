@@ -81,6 +81,18 @@ export function slugifyRecipeName(name) {
   return slug;
 }
 
+/** The recipe's folder. One saved when only a-z and digits were kept is still found under that name. */
+function savedRecipeSlug(root, name) {
+  const slug = slugifyRecipeName(name);
+  const older = slug
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  const saved = (folder) =>
+    [projectRecipesDir(root), userRecipesDir()].some((dir) => readRecipeJson(join(dir, folder)));
+  return older && !saved(slug) && saved(older) ? older : slug;
+}
+
 function frameTitle(headingLine) {
   const dash = headingLine.split(/\s+—\s+/)[1];
   if (dash && dash.trim()) return dash.trim();
@@ -414,8 +426,8 @@ export function listRecipes({ projectDir, workflow }) {
  * and hand back the values + the skeleton path for the storyboard draft.
  */
 export function useRecipe({ projectDir, name }) {
-  const slug = slugifyRecipeName(name);
   const root = resolve(projectDir);
+  const slug = savedRecipeSlug(root, name);
   refuseLinkedRecipeDir(root, slug);
   const dir = join(projectRecipesDir(root), slug);
 
