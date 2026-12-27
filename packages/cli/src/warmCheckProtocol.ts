@@ -120,7 +120,6 @@ export function matchingWarmEnvironment(
     if (!raw || typeof eventsPath !== "string") return undefined;
     const previous = readToolContext(raw).events;
     if (!previous) return undefined;
-    // Preserve all other bytes, including unknown capabilities. Decline if we changed a lookalike.
     const next = raw.replace(JSON.stringify(previous.path), () => JSON.stringify(eventsPath));
     if (readToolContext(next).events?.path !== eventsPath) return undefined;
     env = { ...start, HF_TOOL_CONTEXT: next };
