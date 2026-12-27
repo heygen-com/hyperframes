@@ -39,6 +39,7 @@ import { join } from "node:path";
 import {
   type BeforeCaptureHook,
   type CaptureOptions,
+  type CaptureSession,
   type CaptureWarning,
   type EngineConfig,
   type HdrTransfer,
@@ -52,7 +53,7 @@ import {
   initializeSession,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
-import { fpsToNumber } from "@hyperframes/core";
+import { MEDIA_RENDER_ID_ATTR, fpsToNumber } from "@hyperframes/core";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import { createHdrImageTransferCache } from "../../hdrImageTransferCache.js";
@@ -85,6 +86,30 @@ import {
 import type { HdrLayeredCapturePlan } from "../capturePlan.js";
 import type { DeliveryEncoderOptions } from "../deliveryEncoder.js";
 import { windowStartFrame } from "../frameWindow.js";
+
+export async function readSceneElements(
+  page: CaptureSession["page"],
+): Promise<Record<string, string[]>> {
+  return Object.assign(
+    Object.create(null),
+    await page.evaluate((renderIdAttr: string) => {
+      const mediaId = (window as Window & { __hfMediaId?: (el: Element) => string }).__hfMediaId;
+      const scenes = document.querySelectorAll(".scene");
+      const map: Record<string, string[]> = {};
+      for (const scene of scenes) {
+        if (!scene.id) continue;
+        const ids = new Set<string>([scene.id]);
+        const els = scene.querySelectorAll(`[id], [${renderIdAttr}]`);
+        for (const el of els) {
+          const id = mediaId?.(el) || el.getAttribute(renderIdAttr) || el.id;
+          if (id) ids.add(id);
+        }
+        map[scene.id] = Array.from(ids);
+      }
+      return map;
+    }, MEDIA_RENDER_ID_ATTR),
+  );
+}
 
 export interface CaptureHdrStageInput {
   job: RenderJob;
@@ -253,23 +278,7 @@ export async function runCaptureHdrStage(
       fpsToNumber(job.config.fps),
       (message, meta) => log.warn(message, meta),
     );
-    const sceneElements: Record<string, string[]> = Object.assign(
-      Object.create(null),
-      await domSession.page.evaluate(() => {
-        const scenes = document.querySelectorAll(".scene");
-        const map: Record<string, string[]> = {};
-        for (const scene of scenes) {
-          if (!scene.id) continue;
-          const ids = new Set<string>([scene.id]);
-          const els = scene.querySelectorAll("[id]");
-          for (const el of els) {
-            if (el.id) ids.add(el.id);
-          }
-          map[scene.id] = Array.from(ids);
-        }
-        return map;
-      }),
-    );
+    const sceneElements = await readSceneElements(domSession.page);
     if (transitionRanges.length > 0) {
       log.info("[Render] Detected shader transitions for layered compositing", {
         count: transitionRanges.length,

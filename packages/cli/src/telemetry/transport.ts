@@ -5,9 +5,11 @@ import { Agent, request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
-import { readConfig } from "./config.js";
+import { readConfig, telemetryChoiceOnDisk } from "./config.js";
+import { configuredTelemetryStatus } from "./policy.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { hostAnswers } from "../utils/hostAnswers.js";
+import { dropUnsent, forgetBatch, keepUnsent, readBatch, unsentBatches } from "./unsentEvents.js";
 
 // This is a public project API key — safe to embed in client-side code.
 // It only allows writing events, not reading data.
@@ -180,13 +182,24 @@ async function postWithFetch(body: string, signal: AbortSignal): Promise<void> {
  * Fire-and-forget flush for use in the `exit` event handler.
  * Spawns a detached child process that sends the HTTP request independently,
  * so the parent process exits immediately without waiting. On Windows no
- * child is started, and what sendWhileRunning() could not send in time is lost.
+ * child is started: what is still queued goes into a file for the next command to send.
  */
 export function flushSync(): void {
   const payload = buildPayload(eventQueue);
   if (payload == null) return;
   eventQueue = [];
-  if (process.platform === "win32") return;
+  if (process.platform === "win32") {
+    const stillAllowed = () => {
+      const choice = telemetryChoiceOnDisk();
+      return choice !== undefined && configuredTelemetryStatus(choice).enabled;
+    };
+    const nextCommandCanSend = !fetchGoesThroughEnvProxy();
+    if (!nextCommandCanSend || !stillAllowed()) return;
+    keepUnsent(payload);
+    // Turned off in another window meanwhile: its delete may have come before this file.
+    if (!stillAllowed()) dropUnsent();
+    return;
+  }
 
   // The batch rides in a file, not the command line: Windows caps a command line at 32,767 chars
   // and a render's batch is larger, so the spawn threw and every event was lost.
@@ -216,15 +229,16 @@ let sendSoon: (() => void) | undefined;
 
 /**
  * On Windows no process outlives the command, so its events go out while it runs. The answer ends that:
- * it gives the last request END_WAIT_MS, then drops it.
+ * it gives the last request END_WAIT_MS, then leaves the rest to flushSync().
  */
 export function sendWhileRunning(): () => Promise<void> {
   if (process.platform !== "win32") return async () => {};
   const stop = new AbortController();
   const connection = new Agent({ keepAlive: true, maxSockets: 1 });
   let sending: Promise<void> | undefined;
+  const leftBehind = unsentBatches();
   sendSoon = () => {
-    sending ??= sendAll(stop.signal, connection).finally(() => (sending = undefined));
+    sending ??= sendAll(stop.signal, connection, leftBehind).finally(() => (sending = undefined));
   };
   sendSoon();
   return async () => {
@@ -242,17 +256,36 @@ export async function sendThenExit(): Promise<void> {
   flushSync();
 }
 
-async function sendAll(signal: AbortSignal, agent: Agent | false = false): Promise<void> {
+async function sendAll(
+  signal: AbortSignal,
+  agent: Agent | false = false,
+  leftBehind: string[] = [],
+): Promise<void> {
   // Only `fetch` takes the proxy, and an aborted one would hold the end of the command.
   if (fetchGoesThroughEnvProxy()) return;
   if (!(await hostAnswers(new URL(POSTHOG_HOST).hostname, signal))) return;
   try {
-    for (let batch = eventQueue.slice(); batch.length > 0; batch = eventQueue.slice()) {
-      await post(buildPayload(batch)!, signal, agent);
-      forget(batch);
+    await sendQueue(signal, agent);
+    const commandRuns = () => sendSoon !== undefined;
+    while (commandRuns() && leftBehind.length > 0) {
+      const file = leftBehind[0]!;
+      const batch = readBatch(file);
+      if (batch !== undefined) {
+        await post(batch, signal, agent);
+        forgetBatch(file);
+      }
+      leftBehind.shift();
+      await sendQueue(signal, agent);
     }
   } catch {
     // expected: stopped at the end of the command, or no answer; the next event tries again
+  }
+}
+
+async function sendQueue(signal: AbortSignal, agent: Agent | false): Promise<void> {
+  for (let batch = eventQueue.slice(); batch.length > 0; batch = eventQueue.slice()) {
+    await post(buildPayload(batch)!, signal, agent);
+    forget(batch);
   }
 }
 
@@ -265,6 +298,8 @@ function post(body: string, signal: AbortSignal, agent: Agent | false): Promise<
     };
     const options = { method: "POST", headers, agent, signal, timeout: FLUSH_TIMEOUT_MS };
     const sending = request(`${POSTHOG_HOST}/batch/`, options, (response) => {
+      const status = response.statusCode ?? 0;
+      if (status === 429 || status >= 500) return sending.destroy(new Error(`answered ${status}`));
       response.resume().once("end", resolve).once("error", reject);
     });
     sending.once("timeout", () => sending.destroy(new Error("no answer")));

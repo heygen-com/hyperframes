@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { TransportClock } from "./clock";
+import { playRangeHoldTime } from "./protocol";
 
 function createClock(opts?: ConstructorParameters<typeof TransportClock>[0]) {
   let ms = 0;
@@ -99,6 +100,10 @@ describe("TransportClock", () => {
       expect(clock.play()).toBe(false);
       expect(clock.isPlaying()).toBe(false);
     });
+  });
+
+  it("holds a range that ends on a rounded time on the last frame a render shows", () => {
+    expect(playRangeHoldTime(0, 2.666667, 30)).toBeCloseTo(79 / 30, 9);
   });
 
   describe("seek", () => {

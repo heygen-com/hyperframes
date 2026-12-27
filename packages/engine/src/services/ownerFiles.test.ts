@@ -1,6 +1,6 @@
 import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
-import { ownerFilesOf, withOwnerFiles } from "./ownerFiles.js";
+import { ownerFilesOf, withOwnerFiles, withOwnerPaths } from "./ownerFiles.js";
 
 const PAGE = "http://localhost:42957";
 const filesOf = (...sources: string[]) =>
@@ -32,6 +32,20 @@ describe("ownerFilesOf", () => {
   it("has nothing when the page's own address is not known", () => {
     const error = withOwnerFiles(new Error("stopped"), ["data:image/png;base64,AAAA", "x"], "");
     expect(ownerFilesOf(error)).toEqual([]);
+  });
+
+  it("has nothing for a copy the render made, when it is given project paths", () => {
+    const error = withOwnerPaths(new Error("stopped"), [
+      "_remote_media/copy_1.heic",
+      "renders/work-1/downloads/_remote_media/copy_1.heic",
+      "art/a.heic",
+    ]);
+    expect(ownerFilesOf(error)).toEqual(["art/a.heic"]);
+  });
+
+  it("takes the files again for an error two elements share", () => {
+    const error = withOwnerPaths(new Error("stopped"), ["a.mp4"]);
+    expect(ownerFilesOf(withOwnerPaths(error, ["a.mp4"]))).toEqual(["a.mp4"]);
   });
 
   it("has at most three files, each once", () => {

@@ -56,7 +56,6 @@ import { rewriteSrcsetUrls } from "./srcset.js";
 import { compileHtml, type MediaDurationProber } from "./htmlCompiler";
 import { closeRoundedCuts } from "./roundedCuts";
 import {
-  addMissingDocumentTags,
   RUNTIME_BOOTSTRAP_ATTR,
   escapeInlineScriptSource,
   insertRuntimeTag,
@@ -103,6 +102,8 @@ import {
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
+  readAuthoredCompositionId,
+  outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
@@ -570,9 +571,7 @@ export type BundledHostCompositionIdentity = {
 
 function getBundledHostCompositionIdentity(host: Element): BundledHostCompositionIdentity {
   const currentCompositionId = (host.getAttribute("data-composition-id") || "").trim() || null;
-  const authoredCompositionId =
-    (host.getAttribute("data-hf-original-composition-id") || currentCompositionId || "").trim() ||
-    null;
+  const authoredCompositionId = readAuthoredCompositionId((name) => host.getAttribute(name));
   return {
     authoredCompositionId,
     runtimeCompositionId: currentCompositionId,
@@ -1240,7 +1239,6 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const withInterceptor = injectInterceptor(compiled, options?.runtime ?? "inline");
   const document = parseHTMLContent(withInterceptor);
-  addMissingDocumentTags(document);
 
   if (resolve(sourceDir) !== resolve(projectDir)) {
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);
@@ -1467,6 +1465,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const innerDoc = parseHTMLContent(templateHtml);
       const plan = planCompositionAssembly<Element>({
         contentNode: innerDoc,
+        templateRoots: outerCompositionRoots(innerDoc),
         hasTemplate: true,
         compositionId: compId,
       });

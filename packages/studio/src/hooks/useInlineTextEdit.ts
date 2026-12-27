@@ -3,7 +3,9 @@ import { sanitizeRichTextChildren } from "@hyperframes/core/rich-text-sanitize";
 import { usePreviewReadOnly } from "../components/editor/previewReadOnlyContext";
 import { usePlayerStore } from "../player/store/playerStore";
 import { holdSealedFrameKeyboard } from "../player/lib/sealedFrameKeyboard";
-import { inStudioEdit, settleOnDrain, startStudioPendingEdit } from "../utils/studioPendingEdits";
+import { inStudioEdit, startStudioPendingEdit } from "../utils/studioPendingEdits";
+import { settleOnDrain } from "../utils/openTextEdits";
+import { rememberFileAtOpen } from "./savedText";
 import { sealedTextEditAway } from "./textEditAway";
 import {
   isTextTargetWriting,
@@ -256,6 +258,7 @@ function settleWhileOpen(
   const settle = () => openRef.current === session && save.current();
   const stop = settleOnDrain(settle);
   openOn.set(session.element, settle);
+  rememberFileAtOpen(session.element, session.openedOn);
   return () => {
     stop();
     if (openOn.get(session.element) === settle) openOn.delete(session.element);

@@ -245,6 +245,81 @@ function mountCanvasFixture(inner = ""): void {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
 }
 
+it.each(["available", "unavailable", "page crash"] as const)(
+  "finishes reading the sampled page before hold verification (%s)",
+  async (outcome) => {
+    mountCanvasFixture();
+    const available = outcome === "available";
+    const crash = new Error("Attempted to use detached Frame");
+    const order: string[] = [];
+    const page = fakePage();
+    const samples: number[] = [];
+    const replay = await import("./restoredFrame.js");
+    vi.spyOn(replay, "replaySampler").mockReturnValue(async (time) => {
+      if (!samples.length) order.push("replay");
+      samples.push(time);
+      return available ? WHITE_PNG : undefined;
+    });
+    page.close.mockImplementation(async () => {
+      await Promise.resolve();
+      order.push("closed");
+      for (const [name, listener] of page.on.mock.calls) if (name === "close") listener();
+    });
+    installSessionMock(page);
+    let reads = 0;
+    Reflect.set(window, "__hfRuntimeGifs", async () => {
+      order.push("gifs");
+      if (++reads === 2 && outcome === "page crash") throw crash;
+      return [];
+    });
+    try {
+      const check = runBrowserCheck(
+        PROJECT,
+        {
+          ...DEFAULT_CHECK_OPTIONS,
+          samples: 1,
+          contrast: false,
+          components: ['[data-composition-id="main"]'],
+        },
+        { kind: "none" },
+        async (driver, ...rest) => {
+          driver.hasNoTimelineDeclaration = async () => false;
+          delete driver.collectLeadingCraftFrames;
+          driver.collectCraftFrame = async (time) => ({
+            time,
+            parts: [],
+            held: false,
+            painted: true,
+            presence: 1,
+            signature: "same",
+          });
+          driver.matchComponents = async (components, findings) => {
+            order.push("components");
+            return matchComponentFindings({ components, findings });
+          };
+          const grid = await runAuditGrid(driver, ...rest);
+          order.push("audited");
+          return grid;
+        },
+      );
+      if (outcome === "page crash") {
+        await expect(check).rejects.toBe(crash);
+        expect(order).toEqual(["gifs", "components", "gifs"]);
+        expect(page.close).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await check;
+      expect(order).toEqual(["gifs", "components", "gifs", "closed", "replay", "audited"]);
+      if (available) expect(samples.slice(0, 3)).toEqual([0, 0, 0.5]);
+      expect(result.craft.findings).toContainEqual(
+        expect.objectContaining({ code: available ? "dead_stretch" : "hold_unverified" }),
+      );
+    } finally {
+      Reflect.deleteProperty(window, "__hfRuntimeGifs");
+    }
+  },
+);
+
 it("carries raw browser geometry through the page driver and pipeline", async () => {
   // Vitest's console reads Date.now, which would spend a mocked reading below.
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -393,6 +468,45 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   expect(unopened.seekingPages).toBe(1);
   expect(loads(unopened.messages)).toHaveLength(1);
   expect(sampled(unopened.messages)).toEqual(sampled(serial.messages));
+
+  mountCanvasFixture('<video src="clip.mp4"></video>');
+  const video = await run(8);
+  expect(video.pages).toHaveLength(1);
+  expect(video.seekingPages).toBe(1);
+});
+
+it("reports a missing video frame without judging or saving it as a blank picture", async () => {
+  mountCanvasFixture('<video id="speaker"></video>');
+  const page = fakePage();
+  installSessionMock(page);
+  const handlers: ((message: ReturnType<typeof fakeConsoleMessage>) => void)[] = [];
+  page.on = vi.fn((event: string, handler: (typeof handlers)[number]) => {
+    if (event === "console") handlers.push(handler);
+  });
+  const text = "[hyperframes] video_frame_unread: Missing frame for video #speaker at 6.1 s.";
+  vi.mocked(seekCompositionTimeline).mockImplementationOnce(async () => {
+    for (const handler of handlers) handler(fakeConsoleMessage("warn", text));
+  });
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, contrast: false },
+    { kind: "none" },
+    async (driver, ...rest) => {
+      await driver.initialize(false);
+      await driver.seek(6.1, true);
+      const capture = vi.fn(async () => CONTENT_FRAME);
+      expect(await driver.stageLook?.(capture)).toBe("unavailable");
+      expect(capture).not.toHaveBeenCalled();
+      expect(await driver.collectContrast(6.1, [])).toEqual({ entries: [] });
+      await driver.seek(7, true);
+      await driver.stageLook?.(capture);
+      expect(capture).toHaveBeenCalledOnce();
+      return runAuditGrid(driver, ...rest);
+    },
+  );
+  expect(result.runtimeFindings).toContainEqual(
+    expect.objectContaining({ code: "video_frame_unread", severity: "warning", time: 6.1 }),
+  );
 });
 
 it("runs the dense overlap grid in page tasks of at most 8 samples, keeping each sample's time on what it logs", async () => {
@@ -2470,6 +2584,7 @@ const CONTENT_FRAME =
 
 function fakePage() {
   return Object.assign(Object.create(null), {
+    close: vi.fn(async () => undefined),
     on: vi.fn(),
     evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
@@ -2745,6 +2860,34 @@ describe("finding frame capture", () => {
       expect(mocks.serverClose.mock.calls.length).toBe(closeCalls + 1);
       const session = await vi.mocked(openSettledCompositionPage).mock.results.at(-1)?.value;
       expect(closeManagedBrowser).toHaveBeenCalledWith(session.browser);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("omits a finding frame that missed its video and keeps the next picture", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "finding-frames-"));
+    const page = fakePage();
+    const handlers: ((message: ReturnType<typeof fakeConsoleMessage>) => void)[] = [];
+    page.on = vi.fn((event: string, handler: (typeof handlers)[number]) => {
+      if (event === "console") handlers.push(handler);
+    });
+    installSessionMock(page);
+    vi.mocked(seekCompositionTimeline).mockImplementationOnce(async () => {
+      for (const handler of handlers)
+        handler(
+          fakeConsoleMessage(
+            "warn",
+            "[hyperframes] video_frame_unread: Missing frame for video at 1 s.",
+          ),
+        );
+    });
+    try {
+      const { written } = await captureFindingFrames({ ...PROJECT, dir }, DEFAULT_CHECK_OPTIONS, [
+        { time: 1, filename: "a.png" },
+        { time: 2, filename: "b.png" },
+      ]);
+      expect(written.map((path) => basename(path))).toEqual(["b.png"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

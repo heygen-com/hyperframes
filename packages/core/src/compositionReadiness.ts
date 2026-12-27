@@ -1,4 +1,4 @@
-import { isIOS } from "./runtime/mediaClock.js";
+import { isIOS, browserReadyState, pageReadyState } from "./runtime/mediaClock.js";
 import { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 import { isRuntimeElementVisibleAt } from "./runtime/timeline.js";
 import type { RuntimeTimelineLike } from "./runtime/types.js";
@@ -44,9 +44,10 @@ const NETWORK_IDLE = 1;
 /** iOS loads a clip only to its metadata until the first play, and a seek asked for before that does not land: once
  * loading stops there, only the timeout would end the wait. */
 function isMediaPending(el: HTMLMediaElement): boolean {
-  const stopped = el.paused && el.readyState >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
+  const stopped =
+    el.paused && browserReadyState(el) >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
   if (stopped && isIOS()) return false;
-  return el.seeking || el.readyState < HAVE_FUTURE_DATA;
+  return el.seeking || pageReadyState(el) < HAVE_FUTURE_DATA;
 }
 
 const MEDIA_SETTLE_EVENTS = ["canplay", "seeked", "error"];
@@ -116,6 +117,24 @@ function shouldIncludeAsset(
   return isActiveAt(FILM_START, element, resolver, timelineRegistry);
 }
 
+/** Studio's preview and the player buffer a clip off the first frame only once it comes due, and let it go again. A
+ * lazy image loads only once shown. No scope can wait on either. */
+function scopeForAsset(doc: Document, scope: CompositionReadinessScope) {
+  const defersMedia = defersMediaIn(doc);
+  return (el: Element): CompositionReadinessScope => {
+    const comesWhenDue =
+      el.localName === "img"
+        ? el.getAttribute("loading")?.toLowerCase() === "lazy"
+        : defersMedia && (el as HTMLMediaElement).preload !== "auto";
+    return comesWhenDue ? FIRST_FRAME_READINESS_SCOPE : scope;
+  };
+}
+
+const pendingMediaIn = (doc: Document): HTMLMediaElement[] =>
+  Array.from(doc.querySelectorAll("video, audio"))
+    .filter(isRealmHtmlMediaElement)
+    .filter(isMediaPending);
+
 /** One DOM pass for every declared-media asset not yet ready. */
 export function scanPendingCompositionAssets(
   doc: Document,
@@ -127,28 +146,13 @@ export function scanPendingCompositionAssets(
     timelineRegistry: runtimeWindow?.__timelines,
     includeAuthoredTimingAttrs: true,
   });
-  // Studio's preview and the player buffer a clip off the first frame only once it comes due, as with a lazy image.
-  const defersMedia = defersMediaIn(doc);
-  const pendingMedia = Array.from(doc.querySelectorAll("video, audio"))
-    .filter(isRealmHtmlMediaElement)
-    .filter((el) =>
-      shouldIncludeAsset(
-        el,
-        defersMedia && el.preload !== "auto" ? FIRST_FRAME_READINESS_SCOPE : scope,
-        resolver,
-        runtimeWindow?.__timelines ?? {},
-      ),
-    )
-    .filter(isMediaPending);
-  // A lazy image off the first frame loads only once shown, so no scope can wait on it.
+  const scopeOf = scopeForAsset(doc, scope);
+  const pendingMedia = pendingMediaIn(doc).filter((el) =>
+    shouldIncludeAsset(el, scopeOf(el), resolver, runtimeWindow?.__timelines ?? {}),
+  );
   const pendingImages = Array.from(doc.querySelectorAll("img"))
     .filter((img) =>
-      shouldIncludeAsset(
-        img,
-        img.getAttribute("loading")?.toLowerCase() === "lazy" ? FIRST_FRAME_READINESS_SCOPE : scope,
-        resolver,
-        runtimeWindow?.__timelines ?? {},
-      ),
+      shouldIncludeAsset(img, scopeOf(img), resolver, runtimeWindow?.__timelines ?? {}),
     )
     .filter((img) => !img.complete);
   const fontsLoading = doc.fonts?.status === "loading";
@@ -172,16 +176,26 @@ function pictureLoads(doc: Document): (picture: Element) => boolean {
   };
 }
 
+/** Whether the page has been closed or replaced since: its document has lost the window it had. */
+function watchesPage(doc: Document): () => boolean {
+  const view = doc.defaultView;
+  return () => doc.defaultView !== view;
+}
+
 /** Resolves once, `after` the other waits, the film stands still where Play shows nothing that still loads. */
 function standsWithout(
   doc: Document,
-  waitingFor: ReadonlySet<Element>,
+  { waitingFor, loaded }: { waitingFor: ReadonlySet<Element>; loaded: Promise<unknown> },
   signal: AbortSignal,
-  { playsFrom, after }: MediaReadinessOptions,
+  { scope = "all", playsFrom, after }: MediaReadinessOptions,
 ): Promise<void> {
   const player = () => (doc.defaultView as ReadinessWindow | null)?.__player;
   const filmLength = () => player()?.getDuration?.() || Number.POSITIVE_INFINITY;
+  const now = () => player()?.getTime?.() ?? 0;
   const startOf = playsFrom ?? ((time: number) => (time < filmLength() ? time : 0));
+  // Before a Play that starts the film over, nobody loads the clips there that the player let go of.
+  const isLetGo = (el: Element) =>
+    scope === "all" && now() >= filmLength() && isRealmHtmlMediaElement(el);
   const loadsAt = (currentTime: number) => {
     if (doc.fonts?.status === "loading") return true;
     const moment = { currentTime, compositionDuration: filmLength() };
@@ -191,20 +205,34 @@ function standsWithout(
       timelineRegistry,
       includeAuthoredTimingAttrs: true,
     });
-    const shown = (el: Element) => isActiveAt(moment, el, resolver, timelineRegistry);
-    if ([...waitingFor].some(shown)) return true;
+    const shown = (el: Element) =>
+      !isLetGo(el) && isActiveAt(moment, el, resolver, timelineRegistry);
+    const isWantedAnyway = (el: Element) => scopeOf(el) === "all";
+    if ([...waitingFor].some((el) => isWantedAnyway(el) || shown(el))) return true;
+    const isNew = (el: HTMLMediaElement) => !awaited.has(el) && !el.error;
+    if (scope === "all" && pendingMediaIn(doc).some((el) => isNew(el) && shown(el))) return true;
     const pictures = [...doc.querySelectorAll("img, svg image")].filter((el) => !awaited.has(el));
     return pictures.some((el) => shown(el) && loads(el));
   };
+  const scopeOf = scopeForAsset(doc, scope);
   const loads = pictureLoads(doc);
   const awaited = new Set(waitingFor);
   let last = false;
   void Promise.resolve(after).then(() => (last = true));
+  const mayEndAt = (time: number, before: number) =>
+    scope === "all" ? time === before || waitingFor.size === 0 : time === before && time > 0;
+  const startsAt = () => startOf(now());
+  const isGone = watchesPage(doc);
+  const hasEnded = () => signal.aborted || isGone();
   return new Promise((resolve) => {
+    void loaded.then(async () => {
+      if (scope === "all") await after;
+      if (scope !== "all" || hasEnded() || !loadsAt(startsAt())) resolve();
+    });
     const poll = (before: number) => {
-      const time = startOf(player()?.getTime?.() ?? 0);
-      const stands = last && time > 0 && time === before;
-      if (signal.aborted || (stands && !loadsAt(time))) resolve();
+      if (hasEnded()) return resolve();
+      const time = startsAt();
+      if (last && mayEndAt(time, before) && !loadsAt(time)) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS, time);
     };
     poll(0);
@@ -245,14 +273,12 @@ function collectPendingCompositionAssets(
   const fontsReady = fontsLoading && doc.fonts ? doc.fonts.ready.then(() => {}) : Promise.resolve();
   const waits = [...mediaReady, ...imagesReady];
   const loaded = Promise.all(waits);
-  if (opts.scope !== FIRST_FRAME_READINESS_SCOPE)
-    return Promise.all([loaded, fontsReady]).then(() => {});
   const waitingFor = new Set<Element>([...pendingMedia, ...pendingImages]);
   for (const [index, el] of [...waitingFor].entries())
     void waits[index]!.then(() => waitingFor.delete(el));
   const after = Promise.all([opts.after, fontsReady]);
-  const left = standsWithout(doc, waitingFor, signal, { ...opts, after });
-  return Promise.all([Promise.race([loaded, left]), fontsReady]).then(() => {});
+  const settled = standsWithout(doc, { waitingFor, loaded }, signal, { ...opts, after });
+  return Promise.all([settled, fontsReady]).then(() => {});
 }
 
 /** Declared-media readiness input: waits on the composition's own video,
@@ -306,8 +332,9 @@ export function computeReadinessInput(doc: Document, signal: AbortSignal): Promi
       return;
     }
     signal.addEventListener("abort", finish, { once: true });
+    const isGone = watchesPage(doc);
     const poll = () => {
-      if (win.__renderReady) {
+      if (isGone() || win.__renderReady) {
         finish();
         return;
       }
@@ -333,7 +360,11 @@ const MAX_PAINT_WAIT_MS = 1_500;
 // Resolves with -1 on abort instead of rejecting: every caller already
 // re-checks `signal.aborted` right after awaiting this, so a sentinel value
 // is enough and keeps the abort path a plain early-return, not a try/catch.
-function nextAnimationFrame(win: Window, signal: AbortSignal): Promise<number> {
+function nextAnimationFrame(
+  win: Window,
+  signal: AbortSignal,
+  isGone: () => boolean,
+): Promise<number> {
   return new Promise((resolve) => {
     if (signal.aborted) {
       resolve(-1);
@@ -341,7 +372,8 @@ function nextAnimationFrame(win: Window, signal: AbortSignal): Promise<number> {
     }
     let id = 0;
     const onAbort = () => {
-      win.cancelAnimationFrame?.(id);
+      // After a reload `win` is the next page, where the same id is a frame of its own.
+      if (!isGone()) win.cancelAnimationFrame?.(id);
       resolve(-1);
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -364,15 +396,16 @@ export function paintAndIdleReadinessInput(
 ): Promise<void> | null {
   const win = doc.defaultView;
   if (!win) return null;
+  const isGone = watchesPage(doc);
   return (async () => {
-    const firstTs = await nextAnimationFrame(win, signal);
+    const firstTs = await nextAnimationFrame(win, signal, isGone);
     if (signal.aborted) return;
-    let lastTs = await nextAnimationFrame(win, signal);
+    let lastTs = await nextAnimationFrame(win, signal, isGone);
     let shortestGap = lastTs - firstTs;
     let quietStreak = 0;
     while (!signal.aborted && quietStreak < IDLE_FRAMES_REQUIRED) {
       if (lastTs - firstTs >= MAX_PAINT_WAIT_MS) return;
-      const ts = await nextAnimationFrame(win, signal);
+      const ts = await nextAnimationFrame(win, signal, isGone);
       if (signal.aborted) return;
       const gap = ts - lastTs;
       shortestGap = Math.min(shortestGap, gap);
@@ -417,14 +450,26 @@ export function settleCompositionReadiness(
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let timeoutId: ReturnType<typeof setTimeout>;
   const timeout = new Promise<"timed-out">((resolve) => {
-    timeoutId = setTimeout(() => resolve("timed-out"), timeoutMs);
+    timeoutId = setTimeout(() => {
+      clearInterval(goneId);
+      resolve("timed-out");
+    }, timeoutMs);
   });
+  const isGone = watchesPage(doc);
+  const goneId = setInterval(() => {
+    if (!isGone()) return;
+    clearInterval(goneId);
+    controller.abort();
+  }, RENDER_READY_POLL_MS);
   // A timeout win leaves the losing inputs' promises pending forever unless
   // told to stop: this abort is what lets computeReadinessInput clear its
   // poll timer and paintAndIdleReadinessInput cancel its rAF chain instead
   // of running for the life of the page.
-  Promise.race([Promise.all(pending).then(() => "done" as const), timeout]).then((result) => {
+  // A closed page never reads as ready: its caller hears of it at the timeout, as of any page that never got there.
+  const done = Promise.all(pending).then(() => (isGone() ? timeout : ("done" as const)));
+  Promise.race([done, timeout]).then((result) => {
     clearTimeout(timeoutId);
+    clearInterval(goneId);
     controller.abort();
     onSettled({ timedOut: result === "timed-out" });
   });

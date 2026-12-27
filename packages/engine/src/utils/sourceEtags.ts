@@ -1,7 +1,9 @@
 // fallow-ignore-file unused-class-member
 import { AsyncLocalStorage } from "node:async_hooks";
+import { withOwnerPaths } from "../services/ownerFiles.js";
 import { ReadRetryBudget } from "./droppedSourceRead.js";
-import { SourceFileChangedError } from "./sourceFileChanged.js";
+import { SourceFileChangedError, SourceFilesError } from "./sourceFileChanged.js";
+import { shownFile } from "./withoutFileNames.js";
 
 /** A linked source and the strong ETag every read of it must match. */
 export interface SourceEtag {
@@ -12,23 +14,23 @@ export interface SourceEtag {
 }
 
 /** The server no longer has a linked source. */
-export class SourceFileMissingError extends Error {
+export class SourceFileMissingError extends SourceFilesError {
   readonly code = "SOURCE_FILE_MISSING";
   readonly retryable = false;
 
-  constructor(readonly projectPaths: readonly string[]) {
-    super(`source file is no longer at its URL: ${projectPaths.join(", ")}`);
+  constructor(projectPaths: readonly string[]) {
+    super("source file is no longer at its URL", projectPaths);
     this.name = "SourceFileMissingError";
   }
 }
 
 /** The server refused a linked source's URL. An expired signature looks like this: only a new URL can cure it. */
-export class SourceUrlRefusedError extends Error {
+export class SourceUrlRefusedError extends SourceFilesError {
   readonly code = "SOURCE_URL_REFUSED";
   readonly retryable = false;
 
-  constructor(readonly projectPaths: readonly string[]) {
-    super(`the URL of a source file was refused (HTTP 403): ${projectPaths.join(", ")}`);
+  constructor(projectPaths: readonly string[]) {
+    super("the URL of a source file was refused (HTTP 403)", projectPaths);
     this.name = "SourceUrlRefusedError";
   }
 }
@@ -37,8 +39,9 @@ export class InvalidSourceEtagError extends Error {
   readonly code = "INVALID_SOURCE_ETAG";
   readonly retryable = false;
   constructor(path: string, why: string) {
-    super(`invalid etag for ${path}: ${why}`);
+    super(`invalid etag for ${shownFile(path)}: ${why}`);
     this.name = "InvalidSourceEtagError";
+    withOwnerPaths(this, [path]);
   }
 }
 

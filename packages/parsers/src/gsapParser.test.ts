@@ -28,6 +28,7 @@ import {
   shiftPositionsInScript,
   scalePositionsInScript,
 } from "./gsapParser.js";
+import { serializeTimelineScript } from "./gsapSerialize.js";
 import type { GsapAnimation } from "./gsapParser.js";
 import { syncPositionHoldsBeforeKeyframes as syncPositionHoldsBeforeKeyframesAcorn } from "./gsapWriterAcorn.js";
 import { classifyPropertyGroup, classifyTweenPropertyGroup } from "./gsapConstants.js";
@@ -885,6 +886,21 @@ describe("keyframesToGsapAnimations", () => {
 });
 
 describe("serializeGsapAnimations", () => {
+  it.each([undefined, { includeMediaSync: true, mediaElementLeadSeconds: 0.05 }])(
+    "writes the same script through serializeTimelineScript (media sync: %o)",
+    (options) => {
+      const { animations } = parseGsapScript(`
+        const tl = gsap.timeline({ paused: true });
+        tl.set("#a", { opacity: 0 }, 0);
+        tl.fromTo("#b", { x: 0 }, { x: 10, duration: 1, stagger: 0.1 }, 0.5);
+      `);
+      expect(animations).toHaveLength(2);
+      expect(serializeTimelineScript(animations, options)).toBe(
+        serializeGsapAnimations(animations, "tl", options),
+      );
+    },
+  );
+
   it("serializes animations into a GSAP timeline script", () => {
     const animations: GsapAnimation[] = [
       {
@@ -971,6 +987,35 @@ describe("serializeGsapAnimations", () => {
     const result = serializeGsapAnimations(animations, "myTimeline");
     expect(result).toContain("const myTimeline = gsap.timeline({ paused: true });");
     expect(result).toContain('myTimeline.set("#el1"');
+  });
+
+  it("stops media at data-duration when data-end is absent", () => {
+    const result = serializeTimelineScript([], { includeMediaSync: true });
+    let pauses = 0;
+    const media = {
+      dataset: { start: "1", duration: "1" },
+      currentTime: 0,
+      paused: false,
+      pause: () => {
+        pauses += 1;
+      },
+    };
+    let onUpdate: (() => void) | undefined;
+    const timeline = {
+      eventCallback: (_name: string, callback: () => void) => {
+        onUpdate = callback;
+      },
+      time: () => 2,
+      paused: () => false,
+    };
+
+    new Function("gsap", "document", result)(
+      { timeline: () => timeline },
+      { querySelectorAll: () => [media] },
+    );
+    onUpdate?.();
+
+    expect(pauses).toBe(1);
   });
 });
 

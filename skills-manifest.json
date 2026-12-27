@@ -11,11 +11,11 @@
       "files": 4
     },
     "hyperframes": {
-      "hash": "6d7fe89a8c41be73",
+      "hash": "016ebfc80c989efb",
       "files": 87
     },
     "hyperframes-cli": {
-      "hash": "aae002c290561d6b",
+      "hash": "8d62d152e298fea0",
       "files": 14
     },
     "hyperframes-registry": {
@@ -23,7 +23,7 @@
       "files": 13
     },
     "media-use": {
-      "hash": "9d155677f74c452d",
+      "hash": "e299e99c43b2857f",
       "files": 141
     },
     "remotion-to-hyperframes": {

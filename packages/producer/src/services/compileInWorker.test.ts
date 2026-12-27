@@ -4,18 +4,42 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import { build, type BuildOptions } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WORKERS } from "../../buildEntries.mjs";
 import { AssetMediaTypeMismatchError } from "./assetMediaType.js";
 import { compileForRenderInWorker, drainIdleCompileWorkers } from "./compileInWorker.js";
 import { scratchOutputOf } from "./compileScratch.js";
 import { compileForRender } from "./htmlCompiler.js";
-import { extractSafeRenderErrorMetadata } from "../server.js";
+import { extractSafeRenderErrorMetadata, ownerFilesField } from "../server.js";
 
 const FAKE = resolve(import.meta.dirname, "__fixtures__/compileWorkerFake.mjs");
 const REAL = resolve(import.meta.dirname, "__fixtures__/compileWorkerTs.mjs");
+
+/** As build.mjs builds a worker, but with this repo's own packages inside: here they are sources, not the built files they are when installed. */
+const WORKER_BUILD: BuildOptions = {
+  absWorkingDir: resolve(import.meta.dirname, "../.."),
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  logLevel: "error",
+  plugins: [
+    {
+      name: "leave-out-dependencies",
+      setup: ({ onResolve, resolve: find }) =>
+        onResolve({ filter: /^[^./]/ }, async ({ path, pluginData, ...from }) => {
+          const ours = from.kind === "entry-point" || path.startsWith("@hyperframes/");
+          if (ours || pluginData === "found") return null;
+          const found = await find(path, { ...from, pluginData: "found" });
+          return { path: found.path, external: true };
+        }),
+    },
+  ],
+};
 
 const cleanups: Array<() => void> = [];
 afterEach(async () => {
@@ -197,6 +221,33 @@ describe("compileForRenderInWorker", () => {
       retryable: false,
       errorMetadata: { mismatchedMediaTypes: [{ expected: "video", detected: "image" }] },
     });
+  }, 60_000);
+
+  // The package ships the worker as a bundle of its own, so its errors are not the parent's classes and cross as plain data.
+  it("brings the owner's file back from the worker as the package builds it, with file names turned off", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-worker-"));
+    cleanups.push(
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => vi.unstubAllEnvs(),
+    );
+    const worker = WORKERS.find(({ outfile }) => basename(outfile) === "compileWorker.js")!;
+    const entry = join(dir, "compileWorker.mjs");
+    await build({ ...WORKER_BUILD, entryPoints: [worker.entry], outfile: entry });
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><div data-composition-src="scenes/hero shot.html"></div></main></body></html>`,
+    );
+    vi.stubEnv("PRODUCER_FILE_NAMES_IN_ERRORS", "false");
+    const error = await compileForRenderInWorker(
+      dir,
+      join(dir, "index.html"),
+      dir,
+      {},
+      { entry },
+    ).catch((e: unknown) => e);
+    expect(String(error)).toContain("- ….html: the file does not exist");
+    expect(JSON.stringify(Object.entries(error as Error))).not.toContain("hero");
+    expect(ownerFilesField(error)).toEqual({ ownerFiles: ["scenes/hero shot.html"] });
   }, 60_000);
 
   it("compiles a project on the real worker exactly as in-process", async () => {

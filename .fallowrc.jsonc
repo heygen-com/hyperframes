@@ -36,6 +36,8 @@
     "packages/cli/scripts/generate-font-data.ts",
     // Run by CI before the CLI tests (.github/actions/opencv-test-cache).
     "packages/cli/scripts/prepare-test-opencv.mjs",
+    // Run by each edit accuracy shard (.github/actions/prepare-chrome).
+    "packages/cli/scripts/require-cached-browser.mjs",
     // auto's offline steps as one file, run without the CLI, and the script that bundles it.
     "packages/cli/src/autoSteps.ts",
     "packages/cli/scripts/build-auto-steps.mjs",

@@ -84,9 +84,18 @@ function dispatchGroupKey(event: KeyboardEvent, cb: HotkeyCallbacks): boolean {
   return true;
 }
 
+function messageTextSelected(): boolean {
+  const selection = document.getSelection();
+  return (
+    selection?.isCollapsed === false &&
+    selection.anchorNode?.parentElement?.closest("[role=alert]") != null
+  );
+}
+
 function dispatchClipboardKey(event: KeyboardEvent, cb: HotkeyCallbacks): boolean {
   if (isEditableTarget(event.target)) return false;
   const copy = matchesKey(event, "copy");
+  if (copy && messageTextSelected()) return true;
   const paste = matchesKey(event, "paste");
   const cut = matchesKey(event, "cut");
   const duplicate = matchesKey(event, "duplicate");

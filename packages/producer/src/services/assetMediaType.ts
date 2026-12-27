@@ -16,6 +16,8 @@ import {
   type ImageElement,
   type MediaProbeProfile,
   type VideoElement,
+  shownFile,
+  withOwnerPaths,
 } from "@hyperframes/engine";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 import { isPathInside, leftOutOfRender, outsideAssetRefusal } from "../utils/paths.js";
@@ -151,7 +153,9 @@ export function dropMediaOutsideProject(input: {
     if (!src || isHttpUrl(src)) return true;
     const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
     if (isPrivateUnderAssetRoots(path, roots, input.allowOutsideProjectAssets)) {
-      log.warn(`[Render] Media "${id}" source is missing: it is a private project file`, { src });
+      log.warn(`[Render] Media "${id}" source is missing: it is a private project file`, {
+        src: shownFile(src),
+      });
       return false;
     }
     if (isInsideAssetRoots(path, roots)) return true;
@@ -160,7 +164,9 @@ export function dropMediaOutsideProject(input: {
       if (refusal) log.warn(`[Render] ${leftOutOfRender(`Media "${id}"`, src, refusal)}`);
       return refusal === null;
     }
-    log.warn(`[Render] Media "${id}" source is missing: it is outside the project folder`, { src });
+    log.warn(`[Render] Media "${id}" source is missing: it is outside the project folder`, {
+      src: shownFile(src),
+    });
     return false;
   };
   composition.videos = composition.videos.filter(staysInside);
@@ -256,6 +262,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
     if (path !== null) files.push({ path, expected, detected });
   };
   const notMediaFingerprints: string[] = [];
+  const notMediaFiles: string[] = [];
   const profiles = new Map<string, MediaProbeProfile>();
   const entries = [...byPath];
   await Promise.all(
@@ -265,6 +272,8 @@ export async function preflightCompositionAssetMediaTypes(input: {
         const refused = url ? [] : await notMediaReferences(resolvedPath, pathReferences);
         if (refused.length > 0) {
           notMediaFingerprints.push(...refused.map((ref) => fingerprintElementId(ref.id)));
+          const path = projectPathOf(resolvedPath, [input.compiledDir, input.projectDir]);
+          if (path !== null) notMediaFiles.push(path);
           return;
         }
 
@@ -284,7 +293,8 @@ export async function preflightCompositionAssetMediaTypes(input: {
 
   // Thrown ahead of the mismatch aggregate: "this file is an HTML page" is the
   // actionable diagnosis, while the type mismatch it also produces is a symptom.
-  if (notMediaFingerprints.length > 0) throw new NotMediaPayloadError(notMediaFingerprints);
+  if (notMediaFingerprints.length > 0)
+    throw withOwnerPaths(new NotMediaPayloadError(notMediaFingerprints), notMediaFiles);
   if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches, files);
   const { composition, projectDir, compiledDir } = input;
   const keepUnless =

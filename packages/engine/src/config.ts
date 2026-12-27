@@ -6,7 +6,7 @@
  * fallbacks for backward compatibility during migration.
  */
 
-import { tmpdir } from "node:os";
+import { renderWorkRoot } from "@hyperframes/core/cache-dir";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 import {
@@ -270,9 +270,9 @@ export interface EngineConfig {
 
   // ── Runtime ──────────────────────────────────────────────────────────
   /**
-   * Whether errors and log lines about the open page name the files behind them. When false they count them or cut their
-   * addresses; `ownerFilesOf(error)` has their paths either way. Not covered: names or relative paths the page prints without
-   * an address, errors and lines from before the page opens, audio mix errors, and the engine's own exported file server.
+   * Whether errors and log lines name files. When false they count them or keep the extension; `ownerFilesOf(error)` has the paths
+   * either way. Before the page opens, only the env setting counts. Not covered: names the page prints without an address, files
+   * over the size limit, audio mix and video extraction errors, and the engine's exported file server.
    *
    * Env fallback: `PRODUCER_FILE_NAMES_IN_ERRORS`, always this machine's own. Default: true.
    */
@@ -287,7 +287,7 @@ export interface EngineConfig {
    * Directory where the content-addressed extraction cache persists frame
    * bundles keyed on (path, mtime, size, mediaStart, duration, fps, format).
    * Defaults on under the OS temp directory:
-   * `<tmpdir>/hyperframes-extract-cache-<uid>`.
+   * `hyperframes-extract-cache-<uid>` in the render work root.
    *
    * New entries publish atomically: frames are extracted into a unique
    * partial directory, the `.hf-complete` sentinel is written there, and the
@@ -802,7 +802,7 @@ export function validateEngineConfigSnapshot(value: unknown): asserts value is E
   parseEngineConfigSnapshot(value);
 }
 
-function fileNamesInErrorsFromEnv(): boolean {
+export function fileNamesInErrorsFromEnv(): boolean {
   const raw = process.env.PRODUCER_FILE_NAMES_IN_ERRORS?.trim().toLowerCase();
   return !(raw === "false" || raw === "off" || raw === "0");
 }
@@ -957,8 +957,8 @@ export const EXTRACT_CACHE_DIR_DISABLED_ALIASES: readonly string[] = ["off", "no
  * `HYPERFRAMES_EXTRACT_CACHE_DIR`. Exported so downstream tests can reproduce
  * the exact path without duplicating the uid-suffix idiom.
  */
-export function defaultExtractCacheDir(): string {
-  return join(tmpdir(), `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
+export function defaultExtractCacheDir(root: string = renderWorkRoot()): string {
+  return join(root, `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`);
 }
 
 /**

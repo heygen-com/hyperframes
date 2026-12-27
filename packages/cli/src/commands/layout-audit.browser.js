@@ -1218,10 +1218,20 @@
   // Two solid text blocks whose boxes overlap by more than a fifth of the
   // smaller block read as a collision — unreadable, and invisible to the
   // overflow checks, which only compare an element against its container.
+  function isCopyStackedOnSameText(a, b) {
+    if (textContentFor(a.element) !== textContentFor(b.element)) return false;
+    const larger = Math.max(rectsArea(a.rects), rectsArea(b.rects));
+    return fragmentIntersectionArea(a.rects, b.rects) >= larger * 0.8;
+  }
+
   function overlapIssue(a, b, time) {
-    if (isNested(a.element, b.element)) return null;
-    if (isManagedFlowOverlap(a.element, b.element)) return null;
+    // Cheapest test first: this runs for every pair of on-screen text blocks, while
+    // `isNested` walks `contains` and `isManagedFlowOverlap` reads computed styles.
+    // The rects are already measured, so a pair that cannot collide skips the rest.
     if (!overlapsByAFifth(a.rects, b.rects)) return null;
+    if (isNested(a.element, b.element)) return null;
+    if (isCopyStackedOnSameText(a, b)) return null;
+    if (isManagedFlowOverlap(a.element, b.element)) return null;
     if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
     return {
       // Warning at the per-sample level: a single-sample overlap is usually an
@@ -1350,13 +1360,15 @@
     return coverAt !== -1 && (textAt === -1 || coverAt < textAt);
   }
 
-  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a frame-sized
-  // cover counts: a label's own pill over a headline is a collision.
+  // Stricter than isOpaqueOccluder, which takes 0.6 alpha and unread media as opaque. Only a cover as wide
+  // or as tall as the frame, such as one half of a split screen, or one that holds the whole text counts: a
+  // label's own pill over part of a headline is a collision.
   function isSolidScene(element, covered, frame) {
     // An SVG shape paints its fill, never its CSS background.
     if (element.ownerSVGElement) return false;
     const box = element.getBoundingClientRect();
-    if (box.width < frame.width - 2 || box.height < frame.height - 2) return false;
+    const spansFrame = box.width >= frame.width - 2 || box.height >= frame.height - 2;
+    if (!spansFrame && !holdsWholeText(box, covered)) return false;
     if (opacityChain(element) < 0.999 || !hasSolidBackground(getComputedStyle(element)))
       return false;
     if (!paintsItsWholeRect(element)) return false;
@@ -1368,6 +1380,13 @@
       if (!isUnset(clipPath) && !/^(inset|circle|ellipse)\(/.test(clipPath)) return false;
     }
     return true;
+  }
+
+  function holdsWholeText(box, element) {
+    return visibleTextClientRects(element, true).every(
+      ({ left, top, right, bottom }) =>
+        left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom,
+    );
   }
 
   // Whether the background fills the bounding rect: not on a hidden box, at a rounded corner, or once turned.
@@ -2286,11 +2305,18 @@
     return Number.isFinite(number) && number >= 0 ? number : null;
   }
 
+  // The runtime moves a sub-composition's data-duration to data-hf-authored-duration (runtime/init.ts).
+  function authoredDuration(element) {
+    return Number(
+      element.getAttribute("data-duration") ?? element.getAttribute("data-hf-authored-duration"),
+    );
+  }
+
   function clipLifetime(element) {
     const own = element.closest("[data-start]");
     if (!own) return null;
     const start = Number(own.getAttribute("data-start"));
-    const duration = Number(own.getAttribute("data-duration"));
+    const duration = authoredDuration(own);
     if (!Number.isFinite(start) || !(duration > 0)) return null;
     const hosts = [];
     for (let host = own.parentElement; host; host = host.parentElement) {
@@ -2308,7 +2334,7 @@
         0;
       if (inPoint > 0) {
         const hostEnd = Number(host.getAttribute("data-end"));
-        const hostDuration = Number(host.getAttribute("data-duration")) || hostEnd - hostStart;
+        const hostDuration = authoredDuration(host) || hostEnd - hostStart;
         cutStart = Math.max(cutStart, offset + hostStart);
         if (hostDuration > 0) cutEnd = Math.min(cutEnd, offset + hostStart + hostDuration);
       }

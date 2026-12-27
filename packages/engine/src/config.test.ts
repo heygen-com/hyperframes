@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   resolveConfig,
@@ -249,6 +250,24 @@ describe("resolveConfig", () => {
       expect(config.extractCacheDir).toBe(
         join(tmpdir(), `hyperframes-extract-cache-${process.getuid?.() ?? "u"}`),
       );
+    });
+
+    it("moves the cache beside Windows' own temp folder", () => {
+      unsetEnv("HYPERFRAMES_EXTRACT_CACHE_DIR");
+      const local = mkdtempSync(join(tmpdir(), "hf-local-app-data-"));
+      const temp = join(local, "Temp");
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      try {
+        mkdirSync(temp);
+        setEnv("LOCALAPPDATA", local);
+        setEnv("TMPDIR", temp);
+        setEnv("TEMP", temp);
+        const cache = resolveConfig().extractCacheDir!;
+        expect(dirname(cache)).toBe(join(local, "hyperframes", "work"));
+      } finally {
+        platform.mockRestore();
+        rmSync(local, { recursive: true, force: true });
+      }
     });
 
     it("disables the extract cache when env is an opt-out token", () => {

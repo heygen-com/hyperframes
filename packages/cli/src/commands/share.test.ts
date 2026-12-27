@@ -511,3 +511,28 @@ it("requires interactive confirmation of the project and workspace before reconn
   expect(mocks.reconnect.mock.calls).toEqual([["offer"], ["reviewed-difference"]]);
   expect(mocks.run).not.toHaveBeenCalled();
 });
+
+it("prints CJK compatibility characters in reconnect titles without NFKC unicode escapes", async () => {
+  const choice = {
+    token: "offer",
+    id: "project-cjk",
+    title: "ㅋㅋ 브이로그 ① ﾃｽﾄ",
+    workspace: { id: "team-cjk", name: "新年快乐！" },
+  };
+  mocks.list.mockResolvedValue([choice]);
+  mocks.select.mockResolvedValue("offer");
+  mocks.confirm.mockResolvedValue(false);
+  mocks.unattended = false;
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await runCommand(command, { rawArgs: ["--reconnect", "--space", "team-cjk"] });
+
+  const selectArg = mocks.select.mock.calls.at(-1)?.[0];
+  expect(selectArg.message).toContain('"新年快乐！"');
+  expect(selectArg.options[0].label).toContain('"ㅋㅋ 브이로그 ① ﾃｽﾄ"');
+  const confirmMsg = mocks.confirm.mock.calls.at(-1)?.[0].message;
+  expect(confirmMsg).toContain('"ㅋㅋ 브이로그 ① ﾃｽﾄ"');
+  expect(confirmMsg).toContain('"新年快乐！"');
+  expect(confirmMsg).not.toContain("\\u");
+});
