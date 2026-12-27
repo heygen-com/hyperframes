@@ -211,6 +211,7 @@ export function renderOptionsFromPlan(
     refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     variables,
     strictVariables: plan.strictVariables,
+    strictMedia: plan.strictMedia,
     entryFile: plan.entryFile,
     outputResolution: plan.outputResolution,
     outputResolutionAspectAgnostic: plan.outputResolutionAspectAgnostic,
@@ -455,6 +456,7 @@ export function batchRowRenderOptions(
     bestEffort: plan.bestEffort,
     includeOutsideScripts: plan.includeOutsideScripts,
     strictVariables: plan.strictVariables,
+    strictMedia: plan.strictMedia,
     refuseOutsideFiles: plan.refuseOutsideFiles ? true : undefined,
     exitAfterComplete: false,
     throwOnError: true,
@@ -465,7 +467,22 @@ export function batchRowRenderOptions(
 }
 
 function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
-  return outsideAssetsAllowedOrWarn(plan.project.dir, plan.entryFile, plan.includeOutsideScripts);
+  const leftOutMedia: string[] = [];
+  const allowed = outsideAssetsAllowedOrWarn(
+    plan.project.dir,
+    plan.entryFile,
+    plan.includeOutsideScripts,
+    (line) => leftOutMedia.push(line),
+  );
+  if (plan.strictMedia && leftOutMedia.length > 0) {
+    errorBox(
+      "Render left out referenced media",
+      leftOutMedia.join("\n"),
+      "Run with --include-outside-files to bring those files into the render, or move them into the project.",
+    );
+    failCommand(1, undefined, "left_out_media");
+  }
+  return allowed;
 }
 
 async function executeBatchRender(

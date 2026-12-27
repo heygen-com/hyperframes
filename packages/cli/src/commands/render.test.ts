@@ -2914,3 +2914,100 @@ describe("renderedDurationSeconds", () => {
     ).toBe(4);
   });
 });
+
+describe("render --strict-media", () => {
+  const setupOutsideClip = () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-strict-media-"));
+    const projectDir = join(root, "project");
+    mkdirSync(projectDir);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "clip.mp4"), "clip");
+    writeFileSync(
+      join(projectDir, "index.html"),
+      '<!doctype html><html><body><video src="../outside/clip.mp4"></video></body></html>',
+      "utf8",
+    );
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(root, "config"));
+    return { root, projectDir };
+  };
+
+  const invoke = async (args: Record<string, unknown>) => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const ran = renderModule.default.run?.({ args } as never);
+      const thrown = await Promise.resolve(ran).catch((reason: unknown) => reason);
+      return {
+        thrown,
+        err: errSpy.mock.calls.join("\n"),
+        warn: warnSpy.mock.calls.join("\n"),
+      };
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  };
+
+  it("fails a single render on an omitted clip, while the default only warns", async () => {
+    const { root, projectDir } = setupOutsideClip();
+    try {
+      const strict = await invoke({
+        dir: projectDir,
+        output: join(projectDir, "renders", "out.mp4"),
+        "strict-media": true,
+        quiet: true,
+      });
+      expect(strict.thrown).toMatchObject({
+        code: "left_out_media",
+        result: { exitCode: 1 },
+      });
+      expect(strict.err).toContain("../outside/clip.mp4");
+
+      const before = producerState.createdJobs.length;
+      const lenient = await invoke({
+        dir: projectDir,
+        output: join(projectDir, "renders", "out.mp4"),
+        quiet: true,
+      });
+      expect(lenient.thrown).toBeUndefined();
+      expect(lenient.warn).toContain("../outside/clip.mp4");
+      expect(producerState.createdJobs.length).toBeGreaterThan(before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("fails a batch render on an omitted clip, while the default only warns", async () => {
+    const { root, projectDir } = setupOutsideClip();
+    const rowsPath = join(projectDir, "rows.json");
+    writeFileSync(rowsPath, "[{}]", "utf8");
+    try {
+      const strict = await invoke({
+        dir: projectDir,
+        batch: rowsPath,
+        output: join(projectDir, "renders", "{index}.mp4"),
+        "strict-media": true,
+        quiet: true,
+      });
+      expect(strict.thrown).toMatchObject({
+        code: "left_out_media",
+        result: { exitCode: 1 },
+      });
+      expect(strict.err).toContain("../outside/clip.mp4");
+
+      const before = producerState.createdJobs.length;
+      const lenient = await invoke({
+        dir: projectDir,
+        batch: rowsPath,
+        output: join(projectDir, "renders", "{index}.mp4"),
+        quiet: true,
+      });
+      expect(lenient.thrown).toBeUndefined();
+      expect(lenient.warn).toContain("../outside/clip.mp4");
+      expect(producerState.createdJobs.length).toBeGreaterThan(before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
