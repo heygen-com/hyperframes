@@ -453,8 +453,9 @@ export function parseAutomation(json: string): HfAutomation {
     throw new AudioAutomationError("Automation must be a JSON object.");
   }
   const obj = raw as { version?: unknown; lanes?: unknown };
-  if (obj.version !== HF_AUDIO_AUTOMATION_VERSION) {
-    throw new AudioAutomationError(`Unsupported automation version: ${String(obj.version)}`);
+  const { version = HF_AUDIO_AUTOMATION_VERSION } = obj;
+  if (version !== HF_AUDIO_AUTOMATION_VERSION) {
+    throw new AudioAutomationError(`Unsupported automation version: ${String(version)}`);
   }
   if (!Array.isArray(obj.lanes)) {
     throw new AudioAutomationError("Automation is missing a `lanes` array.");

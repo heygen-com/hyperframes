@@ -4,6 +4,7 @@ import {
   readSvgReferenceAliases,
   type SvgReferenceAlias,
 } from "./svgSelectorAliases";
+import { createHash } from "node:crypto";
 import { readExternalScriptAttributes, type ExternalScriptAttributes } from "./externalScripts";
 import { parseImportMap, type ImportMap } from "./importMaps";
 import {
@@ -72,7 +73,16 @@ const isSwapSafeLibrary = (src: string) =>
   URL.canParse(src) && SWAP_SAFE_LIBRARY_URL.test(new URL(src).href);
 // GSAP's published file copied into a project, known by its license banner: it only defines globals too.
 const GSAP_BANNER_RE = /^\s*\/\*!\s*\*\s*GSAP \d+\.\d+\.\d+\s*\*\s*https:\/\/gsap\.com\b/;
-export const isLibraryCopy = (script: string) => GSAP_BANNER_RE.test(script);
+// The map pages embed these releases. An edit restores normal scene scoping.
+const MAP_LIBRARY_HASHES = new Set([
+  "f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539", // d3 7.9.0
+  "25cd02ae486cc5063e0215a4e4cfb15de83700c87ac48bac4d57dc6aaf3ebb89", // topojson-client 3.1.0
+]);
+const isMapLibrary = (script: string) =>
+  script.startsWith("// https://") &&
+  MAP_LIBRARY_HASHES.has(createHash("sha256").update(script).digest("hex"));
+export const isLibraryCopy = (script: string) =>
+  GSAP_BANNER_RE.test(script) || isMapLibrary(script);
 
 // Waits on the page's fonts, ready or loading named faces: each settles once, leaving nothing behind.
 const STRING_ARG = String.raw`(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')`;
@@ -448,6 +458,7 @@ export function inlineSubCompositions(
   const styles: CompositionStyle[] = [];
   const styleScenes: string[] = [];
   const scripts: string[] = [];
+  const mapLibraries = new Set<string>();
   const externalScriptSrcs: string[] = [];
   const scriptItems: InlineSubCompositionsResult["scriptItems"] = [];
   let usedSharedScopedRuntime = false;
@@ -669,18 +680,30 @@ export function inlineSubCompositions(
     for (const scriptEl of plan.scriptSources) {
       const externalSrc = resolveSubAssetPath(scriptEl.getAttribute("src"));
       const type = (scriptEl.getAttribute("type") || "").trim().toLowerCase();
+      // D3 captures the document on load. Shared maps need the page document.
+      const code = scriptEl.textContent || "";
+      if (!externalSrc && !type && isMapLibrary(code)) {
+        if (!mapLibraries.has(code)) {
+          chargeEmitted?.(src, code.length);
+          mapLibraries.add(code);
+          scripts.push(code);
+          scriptItems.push({ kind: "inline", content: code });
+        }
+        scriptEl.remove();
+        continue;
+      }
       // A swap never re-runs external or module scripts: only a known library that just defines globals is safe.
       refuseSwap(() =>
         type === "importmap" || type === "module"
           ? "it runs a module script or import map"
           : !externalSrc
-            ? sceneScriptSwapRefusal(scriptEl.textContent || "")
+            ? sceneScriptSwapRefusal(code)
             : isSwapSafeLibrary(externalSrc)
               ? null
               : projectScriptRefusal(readProjectScript?.(externalSrc) ?? null),
       );
       if (type === "importmap") {
-        const map = parseImportMap(scriptEl.textContent || "", (url) => {
+        const map = parseImportMap(code, (url) => {
           // The rebase drops a leading "./" and a trailing "/"; an import map address needs both.
           const authored = url.trim();
           const rebased = resolveSubAssetPath(authored);
@@ -698,11 +721,11 @@ export function inlineSubCompositions(
       } else if (type === "module" && !externalSrc) {
         if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const prelude = scriptCompositionId
-          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, src, {
+          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, filePath, {
               sharedRuntime: useSharedScopedRuntime,
             })
           : "";
-        const moduleScript = `${prelude}${AUTHORED_SOURCE_BEGIN}\n${scriptEl.textContent || ""}\n${AUTHORED_SOURCE_END}`;
+        const moduleScript = `${prelude}${AUTHORED_SOURCE_BEGIN}\n${code}\n${AUTHORED_SOURCE_END}`;
         chargeEmitted?.(src, moduleScript.length);
         moduleScripts.push(moduleScript);
       } else if (externalSrc) {
@@ -719,16 +742,16 @@ export function inlineSubCompositions(
         if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const wrappedScript = scriptCompositionId
           ? wrapScopedCompositionScript(
-              scriptEl.textContent || "",
+              code,
               scriptCompositionId,
               scriptErrorLabel,
               runtimeScope || undefined,
               runtimeCompId || scopeCompId || scriptCompositionId,
               authoredRootId,
-              src,
+              filePath,
               { sharedRuntime: useSharedScopedRuntime },
             )
-          : wrapInlineScriptWithErrorBoundary(scriptEl.textContent || "", scriptErrorLabel);
+          : wrapInlineScriptWithErrorBoundary(code, scriptErrorLabel);
         chargeEmitted?.(src, wrappedScript.length);
         scripts.push(wrappedScript);
         scriptItems.push({ kind: "inline", content: wrappedScript, ...(scene ? { scene } : {}) });
@@ -787,7 +810,7 @@ export function inlineSubCompositions(
 
     // Inject content into the host element
     if (innerRoot) {
-      innerRoot.setAttribute("data-composition-file", src);
+      innerRoot.setAttribute("data-composition-file", filePath);
       for (const child of extractedCompositionAssets(innerRoot)) child.remove();
       if (flattenInnerRoot) {
         const prepared = flattenInnerRoot(innerRoot);
@@ -819,7 +842,7 @@ export function inlineSubCompositions(
     for (const el of plan.inertScriptsOutsideRoot)
       hostEl.insertAdjacentHTML("beforeend", el.outerHTML);
 
-    hostEl.setAttribute("data-composition-file", src);
+    hostEl.setAttribute("data-composition-file", filePath);
     hostEl.removeAttribute(COMPOSITION_SRC_ATTR);
 
     const nestedAncestry = [...ancestry, src];

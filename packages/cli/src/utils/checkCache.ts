@@ -86,9 +86,11 @@ export function checkCacheKey(
   options: CheckOptions,
   version: string,
   browser: string | undefined,
+  entryFile?: string,
 ): string | undefined {
   if (browser === undefined) return undefined; // no installed browser: the check would download one
   const hash = createHash("sha256").update(`${version}\0${browser}\0`);
+  if (entryFile) hash.update(entryFile + "\0");
   const { cache: _cache, ...verdictOptions } = options;
   const env = Object.entries(process.env)
     .filter(([name]) => VERDICT_ENV.test(name))

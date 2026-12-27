@@ -697,6 +697,13 @@ describe("inline styles that declare a property more than once", () => {
     expect(styleOf(comp.serialize())).toBe("color: red !important; font-size: 48px");
   });
 
+  it("undoes to an !important value even if browsers reject it", async () => {
+    const comp = await open("display: -moz-box !important; display: block");
+    comp.setStyle("hf-title", { display: "flex" });
+    comp.undo();
+    expect(styleOf(comp.serialize())).toBe("display: -moz-box !important");
+  });
+
   it.each([
     ["COLOR: red !important", "color: green"],
     ["color: red !important /* brand */; color: blue", "color: green"],

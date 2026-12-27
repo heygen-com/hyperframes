@@ -11,6 +11,12 @@ export interface ProjectDir {
   dir: string;
   name: string;
   indexPath: string;
+  fileSelected?: true;
+}
+
+export function selectedEntry(project: ProjectDir): string | undefined {
+  const entry = relative(project.dir, project.indexPath).split(sep).join("/");
+  return project.fileSelected || entry !== "index.html" ? entry : undefined;
 }
 
 export interface ResolveProjectOptions {

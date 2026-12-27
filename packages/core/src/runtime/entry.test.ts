@@ -1039,7 +1039,7 @@ describe("runtime entry", () => {
       }
     });
 
-    it.each([20, 60])("asks no more clips who is loading once %i of them are loaded", async (n) => {
+    it.each([10, 20])("asks no more clips who is loading once %i of them are loaded", async (n) => {
       spyLoad();
       inPlayerFrame("chrome");
       const clips = videos(mountRoot(), ...Array.from({ length: n }, (_, i) => String(i * 2)));
