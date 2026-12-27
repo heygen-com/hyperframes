@@ -141,4 +141,35 @@ describe("recordCaptureWarnings", () => {
       signedVideo,
     ]);
   });
+
+  // fails without the fix: a warning that stops the render put the address in the error.
+  it.each([
+    [undefined, "The effect failed at http://localhost:1/js/scene.js:3"],
+    [false, "The effect failed at http://localhost:1/….js:3"],
+  ])("with file names in errors %s, keeps the message %j", (fileNamesInErrors, kept) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = { warnings: [], config: { fileNamesInErrors } } as unknown as CaptureSession;
+    const message = "The effect failed at http://localhost:1/js/scene.js:3";
+    recordCaptureWarnings(session, [{ code: "vfx_failure", message }]);
+    expect(session.warnings).toMatchObject([{ message: kept }]);
+  });
+
+  // Guards the signing key when file names are off: cutting the path must not replace cutting the key.
+  it("logs neither the file name nor a signing key when file names are off", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = {
+      warnings: [],
+      config: { fileNamesInErrors: false },
+    } as unknown as CaptureSession;
+    const failed = "https://cdn.example.com/a/logo.png refused Signature=SIGVALUE";
+
+    recordCaptureWarnings(session, [
+      { code: "media_load_failed", message: failed, details: { sources: [failed] } },
+    ]);
+
+    const shown = "https://cdn.example.com/….png refused Signature=…";
+    expect(warn.mock.calls).toEqual([
+      [`[FrameCapture:media_load_failed] ${shown}`, { sources: [shown] }],
+    ]);
+  });
 });

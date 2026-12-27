@@ -100,6 +100,13 @@ describe("models install parakeet --json", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it("says on stderr what it is doing, and nothing else on stdout", async () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await install();
+    expect(String(write.mock.calls[0]?.[0])).toContain("Checking the sherpa-onnx runtime");
+    expect(console.log).toHaveBeenCalledTimes(1);
+  });
+
   it("prints one result naming what it installed and where", async () => {
     expect(await install()).toEqual({
       exitCode: 0,

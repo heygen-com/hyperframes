@@ -225,24 +225,24 @@ async function reconnectFolder(service: ShareService, args: ShareArgs) {
   if (!choices.length)
     throw new CliUsageError("This workspace has no cloud projects to reconnect.");
   const selected = await prompts.select({
-    message: `Choose the existing cloud project in ${quotedFilePath(choices[0]!.workspace.name)}`,
+    message: `Choose the existing cloud project in "${terminalText(choices[0]!.workspace.name)}"`,
     options: choices.map((choice) => ({
       value: choice.token,
-      label: `${quotedFilePath(choice.title)} (${shareLine(choice.id)})`,
+      label: `"${terminalText(choice.title)}" (${shareLine(choice.id)})`,
     })),
   });
   const choice = choices.find((item) => item.token === selected);
   if (!choice) throw new CliUsageError("Reconnect cancelled.");
   const approved = await prompts.confirm({
     initialValue: false,
-    message: `Reconnect this folder to ${quotedFilePath(choice.title)} (${shareLine(choice.id)}) in ${quotedFilePath(choice.workspace.name)} (${shareLine(choice.workspace.id)})? Future syncs will publish versions there.`,
+    message: `Reconnect this folder to "${terminalText(choice.title)}" (${shareLine(choice.id)}) in "${terminalText(choice.workspace.name)}" (${shareLine(choice.workspace.id)})? Future syncs will publish versions there.`,
   });
   if (approved !== true) throw new CliUsageError("Reconnect cancelled.");
   const difference = await service.reconnect.confirm(choice.token);
   if (difference) {
     const useLocal = await prompts.confirm({
       initialValue: false,
-      message: `This folder differs from the latest cloud version of ${quotedFilePath(choice.title)} in ${quotedFilePath(choice.workspace.name)}. Reconnect using the local files? The next sync will publish them as the new version and may undo cloud edits.`,
+      message: `This folder differs from the latest cloud version of "${terminalText(choice.title)}" in "${terminalText(choice.workspace.name)}". Reconnect using the local files? The next sync will publish them as the new version and may undo cloud edits.`,
     });
     if (useLocal !== true) throw new CliUsageError("Reconnect cancelled.");
     await service.reconnect.confirm(difference.confirmLocalFiles);

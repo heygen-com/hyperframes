@@ -26,3 +26,27 @@ it("renders no empty frame at a rounded cut in a nested scene", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("ends a scene from its own file on time when the next one starts a rounding later", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-render-scene-end-"));
+  try {
+    const root = (id: string, duration: number, body: string) =>
+      `<div data-composition-id="${id}" data-width="320" data-height="180" data-start="0" data-duration="${duration}">${body}</div>`;
+    const host = (id: string, start: number, duration: number) =>
+      `<div data-composition-id="${id}" data-composition-src="${id}.html" data-start="${start}" data-duration="${duration}"></div>`;
+    const page = join(dir, "index.html");
+    const film = root("main", 6, host("inset", 1, 1.6) + host("caption", 2.61, 1));
+    writeFileSync(page, `<html><body>${film}</body></html>`);
+    writeFileSync(
+      join(dir, "inset.html"),
+      `<template>${root("inset", 1.6, "<p>Hello</p>")}</template>`,
+    );
+    const words = root("caption", 1, "<p>Hi</p>");
+    writeFileSync(join(dir, "caption.html"), `<template>${words}</template>`);
+
+    const { html } = await compileForRender(dir, page, join(dir, "downloads"));
+    expect(html).toMatch(/data-composition-id="inset"[^>]*data-duration="1\.6"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

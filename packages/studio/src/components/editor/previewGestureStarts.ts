@@ -279,10 +279,14 @@ export function createPreviewGestureStarts(
         pollNow();
       });
     };
+    const waitedTooLong = () => {
+      if (performance.now() - since <= PRESS_WAIT_MAX_MS) return false;
+      // A change that never ends would hold every press; one sent since, by a press before this or an undo, still does.
+      giveUpOnPreviewChange(PRESS_WAIT_MAX_MS);
+      return !isPreviewChanging();
+    };
     const channelStep = (): "wait" | "lost" | "run" | "unanswered" => {
-      const overdue = performance.now() - since > PRESS_WAIT_MAX_MS;
-      if (overdue) giveUpOnPreviewChange();
-      if (isPreviewChanging() && !overdue) return "wait";
+      if (!waitedTooLong() && isPreviewChanging()) return "wait";
       askShownFrame();
       if (overChannel === undefined) return "wait";
       if (overChannel === UNANSWERED) return "unanswered";
@@ -292,9 +296,7 @@ export function createPreviewGestureStarts(
       if (press.after && !press.after.ended) return "wait";
       if (channel) return channelStep();
       const found = countFrame();
-      // A change that never ends (a save with no reply) would hold every press: run on the page shown.
-      const overdue = performance.now() - since > PRESS_WAIT_MAX_MS;
-      if (overdue) giveUpOnPreviewChange();
+      const overdue = waitedTooLong();
       // The waiting outline stays drawn while replay measures the live element separately.
       if (found === 0 || settledFrames > MAX_SETTLED_WAIT_FRAMES) return "lost";
       return overdue || shownFrames >= 2 ? "run" : "wait";

@@ -47,6 +47,7 @@ import {
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
   type VideoElement,
+  shownFile,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "../htmlCompiler.js";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
@@ -181,7 +182,9 @@ export function writeCompiledArtifacts(
   for (const [srcPath, html] of compiled.subCompositions) {
     const outPath = join(compileDir, srcPath);
     if (!isPathInside(outPath, compileDir)) {
-      console.warn(`[Render] Skipping sub-composition with unsafe path: ${terminalText(srcPath)}`);
+      console.warn(
+        `[Render] Skipping sub-composition with unsafe path: ${terminalText(shownFile(srcPath))}`,
+      );
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
@@ -198,7 +201,7 @@ export function writeCompiledArtifacts(
     const outPath = resolve(join(compileDir, relativePath));
     if (!isPathInside(outPath, compileDir)) {
       console.warn(
-        `[Render] Skipping external asset with unsafe path: ${terminalText(relativePath)}`,
+        `[Render] Skipping external asset with unsafe path: ${terminalText(shownFile(relativePath))}`,
       );
       continue;
     }
@@ -354,8 +357,9 @@ export function reportFrameProgress(
 
 const lastFilmWalkReportAt = new WeakMap<RenderJob, number>();
 const FILM_WALKS = {
-  volume: { stage: "Reading volume changes", from: 5, to: 8 },
-  videos: { stage: "Finding videos on screen", from: 8, to: 10 },
+  volume: { stage: "Reading volume changes", from: 5, to: 7 },
+  videos: { stage: "Finding videos on screen", from: 7, to: 9 },
+  boxes: { stage: "Measuring videos", from: 9, to: 10 },
 } as const;
 
 /** How far the page has been taken through the film to look for one thing, 5% to 10%. */
@@ -423,6 +427,33 @@ export function reportStageFramesProgress(
     copied === total,
     { code: "extract_video" },
     "preprocessing",
+  );
+}
+
+const lastMoveReportAt = new WeakMap<RenderJob, number>();
+
+export function frameMoveCallbacks(job: RenderJob, onProgress: ProgressCallback | undefined) {
+  return {
+    onFrameMoveActivity: () => noteCaptureActivity(job),
+    onFramesMoved: (done: number, total: number) => reportFramesMoved(job, done, total, onProgress),
+  };
+}
+
+/** After capture: the workers' frames brought into one folder. */
+export function reportFramesMoved(
+  job: RenderJob,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  reportThrottled(
+    lastMoveReportAt,
+    job,
+    `Collecting frame ${done}/${total}`,
+    70,
+    onProgress,
+    done === total,
+    { code: "capture", done: total, total },
   );
 }
 
@@ -509,7 +540,7 @@ export function forgetWorkerPhases(job: object): void {
 
 const captureActivityByJob = new WeakMap<object, number>();
 
-/** Counts capture work between frames (still checks, a chunk's video frames); the stall watcher reads it. */
+/** Counts completed work while the drawn frame count is unchanged, including moves after the last frame. */
 export function noteCaptureActivity(job: object): void {
   captureActivityByJob.set(job, (captureActivityByJob.get(job) ?? 0) + 1);
 }

@@ -127,7 +127,7 @@ export function textOverFaceIssue(
 }
 
 // Loaded on first use: a check with no text in front of a video never pays for OpenCV.
-const facesInFile: FaceFinder = async (file, times, signal) => {
+const facesInFile: FaceFinder = async (file, times, stop) => {
   const [{ faceBoxesAt }, { frameAt, probeVideo }, { readableAsMediaWithinProbeLimit }] =
     await Promise.all([
       import("../measure/face.js"),
@@ -142,7 +142,8 @@ const facesInFile: FaceFinder = async (file, times, signal) => {
   const info = probeVideo(file, { guarded: true });
   const frameOf = (time: number) => Math.min(Math.max(0, info.frames - 1), frameAt(time, info.fps));
   const frames = [...new Set(times.map(frameOf))].sort((a, b) => a - b);
-  const found = await faceBoxesAt(info, frames, { signal });
+  await faceDetectorLoads(stop);
+  const found = await faceBoxesAt(info, frames, { signal: stop });
   // A frame that did not decode shifts every later one, so the boxes no longer belong to their times.
   if (found.length !== frames.length) throw new Error(`could not read every frame of ${file}`);
   const byFrame = new Map(found.map((sample) => [sample.frame, sample.boxes]));
@@ -161,6 +162,27 @@ function evenlySpread<T>(all: T[], max: number): T[] {
 
 type FacesByTime = Awaited<ReturnType<FaceFinder>>;
 
+function detectorDeadline(stop?: AbortSignal): { signal: AbortSignal; clear: () => void } {
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(new Error(DETECTOR_LATE)), DETECTOR_READY_MS);
+  return {
+    signal: stop ? AbortSignal.any([stop, late.signal]) : late.signal,
+    clear: () => clearTimeout(timer),
+  };
+}
+
+/** Whether faces can be looked for at all. A failure is reported by findTextOverFace, which meets it again. */
+export async function faceDetectorLoads(stop?: AbortSignal): Promise<boolean> {
+  const { signal, clear } = detectorDeadline(stop);
+  return import("../measure/face.js")
+    .then(({ loadFaceDetector }) => loadFaceDetector(signal))
+    .then(
+      () => true,
+      () => false,
+    )
+    .finally(clear);
+}
+
 async function readFaces(
   timesByFile: Map<string, Set<number>>,
   facesIn: FaceFinder,
@@ -169,17 +191,13 @@ async function readFaces(
 ): Promise<{ faces: Map<string, FacesByTime>; unread: string[] }> {
   const faces = new Map<string, FacesByTime>();
   const unread: string[] = [];
-  const late = new AbortController();
-  const timer = setTimeout(() => late.abort(new Error(DETECTOR_LATE)), DETECTOR_READY_MS);
-  const signal = stop ? AbortSignal.any([stop, late.signal]) : late.signal;
   for (const [file, times] of timesByFile) {
     onFile();
-    await facesIn(file, [...times], signal).then(
+    await facesIn(file, [...times], stop).then(
       (found) => faces.set(file, found),
       (error: unknown) => unread.push(normalizeErrorMessage(error)),
     );
   }
-  clearTimeout(timer);
   return { faces, unread };
 }
 

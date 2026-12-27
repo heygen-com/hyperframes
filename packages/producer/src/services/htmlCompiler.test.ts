@@ -17,7 +17,7 @@ import { interpolateVolumeGain } from "@hyperframes/core/media-volume-envelope";
 import { redactTelemetryString } from "@hyperframes/core";
 import { _clearGoogleFontCssCacheForTests } from "@hyperframes/core/fonts/embed";
 import { defaultLogger } from "../logger.js";
-import { NotMediaPayloadError, _setDownloadFetchForTests } from "@hyperframes/engine";
+import { NotMediaPayloadError, _setDownloadFetchForTests, ownerFilesOf } from "@hyperframes/engine";
 import {
   collectExternalAssets,
   compileForRender,
@@ -3897,9 +3897,30 @@ describe("compileForRender non-media payload sniff (STUDIO-5433)", () => {
     // message that producer forwards to API clients.
     expect(err.elementFingerprints).toHaveLength(1);
     expect(err.message).not.toContain("assets/nested.html");
+    expect(ownerFilesOf(err)).toEqual(["assets/nested.html"]);
     // Also the ordering pin: this fixture is an input ffprobe rejects, so if
     // the sniff ran after the probe the rejection would be ffprobe's untyped
     // error and this assertion would fail.
+  });
+
+  it("names the file from the project folder when a sub-composition links it", async () => {
+    const projectDir = writeProject(
+      '<div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="4"></div>',
+    );
+    mkdirSync(join(projectDir, "compositions"));
+    const video = (id: string) =>
+      `<video id="${id}" src="../assets/nested.html" data-start="0" muted></video>`;
+    writeFileSync(
+      join(projectDir, "compositions", "scene.html"),
+      `<html><body><div data-composition-id="scene" data-width="640" data-height="360" data-duration="4">${video("v1")}${video("v2")}</div></body></html>`,
+    );
+    const caught = await compileForRender(
+      projectDir,
+      join(projectDir, "index.html"),
+      projectDir,
+    ).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(NotMediaPayloadError);
+    expect(ownerFilesOf(caught)).toEqual(["assets/nested.html"]);
   });
 
   it("aborts before ffprobe when a <video> playlist names a file outside its folder", async () => {

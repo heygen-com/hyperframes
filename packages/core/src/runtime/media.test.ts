@@ -1,3 +1,4 @@
+import { quantizeTimeToFrame } from "../inline-scripts/parityContract";
 import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
@@ -12,7 +13,10 @@ import {
   resetVideoStartLatency,
   resolveRuntimeMediaClipDuration,
   syncRuntimeMedia as syncRuntimeMediaWithDuration,
+  pictureTimeAt,
+  mediaSourceTimeAt,
 } from "./media";
+import { hidingNotPainted } from "./preloadMedia";
 import type { RuntimeMediaClip } from "./media";
 import { resolveNaturalMediaTimelineDuration } from "./playbackRate";
 import { resetSeekDispatchState, waitForSeekCompletion } from "./adapters/seek-dispatch";
@@ -889,6 +893,111 @@ describe("syncRuntimeMedia", () => {
       expect(await barrierSettled(barrier)).toBe(true);
     });
 
+    it.each(["seeked", "stalled", "still trickling after 30 seconds"])(
+      "keeps a slow video seek while frames advance, then releases when %s",
+      async (end) => {
+        vi.useFakeTimers();
+        try {
+          const clip = createMockClip({ start: 0, end: 10 });
+          const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+          onTestFinished(() => warn.mockRestore());
+          clip.el.id = "speaker";
+          let totalVideoFrames = 150;
+          Object.defineProperties(clip.el, {
+            seeking: { value: true, configurable: true },
+            getVideoPlaybackQuality: { value: () => ({ totalVideoFrames }) },
+          });
+          syncRuntimeMedia({ clips: [clip], timeSeconds: 6.1, playing: false, playbackRate: 1 });
+          let settled = false;
+          void waitForSeekCompletion().then(() => (settled = true));
+          totalVideoFrames += 100;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(settled).toBe(false);
+          if (end === "seeked") {
+            clip.el.dispatchEvent(new Event("seeked"));
+            await vi.advanceTimersByTimeAsync(0);
+          } else if (end === "stalled") {
+            await vi.advanceTimersByTimeAsync(5000);
+          } else {
+            for (let elapsed = 5000; elapsed < 30_000; elapsed += 5000) {
+              totalVideoFrames++;
+              await vi.advanceTimersByTimeAsync(4999);
+              expect(settled).toBe(false);
+              if (elapsed === 25_000) {
+                syncRuntimeMedia({
+                  clips: [clip],
+                  timeSeconds: 6.1,
+                  playing: false,
+                  playbackRate: 1,
+                });
+              }
+              await vi.advanceTimersByTimeAsync(1);
+            }
+          }
+          if (end === "seeked") expect(warn).not.toHaveBeenCalled();
+          else
+            expect(warn).toHaveBeenCalledWith(
+              "[hyperframes] video_frame_unread: Missing frame for video #speaker at 6.1 s.",
+            );
+          expect(settled).toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each(["check", "render"])("shares a full timeout only on check pages (%s)", async (mode) => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      if (mode === "check") vi.stubGlobal("__hfCheckVideoWait", { timedOut: false });
+      try {
+        let frames = 0;
+        const seek = (id: string) => {
+          const clip = seekColdVideo();
+          clip.el.id = id;
+          Object.defineProperty(clip.el, "getVideoPlaybackQuality", {
+            value: () => ({ totalVideoFrames: frames }),
+          });
+          return clip.el;
+        };
+        seek("stalled");
+        await vi.advanceTimersByTimeAsync(5000);
+        seek("slow");
+        for (let tick = 0; tick < 6; tick++) {
+          frames++;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(warn).toHaveBeenCalledTimes(tick === 5 ? 2 : 1);
+        }
+        const next = seek("next");
+        let landed = false;
+        void waitForSeekCompletion().then(() => (landed = true));
+        frames++;
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(landed).toBe(mode === "check");
+        if (mode === "check")
+          expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("#next"));
+        else next.dispatchEvent(new Event("seeked"));
+        const quick = seek("quick");
+        quick.dispatchEvent(new Event("seeked"));
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(warn).toHaveBeenCalledTimes(mode === "check" ? 3 : 2);
+      } finally {
+        warn.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it("holds a reused video again after the previous composition drops its waits", async () => {
+      const clip = seekColdVideo();
+      resetSeekDispatchState();
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 12, playing: false, playbackRate: 1 });
+      const barrier = waitForSeekCompletion();
+      expect(await barrierSettled(barrier)).toBe(false);
+      clip.el.dispatchEvent(new Event("seeked"));
+      expect(await barrierSettled(barrier)).toBe(true);
+    });
+
     it("does not hold a geometry read for a seeking video's frame", async () => {
       seekColdVideo();
       expect(await barrierSettled(waitForSeekCompletion({ videoFrames: false }))).toBe(true);
@@ -1446,6 +1555,8 @@ describe("syncRuntimeMedia", () => {
     expect(seeks).toHaveLength(3);
   });
 
+  const justBefore = (sourceSeconds: number) => mediaElementTime(sourceSeconds - 0.001);
+
   it("holds a video that runs to the composition end on its last frame at the terminal time", () => {
     const clip = createMockClip({ start: 2.5, end: 5, duration: 2.5, sourceDuration: 10 });
     const seek = {
@@ -1455,7 +1566,7 @@ describe("syncRuntimeMedia", () => {
       getCompositionDuration: () => 5,
     };
     syncRuntimeMedia({ ...seek, timeSeconds: 5 });
-    expect(clip.el.currentTime).toBe(mediaElementTime(2.5));
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(2.5), 9);
     expect(clip.el.play).not.toHaveBeenCalled();
   });
 
@@ -1473,7 +1584,22 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 26.2,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(6.4), 9);
+    expect(clip.el.currentTime).toBeCloseTo(justBefore(6.4), 9);
+  });
+
+  // fails without the shared rule: the clip counted as on screen there, but its video was never sought.
+  it("holds a video whose end is written with other decimals than the composition's", () => {
+    const end = 500 / 30;
+    const clip = createMockClip({ start: 10, end, duration: end - 10, sourceDuration: 20 });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 16.6667,
+      playing: false,
+      playbackRate: 1,
+      canonicalFps: 30,
+      getCompositionDuration: () => 16.6667,
+    });
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(499 / 30 - 10), 9);
   });
 
   it("holds a speed-ramped video that runs to the composition end at the source time of its own end", () => {
@@ -1492,7 +1618,7 @@ describe("syncRuntimeMedia", () => {
       playbackRate: 1,
       getCompositionDuration: () => 5,
     });
-    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 5)), 5);
+    expect(clip.el.currentTime).toBeCloseTo(mediaElementTime(sourceTimeAt(lane, 4.999)), 9);
     expect(clip.el.currentTime).toBeLessThan(sourceTimeAt(lane, 6));
     expect(clip.el.play).not.toHaveBeenCalled();
   });
@@ -1508,6 +1634,108 @@ describe("syncRuntimeMedia", () => {
     });
     expect(clip.el.currentTime).toBe(mediaElementTime(0.25));
     expect(clip.el.play).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["reached by playing", true],
+    ["reached by a jump", false],
+  ])(
+    "rests on the last frame before the cut, not on the one after it, at an end %s",
+    (_, playing) => {
+      const clip = createMockClip({ start: 0, end: 5.2, duration: 5.2, sourceDuration: 8 });
+      clip.el.currentTime = 5.17;
+      for (const timeSeconds of [5.2, 5.2, 5.3])
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          getCompositionDuration: () => 5.2,
+        });
+      const frameAt25 = Math.floor(clip.el.currentTime * 25 + 1e-6);
+      expect(frameAt25 / 25).toBeCloseTo(5.16, 9);
+    },
+  );
+
+  it.each([
+    [25, 25, 1, 129, 5.2],
+    [30, 60, 1, 310, 5.2],
+    [25, 120, 1, 619, 5.2],
+    [25, 25, 2, 258, 5.2],
+    [30, 30, 1.5, 232, 5.2],
+    [30, 30, 1, 79, 2.666667],
+    [24, 24, 1, 75, 3.166667],
+    [30, 30, 1, 99, 3.333333],
+    [24, 24, 1, 55, 2.333333],
+  ])(
+    "rests a %s fps film with a %s fps file at %sx on frame %s, where a render ends it at %s s",
+    (canonicalFps, fileFps, playbackRate, frame, end) => {
+      for (const timeSeconds of [end, quantizeTimeToFrame(end, canonicalFps)]) {
+        const clip = createMockClip({ start: 0, end, duration: end, playbackRate });
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing: false,
+          playbackRate: 1,
+          canonicalFps,
+          getCompositionDuration: () => end,
+        });
+        expect(Math.floor(clip.el.currentTime * fileFps)).toBe(frame);
+      }
+    },
+  );
+
+  // fails without the fix: the element stayed on frame 25 and the frame decoder was asked for 0 and 30.
+  describe.each([
+    [4, 49],
+    [5.2, 29],
+  ])("a 2 s loop at 25 fps in a film that ends at %s s", (end, frame) => {
+    const looping = () =>
+      createMockClip({ start: 0, end, duration: end, loop: true, sourceDuration: 2 });
+
+    it.each([
+      ["a jump", false],
+      ["playing", true],
+    ])(`rests on frame ${frame} after %s, where a render ends it`, (_, playing) => {
+      const clip = looping();
+      const rest = (timeSeconds: number) =>
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds,
+          playing,
+          playbackRate: 1,
+          canonicalFps: 25,
+          getCompositionDuration: () => end,
+        });
+      rest(1);
+      for (const at of [end, end, end + 0.1]) rest(at);
+      expect(Math.floor(clip.el.currentTime * 25 + 1e-6)).toBe(frame);
+      expect(Math.floor(pictureTimeAt(clip, end, 25) * 25 + 1e-6)).toBe(frame);
+    });
+  });
+
+  it("plays a video whose length is not known yet from its own place, not as if it had ended", () => {
+    const clip = createMockClip({ start: 1, end: Infinity, duration: Infinity });
+    expect(pictureTimeAt(clip, 3, 30)).toBe(mediaSourceTimeAt(clip, 3));
+    expect(pictureTimeAt(clip, 3, 30)).toBe(2);
+  });
+
+  it("rests at the end of its file when the clip begins past it", () => {
+    const clip = createMockClip({
+      start: 0,
+      end: 5,
+      duration: 5,
+      mediaStart: 4,
+      sourceDuration: 3,
+    });
+    syncRuntimeMedia({
+      clips: [clip],
+      timeSeconds: 5,
+      playing: false,
+      playbackRate: 1,
+      getCompositionDuration: () => 5,
+    });
+    expect(clip.el.currentTime).toBe(mediaElementTime(3));
   });
 
   it("does not hold a video that ended before the composition did", () => {
@@ -2421,6 +2649,25 @@ describe("syncRuntimeMedia", () => {
     syncRuntimeMedia({ clips: [clip], timeSeconds: 6.02, playing: true, playbackRate: 1 });
     expect(seeks).toEqual([]);
   });
+
+  it.each([
+    ["visible", 0],
+    ["hidden", 6],
+  ] as const)(
+    "in a %s tab leaves a clip whose hiding is not painted yet at %s s",
+    (visibility, expected) => {
+      const clip = createMockClip({ start: 2, end: 6, mediaStart: 6 }, "video");
+      Object.defineProperty(clip.el, "readyState", { value: 4 });
+      Object.defineProperty(clip.el, "buffered", {
+        value: { length: 1, start: () => 0, end: () => 20 },
+      });
+      hidingNotPainted.set(clip.el, {});
+      const tab = vi.spyOn(document, "visibilityState", "get").mockReturnValue(visibility);
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1 });
+      tab.mockRestore();
+      expect(clip.el.currentTime).toBeCloseTo(expected, 2);
+    },
+  );
 
   it("seeks a trimmed looped sound back to its trim-in when the element wraps to the file's start", () => {
     const clip = createMockClip(

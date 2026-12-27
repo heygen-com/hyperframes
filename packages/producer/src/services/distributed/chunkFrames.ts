@@ -15,6 +15,7 @@ import {
   type SourceEtag,
   type StaticDedupMemo,
   withSourceEtags,
+  shownFile,
 } from "@hyperframes/engine";
 import { resolveVideoCaptureBeyondViewport } from "../render/captureBeyondViewport.js";
 import { resolveCaptureJpegQuality } from "../render/captureImageFormat.js";
@@ -22,6 +23,7 @@ import type { LockedRenderConfig } from "../render/stages/freezePlan.js";
 import { extractDeferredFrames, shownDeferredFrameIndexes } from "../render/deferredVideoFrames.js";
 import { defaultLogger } from "../../logger.js";
 import type { PlanV2RemoteSources } from "./planV2.js";
+import { planProjectPath, withPlanFile } from "./planV2Errors.js";
 import { type DistributedFormat, INVALID_VIDEO_METADATA, type PlanVideosJson } from "./shared.js";
 
 /** Distinct codes so adapters route retries per cause: a missing artifact may heal, a hash mismatch never. */
@@ -46,10 +48,11 @@ export type RenderChunkValidationCode =
 /** A malformed planDir or a worker that does not match the plan's fingerprint; adapters key retries off `code`. */
 export class RenderChunkValidationError extends Error {
   readonly code: RenderChunkValidationCode;
-  constructor(code: RenderChunkValidationCode, message: string) {
+  constructor(code: RenderChunkValidationCode, message: string, planFile?: string) {
     super(message);
     this.name = "RenderChunkValidationError";
     this.code = code;
+    withPlanFile(this, planFile);
   }
 }
 
@@ -247,15 +250,16 @@ export async function extractDeferredVideoFramesForChunk(input: {
     if (!deferred.some((video) => video.deferredRange!.sourcePath === path)) {
       throw new RenderChunkValidationError(
         MISSING_PLAN_ARTIFACT,
-        `[renderChunk] ${path} is read by URL but no deferred video uses it`,
+        `[renderChunk] ${shownFile(path)} is read by URL but no deferred video uses it`,
+        path,
       );
     }
     // The query carries the URL's signature; keep it out of logs.
     defaultLogger.info("[renderChunk] reading video by URL", {
-      path,
-      url: url.split("?")[0],
+      path: shownFile(path),
+      url: shownFile(url.split("?")[0]!),
     });
-    if (etag !== undefined) etags.push({ url, etag, path: path.replace(/^compiled\//, "") });
+    if (etag !== undefined) etags.push({ url, etag, path: planProjectPath(path) });
   }
   const planned = new Map(input.planVideos.extracted.map((video) => [video.videoId, video]));
   return withSourceEtags(etags, () =>
@@ -276,7 +280,8 @@ export async function extractDeferredVideoFramesForChunk(input: {
         if (remoteUrl === undefined && !existsSync(sourcePath)) {
           throw new RenderChunkValidationError(
             MISSING_PLAN_ARTIFACT,
-            `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${range.sourcePath}`,
+            `[renderChunk] planDir is missing the source for video ${JSON.stringify(video.videoId)}: ${shownFile(range.sourcePath)}`,
+            range.sourcePath,
           );
         }
         return sourcePath;
@@ -285,7 +290,8 @@ export async function extractDeferredVideoFramesForChunk(input: {
         new RenderChunkValidationError(
           INVALID_VIDEO_METADATA,
           `[renderChunk] video ${JSON.stringify(video.videoId)} has no frame ${index}; ` +
-            `the plan expected ${video.totalFrames} frames from ${planned.get(video.videoId)!.deferredRange!.sourcePath}.`,
+            `the plan expected ${video.totalFrames} frames from ${shownFile(planned.get(video.videoId)!.deferredRange!.sourcePath)}.`,
+          planned.get(video.videoId)!.deferredRange!.sourcePath,
         ),
     }),
   );

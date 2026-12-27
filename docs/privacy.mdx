@@ -28,6 +28,10 @@ the reference lists).
 ## Where it goes
 
 - Usage events go to PostHog's US cloud. IP addresses are not stored with them.
+- On Windows, events a command could not send before it ended wait in
+  `~/.hyperframes/unsent-events` for the next command. Events older than a week
+  are deleted by the next command that sends usage events. `telemetry disable` deletes
+  them all, and so do most commands run while usage data is off.
 - Feedback rides the usage events. Comments and catalog search misses from
   `hyperframes feedback` also go to HeyGen's feedback endpoints.
 - Update and skills checks read the npm registry and GitHub. They send no usage
@@ -49,8 +53,8 @@ Feedback carries an email only when the app that launched the CLI sets
 Where privacy law expects consent, usage data is off until you say yes. The CLI
 tells your region apart offline, from your system time zone, so a computer set to
 a time zone outside these regions is treated as outside them, and one whose time
-zone cannot be read is treated as inside. It prints once that
-usage data is off, and sends nothing until you run:
+zone cannot be read or is set to UTC (common on servers and containers) is treated
+as inside. It prints once that usage data is off, and sends nothing until you run:
 
 ```bash
 npx hyperframes telemetry enable

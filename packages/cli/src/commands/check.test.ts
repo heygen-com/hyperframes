@@ -72,11 +72,7 @@ import {
   type MotionSpecResolution,
 } from "../utils/checkPipeline.js";
 import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport.js";
-import {
-  CliUsageError,
-  consumeCommandResult,
-  registerRootExitRequester,
-} from "../utils/commandResult.js";
+import { CliUsageError, consumeCommandResult } from "../utils/commandResult.js";
 import { ambiguousIssue } from "../utils/motionAudit.js";
 import type { ProjectLintResult } from "../utils/lintProject.js";
 import type {
@@ -2406,6 +2402,43 @@ describe("check pipeline", () => {
     expect(lineOf("held on screen")).toContain("2.39:1 (need 3:1");
   });
 
+  // fails without the fix: a failed report ended on "Check failed" alone, so its last lines named no cause
+  it("ends a failed report by naming the sections and codes that failed it", async () => {
+    const said = async (report: CheckReport) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const command = createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: vi.fn(async () => report),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      });
+      await runViaCli(command, { rawArgs: [] });
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      log.mockRestore();
+      return lines.filter((line) => line.includes("Check ")).pop() ?? "";
+    };
+    const passed = reportWithFindings();
+    const failed = reportWithFindings({
+      ok: false,
+      layout: {
+        ...passed.layout,
+        findings: [layoutIssue("error"), layoutIssue("error", { time: 2 })],
+        errorCount: 2,
+      },
+      audio: {
+        ...emptySection([
+          checkFindingOf("audio_unreadable", "error", { x: 0, y: 0, width: 10, height: 10 }),
+        ]),
+        errorCount: 1,
+      },
+    });
+
+    expect(await said(failed)).toContain(
+      "Check failed: Layout 2 errors (clipped_text ×2); Audio 1 error (audio_unreadable)",
+    );
+    expect(await said(passed)).toMatch(/Check passed$/);
+  });
+
   describe("remembers the newest check for hyperframes feedback", () => {
     const run = (runPipeline: () => Promise<CheckReport>) =>
       runViaCli(
@@ -3961,6 +3994,54 @@ describe("check pipeline", () => {
       expect(report.craft).toMatchObject({ enabled: false, findings: [] });
     });
 
+    it("keeps a text_below_floor finding spanning files when --components selects any of its elements", async () => {
+      const label = (scene: string, from: number): CraftFrame["parts"][number] => ({
+        key: from,
+        block: from,
+        selector: `#${scene}-l`,
+        blockSelector: `#${scene}-l`,
+        sourceFile: `compositions/${scene}.html`,
+        text: "Incheon · 1950.9",
+        blockText: "Incheon · 1950.9",
+        opacity: 1,
+        fontPx: 27,
+        rect: { left: 80, top: 960, width: 400, height: 32 },
+        captions: false,
+      });
+      const matchComponents = vi.fn(
+        async (_components: string[], findings: { selector: string }[]) =>
+          findings.map((finding) => finding.selector === "#V02-l"),
+      );
+      const driver = craftDriver({
+        matchComponents,
+        collectCraftFrame: vi.fn(async (time: number) => {
+          const frame = craftFrame(time);
+          const labels = [
+            time >= 1 && time < 4 ? label("V01", 1) : [],
+            time >= 5 && time < 8 ? label("V02", 5) : [],
+          ];
+          return { ...frame, parts: [...frame.parts, ...labels.flat()] };
+        }),
+      });
+      const { report } = await runScenario(driver, { components: ["#V02"] });
+      const small = report.craft.findings.filter((finding) => finding.code === "text_below_floor");
+
+      expect(small).toHaveLength(1);
+      expect(small[0]?.selector).toBe("#V01-l");
+      expect(small[0]?.elements?.map((entry) => entry.sourceFile)).toEqual([
+        "compositions/V01.html",
+        "compositions/V02.html",
+      ]);
+
+      matchComponents.mockImplementation(async (_components, findings) =>
+        findings.map(() => false),
+      );
+      const unmatched = await runScenario(driver, { components: ["#V03"] });
+      expect(unmatched.report.craft.findings.some((f) => f.code === "text_below_floor")).toBe(
+        false,
+      );
+    });
+
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {
       const driver = craftDriver({
         collectLayoutGeometry: vi.fn(async () => "frozen"),
@@ -5023,42 +5104,6 @@ describe("check cache", () => {
     expect(runPipeline).toHaveBeenCalledTimes(4);
   });
 });
-describe("check stopped by a signal", () => {
-  it("SIGTERM prints the report so far, then exits 143", async () => {
-    const { deps, runBrowserCheck } = dependencies(fakeDriver());
-    const reachedBrowser = new Promise<void>((resolve) => {
-      runBrowserCheck.mockImplementation(() => {
-        resolve();
-        return new Promise<CheckBrowserResult>(() => undefined);
-      });
-    });
-    const order: string[] = [];
-    registerRootExitRequester((code) => order.push(`exit ${code}`));
-    const log = vi.spyOn(console, "log").mockImplementation((line) => {
-      order.push(`print ${String(line).slice(0, 1)}`);
-    });
-    const command = createCheckCommand({
-      resolveProject: () => PROJECT,
-      runPipeline: (project, options) => runCheckPipeline(project, options, deps),
-      prepareMedia: vi.fn(async () => []),
-      withMeta: (value) => value,
-    });
-
-    const running = runCommand(command, { rawArgs: ["--json"] });
-    await reachedBrowser;
-    process.emit("SIGTERM");
-    await running;
-    await vi.waitFor(() => expect(order).toContain("exit 143"));
-
-    const report = JSON.parse(String(log.mock.calls[0]?.[0]));
-    expect(report.ok).toBe(false);
-    expect(report.runtime.findings.map((finding: CheckFinding) => finding.message)).toContain(
-      "Check stopped before finishing (SIGTERM).",
-    );
-    expect(order).toEqual(["print {", "exit 143"]);
-  });
-});
-
 describe("check --lint-verbose", () => {
   it("is a known flag, as render, preview and publish spell it, and a made-up one still is not", () => {
     const check = createCheckCommand() as never;

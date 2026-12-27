@@ -1243,7 +1243,6 @@
       turntable.add(phoneGrp);
       var lapGrp = new THREE.Group();
       turntable.add(lapGrp);
-      var ready = 0;
 
       var draco = new THREE.DRACOLoader();
       draco.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.6/");
@@ -1271,7 +1270,14 @@
         g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
       }
 
-      loader.load("models/macbook.glb", function (gltf) {
+      window.__hf = window.__hf || {};
+      var builds = (window.__hf.buildReady = window.__hf.buildReady || {});
+      builds["macos-tahoe-liquid-glass: macbook.glb #" + Object.keys(builds).length] = loader
+        .loadAsync("models/macbook.glb")
+        .then(addDevice)
+        .then(onReady);
+
+      function addDevice(gltf) {
         var m = gltf.scene;
         var box = new THREE.Box3().setFromObject(m);
         var sz = box.getSize(new THREE.Vector3());
@@ -1290,12 +1296,10 @@
         });
 
         lapGrp.add(m);
-        ready++;
-        if (ready === 1) onReady();
-      });
+      }
 
       function onReady() {
-        waitForImages()
+        return waitForImages()
           .then(function () {
             return waitForPaint(capLapCvs);
           })

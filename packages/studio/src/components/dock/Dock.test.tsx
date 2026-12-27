@@ -410,15 +410,6 @@ describe("the panels left open", () => {
     expect(sees("design")).toBe(false);
   });
 
-  it("stay without the right side the person hid when a click showed it for a while", () => {
-    mount("p1");
-    pressInspector(true);
-    act(() => store().activatePanel("design"));
-    leave();
-    mount("p2");
-    expect(sees("design")).toBe(false);
-  });
-
   it("still open the dock on a page that may not use cookies", () => {
     const refuse = () => {
       throw new DOMException("no cookies here", "SecurityError");
@@ -450,6 +441,73 @@ describe("the panels left open", () => {
     document.cookie = "hf-studio-open-panels=gone.preview.timeline; path=/";
     mount("p1");
     expect(openPanels()).toEqual([...DEFAULT_OPEN].sort());
+  });
+});
+
+describe("the right side while captions are edited", () => {
+  const store = () => useDockLayoutStore.getState();
+  const sees = (id: PanelId) => store().visiblePanels.has(id);
+  // dockview reports a changed visibility one microtask later.
+  const step = (change: () => void) =>
+    act(async () => {
+      change();
+      await Promise.resolve();
+    });
+  const captionsHide = () => step(() => store().hideRightForCaptions());
+  const captionsReturn = () => step(() => store().returnRightFromCaptions());
+  const pressInspector = (hide: boolean) =>
+    step(() => {
+      store().setZoneVisible("right", !hide);
+      store().leaveRightHidden(hide);
+    });
+
+  it("comes back after Export had shown a side the person hid", async () => {
+    mount("p1");
+    await pressInspector(true);
+    await step(() => store().activatePanel("renders"));
+    await captionsHide();
+    expect(sees("renders")).toBe(false);
+    await captionsReturn();
+    expect(sees("renders")).toBe(true);
+  });
+
+  it("comes back with its other panels when Design was closed meanwhile", async () => {
+    mount("p1");
+    await captionsHide();
+    await step(() => store().closePanel("design"));
+    await captionsReturn();
+    expect(store().openPanels.has("design")).toBe(false);
+    expect(["layers", "renders", "variables", "motionBlur"].some((id) => sees(id as PanelId))).toBe(
+      true,
+    );
+  });
+
+  it("is no longer remembered as hidden once anything showed it again", async () => {
+    mount("p1");
+    await pressInspector(true);
+    expect(store().personHidRight).toBe(true);
+    await step(() => store().activatePanel("renders"));
+    leave();
+    mount("p2");
+    expect(store().personHidRight).toBe(false);
+    expect(sees("renders")).toBe(true);
+  });
+
+  it("stays hidden once the person hid it with Inspector", async () => {
+    mount("p1");
+    await captionsHide();
+    await pressInspector(false);
+    await pressInspector(true);
+    await captionsReturn();
+    expect(sees("design")).toBe(false);
+  });
+
+  it("is left alone when the person closed Design", async () => {
+    mount("p1");
+    await step(() => store().closePanel("design"));
+    await step(() => store().activatePanel("layers"));
+    await captionsHide();
+    expect(sees("layers")).toBe(true);
   });
 });
 

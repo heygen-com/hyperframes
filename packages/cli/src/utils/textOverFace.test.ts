@@ -298,28 +298,6 @@ describe("findTextOverFace", () => {
         }),
     );
 
-  it("gives up on a detector that is not ready within 30 s and says how to get it", async () => {
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(console, "error").mockImplementation(() => undefined);
-      const facesIn = neverReady();
-      const pending = findTextOverFace([at(1)], facesIn);
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(facesIn.mock.calls[0]?.[2]?.aborted).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await pending).toEqual({
-        issues: [],
-        faceCheck: {
-          ran: false,
-          reason:
-            "no answer within 30 s; `hyperframes measure face <video>` downloads it with no time limit",
-        },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("stops the detector when the check stops", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const stop = new AbortController();
@@ -335,6 +313,62 @@ describe("findTextOverFace", () => {
     vi.useFakeTimers();
     try {
       await findTextOverFace([at(7)], finder([7]));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps reading slow videos past 30 s once OpenCV is ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const seen: Array<{ file: string; stopAtEnd: boolean }> = [];
+      const facesIn = vi.fn<FaceFinder>(async (file, times, stop) => {
+        await new Promise((resolve) => setTimeout(resolve, 35_000));
+        seen.push({ file, stopAtEnd: Boolean(stop?.aborted) });
+        return new Map(times.map((t) => [t, { frame: t, boxes: [FACE] }]));
+      });
+      const pending = findTextOverFace([at(7, "/project/a.mp4"), at(7, "/project/b.mp4")], facesIn);
+      await vi.advanceTimersByTimeAsync(70_000);
+      const { issues, faceCheck } = await pending;
+      expect(seen).toEqual([
+        { file: "/project/a.mp4", stopAtEnd: false },
+        { file: "/project/b.mp4", stopAtEnd: false },
+      ]);
+      expect(issues).toHaveLength(2);
+      expect(faceCheck).toEqual({ ran: true, candidates: 2, faces: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still reads later videos when the first fails after 35 s for another reason", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const seen: Array<{ file: string; stopAtStart: boolean }> = [];
+      const facesIn = vi.fn<FaceFinder>(async (file, times, stop) => {
+        const stopAtStart = Boolean(stop?.aborted);
+        seen.push({ file, stopAtStart });
+        if (file === "/project/a.mp4") {
+          await new Promise((resolve) => setTimeout(resolve, 35_000));
+          throw new Error("could not read every frame of /project/a.mp4");
+        }
+        return new Map(times.map((t) => [t, { frame: t, boxes: [FACE] }]));
+      });
+      const pending = findTextOverFace(
+        [at(7, "/project/a.mp4"), at(7, "/project/b.mp4"), at(7, "/project/c.mp4")],
+        facesIn,
+      );
+      await vi.advanceTimersByTimeAsync(35_000);
+      const { issues, faceCheck } = await pending;
+      expect(seen).toEqual([
+        { file: "/project/a.mp4", stopAtStart: false },
+        { file: "/project/b.mp4", stopAtStart: false },
+        { file: "/project/c.mp4", stopAtStart: false },
+      ]);
+      expect(issues).toHaveLength(2);
+      expect(faceCheck).toEqual({ ran: true, candidates: 3, faces: 2, unreadVideos: 1 });
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -442,7 +476,7 @@ describe("findTextOverFace's stderr note on a hostile file name", () => {
       facesIn,
     );
 
-    expect(facesIn).toHaveBeenCalledWith(file, [7], expect.anything());
+    expect(facesIn).toHaveBeenCalledWith(file, [7], undefined);
     const line = String(errors.mock.calls[0]?.[0]);
     for (const raw of [ESC, BEL, CR]) expect(line).not.toContain(raw);
     expect(line).toBe(
