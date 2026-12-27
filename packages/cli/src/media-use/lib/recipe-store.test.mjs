@@ -506,6 +506,19 @@ test("use imports from the user tier into a fresh project and copies frame.md", 
   });
 });
 
+test("use finds a recipe saved under the older a-z folder name, and prefers the new one", () => {
+  withSandbox(({ project, root }) => {
+    const save = (name) =>
+      freezeRecipe({ projectDir: project, name, workflow: "product-launch-video" });
+    save("t promo");
+    const fresh = join(root, "fresh-project");
+    mkdirSync(fresh, { recursive: true });
+    assert.equal(useRecipe({ projectDir: fresh, name: "Été promo" }).recipe.name, "t-promo");
+    save("Été promo");
+    assert.equal(useRecipe({ projectDir: fresh, name: "Été promo" }).recipe.name, "été-promo");
+  });
+});
+
 test("use with an unknown name lists what exists", () => {
   withSandbox(({ project }) => {
     freezeRecipe({ projectDir: project, name: "promo", workflow: "product-launch-video" });
