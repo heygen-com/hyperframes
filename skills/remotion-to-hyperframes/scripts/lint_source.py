@@ -110,13 +110,14 @@ def _regex_matcher(pattern: re.Pattern[str]) -> Callable[[str], Iterable[tuple[i
 
 def _use_effect_with_deps(src: str) -> Iterable[tuple[int, str | None]]:
     # Find use(Layout)?Effect(, walk to its matching ), and check if the call
-    # ends with `, [<non-empty>])`. Empty `[]` is mount-only, allowed.
+    # ends with `, [<non-empty>])`, with or without a trailing comma after the
+    # array. Empty `[]` is mount-only, allowed.
     for m in re.finditer(r"\buse(?:Layout)?Effect\s*\(", src):
         end = _find_matching_paren(src, m.end() - 1)
         if end is None:
             continue
         call = src[m.start() : end + 1]
-        m2 = re.search(r",\s*\[([^\]]*)\]\s*$", call[:-1])
+        m2 = re.search(r",\s*\[([^\]]*)\]\s*,?\s*$", call[:-1])
         if m2 and m2.group(1).strip():
             yield m.start(), None
 
