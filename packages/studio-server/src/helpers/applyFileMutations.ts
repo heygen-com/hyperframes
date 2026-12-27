@@ -47,25 +47,20 @@ export function applyFileMutations(
     assertExpectedVersion(entry, current);
     return { entry, rawCurrent, current };
   });
-  const results: AppliedFileMutation[] = [];
   const attempted: AttemptedMutation[] = [];
   try {
-    for (let i = 0; i < prepared.length; i++) {
-      const { entry, rawCurrent, current } = prepared[i]!;
-      if (i > 0) assertUnchanged(entry, rawCurrent);
-      results.push(
-        applyOneMutation(
-          projectDir,
-          entry,
-          requestToken,
-          writeFile,
-          attempted,
-          rawCurrent,
-          current,
-        ),
+    return prepared.map(({ entry, rawCurrent, current }, index) => {
+      if (index > 0) assertUnchanged(entry, rawCurrent);
+      return applyOneMutation(
+        projectDir,
+        entry,
+        requestToken,
+        writeFile,
+        attempted,
+        rawCurrent,
+        current,
       );
-    }
-    return results;
+    });
   } catch (error) {
     const rollbackErrors = rollBack(attempted, writeFile);
     if (rollbackErrors.length > 0) {
@@ -87,7 +82,7 @@ export type MutationWriter = (
 const writeAtomically: MutationWriter = (path, content) =>
   replaceFileAtomically(path, content, statSync(path).mode);
 
-type AttemptedMutation = PreparedMutation & {
+type AttemptedMutation = Pick<PreparedMutation, "absPath" | "after"> & {
   original: Buffer;
   version: string;
   writeToken: string;
@@ -124,12 +119,12 @@ function applyOneMutation(
   writeFile: MutationWriter,
   attempted: AttemptedMutation[],
   rawCurrent: Buffer,
-  current: string,
+  before: string,
 ): AppliedFileMutation {
   if (mutation.after === mutation.before) {
     return {
       ...mutation,
-      before: current,
+      before,
       changed: false,
       backupPath: null,
       version: fileContentVersion(mutation.before),
@@ -141,12 +136,10 @@ function applyOneMutation(
   });
   if (backup.error) throw new Error(`backup failed: ${backup.error}`);
   assertUnchanged(mutation, rawCurrent);
-  const before = current;
   const version = fileContentVersion(mutation.after);
   const writeToken = createWriteToken(requestToken);
   const attempt = {
     ...mutation,
-    before,
     original: rawCurrent,
     version,
     writeToken,
