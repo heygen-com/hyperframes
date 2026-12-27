@@ -20,7 +20,7 @@ import {
 } from "@hyperframes/core/audio-automation";
 import { getAudioFxDef, type HfAudioFxChain } from "@hyperframes/core/audio-fx";
 
-/** Points nearer than this in clip seconds are the same point, not two. */
+/** A new edit can replace the nearest point within this many clip seconds. */
 export const POINT_MERGE_SEC = 0.02;
 
 /** Insert or replace the point nearest `t` — the one merge/seed rule every
@@ -30,12 +30,25 @@ export function mergeInsertPoint(
   t: number,
   v: number,
 ): HfAutomationLane["points"] {
-  const kept = points.filter((p) => Math.abs(p.t - t) > POINT_MERGE_SEC);
-  // A lane's first point alone would be a constant, which is not what
-  // committing to an empty lane means: seed the far end at the same value so
-  // the envelope has somewhere to go.
-  const seeded = points.length === 0 && t > POINT_MERGE_SEC ? [{ t: 0, v }] : [];
-  return [...seeded, ...kept, { t, v }].sort((a, b) => a.t - b.t);
+  const next = points.slice();
+  let nearest = -1;
+  let bestDistance = Infinity;
+  for (const [i, point] of points.entries()) {
+    const distance = Math.abs(point.t - t);
+    if (distance <= POINT_MERGE_SEC && distance < bestDistance) {
+      bestDistance = distance;
+      nearest = i;
+    }
+  }
+
+  if (nearest >= 0) {
+    next[nearest] = { ...next[nearest], t, v };
+  } else {
+    // Give the first point a constant lead-in from the start of the clip.
+    if (next.length === 0 && t > POINT_MERGE_SEC) next.push({ t: 0, v });
+    next.push({ t, v });
+  }
+  return next.sort((a, b) => a.t - b.t);
 }
 
 /**
