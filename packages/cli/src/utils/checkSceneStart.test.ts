@@ -246,6 +246,28 @@ describe("judgeSceneStarts", () => {
     scripts: [own(150, 600, `${PAGE}assets/engine.js`, "bootMiddle")],
   });
 
+  const softwareRenderers = [
+    "SwiftShader",
+    "ANGLE (Microsoft Basic Render Driver)",
+    "Vulkan (Lavapipe)",
+    "Mesa Offscreen",
+    "Generic Software Renderer",
+  ];
+  it.each(softwareRenderers)(
+    "keeps a slow hardware finding if both helper and WebGL recheck use %s",
+    async (renderer) => {
+      const helper = { ...alone, renderer, scripts: [] };
+      const slow = await judgeSceneStarts([alone, helper], async () => helper);
+      expect(slow.map((s) => s.scene.id)).toEqual(["middle"]);
+    },
+  );
+
+  it.each(softwareRenderers)("ignores WebGL timings from %s", (renderer) => {
+    const software = { ...alone, renderer };
+    expect(sceneStartSuspects([software])).toEqual([]);
+    expect(slowSceneStarts([software])).toEqual([]);
+  });
+
   // fails without the fix: start work delayed past the next scene's seek was charged to that next scene.
   it("reads every scene that could be slow again on its own, so delayed start work is charged to its own scene", async () => {
     const asked: number[][] = [];

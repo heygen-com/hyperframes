@@ -123,6 +123,8 @@ export {
   closeBrowserPool,
   resolveHeadlessShellPath,
   resolveBrowserGpuMode,
+  isSoftwareWebGlRenderer,
+  openHardwareWebGlPage,
   probedHardwareGpu,
   buildChromeArgs,
   DISABLE_FRAME_RATE_LIMIT_FLAG,
