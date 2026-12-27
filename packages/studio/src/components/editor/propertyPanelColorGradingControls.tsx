@@ -8,6 +8,7 @@ import {
   type NormalizedHfColorGrading,
 } from "@hyperframes/core/color-grading";
 import { ChevronDown, ChevronRight, Plus, X } from "../../icons/SystemIcons";
+import { bumpDomEditCommitVersion } from "../../hooks/domEditCommitRunner";
 import { LUT_EXT } from "../../utils/mediaTypes";
 import { LABEL } from "./propertyPanelHelpers";
 import type { ColorGradingControllerState } from "./useColorGradingController";
@@ -212,20 +213,13 @@ export function colorGradingWithAdjust(
   };
 }
 
-async function importFirstLut(
-  files: FileList | null,
-  onImportAssets?: (files: FileList, dir?: string) => Promise<string[]>,
-): Promise<string | null> {
-  if (!files?.length || !onImportAssets) return null;
-  const uploaded = await onImportAssets(files, LUT_UPLOAD_DIR);
-  return uploaded.find((asset) => LUT_EXT.test(asset)) ?? null;
-}
-
 export function createColorGradingActions(
   grading: NormalizedHfColorGrading,
   onCommit: ColorGradingControllerState["commitColorGrading"],
+  lutChoiceVersion: ColorGradingControllerState["lutChoiceVersion"],
 ) {
   const applyLut = (src: string | null, intensity = 1) => {
+    bumpDomEditCommitVersion(lutChoiceVersion);
     onCommit(colorGradingWithLut(grading, src, intensity));
   };
   return {
@@ -241,8 +235,11 @@ export function createColorGradingActions(
       onImportAssets: ((files: FileList, dir?: string) => Promise<string[]>) | undefined,
       onImported: () => void,
     ) {
-      const src = await importFirstLut(files, onImportAssets);
-      if (!src) return;
+      if (!files?.length || !onImportAssets) return;
+      const isLatestChoice = bumpDomEditCommitVersion(lutChoiceVersion);
+      const uploaded = await onImportAssets(files, LUT_UPLOAD_DIR);
+      const src = uploaded.find((asset) => LUT_EXT.test(asset));
+      if (!src || !isLatestChoice()) return;
       onImported();
       onCommit((current) => colorGradingWithLut(current, src));
     },
@@ -253,11 +250,13 @@ export function ColorGradingControls({
   grading,
   assets,
   onImportAssets,
+  lutChoiceVersion,
   onCommitColorGrading,
 }: {
   grading: NormalizedHfColorGrading;
   assets: string[];
   onImportAssets?: (files: FileList, dir?: string) => Promise<string[]>;
+  lutChoiceVersion: ColorGradingControllerState["lutChoiceVersion"];
   onCommitColorGrading: ColorGradingControllerState["commitColorGrading"];
 }) {
   const track = useTrackDesignInput();
@@ -282,7 +281,7 @@ export function ColorGradingControls({
     (slider) =>
       Math.abs(grading.details[slider.key] - normalizedColorGradingDefault(slider)) > 0.0001,
   );
-  const actions = createColorGradingActions(grading, onCommitColorGrading);
+  const actions = createColorGradingActions(grading, onCommitColorGrading, lutChoiceVersion);
 
   const applyPreset = (preset: string) => {
     // Pass the LUT through normalize; the preset's own adjust values are its

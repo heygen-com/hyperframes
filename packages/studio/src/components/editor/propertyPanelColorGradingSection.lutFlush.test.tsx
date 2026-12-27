@@ -85,7 +85,7 @@ function startImport() {
         <ColorGradingSection
           projectId="project"
           element={element}
-          assets={[]}
+          assets={["assets/luts/chosen.cube"]}
           onImportAssets={() => upload.promise}
           onSetAttributeQuiet={save}
         />,
@@ -113,7 +113,7 @@ function startImport() {
       exposure.dispatchEvent(new Event("input", { bubbles: true }));
     });
   const finish = (assets = ["assets/luts/x.cube"]) => act(async () => upload.resolve(assets));
-  return { adjust, exposure, save, finish, render, clip, root };
+  return { adjust, exposure, save, finish, render, clip, root, host };
 }
 
 it.each([0, 50])(
@@ -179,4 +179,24 @@ it("leaves the grade alone if the upload returns no LUT", async () => {
   await finish(["assets/photo.jpg"]);
   act(() => root.unmount());
   expect(save).not.toHaveBeenCalled();
+});
+
+it("keeps a later LUT choice when an earlier import finishes", async () => {
+  const { host, save, finish, root } = startImport();
+  try {
+    const select = host.querySelector<HTMLSelectElement>('select[title="Uploaded .cube LUT"]')!;
+    act(() => {
+      select.value = "assets/luts/chosen.cube";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(select.value).toBe("assets/luts/chosen.cube");
+    await finish();
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(save.mock.calls[0][1]).lut.src).toBe("assets/luts/chosen.cube");
+  } finally {
+    act(() => root.unmount());
+  }
 });

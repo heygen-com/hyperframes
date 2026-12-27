@@ -176,6 +176,7 @@ export interface ColorGradingControllerState {
   effectPreviews: ColorGradingPresetPreviews;
   requestPresetPreviews: () => void;
   requestEffectPreviews: (effects: readonly HfColorGradingActiveEffectKey[]) => void;
+  lutChoiceVersion: RefObject<number>;
   commitColorGrading: (next: SetStateAction<NormalizedHfColorGrading>) => void;
   previewColorGrading: (
     next: NormalizedHfColorGrading | null,
@@ -227,6 +228,7 @@ export function useColorGradingController({
   const confirmedGradingRef = useRef(grading);
   const statusTimersRef = useRef<number[]>([]);
   const latestGradingRef = useRef(grading);
+  const lutChoiceVersion = useRef(0);
   const compareEnabledRef = useRef(compareEnabled);
   latestGradingRef.current = grading;
   compareEnabledRef.current = compareEnabled;
@@ -498,6 +500,7 @@ export function useColorGradingController({
     effectPreviews: previewController.effectPreviews,
     requestPresetPreviews: previewController.requestPresetPreviews,
     requestEffectPreviews: previewController.requestEffectPreviews,
+    lutChoiceVersion,
     commitColorGrading,
     previewColorGrading: previewController.previewColorGrading,
     captureGradedFrame: previewController.captureGradedFrame,

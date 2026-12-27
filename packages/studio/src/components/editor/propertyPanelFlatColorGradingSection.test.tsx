@@ -250,6 +250,7 @@ function neutralPropsBase() {
   return {
     grading: neutralGrading(),
     assets: [] as string[],
+    lutChoiceVersion: { current: 0 },
     onCommitColorGrading: vi.fn(),
     onPreviewColorGrading: vi.fn(),
     applyScope: "source-file" as const,
@@ -546,6 +547,44 @@ describe("FlatColorGradingSection — Preset + LUT", () => {
       intensity: 1,
     });
     act(() => root.unmount());
+  });
+
+  it("keeps the second LUT when the first upload finishes last", async () => {
+    const older = Promise.withResolvers<string[]>();
+    const newer = Promise.withResolvers<string[]>();
+    const onImportAssets = vi
+      .fn()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+    const props = neutralPropsBase();
+    const { host, root } = renderInto(
+      <FlatColorGradingSection {...props} onImportAssets={onImportAssets} />,
+    );
+    try {
+      act(() =>
+        host.querySelector<HTMLButtonElement>('[data-flat-grade-lut-toggle="true"]')?.click(),
+      );
+      const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      for (const name of ["first.cube", "second.cube"]) {
+        Object.defineProperty(input, "files", {
+          value: [new File(["data"], name)],
+          configurable: true,
+        });
+        act(() => {
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      }
+      expect(onImportAssets).toHaveBeenCalledTimes(2);
+      await act(async () => newer.resolve(["assets/luts/second.cube"]));
+      expect(props.onCommitColorGrading).toHaveBeenCalledTimes(1);
+      expect(props.onCommitColorGrading.mock.calls[0][0](props.grading).lut.src).toBe(
+        "assets/luts/second.cube",
+      );
+      await act(async () => older.resolve(["assets/luts/first.cube"]));
+      expect(props.onCommitColorGrading).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("keeps an exposure change made while a LUT uploads", async () => {
