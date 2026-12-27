@@ -17,6 +17,7 @@ import {
   type TransitionRange,
   compositeHdrFrame,
   drawPrecapturedFrame,
+  layerCaptureFailure,
   seekAndInject,
 } from "../../hdrCompositor.js";
 import { cleanupHdrVideoFrameSource } from "./captureHdrResources.js";
@@ -26,7 +27,6 @@ import {
   timeHdrPhase,
   timeHdrPhaseAsync,
 } from "../hdrPerf.js";
-import { normalizeErrorMessage } from "../../../utils/errorMessage.js";
 import {
   EncoderFailure,
   EncoderInterruptedError,
@@ -300,10 +300,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
   } catch (cause) {
     // The render retry policy needs the original encoder error from a newly leased HDR window.
     if (cause instanceof EncoderInterruptedError || cause instanceof EncoderFailure) throw cause;
-    throw new Error(
-      `Could not render frame ${a.frameIdx}, scene "${a.sceneId}": ${normalizeErrorMessage(cause)}`,
-      { cause },
-    );
+    throw layerCaptureFailure(`Could not render frame ${a.frameIdx}, scene "${a.sceneId}"`, cause);
   }
 }
 

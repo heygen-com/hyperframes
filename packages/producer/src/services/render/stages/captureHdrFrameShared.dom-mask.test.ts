@@ -1,6 +1,8 @@
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { wrapCaptureStageError } from "../captureStageError.js";
 import { EncoderInterruptedError } from "../encoderInterruption.js";
 import { createHdrPerfCollector } from "../hdrPerf.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +12,7 @@ import {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   captureAlphaPng,
+  classifyCaptureFailure,
   queryElementStacking,
   removeDomLayerMask,
 } from "@hyperframes/engine";
@@ -353,3 +356,83 @@ it("keeps an HDR coverage screenshot out of the DOM timing totals", async () => 
     now.mockRestore();
   }
 });
+
+it.each([
+  { error: new RangeError("Out of memory"), kind: "memory_exhaustion" },
+  { error: Object.assign(new Error("disk full"), { code: "ENOSPC" }), kind: "io" },
+])("preserves the $kind failure from a transition screenshot", async ({ error, kind }) => {
+  const { run, writeFrame } = transitionFrame();
+  vi.mocked(captureAlphaPng).mockRejectedValueOnce(error);
+  const result = await run().catch((e) => classifyCaptureFailure(wrapCaptureStageError(e, [])));
+  expect(result).toMatchObject({ kind, message: expect.stringMatching(/frame 15.*outro/) });
+  expect(writeFrame).not.toHaveBeenCalled();
+});
+
+it("preserves the original failure through both native draw and scene context", async () => {
+  const { run, ctx } = nativeFrame();
+  ctx.nativeHdrImageIds.add("hdr");
+  ctx.hdrImageBuffers.set("hdr", { width: 1, height: 1, data: Buffer.alloc(6) });
+  vi.mocked(blitRgb48leRegion).mockImplementationOnce(() => {
+    throw new RangeError("Out of memory");
+  });
+  expect(await run().catch((e) => classifyCaptureFailure(e))).toMatchObject({
+    kind: "memory_exhaustion",
+  });
+});
+
+it.each(["visibility", "display", "injector only"])(
+  "distinguishes hidden HDR ancestors from a hidden video (%s)",
+  async (mode) => {
+    const { run, lease, writeFrame, input } = nativeFrame();
+    const { queryElementStacking: query } =
+      await vi.importActual<typeof import("@hyperframes/engine")>("@hyperframes/engine");
+    const size = mode === "display" ? 0 : 1;
+    const parent = {
+      visibility: mode === "visibility" ? "hidden" : "visible",
+      display: mode === "display" ? "none" : "block",
+    };
+    class Video {}
+    const video = Object.assign(new Video(), {
+      id: "hdr",
+      parentElement: parent,
+      visibility: "hidden",
+      style: { visibility: "hidden", getPropertyPriority: () => "important" },
+      getBoundingClientRect: () => ({ x: 0, y: 0, width: size, height: size }),
+    });
+    const document = { body: parent, querySelectorAll: () => [video], getElementById: () => null };
+    const window = {
+      getComputedStyle: (el: object) => ({
+        opacity: "1",
+        borderTopLeftRadius: "0",
+        borderTopRightRadius: "0",
+        borderBottomRightRadius: "0",
+        borderBottomLeftRadius: "0",
+        ...el,
+      }),
+    };
+    const evaluate = async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+      runInNewContext(`(${fn.toString()})`, {
+        document,
+        window,
+        HTMLVideoElement: Video,
+        HTMLElement: class {},
+        DOMMatrix: class {
+          toString() {
+            return "none";
+          }
+        },
+      })(...args);
+    const page = Object.assign(input.domSession.page, { evaluate });
+    const stacking = await query(page, new Set(["hdr"]));
+    vi.mocked(queryElementStacking).mockResolvedValueOnce(stacking);
+    lease.mockRejectedValueOnce(new Error("leased frame"));
+    if (mode === "injector only") {
+      await expect(run()).rejects.toThrow(/leased frame/);
+      expect(lease).toHaveBeenCalledOnce();
+    } else {
+      await run();
+      expect(lease).not.toHaveBeenCalled();
+      expect(writeFrame).toHaveBeenCalledWith(Buffer.alloc(6));
+    }
+  },
+);

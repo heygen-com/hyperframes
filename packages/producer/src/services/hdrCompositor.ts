@@ -16,6 +16,8 @@ import type { HdrFrameLease, HdrFrameWindows } from "./hdrFrameWindows.js";
 import { join } from "path";
 import {
   type CaptureSession,
+  CaptureFailure,
+  classifyCaptureFailure,
   type BeforeCaptureHook,
   type HdrTransfer,
   type ElementStackingInfo,
@@ -295,6 +297,11 @@ function clampFrameIndex(frameIndex: number, frameCount: number): number | null 
   return Math.min(frameIndex, frameCount - 1);
 }
 
+export function layerCaptureFailure(context: string, cause: unknown): CaptureFailure {
+  const failure = classifyCaptureFailure(cause);
+  return new CaptureFailure({ ...failure, message: `${context}: ${failure.message}`, cause });
+}
+
 export async function blitHdrVideoLayer(
   canvas: Buffer,
   el: ElementStackingInfo,
@@ -487,9 +494,7 @@ function blitScratchFrameWithoutYielding(
       }
     });
   } catch (cause) {
-    throw new Error(`Could not draw HDR video "${el.id}": ${normalizeErrorMessage(cause)}`, {
-      cause,
-    });
+    throw layerCaptureFailure(`Could not draw HDR video "${el.id}"`, cause);
   }
 }
 
@@ -597,9 +602,7 @@ function blitHdrImageLayer(
       }
     });
   } catch (cause) {
-    throw new Error(`Could not draw HDR image "${el.id}": ${normalizeErrorMessage(cause)}`, {
-      cause,
-    });
+    throw layerCaptureFailure(`Could not draw HDR image "${el.id}"`, cause);
   }
 }
 
@@ -838,8 +841,7 @@ export async function compositeHdrFrame(
 
   for (const [layerIdx, layer] of layers.entries()) {
     if (layer.type === "hdr") {
-      // Skip zero-opacity HDR elements — their parent scene may have faded out.
-      if (layer.element.opacity <= 0) continue;
+      if (layer.element.opacity <= 0 || layer.element.hdrPaintable === false) continue;
       const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
       const isHdrImage = nativeHdrImageIds.has(layer.element.id);
       const hdrTargetTransfer = compositeTransfer === "srgb" ? undefined : compositeTransfer;
