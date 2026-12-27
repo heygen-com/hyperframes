@@ -1,5 +1,10 @@
 import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
-import { parseSavedSource, savedMarkupElseLive } from "../utils/authoredSource";
+import {
+  outsideTextChange,
+  sameTextAsWritten,
+  sayingTypedWords,
+  TEXT_CHANGED_OUTSIDE,
+} from "./savedText";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
@@ -52,26 +57,6 @@ import {
   requestedOrder,
 } from "./textSaves";
 import type { UseDomSelectionReturn } from "./useDomSelectionTypes";
-
-const SILENT = "script, style, template, noscript";
-
-function sameTextAsWritten(file: string, selection: DomEditSelection, drawn: string): string {
-  const shown = inert(`<div>${drawn}</div>`);
-  if (selection.hfId) shown.setAttribute("data-hf-id", selection.hfId);
-  if (selection.id) shown.id = selection.id;
-  const saved = savedMarkupElseLive(parseSavedSource(file), shown, selection.sourceFile);
-  if (!saved.readFrom) return drawn;
-  const written = inert(saved.html);
-  if (!shown.querySelector(SILENT))
-    for (const silent of written.querySelectorAll(SILENT)) silent.remove();
-  return written.textContent === shown.textContent ? written.innerHTML : drawn;
-}
-
-function inert(markup: string): Element {
-  const page = document.createElement("template");
-  page.innerHTML = markup;
-  return page.content.firstElementChild!;
-}
 
 // ── Types ──
 
@@ -306,6 +291,7 @@ export function useDomEditTextCommits({
       openedOn?: DomEditSelection,
     ) => {
       const persist = inCapturedStudioEdit(persistDomEditOperations);
+      const outside = outsideTextChange(element);
       const sealed = previewStandIn(element);
       // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
@@ -357,6 +343,7 @@ export function useDomEditTextCommits({
               label: "Edit text",
               skipRefresh: true,
               shouldSave: claim.shouldSave,
+              onReplaced: outside.onReplaced,
               onWritten: (file) => (landed = sameTextAsWritten(file, selection, html)),
             });
             if (landed !== html && claim()) {
@@ -370,11 +357,19 @@ export function useDomEditTextCommits({
             claim.landed(landed);
             return saved;
           });
-          if (result?.changed) trackPreviewFeatureUsed("text_edit", "field");
+          if (!result?.changed) return;
+          trackPreviewFeatureUsed("text_edit", "field");
+          if (await outside.found(selection)) showToast(TEXT_CHANGED_OUTSIDE, "info");
         },
         shouldRevert: () => claim(),
         revert: putBack,
-        onError: (error) => reportDomEditPersistFailure(selection, operations, error, showToast),
+        onError: (error) =>
+          reportDomEditPersistFailure(
+            selection,
+            operations,
+            error,
+            sayingTypedWords(showToast, html),
+          ),
         // Re-select only what is still selected: the selection may have moved on, or a host cleared it.
         shouldResync: () => claim() && latestRef.current.selection?.element === element,
         resync: () =>

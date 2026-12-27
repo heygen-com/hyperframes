@@ -27,7 +27,7 @@ import {
   type RefResolverEl,
 } from "@hyperframes/parsers/reference-resolver";
 import {
-  checkSubCompositionUsability,
+  createSubCompositionCheck,
   templateContent,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { htmlReadUnlikeBrowserFinding, parseLintHtml } from "./readableHtml.js";
@@ -35,7 +35,7 @@ import postcss from "postcss";
 import { parseCss } from "@hyperframes/parsers/postcss";
 import {
   cleanAssetUrl,
-  collectSubCompositionSrcs,
+  collectSubCompositionMounts,
   isRemoteOrInlineUrl,
   isUnresolvedAssetPlaceholder,
   isWithinProjectRoot,
@@ -453,13 +453,10 @@ function resolveCssAssetCandidates(
 const WINDOWS_LONG_PATH_LIMIT = 32_767;
 const longerThanAnyPath = (src: string) => src.length > WINDOWS_LONG_PATH_LIMIT;
 
-function mountedSources(
-  projectDir: string,
-  rootHtml: string,
-  rootCompSrcPath?: string,
-): HtmlSource[] {
+function mountedSources(projectDir: string, rootHtml: string, rootCompSrcPath?: string) {
   const sources: HtmlSource[] = [{ html: rootHtml, compSrcPath: rootCompSrcPath }];
-  const seen = new Set<string>();
+  const byPath = new Map<string, string | null>();
+  const sceneHtml = new Map<string, string>();
   for (const source of sources) {
     const { document } = parseLintHtml(source.html);
     for (const host of querySelectorAllIncludingTemplates(document, "[data-composition-src]")) {
@@ -467,17 +464,23 @@ function mountedSources(
       if (!src || longerThanAnyPath(src)) continue;
       if (isUnresolvedAssetPlaceholder(src) || isRemoteOrInlineUrl(src)) continue;
       const path = resolveCompositionSrc(projectDir, src);
-      if (!path || seen.has(path)) continue;
-      seen.add(path);
+      if (!path) continue;
+      const existing = byPath.get(path);
+      if (existing !== undefined) {
+        if (existing !== null) sceneHtml.set(src, existing);
+        continue;
+      }
       const read = readLinkedProjectFile(projectDir, path);
+      byPath.set(path, read.kind === "file" ? read.text : null);
       if (read.kind !== "file") continue;
+      sceneHtml.set(src, read.text);
       sources.push({
         html: read.text,
         compSrcPath: relative(resolve(projectDir), path).replace(/\\/g, "/"),
       });
     }
   }
-  return sources;
+  return { sources, sceneHtml };
 }
 
 function declaredProjectFontFamilies(projectDir: string, sources: HtmlSource[]): string[] {
@@ -517,7 +520,7 @@ export async function lintProject(
   let totalInfos = 0;
 
   const rootHtml = readTextFile(indexPath);
-  const mounted = mountedSources(projectDir, rootHtml, rootCompSrcPath);
+  const { sources: mounted, sceneHtml } = mountedSources(projectDir, rootHtml, rootCompSrcPath);
   const mountedPaths = new Set(mounted.map((source) => source.compSrcPath));
   const unmountedCompositions: string[] = [];
   const unmountedSources: HtmlSource[] = [];
@@ -525,6 +528,7 @@ export async function lintProject(
   const rootResult = await lintHyperframeHtml(rootHtml, {
     ...hostOptions,
     filePath: indexPath,
+    sceneHtml: hostOptions.isSubComposition ? undefined : sceneHtml,
     compSrcPath: rootFile,
     ...linkedSources(projectDir, rootHtml, rootCompSrcPath),
     projectFontFamilies,
@@ -1156,13 +1160,16 @@ function lintMissingOrEmptySubComposition(
 ): HyperframeLintFinding[] {
   // Dedup by src path — the same reference can appear from nested sub-comps.
   const checked = new Map<string, { srcPath: string; problem: string; folder?: true }>();
-  const visited = new Set<string>();
+  const checks = new Map<
+    string,
+    { check: ReturnType<typeof createSubCompositionCheck>; unvisited?: string }
+  >();
 
   // fallow-ignore-next-line complexity
   const walk = (html: string): void => {
-    // Shared scanner — see collectSubCompositionSrcs for why this must be a
+    // Shared scanner — see collectSubCompositionMounts for why this must be a
     // text scan rather than a DOM query (template content is inert).
-    for (const srcPath of collectSubCompositionSrcs(html)) {
+    for (const { srcPath, hostId } of collectSubCompositionMounts(html)) {
       if (longerThanAnyPath(srcPath)) {
         const shown = `${srcPath.slice(0, 80)}…`;
         checked.set(shown, { srcPath: shown, problem: "it is longer than any file path can be" });
@@ -1180,36 +1187,38 @@ function lintMissingOrEmptySubComposition(
         continue;
       }
 
-      // Circular reference guard — same as assertSubCompositionsUsable.
-      // Already-visited files were already checked (or are mid-walk); skip
-      // re-checking/re-recursing but still let a later distinct reference to
-      // the same broken file surface (checked is keyed by srcPath, not filePath).
-      if (visited.has(filePath)) continue;
-      visited.add(filePath);
-
-      const read = readLinkedProjectFile(projectDir, filePath);
-      if (read.kind === "missing") {
-        if (!checked.has(srcPath)) {
-          checked.set(srcPath, { srcPath, problem: "the file does not exist" });
+      let file = checks.get(filePath);
+      if (!file) {
+        const read = readLinkedProjectFile(projectDir, filePath);
+        if (read.kind === "missing") {
+          if (!checked.has(srcPath)) {
+            checked.set(srcPath, { srcPath, problem: "the file does not exist" });
+          }
+          continue;
         }
-        continue;
-      }
-      if (read.kind === "folder") {
-        if (!checked.has(srcPath)) {
-          checked.set(srcPath, {
-            srcPath,
-            problem: "it is a folder, not an HTML file",
-            folder: true,
-          });
+        if (read.kind === "folder") {
+          if (!checked.has(srcPath)) {
+            checked.set(srcPath, {
+              srcPath,
+              problem: "it is a folder, not an HTML file",
+              folder: true,
+            });
+          }
+          continue;
         }
-        continue;
-      }
 
-      const fileHtml = read.text;
-      const refusal = htmlReadUnlikeBrowserFinding(fileHtml);
-      const validity = refusal
-        ? { ok: false, detail: `the parser refuses it. ${refusal.message.replace(/\.$/, "")}` }
-        : checkSubCompositionUsability(fileHtml, parseSubCompHtml);
+        const fileHtml = read.text;
+        const refusal = htmlReadUnlikeBrowserFinding(fileHtml);
+        const check = refusal
+          ? () => ({
+              ok: false,
+              detail: `the parser refuses it. ${refusal.message.replace(/\.$/, "")}`,
+            })
+          : createSubCompositionCheck(fileHtml, parseSubCompHtml);
+        file = { check, unvisited: fileHtml };
+        checks.set(filePath, file);
+      }
+      const validity = file.check(hostId);
       if (!validity.ok) {
         if (!checked.has(srcPath)) {
           checked.set(srcPath, {
@@ -1219,10 +1228,11 @@ function lintMissingOrEmptySubComposition(
         }
         continue;
       }
-
-      // Usable — recurse into it so nested references are validated too,
-      // but only because this file is itself reachable from the root.
-      walk(fileHtml);
+      if (file.unvisited) {
+        const nested = file.unvisited;
+        delete file.unvisited;
+        walk(nested);
+      }
     }
   };
 

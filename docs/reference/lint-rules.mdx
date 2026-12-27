@@ -376,7 +376,7 @@ For a state of your own, toggle a class or data attribute from your script and s
 
 ### `duplicate_script_id`
 
-**Warning.** Several elements share an ID that a script looks up with `document.getElementById("id")` or `document.querySelector("#id")`. Only the first matching element receives the edit or animation.
+**Warning.** Several elements share an ID that a script looks up with `document.getElementById("id")` or `document.querySelector("#id")`. Only the first matching element receives the edit or animation. Page scripts search the page and its mounted scenes together. Scene scripts search their own scene.
 
 **Fix.** Give each element a unique ID and update the script to target the intended element.
 

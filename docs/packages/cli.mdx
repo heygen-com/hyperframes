@@ -608,7 +608,9 @@ order mark. A file in another encoding, such as the CP949 (EUC-KR), Shift_JIS or
 that older subtitle tools save, is refused with the `iconv` command that
 converts it, instead of being imported as replacement characters.
 
-Word-level transcripts get grouped into readable cues at sentence boundaries.
+Word-level transcripts get grouped into readable cues at sentence boundaries,
+up to 42 columns each. A Korean, Chinese or Japanese character takes two columns,
+so those cues hold about 21 characters, as wide on screen as a 42-character Latin cue.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
@@ -1856,7 +1858,8 @@ texts show.
 
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
-keeps from painting does not count.
+keeps from painting does not count. Neither does a copy of the same text stacked on
+itself, such as an outline or shadow layer drawn under the fill.
 
 #### Mark intentional layout choices
 

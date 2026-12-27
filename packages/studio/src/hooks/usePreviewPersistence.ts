@@ -192,8 +192,9 @@ export function usePreviewPersistence({
     return domEditSaveQueueRef.current?.enqueue(save) ?? save();
   }, []);
 
-  const drainPendingDomEditSaves = useCallback(async () => {
-    return drainStudioSaveQueues(flushStudioPendingEdits, async () => {
+  const drainPendingDomEditSaves = useCallback((options?: { leaveTextEditsOpen: boolean }) => {
+    const flush = () => flushStudioPendingEdits(options);
+    return drainStudioSaveQueues(flush, async () => {
       return (await domEditSaveQueueRef.current?.waitForIdle()) ?? { status: "clean" as const };
     });
   }, []);
