@@ -6,7 +6,7 @@ permissions:
 # Suppress hyperframes CLI telemetry from HeyGen's own CI runs.
 # External users' CI continues to emit telemetry unless they set this themselves.
 env:
-  # Checkout raises the limit to 2 B/s so a five-byte keepalive every five seconds cannot mask a stall.
+  # A fetch that receives nothing for 30 s stops, and actions/checkout tries it again.
   GIT_HTTP_LOW_SPEED_LIMIT: "1"
   GIT_HTTP_LOW_SPEED_TIME: "30"
   HYPERFRAMES_NO_TELEMETRY: "1"
@@ -53,8 +53,12 @@ jobs:
       # The API path can fail the workflow on transient listFiles timeouts
       # before the Windows render jobs even start.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        env: &checkout-env
-          GIT_HTTP_LOW_SPEED_LIMIT: "2"
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         timeout-minutes: 3
       - name: Fetch the history the diffs read
         timeout-minutes: 2
@@ -98,9 +102,15 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        env: *checkout-env
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &preflight_checkout
           ref: ${{ github.sha }}
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *preflight_checkout
       - uses: ./.github/actions/preflight
       - name: Build shared test prerequisites
         env:
@@ -169,9 +179,15 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        env: *checkout-env
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &render_windows_checkout
           ref: ${{ github.sha }}
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *render_windows_checkout
 
       - name: Show platform info
         shell: pwsh
@@ -596,9 +612,15 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        env: *checkout-env
-        with:
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 1
+        with: &test_windows_lane_checkout
           ref: ${{ github.sha }}
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: *test_windows_lane_checkout
 
       - name: Pull Engine HDR LFS fixture
         if: contains(matrix.packages, '@hyperframes/engine')

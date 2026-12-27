@@ -25,17 +25,25 @@ test("only the workflows that report required checks run on merge queue groups",
 });
 
 const policy = (env = {}) => [env.GIT_HTTP_LOW_SPEED_LIMIT, env.GIT_HTTP_LOW_SPEED_TIME];
+const noRetry = new Set(["ci.yml fallow", "ci.yml filesize", "regression.yml prepare-fixtures"]);
 
-function checkouts({ env, jobs }) {
-  return Object.entries(jobs).flatMap(([name, job]) =>
-    (job.steps ?? [])
-      .filter((step) => step.uses?.startsWith("actions/checkout@"))
-      .map((step) => ({
-        name,
-        own: !step.with?.repository,
-        effective: policy({ ...env, ...job.env, ...step.env }),
-      })),
-  );
+function assertCheckoutAttempts(label, steps, attempts) {
+  const [first, retry] = attempts;
+  if (noRetry.has(label)) {
+    assert.equal(attempts.length, 1, label);
+    assert.equal(first["continue-on-error"], undefined, label);
+    return;
+  }
+
+  assert.equal(attempts.length, 2, label);
+  assert.equal(steps.indexOf(retry), steps.indexOf(first) + 1, label);
+  assert.equal(first.id, "checkout", label);
+  assert.equal(first["timeout-minutes"], 1, label);
+  assert.equal(first["continue-on-error"], true, label);
+  assert.equal(retry.if, "steps.checkout.outcome == 'failure'", label);
+  assert.equal(retry["continue-on-error"], undefined, label);
+  assert.equal(retry.uses, first.uses, label);
+  assert.deepEqual(retry.with, first.with, label);
 }
 
 test("a hung fetch cannot take a pull request out of the queue or stop a release", () => {
@@ -48,17 +56,21 @@ test("a hung fetch cannot take a pull request out of the queue or stop a release
     "regression.yml",
     "windows-render.yml",
   ]) {
-    const workflow = parse(readFileSync(join(workflowsDir, file), "utf8"));
-    assert.deepEqual(policy(workflow.env), defaults, file);
-    const steps = checkouts(workflow);
-    assert.ok(
-      steps.some((step) => step.own),
-      `${file} must check out this repository`,
-    );
-
-    // A five-byte keepalive every five seconds can mask a stalled checkout at 1 B/s.
-    for (const { name, own, effective } of steps) {
-      assert.deepEqual(effective, own ? ["2", "30"] : defaults, `${file} ${name}`);
+    const { env, jobs } = parse(readFileSync(join(workflowsDir, file), "utf8"));
+    assert.deepEqual(policy(env), defaults, file);
+    let checked = 0;
+    for (const [name, job] of Object.entries(jobs)) {
+      const label = `${file} ${name}`;
+      const steps = job.steps ?? [];
+      const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+      for (const step of checkouts) {
+        assert.deepEqual(policy({ ...env, ...job.env, ...step.env }), defaults, label);
+      }
+      const own = checkouts.filter((step) => !step.with?.repository);
+      if (!own.length) continue;
+      assertCheckoutAttempts(label, steps, own);
+      checked++;
     }
+    assert.ok(checked > 0, `${file} must check out this repository`);
   }
 });
