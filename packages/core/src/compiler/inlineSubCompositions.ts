@@ -46,8 +46,10 @@ import {
   type SvgIdScope,
 } from "./svgIdNamespacing";
 import {
-  checkSubCompositionUsability,
+  createSubCompositionCheck,
   resolveSubCompositionContent,
+  readAuthoredCompositionId,
+  outerCompositionRoots,
 } from "@hyperframes/parsers/sub-composition-validity";
 import {
   enumerateNestedCompositionHosts,
@@ -307,7 +309,7 @@ export interface InlineSubCompositionsOptions {
   /**
    * Log a warning when a composition file cannot be resolved. `reason` is a
    * short, human-readable explanation (e.g. "the file is empty (0 bytes or
-   * whitespace-only)") from `checkSubCompositionUsability` — present for
+   * whitespace-only)") from `createSubCompositionCheck` — present for
    * every skip except when `resolveHtml` returns `null` (file not found,
    * which callers detect themselves before calling `resolveHtml`).
    * Defaults to `console.warn`.
@@ -475,7 +477,7 @@ export function inlineSubCompositions(
     const copy = parseOnce(html).cloneNode(true);
     return isDocument(copy) ? copy : parseHtml(html);
   };
-  const usability = new Map<string, ReturnType<typeof checkSubCompositionUsability>>();
+  const usability = new Map<string, ReturnType<typeof createSubCompositionCheck>>();
   const sheetsWithAssetUrls = new Map<string, string>();
   const scopeCssToComposition = createCompositionCssScoper();
 
@@ -492,23 +494,30 @@ export function inlineSubCompositions(
     if (!src) continue;
 
     const compHtml = resolveHtml(src);
-    // Shared with lint + render pre-flight (@hyperframes/parsers'
-    // subCompositionValidity.ts) so all three callers agree on what counts
-    // as a usable sub-composition file. This path stays intentionally
-    // tolerant (skip, don't throw) — preview and studio must keep bundling
-    // around a scene that's still being authored. Lint and the render
-    // pre-flight check use the same helper to fail loudly instead.
-    let validity = compHtml == null ? undefined : usability.get(compHtml);
-    if (!validity) {
-      validity = checkSubCompositionUsability(compHtml, parseOnce);
-      if (compHtml != null) usability.set(compHtml, validity);
+    // Determine composition IDs
+    let compId: string | null;
+    let runtimeCompId: string;
+    const identity = hostIdentityMap?.get(hostEl);
+    if (identity) {
+      compId = identity.authoredCompositionId || null;
+      runtimeCompId = identity.runtimeCompositionId || compId || "";
+    } else {
+      compId = readAuthoredCompositionId((name) => hostEl.getAttribute(name));
+      runtimeCompId = hostEl.getAttribute("data-composition-id")?.trim() || compId || "";
     }
+
+    let check = compHtml == null ? undefined : usability.get(compHtml);
+    if (!check) {
+      check = createSubCompositionCheck(compHtml, parseOnce);
+      if (compHtml != null) usability.set(compHtml, check);
+    }
+    const validity = check(compId);
     if (!validity.ok) {
       onMissingComposition?.(src, validity.detail);
       continue;
     }
     if (compHtml == null) {
-      // Unreachable in practice — checkSubCompositionUsability's "empty"
+      // Unreachable in practice — createSubCompositionCheck's "empty"
       // reason already covers null/undefined — but this lets TypeScript
       // narrow compHtml to `string` below without an `as T` assertion.
       onMissingComposition?.(src);
@@ -518,19 +527,7 @@ export function inlineSubCompositions(
     chargeElements?.(src, elementCount(compHtml));
     const compDoc = parseCopy(compHtml);
 
-    // Determine composition IDs
-    let compId: string | null;
-    let runtimeCompId: string;
-    const identity = hostIdentityMap?.get(hostEl);
-    if (identity) {
-      compId = identity.authoredCompositionId || null;
-      runtimeCompId = identity.runtimeCompositionId || compId || "";
-    } else {
-      compId = hostEl.getAttribute("data-composition-id") || null;
-      runtimeCompId = compId || "";
-    }
-
-    const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc);
+    const { contentHtml, hasTemplate } = resolveSubCompositionContent(compHtml, compDoc, compId);
     if (!contentHtml.trim()) {
       onMissingComposition?.(src);
       continue;
@@ -548,6 +545,7 @@ export function inlineSubCompositions(
     // path in runtime/compositionLoader.ts decides them the same way.
     const plan = planCompositionAssembly<Element>({
       contentNode: contentDoc,
+      templateRoots: hasTemplate ? outerCompositionRoots(contentDoc) : undefined,
       head: compDoc.head,
       documentElement: compDoc.documentElement,
       hasTemplate,
@@ -815,11 +813,8 @@ export function inlineSubCompositions(
       }
     } else {
       for (const child of extractedCompositionAssets(contentDoc)) child.remove();
-      // linkedom fragment parsing: when content is `<div data-composition-id="X">...</div>`,
-      // the div becomes documentElement and body is empty. Fall back to documentElement.outerHTML
-      // to preserve the composition wrapper.
-      const bodyHtml = contentDoc.body?.innerHTML || "";
-      hostEl.innerHTML = bodyHtml || contentDoc.documentElement?.outerHTML || "";
+      // A linkedom fragment can have several siblings and no authored body.
+      hostEl.innerHTML = contentDoc.querySelector("body")?.innerHTML ?? contentDoc.toString();
     }
     for (const el of plan.inertScriptsOutsideRoot)
       hostEl.insertAdjacentHTML("beforeend", el.outerHTML);

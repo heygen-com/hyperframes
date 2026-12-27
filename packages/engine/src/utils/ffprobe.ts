@@ -429,6 +429,7 @@ export interface AudioMetadata {
   latestStreamLeadSeconds?: number;
   audioStreamLeadSeconds?: number;
   hasTransportVideo?: boolean;
+  hasMatroskaVideo?: boolean;
   mediaTimeOffsetSeconds?: number;
   audioStreamCount?: number;
   /** PCM whose header byte rate is not sample rate x channels x sample size: a seek by it lands at the wrong time. */
@@ -1801,6 +1802,9 @@ async function probeAudioMetadata(
     }
   }
 
+  const hasVideo = output.streams.some(
+    (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
+  );
   return {
     durationSeconds,
     streamDurationSeconds: streamDuration && streamDuration > 0 ? streamDuration : undefined,
@@ -1810,11 +1814,8 @@ async function probeAudioMetadata(
     bitrate: output.format.bit_rate ? parseInt(output.format.bit_rate) : undefined,
     latestStreamLeadSeconds: latestStreamLeadSeconds(output),
     audioStreamLeadSeconds: streamLeadSeconds(output, audioStream),
-    hasTransportVideo:
-      output.format.format_name === "mpegts" &&
-      output.streams.some(
-        (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
-      ),
+    hasTransportVideo: hasVideo && output.format.format_name === "mpegts",
+    hasMatroskaVideo: hasVideo && /\b(matroska|webm)\b/.test(output.format.format_name ?? ""),
     mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
     audioStreamCount: audioStreams.length,
     audioStream: audioStreamIndex,
