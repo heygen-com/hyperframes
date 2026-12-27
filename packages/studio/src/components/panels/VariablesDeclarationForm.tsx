@@ -61,10 +61,10 @@ function optionLine(option: EnumOption | string): string {
 }
 
 function optionFromLine(line: string): EnumOption {
-  const quoted = /^"((?:[^"]|"")*)":(.*)$/.exec(line);
+  const quoted = /^"((?:[^"]|"")*)"(?:\s*:(.*))?$/.exec(line);
   if (quoted && needsOptionQuotes(quoted[1]!)) {
     const value = quoted[1]!.replaceAll('""', '"');
-    return { value, label: quoted[2]!.trim() || value };
+    return { value, label: quoted[2]?.trim() || value };
   }
   const [raw, ...rest] = line.split(":");
   const value = (raw ?? "").trim();
