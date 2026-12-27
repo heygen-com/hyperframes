@@ -234,17 +234,19 @@ export function SlideshowPanel({
     setPersistError(false);
   }, [compHtml, baseline]);
 
+  const rememberSlides = useCallback(() => {
+    undoStackRef.current.push(manifestRef.current);
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift();
+    setUndoDepth(undoStackRef.current.length);
+  }, []);
+
   /** Discrete actions (toggle, reorder, add/delete, hotspot): persist immediately. */
   const applyManifest = useCallback(
     async (next: SlideshowManifest, opts?: { skipUndo?: boolean }) => {
       // Fold any in-flight typed notes into the discrete manifest so they are
       // not silently dropped when the debounce timer would have fired later.
       const merged = notesCtrlRef.current.mergeIntoDiscrete(next);
-      if (!opts?.skipUndo) {
-        undoStackRef.current.push(manifestRef.current);
-        if (undoStackRef.current.length > 50) undoStackRef.current.shift();
-        setUndoDepth(undoStackRef.current.length);
-      }
+      if (!opts?.skipUndo) rememberSlides();
       setManifest(merged);
       manifestRef.current = merged;
       // Surface persist failures instead of swallowing them at each call site.
@@ -256,7 +258,7 @@ export function SlideshowPanel({
         setPersistError(true);
       }
     },
-    [onPersist],
+    [onPersist, rememberSlides],
   );
 
   const handleUndo = useCallback(() => {
@@ -353,12 +355,14 @@ export function SlideshowPanel({
           if (!includesSlide(snapshot)) break;
           history[i] = setSlideNotes(snapshot, selectedSceneId, notes, sequence);
         }
+      } else if (sequence === undefined) {
+        rememberSlides();
       }
       applyNotesManifest(
         setSlideNotes(manifestRef.current, selectedSceneId, notes, selectedSequenceId ?? undefined),
       );
     },
-    [selectedSceneId, selectedSequenceId, applyNotesManifest],
+    [selectedSceneId, selectedSequenceId, rememberSlides, applyNotesManifest],
   );
 
   const handleMarkFragment = useCallback(() => {

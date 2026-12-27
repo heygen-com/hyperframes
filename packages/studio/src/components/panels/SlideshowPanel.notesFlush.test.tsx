@@ -175,36 +175,43 @@ async function toggleSlide(label: string) {
       .click(),
   );
 }
-it.each(["pending", "saved", "readded"])(
-  "keeps the right notes on Undo with %s edits",
-  async (kind) => {
-    const { root, read } = await mountDeck("other deck");
-    if (kind === "readded") await toggleSlide("First");
-    await toggleSlide(kind === "readded" ? "First" : "Second");
-    act(() => document.querySelector<HTMLElement>('[role="button"][aria-pressed]')!.click());
-    const area = document.querySelector("textarea")!;
+async function typeNotes(kind: string) {
+  act(() => document.querySelector<HTMLElement>('[role="button"][aria-pressed]')!.click());
+  const area = document.querySelector("textarea")!;
+  for (const input of ["u", "updated"])
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
         area,
-        "updated",
+        input,
       );
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    if (kind === "saved")
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(450);
-      });
+  if (kind === "saved")
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(450);
+    });
+}
+it.each(["pending", "saved", "readded", "implicit"])(
+  "keeps the right notes on Undo with %s edits",
+  async (kind) => {
+    const { root, read } = await mountDeck("other deck");
+    const replaced = ["readded", "implicit"].includes(kind);
+    if (replaced) await toggleSlide("First");
+    if (kind !== "implicit") await toggleSlide(kind === "readded" ? "First" : "Second");
+    await typeNotes(kind);
     await act(async () =>
       document.querySelector<HTMLButtonElement>('button[title^="Undo last"]')!.click(),
     );
 
-    if (kind === "readded")
+    if (replaced) {
+      expect(parseSlideshowManifest(read())?.slides).toEqual([]);
       await act(async () =>
         document.querySelector<HTMLButtonElement>('button[title^="Undo last"]')!.click(),
       );
+    }
     await act(async () => root.unmount());
     expect(parseSlideshowManifest(read())?.slides).toEqual([
-      { sceneId: "first", notes: kind === "readded" ? "notes A" : "updated" },
+      { sceneId: "first", notes: replaced ? "notes A" : "updated" },
     ]);
   },
 );
