@@ -1,0 +1,55 @@
+{
+  "name": "@hyperframes/lambda-client",
+  "version": "0.10.77",
+  "description": "Lightweight client for HyperFrames renders on AWS Lambda: deploy a site, start a render, poll its progress.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/heygen-com/hyperframes",
+    "directory": "packages/lambda-client"
+  },
+  "files": [
+    "dist/"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "import": "./src/index.ts",
+      "types": "./src/index.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "import": "./dist/index.js",
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
+    "test": "vitest run",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1146.0",
+    "@aws-sdk/client-sfn": "^3.1146.0"
+  },
+  "devDependencies": {
+    "@hyperframes/aws-lambda": "workspace:*",
+    "@types/node": "^25.0.10",
+    "esbuild": "^0.28.2",
+    "tsup": "^8.0.0",
+    "typescript": "^5.7.2",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

@@ -23,6 +23,10 @@
     "packed": 857000,
     "unpacked": 3120000
   },
+  "@hyperframes/lambda-client": {
+    "packed": 90000,
+    "unpacked": 316000
+  },
   "@hyperframes/lint": {
     "packed": 253676,
     "unpacked": 970199

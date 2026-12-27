@@ -26,7 +26,8 @@ env:
     @hyperframes/share @hyperframes/parsers @hyperframes/lint @hyperframes/studio-server
     @hyperframes/core @hyperframes/inspector @hyperframes/sdk @hyperframes/engine
     @hyperframes/player @hyperframes/producer @hyperframes/shader-transitions
-    @hyperframes/studio @hyperframes/aws-lambda @hyperframes/gcp-cloud-run hyperframes
+    @hyperframes/studio @hyperframes/aws-lambda @hyperframes/lambda-client
+    @hyperframes/gcp-cloud-run hyperframes
 
 jobs:
   release-source:

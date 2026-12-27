@@ -1,0 +1,11 @@
+{
+  "package": "@hyperframes/lambda-client",
+  "subpaths": {
+    ".": {
+      "source": "./src/index.ts",
+      "runtime": "./dist/index.js",
+      "types": "./dist/index.d.ts",
+      "environments": ["bun", "node"]
+    }
+  }
+}

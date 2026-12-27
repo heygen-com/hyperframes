@@ -1,0 +1,20 @@
+/** The part of `@hyperframes/aws-lambda/sdk` that a caller of an already-deployed stack needs. */
+export {
+  deploySite,
+  type DeploySiteOptions,
+  type DistributedFormat,
+  getRenderProgress,
+  type GetRenderProgressOptions,
+  InvalidConfigError,
+  type RenderCost,
+  type RenderError,
+  type RenderHandle,
+  type RenderProgress,
+  type RenderStatus,
+  renderToLambda,
+  type RenderToLambdaOptions,
+  type SerializableDistributedRenderConfig,
+  type SiteHandle,
+  siteHandleFromId,
+  validateDistributedRenderConfig,
+} from "@hyperframes/aws-lambda/sdk";

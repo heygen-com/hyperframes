@@ -870,7 +870,7 @@ jobs:
       - run: bun run test:scripts
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
-      - run: bun run --filter '@hyperframes/{lint,parsers,sdk,player,sdk-playground,shader-transitions,inspector}' test
+      - run: bun run --filter '@hyperframes/{lint,parsers,sdk,player,sdk-playground,shader-transitions,inspector,lambda-client}' test
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs

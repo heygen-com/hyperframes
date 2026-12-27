@@ -95,6 +95,20 @@ const progress = await getRenderProgress({ executionArn: handle.executionArn });
 console.log(progress.status, progress.overallProgress, progress.costs.displayCost);
 ```
 
+### Install only the client
+
+An app that starts renders on a stack you already deployed can install `@hyperframes/lambda-client` instead. It has the same `deploySite`, `siteHandleFromId`, `renderToLambda` and `getRenderProgress`, and depends only on the S3 and Step Functions clients, not on FFmpeg, Chromium or Puppeteer:
+
+```bash
+npm install @hyperframes/lambda-client
+```
+
+```typescript
+import { deploySite, getRenderProgress, renderToLambda } from "@hyperframes/lambda-client";
+```
+
+Use the same version as the deployed stack. When the machine has FFmpeg, `deploySite` also stores each video's probe data and the audio of large videos, so renders start faster. Without it, renders work this out themselves, and `onNotice` says so.
+
 Plan v2 is the only supported distributed plan transport. Workers fetch
 manifest-selected content-addressed artifacts, and the SDK sends explicit v2
 without requiring a protocol option.

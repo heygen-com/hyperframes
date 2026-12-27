@@ -62,6 +62,7 @@ const BROWSER_FREE_PACKAGES = new Set([
   "studio",
   "studio-server",
   "aws-lambda",
+  "lambda-client",
   "gcp-cloud-run",
   "lint",
   "parsers",

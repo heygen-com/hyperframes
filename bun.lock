@@ -237,6 +237,22 @@
         "vitest": "^4.1.12",
       },
     },
+    "packages/lambda-client": {
+      "name": "@hyperframes/lambda-client",
+      "version": "0.10.77",
+      "dependencies": {
+        "@aws-sdk/client-s3": "^3.1146.0",
+        "@aws-sdk/client-sfn": "^3.1146.0",
+      },
+      "devDependencies": {
+        "@hyperframes/aws-lambda": "workspace:*",
+        "@types/node": "^25.0.10",
+        "esbuild": "^0.28.2",
+        "tsup": "^8.0.0",
+        "typescript": "^5.7.2",
+        "vitest": "^4.1.12",
+      },
+    },
     "packages/lint": {
       "name": "@hyperframes/lint",
       "version": "0.10.60",
@@ -826,6 +842,8 @@
     "@hyperframes/gcp-cloud-run": ["@hyperframes/gcp-cloud-run@workspace:packages/gcp-cloud-run"],
 
     "@hyperframes/inspector": ["@hyperframes/inspector@workspace:packages/inspector"],
+
+    "@hyperframes/lambda-client": ["@hyperframes/lambda-client@workspace:packages/lambda-client"],
 
     "@hyperframes/lint": ["@hyperframes/lint@workspace:packages/lint"],
 

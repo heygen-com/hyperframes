@@ -35,6 +35,7 @@ const PACKAGES = [
   "packages/studio",
   "packages/cli",
   "packages/aws-lambda",
+  "packages/lambda-client",
   "packages/gcp-cloud-run",
   "packages/sdk",
 ];

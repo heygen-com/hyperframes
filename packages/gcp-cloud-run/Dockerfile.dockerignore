@@ -10,6 +10,7 @@
 !packages/aws-lambda/scripts/probe-webgpu-adapter.ts
 !packages/cli/package.json
 !packages/inspector/package.json
+!packages/lambda-client/package.json
 !packages/player/package.json
 !packages/shader-transitions/package.json
 !packages/studio/package.json
