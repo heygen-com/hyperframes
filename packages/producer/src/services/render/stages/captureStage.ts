@@ -129,6 +129,7 @@ export interface CaptureStageInput {
   interleaveFrames?: boolean;
   /** Each capture attempt opens one, so a stalled attempt is retried by the ladders below. */
   openAttempt?: OpenStallAttempt;
+  captureOptionsAfterStall?: () => Partial<CaptureOptions>;
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
@@ -415,6 +416,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       pageErrorLines: workerPageErrors,
       observedModes: input.observedModes,
       openAttempt: input.openAttempt,
+      captureOptionsAfterStall: input.captureOptionsAfterStall,
       verifyFirstSession: input.verifyFirstSession,
       prepareSession: input.prepareSession,
       onSessionUnprepared: input.onSessionUnprepared,
@@ -422,7 +424,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       knownSoftwareGpuVerified: input.knownSoftwareGpuVerified,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
-          if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
+          reportWorkerStartup(job, progress, onProgress);
           return;
         }
         if (progress.landedFrame) input.onFrameLanded?.(progress.landedFrame);
