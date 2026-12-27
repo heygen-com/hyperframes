@@ -63,7 +63,11 @@ import {
   fileContentVersion,
   recordFileWriteReceipt,
 } from "../helpers/fileVersion.js";
-import { applyFileMutations, FileChangedError } from "../helpers/applyFileMutations.js";
+import {
+  applyFileMutations,
+  FileChangedError,
+  type MutationWriter,
+} from "../helpers/applyFileMutations.js";
 import {
   findUnsafeDomPatchValues,
   findUnsafeMutationValues,
@@ -470,8 +474,7 @@ type ElementPatchCommitResult =
 export function commitElementPatchBatches(
   projectDir: string,
   batches: ElementPatchBatchRequest[],
-  writeFile: (path: string, content: string, encoding: "utf-8") => void = (path, content) =>
-    replaceFileAtomically(path, content, statSync(path).mode),
+  writeFile?: MutationWriter,
   requestToken?: string,
 ): ElementPatchCommitResult {
   for (let attempt = 1; ; attempt += 1) {
@@ -488,7 +491,7 @@ export function commitElementPatchBatches(
 function foldAndCommitElementPatchBatches(
   projectDir: string,
   batches: ElementPatchBatchRequest[],
-  writeFile: (path: string, content: string, encoding: "utf-8") => void,
+  writeFile: MutationWriter | undefined,
   requestToken: string | undefined,
 ): ElementPatchCommitResult {
   const resolvedPaths = new Set<string>();
