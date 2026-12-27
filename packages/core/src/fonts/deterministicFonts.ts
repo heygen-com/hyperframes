@@ -1997,10 +1997,9 @@ async function fetchGoogleFont(
     const base = urlFor(undefined);
     if (!fontText || (urlSource === "authored" && urlFor(fontText.sorted[0]) === base))
       return fetchStylesheet(base, urlSource);
-    const cached = previousSubsets(googleFamilyName, fontText, urlFor);
-    const chunks = cached ? fontText.previous.map(orderedText) : fontText.sorted;
-    return fetchTextChunks(chunks, urlFor, (url, index) =>
-      fetchStylesheet(url, urlSource, cached?.[index]),
+    const cached = cachedPage(googleFamilyName, fontText, urlFor);
+    return fetchTextChunks(cached?.chunks ?? fontText.sorted, urlFor, (url, index) =>
+      fetchStylesheet(url, urlSource, cached?.subsets[index]),
     );
   };
   if (!authoredStylesheet) {
@@ -2163,27 +2162,33 @@ function cachedSubset(family: string, cssUrl: string): CachedSubset | undefined 
   for (const { url } of parsed.sources) {
     if (files.has(url)) continue;
     const file = readWoff2DataUriFromDisk(cachedWoff2Path(slug, url), seedWoff2Path(slug, url));
-    if (!file) return undefined;
-    files.set(url, file);
+    if (file) files.set(url, file);
   }
   return { css: sheet.body, status: sheet.status, ...parsed, files };
 }
 
-// A stylesheet can land before its files. Reuse the old split only when every face is available
-// offline, so a partial download never hides a complete set under the new keys.
-function previousSubsets(
-  family: string,
-  text: PageText,
-  urlFor: (text: string) => string,
-): CachedSubset[] | undefined {
+// A stylesheet can land before its files. Prefer a complete copy, but keep earlier weights
+// available offline when the other files never arrived. Never combine different chunk layouts.
+function cachedPage(family: string, text: PageText, urlFor: (text: string) => string) {
   if (text.previous.length === 1 && text.previous[0] === text.sorted[0]) return undefined;
-  const cached: CachedSubset[] = [];
-  for (const run of text.previous) {
-    const subset = cachedSubset(family, urlFor(run));
-    if (!subset) return undefined;
-    cached.push(subset);
-  }
-  return cached;
+  const read = (run: string) => cachedSubset(family, urlFor(run));
+  const complete = (subset: CachedSubset | undefined) =>
+    subset?.sources.every(({ url }) => subset.files.has(url));
+  const previous = text.previous.map(read);
+  if (!previous.some((subset) => subset?.files.size)) return undefined;
+  const chunks = text.previous.map(orderedText);
+  if (previous.every(complete)) return { chunks, subsets: previous };
+
+  const current = text.sorted.map(read);
+  if (current.every(complete)) return { chunks: text.sorted, subsets: current };
+
+  // A previous download may have filled a gap by sorting just that chunk.
+  const subsets = previous.map((subset, i) => {
+    if (!subset || complete(subset)) return subset;
+    const repaired = read(chunks[i]!);
+    return complete(repaired) ? repaired : subset;
+  });
+  return { chunks, subsets };
 }
 
 async function fetchGoogleFontStylesheet(
