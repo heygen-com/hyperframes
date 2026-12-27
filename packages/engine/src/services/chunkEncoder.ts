@@ -31,6 +31,7 @@ import {
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
+  gpuQualityArgs,
   mapPresetForGpuEncoder,
 } from "../utils/gpuEncoder.js";
 import {
@@ -129,6 +130,7 @@ export interface MuxVideoWithAudioOptions extends Partial<
   audioContainer?: "mov";
   /** Replaces `-i <videoPath>` (which is then unused), e.g. with a concat-demuxer input. */
   videoInputArgs?: readonly string[];
+  indexRoomBytes?: number;
   /**
    * @deprecated No longer used. `-avoid_negative_ts` is never passed for
    * mp4/mov muxing (ffmpeg's `auto` default already resolves to `disabled`
@@ -138,6 +140,26 @@ export interface MuxVideoWithAudioOptions extends Partial<
    */
   preserveAudioPrimingEditList?: boolean;
 }
+
+/** Most bytes a frame takes in an MP4 index: size 4, composition offset 8, duration 8, keyframe 4, chunk 8 + 12. */
+const INDEX_BYTES_PER_FRAME = 44;
+const INDEX_BYTES_PER_SOUND_PACKET = 24;
+const INDEX_FIXED_BYTES = 16_384;
+const AAC_PACKET_SAMPLES = 1024;
+const MIXED_SAMPLE_RATE = 48_000;
+
+/** The most an MP4 index of this many frames, and seconds of mixed sound, can take. */
+export function mp4IndexRoom(frames: number, audioSeconds: number): number {
+  const soundPackets = Math.ceil((audioSeconds * MIXED_SAMPLE_RATE) / AAC_PACKET_SAMPLES);
+  return (
+    INDEX_FIXED_BYTES + INDEX_BYTES_PER_FRAME * frames + INDEX_BYTES_PER_SOUND_PACKET * soundPackets
+  );
+}
+
+const indexInFrontArgs = (roomBytes: number | undefined): string[] =>
+  roomBytes === undefined
+    ? ["-movflags", "+faststart"]
+    : ["-moov_size", String(Math.ceil(roomBytes))];
 
 async function shouldCopyAacSidecar(
   audioPath: string,
@@ -386,7 +408,7 @@ export function buildEncoderArgs(
         case "nvenc":
           args.push("-preset", mapPresetForGpuEncoder("nvenc", preset, nvencPresets));
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-cq", String(quality));
+          else args.push(...gpuQualityArgs("nvenc", quality));
           break;
         case "videotoolbox":
           args.push(
@@ -403,16 +425,16 @@ export function buildEncoderArgs(
           args.unshift("-vaapi_device", "/dev/dri/renderD128");
           args.push("-vf", "format=nv12,hwupload");
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-qp", String(quality));
+          else args.push(...gpuQualityArgs("vaapi", quality));
           break;
         case "qsv":
           args.push("-preset", mapPresetForGpuEncoder("qsv", preset));
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-global_quality", String(quality));
+          else args.push(...gpuQualityArgs("qsv", quality));
           break;
         case "amf":
           if (bitrate) args.push("-b:v", bitrate);
-          else args.push("-rc", "cqp", "-qp_i", String(quality), "-qp_p", String(quality));
+          else args.push(...gpuQualityArgs("amf", quality));
           break;
       }
 
@@ -933,9 +955,9 @@ export async function muxVideoWithAudio(
     // creates another priming interval that ffmpeg writes as an empty leading
     // video edit list, which QuickTime/Safari render as a black first frame.
     if (shouldCopyAudio) {
-      args.push("-c:a", "copy", "-movflags", "+faststart");
+      args.push("-c:a", "copy", ...indexInFrontArgs(config?.indexRoomBytes));
     } else {
-      args.push("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart");
+      args.push("-c:a", "aac", "-b:a", "192k", ...indexInFrontArgs(config?.indexRoomBytes));
     }
   }
   // No `-avoid_negative_ts` here, in any mode. ffmpeg's default is `auto`,
@@ -1152,13 +1174,17 @@ export async function applyFaststart(
   inputPath: string,
   outputPath: string,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">> & { consumeInput?: boolean },
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">> &
+    Pick<MuxVideoWithAudioOptions, "videoInputArgs" | "indexRoomBytes"> & {
+      consumeInput?: boolean;
+    },
   fps?: Fps,
   onSecondsWritten?: (seconds: number) => void,
 ): Promise<MuxResult> {
   // faststart is MP4-only (moves moov atom to file start for streaming).
-  // WebM and MOV don't need it — skip the re-mux.
-  if (/\.(webm|mov)$/i.test(outputPath)) {
+  // WebM and MOV don't need it — skip the re-mux, unless the video is still in parts.
+  const indexInFront = !/\.(webm|mov)$/i.test(outputPath);
+  if (!indexInFront && !config?.videoInputArgs) {
     if (inputPath !== outputPath) {
       const from = toWin32LongPath(inputPath);
       const to = toWin32LongPath(outputPath);
@@ -1167,9 +1193,11 @@ export async function applyFaststart(
     }
     return { success: true, outputPath, durationMs: 0 };
   }
-  const args = ["-i", inputPath, "-c", "copy", "-movflags", "+faststart"];
+  const args = [...(config?.videoInputArgs ?? ["-i", inputPath]), "-c", "copy"];
+  if (indexInFront) args.push(...indexInFrontArgs(config?.indexRoomBytes));
   appendRenderProvenanceArgs(args, outputPath);
-  if (fps !== undefined) {
+  // A joined MOV keeps its parts' time scale, which an output rate would replace.
+  if (fps !== undefined && indexInFront) {
     // Set the exact output framerate so the final remux doesn't PTS-average
     // a fractional rational like `360000/12001` instead of `30/1` into the
     // output container metadata. `-c copy` is retained; no re-encode.

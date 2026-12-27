@@ -340,13 +340,19 @@ describe("auth/store", () => {
     await expect(fs.access(path)).rejects.toThrow();
   });
 
-  it("clearOAuth keeps the user block (and unknown keys) when an api_key survives", async () => {
+  it("clearOAuth drops the signed-out profile but keeps the key and unknown fields", async () => {
     await fs.writeFile(
       path,
       JSON.stringify({
         api_key: "hg_keep",
         oauth: { access_token: "drop_me" },
-        user: { email: "u@example.com" },
+        user: {
+          email: "u@example.com",
+          first_name: "Old",
+          last_name: "Name",
+          username: "old",
+          future: 2,
+        },
         future_field: 1,
       }),
       { mode: 0o600 },
@@ -355,8 +361,15 @@ describe("auth/store", () => {
     const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
     expect(onDisk.oauth).toBeUndefined();
     expect(onDisk.api_key).toBe("hg_keep");
-    expect(onDisk.user).toEqual({ email: "u@example.com" });
+    expect(onDisk.user).toEqual({ future: 2 });
     expect(onDisk.future_field).toBe(1);
+  });
+
+  it("keeps a key-only profile when there is no signed-in session to remove", async () => {
+    const keyOnly = { api_key: "hg_keep", user: { username: "key-user" } };
+    await writeStore(keyOnly, path);
+    await clearOAuth(path);
+    expect((await readStore(path)).credentials).toEqual(keyOnly);
   });
 
   it("clearOAuth is a no-op when file is absent", async () => {

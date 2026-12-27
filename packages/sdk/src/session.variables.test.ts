@@ -324,3 +324,46 @@ describe("variable text in the root style", () => {
     expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 });
+
+describe("variable ids in the root style", () => {
+  const html = htmlWithVariables("[]");
+  const unsafe = ["x: 1; display", "a;b", "a:b", "a b", 'a"b', "a'b", ""];
+
+  it.each(unsafe)("refuses the undeclared id %j and changes nothing", async (id) => {
+    const comp = await openComposition(html, { overrides: {} });
+    const before = comp.serialize();
+    expect(comp.can({ type: "setVariableValue", id, value: "none" })).toMatchObject({
+      ok: false,
+      code: "E_INVALID_VARIABLE_ID",
+    });
+    comp.setVariableValue(id, "none");
+    expect(comp.serialize()).toBe(before);
+    expect(comp.getOverrides()).toEqual({});
+  });
+
+  it("updates a declared id that CSS cannot name without a CSS copy", async () => {
+    const decl = { id: "a; display", type: "string", label: "A", default: "one" };
+    const comp = await openComposition(htmlWithVariables(JSON.stringify([decl])));
+    const before = comp.getElement("hf-stage")?.inlineStyles;
+    comp.setVariableValue(decl.id, "none");
+    expect(comp.getVariableValue(decl.id)).toBe("none");
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+  });
+
+  it.each(["never-declared", "1st", "título"])("keeps the CSS copy for %s", async (id) => {
+    const comp = await openComposition(html);
+    comp.setVariableValue(id, "red");
+    expect(comp.getElement("hf-stage")?.inlineStyles[`--${id}`]).toBe("red");
+  });
+
+  it.each(["var.x: 1; display", "hf-stage.style.--x: 1; display"])(
+    "adds no style when a saved override is named %j",
+    async (key) => {
+      const plain = await openComposition(html);
+      const comp = await openComposition(html, { overrides: { [key]: "none" } });
+      expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(
+        plain.getElement("hf-stage")?.inlineStyles,
+      );
+    },
+  );
+});

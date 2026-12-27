@@ -252,11 +252,160 @@ describe.each(PARSERS)("sanitizeRichTextChildren (%s)", (_name, parse) => {
   });
 });
 
+describe.each(PARSERS)("an edit of text the film already styled (%s)", (_name, parse) => {
+  const edited = (film: string, sent: string) => {
+    const host = parse(sent);
+    sanitizeRichTextChildren(host, parse(film));
+    return host.innerHTML;
+  };
+
+  it("keeps the class and id of a word", () => {
+    const film = 'A <span class="hl" id="w" data-hf-id="hf-1">blue</span> word';
+    const sent = film.replace(" word", " sky");
+    expect(edited(film, sent)).toBe(sent);
+  });
+
+  it("keeps the class of a word the file has not numbered", () => {
+    const film = 'A <span class="hl">blue</span> word';
+    const sent = 'A <span class="hl">green</span> word';
+    expect(edited(film, sent)).toBe(sent);
+  });
+
+  it("keeps nested words, their other attributes and the rest of their style", () => {
+    const film =
+      '<b class="line" title="t" data-speed="2" data-hf-id="hf-1">' +
+      '<span class="w a" style="display: inline-block; text-shadow: 0 0 2px red" data-hf-id="hf-2">one</span></b>';
+    const sent = film.replace("one", "two");
+    expect(edited(film, sent)).toBe(sent);
+  });
+
+  it("puts a new colour over the word's own style", () => {
+    const film =
+      '<span class="w" style="display: inline-block; color: red" data-hf-id="hf-1">x</span>';
+    const host = parse(edited(film, film.replace("color: red", "color: blue")));
+    expect(host.firstElementChild?.getAttribute("style")).toBe(
+      "display: inline-block; color: blue",
+    );
+  });
+
+  it("keeps a superscript the film has, and brings in none", () => {
+    const film = 'm<sup data-hf-id="hf-1">2</sup>';
+    expect(edited(film, `${film} left`)).toBe(`${film} left`);
+    expect(edited("m2", "m<sup>2</sup>")).toBe("m2");
+  });
+
+  it("takes no class, id or attribute the film's text did not have", () => {
+    const film = '<span class="hl" data-hf-id="hf-1">x</span>';
+    const sent =
+      '<span class="hl" data-hf-id="hf-1">x</span><span class="hl hero" id="title" title="t">y</span>';
+    expect(edited(film, sent)).toBe(`${film}<span class="hl">y</span>`);
+  });
+
+  it("writes the film's own values, not what a script made of them", () => {
+    const film = '<span class="w" style="opacity: 1" data-hf-id="hf-1">x</span>';
+    const live =
+      '<span class="w is-on" style="opacity: 0.2; transform: scale(2)" data-on="1" data-hf-id="hf-1">y</span>';
+    expect(edited(film, live)).toBe(film.replace("x", "y"));
+  });
+
+  it("gives a word broken in two its look twice and its id once", () => {
+    const word = '<span class="hl" id="w" data-hf-id="hf-1">blue</span>';
+    const host = parse(edited(word, `${word}<br>${word}`));
+    expect(host.querySelectorAll(".hl")).toHaveLength(2);
+    expect(host.querySelectorAll("#w")).toHaveLength(1);
+    expect(host.querySelectorAll("[data-hf-id]")).toHaveLength(1);
+  });
+
+  it.each([
+    ["letter-spacing: 8px; color: red", "color: red", "color: red"],
+    ["display: inline-block; font-weight: 700", "display: inline-block", "display: inline-block"],
+    ["font: 700 40px Inter; color: red", "color: red", "color: red"],
+    ["text-transform: uppercase", "text-transform: none", "text-transform: none"],
+    ["/* brand */ color: red; opacity: 0.5", "color: blue", "opacity: 0.5; color: blue"],
+    [
+      "background-image: url(data:image/png;base64,AA); color: red",
+      "color: blue",
+      "background-image: url(data:image/png;base64,AA); color: blue",
+    ],
+    ["mask: url(a\\)b;c.png); color: red", "color: blue", "mask: url(a\\)b;c.png); color: blue"],
+    ["font: var(--f); color: red", "color: blue", "font: var(--f); color: blue"],
+    ["--wordIndex: 2; color: red", "color: blue", "--wordIndex: 2; color: blue"],
+    ["--o: {a:1;b:2}; color: red", "color: blue", "--o: {a:1;b:2}; color: blue"],
+    [
+      "mask: url(https://a/*x*/b.png); color: red",
+      "color: blue",
+      "mask: url(https://a/*x*/b.png); color: blue",
+    ],
+    [
+      "background: linear-gradient(red, blue); color: red",
+      "background-image: linear-gradient(red, blue); color: blue",
+      "background: linear-gradient(red, blue); color: blue",
+    ],
+    [
+      "background: linear-gradient(red, blue); color: red",
+      "background-image: none; color: red",
+      "color: red",
+    ],
+  ])("takes what the edit set or removed: %s, sent as %s", (own, sent, written) => {
+    const film = `<span class="w" style="${own}" data-hf-id="hf-1">x</span>`;
+    const host = parse(edited(film, film.replace(own, sent)));
+    expect(host.firstElementChild?.getAttribute("style")).toBe(written);
+  });
+
+  it("gives both halves of a broken word the same look after a second pass, and one its timing", () => {
+    const word =
+      '<span class="hl" style="display: inline-block; color: red" data-start="1" data-hf-id="hf-1">x</span>';
+    const twice = edited(word, edited(word, `${word}<br>${word}`));
+    const halves = Array.from(parse(twice).querySelectorAll("span"));
+    expect(halves.map((half) => half.getAttribute("style"))).toEqual(
+      Array(2).fill("display: inline-block; color: red"),
+    );
+    expect(twice.match(/data-start/g)).toHaveLength(1);
+  });
+
+  it("leaves an id with its own word when a new span claims it first", () => {
+    const word = '<span class="hl" id="w" data-hf-id="hf-1">x</span>';
+    expect(edited(word, `<span id="w">y</span>${word}`)).toBe(`<span>y</span>${word}`);
+  });
+
+  it("still drops a handler, even one the film has", () => {
+    const film = '<span class="hl" onclick="go()" data-hf-id="hf-1">x</span>';
+    expect(edited(film, film)).not.toContain("onclick");
+  });
+});
+
 it("sanitizes adversarially deep markup without recursive stack growth", () => {
   const depth = 15_000;
   const host = parseWithLinkedom(`${"<b>".repeat(depth)}x${"</b>".repeat(depth)}`);
 
   expect(() => sanitizeRichTextChildren(host)).not.toThrow();
+});
+
+it.each([
+  `"${'\\"'.repeat(100_000)}`,
+  `"${'\\"'.repeat(100_000)}\\`,
+  `'${"\\'".repeat(100_000)}\\`,
+  `url(a${"\\)url(a".repeat(30_000)}\\`,
+  "/*".repeat(100_000),
+  "url(a".repeat(50_000),
+  "(".repeat(200_000),
+])("reads a style that is never closed quickly", (style) => {
+  const host = parseWithLinkedom('<span data-hf-id="hf-1">x</span>');
+  const film = parseWithLinkedom('<span data-hf-id="hf-1" style="color: red">x</span>');
+  host.firstElementChild?.setAttribute("style", style);
+  const startedAt = performance.now();
+  sanitizeRichTextChildren(host, film);
+  expect(performance.now() - startedAt).toBeLessThan(2_000);
+});
+
+it("keeps a word whose style holds a very large image", () => {
+  const style = `background-image: url("data:image/png;base64,${"A".repeat(20_000_000)}"); color: red`;
+  const film = parseWithLinkedom('<span data-hf-id="hf-1">x</span>');
+  film.firstElementChild?.setAttribute("style", style);
+  const host = parseWithLinkedom('<span data-hf-id="hf-1" style="color: blue">x</span>');
+  sanitizeRichTextChildren(host, film);
+  const written = host.firstElementChild?.getAttribute("style") ?? "";
+  expect(written.endsWith('AAA"); color: blue')).toBe(true);
 });
 
 describe("isRichTextFormattingTag", () => {

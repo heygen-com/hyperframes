@@ -1,5 +1,5 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   Frame,
@@ -7,6 +7,7 @@ import {
   envDigest,
   frameForwarder,
   frameReader,
+  matchingWarmEnvironment,
   parseWarmServerArgs,
   warmCheckDirectory,
   warmCheckEndpoint,
@@ -81,6 +82,65 @@ describe("envDigest", () => {
     expect(envDigest(TOKEN, { A: "1", B: "1" })).not.toBe(digest);
     expect(envDigest(TOKEN, {})).not.toBe(digest);
     expect(envDigest("b".repeat(64), { A: "1" })).not.toBe(digest);
+  });
+});
+
+describe("matchingWarmEnvironment", () => {
+  const previous = resolve("previous.ndjson");
+  const current = resolve("current-$&.ndjson");
+  const env = (path: string, extra: Record<string, unknown> = {}) => {
+    const capabilities = { ...extra, events: { transport: { type: "ndjson-file", path } } };
+    return { HF_TOOL_CONTEXT: JSON.stringify({ version: 1, capabilities }, null, 2) };
+  };
+  const request = { eventsPath: current, envDigest: envDigest(TOKEN, env(current)) };
+
+  it("allows a new destination and preserves the declaration's formatting", () => {
+    const other = { "project-lock": { waitMs: 100 }, future: { x: 1 } };
+    const start = env(previous, other);
+    const next = env(current, other);
+    const changed = { eventsPath: current, envDigest: envDigest(TOKEN, next) };
+    expect(matchingWarmEnvironment(TOKEN, start, changed)).toEqual(next);
+    expect(start).toEqual(env(previous, other));
+  });
+
+  it("declines a different lock, review, unknown capability or environment variable", () => {
+    for (const start of [
+      env(previous, { "project-lock": { waitMs: 100 } }),
+      env(previous, { "check-review": { inspect: true } }),
+      env(previous, { future: true }),
+      ...[
+        "HYPERFRAMES_BROWSER_PATH",
+        "PRODUCER_HEADLESS_SHELL_PATH",
+        "NODE_OPTIONS",
+        "PATH",
+        "HTTPS_PROXY",
+        "SHLVL",
+        "OTHER",
+      ].map((key) => ({ ...env(previous), [key]: "1" })),
+    ]) {
+      expect(matchingWarmEnvironment(TOKEN, start, request)).toBeUndefined();
+    }
+  });
+
+  it("requires an existing declaration and the exact requested absolute path", () => {
+    for (const start of [{}, { HF_TOOL_CONTEXT: "{" }, env("relative.ndjson")]) {
+      expect(matchingWarmEnvironment(TOKEN, start, request)).toBeUndefined();
+    }
+    const relative = "relative.ndjson";
+    for (const invalid of [
+      { envDigest: request.envDigest },
+      { ...request, eventsPath: previous },
+      { eventsPath: relative, envDigest: envDigest(TOKEN, env(relative)) },
+    ]) {
+      expect(matchingWarmEnvironment(TOKEN, env(previous), invalid)).toBeUndefined();
+    }
+  });
+
+  it("declines a change to a matching string outside the events transport", () => {
+    const start = env(previous, { other: previous });
+    const changed = env(previous, { other: current });
+    const mismatch = { eventsPath: current, envDigest: envDigest(TOKEN, changed) };
+    expect(matchingWarmEnvironment(TOKEN, start, mismatch)).toBeUndefined();
   });
 });
 

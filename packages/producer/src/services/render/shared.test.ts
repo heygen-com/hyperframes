@@ -1,4 +1,4 @@
-import { describe, expect, it, setSystemTime } from "bun:test";
+import { describe, expect, it, mock, setSystemTime } from "bun:test";
 import type { ParallelProgress } from "@hyperframes/engine";
 import type { RenderJob } from "../renderOrchestrator.js";
 import {
@@ -8,6 +8,7 @@ import {
   reportEncodeProgress,
   reportExtractProgress,
   reportFrameProgress,
+  reportFramesMoved,
   reportStageFramesProgress,
   reportWorkerStartup,
   resolveBrowserMediaEnd,
@@ -86,6 +87,23 @@ describe("describeWorkerPhases", () => {
     );
     forgetWorkerPhases(job);
     expect(describeWorkerPhases(job)).toBeUndefined();
+  });
+
+  // fails without the fix: a retry that starts with frames already on disk stalled with no phase named
+  it("keeps a retry's phases once frames exist, without reporting browser warm-up again", () => {
+    const job = { progress: 25 } as RenderJob;
+    const onProgress = mock(() => {});
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        capturedFrames: 12,
+        latestWorkerPhase: { workerId: 0, phase: "session_init" },
+      } as unknown as ParallelProgress,
+      onProgress,
+    );
+    expect(describeWorkerPhases(job)).toBe("Last phase per worker: worker 0 session_init.");
+    expect(onProgress).not.toHaveBeenCalled();
   });
 
   it("names the step a worker is in at the time of asking", () => {
@@ -171,6 +189,17 @@ describe("stage progress for machines", () => {
     expect(seen).toEqual([
       { stage: "Encoding frame 0/600", progress: 80, code: "encode", done: 0, total: 600 },
       { stage: "Encoding frame 600/600", progress: 90, code: "encode", done: 600, total: 600 },
+    ]);
+  });
+
+  it("reports frames being collected as capture that is done, with their count in the words", () => {
+    const j = job();
+    const { seen, onProgress } = heard(j);
+    reportFramesMoved(j, 1, 600, onProgress);
+    reportFramesMoved(j, 600, 600, onProgress);
+    expect(seen).toEqual([
+      { stage: "Collecting frame 1/600", progress: 70, code: "capture", done: 600, total: 600 },
+      { stage: "Collecting frame 600/600", progress: 70, code: "capture", done: 600, total: 600 },
     ]);
   });
 

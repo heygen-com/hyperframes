@@ -26,7 +26,7 @@ puppeteer.launch = async (options) => {
       processFile,
       JSON.stringify({
         chrome: serialize([await testOwnedProcess(pid), ...(await testOwnedDescendants(pid))]),
-        watchdog: serialize(await testOwnedDescendants(process.pid, /^node/i)),
+        helpers: serialize(await testOwnedDescendants(process.pid, /^node/i)),
       }),
     );
     return page;

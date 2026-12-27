@@ -53,6 +53,7 @@ async function fixture(options = {}) {
   });
   return {
     projectDir,
+    historyRoot: join(root, "history"),
     get history() {
       return history;
     },
@@ -111,7 +112,7 @@ describe("video state", () => {
     const hash = vi.spyOn(blobStore, "hashFile");
     const capture = async () => {
       hash.mockClear();
-      const { fingerprint } = await beginArtifactCapture(f.projectDir);
+      const { fingerprint } = await beginArtifactCapture(f.projectDir, f.historyRoot);
       return { fingerprint, read: hash.mock.calls.map(([path]) => basename(path)) };
     };
     putFootage("a");
@@ -126,6 +127,24 @@ describe("video state", () => {
     expect(statSync(footage).mtimeMs).toBe(old.getTime());
     expect(after.read).toContain("footage.mp4");
     expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it("still knows its unchanged footage after the project folder moves", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.projectDir, "footage.mp4"), Buffer.alloc(3 * 1024 ** 2, "a"));
+    await f.history.checkpoint();
+    const moved = `${f.projectDir}-moved`;
+    await f.history.close();
+    renameSync(f.projectDir, moved);
+    const history = await openProjectHistory({ projectDir: moved, historyRoot: f.historyRoot });
+    cleanups.push(() => history.close());
+    await history.checkpoint();
+    const hash = vi.spyOn(blobStore, "hashFile");
+    hash.mockClear();
+
+    await beginArtifactCapture(moved, f.historyRoot);
+
+    expect(hash.mock.calls.map(([path]) => basename(path))).toEqual(["index.html"]);
   });
 
   it("merges concurrent artifacts and history updates and retains records on restart", async () => {

@@ -94,6 +94,166 @@ describe("isTemplateEntry", () => {
 });
 
 describe("extractStandaloneEntryFromIndex", () => {
+  it("keeps a body root, its libraries and the selected duration without nesting bodies", () => {
+    const page = `<html><body data-composition-id="page" data-duration="9"><script src="lib.js"></script>
+      <div data-composition-src="scene.html" data-start="2"></div><p>Unrelated</p></body></html>`;
+    const shell = extractStandaloneEntryFromIndex(
+      page,
+      "scene.html",
+      `<template>${ROOT}</template>`,
+    );
+    expect(shell).not.toBeNull();
+    const { document } = parseHTML(shell!);
+    expect(document.querySelectorAll("body")).toHaveLength(1);
+    expect(document.body.getAttribute("data-duration")).toBe("3");
+    expect(document.body.firstElementChild?.getAttribute("src")).toBe("lib.js");
+    expect(document.body.lastElementChild?.getAttribute("data-start")).toBe("0");
+    expect(document.body.textContent).not.toContain("Unrelated");
+  });
+
+  it.each(["", '<div data-composition-id="outer"></div>'])(
+    "ignores discarded siblings and unusable parents (%s)",
+    (root) => {
+      const page =
+        '<div data-composition-id="page"><div data-composition-id="outer" data-composition-src="parent.html"></div></div>';
+      const parent = `<template>${root}<div data-composition-src="child.html"></div></template>`;
+      expect(
+        extractStandaloneEntryFromIndex(page, "child.html", undefined, () => parent),
+      ).toBeNull();
+    },
+  );
+
+  it("follows each mounted root in a shared parent file", () => {
+    const page = `<div data-composition-id="page">
+      <div data-composition-id="first" data-composition-src="parent.html"></div>
+      <div data-composition-id="second" data-composition-src="parent.html"></div></div>`;
+    const parent = `<template><div data-composition-id="first"></div>
+      <div data-composition-id="second"><div data-composition-src="child.html"></div></div></template>`;
+    const shell = extractStandaloneEntryFromIndex(page, "child.html", undefined, () => parent);
+    expect(shell).toContain('data-composition-src="child.html"');
+  });
+
+  it.each([
+    ["", "", 360, 640],
+    ["", 'data-width="400"', 400, 640],
+    ['data-width="800" data-height="600"', "", 800, 600],
+  ] as const)(
+    "keeps the page size for a nested scene (%s, %s)",
+    (pageSize, hostSize, width, height) => {
+      const page = `<div data-composition-id="page" ${pageSize}>
+      <div data-composition-id="portrait" data-composition-src="parent.html" ${hostSize}></div></div>`;
+      const parent = `<template>${ROOT}</template><template>
+      <div data-composition-id="portrait" data-width="360" data-height="640">
+        <div data-composition-id="scene" data-composition-src="child.html"></div>
+      </div></template>`;
+      const shell = extractStandaloneEntryFromIndex(
+        page,
+        "child.html",
+        `<template>${ROOT}</template>`,
+        () => parent,
+      );
+      const root = parseHTML(shell!).document.querySelector('[data-composition-id="page"]');
+      expect(root?.getAttribute("data-width")).toBe(String(width));
+      expect(root?.getAttribute("data-height")).toBe(String(height));
+      expect(root?.getAttribute("data-duration")).toBe("3");
+    },
+  );
+
+  it("preserves an empty size on a page that is not itself a mount", () => {
+    const page =
+      '<div data-composition-id="page" data-width="" data-height=""><div data-composition-id="outer" data-composition-src="parent.html"></div></div>';
+    const parent =
+      '<template><div data-composition-id="outer" data-width="360" data-height="640"><div data-composition-src="child.html"></div></div></template>';
+    const shell = extractStandaloneEntryFromIndex(page, "child.html", undefined, () => parent);
+    const root = parseHTML(shell!).document.querySelector('[data-composition-id="page"]');
+    expect(root?.getAttribute("data-width")).toBe("");
+    expect(root?.getAttribute("data-height")).toBe("");
+  });
+
+  it("keeps the first sized ancestor when the page root mounts a nested scene", () => {
+    const page = '<div data-composition-id="portrait" data-composition-src="portrait.html"></div>';
+    const files: Record<string, string> = {
+      "portrait.html": `<template><div data-composition-id="portrait" data-width="360" data-height="640">
+        <div data-composition-id="card" data-composition-src="card.html"></div></div></template>`,
+      "card.html": `<template><div data-composition-id="card" data-width="160" data-height="90">
+        <div data-composition-id="scene" data-composition-src="child.html"></div></div></template>`,
+    };
+    const shell = extractStandaloneEntryFromIndex(
+      page,
+      "child.html",
+      undefined,
+      (file) => files[file] ?? null,
+    );
+    const root = parseHTML(shell!).document.querySelector('[data-composition-id="portrait"]');
+    expect(root?.getAttribute("data-width")).toBe("360");
+    expect(root?.getAttribute("data-height")).toBe("640");
+    expect(root?.hasAttribute("data-composition-src")).toBe(false);
+  });
+
+  it("applies the selected scene's duration when the page root is the mount", () => {
+    const page =
+      '<div data-composition-id="scene" data-duration="10" data-composition-src="scenes.html"></div>';
+    const html = extractStandaloneEntryFromIndex(
+      page,
+      "scenes.html",
+      `<template>${ROOT}</template>`,
+    );
+    expect(
+      parseHTML(html!)
+        .document.querySelector("[data-composition-id]")
+        ?.getAttribute("data-duration"),
+    ).toBe("3");
+  });
+
+  it("uses the authored id when the same scene has a new runtime id", () => {
+    const page = `<div data-composition-id="film"><div data-composition-id="credits-2"
+      data-hf-original-composition-id=" credits " data-composition-src="scenes.html"></div></div>`;
+    const scenes = `<template><div data-composition-id="intro" data-duration="6"></div></template>
+      <template><div data-composition-id="credits" data-duration="2"></div></template>`;
+    expect(extractStandaloneEntryFromIndex(page, "scenes.html", scenes)).toContain(
+      'data-duration="2"',
+    );
+  });
+
+  it("refuses to take metadata from one of two matching scenes", () => {
+    const page =
+      '<div data-composition-id="film"><div data-composition-id="scene" data-composition-src="scenes.html"></div></div>';
+    expect(() =>
+      extractStandaloneEntryFromIndex(page, "scenes.html", `<template>${ROOT}${ROOT}</template>`),
+    ).toThrow(/2 scenes are rooted at scene.*Candidates/);
+  });
+
+  it("inherits the selected outer scene's duration and sound effects", () => {
+    const page = `<div data-composition-id="film" data-duration="10">
+      <div data-composition-id="credits" data-composition-src="scenes.html"></div></div>`;
+    const scenes = `<template id="credits-template"><div data-composition-id="intro" data-duration="6"></div></template>
+      <template><div data-composition-id="extra" data-duration="4"></div>
+      <div data-composition-id="credits" data-duration="2" data-fx-chain="credits-fx"></div></template>`;
+    const shell = extractStandaloneEntryFromIndex(page, "scenes.html", scenes);
+    const root = parseHTML(shell!).document.querySelector('[data-composition-id="film"]');
+    expect(root?.getAttribute("data-duration")).toBe("2");
+    expect(root?.getAttribute("data-fx-chain")).toBe("credits-fx");
+  });
+
+  it("finds a child mounted in the selected parent template", () => {
+    const page = `<div data-composition-id="film">
+      <div data-composition-id="credits" data-composition-src="scenes.html"></div></div>`;
+    const scenes = `<template><div data-composition-id="intro"></div></template>
+      <template><div data-composition-id="credits">
+      <div data-composition-id="end" data-composition-src="leaf.html"></div>
+      </div></template>`;
+    const shell = extractStandaloneEntryFromIndex(page, "leaf.html", undefined, () => scenes);
+    expect(shell).toContain('data-composition-src="leaf.html"');
+    expect(
+      extractStandaloneEntryFromIndex(
+        page.replace("credits", "intro"),
+        "leaf.html",
+        undefined,
+        () => scenes,
+      ),
+    ).toBeNull();
+  });
+
   it("reuses the index wrapper and keeps only the requested composition host", () => {
     const indexHtml = `<!DOCTYPE html>
 <html>

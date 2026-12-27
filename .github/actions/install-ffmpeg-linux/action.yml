@@ -9,11 +9,11 @@ inputs:
       BtbN/FFmpeg-Builds linux64 tarball. Bump the tag, filename and sha256
       together, and keep in sync with the Dockerfiles' FFMPEG pins.
     required: false
-    default: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59/ffmpeg-n8.0.1-66-g27b8d1a017-linux64-gpl-8.0.tar.xz
+    default: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n8.1.2-50-g1a748fe2cd-linux64-gpl-8.1.tar.xz
   sha256:
     description: sha256 of the tarball, from the release's checksums.sha256.
     required: false
-    default: 26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
+    default: c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b
 
   token:
     description: Token for the GitHub API asset route.

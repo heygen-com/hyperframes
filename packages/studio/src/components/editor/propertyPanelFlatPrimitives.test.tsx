@@ -90,6 +90,39 @@ describe("FlatRow", () => {
     act(() => root.unmount());
   });
 
+  // fails without the fix: the unit the save adds took the caret to the end, so "215" was typed as "21px5".
+  it("keeps the caret where it was when the saved value comes back with its unit", () => {
+    const row = (value: string) => (
+      <FlatRow label="Size" value={value} tier="explicitDefault" onCommit={vi.fn()} />
+    );
+    const { host, root } = renderInto(row("110px"));
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    const type = (text: string, caret: number) =>
+      act(() => {
+        const { set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+        set!.call(input, text);
+        input.setSelectionRange(caret, caret);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    act(() => input.focus());
+    type("21", 2);
+    act(() => input.blur());
+    act(() => input.focus());
+    input.setSelectionRange(2, 2);
+    act(() => root.render(row("21")));
+    act(() => root.render(row("21px")));
+    expect([input.value, input.selectionStart]).toEqual(["21px", 2]);
+    type("215px", 3);
+    expect([input.value, input.selectionStart]).toEqual(["215px", 3]);
+    act(() => input.blur());
+    act(() => input.focus());
+    input.setSelectionRange(5, 5);
+    act(() => root.render(row("215px")));
+    type("25px", 1);
+    expect([input.value, input.selectionStart]).toEqual(["25px", 1]);
+    act(() => root.unmount());
+  });
+
   it("restores its durable value when an async commit rejects", async () => {
     let rejectCommit: ((error: Error) => void) | null = null;
     const onCommit = vi.fn(
@@ -994,6 +1027,56 @@ describe("FlatSlider — Grade extensions", () => {
     expect(onCommit).toHaveBeenLastCalledWith(0);
     act(() => root.unmount());
   });
+
+  it.each([
+    { saved: 6, drag: 5, refusal: "before", release: 5, shown: 6, commits: [5] },
+    { saved: 20, drag: 110, refusal: "none", release: 110, shown: 110, commits: [110] },
+    { saved: 20, drag: 110, refusal: "before", release: 110, shown: 20, commits: [110] },
+    { saved: 20, drag: 80, refusal: "before", release: 80, shown: 20, commits: [80] },
+    { saved: 20, drag: 80, refusal: "after", release: 80, shown: 20, commits: [80] },
+    { saved: 20, drag: 80, refusal: "before", release: 60, shown: 60, commits: [80, 60] },
+  ])(
+    "shows $shown on release at $release with save refusal $refusal",
+    ({ saved, drag, refusal, release, shown, commits }) => {
+      const onCommit = vi.fn();
+      const slider = (value: number) => (
+        <FlatSlider
+          label="Exposure"
+          value={value}
+          min={-200}
+          max={200}
+          step={5}
+          tier="explicitCustom"
+          displayValue={(value / 100).toFixed(2)}
+          onCommit={onCommit}
+        />
+      );
+      const { host, root } = renderInto(slider(saved));
+      const track = host.querySelector<HTMLElement>('[role="slider"]')!;
+      Object.defineProperty(track, "getBoundingClientRect", {
+        value: () => ({ left: -200, width: 400 }),
+      });
+      const point = (type: string, clientX: number) =>
+        act(() => {
+          track.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX }));
+        });
+      point("pointerdown", drag);
+      // Grade stores Exposure in units and renders the slider in hundredths.
+      act(() => root.render(slider((drag / 100) * 100)));
+      if (refusal === "before") act(() => root.render(slider(saved)));
+      expect(track.getAttribute("aria-valuenow")).toBe(String(drag));
+      point("pointerup", release);
+      if (refusal === "after") act(() => root.render(slider(saved)));
+      expect(onCommit.mock.calls.flat()).toEqual(commits);
+      expect(Number(track.getAttribute("aria-valuenow"))).toBeCloseTo(shown);
+      if (release === drag) {
+        point("pointerdown", drag);
+        point("pointerup", drag);
+        expect(onCommit.mock.calls.flat()).toEqual(refusal === "none" ? [drag] : [drag, drag]);
+      }
+      act(() => root.unmount());
+    },
+  );
 
   it("ignores the committed prop echoing back mid-drag (no knob snap-back)", () => {
     const onCommit = vi.fn();

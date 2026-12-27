@@ -26,7 +26,7 @@ import { isAudioFile } from "../helpers/mime.js";
 import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { catchHeldRename, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { catchHeldRename, isWindowsHold, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { generateWaveformCache } from "../helpers/waveform.js";
 import { validateUploadedMediaBuffer } from "../helpers/mediaValidation.js";
 import {
@@ -63,7 +63,11 @@ import {
   fileContentVersion,
   recordFileWriteReceipt,
 } from "../helpers/fileVersion.js";
-import { applyFileMutations, FileChangedError } from "../helpers/applyFileMutations.js";
+import {
+  applyFileMutations,
+  FileChangedError,
+  type MutationWriter,
+} from "../helpers/applyFileMutations.js";
 import {
   findUnsafeDomPatchValues,
   findUnsafeMutationValues,
@@ -470,8 +474,7 @@ type ElementPatchCommitResult =
 export function commitElementPatchBatches(
   projectDir: string,
   batches: ElementPatchBatchRequest[],
-  writeFile: (path: string, content: string, encoding: "utf-8") => void = (path, content) =>
-    replaceFileAtomically(path, content, statSync(path).mode),
+  writeFile?: MutationWriter,
   requestToken?: string,
 ): ElementPatchCommitResult {
   for (let attempt = 1; ; attempt += 1) {
@@ -488,7 +491,7 @@ export function commitElementPatchBatches(
 function foldAndCommitElementPatchBatches(
   projectDir: string,
   batches: ElementPatchBatchRequest[],
-  writeFile: (path: string, content: string, encoding: "utf-8") => void,
+  writeFile: MutationWriter | undefined,
   requestToken: string | undefined,
 ): ElementPatchCommitResult {
   const resolvedPaths = new Set<string>();
@@ -789,32 +792,50 @@ function directoryReal(entry: Dirent, full: string): string | null {
  * After a rename, update all references to the old path in project files.
  * Scans HTML, CSS, JS, and JSON files for the old path and replaces it where it names that path.
  */
-function updateReferences(
+async function updateReferences(
   projectDir: string,
   oldPath: string,
   newPath: string,
   isDirectory: boolean,
-): { updated: number; unchanged: string[] } {
+): Promise<{ updated: number; unchanged: string[] }> {
   const textFiles = walkFiles(projectDir, canNameFiles);
 
   const rewrite = renameRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
   let updatedCount = 0;
   const unchanged: string[] = [];
-  for (const file of textFiles) {
-    if (!isSafePath(projectDir, file) || isPrivateProjectFile(projectDir, file)) continue;
+  const update = (file: string) => {
+    if (!isSafePath(projectDir, file) || isPrivateProjectFile(projectDir, file)) return;
     const content = readableText(file);
-    if (content === null) continue;
+    if (content === null) return;
 
     const at = projectRelativePath(projectDir, file);
     const updated = rewrite(content, at);
-    if (updated === content) continue;
+    if (updated === content) return;
     if (!isWritableProjectFile(projectDir, file)) {
       unchanged.push(at);
-      continue;
+      return;
     }
     replaceFileAtomically(file, updated, statSync(file).mode);
     updatedCount++;
+  };
+
+  let pending = textFiles;
+  for (const ms of [0, ...HELD_EDIT_WAITS]) {
+    if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+    const held: string[] = [];
+    for (const file of pending) {
+      try {
+        if ((await catchHeldRename(async () => update(file))) !== null) held.push(file);
+      } catch (error) {
+        if (!isWindowsHold(error)) throw error;
+        if ((error as NodeJS.ErrnoException).code === "EBUSY") held.push(file);
+        else unchanged.push(projectRelativePath(projectDir, file));
+      }
+    }
+    pending = held;
+    if (held.length === 0) break;
   }
+  unchanged.push(...pending.map((file) => projectRelativePath(projectDir, file)));
   return { updated: updatedCount, unchanged };
 }
 
@@ -1265,6 +1286,7 @@ export type GsapMutationRequest =
   | { type: "remove-arc-path"; animationId: string }
   | {
       type: "add-with-keyframes";
+      gestureId?: string;
       targetSelector: string;
       position: number;
       duration: number;
@@ -1279,6 +1301,7 @@ export type GsapMutationRequest =
     }
   | {
       type: "replace-with-keyframes";
+      gestureId?: string;
       animationId: string;
       targetSelector: string;
       position: number;
@@ -1462,16 +1485,15 @@ function containsRawGsapExpression(value: unknown): boolean {
 async function prepareGsapMutationScript(
   c: RouteContext,
   res: ResolvedGsapFile,
+  beforeHtml: string,
   firstMutation: GsapMutationRequest,
 ): Promise<
   | Response
   | {
       html: string;
-      beforeHtml: string;
       block: GsapScriptBlock;
     }
 > {
-  const beforeHtml = readFileSync(res.absPath, "utf-8");
   let html = beforeHtml;
   let block = extractGsapScriptBlock(html);
   if (!block && (firstMutation.type === "add" || firstMutation.type === "add-with-keyframes")) {
@@ -1513,7 +1535,7 @@ async function prepareGsapMutationScript(
     });
   }
   if (!block) return c.json({ error: "no GSAP script found in file" }, 400);
-  return { html, beforeHtml, block };
+  return { html, block };
 }
 
 type RetimeSlot = ClipTweenRetime | "no-op";
@@ -1566,16 +1588,75 @@ function retimeBlocks(
   return changed;
 }
 
+function gestureReceipts() {
+  const versions = new Map<string, string>();
+  const originals = new Map<string, string>();
+  let characters = 0;
+  return {
+    lookup(key: string) {
+      return versions.get(key);
+    },
+    original(key: string) {
+      return originals.get(key);
+    },
+    save(key: string, version: string, before: string) {
+      versions.set(key, version);
+      if (versions.size > 4096) versions.delete(versions.keys().next().value!);
+      originals.set(key, before);
+      characters += before.length;
+      while (characters > MAX_TEXT_READ_BYTES || originals.size > 4096) {
+        const oldest = originals.keys().next().value!;
+        characters -= originals.get(oldest)!.length;
+        originals.delete(oldest);
+      }
+    },
+  };
+}
+
 async function applyGsapMutations(
   c: RouteContext,
   res: ResolvedGsapFile,
   mutations: GsapMutationRequest[],
+  gestures?: ReturnType<typeof gestureReceipts>,
 ): Promise<Response> {
   const firstMutation = mutations[0];
   if (!firstMutation) return c.json({ error: "mutations array required" }, 400);
-  const prepared = await prepareGsapMutationScript(c, res, firstMutation);
+  const beforeHtml = readFileSync(res.absPath, "utf-8");
+  const key =
+    gestures &&
+    "gestureId" in firstMutation &&
+    typeof firstMutation.gestureId === "string" &&
+    firstMutation.gestureId
+      ? fileContentVersion(JSON.stringify([res.absPath, firstMutation]))
+      : null;
+  const saved = key && gestures?.lookup(key);
+  if (saved && key) {
+    const version = fileContentVersion(beforeHtml);
+    c.header("ETag", version);
+    const original = gestures?.original(key);
+    if (saved !== version)
+      return c.json({ ok: true, changed: false, gestureSaved: true, version: saved });
+    const scriptText = extractGsapScriptBlock(beforeHtml)?.scriptText ?? "";
+    return c.json({
+      ok: true,
+      changed: true,
+      version,
+      before: original,
+      after: beforeHtml,
+      scriptText,
+      parsed: parseGsapScriptAcorn(scriptText),
+    });
+  }
+  if (
+    key &&
+    "gestureVersion" in firstMutation &&
+    firstMutation.gestureVersion !== fileContentVersion(beforeHtml)
+  ) {
+    return c.json({ error: "File changed since recording stopped" }, 412);
+  }
+  const prepared = await prepareGsapMutationScript(c, res, beforeHtml, firstMutation);
   if (prepared instanceof Response) return prepared;
-  const { html, beforeHtml, block: firstBlock } = prepared;
+  const { html, block: firstBlock } = prepared;
   let lengthIsAuthored: boolean | undefined;
 
   const blocks = mutations.some(isRetime) ? timelineBlocks(firstBlock) : [firstBlock];
@@ -1651,6 +1732,7 @@ async function applyGsapMutations(
     );
     if (mutationResult instanceof Response) return mutationResult;
     backupPath = mutationResult.backupPath;
+    if (key) gestures?.save(key, mutationResult.version, beforeHtml);
   }
 
   const responsePayload: Record<string, unknown> = {
@@ -2602,7 +2684,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if (refusedWrite) c.res = refusedWrite;
   });
 
-  const heldEdits = new Map<string, Promise<Response | null>>();
+  const heldEdits = new Map<string, Promise<unknown>>();
   api.use("/projects/:id/*", async (c, next) => {
     if (!isEdit(c.req.raw)) return next();
     const project = c.req.param("id") ?? "";
@@ -2615,6 +2697,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       c.res = new Response(null, { status: 423, headers: { [HELD]: "1" } });
       return;
     }
+    while (heldEdits.has(project)) await heldEdits.get(project);
     const waiting = sendAgainOnceFree(api, replay);
     heldEdits.set(project, waiting);
     const again = await waiting.finally(() => {
@@ -3311,6 +3394,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         changed: true,
         matched,
         elementId: element.elementId,
+        before: originalContent,
         content: patched,
         path: ctx.filePath,
         version,
@@ -3543,6 +3627,15 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
   // ── Rename / Move ──
 
+  api.patch("/projects/:id/files/*", async (c, next) => {
+    const project = c.req.param("id");
+    while (heldEdits.has(project)) await heldEdits.get(project);
+    const moving = next();
+    const settled = moving.catch(() => {});
+    heldEdits.set(project, settled);
+    await moving.finally(() => heldEdits.delete(project));
+  });
+
   api.patch("/projects/:id/files/*", async (c) => {
     const res = await resolveProjectFile(c, adapter, { mustExist: true, write: "file-or-folder" });
     if ("error" in res) return res.error;
@@ -3577,7 +3670,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     renameSync(res.absPath, newAbs);
 
     // Update references to the old path across all project files
-    const references = updateReferences(res.project.dir, res.filePath, newPath, isDirectory);
+    const references = await updateReferences(res.project.dir, res.filePath, newPath, isDirectory);
 
     return c.json({
       ok: true,
@@ -3704,6 +3797,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     return c.json({ atomicOwnershipPairs: true });
   });
 
+  const gestures = gestureReceipts();
   api.post("/projects/:id/gsap-mutations/*", async (c) => {
     const res = await resolveProjectPath(c, adapter, "gsap-mutations", {
       mustExist: true,
@@ -3717,7 +3811,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if (!body) return c.json({ error: "mutation type required" }, 400);
     const error = validateGsapMutationRequest(c, body);
     if (error) return error;
-    return applyGsapMutations(c, res, [body]);
+    return applyGsapMutations(c, res, [body], gestures);
   });
 
   api.post("/projects/:id/gsap-mutations-batch/*", async (c) => {

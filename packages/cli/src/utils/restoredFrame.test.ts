@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from "puppeteer-core";
 import { it, expect, vi } from "vitest";
 import { NO_HELD_VIDEOS } from "./checkHeldVideos.js";
 import { restoredFrame, replaySampler } from "./restoredFrame.js";
+import { ReplayBudgetExceeded } from "./verifyHolds.js";
 
 it.each(["create", "close"])("bounds replay when context %s hangs", async (phase) => {
   vi.useFakeTimers();
@@ -36,34 +37,69 @@ it.each(["create", "close"])("bounds replay when context %s hangs", async (phase
   }
 });
 
-it.each([true, false])("bounds cumulative replay with sweep suppression %s", async (suppress) => {
+it.each([true, false])(
+  "gives up a hold at its first hung replay, sweep reported %s",
+  async (sweep) => {
+    vi.useFakeTimers();
+    try {
+      const createBrowserContext = vi.fn(() => new Promise<never>(() => {}));
+      const page = {
+        viewport: () => ({ width: 160, height: 90 }),
+        browser: () => ({ createBrowserContext }),
+      } as unknown as Page;
+      const restoredFrame = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
+      const { verifyHolds } = await import("./verifyHolds.js");
+      const { deadStretch } = await import("./craftAudit.js");
+      const result = verifyHolds(
+        { restoredFrame } as import("./checkTypes.js").CheckAuditDriver,
+        [deadStretch(0, 60), deadStretch(65, 71)],
+        sweep,
+      );
+      await vi.advanceTimersByTimeAsync(10001);
+      const findings = await result;
+      expect(findings).toHaveLength(sweep ? 0 : 2);
+      for (const finding of findings) {
+        expect(finding).toMatchObject({
+          code: "hold_unverified",
+          severity: "info",
+          message: expect.stringContaining("could not reproduce a frame"),
+        });
+      }
+      expect(createBrowserContext).toHaveBeenCalledTimes(sweep ? 0 : 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("spends at most 30 s on replays in one check", async () => {
   vi.useFakeTimers();
   try {
-    const createBrowserContext = vi.fn(() => new Promise<never>(() => {}));
     const page = {
       viewport: () => ({ width: 160, height: 90 }),
-      browser: () => ({ createBrowserContext }),
+      browser: () => ({ createBrowserContext: () => new Promise<never>(() => {}) }),
     } as unknown as Page;
-    const restoredFrame = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
-    const { verifyHolds } = await import("./verifyHolds.js");
-    const { deadStretch } = await import("./craftAudit.js");
-    const result = verifyHolds(
-      { restoredFrame } as import("./checkTypes.js").CheckAuditDriver,
-      [deadStretch(0, 60), deadStretch(65, 71)],
-      suppress,
-    );
+    const replay = replaySampler(page, "http://localhost/", NO_HELD_VIDEOS);
+    const until = async (calls: number) => {
+      for (let i = 0; i < calls; i++) await replay(i);
+    };
+    const spent = expect(until(7)).rejects.toBeInstanceOf(ReplayBudgetExceeded);
     await vi.advanceTimersByTimeAsync(30001);
-    const findings = await result;
-    expect(findings).toHaveLength(suppress ? 0 : 2);
-    for (const finding of findings) {
-      expect(finding).toMatchObject({
-        code: "hold_unverified",
-        severity: "info",
-        message: expect.stringContaining("30 s replay budget"),
-      });
-    }
-    expect(createBrowserContext).toHaveBeenCalledTimes(6);
+    await spent;
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("says the replay budget ran out instead of ending the check", async () => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  const driver = {
+    restoredFrame: async () => {
+      throw new ReplayBudgetExceeded();
+    },
+  } as unknown as import("./checkTypes.js").CheckAuditDriver;
+  expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+    { code: "hold_unverified", message: expect.stringContaining("30 s replay budget") },
+  ]);
 });

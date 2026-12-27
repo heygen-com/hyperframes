@@ -1,10 +1,12 @@
 ---
-title: "Make motion graphics with AI"
+title: "Make motion graphics with AI or code, without After Effects"
 sidebarTitle: "Motion graphics"
-description: "Make a short, motion-led title, statistic, chart, logo sting, or overlay."
+description: "Make motion graphics without After Effects: describe a title, statistic, chart, logo sting, or overlay, and HyperFrames builds it in HTML, CSS, and GSAP, then renders an MP4 or a transparent overlay."
 ---
 
 import { DocsVideo } from "/snippets/docs-video.jsx";
+
+To make motion graphics with code instead of After Effects, build each graphic as an HTML page animated with CSS and GSAP, then render it to video. HyperFrames does both: your AI agent writes the composition, the catalog has about 450 ready-made titles, charts, transitions, and overlays to start from, and the render turns it into an MP4, or a transparent WebM or MOV for overlays. The graphic stays editable code, so a change is an edit, not a re-animation.
 
 Make a motion graphic for one short, design-led idea—usually under ten seconds—where the movement carries the message. You can start one free with [AI motion graphics in HyperFrames Studio](https://hyperframes.studio/tools/ai-motion-graphics).
 
@@ -55,6 +57,25 @@ If the result needs narration, several scenes, or a longer story, make a [custom
 - **WebM or MOV with transparency** for a logo sting, lower third, callout, or other overlay placed over footage.
 
 For an overlay, name where it should sit and how long it should hold. The first and final frames must clear cleanly.
+
+## Make motion graphics in code
+
+Working in a terminal instead of the app? Start a project and add a ready-made piece from the [catalog](/catalog), here a lower third:
+
+```bash
+npx hyperframes init my-graphic
+cd my-graphic
+npx hyperframes add lt-clean-bar
+```
+
+`add` prints an include snippet: paste it into `index.html`, and delete the starter's `#title` heading so it does not render on top of your graphic. For a transparent overlay, set the page background to `transparent`. Then preview and render:
+
+```bash
+npx hyperframes preview
+npx hyperframes render --format webm --output overlay.webm
+```
+
+Use `--output graphic.mp4` for a finished video instead. Animate your own elements with a paused GSAP timeline, as in [Animate with GSAP](/guides/gsap-animation).
 
 ## Prompts that work
 

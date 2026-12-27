@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { sourceTimeAt } from "@hyperframes/core";
+import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
 
 const snapshotState = vi.hoisted(() => ({
+  onlyPreviewShowsTransitions: vi.fn(async () => false),
   openSettledPage: vi.fn(async (): Promise<unknown> => {
     throw new Error("browser capture reached");
   }),
@@ -66,6 +68,12 @@ vi.mock("../capture/captureCompositionFrame.js", async (importOriginal) => {
   };
 });
 
+vi.mock("../capture/renderTransitions.js", () => ({
+  drawTransitionsAsRender: async () => undefined,
+  onlyPreviewShowsTransitions: snapshotState.onlyPreviewShowsTransitions,
+  seekTransitions: async () => undefined,
+}));
+
 vi.mock("../utils/staticProjectServer.js", () => ({
   serveStaticProjectHtml: vi.fn(async () => ({
     url: "http://127.0.0.1:1",
@@ -74,6 +82,7 @@ vi.mock("../utils/staticProjectServer.js", () => ({
 }));
 
 import snapshotCommand, {
+  captureSnapshots,
   extractVideoFrameToBuffer,
   createVideoFrameSource,
   decodeFramesInOnePass,
@@ -214,14 +223,14 @@ describe("snapshot lint preflight", () => {
   it("suggests snapshotting a standalone file that is not index.html directly", async () => {
     const output = await runEntryMismatch("compositions/card.html");
 
-    expect(output).toContain("hyperframes snapshot <project>/compositions/card.html");
+    expect(output).toContain("hyperframes snapshot ./compositions/card.html");
     expect(output).not.toContain("assets are self-contained under that directory");
   });
 
   it("suggests the reported index.html directory with the re-rooting caveat", async () => {
     const output = await runEntryMismatch("compositions/index.html");
 
-    expect(output).toContain("hyperframes snapshot <project>/compositions");
+    expect(output).toContain("hyperframes snapshot ./compositions");
     expect(output).toContain("assets are self-contained under that directory");
   });
 });
@@ -235,6 +244,28 @@ describe("snapshot of a single HTML file", () => {
     }
     return root;
   }
+
+  it("shares the graphics decision when a snapshot retries in preview mode", async () => {
+    const root = tree({
+      "index.html": `<html><body><div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div></body></html>`,
+    });
+    const close = vi.fn(async () => undefined);
+    const stop = new Error("preview reached");
+    snapshotState.onlyPreviewShowsTransitions.mockResolvedValueOnce(true);
+    snapshotState.openSettledPage
+      .mockClear()
+      .mockResolvedValueOnce({ browser: { close }, page: {}, renderReadyTimedOut: false })
+      .mockRejectedValueOnce(stop);
+    try {
+      await expect(captureSnapshots(root, { record: false })).rejects.toBe(stop);
+      expect(close).toHaveBeenCalledOnce();
+      const [initial, retry] = vi.mocked(openSettledCompositionPage).mock.calls;
+      expect(initial?.[2].gpuDecision).toBeDefined();
+      expect(retry?.[2].gpuDecision).toBe(initial?.[2].gpuDecision);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("roots a file at the nearest ancestor project and keeps the file as the entry", () => {
     const root = tree({
@@ -1043,6 +1074,51 @@ describe("extractVideoFrameToBuffer", () => {
   });
 
   it.skipIf(noProbe).each([
+    {
+      name: "says why a frame could not be drawn, and counts it as missing",
+      failsAt: 1,
+      missing: 1,
+    },
+    { name: "counts no frame as missing when only a later step fails", failsAt: 2, missing: 0 },
+  ])("$name", async ({ failsAt, missing }) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-not-drawn-"));
+    let calls = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const made = ["-f", "lavfi", "-i", "testsrc2=d=2:r=25:s=160x90", ...encode];
+      execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, join(dir, "clip.mp4")]);
+      const page = {
+        ...{ url: () => "http://localhost/", once: () => {} },
+        createCDPSession: async () => ({ on: () => {}, send: async () => {} }),
+        evaluate: async (_script: unknown, ...args: unknown[]) => {
+          if (args.length > 0 && ++calls === failsAt)
+            throw new Error("The source image cannot be decoded.");
+          if (args.length > 0) return [];
+          return [
+            {
+              ...{ id: "v", src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
+              ...{ authoredStart: 0, authoredDuration: 2, runtimeResolvedStart: 0, srcDuration: 2 },
+              ...{ defaultRate: 1, displayedSize: 160, devicePixelRatio: 1 },
+            },
+          ];
+        },
+      } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
+      const warnings: string[] = [];
+      const source = await createVideoFrameSource({
+        ...{ serveDir: dir, heldVideoIds: [], heldProbes: new Map(), duration: 2, fps: 25 },
+        warnings,
+      });
+      await source.paint(page, 1, [1]);
+      expect(warnings.join()).toContain("The source image cannot be decoded.");
+      expect(warn.mock.calls.join()).toContain("The source image cannot be decoded.");
+      expect(source.unread()).toBe(missing);
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(noProbe).each([
     { name: "while it slowly grows on screen", shown: ["v"], decodes: 1 },
     { name: "for a full picture over its own backdrop", shown: ["front", "back"], decodes: 2 },
   ])("shares a clip's decodes $name", async ({ shown, decodes }) => {
@@ -1448,6 +1524,9 @@ describe("extractVideoFrameToBuffer", () => {
   it.skipIf(noProbe)("selects frames in a TS whose timestamps start below zero", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-negative-"));
+    // The colour warning is said once per process, so another test may already have used it up.
+    vi.resetModules();
+    const { extractVideoFrameToBuffer } = await import("./snapshot.js");
     try {
       const clip = join(dir, "clip.ts");
       const quiet = ["-hide_banner", "-loglevel", "error"];

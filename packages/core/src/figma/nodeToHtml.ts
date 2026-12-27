@@ -83,13 +83,15 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function firstVisibleFill(node: FigmaNodeDocument): Record<string, unknown> | null {
-  const fills = node.fills;
-  if (!Array.isArray(fills)) return null;
-  for (const fill of fills) {
-    if (isRecord(fill) && fill.visible !== false) return fill;
-  }
-  return null;
+function visibleFills(node: FigmaNodeDocument): Record<string, unknown>[] {
+  if (!Array.isArray(node.fills)) return [];
+  return node.fills.filter(
+    (fill): fill is Record<string, unknown> => isRecord(fill) && fill.visible !== false,
+  );
+}
+
+function paintOpacity(fill: Record<string, unknown>): number {
+  return typeof fill.opacity === "number" ? fill.opacity : 1;
 }
 
 function gradientCss(fill: Record<string, unknown>): string | null {
@@ -98,7 +100,7 @@ function gradientCss(fill: Record<string, unknown>): string | null {
   const parts: string[] = [];
   for (const stop of stops) {
     if (!isRecord(stop) || typeof stop.position !== "number") return null;
-    const color = figmaColorToCss(stop.color);
+    const color = figmaColorToCss(stop.color, paintOpacity(fill));
     if (color === null) return null;
     parts.push(`${color} ${round(stop.position * 100)}%`);
   }
@@ -109,18 +111,19 @@ function gradientCss(fill: Record<string, unknown>): string | null {
 }
 
 function fillCss(node: FigmaNodeDocument): string | null {
-  const fill = firstVisibleFill(node);
-  if (fill === null) return null;
-  if (fill.type === "SOLID") return figmaColorToCss(fill.color);
+  const [fill] = visibleFills(node);
+  if (!fill) return null;
+  if (fill.type === "SOLID") return figmaColorToCss(fill.color, paintOpacity(fill));
   if (fill.type === "GRADIENT_LINEAR") return gradientCss(fill);
   return null;
 }
 
-/** IMAGE fills (photos, icons pasted as bitmaps) have no CSS equivalent —
- * route to rasterize like vectors, regardless of node.type (a plain
- * RECTANGLE/FRAME carries the fill just as often as a dedicated image node). */
+// Export image-led stacks intact on any node. Behind a CSS fill, only a
+// nontransparent photo needs the layer to be exported as an image.
 function hasImageFill(node: FigmaNodeDocument): boolean {
-  return firstVisibleFill(node)?.type === "IMAGE";
+  return visibleFills(node).some(
+    (fill, index) => fill.type === "IMAGE" && (index === 0 || paintOpacity(fill) > 0),
+  );
 }
 
 function dropShadowCss(effect: Record<string, unknown>): string | null {
@@ -129,24 +132,25 @@ function dropShadowCss(effect: Record<string, unknown>): string | null {
   const { x, y } = effect.offset;
   if (color === null || typeof x !== "number" || typeof y !== "number") return null;
   const radius = typeof effect.radius === "number" ? effect.radius : 0;
-  return `box-shadow: ${round(x)}px ${round(y)}px ${round(radius)}px ${color}`;
-}
-
-function effectCss(effect: unknown): string | null {
-  if (!isRecord(effect) || effect.visible === false) return null;
-  if (effect.type === "DROP_SHADOW") return dropShadowCss(effect);
-  if (effect.type === "LAYER_BLUR" && typeof effect.radius === "number")
-    return `filter: blur(${round(effect.radius)}px)`;
-  return null;
+  return `${round(x)}px ${round(y)}px ${round(radius)}px ${color}`;
 }
 
 function effectsCss(node: FigmaNodeDocument, styles: string[]): void {
   const effects = node.effects;
   if (!Array.isArray(effects)) return;
+  const shadows: string[] = [];
   for (const effect of effects) {
-    const css = effectCss(effect);
-    if (css !== null) styles.push(css);
+    if (!isRecord(effect) || effect.visible === false) continue;
+    if (effect.type === "DROP_SHADOW") {
+      const shadow = dropShadowCss(effect);
+      if (shadow !== null) shadows.push(shadow);
+    } else if (effect.type === "LAYER_BLUR" && typeof effect.radius === "number") {
+      styles.push(`filter: blur(${round(effect.radius)}px)`);
+    }
   }
+  // One declaration for all of them: a second box-shadow would replace the first.
+  if (shadows.length > 0)
+    styles.push(`${node.type === "TEXT" ? "text" : "box"}-shadow: ${shadows.join(", ")}`);
 }
 
 function textCss(node: FigmaNodeDocument, styles: string[]): void {
@@ -202,18 +206,29 @@ function uniqueSlug(ctx: RenderContext, name: string): string {
   return slug;
 }
 
+/** The fill's variable holds only the colour, so a var() would drop the opacity of a translucent paint. */
+function bakesBoundFill(node: FigmaNodeDocument): boolean {
+  const [fill] = visibleFills(node);
+  return !!fill && paintOpacity(fill) < 1;
+}
+
 function backgroundValue(node: FigmaNodeDocument, ctx: RenderContext): string | null {
   const literal = fillCss(node);
   if (literal === null) return null;
   const resolved = ctx.bindings.resolved.find(
     (r) => r.nodeId === node.id && r.property === "fills",
   );
-  if (resolved) return `var(${cssVarName(resolved.compositionVariableId)}, ${literal})`;
+  if (resolved && !bakesBoundFill(node))
+    return `var(${cssVarName(resolved.compositionVariableId)}, ${literal})`;
   return literal;
 }
 
 function unresolvedAttr(node: FigmaNodeDocument, ctx: RenderContext): string {
   const props = ctx.bindings.unresolved.filter((u) => u.nodeId === node.id).map((u) => u.property);
+  const boundFill = ctx.bindings.resolved.some(
+    (r) => r.nodeId === node.id && r.property === "fills",
+  );
+  if (boundFill && bakesBoundFill(node)) props.push("fills");
   if (props.length === 0) return "";
   return ` data-figma-unresolved="${escapeHtml(props.join(" "))}"`;
 }

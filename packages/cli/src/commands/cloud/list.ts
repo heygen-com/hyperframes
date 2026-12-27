@@ -16,8 +16,9 @@ import { colorStatus } from "../../cloud/statusColor.js";
 import { withMeta } from "../../utils/updateCheck.js";
 import type { HyperframesRenderDetail } from "../../cloud/index.js";
 import { c } from "../../ui/colors.js";
-import { terminalText, terminalTextDeep } from "@hyperframes/core";
+import { terminalTextDeep } from "@hyperframes/core";
 import { errorBox } from "../../ui/format.js";
+import { shellArg } from "../../utils/shellArg.js";
 
 // Safety cap on --all to defend against a buggy backend serving the
 // same next_token in a loop. 50 pages at the maximum page size of 100
@@ -142,6 +143,8 @@ function emit(
   }
   if (nextToken) {
     console.log("");
-    console.log(c.dim(`More results — pass --token ${terminalText(nextToken)} to continue.`));
+    console.log(
+      c.dim(`More results — pass --token=${shellArg(nextToken) ?? "<token>"} to continue.`),
+    );
   }
 }
