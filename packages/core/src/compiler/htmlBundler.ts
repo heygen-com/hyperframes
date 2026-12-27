@@ -1179,8 +1179,7 @@ function readMountSource(projectDir: string, file: string): string | null {
   noteRead(path);
   const size = safeStatSize(path);
   if (!size || size > MAX_COMPOSITION_HTML_BYTES) return null;
-  const html = safeReadFile(path);
-  return html && /data-composition-src/i.test(html) ? html : null;
+  return safeReadFile(path);
 }
 
 // A scene inherits the first page that reaches it, including through another mounted scene.
@@ -1194,7 +1193,9 @@ function readMountedSceneShell(
   const read = (file: string) => readMountSource(projectDir, file);
   const fromPage = (page: string) => {
     const html = read(page);
-    return html ? extractStandaloneEntryFromIndex(html, entryFile, entryHtml, read) : null;
+    return html && /data-composition-src/i.test(html)
+      ? extractStandaloneEntryFromIndex(html, entryFile, entryHtml, read)
+      : null;
   };
   const primary = fromPage("index.html");
   if (primary) return primary;

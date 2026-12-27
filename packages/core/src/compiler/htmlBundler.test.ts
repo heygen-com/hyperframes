@@ -368,6 +368,59 @@ describe("bundleToSingleHtml", () => {
     expect(bundled).toContain("Selected scene");
   });
 
+  it.each([
+    [
+      "inline",
+      '<div data-composition-id="earlier" data-width="640" data-height="360"></div>',
+      'data-composition-id="outer"',
+      640,
+      360,
+    ],
+    [
+      "external",
+      '<div data-composition-id="other" data-composition-src="other.html"></div>',
+      'data-composition-id="outer"',
+      500,
+      300,
+    ],
+    ["anonymous", "", 'data-width="400"', 360, 640],
+    [
+      "inherited width",
+      '<div data-composition-id="partial" data-composition-src="partial.html"></div><div data-composition-id="partial" data-composition-src="partial.html" data-width="500"></div>',
+      'data-composition-id="outer"',
+      500,
+      300,
+    ],
+    [
+      "overwritten fallback",
+      '<div data-composition-id="partial" data-composition-src="partial.html"><div data-composition-id="lost" data-width="500" data-height="300"></div></div>',
+      'data-composition-id="outer"',
+      360,
+      640,
+    ],
+  ] as const)(
+    "keeps the page viewport for a nested scene (%s)",
+    async (_, before, attrs, width, height) => {
+      const dir = makeTempProject({
+        "index.html": `<div data-composition-id="page">${before}<div ${attrs} data-composition-src="outer.html"></div></div>`,
+        "partial.html":
+          '<template><div data-composition-id="partial" data-height="300">Partial</div></template>',
+        "other.html":
+          '<template><div data-composition-id="other" data-width="500" data-height="300">Other</div></template>',
+        "outer.html": `<template><div data-composition-id="outer" data-width="360" data-height="640">
+        <div data-composition-id="inner" data-composition-src="inner.html"></div></div></template>`,
+        "inner.html":
+          '<template><div data-composition-id="inner" data-width="640" data-height="360">Inner</div></template>',
+      });
+      for (const entryFile of ["index.html", "inner.html"]) {
+        const { document } = parseHTML(await bundleToSingleHtml(dir, { entryFile }));
+        const first = document.querySelector("[data-composition-id][data-width][data-height]");
+        expect(first?.getAttribute("data-width")).toBe(String(width));
+        expect(first?.getAttribute("data-height")).toBe(String(height));
+      }
+    },
+  );
+
   it("finds a plain page's mount without selecting from its inert templates", () => {
     const entryFile = "compositions/live.html";
     const template = '<template><div data-composition-id="scene"></div></template>';

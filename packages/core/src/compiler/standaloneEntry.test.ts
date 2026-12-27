@@ -133,6 +133,63 @@ describe("extractStandaloneEntryFromIndex", () => {
     expect(shell).toContain('data-composition-src="child.html"');
   });
 
+  it.each([
+    ["", "", 360, 640],
+    ["", 'data-width="400"', 400, 640],
+    ['data-width="800" data-height="600"', "", 800, 600],
+  ] as const)(
+    "keeps the page size for a nested scene (%s, %s)",
+    (pageSize, hostSize, width, height) => {
+      const page = `<div data-composition-id="page" ${pageSize}>
+      <div data-composition-id="portrait" data-composition-src="parent.html" ${hostSize}></div></div>`;
+      const parent = `<template>${ROOT}</template><template>
+      <div data-composition-id="portrait" data-width="360" data-height="640">
+        <div data-composition-id="scene" data-composition-src="child.html"></div>
+      </div></template>`;
+      const shell = extractStandaloneEntryFromIndex(
+        page,
+        "child.html",
+        `<template>${ROOT}</template>`,
+        () => parent,
+      );
+      const root = parseHTML(shell!).document.querySelector('[data-composition-id="page"]');
+      expect(root?.getAttribute("data-width")).toBe(String(width));
+      expect(root?.getAttribute("data-height")).toBe(String(height));
+      expect(root?.getAttribute("data-duration")).toBe("3");
+    },
+  );
+
+  it("preserves an empty size on a page that is not itself a mount", () => {
+    const page =
+      '<div data-composition-id="page" data-width="" data-height=""><div data-composition-id="outer" data-composition-src="parent.html"></div></div>';
+    const parent =
+      '<template><div data-composition-id="outer" data-width="360" data-height="640"><div data-composition-src="child.html"></div></div></template>';
+    const shell = extractStandaloneEntryFromIndex(page, "child.html", undefined, () => parent);
+    const root = parseHTML(shell!).document.querySelector('[data-composition-id="page"]');
+    expect(root?.getAttribute("data-width")).toBe("");
+    expect(root?.getAttribute("data-height")).toBe("");
+  });
+
+  it("keeps the first sized ancestor when the page root mounts a nested scene", () => {
+    const page = '<div data-composition-id="portrait" data-composition-src="portrait.html"></div>';
+    const files: Record<string, string> = {
+      "portrait.html": `<template><div data-composition-id="portrait" data-width="360" data-height="640">
+        <div data-composition-id="card" data-composition-src="card.html"></div></div></template>`,
+      "card.html": `<template><div data-composition-id="card" data-width="160" data-height="90">
+        <div data-composition-id="scene" data-composition-src="child.html"></div></div></template>`,
+    };
+    const shell = extractStandaloneEntryFromIndex(
+      page,
+      "child.html",
+      undefined,
+      (file) => files[file] ?? null,
+    );
+    const root = parseHTML(shell!).document.querySelector('[data-composition-id="portrait"]');
+    expect(root?.getAttribute("data-width")).toBe("360");
+    expect(root?.getAttribute("data-height")).toBe("640");
+    expect(root?.hasAttribute("data-composition-src")).toBe(false);
+  });
+
   it("applies the selected scene's duration when the page root is the mount", () => {
     const page =
       '<div data-composition-id="scene" data-duration="10" data-composition-src="scenes.html"></div>';
