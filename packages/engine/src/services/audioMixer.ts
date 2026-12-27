@@ -175,15 +175,18 @@ function preparedAudioOutputArgs(
   duration: number,
   headFilter: string | null,
   stream: string | null,
+  preservePcm16Resampling = false,
 ): string[] {
   const channelFilter = metadata?.channels === 1 ? STEREO_CHANNEL_FILTER : null;
-  const outputArgs = channelFilter ? [] : ["-ac", "2"];
+  const outputArgs = channelFilter ? [] : ["-ac", "2", "-rematrix_maxval", "1"];
   if (typeof playbackRate === "object") {
+    const rematrix = channelFilter ?? "aresample=rematrix_maxval=1,aformat=channel_layouts=stereo";
+    const tailFilter = preservePcm16Resampling ? `${rematrix},aresample=48000:osf=s16` : rematrix;
     const graph = buildRampFilterComplex(
       playbackRate,
       duration,
       headFilter,
-      channelFilter,
+      tailFilter,
       stream ?? "0:a",
     );
     return ["-filter_complex", graph, "-map", "[out]", ...outputArgs];
@@ -788,7 +791,7 @@ async function extractAudioSegment(
           cyclePath,
           "-vn",
           "-acodec",
-          "pcm_s16le",
+          "pcm_f32le",
           "-ar",
           "48000",
           ...outputArgs,
@@ -859,7 +862,7 @@ async function extractAudioSegment(
   const start = formatFilterNumber(ffmpegStart);
   const timestampTrim = inputSeek
     ? null
-    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0`;
+    : `atrim=start=${start}:end=${formatFilterNumber(ffmpegStart + sourceDuration)},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0:rematrix_maxval=1`;
   const fromSidecar = canUseSidecar && inputSeek;
   const warmUp = fromSidecar ? Math.min(SIDECAR_WARM_UP_SECONDS, ffmpegStart) : matroskaLead;
   const outputArgs = preparedAudioOutputArgs(
@@ -873,6 +876,7 @@ async function extractAudioSegment(
       .filter(Boolean)
       .join(",") || null,
     metadata ? `0:a:${metadata.audioStream}` : null,
+    metadata?.audioCodec === "pcm_s16le" || metadata?.audioCodec === "pcm_s16be",
   );
   const readFrom = fromSidecar ? audioSidecarUrl : srcPath;
 
@@ -893,7 +897,7 @@ async function extractAudioSegment(
     "-i",
     readFrom,
   ];
-  args.push("-vn", "-acodec", "pcm_s16le", "-ar", "48000", ...outputArgs);
+  args.push("-vn", "-acodec", "pcm_f32le", "-ar", "48000", ...outputArgs);
   if (normalizedPlaybackRate !== 1 || options?.padToDuration)
     args.push("-t", formatFfmpegSeconds(duration));
   args.push("-y", outputPath);
@@ -1957,7 +1961,7 @@ export async function processCompositionAudio(
             bakedEnvelope = fxResult.envelopeBaked;
           }
 
-          // Bake the envelope into the PCM samples; a non-16-bit WAV falls back to the ffmpeg expression.
+          // Bake the envelope into PCM; an unsupported WAV falls back to the ffmpeg expression.
           if (envelope && !bakedEnvelope) {
             bakedEnvelope = applyVolumeEnvelopeToWav(
               audioSrcPath,
