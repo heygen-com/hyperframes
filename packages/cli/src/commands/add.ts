@@ -537,7 +537,6 @@ async function resolveInstallItems(
       requireFresh: true,
     });
   } catch (err) {
-    // Only a missing name can be a tag. A failed refresh must not install other blocks.
     throw new AddError(
       err instanceof Error ? err.message : String(err),
       err instanceof RegistryItemNotFoundError ? "unknown-item" : "install-failed",
