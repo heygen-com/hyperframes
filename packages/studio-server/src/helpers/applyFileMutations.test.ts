@@ -10,13 +10,24 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyFileMutations,
   FileChangedError,
   FileOutsideProjectError,
 } from "./applyFileMutations.js";
-import { fileContentVersion, identifyFileWrite, resetFileWriteReceipts } from "./fileVersion.js";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  onFileOverwritten,
+  fileContentVersion,
+  identifyFileWrite,
+  resetFileWriteReceipts,
+} from "./fileVersion.js";
+
+import { snapshotBeforeWrite } from "./backupJournal.js";
+
+vi.mock("@hyperframes/core/atomic-file", { spy: true });
+vi.mock("./backupJournal.js", { spy: true });
 
 function expectStaleMutation(after: string, pinVersion = true): void {
   const projectDir = mkdtempSync(join(tmpdir(), "hf-mutation-version-"));
@@ -88,7 +99,7 @@ describe("applyFileMutations", () => {
     try {
       writeFileSync(first, "first-before", "utf8");
       writeFileSync(second, "second-before", "utf8");
-      const writeFile = (path: string, content: string, encoding: "utf-8") => {
+      const writeFile = (path: string, content: string | Uint8Array, encoding: "utf-8") => {
         writeFileSync(path, content, encoding);
         if (path !== first || content !== "first-after") return;
         writeFileSync(first, "first-saved", "utf8");
@@ -166,6 +177,74 @@ describe("applyFileMutations", () => {
       });
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a byte change during backup even when decoded text looks unchanged", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-backup-change-"));
+    const absPath = join(dir, "index.html");
+    const external = Buffer.from("è", "latin1");
+    try {
+      writeFileSync(absPath, Buffer.from("é", "latin1"));
+      vi.mocked(snapshotBeforeWrite).mockImplementationOnce(() => {
+        writeFileSync(absPath, external);
+        return { backupPath: null };
+      });
+      expect(() =>
+        applyFileMutations(dir, [{ sourceFile: "index.html", absPath, after: "edited" }]),
+      ).toThrow(FileChangedError);
+      expect(readFileSync(absPath)).toEqual(external);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a concurrent save alone if the atomic replacement never landed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-unpublished-"));
+    const absPath = join(dir, "index.html");
+    try {
+      writeFileSync(absPath, "original");
+      vi.mocked(replaceFileAtomically).mockImplementationOnce(() => {
+        writeFileSync(absPath, "another writer");
+        throw new Error("rename failed");
+      });
+      expect(() =>
+        applyFileMutations(dir, [{ sourceFile: "index.html", absPath, after: "edited" }]),
+      ).toThrow("rename failed");
+      expect(readFileSync(absPath, "utf8")).toBe("another writer");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("restores the exact bytes of both completed and partial writes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rollback-bytes-"));
+    const history: Buffer[] = [];
+    const stop = onFileOverwritten((_path, _version, bytes) => history.push(Buffer.from(bytes)));
+    try {
+      const files = ["first.html", "second.html"].map((sourceFile) => ({
+        sourceFile,
+        absPath: join(dir, sourceFile),
+        after: "edited",
+      }));
+      const original = Buffer.from("<p>café</p>", "latin1");
+      for (const file of files) writeFileSync(file.absPath, original);
+      expect(() =>
+        applyFileMutations(dir, files, undefined, (path, content, encoding) => {
+          if (path === files[1]!.absPath && content === "edited") {
+            // Both accents decode to the same replacement character in UTF-8.
+            writeFileSync(path, Buffer.from("<p>cafè</p>", "latin1"));
+            throw new Error("second write failed");
+          }
+          writeFileSync(path, content, encoding);
+        }),
+      ).toThrow("second write failed");
+      for (const file of files) expect(readFileSync(file.absPath)).toEqual(original);
+      expect(history).toEqual([original]);
+    } finally {
+      stop();
+      resetFileWriteReceipts();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

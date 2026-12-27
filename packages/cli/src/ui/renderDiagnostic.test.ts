@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CaptureFailure,
   PageScriptBusyError,
@@ -293,14 +293,16 @@ for (const scenario of cases) {
   it.skipIf(process.platform === "win32")(
     `carries a real ${scenario.name} through the mixer, producer policy and final CLI line`,
     async () => {
-      const root = mkdtempSync(join(tmpdir(), "hf-diagnostic-private-"));
+      const root = resolve(mkdtempSync(join(tmpdir(), "hf-diagnostic-private-")));
       roots.push(root);
       // A stand-in answering every call as an encode wrote "audio" to `-demuxers`, the listing's last argument.
-      const stray = join(process.cwd(), "-demuxers");
-      rmSync(stray, { force: true });
-      const executable = join(root, "ffmpeg-private");
+      const stray = join(root, "-demuxers");
+      const executable = join(root, "ffmpeg-private.cjs");
       if (scenario.script) {
-        writeFileSync(executable, `#!${process.execPath}\n${scenario.script}\n`);
+        writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.chdir(__dirname);\n${scenario.script}\n`,
+        );
         chmodSync(executable, 0o755);
       }
       vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", executable);

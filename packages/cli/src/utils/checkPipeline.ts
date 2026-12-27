@@ -64,7 +64,12 @@ import {
   type Canvas,
   type MotionFrame,
 } from "./motionAudit.js";
-import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
+import {
+  findMotionSpec,
+  findNestedMotionSpecs,
+  readMotionSpec,
+  type MotionAssertion,
+} from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
 import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
@@ -2001,7 +2006,6 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
-  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,
@@ -2037,6 +2041,7 @@ export async function runAuditGrid(
     grid,
     collected.layoutIssues,
   );
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
@@ -2150,16 +2155,28 @@ async function checkPageLint(
 }
 
 function motionSpecFindings(project: ProjectDir, motion: MotionSpecResolution) {
-  return motion.kind === "invalid"
-    ? [
-        findingAtRoot(
-          "motion_spec_invalid",
-          "error",
-          motion.message,
-          relative(project.dir, motion.path) || "index.motion.json",
-        ),
-      ]
-    : [];
+  const ignoredMotionSpecs = findNestedMotionSpecs(project.dir);
+  return [
+    ...(motion.kind === "invalid"
+      ? [
+          findingAtRoot(
+            "motion_spec_invalid",
+            "error",
+            motion.message,
+            relative(project.dir, motion.path) || "index.motion.json",
+          ),
+        ]
+      : []),
+    ...ignoredMotionSpecs.map((path) => {
+      const file = (relative(project.dir, path) || path).replace(/\\/g, "/");
+      return findingAtRoot(
+        "motion_spec_ignored",
+        "warning",
+        `Motion spec ${file} is not evaluated: check reads only the sidecar next to the entry HTML. Move its assertions into index.motion.json, or apply them to the root timeline.`,
+        file,
+      );
+    }),
+  ];
 }
 
 type CheckOutcome = { kind: "report"; report: CheckReport } | { kind: "failed"; error: unknown };
