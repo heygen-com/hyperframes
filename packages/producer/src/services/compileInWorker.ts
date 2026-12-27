@@ -65,9 +65,9 @@ function tryQuietly(action: () => void): void {
   }
 }
 
-function endTrackedChildren(children: Map<number, string | undefined>, signal: boolean): void {
+function endTrackedChildren(children: Map<number, string | undefined>): void {
   for (const [pid, output] of children) {
-    if (signal) tryQuietly(() => process.kill(pid, "SIGKILL"));
+    tryQuietly(() => process.kill(pid, "SIGKILL"));
     if (output) tryQuietly(() => rmSync(output, { force: true }));
   }
   children.clear();
@@ -124,10 +124,10 @@ function detachIdleWorker(parked: IdleCompileWorker): void {
 function terminateIdleWorker(parked: IdleCompileWorker, killThread: boolean): Promise<void> {
   detachIdleWorker(parked);
   retiringWorkers.delete(parked);
-  endTrackedChildren(parked.children, true);
+  endTrackedChildren(parked.children);
   if (!killThread) return Promise.resolve();
   parked.thread.on("message", parked.onChildMessage);
-  const endLateChildren = () => endTrackedChildren(parked.children, true);
+  const endLateChildren = () => endTrackedChildren(parked.children);
   return parked.thread.terminate().then(endLateChildren, endLateChildren);
 }
 
@@ -352,14 +352,12 @@ function runCompileAttempt(
         dir ? [resolvePath(dir)] : [],
       ),
     );
-    const offProcessExit = onProcessExit(() => endTrackedChildren(children, true));
+    const offProcessExit = onProcessExit(() => endTrackedChildren(children));
     let retireTimer: ReturnType<typeof setTimeout> | undefined;
     let exited = false;
-    let ending = false;
     const endThread = () => {
       retireTimer = undefined;
-      ending = true;
-      endTrackedChildren(children, true);
+      endTrackedChildren(children);
       if (!exited) void thread.terminate();
     };
     let settled = false;
@@ -430,7 +428,7 @@ function runCompileAttempt(
       clearTimeout(retireTimer);
       retireTimer = undefined;
       offProcessExit();
-      endTrackedChildren(children, ending);
+      endTrackedChildren(children);
       settle(() =>
         reject(
           warm

@@ -484,6 +484,43 @@ if (!r.html.includes("<p>exit</p>")) process.exit(2);
     15_000,
   );
 
+  // fails without the fix: a worker that ends by itself clears its list of children without a signal
+  it.each([
+    ["child-then-throw", "crashed"],
+    ["child-then-exit", "The compile worker exited with code 3 before answering"],
+  ])(
+    "kills the running child of a worker that crashes while compiling (%s)",
+    async (mode, said) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-compile-crash-child-"));
+      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+      const compile = compileForRenderInWorker(mode, "x.html", dir, {}, { entry: FAKE });
+      await expect(compile).rejects.toThrow(said);
+      const pid = Number(readFileSync(join(dir, "crash.pid"), "utf8"));
+      cleanups.push(() => {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      });
+      const state = () =>
+        spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+      await vi.waitFor(() => expect(state()).toMatch(/^(Z.*)?$/), {
+        timeout: 5_000,
+        interval: 100,
+      });
+    },
+    15_000,
+  );
+
+  it("lets a child still running after the result finish before its worker exits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-healthy-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const mode = "child-outlives-result";
+    await compileForRenderInWorker(mode, "x.html", dir, {}, { entry: FAKE });
+    const done = join(dir, "done.txt");
+    expect(existsSync(done)).toBe(false);
+    await vi.waitFor(() => expect(existsSync(done)).toBe(true), { timeout: 5_000, interval: 50 });
+  }, 15_000);
+
   it("retries once on a fresh worker when a parked warm worker exits before answering", async () => {
     const first = await compileForRenderInWorker(
       "die-on-reuse",

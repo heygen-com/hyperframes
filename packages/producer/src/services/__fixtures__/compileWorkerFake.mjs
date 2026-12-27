@@ -69,6 +69,21 @@ if (workerData.projectDir === "child") {
     parentPort.postMessage({ type: "child", pid: child.pid });
     writeFileSync(join(workerData.downloadDir, "late.pid"), String(child.pid));
   });
+} else if (workerData.projectDir.startsWith("child-then-")) {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  writeFileSync(join(workerData.downloadDir, "crash.pid"), String(child.pid));
+  parentPort.postMessage({ type: "child", pid: child.pid });
+  setTimeout(() => {
+    if (workerData.projectDir === "child-then-exit") process.exit(3);
+    throw new Error("crashed");
+  }, 50);
+} else if (workerData.projectDir === "child-outlives-result") {
+  const done = join(workerData.downloadDir, "done.txt");
+  const write = `setTimeout(() => require("fs").writeFileSync(${JSON.stringify(done)}, "done"), 500)`;
+  const child = spawn(process.execPath, ["-e", write], { stdio: "ignore" });
+  parentPort.postMessage({ type: "child", pid: child.pid });
+  child.once("exit", () => parentPort.postMessage({ type: "childExit", pid: child.pid }));
+  parentPort.postMessage({ type: "result", compiled: { html: "<p>ok</p>" }, reusable: false });
 } else if (workerData.projectDir === "die-on-reuse") {
   parentPort.postMessage({ type: "result", compiled: { html: "<p>first</p>" }, reusable: true });
   parentPort.on("message", (msg) => {
