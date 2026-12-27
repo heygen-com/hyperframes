@@ -347,6 +347,37 @@ describe("buildChromeArgs browser GPU mode", () => {
     );
   });
 
+  describe("large raster tiles", () => {
+    const software = { browserGpuMode: "software" } as const;
+    const tiles = (options: Parameters<typeof buildChromeArgs>[0], config: object = software) =>
+      buildChromeArgs(options, config).filter((arg) => arg.startsWith("--default-tile"));
+
+    it.each([
+      [{ width: 1920, height: 1080 }, 960, 540],
+      [{ width: 1080, height: 1920 }, 540, 960],
+      [{ width: 1920, height: 1080, deviceScaleFactor: 2 }, 1920, 1080],
+      [{ width: 640, height: 360 }, 512, 512],
+    ])("are half the output's sides, never under 512 px (%o)", (size, width, height) => {
+      expect(tiles({ ...size, largeRasterTiles: true })).toEqual([
+        `--default-tile-width=${width}`,
+        `--default-tile-height=${height}`,
+      ]);
+    });
+
+    it("change nothing else, and nothing at all unless asked for", () => {
+      const asked = buildChromeArgs({ ...base, largeRasterTiles: true }, software);
+      const today = buildChromeArgs(base, software);
+      expect(asked.filter((arg) => !arg.startsWith("--default-tile"))).toEqual(today);
+      expect(buildChromeArgs({ ...base, deviceScaleFactor: 2 }, software)).toEqual(today);
+    });
+
+    it("never reach a browser that draws on a GPU", () => {
+      expect(tiles({ ...base, largeRasterTiles: true }, { browserGpuMode: "hardware" })).toEqual(
+        [],
+      );
+    });
+  });
+
   it("uses Metal-backed ANGLE for hardware browser GPU mode on macOS", () => {
     const args = buildChromeArgs({ ...base, platform: "darwin" }, { browserGpuMode: "hardware" });
     expect(args).toContain("--enable-unsafe-webgpu");
