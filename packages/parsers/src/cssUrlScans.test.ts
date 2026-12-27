@@ -232,6 +232,43 @@ describe("CSS url scans", () => {
     }
   });
 
+  it.each([
+    "../hero\\\n1.png",
+    "../hero\\\r\n1.png",
+    "../hero\\\r1.png",
+    "../hero\\\f1.png",
+    "../hero\\ 1 copy.png",
+    "../hero\\20  1.png",
+    "../hero\\\\ 1.png",
+    "../hero\t1.png",
+  ])("leaves the invalid unquoted address %j untouched and rebases the next one", (bad) => {
+    const css = `url(${bad}), url(../next.png)`;
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(`url(${bad}), url(next.png)`);
+  });
+
+  it.each([
+    "bad path/*foo.png",
+    "bad path}/*foo.png",
+    "bad path}{/*foo.png",
+    "bad} path/*foo.png",
+    String.raw`bad path\)/*foo.png`,
+    "bad url(../item.png)",
+  ])("keeps %s inside the broken address and finds the next scene picture", (bad) => {
+    const assets = new Set(["ok.png", "scenes/ok.png"]);
+    const rule = `.bad{background:url(${bad})}`;
+    const css = rule + ".good{background:url(ok.png)}";
+    expect(rewriteCssAssetUrls(css, "scenes/card.html", (file) => assets.has(file))).toBe(
+      rule + ".good{background:url(scenes/ok.png)}",
+    );
+  });
+
+  it("keeps quoted continuations and the whitespace ending a hexadecimal escape", () => {
+    const css = 'url("../hero\\\n1.png"), url( ../hero\\20\r\n1.png  )';
+    expect(rewriteCssAssetUrls(css, "scenes/card.html")).toBe(
+      'url("hero1.png"), url(hero%201.png)',
+    );
+  });
+
   it("leaves a broken URL alone when its escaped close precedes the next rule", () => {
     const bad = String.raw`.bad{background:url(../bad\);}`;
     const css = bad + " .good{background:url(../ok.png)}";

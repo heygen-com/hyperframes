@@ -69,13 +69,11 @@ function firstAccepted(source: string, candidates: Finder, accept: (i: number) =
   });
 }
 
-function urlFinders(source: string, escaped?: (index: number) => boolean) {
-  const stop = finder(source, escaped ? /[()"']/g : /[)"']/g);
+function urlFinders(source: string, nonSpace = /\S/g) {
   return {
-    ws: finder(source, /\S/g),
-    stop: escaped ? firstAccepted(source, stop, (i) => !escaped(i)) : stop,
-    close: finder(source, /\S/g),
-    escaped,
+    ws: finder(source, nonSpace),
+    stop: finder(source, /[)"']/g),
+    close: finder(source, nonSpace),
   };
 }
 type UrlFinders = ReturnType<typeof urlFinders>;
@@ -110,7 +108,7 @@ function trimmedUrlArgument(source: string, start: number, f: UrlFinders): UrlAr
   const e = f.stop(w);
   if (source[w] === ")" || source[e] !== ")") return null;
   let j = e;
-  while (isWs(source[j - 1]) && !f.escaped?.(j - 1)) j--;
+  while (isWs(source[j - 1])) j--;
   return { end: e + 1, quote: "", url: source.slice(w, j) };
 }
 
@@ -143,14 +141,54 @@ function cssStringEnd(source: string, start: number): number {
   return source.length;
 }
 
+const URL_ESCAPE = /\\(?:[0-9a-f]{1,6}(?:\r\n|[ \t\r\n\f])?|[^\r\n\f])/iy;
+
+// Quotes, braces and comment openers after the first bad character are part of the bad URL.
+function badUrlEnd(source: string, start: number, invalid: number): number {
+  let escapedClose = false;
+  for (let i = start; i < source.length; i++) {
+    if (source[i] === ")") return i + 1;
+    // An escaped final parenthesis can leave the URL open into the next rule.
+    if (i < invalid && escapedClose && source[i] === "}") return i + 1;
+    if (source[i] === "\\") {
+      if (source[i + 1] === ")") escapedClose = true;
+      i++;
+    }
+  }
+  return source.length;
+}
+
+function endsBareUrl(c: string): boolean {
+  const code = c.charCodeAt(0);
+  return (code > 0 && code <= 32) || code === 127 || c === ")" || c === "(" || isQuote(c);
+}
+
+function styleUrlArgument(
+  source: string,
+  start: number,
+  f: UrlFinders,
+): UrlArgument | { end: number } | null {
+  const w = f.ws(start);
+  if (isQuote(source[w])) return quotedArgument(source, w, f, true, cssStringEnd(source, w));
+  let i = w;
+  while (i < source.length && !endsBareUrl(source[i]!)) {
+    if (source[i] === "\\") {
+      const next = endOfMatchAt(URL_ESCAPE, source, i);
+      if (next === -1) break;
+      i = next;
+    } else {
+      i++;
+    }
+  }
+  const end = f.close(i);
+  if (i > w && source[end] === ")") return { end: end + 1, quote: "", url: source.slice(w, i) };
+  return { end: badUrlEnd(source, w, i) };
+}
+
 /** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
 export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
   const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
-  const f = urlFinders(source, (index) => {
-    let start = index;
-    while (source[start - 1] === "\\") start--;
-    return (index - start) % 2 === 1;
-  });
+  const f = urlFinders(source, /[^ \t\r\n\f]/g);
   for (let open = token.exec(source); open; open = token.exec(source)) {
     if (open[0][0] === "\\") continue;
     if (open[0] === "/*") {
@@ -163,12 +201,10 @@ export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlPa
       token.lastIndex = cssStringEnd(source, open.index) + 1;
       continue;
     }
-    const w = f.ws(token.lastIndex);
-    const arg = isQuote(source[w])
-      ? quotedArgument(source, w, f, true, cssStringEnd(source, w))
-      : trimmedUrlArgument(source, w, f);
+    const arg = styleUrlArgument(source, token.lastIndex, f);
     if (!arg) continue;
     token.lastIndex = arg.end;
+    if (!("url" in arg)) continue;
     yield { index: open.index, parts: [source.slice(open.index, arg.end), arg.quote, arg.url] };
   }
 }
