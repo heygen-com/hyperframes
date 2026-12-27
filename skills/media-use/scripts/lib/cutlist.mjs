@@ -54,17 +54,23 @@ function durationFrom(words, opts, ranges) {
       header > 0 && decoded - header <= audioFrame ? Math.min(header, decoded) : decoded;
     const audio = Math.min(audioDuration ?? duration, duration);
     const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
-    // MP3 headers can include encoder delay and a padded final packet.
-    const padding = format === "mp3" ? Math.max(0, start) + audioFrame : 0;
-    const shortHeader = round3(header - padding) > round3(duration);
+    // Only MP3 adds encoder delay here. A transport timestamp is not padding.
+    // Ogg includes Opus pre-skip. WebM rounds timestamps to a millisecond.
+    let padding = 0;
+    if (format === "mp3") padding = Math.max(0, start) + audioFrame;
+    if (format === "ogg") padding = audioFrame;
+    if (format === "matroska,webm") padding = 0.001;
+    const shortHeader = header > 0 && round3(header - padding) > round3(duration);
     const shortSpeech = round6(transcriptEnd - audio) > WORD_TIMING_SLACK_SECONDS;
-    const missingBytes = opts.recording.missingBytes;
+    const { missingBytes, sourceError } = opts.recording;
     const available = shortSpeech || opts.audioOnly ? audio : duration;
     const fits = ranges?.length && ranges.every((range) => range.end <= available);
-    if ((shortHeader || shortSpeech || missingBytes) && !fits) {
+    if ((shortHeader || shortSpeech || missingBytes || sourceError) && !fits) {
+      const reportedLength = header > 0 ? `header ${round3(header)}s` : "no declared length";
       throw new Error(
-        `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, header ${round3(header)}s). ` +
+        `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, ${reportedLength}). ` +
           (missingBytes ? `WAV data is missing ${missingBytes} bytes. ` : "") +
+          (sourceError ? sourceError + " " : "") +
           "Check the source or choose --keep ranges within the recording.",
       );
     }

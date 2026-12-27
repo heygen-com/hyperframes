@@ -219,3 +219,29 @@ test("only transcript timing tolerates a 100 ms overshoot", () => {
   assert.throws(() => plan(1, { header: 1.01 }), /header/);
   assert.throws(() => plan(1, { missingBytes: 1 }), /WAV/);
 });
+
+for (const [format, duration, header, audioFrame] of [
+  ["ogg", 2, 2.007, 0.02],
+  ["matroska,webm", 2.007, 2.008, 0.02],
+]) {
+  test(`a complete ${format} recording tolerates packet rounding without extending the cut`, () => {
+    const recording = { duration, header, audioFrame, format, start: 0 };
+    const plan = (source) =>
+      compileCutList([word("w0", "hi", 0, 0.6)], { recording: source, cutSilence: 5 });
+    assert.deepEqual(plan(recording), [{ start: 0, end: duration }]);
+    assert.throws(() => plan({ ...recording, header: duration + audioFrame + 0.002 }), /header/);
+  });
+}
+
+test("Matroska timestamp rounding cannot excuse a missing AAC packet", () => {
+  const recording = {
+    duration: 1.98,
+    header: 2,
+    format: "matroska,webm",
+    audioFrame: 1024 / 44100,
+  };
+  assert.throws(
+    () => compileCutList([word("w0", "hi", 0, 0.6)], { recording, cutSilence: 5 }),
+    /header/,
+  );
+});

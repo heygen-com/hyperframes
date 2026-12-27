@@ -172,6 +172,8 @@ resolve --from talk.cut.mp4 --type video
 Use `--plan` with the source file in `--input` to inspect the kept segments before encoding.
 Without an available recording, the plan uses the requested `--keep` times as written
 and estimates the end of removal edits from the last word.
+MP3 without a frame count, MPEG-TS and raw ADTS AAC can look complete after a partial
+copy. Both planning and export warn on stderr and use the decoded length for those files.
 
 ## Ducking (declare in-composition / bake for export)
 

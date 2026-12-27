@@ -357,6 +357,51 @@ function missingWavBytes(filePath) {
   }
 }
 
+// A Xing or Info frame follows the optional ID3v2 tag and MPEG side information.
+function hasMp3FrameCount(filePath) {
+  const fd = openSync(filePath, "r");
+  try {
+    const head = Buffer.alloc(48);
+    if (readSync(fd, head, 0, 10, 0) < 10) return false;
+    const offset =
+      head.toString("ascii", 0, 3) === "ID3"
+        ? 10 + head.subarray(6, 10).reduce((size, byte) => size * 128 + (byte & 127), 0)
+        : 0;
+    const size = readSync(fd, head, 0, head.length, offset);
+    const mono = (head[3] & 0xc0) === 0xc0;
+    const mpeg1 = (head[1] & 0x18) === 0x18;
+    const tag = 4 + (mpeg1 ? (mono ? 17 : 32) : mono ? 9 : 17);
+    return (
+      size >= tag + 12 &&
+      ["Xing", "Info"].includes(head.toString("latin1", tag, tag + 4)) &&
+      (head[tag + 7] & 1) !== 0 &&
+      head.readUInt32BE(tag + 8) > 0
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// ffprobe reports the last readable page even when the final Ogg page is missing.
+function hasOggEnd(filePath) {
+  const fd = openSync(filePath, "r");
+  try {
+    const size = fstatSync(fd).size;
+    // A page has a 27-byte header and at most 255 segments of 255 bytes each.
+    const tail = Buffer.alloc(Math.min(size, 27 + 255 + 255 * 255));
+    if (readSync(fd, tail, 0, tail.length, size - tail.length) !== tail.length) return false;
+    for (let page = tail.indexOf("OggS"); page >= 0; page = tail.indexOf("OggS", page + 4)) {
+      if (page + 27 > tail.length || !(tail[page + 5] & 4)) continue;
+      const count = tail[page + 26];
+      const lengths = tail.subarray(page + 27, page + 27 + count);
+      if (page + 27 + count + lengths.reduce((sum, n) => sum + n, 0) === tail.length) return true;
+    }
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readHeader(filePath) {
   const { format } = JSON.parse(
     execFileSync(
@@ -384,6 +429,22 @@ function readHeader(filePath) {
 
 async function readRecording(filePath) {
   const info = readHeader(filePath);
+  const unverified =
+    info.format === "mpegts"
+      ? "MPEG-TS"
+      : info.format === "mp3" && !hasMp3FrameCount(filePath)
+        ? "MP3 without a frame count"
+        : info.format === "aac"
+          ? "ADTS AAC"
+          : null;
+  if (unverified) {
+    console.error(
+      `warning: cannot verify the original length of ${unverified}. Check that the recording is complete.`,
+    );
+    info.header = null;
+  }
+  const sourceError =
+    info.format === "ogg" && !hasOggEnd(filePath) ? "Missing final Ogg page." : undefined;
   // Let ffmpeg select the same tracks as the cut. framecrc streams timestamps
   // and sample counts without buffering the recording or writing another file.
   const child = spawn(
@@ -407,8 +468,13 @@ async function readRecording(filePath) {
       "framecrc",
       "-",
     ],
-    { stdio: ["ignore", "pipe", "ignore"] },
+    { stdio: ["ignore", "pipe", "pipe"] },
   );
+  // A decoder can report a broken packet at error level and still exit successfully.
+  let decodeFailed = false;
+  child.stderr.on("data", () => {
+    decodeFailed = true;
+  });
   const ticks = new Map();
   let audioIndex;
   let audioFrame = 0;
@@ -436,10 +502,12 @@ async function readRecording(filePath) {
     child.once("error", reject);
     child.once("close", resolve);
   });
-  if (status !== 0 || !end) throw new Error(`could not decode recording: ${filePath}`);
+  if (status !== 0 || decodeFailed || !end)
+    throw new Error(`could not decode recording: ${filePath}`);
   const seconds = (value) => Math.round(value * 1e6) / 1e6;
   return {
     ...info,
+    sourceError,
     missingBytes: info.format === "wav" ? missingWavBytes(filePath) : 0,
     duration: seconds(end),
     audioDuration: audioIndex == null ? undefined : seconds(audioEnd),
