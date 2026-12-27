@@ -2142,6 +2142,28 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(find(result.findings)).toBeUndefined();
     });
 
+    it.each([
+      [
+        "a variable",
+        `const tl = gsap.timeline({ paused: true }); window.__timelines = { main: tl };`,
+      ],
+      ["an inline timeline", `window.__timelines = { "main": gsap.timeline({ paused: true }) };`],
+    ])("does not error when the registry is an object literal holding %s", async (_name, js) => {
+      const html = `<html><body>
+        <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080"></div>
+        <script>${js}</script>
+      </body></html>`;
+      expect(find((await lintHyperframeHtml(html)).findings)).toBeUndefined();
+    });
+
+    it("errors when the registry object literal is empty", async () => {
+      const html = `<html><body>
+        <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080"></div>
+        <script>const tl = gsap.timeline({ paused: true }); window.__timelines = {};</script>
+      </body></html>`;
+      expect(find((await lintHyperframeHtml(html)).findings)).toBeDefined();
+    });
+
     it("does not error when a GSAP timeline is registered with a computed bracket key", async () => {
       const html = `<html><body>
         <div data-composition-id="main" data-start="0" data-width="1920" data-height="1080"></div>
