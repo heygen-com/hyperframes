@@ -2006,7 +2006,6 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
-  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,
@@ -2042,6 +2041,8 @@ export async function runAuditGrid(
     grid,
     collected.layoutIssues,
   );
+  // Hold verification can release the sampled page. All remaining comparisons use fresh pages.
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,

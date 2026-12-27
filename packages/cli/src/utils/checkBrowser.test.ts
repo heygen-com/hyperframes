@@ -245,6 +245,63 @@ function mountCanvasFixture(inner = ""): void {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
 }
 
+it.each([true, false])(
+  "releases the sampled page before hold verification (replay available: %s)",
+  async (available) => {
+    mountCanvasFixture();
+    const order: string[] = [];
+    const page = fakePage();
+    const samples: number[] = [];
+    const replay = await import("./restoredFrame.js");
+    vi.spyOn(replay, "replaySampler").mockReturnValue(async (time) => {
+      if (!samples.length) order.push("replay");
+      samples.push(time);
+      return available ? WHITE_PNG : undefined;
+    });
+    page.close = async () => {
+      await Promise.resolve();
+      order.push("closed");
+      for (const [name, listener] of page.on.mock.calls) if (name === "close") listener();
+    };
+    installSessionMock(page);
+    Reflect.set(window, "__hfRuntimeGifs", async () => {
+      order.push("gifs");
+      return [];
+    });
+    try {
+      const result = await runBrowserCheck(
+        PROJECT,
+        { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false, components: ["main"] },
+        { kind: "none" },
+        async (driver, ...rest) => {
+          driver.hasNoTimelineDeclaration = async () => false;
+          delete driver.collectLeadingCraftFrames;
+          driver.collectCraftFrame = async (time) => ({
+            time,
+            parts: [],
+            held: false,
+            painted: true,
+            presence: 1,
+            signature: "same",
+          });
+          driver.matchComponents = async (_, targets) => {
+            order.push("components");
+            return targets.map(() => true);
+          };
+          return runAuditGrid(driver, ...rest);
+        },
+      );
+      expect(order).toEqual(["gifs", "components", "gifs", "closed", "replay"]);
+      if (available) expect(samples.slice(0, 3)).toEqual([0, 0, 0.5]);
+      expect(result.craft.findings).toContainEqual(
+        expect.objectContaining({ code: available ? "dead_stretch" : "hold_unverified" }),
+      );
+    } finally {
+      Reflect.deleteProperty(window, "__hfRuntimeGifs");
+    }
+  },
+);
+
 it("carries raw browser geometry through the page driver and pipeline", async () => {
   // Vitest's console reads Date.now, which would spend a mocked reading below.
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -2509,6 +2566,7 @@ const CONTENT_FRAME =
 
 function fakePage() {
   return Object.assign(Object.create(null), {
+    close: vi.fn(async () => undefined),
     on: vi.fn(),
     evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
