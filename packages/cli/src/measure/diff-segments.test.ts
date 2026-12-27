@@ -72,13 +72,22 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
     [0, 14, 28].map((x) => `drawbox=x=${x0 + x}:y=110:w=6:h=24:color=white:t=fill`).join(",");
   const soft = (delay: number) =>
     `[0]split[a][b];[b]crop=320:90:0:90,gblur=sigma=10,hue=s=0.4,tpad=start=${delay}:start_mode=clone[f];[a][f]overlay=0:90:shortest=1`;
+  const labelSeconds = "1";
   const labelled = (name: string, delay: number, x0: number) =>
-    noTools ? "" : clip(name, [...["-i", ref, "-filter_complex"], `${soft(delay)},${strokes(x0)}`]);
+    noTools
+      ? ""
+      : clip(name, [
+          "-i",
+          ref,
+          "-filter_complex",
+          `${soft(delay)},${strokes(x0)}`,
+          "-t",
+          labelSeconds,
+        ]);
   const base = labelled("label-ref.mp4", 0, 120);
   const right = labelled("label-right.mp4", 5, 120);
   const off = labelled("label-off.mp4", 5, 144);
-  const md =
-    "## S01 · 0–3 s · Label over a presenter\nPixels: rebuilt\nRegenerated: 0, 90, 320, 90\n";
+  const md = `## S01 · 0–${labelSeconds} s · Label over a presenter\nPixels: rebuilt\nRegenerated: 0, 90, 320, 90\n`;
   const judge = (yours: string, text: string, name: string) =>
     diffVerdicts({
       reference: base,
