@@ -4,19 +4,25 @@ const MIN_SEGMENT_SECONDS = 0.2;
 const SILENCE_PAD_SECONDS = 0.15;
 
 export function compileCutList(transcript, opts = {}) {
+  return compileCutPlan(transcript, opts).segments;
+}
+
+export function compileCutPlan(transcript, opts = {}) {
   const words = normalizeWords(transcript);
   if (opts.keep != null && hasRemovalSource(opts)) {
     throw new Error("--keep is mutually exclusive with removal options");
   }
 
-  if (opts.keep != null) {
-    // An explicit range can include the recording after the final word.
-    const duration = durationFrom([], opts);
-    const ranges = parseTimeRanges(opts.keep);
+  const ranges = opts.keep != null ? parseTimeRanges(opts.keep) : null;
+  const duration = durationFrom(words, opts, ranges);
+  return { duration, segments: keptSegments(words, opts, ranges, duration) };
+}
+
+function keptSegments(words, opts, ranges, duration) {
+  if (ranges) {
     return finalizeKept(duration != null ? clampRanges(ranges, duration) : ranges);
   }
 
-  const duration = durationFrom(words, opts);
   if (!duration || !words.some(({ start, end }) => end > start && end > 0)) return [];
 
   const removals = [
@@ -38,9 +44,31 @@ function hasRemovalSource(opts) {
   );
 }
 
-function durationFrom(words, opts) {
+function durationFrom(words, opts, ranges) {
+  if (opts.recording) {
+    const { duration: decoded, audioDuration, header, format, audioFrame, start } = opts.recording;
+    if (opts.audioOnly && !audioDuration) throw new Error("recording has no decodable audio");
+    // Decoding can expand the final compressed audio packet past the container end.
+    const duration =
+      header > 0 && decoded - header <= audioFrame ? Math.min(header, decoded) : decoded;
+    const audio = Math.min(audioDuration ?? duration, duration);
+    const transcriptEnd = words.reduce((end, word) => Math.max(end, word.end), 0);
+    // MP3 headers can include encoder delay and a padded final packet.
+    const padding = format === "mp3" ? Math.max(0, start) + audioFrame : 0;
+    const shortHeader = round3(header - padding) > round3(duration);
+    const shortSpeech = round3(transcriptEnd) > round3(audio);
+    const available = shortSpeech || opts.audioOnly ? audio : duration;
+    const fits = ranges?.length && ranges.every((range) => range.end <= available);
+    if ((shortHeader || shortSpeech) && !fits) {
+      throw new Error(
+        `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, header ${round3(header)}s). Check the source or choose --keep ranges within the recording.`,
+      );
+    }
+    return opts.audioOnly ? audio : duration;
+  }
   const explicit = Number(opts.duration ?? opts.totalDuration);
   if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  if (ranges) return null;
   const last = words.at(-1);
   return last && Number.isFinite(last.end) && last.end > 0 ? last.end : null;
 }

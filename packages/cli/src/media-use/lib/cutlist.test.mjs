@@ -197,3 +197,12 @@ test("a source duration cannot turn untimed words into an unedited export", () =
     [],
   );
 });
+
+test("a transport stream start offset is not extra playback time", () => {
+  const recording = { duration: 4, header: 5, start: 1.4, audioFrame: 0.02, format: "mpegts" };
+  assert.throws(
+    () => compileCutList([word("w0", "hi", 0, 3)], { recording, keep: "0-5" }),
+    /header/,
+  );
+  assert.deepEqual(compileCutList([], { recording, keep: "0-4" }), [{ start: 0, end: 4 }]);
+});

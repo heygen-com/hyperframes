@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import "./lib/windows-exe-search.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import {
   mkdtempSync,
   mkdirSync,
@@ -14,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { compileCutList } from "./lib/cutlist.mjs";
+import { compileCutPlan } from "./lib/cutlist.mjs";
 import {
   assertLiteralMediaPath,
   partsListInput,
@@ -66,7 +67,7 @@ Options:
 }
 
 try {
-  run();
+  await run();
   await track("media_use_transcript_cut", {
     mode: args.plan ? "plan" : "encode",
     remove_fillers: !!args["remove-fillers"],
@@ -80,7 +81,7 @@ try {
   process.exit(1);
 }
 
-function run() {
+async function run() {
   if (!args.transcript) throw new Error("--transcript is required");
   const transcript = JSON.parse(readFileSync(resolve(args.transcript), "utf8"));
   if (!args.plan && (!args.input || !args.out))
@@ -92,9 +93,12 @@ function run() {
   // The last word can end before the recording. A transcript-only plan has no source to probe.
   const probe =
     !args.plan || (inputPath && statSync(inputPath, { throwIfNoEntry: false })?.isFile());
-  const totalSeconds = probe ? probeDuration(inputPath) : undefined;
-  const segments = compileCutList(transcript, {
-    duration: totalSeconds,
+  if (inputPath && !probe)
+    console.error("note: --input unavailable. Planning from requested times and transcript only.");
+  const recording = probe ? await readRecording(inputPath) : undefined;
+  const { duration: totalSeconds, segments } = compileCutPlan(transcript, {
+    audioOnly: args.out && isAudioOnly(args.out),
+    recording,
     remove: args.remove,
     removeWords: args["remove-words"],
     removeFillers: args["remove-fillers"],
@@ -182,7 +186,8 @@ function run() {
   // the stderr warning (human) and the --json result (pipelines).
   let copyDrift = null;
   if (args.copy) {
-    const outSeconds = probeDuration(outPath);
+    const outSeconds = readHeader(outPath).header;
+    if (!(outSeconds > 0)) throw new Error(`could not probe duration: ${outPath}`);
     if (Math.abs(outSeconds - keptSeconds) > 1) {
       copyDrift = { produced_s: round3(outSeconds), expected_s: round3(keptSeconds) };
       if (!args.json) {
@@ -318,26 +323,93 @@ function encodeArgsFor(ext) {
   ];
 }
 
-function probeDuration(filePath) {
-  const raw = execFileSync(
-    "ffprobe",
+function readHeader(filePath) {
+  const { format } = JSON.parse(
+    execFileSync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        ...selfContainedInput(filePath),
+        "-show_entries",
+        "format=format_name,start_time,duration",
+        "-of",
+        "json",
+        "--",
+        filePath,
+      ],
+      { encoding: "utf8" },
+    ),
+  );
+  return {
+    header: Number(format.duration) || 0,
+    format: format.format_name,
+    start: Number(format.start_time) || 0,
+  };
+}
+
+async function readRecording(filePath) {
+  const info = readHeader(filePath);
+  // Let ffmpeg select the same tracks as the cut. framecrc streams timestamps
+  // and sample counts without buffering the recording or writing another file.
+  const child = spawn(
+    "ffmpeg",
     [
+      "-nostdin",
       "-v",
       "error",
+      "-threads",
+      "2",
       ...selfContainedInput(filePath),
-      "-show_entries",
-      "format=duration",
-      "-of",
-      "default=noprint_wrappers=1:nokey=1",
-      "--",
+      "-i",
       filePath,
+      "-c:v",
+      "wrapped_avframe",
+      "-fps_mode",
+      "passthrough",
+      "-c:a",
+      "pcm_s16le",
+      "-f",
+      "framecrc",
+      "-",
     ],
-    { encoding: "utf8" },
+    { stdio: ["ignore", "pipe", "ignore"] },
   );
-  const duration = Number(raw.trim());
-  if (!Number.isFinite(duration) || duration <= 0)
-    throw new Error(`could not probe duration: ${filePath}`);
-  return duration;
+  const ticks = new Map();
+  let audioIndex;
+  let audioFrame = 0;
+  let audioEnd = 0;
+  let end = 0;
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    if (line.startsWith("#")) {
+      const timeBase = /^#tb (\d+): (\d+)\/(\d+)/.exec(line);
+      if (timeBase) ticks.set(Number(timeBase[1]), Number(timeBase[2]) / Number(timeBase[3]));
+      const audio = /^#media_type (\d+): audio/.exec(line);
+      if (audio) audioIndex = Number(audio[1]);
+      return;
+    }
+    const [index, , pts, span] = line.split(",", 4).map(Number);
+    const tick = ticks.get(index);
+    const until = (pts + span) * tick;
+    if (!Number.isFinite(until)) return;
+    end = Math.max(end, until);
+    if (index === audioIndex) {
+      audioFrame = Math.max(audioFrame, span * tick);
+      audioEnd = Math.max(audioEnd, until);
+    }
+  });
+  const status = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  if (status !== 0 || !end) throw new Error(`could not decode recording: ${filePath}`);
+  const seconds = (value) => Math.round(value * 1e6) / 1e6;
+  return {
+    ...info,
+    duration: seconds(end),
+    audioDuration: audioIndex == null ? undefined : seconds(audioEnd),
+    audioFrame,
+  };
 }
 
 function escapeConcatPath(filePath) {
