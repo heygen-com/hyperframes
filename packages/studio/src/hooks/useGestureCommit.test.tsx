@@ -117,6 +117,7 @@ function mountRecording(
   ) => Promise<void>,
   animations: GsapAnimation[] = [],
   readOnlyPreview = false,
+  showToast = vi.fn(),
 ) {
   const iframe = document.createElement("iframe");
   document.body.append(iframe);
@@ -129,6 +130,7 @@ function mountRecording(
       commitMutation: writer,
     },
   };
+  let projectId = "A";
   let hook: ReturnType<typeof useGestureCommit> | null = null;
   function Probe() {
     const editing = useGsapAwareEditing({
@@ -136,7 +138,7 @@ function mountRecording(
       selectedGsapAnimations: session.current.selectedGsapAnimations,
       gsapCommitMutation: (selection, mutation, options) => writer(mutation, options, selection),
       previewIframeRef: { current: iframe },
-      showToast: vi.fn(),
+      showToast,
       bumpGsapCache: vi.fn(),
       makeFetchFallback: () => vi.fn(),
       trackGsapInteractionFailure: vi.fn(),
@@ -150,9 +152,10 @@ function mountRecording(
       updateArcSegment: vi.fn(),
     });
     const currentHook = useGestureCommit({
+      projectId,
       domEditSessionRef: session,
       previewIframeRef: { current: iframe },
-      showToast: vi.fn(),
+      showToast,
       isGestureRecordingRef: { current: false },
       readOnlyPreview,
     });
@@ -170,6 +173,10 @@ function mountRecording(
       return hook;
     },
     {
+      switchProject: (project: string) => {
+        projectId = project;
+        act(() => root.render(<Probe />));
+      },
       select: (selection: DomEditSelection, nextAnimations: GsapAnimation[]) => {
         session.current.domEditSelection = selection;
         session.current.selectedGsapAnimations = nextAnimations;
@@ -183,7 +190,7 @@ describe("useGestureCommit", () => {
   it("coalesces property-group commits and reloads only the terminal group", async () => {
     const writer = vi.fn<
       (mutation: Record<string, unknown>, options: CommitMutationOptions) => Promise<void>
-    >(async () => {});
+    >(async (_, options) => options.onResult?.({ ok: true, changed: true }));
     const hook = mountRecording(writer);
     act(() => hook().handleToggleRecording());
     act(() => hook().handleToggleRecording());
@@ -481,4 +488,85 @@ describe("a sealed recording waiting for the frame's base", () => {
     await answer();
     expect(gestureRecording.startRecording).not.toHaveBeenCalled();
   });
+});
+
+it.each(["throw", "missing", "refused", "partial", "unchanged"])(
+  "keeps a recording after a %s save failure",
+  async (kind) => {
+    const toast = vi.fn();
+    let count = 0;
+    const failAt = kind === "partial" ? 2 : 1;
+    const writer = vi.fn(
+      async (_mutation: Record<string, unknown>, options: CommitMutationOptions) => {
+        if (++count !== failAt) options.onResult?.({ ok: true, changed: true });
+        else if (kind === "throw") throw new Error("disk refused");
+        else if (kind === "unchanged") options.onResult?.({ ok: true, changed: false });
+        else if (kind !== "missing") options.onResult?.({ ok: false });
+      },
+    );
+    const hook = mountRecording(writer, [], false, toast);
+    act(() => hook().handleToggleRecording());
+    await act(async () => hook().handleToggleRecording());
+    expect(toast).not.toHaveBeenCalledWith(expect.stringMatching(/^Recorded/), "info");
+    expect(gestureRecording.clearSamples).not.toHaveBeenCalled();
+    expect(writer).toHaveBeenCalledTimes(failAt);
+    await act(async () => hook().handleToggleRecording());
+    expect(gestureRecording.startRecording).toHaveBeenCalledTimes(2);
+    expect(writer).toHaveBeenCalledTimes(3);
+    expect(writer.mock.calls[failAt]![0]).toEqual(writer.mock.calls[failAt - 1]![0]);
+    expect(gestureRecording.clearSamples).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Recorded/), "info");
+  },
+);
+
+it("keeps a refused group on the original target until Record can start again", async () => {
+  const writer = vi.fn(
+    async (
+      _mutation: Record<string, unknown>,
+      options: CommitMutationOptions,
+      _selection?: DomEditSelection,
+    ) => {
+      options.onResult?.({ ok: allow, changed: allow });
+    },
+  );
+  let allow = false;
+  const hook = mountRecording(writer);
+  act(() => hook().handleToggleRecording());
+  await act(async () => hook().handleToggleRecording());
+  const next = document.createElement("div");
+  next.id = "next";
+  hook.select(makeSelection(next), []);
+  await act(async () => hook().handleToggleRecording());
+  expect(gestureRecording.startRecording).toHaveBeenCalledTimes(1);
+  expect(gestureRecording.clearSamples).not.toHaveBeenCalled();
+  allow = true;
+  await act(async () => {
+    hook().handleToggleRecording();
+    hook().handleToggleRecording();
+  });
+  expect(writer.mock.calls.map((call) => call[2]?.id)).toEqual(["card", "card", "card", "card"]);
+  expect(gestureRecording.startRecording).toHaveBeenCalledTimes(2);
+  expect(gestureRecording.startRecording.mock.calls.at(-1)?.at(0)).toBe(next);
+});
+
+it("keeps a rejected recording with its project", async () => {
+  let accept = false;
+  const writer = vi.fn(
+    async (_mutation: Record<string, unknown>, options: CommitMutationOptions) => {
+      options.onResult?.({ ok: accept, changed: accept });
+    },
+  );
+  const hook = mountRecording(writer);
+  act(() => hook().handleToggleRecording());
+  await act(async () => hook().handleToggleRecording());
+  hook.switchProject("B");
+  accept = true;
+  act(() => hook().handleToggleRecording());
+  expect(writer).toHaveBeenCalledTimes(1);
+  await act(async () => hook().handleToggleRecording());
+  expect(writer).toHaveBeenCalledTimes(3);
+  hook.switchProject("A");
+  await act(async () => hook().handleToggleRecording());
+  expect(writer).toHaveBeenCalledTimes(5);
+  expect(gestureRecording.startRecording).toHaveBeenCalledTimes(3);
 });

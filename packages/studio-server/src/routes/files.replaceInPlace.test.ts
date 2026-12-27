@@ -144,3 +144,51 @@ describe("an edit at the playhead rewrites its tween where it stands", () => {
     expect(calls(html).indexOf(edited)).toBe(calls(script).findIndex((l) => l.includes('"#a"')));
   });
 });
+
+it.each(["add", "replace", "undo", "later", "removed"])(
+  "replays a lost gesture reply once for %s",
+  async (kind) => {
+    const replace = kind === "replace" || kind === "removed";
+    const hono = app(replace ? 'tl.set("#b",{x:30},2);' : 'tl.to("#a",{x:30,duration:1},0);');
+    const hold = (await animations(hono)).find((a) => a.method === "set");
+    const add = (gestureId: string) =>
+      hono.request("http://localhost/projects/demo/gsap-mutations/comp.html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: replace ? "replace-with-keyframes" : "add-with-keyframes",
+          animationId: hold?.id,
+          gestureId,
+          targetSelector: "#b",
+          duration: 1,
+          position: 2,
+          keyframes: [
+            { percentage: 0, properties: { x: 0 } },
+            { percentage: 100, properties: { x: 80 } },
+          ],
+        }),
+      });
+    const count = async () =>
+      (await animations(hono)).filter((a) => notHold(a) && a.targetSelector === "#b").length;
+    const initial = await add("first");
+    expect(initial.status).toBe(200);
+    expect(await count()).toBe(1);
+    if (kind === "later") expect((await add("second")).status).toBe(200);
+    if (kind === "removed")
+      writeFileSync(join(dirs.at(-1)!, "comp.html"), "<html><body>new page</body></html>");
+    const replay = await add("first");
+    expect(replay.status).toBe(200);
+    if (kind === "removed") {
+      expect(await replay.json()).toMatchObject({ gestureSaved: true, changed: false });
+      return;
+    }
+    expect(await count()).toBe(kind === "later" ? 2 : 1);
+    if (kind === "undo") {
+      const original = (await initial.json()) as { before: string; scriptText: string };
+      expect(await replay.json()).toMatchObject({
+        before: original.before,
+        scriptText: original.scriptText,
+      });
+    }
+  },
+);

@@ -3,6 +3,7 @@
  * Extracted from App.tsx to keep file sizes under the 600-line limit.
  */
 import { useState, useCallback, useRef, useEffect } from "react";
+import { createStudioWriteToken } from "../utils/studioFileVersion";
 import { useGestureRecording } from "./useGestureRecording";
 import { simplifyGestureSamples } from "../utils/rdpSimplify";
 import { fitEasesFromVelocity } from "../utils/velocityEaseFitter";
@@ -102,6 +103,18 @@ function recordingEnd(selection: DomEditSelection): number | undefined {
   return duration > 0 ? start + duration : undefined;
 }
 
+interface RecordingWrite {
+  mutation: Record<string, unknown>;
+  options: CommitMutationOptions;
+}
+
+interface RecordingSave {
+  selection: DomEditSelection;
+  writes: RecordingWrite[];
+  count: number;
+  method: "button" | "keyboard";
+}
+
 let gestureRecordingCommitCounter = 0;
 
 interface UseGestureCommitParams {
@@ -135,6 +148,7 @@ export function useGestureCommit({
   const recordingMethodRef = useRef<"button" | "keyboard">("button");
   const recordingStartTimeRef = useRef(0);
   const commitInFlightRef = useRef(false);
+  const pendingSaves = useRef(new Map<string | null | undefined, RecordingSave>());
   const pendingStartRef = useRef(0);
   // Capture selection at recording start so commit always targets the recorded element,
   // even if the user's selection changes mid-recording.
@@ -164,7 +178,37 @@ export function useGestureCommit({
     () => () => {
       pendingStartRef.current++;
     },
-    [],
+    [projectId],
+  );
+
+  const saveRecording = useCallback(
+    async (recording: RecordingSave) => {
+      const { selection, writes, count } = recording;
+      const writer = domEditSessionRef.current.commitMutation;
+      if (!writer) throw new Error("No animation writer");
+      const outcome = observeGsapGesture((_selection, mutation, options) =>
+        writer(mutation, options, selection),
+      );
+      while (writes.length) {
+        const { mutation, options } = writes[0]!;
+        let saved = false;
+        await outcome.commit!(selection, mutation, {
+          ...options,
+          onResult: (result) => {
+            saved =
+              result.ok &&
+              (result.changed === true ||
+                ("gestureSaved" in result && result.gestureSaved === true));
+          },
+        });
+        if (!saved) throw new Error("Recording not saved");
+        writes.shift();
+      }
+      pendingSaves.current.delete(projectId);
+      trackPreviewEditResult("gesture_recording", recording.method, outcome.finish());
+      showToast(`Recorded ${countOf(count, "keyframe")}`, "info");
+    },
+    [domEditSessionRef, showToast, projectId],
   );
 
   // fallow-ignore-next-line complexity
@@ -184,7 +228,6 @@ export function useGestureCommit({
     const store = usePlayerStore.getState();
     store.setIsPlaying(false);
     try {
-      const liveSession = domEditSessionRef.current;
       const sel = capturedSelectionRef.current;
       if (!sel) {
         if (frozenSamples.length > 2) {
@@ -238,168 +281,173 @@ export function useGestureCommit({
         showToast("Cannot save: element has no unique selector", "error");
         return;
       }
-      if (liveSession.commitMutation) {
-        const writer = liveSession.commitMutation;
-        const outcome = observeGsapGesture((_selection, mutation, options) =>
-          writer(mutation, options, sel),
-        );
-        const commit = (mutation: Record<string, unknown>, options: CommitMutationOptions) =>
-          outcome.commit!(sel, mutation, options);
-        const recStart = recordingStartTimeRef.current;
-        const rawKeyframes = sortedPcts.map((pct) => ({
-          percentage: pct,
-          properties: simplified.get(pct) as Record<string, number | string>,
-        }));
-        const smoothed = smoothGestureKeyframes(rawKeyframes, 3);
-        const keyframes = fitEasesFromVelocity(smoothed, frozenSamples, duration);
-        const hasPositionProps = keyframes.some((kf) =>
-          Object.keys(kf.properties).some((k) => classifyPropertyGroup(k) === "position"),
-        );
-        const allAnims = capturedAnimationsRef.current;
-        const existingPositionTween = hasPositionProps
-          ? allAnims.find(
-              (a) =>
-                a.propertyGroup === "position" &&
-                tweenTargetsElement(a.targetSelector, selector, sel.element),
-            )
-          : undefined;
-        if (existingPositionTween) {
-          if (isInstantHold(existingPositionTween)) {
-            // An instant hold is not a tween to merge into — replace it with the
-            // recorded motion (which already starts from the held position).
-            await commit(
+      const writes: RecordingWrite[] = [];
+      const commit = (mutation: Record<string, unknown>, options: CommitMutationOptions) =>
+        writes.push({ mutation, options });
+      const recStart = recordingStartTimeRef.current;
+      const rawKeyframes = sortedPcts.map((pct) => ({
+        percentage: pct,
+        properties: simplified.get(pct) as Record<string, number | string>,
+      }));
+      const smoothed = smoothGestureKeyframes(rawKeyframes, 3);
+      const keyframes = fitEasesFromVelocity(smoothed, frozenSamples, duration);
+      const hasPositionProps = keyframes.some((kf) =>
+        Object.keys(kf.properties).some((k) => classifyPropertyGroup(k) === "position"),
+      );
+      const allAnims = capturedAnimationsRef.current;
+      const existingPositionTween = hasPositionProps
+        ? allAnims.find(
+            (a) =>
+              a.propertyGroup === "position" &&
+              tweenTargetsElement(a.targetSelector, selector, sel.element),
+          )
+        : undefined;
+      if (existingPositionTween) {
+        if (isInstantHold(existingPositionTween)) {
+          // An instant hold is not a tween to merge into — replace it with the
+          // recorded motion (which already starts from the held position).
+          commit(
+            {
+              type: "replace-with-keyframes",
+              animationId: existingPositionTween.id,
+              targetSelector: selector,
+              position: roundTo3(recStart),
+              duration: roundTo3(duration),
+              keyframes,
+            },
+            { label: "Gesture recording (replace set)", softReload: true, keyframeAction: "add" },
+          );
+        } else {
+          const tweenStart = existingPositionTween.resolvedStart ?? 0;
+          const tweenDur = resolveTweenDuration(existingPositionTween);
+          const tweenEnd = tweenStart + tweenDur;
+          const recEnd = recStart + duration;
+
+          // Only merge if the recording overlaps the existing tween's time range.
+          // No overlap → fall through to add-with-keyframes (creates a separate tween).
+          const overlaps = recStart < tweenEnd + 0.05 && recEnd > tweenStart - 0.05;
+
+          if (overlaps) {
+            const existingKfs = existingPositionTween.keyframes?.keyframes ?? [];
+            const startTimePct =
+              tweenDur > 0 ? Math.max(0, ((recStart - tweenStart) / tweenDur) * 100) : 0;
+            const endTimePct =
+              tweenDur > 0 ? Math.min(100, ((recEnd - tweenStart) / tweenDur) * 100) : 100;
+            const runEase = runEaseOf(existingPositionTween);
+            const roundPct = warpsTime(runEase) ? (pct: number) => pct : roundTo3;
+
+            const preserved = existingKfs
+              .filter((kf) => {
+                const playsAt = timeAtProgress(runEase, kf.percentage);
+                return playsAt < startTimePct - 0.5 || playsAt > endTimePct + 0.5;
+              })
+              .map((kf) => ({
+                percentage: kf.percentage,
+                properties: kf.properties,
+                ...(kf.ease ? { ease: kf.ease } : {}),
+              }));
+
+            const constantSpeed = { ease: "none" };
+            const mapped = keyframes.map((kf, index) => ({
+              percentage: roundPct(
+                progressAtTime(
+                  runEase,
+                  startTimePct + (kf.percentage / 100) * (endTimePct - startTimePct),
+                ),
+              ),
+              properties: kf.properties,
+              ...(kf.ease ? { ease: kf.ease } : index > 0 ? constantSpeed : {}),
+            }));
+
+            const merged = [...preserved, ...mapped].sort((a, b) => a.percentage - b.percentage);
+
+            commit(
               {
                 type: "replace-with-keyframes",
                 animationId: existingPositionTween.id,
                 targetSelector: selector,
-                position: roundTo3(recStart),
-                duration: roundTo3(duration),
-                keyframes,
+                position:
+                  typeof existingPositionTween.position === "number"
+                    ? existingPositionTween.position
+                    : tweenStart,
+                duration: tweenDur,
+                keyframes: merged,
+                ...keyframeEases(existingPositionTween),
               },
-              { label: "Gesture recording (replace set)", softReload: true, keyframeAction: "add" },
+              { label: "Gesture recording (merge)", softReload: true, keyframeAction: "add" },
             );
           } else {
-            const tweenStart = existingPositionTween.resolvedStart ?? 0;
-            const tweenDur = resolveTweenDuration(existingPositionTween);
-            const tweenEnd = tweenStart + tweenDur;
-            const recEnd = recStart + duration;
-
-            // Only merge if the recording overlaps the existing tween's time range.
-            // No overlap → fall through to add-with-keyframes (creates a separate tween).
-            const overlaps = recStart < tweenEnd + 0.05 && recEnd > tweenStart - 0.05;
-
-            if (overlaps) {
-              const existingKfs = existingPositionTween.keyframes?.keyframes ?? [];
-              const startTimePct =
-                tweenDur > 0 ? Math.max(0, ((recStart - tweenStart) / tweenDur) * 100) : 0;
-              const endTimePct =
-                tweenDur > 0 ? Math.min(100, ((recEnd - tweenStart) / tweenDur) * 100) : 100;
-              const runEase = runEaseOf(existingPositionTween);
-              const roundPct = warpsTime(runEase) ? (pct: number) => pct : roundTo3;
-
-              const preserved = existingKfs
-                .filter((kf) => {
-                  const playsAt = timeAtProgress(runEase, kf.percentage);
-                  return playsAt < startTimePct - 0.5 || playsAt > endTimePct + 0.5;
-                })
-                .map((kf) => ({
-                  percentage: kf.percentage,
-                  properties: kf.properties,
-                  ...(kf.ease ? { ease: kf.ease } : {}),
-                }));
-
-              const constantSpeed = { ease: "none" };
-              const mapped = keyframes.map((kf, index) => ({
-                percentage: roundPct(
-                  progressAtTime(
-                    runEase,
-                    startTimePct + (kf.percentage / 100) * (endTimePct - startTimePct),
-                  ),
-                ),
-                properties: kf.properties,
-                ...(kf.ease ? { ease: kf.ease } : index > 0 ? constantSpeed : {}),
-              }));
-
-              const merged = [...preserved, ...mapped].sort((a, b) => a.percentage - b.percentage);
-
-              await commit(
+            // Emit one tween per property group so a mixed-prop gesture (e.g.
+            // x/y + opacity) doesn't collapse into an untagged legacy mixed
+            // tween that the position-only drag intercept can't edit.
+            const keyframeGroups = partitionKeyframesByGroup(keyframes);
+            for (const [index, groupKfs] of keyframeGroups.entries()) {
+              commit(
                 {
-                  type: "replace-with-keyframes",
-                  animationId: existingPositionTween.id,
-                  targetSelector: selector,
-                  position:
-                    typeof existingPositionTween.position === "number"
-                      ? existingPositionTween.position
-                      : tweenStart,
-                  duration: tweenDur,
-                  keyframes: merged,
-                  ...keyframeEases(existingPositionTween),
+                  type: "add-with-keyframes",
+                  targetSelector: writeSelector,
+                  position: roundTo3(recStart),
+                  duration: roundTo3(duration),
+                  keyframes: groupKfs,
+                  // Linear fallback: the velocity fitter assigns a per-keyframe
+                  // ease to non-constant segments and intentionally leaves
+                  // constant-speed segments undefined → they must stay linear,
+                  // not inherit a sigmoid.
+                  easeEach: "none",
                 },
-                { label: "Gesture recording (merge)", softReload: true, keyframeAction: "add" },
+                {
+                  label: "Gesture recording (new range)",
+                  ...coalesceOptions,
+                  ...reloadOnlyLast(index, keyframeGroups.length),
+                },
               );
-            } else {
-              // Emit one tween per property group so a mixed-prop gesture (e.g.
-              // x/y + opacity) doesn't collapse into an untagged legacy mixed
-              // tween that the position-only drag intercept can't edit.
-              const keyframeGroups = partitionKeyframesByGroup(keyframes);
-              for (const [index, groupKfs] of keyframeGroups.entries()) {
-                await commit(
-                  {
-                    type: "add-with-keyframes",
-                    targetSelector: writeSelector,
-                    position: roundTo3(recStart),
-                    duration: roundTo3(duration),
-                    keyframes: groupKfs,
-                    // Linear fallback: the velocity fitter assigns a per-keyframe
-                    // ease to non-constant segments and intentionally leaves
-                    // constant-speed segments undefined → they must stay linear,
-                    // not inherit a sigmoid.
-                    easeEach: "none",
-                  },
-                  {
-                    label: "Gesture recording (new range)",
-                    ...coalesceOptions,
-                    ...reloadOnlyLast(index, keyframeGroups.length),
-                  },
-                );
-              }
             }
           }
-        } else {
-          // No existing tween — same per-group split as the new-range branch above.
-          const keyframeGroups = partitionKeyframesByGroup(keyframes);
-          for (const [index, groupKfs] of keyframeGroups.entries()) {
-            await commit(
-              {
-                type: "add-with-keyframes",
-                targetSelector: writeSelector,
-                position: roundTo3(recStart),
-                duration: roundTo3(duration),
-                keyframes: groupKfs,
-                // Linear fallback (see above) — constant-speed segments stay linear.
-                easeEach: "none",
-              },
-              {
-                label: "Gesture recording",
-                ...coalesceOptions,
-                ...reloadOnlyLast(index, keyframeGroups.length),
-              },
-            );
-          }
         }
-        trackPreviewEditResult("gesture_recording", recordingMethodRef.current, outcome.finish());
+      } else {
+        // No existing tween — same per-group split as the new-range branch above.
+        const keyframeGroups = partitionKeyframesByGroup(keyframes);
+        for (const [index, groupKfs] of keyframeGroups.entries()) {
+          commit(
+            {
+              type: "add-with-keyframes",
+              targetSelector: writeSelector,
+              position: roundTo3(recStart),
+              duration: roundTo3(duration),
+              keyframes: groupKfs,
+              // Linear fallback (see above) — constant-speed segments stay linear.
+              easeEach: "none",
+            },
+            {
+              label: "Gesture recording",
+              ...coalesceOptions,
+              ...reloadOnlyLast(index, keyframeGroups.length),
+            },
+          );
+        }
       }
-      showToast(`Recorded ${countOf(sortedPcts.length, "keyframe")}`, "info");
+      if (!writes.length) throw new Error("No keyframes to save");
+      for (const { mutation } of writes) {
+        mutation.gestureId = createStudioWriteToken();
+      }
+      const recording = {
+        selection: sel,
+        writes,
+        count: sortedPcts.length,
+        method: recordingMethodRef.current,
+      };
+      pendingSaves.current.set(projectId, recording);
+      await saveRecording(recording);
     } catch (err) {
       console.error("[GR:error]", err);
       showToast(`Gesture commit failed: ${err}`, "error");
     } finally {
       store.requestSeek(recordingStartTimeRef.current);
-      gestureRecording.clearSamples();
+      if (!pendingSaves.current.has(projectId)) gestureRecording.clearSamples();
       setGestureState("idle");
       commitInFlightRef.current = false;
     }
-  }, [gestureRecording, showToast, isGestureRecordingRef, domEditSessionRef]);
+  }, [gestureRecording, showToast, isGestureRecordingRef, saveRecording, projectId]);
 
   const armAutoStop = useCallback(
     (elementEnd: number | undefined) => {
@@ -478,9 +526,35 @@ export function useGestureCommit({
         else void stopAndCommitRecording();
         return;
       }
+      const pending = pendingSaves.current.get(projectId);
+      if (pending) {
+        if (readOnlyPreview) return;
+        commitInFlightRef.current = true;
+        const start = ++pendingStartRef.current;
+        void saveRecording(pending)
+          .then(() => {
+            if (start !== pendingStartRef.current) return;
+            gestureRecording.clearSamples();
+            startRecording(method);
+          })
+          .catch((err) => showToast(`Gesture commit failed: ${err}`, "error"))
+          .finally(() => {
+            commitInFlightRef.current = false;
+          });
+        return;
+      }
       startRecording(method);
     },
-    [cancelRecording, readOnlyPreview, startRecording, stopAndCommitRecording],
+    [
+      cancelRecording,
+      readOnlyPreview,
+      startRecording,
+      stopAndCommitRecording,
+      projectId,
+      saveRecording,
+      gestureRecording,
+      showToast,
+    ],
   );
 
   return useStableHandlers({ gestureState, gestureRecording, handleToggleRecording }, projectId);
