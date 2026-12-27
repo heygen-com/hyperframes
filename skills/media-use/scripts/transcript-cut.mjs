@@ -2,7 +2,15 @@
 
 import "./lib/windows-exe-search.mjs";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
@@ -50,7 +58,7 @@ Options:
   --cut-silence       Remove inter-word gaps longer than this many seconds
   --keep              Inverse mode: direct kept ranges, mutually exclusive with removal
   --copy              Use stream copy for faster, keyframe-snapped cuts
-  --plan              Print kept segments from the transcript without probing media
+  --plan              Print kept segments using the recording length when available
   --out               Output file
   --json              Output JSON status
   --help, -h          Show this help`);
@@ -77,12 +85,14 @@ function run() {
   const transcript = JSON.parse(readFileSync(resolve(args.transcript), "utf8"));
   if (!args.plan && (!args.input || !args.out))
     throw new Error("--input and --out are required unless --plan is set");
-  const inputPath = args.plan ? undefined : resolve(args.input);
+  const inputPath = args.input ? resolve(args.input) : undefined;
   const outPath = args.plan ? undefined : resolve(args.out);
   if (inputPath) assertLiteralMediaPath(inputPath);
   if (outPath) assertLiteralMediaPath(outPath);
   // The last word can end before the recording. A transcript-only plan has no source to probe.
-  const totalSeconds = inputPath ? probeDuration(inputPath) : undefined;
+  const probe =
+    !args.plan || (inputPath && statSync(inputPath, { throwIfNoEntry: false })?.isFile());
+  const totalSeconds = probe ? probeDuration(inputPath) : undefined;
   const segments = compileCutList(transcript, {
     duration: totalSeconds,
     remove: args.remove,

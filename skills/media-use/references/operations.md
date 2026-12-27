@@ -169,7 +169,9 @@ node <SKILL_DIR>/scripts/transcript-cut.mjs \
 resolve --from talk.cut.mp4 --type video
 ```
 
-Use `--plan` first when you want to inspect the kept segment JSON before encoding.
+Use `--plan` with the source file in `--input` to inspect the kept segments before encoding.
+Without an available recording, the plan uses the requested `--keep` times as written
+and estimates the end of removal edits from the last word.
 
 ## Ducking (declare in-composition / bake for export)
 

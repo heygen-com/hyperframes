@@ -384,6 +384,23 @@ function toneProject(dir) {
   return ["--input", source, "--transcript", transcriptPath, "--keep", "0.1-0.6"];
 }
 
+test("a plan uses the recording bounds for kept and removed ranges", { skip: !HAS_FFMPEG }, (t) => {
+  const { dir, cleanup } = fixture();
+  t.after(cleanup);
+  const args = toneProject(dir).slice(0, 4);
+  writeFileSync(args[3], JSON.stringify({ words: [{ text: "tone", start: 0, end: 0.6 }] }));
+  const plan = (...options) => {
+    const result = run([...args, ...options, "--plan"], dir);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(plan("--keep", "0-5"), [{ start: 0, end: 1 }]);
+  assert.deepEqual(plan("--keep", "2-3"), []);
+  assert.deepEqual(plan("--keep", "0.9-5"), []);
+  assert.deepEqual(plan("--keep", "0-0.5,1.5-3"), [{ start: 0, end: 0.5 }]);
+  assert.deepEqual(plan("--remove", "0-0.3"), [{ start: 0.3, end: 1 }]);
+});
+
 test("an explicit cut keeps audio after the last word", { skip: !HAS_FFMPEG }, (t) => {
   const { dir, cleanup } = fixture();
   t.after(cleanup);
