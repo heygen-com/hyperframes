@@ -8,8 +8,16 @@ import { persistSlideshowManifest } from "../utils/setSlideshowManifest";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
+export interface DeckBaseline {
+  html: string | null;
+  draft?: { manifest: SlideshowManifest; failed: boolean };
+  report?: (failed: boolean) => void;
+  key: string;
+  pending: Map<string, DeckBaseline>;
+}
+
 export interface UseSlideshowPersistParams {
-  baseline?: { html: string | null };
+  baseline?: DeckBaseline;
   sdkSession: Composition | null;
   activeCompPath: string | null;
   readProjectFile: (path: string) => Promise<string>;
@@ -67,7 +75,11 @@ export function useActiveDeck({
   }, [path, projectId, readProjectFile, refreshKey, source]);
   const disk = loaded?.path === path && loaded.projectId === projectId ? loaded.html : null;
   const html = source ?? disk;
-  const baseline = useMemo(() => ({ html, path, projectId }), [html, path, projectId]);
+  const [pending] = useState(() => new Map<string, DeckBaseline>());
+  const baseline = useMemo(() => {
+    const key = JSON.stringify([projectId, path]);
+    return pending.get(key) ?? { html, key, pending };
+  }, [html, path, projectId, pending]);
   return { path, html, baseline };
 }
 
@@ -87,7 +99,12 @@ export function useSlideshowPersist({
       openTrackedStudioEdit(async (editIds) => {
         if (!sdkSession || !activeCompPath) throw new Error("No active slideshow");
         const path = activeCompPath;
-        const originalContent = await readProjectFile(path);
+        const originalContent = baseline?.html ?? (await readProjectFile(path));
+        const draft = { manifest, failed: false };
+        if (baseline) {
+          baseline.draft = draft;
+          baseline.pending.set(baseline.key, baseline);
+        }
         await persistSlideshowManifest({
           manifest,
           baseline,
@@ -106,7 +123,19 @@ export function useSlideshowPersist({
           },
           coalesceKey,
           editIds,
-        });
+        })
+          .catch((error: unknown) => {
+            draft.failed = true;
+            throw error;
+          })
+          .finally(() => {
+            if (baseline?.draft !== draft) return;
+            baseline.report?.(draft.failed);
+            if (!draft.failed) {
+              baseline.pending.delete(baseline.key);
+              delete baseline.draft;
+            }
+          });
       }),
     [
       baseline,

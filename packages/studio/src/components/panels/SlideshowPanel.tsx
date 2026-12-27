@@ -1,3 +1,4 @@
+import type { DeckBaseline } from "../../hooks/useSlideshowPersist";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { parseSlideshowManifest } from "@hyperframes/core/slideshow";
 import type { SlideshowManifest, SlideHotspot } from "@hyperframes/core/slideshow";
@@ -163,7 +164,7 @@ export function isPanelUndoKey(
 
 export interface SlideshowPanelProps {
   compHtml?: string;
-  baseline?: { html: string | null };
+  baseline?: DeckBaseline;
   /** Scenes from the live clip manifest (passed from StudioRightPanels). */
   scenes: import("./slideshowPanelHelpers").SceneInfo[];
   /** Called with the updated manifest after every discrete edit; notes use onPersistNotes. */
@@ -182,6 +183,7 @@ export function SlideshowPanel({
   onPersistNotes,
 }: SlideshowPanelProps) {
   const [manifest, setManifest] = useState<SlideshowManifest>(() => {
+    if (baseline?.draft) return baseline.draft.manifest;
     if (!compHtml) return { slides: [] };
     return safeParseManifest(compHtml);
   });
@@ -210,11 +212,20 @@ export function SlideshowPanel({
   // so a flush always writes to the composition the notes were typed in.
   const notesCtrlRef = useRef<NotesController>(makeSlideshowNotesController());
 
+  useEffect(() => {
+    if (!baseline) return;
+    baseline.report = setPersistError;
+    setPersistError(baseline.draft?.failed ?? false);
+    return () => {
+      delete baseline.report;
+    };
+  }, [baseline]);
+
   const previousBaseline = useRef(baseline);
   useEffect(() => {
     const acknowledged = previousBaseline.current?.html;
     previousBaseline.current = baseline;
-    if (compHtml && acknowledged === compHtml) return;
+    if (baseline?.draft || (compHtml && acknowledged === compHtml)) return;
     if (!compHtml) {
       // Flush any pending notes for the OLD composition before clearing state.
       notesCtrlRef.current.flush();

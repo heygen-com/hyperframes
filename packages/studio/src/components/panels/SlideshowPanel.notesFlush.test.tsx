@@ -95,7 +95,7 @@ it.each([
   expect(persist).not.toHaveBeenCalled();
 });
 
-async function mountDeck(kind: string) {
+async function mountDeck(kind: string, held?: Promise<void>) {
   const deck = (notes: string) =>
     "<html><body>" +
     buildSlideshowIslandHtml({ slides: [{ sceneId: "first", notes }] }) +
@@ -116,18 +116,23 @@ async function mountDeck(kind: string) {
       ? { path: "B.html", content: deck("notes B") }
       : { path: "A.html", content: kind === "loading" ? null : active };
   const readProjectFile = vi.fn(async (path: string) => {
+    if (held && path === "B.html") return deck("notes B");
     expect(path).toBe("A.html");
     return active;
   });
+  let firstWrite = kind === "history" ? undefined : held;
   const writeProjectFile = vi.fn(async (_path: string, data: string) => {
+    const gate = firstWrite;
+    firstWrite = undefined;
+    if (gate) await gate;
     active = data;
   });
-  function Panel() {
+  function Panel({ target = null }: { target?: string | null }) {
     const [refreshKey, reload] = useState(0);
     const { path, html, baseline } = useActiveDeck({
-      activeCompPath: null,
+      activeCompPath: target,
       compositions: ["A.html", "B.html"],
-      editingFile,
+      editingFile: held ? null : editingFile,
       readProjectFile,
       projectId: "test",
       refreshKey,
@@ -138,17 +143,21 @@ async function mountDeck(kind: string) {
       baseline,
       readProjectFile,
       writeProjectFile,
-      recordEdit: async () => {},
+      recordEdit: async () => {
+        if (kind === "history") await held;
+      },
       reloadPreview: () => reload((n) => n + 1),
     });
     return (
       html && (
         <SlideshowPanel
+          key={path}
           compHtml={html}
           baseline={baseline}
           scenes={[
             { id: "first", label: "First", start: 0, duration: 1 },
             { id: "second", label: "Second", start: 1, duration: 1 },
+            { id: "third", label: "Third", start: 2, duration: 1 },
           ]}
           onPersist={save}
           onPersistNotes={save}
@@ -162,6 +171,7 @@ async function mountDeck(kind: string) {
     root,
     writeProjectFile,
     original,
+    switchTo: (target: string) => act(async () => root.render(<Panel target={target} />)),
     read: () => active,
     external: () => {
       active = deck("changed elsewhere");
@@ -237,3 +247,73 @@ it.each(["other deck", "malformed", "same deck", "loading", "newer notes", "empt
     ]);
   },
 );
+
+it.each(["pending", "saved", "toggle"])(
+  "keeps the %s edit on returning to a deck during a save",
+  async (kind) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { root, switchTo, read, writeProjectFile } = await mountDeck("other deck", held);
+    await toggleSlide("Second");
+    expect(writeProjectFile).toHaveBeenCalledTimes(1);
+    await switchTo("B.html");
+    await switchTo("A.html");
+    if (kind === "toggle") await toggleSlide("First");
+    else await typeNotes(kind);
+    await act(async () => release());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(450);
+    });
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => root.unmount());
+    expect(parseSlideshowManifest(read())?.slides).toEqual(
+      kind === "toggle"
+        ? [{ sceneId: "second" }]
+        : [{ sceneId: "first", notes: "updated" }, { sceneId: "second" }],
+    );
+    expect(writeProjectFile.mock.calls.map(([path]) => path)).toEqual(["A.html", "A.html"]);
+  },
+);
+
+it("keeps queued slides when history is still recording the first write", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { root, switchTo, read } = await mountDeck("history", held);
+  await toggleSlide("Second");
+  await toggleSlide("Third");
+  await switchTo("B.html");
+  await switchTo("A.html");
+  await typeNotes("saved");
+  await act(async () => release());
+  await act(async () => root.unmount());
+  expect(parseSlideshowManifest(read())?.slides).toEqual([
+    { sceneId: "first", notes: "updated" },
+    { sceneId: "second" },
+    { sceneId: "third" },
+  ]);
+});
+
+it("can retry a refused write from the panel that reopened the deck", async () => {
+  let reject!: (error: Error) => void;
+  const held = new Promise<void>((_, fail) => {
+    reject = fail;
+  });
+  const { root, switchTo, writeProjectFile, read } = await mountDeck("other deck", held);
+  await toggleSlide("Second");
+  await switchTo("B.html");
+  await switchTo("A.html");
+  await act(async () => reject(new Error("refused")));
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
+  );
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(writeProjectFile).toHaveBeenCalledTimes(2);
+  expect(parseSlideshowManifest(read())?.slides).toHaveLength(2);
+  await act(async () => root.unmount());
+});
