@@ -403,15 +403,19 @@ function hasOggEnd(filePath) {
 }
 
 function readHeader(filePath) {
-  const { format } = JSON.parse(
+  const { format, packets } = JSON.parse(
     execFileSync(
       "ffprobe",
       [
         "-v",
         "error",
         ...selfContainedInput(filePath),
+        "-select_streams",
+        "a",
+        "-read_intervals",
+        "%+#1",
         "-show_entries",
-        "format=format_name,start_time,duration",
+        "format=format_name,start_time,duration:packet=pts_time:packet_side_data=skip_samples",
         "-of",
         "json",
         "--",
@@ -420,7 +424,11 @@ function readHeader(filePath) {
       { encoding: "utf8" },
     ),
   );
+  // Some demuxers subtract encoder delay from decoded timestamps but keep it in the header.
+  const first = packets?.[0];
+  const skipped = first?.side_data_list?.some((item) => item.skip_samples > 0);
   return {
+    audioPreroll: skipped && first.pts_time < 0 ? -Number(first.pts_time) : 0,
     header: Number(format.duration) || 0,
     format: format.format_name,
     start: Number(format.start_time) || 0,

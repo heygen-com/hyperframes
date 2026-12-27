@@ -245,3 +245,17 @@ test("Matroska timestamp rounding cannot excuse a missing AAC packet", () => {
     /header/,
   );
 });
+
+for (const [codec, duration, header, audioPreroll, audioFrame] of [
+  ["AAC", 2.02, 2.023, 0.023, 1024 / 44100],
+  ["Opus", 2, 2.008, 0.007, 0.02],
+]) {
+  test(`Matroska ${codec} accounts for skipped samples without extending playback`, () => {
+    const recording = { format: "matroska,webm", duration, header, audioPreroll, audioFrame };
+    const cut = (source) =>
+      compileCutList([word("w0", "hi", 0, 0.6)], { recording: source, cutSilence: 5 });
+    assert.deepEqual(cut(recording), [{ start: 0, end: duration }]);
+    assert.throws(() => cut({ ...recording, audioPreroll: 0 }), /header/);
+    assert.throws(() => cut({ ...recording, duration: duration - audioFrame }), /header/);
+  });
+}

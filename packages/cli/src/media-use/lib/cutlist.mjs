@@ -59,7 +59,9 @@ function durationFrom(words, opts, ranges) {
     let padding = 0;
     if (format === "mp3") padding = Math.max(0, start) + audioFrame;
     if (format === "ogg") padding = audioFrame;
-    if (format === "matroska,webm") padding = 0.001;
+    if (format === "matroska,webm") {
+      padding = 0.001 + Math.min(audioFrame, opts.recording.audioPreroll ?? 0);
+    }
     const shortHeader = header > 0 && round3(header - padding) > round3(duration);
     const shortSpeech = round6(transcriptEnd - audio) > WORD_TIMING_SLACK_SECONDS;
     const { missingBytes, sourceError } = opts.recording;

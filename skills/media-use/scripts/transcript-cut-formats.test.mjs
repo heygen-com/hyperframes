@@ -78,7 +78,7 @@ for (const [name, ext, audio, options = [], video, warning] of formats) {
       const { packets } = JSON.parse(
         execFileSync(
           "ffprobe",
-          ["-v", "error", "-show_entries", "packet=pos,size", "-of", "json", file],
+          ["-v", "error", "-show_entries", "packet=pos,size", "-of", "json", "--", file],
           { cwd },
         ),
       );
