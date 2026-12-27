@@ -109,6 +109,11 @@ const job = createRenderJob({
 });
 ```
 
+If the layered renderer cannot capture or draw a visible layer, the export
+stops. During a transition, the error also identifies the frame number and
+scene ID. A scene hidden by an ancestor or faded to zero opacity can still
+produce a blank frame.
+
 See [HDR rendering](/guides/hdr) for the source and delivery constraints.
 
 ### HLS

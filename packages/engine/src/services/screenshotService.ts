@@ -842,6 +842,10 @@ export async function ensureRenderFrameSiblings(page: Page): Promise<void> {
   );
 }
 
+export interface InjectedVideo extends HTMLVideoElement {
+  __hfHostVisible?: boolean;
+}
+
 export interface InjectVideoFramesOptions {
   /** When set, syncs `video[data-start]` visibility in the same page.evaluate before injecting. */
   activeVideoIds?: readonly string[];
@@ -968,14 +972,13 @@ async function injectResolvedVideoFramesBatch(
       if (activeVideoIds !== null) {
         const active = new Set(activeVideoIds);
         const setColorGradingVisibility = hf?.colorGrading?.setSourceVisibility;
-        const videos = Array.from(
-          document.querySelectorAll("video[data-start]"),
-        ) as HTMLVideoElement[];
+        const videos = Array.from(document.querySelectorAll<InjectedVideo>("video[data-start]"));
         for (const video of videos) {
           const img = video.nextElementSibling as HTMLElement | null;
           const hasImg = img && img.classList.contains("__render_frame__");
+          video.__hfHostVisible = !isVisualAncestorHidden(video);
           const visible =
-            active.has(window.__hfMediaId?.(video) || video.id) && !isVisualAncestorHidden(video);
+            active.has(window.__hfMediaId?.(video) || video.id) && video.__hfHostVisible;
           video.style.setProperty("visibility", "hidden", "important");
           video.style.setProperty("pointer-events", "none", "important");
           if (hasImg) {
