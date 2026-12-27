@@ -78,7 +78,9 @@ function run() {
   if (!args.plan && (!args.input || !args.out))
     throw new Error("--input and --out are required unless --plan is set");
   const inputPath = args.plan ? undefined : resolve(args.input);
+  const outPath = args.plan ? undefined : resolve(args.out);
   if (inputPath) assertLiteralMediaPath(inputPath);
+  if (outPath) assertLiteralMediaPath(outPath);
   // The last word can end before the recording. A transcript-only plan has no source to probe.
   const totalSeconds = inputPath ? probeDuration(inputPath) : undefined;
   const segments = compileCutList(transcript, {
@@ -96,8 +98,6 @@ function run() {
   }
 
   if (segments.length === 0) throw new Error("cut list has no kept segments");
-  const outPath = resolve(args.out);
-  assertLiteralMediaPath(outPath);
   // An --out inside the project (the folder this runs in) is written only into its real folders.
   const rel = relative(process.cwd(), dirname(outPath));
   const outsideProject = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
