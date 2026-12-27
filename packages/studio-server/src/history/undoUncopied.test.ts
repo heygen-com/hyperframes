@@ -233,6 +233,7 @@ describe("the set-aside store beside the blobs", () => {
     writeFileSync(source, Buffer.alloc(2 * MiB, 6));
     const blobs = await openBlobStore(join(home, "blobs"));
     const hash = await blobs.reference(source);
+    if (hash === null) throw new Error("expected a stable source");
     return { home, source, blobs, hash };
   }
 
