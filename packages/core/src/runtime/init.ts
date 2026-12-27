@@ -1088,6 +1088,39 @@ export function initSandboxRuntimeModular(): void {
     }
   };
 
+  let timedStage: HTMLElement | undefined;
+  const ensureTimedStageHeight = (root: HTMLElement) => {
+    if (root === timedStage || !root.computedStyleMap || !document.adoptedStyleSheets) return;
+    timedStage = root;
+    const sheet = new CSSStyleSheet();
+    const id = CSS.escape(root.getAttribute("data-composition-id") ?? "");
+    const stage = `[data-composition-id="${id}"]:not([data-composition-id] *)`;
+    const clip = `[data-start]:not(audio, [${RUNTIME_STAMPED_ATTR}])`;
+    // Absolute clips contribute no height. Let the browser follow in-flow
+    // content and use the viewport only when its natural height is zero.
+    sheet.replaceSync(`${stage}:has(> ${clip}) {
+      height: calc-size(auto, size + 100vh * (1 - sign(size))) !important;
+    }`);
+    sheet.disabled = true;
+    document.adoptedStyleSheets.push(sheet);
+
+    const refresh = () => {
+      sheet.disabled = true;
+      if (String(root.computedStyleMap().get("height")) === "auto") sheet.disabled = false;
+    };
+    refresh();
+    const observer = new MutationObserver(refresh);
+    for (let el: HTMLElement | null = root; el; el = el.parentElement) {
+      observer.observe(el, { attributeFilter: ["class", "style"] });
+    }
+    window.addEventListener("resize", refresh);
+    runtimeCleanupCallbacks.push(() => {
+      window.removeEventListener("resize", refresh);
+      observer.disconnect();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+    });
+  };
+
   const clipLayoutInputs = new WeakMap<Element, string>();
   const clipLayoutKey = (el: HTMLElement) =>
     [
@@ -1202,6 +1235,9 @@ export function initSandboxRuntimeModular(): void {
     }
     for (const { el, priority } of displayNoneLiftedToMeasureShown) {
       el.style.setProperty("display", "none", priority);
+    }
+    if (!rootHeight && clips.some((el) => el.localName !== "audio")) {
+      ensureTimedStageHeight(rootEl);
     }
     if (document.readyState === "complete")
       for (const el of clips) clipLayoutInputs.set(el, clipLayoutKey(el));

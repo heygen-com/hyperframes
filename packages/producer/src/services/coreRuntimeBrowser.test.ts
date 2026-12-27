@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, onTestFailed } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { addScenePartsManifest, bundleToSingleHtml } from "@hyperframes/core/compiler";
@@ -36,14 +36,17 @@ function silentWav(): Buffer {
 
 describe("core runtime browser contract", () => {
   let browser: Browser;
-  let page: Page;
 
   beforeAll(async () => {
     browser = await puppeteer.launch({
       headless: true,
       args: ["--no-sandbox", "--disable-setuid-sandbox"],
     });
-    page = await browser.newPage();
+  }, 30_000);
+
+  async function openPlayerPage() {
+    const page = await browser.newPage();
+    onTestFinished(() => page.close());
     await page.setContent(`<!doctype html>
       <style>
         @keyframes slide { from { transform: translateX(0); } to { transform: translateX(100px); } }
@@ -58,7 +61,8 @@ describe("core runtime browser contract", () => {
         (window as unknown as { __playerReady?: boolean }).__playerReady === true &&
         (window as unknown as { __renderReady?: boolean }).__renderReady === true,
     );
-  }, 30_000);
+    return page;
+  }
 
   afterAll(async () => {
     await browser?.close();
@@ -168,6 +172,7 @@ describe("core runtime browser contract", () => {
   );
 
   it("initializes the public player contract and seeks the CSS adapter", async () => {
+    const page = await openPlayerPage();
     const result = await page.evaluate(() => {
       const runtimeWindow = window as unknown as {
         __player?: {
@@ -582,6 +587,100 @@ describe("core runtime browser contract", () => {
     },
     30_000,
   );
+
+  it.each([
+    ["unsized", "", "", "", 180],
+    ["width only", 'data-width="320"', "", "", 180],
+    ["auto height", "", "height:auto", "", 180],
+    [
+      "nested scene with the page name",
+      "",
+      "",
+      '<div data-start="0" data-composition-id="page" style="height:40px"></div>',
+      180,
+    ],
+    ["CSS height", "", "height:100px", "", 100],
+    ["explicit zero", "", "height:0", "", 0],
+    ["in-flow content", "", "", '<div style="height:60px"></div>', 60],
+    ["declared height", 'data-height="80"', "", "", 80],
+  ] as const)(
+    "shows timed clips within the page height (%s)",
+    async (_, attrs, css, content, height) => {
+      const filmPage = await browser.newPage();
+      try {
+        await filmPage.setViewport({ width: 320, height: 180 });
+        await filmPage.setContent(`<!doctype html>
+          <style>body { margin: 0; background: black } #page { ${css} }</style>
+          <div id="page" data-composition-id="page" data-duration="2" ${attrs}>
+            ${content}
+            <div data-composition-id="scene" data-start="0" data-duration="2"
+              style="inset:0;width:320px;height:180px;background:red"></div>
+          </div>`);
+        await filmPage.addScriptTag({ content: readFileSync(RUNTIME_PATH, "utf8") });
+        await filmPage.waitForFunction(() => window.__playerReady && window.__renderReady);
+        await filmPage.evaluate(() => window.__player!.renderSeek!(0.5));
+        expect(await redPixels(filmPage)).toBe(320 * height);
+        if (content.includes("data-composition-id")) {
+          expect(
+            await filmPage.$eval("#page > [data-composition-id]", (el) => el.clientHeight),
+          ).toBe(40);
+        }
+      } finally {
+        await filmPage.close();
+      }
+    },
+  );
+
+  it("follows CSS and in-flow content as timed clips leave the page empty", async () => {
+    const filmPage = await browser.newPage();
+    try {
+      await filmPage.setViewport({ width: 320, height: 180 });
+      await filmPage.setContent(`<!doctype html>
+        <style>
+          .compact { height:60px }
+          .short #page { height:50px }
+          @media (min-width:400px) { #page { height:75px } }
+        </style>
+        <div id="page" data-composition-id="page" data-duration="2">
+          <div data-start="0" data-duration="2" style="inset:0;width:320px;height:180px;background:red"></div>
+        </div>`);
+      await filmPage.addScriptTag({ content: readFileSync(RUNTIME_PATH, "utf8") });
+      await filmPage.waitForFunction(() => window.__playerReady && window.__renderReady);
+      const heights = await filmPage.evaluate(async () => {
+        const page = document.getElementById("page")!;
+        const flow = document.createElement("div");
+        const read = async () => {
+          await new Promise(requestAnimationFrame);
+          return page.offsetHeight;
+        };
+        const values = [await read()];
+        page.className = "compact";
+        values.push(await read());
+        page.className = "";
+        document.body.className = "short";
+        values.push(await read());
+        document.body.className = "";
+        page.append(flow);
+        values.push(await read());
+        flow.style.height = "80px";
+        values.push(await read());
+        flow.remove();
+        values.push(await read());
+        return values;
+      });
+      expect(heights).toEqual([180, 60, 50, 180, 80, 180]);
+      await filmPage.setViewport({ width: 480, height: 180 });
+      expect(
+        await filmPage.evaluate(async () => {
+          await new Promise(requestAnimationFrame);
+          return document.getElementById("page")!.offsetHeight;
+        }),
+      ).toBe(75);
+      expect(await filmPage.evaluate(() => document.getElementById("page")!.style.height)).toBe("");
+    } finally {
+      await filmPage.close();
+    }
+  });
 
   it("keeps a root with no data-duration on screen after its GSAP timeline ends", async () => {
     const filmPage = await browser.newPage();
@@ -1933,6 +2032,7 @@ describe("core runtime browser contract", () => {
   }, 60_000);
 
   it("removes the control bridge during teardown", async () => {
+    const page = await openPlayerPage();
     const result = await page.evaluate(async () => {
       const runtimeWindow = window as unknown as {
         __hfRuntimeTeardown?: (() => void) | null;
