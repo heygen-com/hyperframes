@@ -59,6 +59,20 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
   return true;
 }
 
+export function placeWithoutSeeking(el: HTMLMediaElement, sourceSeconds: number): void {
+  const wanted = mediaElementTime(sourceSeconds);
+  const inFile = el.duration >= 0 ? Math.min(wanted, el.duration) : wanted;
+  const asChromeStoresIt = Math.trunc(inFile * 1e6) / 1e6;
+  Object.defineProperty(el, "currentTime", {
+    configurable: true,
+    get: () => asChromeStoresIt,
+    set: (pagesOwnSeconds: number) => {
+      Reflect.deleteProperty(el, "currentTime");
+      el.currentTime = pagesOwnSeconds;
+    },
+  });
+}
+
 const soughtSinceItsLoad = new WeakSet<EventTarget>();
 const forgetItsSeek = ({ target }: Event) => soughtSinceItsLoad.delete(target!);
 const noteItsSeek = ({ target }: Event) => {

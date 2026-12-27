@@ -13,6 +13,7 @@ import {
   isWebKit,
   markMutedForVolume,
   mediaElementTime,
+  placeWithoutSeeking,
   seekMediaElement,
   startsSoundOnlyInsideATap,
   browserReadyState,
@@ -569,6 +570,11 @@ function prepareUpcomingMedia(
   }
 }
 
+const placesWithoutSeeking = (el: HTMLMediaElement): boolean =>
+  el.tagName === "AUDIO" &&
+  el.paused &&
+  Boolean((window as { __HF_AUDIO_SEEKS_UNSEEN?: boolean }).__HF_AUDIO_SEEKS_UNSEEN);
+
 // Chromium refuses a slower playbackRate (NotSupportedError).
 const MIN_NATIVE_PLAYBACK_RATE = 1 / 16;
 
@@ -1068,7 +1074,8 @@ export function syncRuntimeMedia(params: {
         // media pipeline for nothing. Preview is unaffected (the sibling
         // only exists during render).
         const skipForInjectedVideo = el.tagName === "VIDEO" && !!findInjectedRenderFrame(el);
-        if (!skipForInjectedVideo) {
+        if (placesWithoutSeeking(el)) placeWithoutSeeking(el, relTime);
+        else if (!skipForInjectedVideo) {
           let moved = true;
           try {
             moved = seekMediaElement(el, relTime);
