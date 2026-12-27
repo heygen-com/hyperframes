@@ -2267,17 +2267,18 @@ describe("runProbeStage — runtime blob and inline data audio", () => {
     }
   });
 
-  it("keeps wrapped base64 audio when the browser reports an escaped newline", async () => {
+  it("keeps wrapped base64 audio when the browser reports escaped newlines", async () => {
     resetRetryMocks();
     const { readFileSync } = await import("node:fs");
     const { runProbeStage } = await import("./probeStage.js");
     const input = makeProbeInput({});
-    const src = "data:audio/wav;base64,UklG\nRg==";
+    const src = "data:audio/wav;base64,Uk\nlG\nRg==";
+    const browserSrc = "data:audio/wav;base64,Uk%0AlG%0ARg==";
     input.compiled.html = `<audio id="wrapped" data-start="0" data-duration="1" src="${src}"></audio>`;
     const audios = parseAudioElements(input.compiled.html);
     expect(audios[0]?.src).toBe(src);
     browserMediaResults = [
-      { ...audios[0], tagName: "audio", src: src.replace("\n", "%0A"), duration: 1, muted: false },
+      { ...audios[0], tagName: "audio", src: browserSrc, duration: 1, muted: false },
     ];
 
     const composition = { ...input.composition, audios };
