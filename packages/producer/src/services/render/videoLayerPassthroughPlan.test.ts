@@ -15,6 +15,11 @@ const base: Style = {
   backgroundImage: "none",
   zIndex: "auto",
   objectFit: "cover",
+  objectPosition: "50% 50%",
+  padding: "0px",
+  borderWidth: "0px",
+  borderRadius: "0px",
+  overflow: "visible",
 };
 
 class Fake {
@@ -89,16 +94,43 @@ function page(wrapperStyle: Style, subStyle?: Style) {
   const all = [root, wrapper, video];
   if (subStyle) all.push(new Fake("DIV", ["data-composition-id"], subStyle, undefined, wrapper));
   install(html, body, video, all);
-  return video;
+  return { video, wrapper };
 }
 
 describe("inspectVideoLayout", () => {
   beforeEach(() => undefined);
   afterEach(() => Object.assign(g, saved));
 
-  it("accepts a clear wrapper under a painted composition root", () => {
-    page({});
-    expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual({ fit: "cover" });
+  it.each(["cover", "fill", "contain"])(
+    "passes %s through a clear wrapper to the source check",
+    (fit) => {
+      page({ overflow: "hidden" }).video.style.objectFit = fit;
+      expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual({ fit });
+    },
+  );
+
+  it.each([
+    { objectPosition: "10px 50%" },
+    { objectFit: "cover", objectPosition: "10px 50%" },
+    { objectFit: "fill", borderWidth: "2px" },
+    { padding: "4px" },
+    { borderWidth: "2px" },
+    { borderRadius: "8px" },
+    { objectFit: "none" },
+    { objectFit: "scale-down" },
+  ])("keeps a picture that may leave gaps in the page (%j)", (style) => {
+    Object.assign(page({}).video.style, { objectFit: "contain" }, style);
+    expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual({ reason: "object_fit" });
+  });
+
+  it.each([
+    { width: 960, borderRadius: "0px" },
+    { width: 1920, borderRadius: "8px" },
+  ])("refuses a clipping wrapper (%j)", ({ width, borderRadius }) => {
+    const { video, wrapper } = page({ overflow: "hidden", borderRadius });
+    video.style.objectFit = "contain";
+    wrapper.rect.width = width;
+    expect(inspectVideoLayout("v", 1920, 1080, 0)).toEqual({ reason: "clip_or_mask" });
   });
 
   it("refuses a wrapper with its own background", () => {
