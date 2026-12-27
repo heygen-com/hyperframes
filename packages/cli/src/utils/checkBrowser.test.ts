@@ -245,10 +245,12 @@ function mountCanvasFixture(inner = ""): void {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 360 });
 }
 
-it.each([true, false])(
-  "releases the sampled page before hold verification (replay available: %s)",
-  async (available) => {
+it.each(["available", "unavailable", "page crash"] as const)(
+  "finishes reading the sampled page before hold verification (%s)",
+  async (outcome) => {
     mountCanvasFixture();
+    const available = outcome === "available";
+    const crash = new Error("Attempted to use detached Frame");
     const order: string[] = [];
     const page = fakePage();
     const samples: number[] = [];
@@ -258,20 +260,27 @@ it.each([true, false])(
       samples.push(time);
       return available ? WHITE_PNG : undefined;
     });
-    page.close = async () => {
+    page.close.mockImplementation(async () => {
       await Promise.resolve();
       order.push("closed");
       for (const [name, listener] of page.on.mock.calls) if (name === "close") listener();
-    };
+    });
     installSessionMock(page);
+    let reads = 0;
     Reflect.set(window, "__hfRuntimeGifs", async () => {
       order.push("gifs");
+      if (++reads === 2 && outcome === "page crash") throw crash;
       return [];
     });
     try {
-      const result = await runBrowserCheck(
+      const check = runBrowserCheck(
         PROJECT,
-        { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false, components: ["main"] },
+        {
+          ...DEFAULT_CHECK_OPTIONS,
+          samples: 1,
+          contrast: false,
+          components: ['[data-composition-id="main"]'],
+        },
         { kind: "none" },
         async (driver, ...rest) => {
           driver.hasNoTimelineDeclaration = async () => false;
@@ -284,14 +293,23 @@ it.each([true, false])(
             presence: 1,
             signature: "same",
           });
-          driver.matchComponents = async (_, targets) => {
+          driver.matchComponents = async (components, findings) => {
             order.push("components");
-            return targets.map(() => true);
+            return matchComponentFindings({ components, findings });
           };
-          return runAuditGrid(driver, ...rest);
+          const grid = await runAuditGrid(driver, ...rest);
+          order.push("audited");
+          return grid;
         },
       );
-      expect(order).toEqual(["gifs", "components", "gifs", "closed", "replay"]);
+      if (outcome === "page crash") {
+        await expect(check).rejects.toBe(crash);
+        expect(order).toEqual(["gifs", "components", "gifs"]);
+        expect(page.close).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await check;
+      expect(order).toEqual(["gifs", "components", "gifs", "closed", "replay", "audited"]);
       if (available) expect(samples.slice(0, 3)).toEqual([0, 0, 0.5]);
       expect(result.craft.findings).toContainEqual(
         expect.objectContaining({ code: available ? "dead_stretch" : "hold_unverified" }),
