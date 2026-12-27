@@ -1,0 +1,2586 @@
+name: Repeat suite on fixed sources
+"on":
+  push:
+    branches:
+      - test/oss-suite-repeat-20261227
+permissions:
+  contents: read
+concurrency:
+  group: fixed-suite-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "30"
+  HYPERFRAMES_NO_TELEMETRY: "1"
+  EDIT_ACCURACY_SHARDS: "15"
+  GIT_LFS_SKIP_SMUDGE: "1"
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+  SUITE_SEED: 12270${{ github.run_attempt }}
+jobs:
+  fixtures:
+    name: Prepare test media once
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      hdr: ${{ steps.pack.outputs.hdr }}
+      sources: ${{ steps.pack.outputs.sources }}
+      baselines: ${{ steps.pack.outputs.baselines }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Check source and first attempt
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Verify objects and pack media
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs ls-files --long HEAD | awk 'substr($0,68) ~ /^packages\/producer\/tests\// {print substr($0,1,64) "  " substr($0,68)}' > "$RUNNER_TEMP/fixtures.sha256"
+          cd "$RUNNER_TEMP"
+          test "$(wc -l < fixtures.sha256)" -eq 259
+          grep -F '/hdr-regression/src/hdr-photo-pq.png' fixtures.sha256 > hdr.sha256
+          grep -F '/output/' fixtures.sha256 > baselines.sha256
+          grep -vF '/output/' fixtures.sha256 | grep -vF '/hdr-regression/src/hdr-photo-pq.png' > sources.sha256
+          test "$(wc -l < hdr.sha256)" -eq 1
+          test "$(wc -l < sources.sha256)" -eq 23
+          test "$(wc -l < baselines.sha256)" -eq 235
+          cd - >/dev/null
+          git -c lfs.fetchrecentalways=false -c lfs.transfer.maxretries=0 lfs fetch --include="packages/producer/tests/**" --exclude="" origin HEAD
+          git lfs checkout
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/fixtures.sha256"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          objects = {}
+          for line in (Path(os.environ["RUNNER_TEMP"]) / "fixtures.sha256").read_text().splitlines():
+              oid, path = line.split("  ", 1)
+              objects[oid] = Path(path).stat().st_size
+          print(f"{len(objects)} unique objects, {sum(objects.values())} bytes")
+          assert len(objects) == 236 and sum(objects.values()) == 613927802
+          PY
+          for group in hdr sources baselines; do
+            cut -c67- "$RUNNER_TEMP/$group.sha256" | tar -cf "$RUNNER_TEMP/$group.tar" -T -
+            digest=$(sha256sum "$RUNNER_TEMP/$group.tar")
+            echo "$group=${digest%% *}" >> "$GITHUB_OUTPUT"
+          done
+        id: pack
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: suite-hdr
+          path: ${{ runner.temp }}/hdr.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: suite-sources
+          path: ${{ runner.temp }}/sources.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: suite-baselines
+          path: ${{ runner.temp }}/baselines.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  suite:
+    name: Select tests and shuffle seed
+    runs-on: ubuntu-latest
+    needs:
+      - fixtures
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Check source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - name: Plan all scheduled fixtures
+        shell: bash
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" -le 10
+          echo "matrix=$(node packages/producer/scripts/plan-regression-shards.mjs --nightly)" >> "$GITHUB_OUTPUT"
+          node packages/producer/scripts/plan-regression-shards.mjs --nightly --pretty
+        id: plan
+  test-studio:
+    name: Test (studio ${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - 1
+          - 2
+          - 3
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: ./.suite-actions/setup-test-workspace
+      - name: Test sealed parity script
+        run: node --test scripts/ci/sealed-parity.test.mjs
+      - name: Test, shuffled with seed ${{ env.SUITE_SEED }}
+        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+  test-cli:
+    name: Test (cli ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - 1
+          - 2
+          - 3
+          - 4
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - test-studio
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: ./.suite-actions/setup-test-workspace
+      - uses: ./.suite-actions/opencv-test-cache
+      - run: bun run --filter @hyperframes/inspector build
+      - name: Prepare browser for process tests
+        run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/4 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+  test-engine:
+    name: Test (engine ${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - 1
+          - 2
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - test-cli
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: suite-hdr
+          path: ${{ runner.temp }}
+      - name: Verify archives and every restored file
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs ls-files --long HEAD | awk 'substr($0,68) ~ /^packages\/producer\/tests\// {print substr($0,1,64) "  " substr($0,68)}' > "$RUNNER_TEMP/fixtures.sha256"
+          cd "$RUNNER_TEMP"
+          test "$(wc -l < fixtures.sha256)" -eq 259
+          grep -F '/hdr-regression/src/hdr-photo-pq.png' fixtures.sha256 > hdr.sha256
+          grep -F '/output/' fixtures.sha256 > baselines.sha256
+          grep -vF '/output/' fixtures.sha256 | grep -vF '/hdr-regression/src/hdr-photo-pq.png' > sources.sha256
+          test "$(wc -l < hdr.sha256)" -eq 1
+          test "$(wc -l < sources.sha256)" -eq 23
+          test "$(wc -l < baselines.sha256)" -eq 235
+          cd - >/dev/null
+          test -n "$HDR_DIGEST"
+          printf '%s  %s\n' "$HDR_DIGEST" "hdr.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/hdr.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/hdr.sha256"
+        env:
+          HDR_DIGEST: ${{ needs.fixtures.outputs.hdr }}
+      - uses: ./.suite-actions/setup-test-workspace
+        with:
+          pinned-headless-shell: "true"
+      - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+  producer-source-tests:
+    name: "Producer: ${{ matrix.label }} tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: unit
+            shard: ""
+            label: unit
+          - lane: integration
+            shard: 1/3
+            label: integration (1/3)
+          - lane: integration
+            shard: 2/3
+            label: integration (2/3)
+          - lane: integration
+            shard: 3/3
+            label: integration (3/3)
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - test-engine
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: suite-hdr
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: suite-sources
+          path: ${{ runner.temp }}
+      - name: Verify archives and every restored file
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs ls-files --long HEAD | awk 'substr($0,68) ~ /^packages\/producer\/tests\// {print substr($0,1,64) "  " substr($0,68)}' > "$RUNNER_TEMP/fixtures.sha256"
+          cd "$RUNNER_TEMP"
+          test "$(wc -l < fixtures.sha256)" -eq 259
+          grep -F '/hdr-regression/src/hdr-photo-pq.png' fixtures.sha256 > hdr.sha256
+          grep -F '/output/' fixtures.sha256 > baselines.sha256
+          grep -vF '/output/' fixtures.sha256 | grep -vF '/hdr-regression/src/hdr-photo-pq.png' > sources.sha256
+          test "$(wc -l < hdr.sha256)" -eq 1
+          test "$(wc -l < sources.sha256)" -eq 23
+          test "$(wc -l < baselines.sha256)" -eq 235
+          cd - >/dev/null
+          test -n "$HDR_DIGEST"
+          printf '%s  %s\n' "$HDR_DIGEST" "hdr.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/hdr.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/hdr.sha256"
+          test -n "$SOURCES_DIGEST"
+          printf '%s  %s\n' "$SOURCES_DIGEST" "sources.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/sources.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/sources.sha256"
+        env:
+          HDR_DIGEST: ${{ needs.fixtures.outputs.hdr }}
+          SOURCES_DIGEST: ${{ needs.fixtures.outputs.sources }}
+      - uses: ./.suite-actions/setup-test-workspace
+        with:
+          engine: "true"
+          pinned-headless-shell: "true"
+          puppeteer-chrome: ${{ matrix.lane == 'integration' && 'true' || 'false' }}
+      - env:
+          PRODUCER_TEST_SHARD: ${{ matrix.shard }}
+        run: |-
+          cd packages/producer
+          bun run test:classification
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const seed = process.env.SUITE_SEED;
+          const script = readFileSync('scripts/run-test-lane.mjs', 'utf8');
+          const runner = script.replaceAll('["x", "vitest", "run",',
+            '["x", "vitest", "run", "--sequence.shuffle", "--sequence.seed=' + seed + '",')
+            .replaceAll('["test", ...preload,', '["test", "--randomize", "--seed=' + seed + '", ...preload,');
+          if (runner.split('--sequence.shuffle').length !== 3 || runner.split('--randomize').length !== 3) throw new Error('Unexpected runner commands');
+          writeFileSync('scripts/repeat-test-lane.mjs', runner);
+          JS
+          node scripts/repeat-test-lane.mjs "${{ matrix.lane }}"
+        name: Run shuffled producer tests
+        shell: bash
+  test-core:
+    name: Test (core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - fixtures
+      - suite
+      - producer-source-tests
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: ./.suite-actions/setup-test-workspace
+      - run: node scripts/check-cache-dir-paths.mjs
+      - run: node scripts/check-raw-file-ids.mjs
+      - run: node scripts/check-printed-commands.mjs
+      - run: node scripts/check-no-bare-mkdtemp.mjs
+      - run: bun run --cwd packages/core test --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+  test-support:
+    name: Test (support)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - fixtures
+      - suite
+      - test-core
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - id: workspace
+        uses: ./.suite-actions/setup-test-workspace
+        with:
+          chrome: "true"
+      - run: bun run generate:catalog
+      - run: node --test packages/share/tests/*.test.mjs
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+      - run: bun run test:scripts --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+        env:
+          HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
+      - run: bun run --filter '@hyperframes/{lint,parsers,sdk,player,sdk-playground,shader-transitions,inspector}' test --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+          HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
+  test-server:
+    name: Test (server & cloud)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs:
+      - fixtures
+      - suite
+      - test-support
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: ./.suite-actions/setup-test-workspace
+      - run: |
+          result=0
+          bun run --filter @hyperframes/studio-server test --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }} || result=1
+          bun run --filter '@hyperframes/{aws-lambda,gcp-cloud-run}' test --randomize --seed=${{ env.SUITE_SEED }} || result=1
+          exit "$result"
+      - id: restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/buildkit.tar
+          key: buildkit-v0.35.1-baf6138eb8c3
+      - name: Load BuildKit, pulling it only on a cache miss
+        shell: bash
+        env:
+          SOURCE: mirror.gcr.io/moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          LOCAL: localhost:1/moby/buildkit:v0.35.1
+          TAR: ${{ runner.temp }}/buildkit.tar
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          if [ "$HIT" = true ]; then
+            docker load -i "$TAR"
+          else
+            docker pull "$SOURCE"
+            docker tag "$SOURCE" "$LOCAL"
+            docker save -o "$TAR" "$LOCAL"
+          fi
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          cleanup: false
+          driver-opts: image=localhost:1/moby/buildkit:v0.35.1
+          buildkitd-config-inline: |-
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+          cache-binary: false
+      - name: Build BeginFrame contract image
+        timeout-minutes: 10
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: packages/gcp-cloud-run/Dockerfile
+          target: beginframe-contract
+          push: false
+          cache-from: type=gha,scope=gcp-beginframe-contract
+  test-reachability:
+    name: Test reachability
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    needs:
+      - fixtures
+      - suite
+      - test-server
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Report head reachability
+        run: node scripts/check-test-reachability.mjs --report
+      - run: node --test scripts/check-test-reachability.test.mjs
+      - run: node scripts/check-test-reachability.mjs
+  test-skills:
+    name: "Test: skills"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - fixtures
+      - suite
+      - test-reachability
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/install-ffmpeg-linux
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - name: Verify standalone skill imports
+        run: bun test scripts/check-skill-import-boundaries.test.mjs --randomize --seed=${{ env.SUITE_SEED }}
+      - name: Discover and run skills tests
+        env:
+          HYPERFRAMES_MEDIA_HOME_REQUIRED: "1"
+        run: |
+          set -euo pipefail
+          mapfile -t SKILLS_TESTS < <(find skills packages/cli/src/media-use -type f -name "*.test.mjs" | sort)
+          if [ "${#SKILLS_TESTS[@]}" -eq 0 ]; then
+            echo "::error::No skills/**/*.test.mjs files found. Did the layout change?"
+            exit 1
+          fi
+          SKILLS_TESTS+=(scripts/check-media-use-copy-parity.test.mjs scripts/check-skill-python-encoding.test.mjs scripts/creator-editing-capabilities.test.mjs)
+          printf 'Running %d skills test file(s):\n' "${#SKILLS_TESTS[@]}"
+          printf '  * %s\n' "${SKILLS_TESTS[@]}"
+          node --import ./packages/cli/scripts/test-home.mjs --test "${SKILLS_TESTS[@]}"
+  test-windows-lane:
+    name: "Tests on windows-latest: ${{ matrix.lane }}"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: studio-1
+            studio_shard: 1/4
+          - lane: studio-2
+            studio_shard: 2/4
+          - lane: studio-3
+            studio_shard: 3/4
+          - lane: studio-4
+            studio_shard: 4/4
+          - lane: core
+            packages: --filter @hyperframes/core
+          - lane: runtime-contract
+            once_checks: true
+            runtime_contract: true
+          - lane: engine-1
+            packages: --filter @hyperframes/engine
+            extra_packages: --filter @hyperframes/player --filter @hyperframes/shader-transitions
+            test_shard: 1/2
+            process_tests: true
+          - lane: engine-2
+            packages: --filter @hyperframes/engine
+            test_shard: 2/2
+            process_tests: true
+          - lane: cli-1
+            packages: --filter @hyperframes/cli
+            test_shard: 1/5
+            process_tests: true
+          - lane: cli-2
+            packages: --filter @hyperframes/cli
+            test_shard: 2/5
+            process_tests: true
+          - lane: cli-3
+            packages: --filter @hyperframes/cli
+            test_shard: 3/5
+            process_tests: true
+          - lane: cli-4
+            packages: --filter @hyperframes/cli
+            test_shard: 4/5
+            process_tests: true
+          - lane: cli-5
+            packages: --filter @hyperframes/cli
+            test_shard: 5/5
+            process_tests: true
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: contains(matrix.packages, '@hyperframes/engine')
+        with:
+          name: suite-hdr
+          path: ${{ runner.temp }}
+      - name: Verify archives and every restored file
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs ls-files --long HEAD | awk 'substr($0,68) ~ /^packages\/producer\/tests\// {print substr($0,1,64) "  " substr($0,68)}' > "$RUNNER_TEMP/fixtures.sha256"
+          cd "$RUNNER_TEMP"
+          test "$(wc -l < fixtures.sha256)" -eq 259
+          grep -F '/hdr-regression/src/hdr-photo-pq.png' fixtures.sha256 > hdr.sha256
+          grep -F '/output/' fixtures.sha256 > baselines.sha256
+          grep -vF '/output/' fixtures.sha256 | grep -vF '/hdr-regression/src/hdr-photo-pq.png' > sources.sha256
+          test "$(wc -l < hdr.sha256)" -eq 1
+          test "$(wc -l < sources.sha256)" -eq 23
+          test "$(wc -l < baselines.sha256)" -eq 235
+          cd - >/dev/null
+          test -n "$HDR_DIGEST"
+          printf '%s  %s\n' "$HDR_DIGEST" "hdr.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/hdr.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/hdr.sha256"
+        env:
+          HDR_DIGEST: ${{ needs.fixtures.outputs.hdr }}
+        if: contains(matrix.packages, '@hyperframes/engine')
+      - name: Install FFmpeg
+        uses: ./.suite-actions/install-ffmpeg-windows
+      - name: Set FFMPEG_BIN for bun install
+        shell: pwsh
+        run: |
+          $path = (Get-Command ffmpeg.exe).Source
+          "FFMPEG_BIN=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install dependencies
+        shell: pwsh
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
+      - name: Build test prerequisites
+        shell: bash
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/inspector build
+        env:
+          HF_SKIP_DTS: "1"
+      - if: contains(matrix.packages, '@hyperframes/cli')
+        uses: ./.suite-actions/opencv-test-cache
+      - name: Prepare browser for process tests
+        if: matrix.process_tests
+        shell: pwsh
+        env:
+          HYPERFRAMES_CACHE_DIR: ${{ runner.temp }}/hf-browser
+        run: |
+          Write-Host "Profile: $env:USERPROFILE, default temp: $env:TEMP, scratch: $env:RUNNER_TEMP"
+          Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction Continue |
+            ForEach-Object { Write-Host "Physical disk: $($_.Name)" }
+          node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
+      - name: Run Studio shard ${{ matrix.studio_shard }}
+        if: matrix.studio_shard
+        shell: pwsh
+        timeout-minutes: 20
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }} --reporter=verbose'
+      - name: Run ${{ matrix.lane }} package tests
+        if: matrix.packages
+        shell: pwsh
+        env:
+          HF_TEST_TMP_BASE: ${{ runner.temp }}
+        timeout-minutes: 20
+        run:
+          ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run ${{ matrix.packages }} test -- --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }} --reporter=verbose ${{ matrix.test_shard &&
+          format('--shard={0}', matrix.test_shard) || '' }}'
+      - name: Run ${{ matrix.lane }} extra package tests
+        if: matrix.extra_packages
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run ${{ matrix.extra_packages }} test -- --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }} --reporter=verbose'
+      - name: Verify waveform cache writes on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run:
+          ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2 --sequence.shuffle --sequence.seed=${{
+          env.SUITE_SEED }}'
+      - name: Verify proxy verified input binding on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run:
+          ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/proxyCacheKey.copy.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts
+          --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}'
+      - name: Verify media src resolution on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}'
+      - name: Verify producer lint entry reads on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: bunx vitest run packages/producer/src/services/hyperframeLint.file-race.test.ts --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+      - name: Verify Windows frame staging
+        if: matrix.once_checks
+        shell: pwsh
+        run: bunx vitest run packages/producer/src/services/windowsFrameStaging.test.ts --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+      - name: Verify catalog file operations on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: bunx vitest run scripts/catalog/catalog-payload-assets.file-race.test.ts scripts/catalog/catalog-payload-assets.cache-race.test.ts --maxWorkers=2 --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+      - name: Verify the deadline script's socket counts on Windows
+        if: matrix.once_checks
+        shell: pwsh
+        run: node --test scripts/ci/run-with-deadline.test.mjs
+      - name: Run runtime contract test
+        if: matrix.runtime_contract
+        shell: pwsh
+        run: bun run --filter "@hyperframes/core" test:hyperframe-runtime-ci
+  render-windows:
+    name: Render on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs:
+      - fixtures
+      - suite
+      - test-windows-lane
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - name: Show platform info
+        shell: pwsh
+        run: |
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          Write-Host "PowerShell: $($PSVersionTable.PSVersion)"
+          Write-Host "Runner: windows-latest"
+      - name: Install FFmpeg
+        uses: ./.suite-actions/install-ffmpeg-windows
+      - name: Set FFMPEG_BIN for bun install
+        shell: pwsh
+        run: |
+          $path = (Get-Command ffmpeg.exe).Source
+          "FFMPEG_BIN=$path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify FFmpeg feature inventory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          function Assert-FfmpegFeature {
+            param(
+              [Parameter(Mandatory)] [string] $Listing,
+              [Parameter(Mandatory)] [string] $Name,
+              [Parameter(Mandatory)] [string] $Kind
+            )
+            # `ffmpeg -encoders` etc. emit one feature per line as
+            # `<flags> <name> <description>`, so a whitespace boundary on
+            # each side is enough to disambiguate (e.g. `mov` vs `movflags`).
+            $pattern = "(^|\s)$([regex]::Escape($Name))(\s|$)"
+            if ($Listing -notmatch $pattern) {
+              throw "Required FFmpeg $Kind '$Name' not present in this build"
+            }
+            Write-Host "  ok: $Kind $Name"
+          }
+
+          Write-Host "--- encoders ---"
+          $encoders = (& ffmpeg -hide_banner -encoders 2>&1) -join "`n"
+          foreach ($enc in @('libx264', 'libx265', 'libvpx-vp9', 'prores_ks', 'aac')) {
+            Assert-FfmpegFeature -Listing $encoders -Name $enc -Kind 'encoder'
+          }
+
+          Write-Host "--- muxers ---"
+          $muxers = (& ffmpeg -hide_banner -muxers 2>&1) -join "`n"
+          foreach ($mux in @('mp4', 'mov', 'webm')) {
+            Assert-FfmpegFeature -Listing $muxers -Name $mux -Kind 'muxer'
+          }
+
+          Write-Host "--- demuxers ---"
+          $demuxers = (& ffmpeg -hide_banner -demuxers 2>&1) -join "`n"
+          foreach ($dem in @('image2pipe', 'rawvideo', 'mov,mp4,m4a,3gp,3g2,mj2')) {
+            Assert-FfmpegFeature -Listing $demuxers -Name $dem -Kind 'demuxer'
+          }
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install dependencies
+        shell: pwsh
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
+      - name: Build test prerequisites
+        shell: bash
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/inspector build
+        env:
+          HF_SKIP_DTS: "1"
+      - name: Build render prerequisites
+        shell: pwsh
+        env:
+          HF_SKIP_DTS: "1"
+        run: |
+          bun run --filter '@hyperframes/{player,studio}' build
+          bun run --filter @hyperframes/cli build
+      - name: hyperframes doctor (verifies `where ffmpeg` fix)
+        shell: pwsh
+        run: node packages/cli/dist/cli.js doctor
+      - name: hyperframes doctor names a project's own ffmpeg.exe, its path only in text
+        shell: pwsh
+        run: |
+          $project = Join-Path $env:RUNNER_TEMP "ffmpeg-in-project"
+          $bundled = Join-Path $project "node_modules\ffmpeg-static"
+          New-Item -ItemType Directory -Force -Path $bundled | Out-Null
+          Set-Content -Path (Join-Path $project "package.json") -Value "{}"
+          Set-Content -Path (Join-Path $bundled "ffmpeg.exe") -Value ""
+          $node = (Get-Command node).Source
+          $cli = Join-Path $env:GITHUB_WORKSPACE "packages\cli\dist\cli.js"
+          $env:PATH = "$bundled;$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:HYPERFRAMES_FFMPEG_PATH -ErrorAction SilentlyContinue
+          Set-Location $project
+          $text = (& $node $cli doctor 2>&1) -join "`n"
+          $json = (& $node $cli doctor --json 2>$null) -join "`n"
+          $ffmpeg = ($json | ConvertFrom-Json).checks | Where-Object { $_.name -eq "FFmpeg" }
+          $skipped = Join-Path $bundled "ffmpeg.exe"
+          if ($ffmpeg.ok) { throw "doctor --json found an ffmpeg: $($ffmpeg.detail)" }
+          if ($ffmpeg.hint -notmatch "An ffmpeg inside the project was not used") { throw "doctor --json gave no reason: $($ffmpeg.hint)" }
+          if ($json -match "ffmpeg-in-project|ffmpeg-static") { throw "doctor --json carries the project path" }
+          if (-not $text.Contains("Skipped (not a trusted folder): `"$skipped`"")) { throw "doctor text does not name $skipped`n$text" }
+          Write-Output "doctor names the skipped copy in text only"
+          $global:LASTEXITCODE = 0
+      - name: Scaffold canary composition
+        shell: pwsh
+        env:
+          HYPERFRAMES_SKIP_SKILLS: "1"
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\windows-canary" | Out-Null
+          cd "$env:RUNNER_TEMP\windows-canary"
+          node "$env:GITHUB_WORKSPACE\packages\cli\dist\cli.js" init canary --example blank --non-interactive --skip-skills
+
+          $fixtures = "$env:GITHUB_WORKSPACE\.github\workflows\fixtures"
+          Copy-Item "$fixtures\windows-canary.html" "canary\index.html" -Force
+      - name: Render canary composition
+        shell: pwsh
+        run: |
+          cd "$env:RUNNER_TEMP\windows-canary\canary"
+          node "$env:GITHUB_WORKSPACE\packages\cli\dist\cli.js" render `
+            --fps 30 `
+            --quality draft `
+            --workers 2 `
+            --output renders\canary.mp4
+      - name: Verify rendered MP4
+        shell: pwsh
+        run: |
+          $mp4 = "$env:RUNNER_TEMP\windows-canary\canary\renders\canary.mp4"
+          if (-not (Test-Path $mp4)) { throw "canary.mp4 not produced" }
+
+          $probe = ffprobe -v error -select_streams v:0 `
+            -show_entries stream=width,height,r_frame_rate -show_entries format=duration `
+            -of default=noprint_wrappers=1 $mp4
+          Write-Host $probe
+
+          # Parse probe output
+          $width    = ($probe | Select-String '^width=(.+)$').Matches.Groups[1].Value
+          $height   = ($probe | Select-String '^height=(.+)$').Matches.Groups[1].Value
+          $fps      = ($probe | Select-String '^r_frame_rate=(.+)$').Matches.Groups[1].Value
+          $duration = [double]($probe | Select-String '^duration=(.+)$').Matches.Groups[1].Value
+
+          if ([int]$width  -ne 1920) { throw "expected 1920 width, got $width" }
+          if ([int]$height -ne 1080) { throw "expected 1080 height, got $height" }
+          if ($fps -ne "30/1")       { throw "expected 30fps, got $fps" }
+          if ($duration -lt 7.5 -or $duration -gt 8.5) { throw "expected ~8s duration, got $duration" }
+
+          Write-Host "canary.mp4 ok: ${width}x${height} @ $fps, ${duration}s"
+      - name: Scaffold issue
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $project = "$env:RUNNER_TEMP\issue-574-reused-video"
+          New-Item -ItemType Directory -Force -Path $project | Out-Null
+          cd $project
+
+          ffmpeg -y `
+            -f lavfi -i "testsrc2=size=1920x1080:rate=30:duration=12" `
+            -f lavfi -i "sine=frequency=880:sample_rate=48000:duration=12" `
+            -c:v libx264 `
+            -pix_fmt yuv420p `
+            -r 30 `
+            -g 250 `
+            -keyint_min 250 `
+            -c:a aac `
+            -shortest `
+            1.mp4
+
+          @'
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="UTF-8" />
+              <title>Issue 574 reused video regression</title>
+              <style>
+                html,
+                body {
+                  margin: 0;
+                  padding: 0;
+                  background: #000;
+                }
+
+                #root {
+                  position: relative;
+                  width: 1920px;
+                  height: 1080px;
+                  overflow: hidden;
+                  background: #000;
+                }
+
+                video {
+                  position: absolute;
+                  inset: 0;
+                  width: 100%;
+                  height: 100%;
+                  object-fit: cover;
+                }
+              </style>
+            </head>
+            <body>
+              <div
+                id="root"
+                data-composition-id="root"
+                data-start="0"
+                data-duration="12"
+                data-width="1920"
+                data-height="1080"
+              >
+                <video id="video1" src="1.mp4" data-start="0" muted data-duration="4" data-track-index="0" data-media-start="0"></video>
+                <video id="video2" src="1.mp4" data-start="4" muted data-duration="4" data-track-index="0" data-media-start="4"></video>
+                <video id="video3" src="1.mp4" data-start="8" muted data-duration="4" data-track-index="0" data-media-start="8"></video>
+              </div>
+              <script>
+                window.__timelines = window.__timelines || {};
+              </script>
+            </body>
+          </html>
+          '@ | Set-Content -Path index.html -Encoding utf8
+      - name: Render issue
+        shell: pwsh
+        env:
+          PRODUCER_PLAYER_READY_TIMEOUT_MS: "15000"
+        run: |
+          cd "$env:RUNNER_TEMP\issue-574-reused-video"
+          node "$env:GITHUB_WORKSPACE\packages\cli\dist\cli.js" render `
+            --fps 30 `
+            --quality standard `
+            --workers 1 `
+            --output renders\issue-574.mp4
+      - name: Verify issue
+        shell: pwsh
+        run: |
+          $mp4 = "$env:RUNNER_TEMP\issue-574-reused-video\renders\issue-574.mp4"
+          if (-not (Test-Path $mp4)) { throw "issue-574.mp4 not produced" }
+
+          $probe = ffprobe -v error -select_streams v:0 `
+            -show_entries stream=width,height,r_frame_rate -show_entries format=duration `
+            -of default=noprint_wrappers=1 $mp4
+          Write-Host $probe
+
+          $width    = ($probe | Select-String '^width=(.+)$').Matches.Groups[1].Value
+          $height   = ($probe | Select-String '^height=(.+)$').Matches.Groups[1].Value
+          $fps      = ($probe | Select-String '^r_frame_rate=(.+)$').Matches.Groups[1].Value
+          $duration = [double]($probe | Select-String '^duration=(.+)$').Matches.Groups[1].Value
+
+          if ([int]$width  -ne 1920) { throw "expected 1920 width, got $width" }
+          if ([int]$height -ne 1080) { throw "expected 1080 height, got $height" }
+          if ($fps -ne "30/1")       { throw "expected 30fps, got $fps" }
+          if ($duration -lt 11.5 -or $duration -gt 12.5) { throw "expected ~12s duration, got $duration" }
+
+          Write-Host "issue-574.mp4 ok: ${width}x${height} @ $fps, ${duration}s"
+  test-skill-bootstrap-windows:
+    name: "Test: skill bootstrap (Windows, Node 24)"
+    runs-on: windows-latest
+    timeout-minutes: 5
+    needs:
+      - fixtures
+      - suite
+      - render-windows
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Exercise npm-cli bootstrap command
+        run: node --test skills/hyperframes/scripts/plugin-cli.test.mjs
+  regression-shards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.suite.outputs.matrix) }}
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    name: Producer regression (${{ matrix.shard }}, ${{ matrix.mode }})
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: suite-hdr
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: suite-sources
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: suite-baselines
+          path: ${{ runner.temp }}
+      - name: Verify archives and every restored file
+        shell: bash
+        run: |
+          set -euo pipefail
+          git lfs ls-files --long HEAD | awk 'substr($0,68) ~ /^packages\/producer\/tests\// {print substr($0,1,64) "  " substr($0,68)}' > "$RUNNER_TEMP/fixtures.sha256"
+          cd "$RUNNER_TEMP"
+          test "$(wc -l < fixtures.sha256)" -eq 259
+          grep -F '/hdr-regression/src/hdr-photo-pq.png' fixtures.sha256 > hdr.sha256
+          grep -F '/output/' fixtures.sha256 > baselines.sha256
+          grep -vF '/output/' fixtures.sha256 | grep -vF '/hdr-regression/src/hdr-photo-pq.png' > sources.sha256
+          test "$(wc -l < hdr.sha256)" -eq 1
+          test "$(wc -l < sources.sha256)" -eq 23
+          test "$(wc -l < baselines.sha256)" -eq 235
+          cd - >/dev/null
+          test -n "$HDR_DIGEST"
+          printf '%s  %s\n' "$HDR_DIGEST" "hdr.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/hdr.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/hdr.sha256"
+          test -n "$SOURCES_DIGEST"
+          printf '%s  %s\n' "$SOURCES_DIGEST" "sources.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/sources.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/sources.sha256"
+          test -n "$BASELINES_DIGEST"
+          printf '%s  %s\n' "$BASELINES_DIGEST" "baselines.tar" | (cd "$RUNNER_TEMP" && sha256sum --check --strict)
+          tar -xf - < "$RUNNER_TEMP/baselines.tar"
+          sha256sum --check --strict --quiet "$RUNNER_TEMP/baselines.sha256"
+        env:
+          HDR_DIGEST: ${{ needs.fixtures.outputs.hdr }}
+          SOURCES_DIGEST: ${{ needs.fixtures.outputs.sources }}
+          BASELINES_DIGEST: ${{ needs.fixtures.outputs.baselines }}
+      - name: Validate LFS files
+        run: |
+          echo "Checking golden baseline MP4s are real files (not LFS pointers)..."
+          for mp4 in packages/producer/tests/*/output/output.mp4; do
+            if [ -f "$mp4" ]; then
+              size=$(stat --format=%s "$mp4")
+              if [ "$size" -lt 1000 ]; then
+                echo "ERROR: $mp4 appears to be an LFS pointer ($size bytes)"
+                exit 1
+              fi
+              echo "OK: $mp4 ($size bytes)"
+            fi
+          done
+      - id: restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/buildkit.tar
+          key: buildkit-v0.35.1-baf6138eb8c3
+      - name: Load BuildKit, pulling it only on a cache miss
+        shell: bash
+        env:
+          SOURCE: mirror.gcr.io/moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          LOCAL: localhost:1/moby/buildkit:v0.35.1
+          TAR: ${{ runner.temp }}/buildkit.tar
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          if [ "$HIT" = true ]; then
+            docker load -i "$TAR"
+          else
+            docker pull "$SOURCE"
+            docker tag "$SOURCE" "$LOCAL"
+            docker save -o "$TAR" "$LOCAL"
+          fi
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          cleanup: false
+          driver-opts: image=localhost:1/moby/buildkit:v0.35.1
+          buildkitd-config-inline: |-
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+          cache-binary: false
+      - name: Load local test image
+        timeout-minutes: 20
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: Dockerfile.test
+          tags: hyperframes-producer:test
+          cache-from: type=gha,scope=regression-test-image
+          load: true
+          push: false
+      - name: "Run regression shard: ${{ matrix.shard }} (${{ matrix.mode }})"
+        run: |
+          echo "Shard: ${{ matrix.shard }}"
+          echo "Mode:  ${{ matrix.mode }}"
+          echo "Args:  ${{ matrix.args }}"
+          docker run --rm \
+            -e HYPERFRAMES_NO_TELEMETRY=1 \
+            --shm-size=4g \
+            -v ${{ github.workspace }}/packages/producer/tests:/app/packages/producer/tests \
+            hyperframes-producer:test \
+            --mode=${{ matrix.mode }} \
+            ${{ matrix.args }}
+  plugin-package:
+    name: Plugin packaging tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    needs:
+      - fixtures
+      - suite
+      - regression-shards
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Test plugin dependencies
+        shell: bash
+        run: |
+          node --test scripts/check-plugin-root-deps.test.mjs
+      - name: Test portable plugin packaging
+        run: node --test scripts/package-agent-plugin.test.mjs
+      - name: Build portable agent plugin
+        run: node scripts/package-agent-plugin.mjs
+      - name: Check standalone plugin build
+        run: node scripts/package-codex-plugin.mjs
+  sdk-tests:
+    name: "SDK: unit + contract + smoke"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - fixtures
+      - suite
+      - plugin-package
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: ./.suite-actions/install-ffmpeg-linux
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run --filter '@hyperframes/parsers' build
+      - run: bun run --cwd packages/core build
+      - run: bun run --filter @hyperframes/sdk test --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+  studio-edit-accuracy:
+    name: Studio edit accuracy (${{ matrix.shard }}/15)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        preview:
+          - unsealed
+        shard:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
+          - 8
+          - 9
+          - 10
+          - 11
+          - 12
+          - 13
+          - 14
+          - 15
+      max-parallel: 2
+    env:
+      EDIT_ACCURACY_GRID: pr
+    needs:
+      - fixtures
+      - suite
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
+          VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: ${{ matrix.preview == 'sealed' && '1' || '0' }}
+      - id: chrome
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/hyperframes/chrome
+          key: chrome-headless-shell-v1-${{ runner.os }}-${{ hashFiles('packages/engine/src/services/chromeHostCeiling.ts') }}
+      - name: Prepare pinned browser
+        shell: bash
+        run: |
+          node packages/cli/dist/cli.js browser ensure
+      - name: Run edit accuracy tests and record first results
+        shell: bash
+        run: |
+          cp packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
+          bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/$EDIT_ACCURACY_SHARDS"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { accurate } from './packages/studio/tests/e2e/edit-accuracy/ratchet.mjs';
+          import { entry } from './packages/studio/tests/e2e/edit-accuracy/report.mjs';
+          const { cases } = JSON.parse(readFileSync('/tmp/edit-accuracy/run1/results.json'));
+          if (!cases.length) throw new Error('Empty edit accuracy shard');
+          for (const result of cases) {
+            const passed = accurate(entry(result));
+            console.log('Edit result', JSON.stringify([result.id, passed]));
+            if (!passed && accurate(base[result.id])) process.exitCode = 1;
+          }
+          JS
+          mapfile -t RESULTS < <(find /tmp/edit-accuracy -name results.json -not -path '*/base/*' | sort)
+          node packages/studio/tests/e2e/edit-accuracy/ratchet.mjs gate --shards 1 /tmp/base-edit-accuracy.json \
+            packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/edit-accuracy-gate "${RESULTS[@]}"
+  studio-timeline-viewport:
+    name: "Studio: timeline viewport gate (${{ matrix.arm }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: default
+            port: "5313"
+            virtualization: "on"
+            count: "50000"
+            enabled: "1"
+          - arm: disabled
+            port: "5314"
+            virtualization: "off"
+            count: "1000"
+            enabled: "0"
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - studio-edit-accuracy
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --cwd packages/core build
+      - name: Set up the Chrome build the viewport gate was measured on
+        id: chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
+        with:
+          chrome-version: 156.0.8078.47
+      - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+      - name: Install the timeline fixture as a Studio project
+        run: |
+          mkdir -p packages/studio/data/projects
+          cp -R packages/studio/tests/e2e/fixtures/timeline-virtualization \
+            packages/studio/data/projects/timeline-virtualization
+      - name: Run timeline viewport gate arm
+        env:
+          ARM: ${{ matrix.arm }}
+          PORT: ${{ matrix.port }}
+          VIRTUALIZATION: ${{ matrix.virtualization }}
+          COUNT: ${{ matrix.count }}
+          ENABLED: ${{ matrix.enabled }}
+        run: |
+          set -euo pipefail
+
+          SERVER_PIDS=()
+          stop_servers() {
+            for pid in "${SERVER_PIDS[@]}"; do
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            done
+            SERVER_PIDS=()
+          }
+          wait_for_server() {
+            local port="$1"
+            for i in $(seq 1 60); do
+              if curl -sf "http://localhost:${port}/" >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            echo "FAIL: studio dev server did not start on port ${port}"
+            return 1
+          }
+          trap stop_servers EXIT
+
+          NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$ENABLED" \
+            bun run --cwd packages/studio dev -- --port "$PORT" --strictPort &
+          SERVER_PIDS+=($!)
+
+          ARM_STATUS=0
+          EVIDENCE="/tmp/timeline-gate-${ARM}.json"
+          if wait_for_server "$PORT"; then
+            STUDIO_URL="http://localhost:${PORT}/#project/timeline-virtualization" \
+              TIMELINE_ROW_VIRTUALIZATION="$VIRTUALIZATION" \
+              TIMELINE_ELEMENT_COUNT="$COUNT" \
+              TIMELINE_TIER=ci \
+              node packages/studio/tests/e2e/timeline-virtualization.mjs \
+              | tee "$EVIDENCE" \
+              || ARM_STATUS=$?
+          else
+            ARM_STATUS=1
+          fi
+
+          # Build and query the base worktree only when head missed raw timing budgets on both attempts.
+          if (( ARM_STATUS != 0 )) && [ -s "$EVIDENCE" ] && node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { shouldCompareWithBase } from "./packages/studio/tests/e2e/timeline-viewport-verdict.mjs";
+            const evidence = JSON.parse(readFileSync(process.argv[1], "utf8"));
+            process.exit(shouldCompareWithBase(evidence.attempts ?? []) ? 0 : 1);
+          ' "$EVIDENCE"; then
+            BASE_PORT="$((PORT + 10))"
+            bash scripts/ci/prepare-studio-viewport-base.sh /tmp/studio-base
+            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$ENABLED" \
+              bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$BASE_PORT" --strictPort &
+            SERVER_PIDS+=($!)
+            ARM_STATUS=0
+            if wait_for_server "$BASE_PORT"; then
+              STUDIO_URL="http://localhost:${PORT}/#project/timeline-virtualization" \
+                BASE_STUDIO_URL="http://localhost:${BASE_PORT}/#project/timeline-virtualization" \
+                TIMELINE_ROW_VIRTUALIZATION="$VIRTUALIZATION" \
+                TIMELINE_ELEMENT_COUNT="$COUNT" \
+                TIMELINE_TIER=ci \
+                node packages/studio/tests/e2e/timeline-virtualization.mjs --compare-base-from "$EVIDENCE" \
+                | tee "${EVIDENCE}.merged" \
+                || ARM_STATUS=$?
+              if [ -s "${EVIDENCE}.merged" ]; then
+                mv "${EVIDENCE}.merged" "$EVIDENCE"
+              fi
+            else
+              ARM_STATUS=1
+            fi
+          fi
+          stop_servers
+
+          {
+            echo "### Timeline viewport gate (${ARM})"
+            echo "- ${ARM} arm exit: ${ARM_STATUS}"
+            node -e '
+              const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const b = e.environment.appliedBudgets;
+              for (const a of e.attempts)
+                console.log(`- ${process.argv[2]} attempt ${a.attempt}: interaction p95 ${a.interactionP95Ms.toFixed(1)}/${b.interactionP95Ms} ms, frame p95 ${a.frameIntervalP95Ms.toFixed(1)}/${b.frameIntervalP95Ms} ms, ${a.passingRuns}/${a.runs.length} runs, ${a.passed ? "pass" : "fail"}`);
+              const c = e.againstBase;
+              if (c)
+                console.log(`- ${process.argv[2]} against base on this runner: ${c.summary}`);
+            ' "$EVIDENCE" "$ARM" || echo "- ${ARM}: no evidence"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if (( ARM_STATUS != 0 )); then
+            echo "FAIL: ${ARM}=${ARM_STATUS}"
+            exit 1
+          fi
+  studio-e2e-walks:
+    name: "Studio: E2E walks (${{ matrix.lane }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lane:
+          - interactions
+          - video
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - studio-timeline-viewport
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/install-ffmpeg-linux
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --cwd packages/core build
+      - name: Set up the Chrome build the work-count ceilings were measured on
+        id: chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
+        with:
+          chrome-version: 156.0.8078.47
+      - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+      - name: Install the fixtures as Studio projects
+        id: setup_fixtures
+        run: |
+          mkdir -p packages/studio/data/projects
+          cp -R packages/studio/tests/e2e/fixtures/studio-open \
+            packages/studio/data/projects/studio-open
+          cp -R packages/studio/tests/e2e/fixtures/fade-handles \
+            packages/studio/data/projects/fade-handles
+          cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
+            packages/studio/data/projects/timeline-trim-snap
+          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
+            packages/studio/data/projects/inline-text-caret
+          cp -R packages/studio/tests/e2e/fixtures/undo-socket-pool \
+            packages/studio/data/projects/undo-socket-pool
+          cp -R packages/studio/tests/e2e/fixtures/aroll-backdrop \
+            packages/studio/data/projects/aroll-backdrop
+          cp -R packages/studio/tests/e2e/fixtures/preview-video-regression \
+            packages/studio/data/projects/preview-video-regression
+      - name: Use the fixed work limits
+        if: matrix.lane == 'interactions'
+        run: cp packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
+      - name: Count the work of opening a film in Studio
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
+        run: |
+          set -euo pipefail
+          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5315 --strictPort &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "http://localhost:5315/" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! curl -sf "http://localhost:5315/" >/dev/null 2>&1; then
+            echo "FAIL: studio dev server did not start on port 5315"
+            exit 1
+          fi
+          STUDIO_URL="http://localhost:5315/#project/studio-open" \
+            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/studio-open" \
+            node packages/studio/tests/e2e/studio-open-counts.mjs \
+            | tee /tmp/studio-open-counts.json
+          node packages/studio/tests/e2e/perf-ratchet.mjs check \
+            packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
+            /tmp/base-perf-ceilings.json
+      - name: Check fade handles, render selects, thumbnail connection release, trim snapping, a script-hidden backdrop and a failed preview's retry
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
+        run: |
+          set -euo pipefail
+          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5316 --strictPort &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "http://localhost:5316/" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! curl -sf "http://localhost:5316/" >/dev/null 2>&1; then
+            echo "FAIL: studio dev server did not start on port 5316"
+            exit 1
+          fi
+          # All checks run even when an earlier one fails; each failure names its walk on the check.
+          rc=0
+          failed() { echo "::error title=Studio walk failed::$1"; rc=1; }
+          STUDIO_URL="http://localhost:5316/#project/fade-handles" \
+            node packages/studio/tests/e2e/fade-handles.mjs || failed "fade handles"
+          STUDIO_URL="http://localhost:5316/#project/fade-handles?tab=renders" \
+            node packages/studio/tests/e2e/render-selects.mjs || failed "render selects"
+          STUDIO_URL="http://localhost:5316/" \
+            node packages/studio/tests/e2e/thumbnail-save.mjs || failed "thumbnail connection release"
+          STUDIO_URL="http://localhost:5316/#project/timeline-trim-snap" \
+            node packages/studio/tests/e2e/timeline-trim-snap.mjs || failed "trim snapping"
+          rm -rf packages/studio/data/projects/timeline-trim-snap
+          cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
+            packages/studio/data/projects/timeline-trim-snap
+          STUDIO_URL="http://localhost:5316/#project/timeline-trim-snap" \
+            node packages/studio/tests/e2e/timeline-snap-release.mjs || failed "snap release"
+          STUDIO_URL="http://localhost:5316/#project/aroll-backdrop" \
+            node packages/studio/tests/e2e/aroll-backdrop.mjs || failed "script-hidden backdrop"
+          STUDIO_URL="http://localhost:5316/" \
+            node packages/studio/tests/e2e/preview-failure-retry.mjs || failed "preview failure retry"
+          rm -rf packages/studio/data/projects/inline-text-caret
+          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
+            packages/studio/data/projects/inline-text-caret
+          rm -rf packages/studio/data/projects/graded-video-transitions
+          cp -R packages/studio/tests/e2e/fixtures/graded-video-transitions \
+            packages/studio/data/projects/graded-video-transitions
+          STUDIO_URL="http://localhost:5316/#project/graded-video-transitions" \
+            node packages/studio/tests/e2e/graded-video-transitions.mjs || failed "graded video transitions"
+          exit "$rc"
+      - name: Measure the caret of a text edited in place
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
+        run: |
+          set -euo pipefail
+          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5317 --strictPort &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "http://localhost:5317/" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! curl -sf "http://localhost:5317/" >/dev/null 2>&1; then
+            echo "FAIL: studio dev server did not start on port 5317"
+            exit 1
+          fi
+          STUDIO_URL="http://localhost:5317/#project/inline-text-caret" \
+            EVIDENCE_DIR=/tmp/inline-text-caret \
+            node packages/studio/tests/e2e/inline-text-caret.mjs
+      - name: Verify paused-video sockets, picture quality and native recovery
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
+        run: |
+          set -euo pipefail
+          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5318 --strictPort &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "http://localhost:5318/" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! curl -sf "http://localhost:5318/" >/dev/null 2>&1; then
+            echo "FAIL: studio dev server did not start on port 5318"
+            exit 1
+          fi
+          STUDIO_URL="http://localhost:5318/#project/undo-socket-pool" \
+            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/undo-socket-pool" \
+            node packages/studio/tests/e2e/undo-socket-pool.mjs | tee /tmp/undo-socket-pool.json
+          node packages/studio/tests/e2e/fixtures/preview-video-regression/generate.mjs \
+            packages/studio/data/projects/preview-video-regression
+          STUDIO_URL="http://localhost:5318/#project/preview-video-regression" \
+            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/preview-video-regression" \
+            OUT_DIR=/tmp/preview-video-regression \
+            node packages/studio/tests/e2e/preview-video-regression.mjs
+      - name: Verify a sealed preview's proxy wait gets past its preflight, and that it never keeps the keyboard
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
+        run: |
+          set -euo pipefail
+          project=packages/studio/data/projects/sealed-proxy
+          mkdir -p "$project"
+          cp packages/cli/src/templates/blank/index.html "$project/index.html"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc=size=320x180:rate=30 -t 1 \
+            -c:v libx264 -pix_fmt yuv420p "$project/clip.mov"
+          cp -R packages/studio/tests/e2e/fixtures/sealed-keyboard packages/studio/data/projects/sealed-keyboard
+          VITE_STUDIO_OPAQUE_PREVIEW_ENABLED=1 NODE_ENV=production \
+            bun run --cwd packages/studio dev -- --port 5319 --strictPort &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -sf "http://localhost:5319/" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          STUDIO_URL="http://localhost:5319/#project/sealed-proxy" \
+            node packages/studio/tests/e2e/sealed-preview-proxy.mjs
+          STUDIO_URL="http://localhost:5319/#project/sealed-keyboard" \
+            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/sealed-keyboard" \
+            node packages/studio/tests/e2e/sealed-preview-keyboard.mjs
+  studio-load-smoke:
+    name: "Studio: load smoke"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - fixtures
+      - suite
+      - studio-e2e-walks
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --cwd packages/core build
+      - name: Start studio and check for runtime errors
+        run: |
+          # Start the studio Vite dev server (fast — no bundle step)
+          bun run --filter '@hyperframes/studio' dev -- --port 5199 &
+          SERVER_PID=$!
+
+          # Wait for the server to be ready (up to 20s)
+          for i in $(seq 1 40); do
+            if curl -sf http://localhost:5199/ >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+
+          if ! curl -sf http://localhost:5199/ >/dev/null 2>&1; then
+            echo "FAIL: studio dev server did not start"
+            kill $SERVER_PID 2>/dev/null || true
+            exit 1
+          fi
+
+          # Load the studio in headless Chrome with API mocking to trigger
+          # the full splash→main transition (catches hooks-after-early-return bugs)
+          node scripts/studio-runtime-smoke.mjs http://localhost:5199/#project=smoke-test
+
+          kill $SERVER_PID 2>/dev/null || true
+  heavy-films:
+    name: "Heavy films: Safari vs Chrome (${{ matrix.shard }}/3)"
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - 1
+          - 2
+          - 3
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Restore Bun cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - name: Install dependencies
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bun install --frozen-lockfile
+      - name: Build player prerequisites
+        shell: bash
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/player build
+      - name: Restore heavy media cache
+        id: media-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: packages/player/tests/perf/fixtures/_media
+          key: player-safari-media-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/player/tests/perf/browsers/make-media.sh') }}
+      - name: Generate heavy media
+        if: steps.media-cache.outputs.cache-hit != 'true'
+        run: |
+          brew install ffmpeg
+          bash packages/player/tests/perf/browsers/make-media.sh
+      - name: Enable safaridriver
+        run: sudo safaridriver --enable
+      - name: Run heavy films in Safari and Chrome
+        working-directory: packages/player
+        env:
+          FIXTURES: ""
+          RUNS: "2"
+          BROWSERS: safari,chrome
+          SHARD: ${{ matrix.shard }}/3
+        run: |
+          sw_vers
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" bun run tests/perf/browsers/run.ts \
+            --browsers "$BROWSERS" --runs "$RUNS" --shard "$SHARD" ${FIXTURES:+--fixtures "$FIXTURES"}
+  audio:
+    name: "Audio in real Safari: no playhead stops, no seek loop"
+    runs-on: macos-latest
+    timeout-minutes: 45
+    needs:
+      - fixtures
+      - suite
+      - heavy-films
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - run: bun install --frozen-lockfile
+      - run: |
+          bun run --filter @hyperframes/parsers build
+          bun run --filter @hyperframes/core build
+          bun run --filter @hyperframes/player build
+      - name: Generate media
+        run: |
+          brew install ffmpeg
+          bash packages/player/tests/playbench/make-media.sh
+      - name: Enable safaridriver
+        run: sudo safaridriver --enable
+      - name: Play both edits in Safari
+        working-directory: packages/player/tests/playbench
+        shell: bash
+        run: |
+          sw_vers
+          # a failed edit must not hide the other one's numbers
+          status=0
+          for edit in primary tentake; do
+            bun webkit-stops.ts --browser safari --edit "$edit" --runs 3 --assert | tee "safari-$edit.log" || status=1
+          done
+          exit $status
+  cli-npx-shim:
+    name: "CLI: npx shim (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - audio
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install dependencies
+        if: runner.os != 'Windows'
+        run: bash scripts/ci/install-workspace-dependencies.sh --ignore-scripts
+      - name: Install dependencies
+        if: runner.os == 'Windows'
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --cwd packages/core build
+      - run: bun run --cwd packages/cli test src/utils/npxCommand.test.ts src/commands/skills.test.ts src/utils/shellArg.test.ts --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+        env:
+          HF_NPX_SHIM_E2E: "1"
+  perf-shards:
+    name: "Perf: ${{ matrix.shard }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: load
+            scenarios: load
+            runs: "5"
+          - shard: fps
+            scenarios: fps
+            runs: "3"
+          - shard: scrub
+            scenarios: scrub
+            runs: "3"
+          - shard: drift
+            scenarios: drift
+            runs: "3"
+          - shard: parity
+            scenarios: parity
+            runs: "3"
+          - shard: browser-sealed-media
+          - shard: browser-checks
+      max-parallel: 2
+    needs:
+      - fixtures
+      - suite
+      - cli-npx-shim
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Restore Bun cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Build player prerequisites
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/player build
+      - name: Set up Chrome (headless shell)
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
+        with:
+          chrome-version: stable
+      - name: Install ffmpeg (parity shard only)
+        if: matrix.shard == 'parity'
+        uses: ./.suite-actions/install-ffmpeg-linux
+      - name: Verify sandbox origin boundary
+        if: matrix.shard == 'browser-checks'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-security
+      - name: Verify a sealed film plays on a host with or without CORS
+        if: matrix.shard == 'browser-sealed-media'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-sealed-media
+      - name: Verify a sealed same-site film plays with the runtime the player ships
+        if: matrix.shard == 'browser-checks'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-sealed-runtime
+      - name: Verify the preview rasters at its shown size
+        if: matrix.shard == 'browser-checks'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-raster
+      - name: Verify the player takes the box its embed asks for
+        if: matrix.shard == 'browser-checks'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-box
+      - name: Verify a sealed player's sound plays where its frame may not start it
+        if: matrix.shard == 'browser-checks'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-sealed-audio
+      - name: Verify returning clips keep a picture through seek and replay
+        if: matrix.shard == 'parity'
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run test:browser-video-return
+      - name: Run player perf — ${{ matrix.shard }} (measure mode)
+        if: matrix.scenarios
+        working-directory: packages/player
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          bun run perf \
+            --mode=measure \
+            --scenarios=${{ matrix.scenarios }} \
+            --runs=${{ matrix.runs }}
+  preview-parity:
+    name: Preview parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - fixtures
+      - suite
+      - perf-shards
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - name: Build workspace packages (required for vite config loading)
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+      - name: Run Studio preview routing regression
+        run: |-
+          bun run --cwd packages/studio test -- vite.thumbnail.test.ts src/utils/projectRouting.test.ts src/utils/frameCapture.test.ts
+          bun run --cwd packages/studio-server test -- src/routes/thumbnail.test.ts --sequence.shuffle --sequence.seed=${{ env.SUITE_SEED }}
+      - name: Build preview runtime
+        run: bun run --cwd packages/core build:hyperframes-runtime
+      - name: Prepare parity fixtures
+        run: bun run --cwd packages/producer parity:fixtures:ci
+      - name: Install ffmpeg
+        uses: ./.suite-actions/install-ffmpeg-linux
+      - name: Set up Chrome
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
+        with:
+          chrome-version: stable
+      - name: Start parity fixture server
+        run: |
+          cd packages/producer/tests/parity/fixtures
+          python3 -m http.server 4173 --bind 127.0.0.1 > /tmp/preview-parity-http.log 2>&1 &
+          echo "$!" > /tmp/preview-parity-http.pid
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4173/minimal-wysiwyg.html >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/preview-parity-http.log
+          exit 1
+      - name: Run preview parity check
+        working-directory: packages/producer
+        env:
+          PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: bun run parity:check:ci
+  test-runtime-contract:
+    name: "Test: runtime contract"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - fixtures
+      - suite
+      - preview-parity
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --filter @hyperframes/core test:hyperframe-runtime-ci
+  cli-smoke-required:
+    name: CLI smoke (required)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs:
+      - fixtures
+      - suite
+      - test-runtime-contract
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install FFmpeg
+        uses: ./.suite-actions/install-ffmpeg-linux
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - name: Install dependencies
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - name: Build monorepo
+        run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
+      - name: Create smoke input video
+        run: |
+          set -euo pipefail
+          ffmpeg -hide_banner -loglevel error \
+            -f lavfi -i testsrc2=size=640x360:rate=30 \
+            -f lavfi -i sine=frequency=880:sample_rate=48000 \
+            -t 3 \
+            -c:v libx264 \
+            -pix_fmt yuv420p \
+            -c:a aac \
+            -shortest \
+            -y /tmp/hf-cli-input.mp4
+          test -s /tmp/hf-cli-input.mp4
+      - name: Smoke-test CLI from monorepo source
+        env:
+          HYPERFRAMES_SKIP_SKILLS: "1"
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/hf-cli-inside
+
+          bun run --filter @hyperframes/cli dev -- init /tmp/hf-cli-inside \
+            --example warm-grain \
+            --video /tmp/hf-cli-input.mp4 \
+            --skip-transcribe \
+            --non-interactive \
+            --skip-skills
+
+          # No smoke page waits on a CDN for GSAP.
+          node scripts/ci/inline-gsap.mjs /tmp/hf-cli-inside
+
+          bun run --filter @hyperframes/cli dev -- lint /tmp/hf-cli-inside
+          bun run --filter @hyperframes/cli dev -- validate /tmp/hf-cli-inside --timeout 3000
+          HF_DEBUG_RENDER=1 bun run --filter @hyperframes/cli dev -- render /tmp/hf-cli-inside \
+            --quality standard \
+            --workers auto \
+            --strict \
+            --output /tmp/hf-cli-inside/renders/inside.mp4 2>&1 | tee /tmp/hf-cli-render.log
+
+          test -s /tmp/hf-cli-inside/renders/inside.mp4
+      - name: Smoke-test `add` telemetry end to end
+        run: node scripts/ci/cli-telemetry-e2e.mjs
+      - name: Assert page.goto completes under 5s budget
+        run: |
+          set -euo pipefail
+          # Extract the longest page.goto time from render logs.
+          # Format: [initSession:MODE] page.goto complete (NNNms)
+          MAX_MS=$(grep -oP 'page\.goto complete \(\K[0-9]+' /tmp/hf-cli-render.log | sort -n | tail -1)
+          if [ -z "$MAX_MS" ]; then
+            echo "::error::No page.goto timing found in render logs — log format may have changed. Update the grep pattern."
+            exit 1
+          fi
+          echo "Slowest page.goto: ${MAX_MS}ms (budget: 5000ms)"
+          if [ "$MAX_MS" -gt 5000 ]; then
+            echo "::error::page.goto took ${MAX_MS}ms — exceeds 5s budget. Possible Proxy/stub regression."
+            exit 1
+          fi
+      - name: Pack CLI tarball
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hf-cli-pack
+          cd packages/cli
+          PACKED_TARBALL="$(npm pack --pack-destination /tmp/hf-cli-pack | tail -n 1)"
+          test -n "$PACKED_TARBALL"
+          test -f "/tmp/hf-cli-pack/$PACKED_TARBALL"
+          echo "HF_CLI_TARBALL=/tmp/hf-cli-pack/$PACKED_TARBALL" >> "$GITHUB_ENV"
+      - name: Install packed CLI outside monorepo
+        run: |
+          set -euo pipefail
+          npm install -g --prefix /tmp/hf-cli-global "$HF_CLI_TARBALL"
+      - name: Smoke-test packed CLI outside monorepo
+        env:
+          HYPERFRAMES_SKIP_SKILLS: "1"
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/hf-cli-global/bin:$PATH"
+          rm -rf /tmp/hf-cli-outside
+
+          hyperframes init /tmp/hf-cli-outside \
+            --example warm-grain \
+            --video /tmp/hf-cli-input.mp4 \
+            --skip-transcribe \
+            --non-interactive \
+            --skip-skills
+
+          # No smoke page waits on a CDN for GSAP.
+          node scripts/ci/inline-gsap.mjs /tmp/hf-cli-outside
+
+          hyperframes lint /tmp/hf-cli-outside
+          hyperframes validate /tmp/hf-cli-outside --timeout 3000
+          hyperframes render /tmp/hf-cli-outside \
+            --quality standard \
+            --workers auto \
+            --strict \
+            --output /tmp/hf-cli-outside/renders/outside.mp4
+
+          test -s /tmp/hf-cli-outside/renders/outside.mp4
+  smoke-global-install:
+    name: "Smoke: global install"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - fixtures
+      - suite
+      - cli-smoke-required
+    if: ${{ !cancelled() && needs.fixtures.result == 'success' && needs.suite.result == 'success' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: dba46904d9d58f9c4dae3f381d657af704b95754
+          lfs: false
+          persist-credentials: false
+      - name: Verify source and prepare setup
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "dba46904d9d58f9c4dae3f381d657af704b95754"
+          echo "Source $(git rev-parse HEAD) seed $SUITE_SEED"
+          node <<'JS'
+          const fs = require('node:fs');
+          for (const name of ['setup-test-workspace','install-ffmpeg-linux','opencv-test-cache','prepare-ffmpeg-bin','install-ffmpeg-windows']) {
+            const target = '.suite-actions/' + name;
+            fs.mkdirSync(target, {recursive: true});
+            const src = fs.readFileSync('.github/actions/' + name + '/action.yml', 'utf8');
+            const text = src.replaceAll('uses: actions/cache@', 'uses: actions/cache/restore@')
+              .replace(/(    - uses: oven-sh\/setup-bun@[^\n]+)/g, '$1\n      with:\n        no-cache: true')
+              .replaceAll('uses: ./.github/actions/', 'uses: ./.suite-actions/');
+            fs.writeFileSync(target + '/action.yml', text);
+          }
+          JS
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          no-cache: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: ./.suite-actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
+      - name: Pack CLI tarball
+        run: cd packages/cli && npm pack
+      - name: Install globally via npm
+        run: npm install -g --prefix /tmp/hf-smoke ./packages/cli/hyperframes-cli-*.tgz
+      - name: Init blank project
+        run: |
+          export PATH="/tmp/hf-smoke/bin:$PATH"
+          mkdir /tmp/hf-project && cd /tmp/hf-project
+          hyperframes init test-project --example blank
+      - name: Smoke-test preview server
+        run: |
+          export PATH="/tmp/hf-smoke/bin:$PATH"
+          cd /tmp/hf-project/test-project
+
+          # Start the preview server in the background; capture stderr
+          CI=true hyperframes preview --port 3099 2>/tmp/hf-stderr.log &
+          SERVER_PID=$!
+
+          # Wait for the server to be ready (up to 15 s)
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3099/__hyperframes_config >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          # Probe the runtime JS endpoint
+          BODY=$(curl -sf http://localhost:3099/api/runtime.js | head -c 200 || true)
+          if [ -z "$BODY" ]; then
+            echo "FAIL: /api/runtime.js returned empty response"
+            kill $SERVER_PID 2>/dev/null || true
+            cat /tmp/hf-stderr.log
+            exit 1
+          fi
+
+          kill $SERVER_PID 2>/dev/null || true
+          wait $SERVER_PID 2>/dev/null || true
+
+          # Assert stderr does not contain esbuild / runtime load errors
+          if grep -qE '✘ \[ERROR\]|Failed to load runtime' /tmp/hf-stderr.log; then
+            echo "FAIL: preview emitted runtime errors:"
+            cat /tmp/hf-stderr.log
+            exit 1
+          fi
+
+          echo "PASS: global install smoke test succeeded"
