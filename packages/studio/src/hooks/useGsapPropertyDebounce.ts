@@ -9,7 +9,7 @@ import {
   type CutoverDeps,
   type CutoverOptions,
 } from "../utils/sdkCutover";
-import { extractGsapScriptText } from "../utils/gsapSoftReload";
+import { findGsapScriptElements } from "../utils/gsapSoftReload";
 import { PROPERTY_DEFAULTS } from "./gsapScriptCommitHelpers";
 import {
   addStudioPendingEditFlushListener,
@@ -33,17 +33,15 @@ export function mergeTweenProperties(
   animationId: string,
   edited: Record<string, number | string>,
   kind: "to" | "from",
-): Record<string, number | string> {
-  try {
-    const script = extractGsapScriptText(sdkSession.serialize());
-    if (!script) return { ...edited };
-    const anim = parseGsapScriptAcorn(script).animations.find((a) => a.id === animationId);
-    if (!anim) return { ...edited };
-    const existing = kind === "from" ? (anim.fromProperties ?? {}) : anim.properties;
-    return { ...existing, ...edited };
-  } catch {
-    return { ...edited };
-  }
+): Record<string, number | string> | null {
+  const doc = new DOMParser().parseFromString(sdkSession.serialize(), "text/html");
+  const matches = findGsapScriptElements(doc)
+    .flatMap((script) => parseGsapScriptAcorn(script.textContent ?? "").animations)
+    .filter((animation) => animation.id === animationId);
+  if (matches.length !== 1) return null;
+  const anim = matches[0]!;
+  const existing = kind === "from" ? anim.fromProperties : anim.properties;
+  return { ...existing, ...edited };
 }
 
 interface SdkPropertyDeps {
@@ -69,13 +67,16 @@ function sdkSetTween(
 ): Promise<boolean> | null {
   const { sdkSession, sdkDeps, activeCompPath } = sdk ?? {};
   if (!sdkSession || !sdkDeps) return null;
-  const merged = mergeTweenProperties(sdkSession, animationId, edited, kind);
   return sdkGsapTweenPersist(
     gsapWriteFile(selection, activeCompPath),
     {
       kind: "set",
       animationId,
-      properties: kind === "to" ? { properties: merged } : { fromProperties: merged },
+      properties: (candidate) => {
+        const merged = mergeTweenProperties(candidate, animationId, edited, kind);
+        if (!merged) return null;
+        return kind === "to" ? { properties: merged } : { fromProperties: merged };
+      },
     },
     sdkSession,
     sdkDeps,
