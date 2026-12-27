@@ -39,6 +39,7 @@ import { mediaElementTime, sourceTimeAt, type RateSpec } from "@hyperframes/core
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
+import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { formatCaptureFrameName } from "../utils/paths.js";
 import {
   type HdrPerfCollector,
@@ -373,7 +374,9 @@ function blitScratchFrameWithoutYielding(
     const bytesRead = timeHdrPhase(hdrPerf, "hdrVideoReadDecodeMs", () =>
       readSync(lease.fd, frameSource.scratch, 0, frameSource.frameSize, lease.offset),
     );
-    if (bytesRead !== frameSource.frameSize) return;
+    if (bytesRead !== frameSource.frameSize) {
+      throw new Error(`Read ${bytesRead} of ${frameSource.frameSize} bytes`);
+    }
     let hdrRgb = frameSource.scratch;
     if (frameSource.alpha) {
       splitRgba64le(frameSource.scratch, frameSource.alpha.colour, frameSource.alpha.plane);
@@ -483,12 +486,10 @@ function blitScratchFrameWithoutYielding(
         );
       }
     });
-  } catch (err) {
-    if (log) {
-      log.debug(`HDR blit failed for ${el.id}`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+  } catch (cause) {
+    throw new Error(`Could not draw HDR video "${el.id}": ${normalizeErrorMessage(cause)}`, {
+      cause,
+    });
   }
 }
 
@@ -595,12 +596,10 @@ function blitHdrImageLayer(
         );
       }
     });
-  } catch (err) {
-    if (log) {
-      log.debug(`HDR image blit failed for ${el.id}`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+  } catch (cause) {
+    throw new Error(`Could not draw HDR image "${el.id}": ${normalizeErrorMessage(cause)}`, {
+      cause,
+    });
   }
 }
 
@@ -685,27 +684,60 @@ export function drawPrecapturedFrame(
   return true;
 }
 
+function decodeLayerPng(png: Buffer, width: number, height: number): Uint8Array {
+  const layer = decodePng(png);
+  if (layer.width !== width || layer.height !== height) {
+    throw new Error(
+      `Captured layer is ${layer.width}x${layer.height}, expected ${width}x${height}`,
+    );
+  }
+  return layer.data;
+}
+
+async function captureMaskedPng(
+  ctx: HdrCompositeContext,
+  showIds: string[],
+  hideIds: string[],
+  hdrPerf?: HdrPerfCollector,
+): Promise<Buffer> {
+  const { domSession, width, height, log } = ctx;
+  const { page } = domSession;
+  const removeMask = () =>
+    timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () => removeDomLayerMask(page, hideIds));
+  let png: Buffer;
+  try {
+    await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>
+      applyDomLayerMask(page, showIds, hideIds),
+    );
+    png = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
+      captureAlphaPng(page, width, height, domSession.options?.onScreenshotRetry),
+    );
+  } catch (cause) {
+    // A closed page can reject both calls. Keep the original capture failure.
+    await removeMask().catch((error) => {
+      log.warn("Could not remove the layer mask after capture failed", {
+        error: normalizeErrorMessage(error),
+      });
+    });
+    throw cause;
+  }
+  await removeMask();
+  return png;
+}
+
 /** What Chrome shows of an HDR video with a clip-path or mask: its stand-in image alone, read as an alpha plane. */
 async function captureHdrCoverage(
-  at: {
-    session: CaptureSession;
-    beforeCaptureHook: BeforeCaptureHook | null;
-    hdrPerf: HdrPerfCollector | undefined;
-    width: number;
-    height: number;
-  },
+  ctx: HdrCompositeContext,
   time: number,
   id: string,
   allElementIds: readonly string[],
 ): Promise<AlphaPlane> {
-  const { session, beforeCaptureHook, hdrPerf, width, height } = at;
-  const { page } = session;
+  const { domSession, beforeCaptureHook, hdrPerf, width, height } = ctx;
+  const { page } = domSession;
   const hideIds = allElementIds.filter((other) => other !== id);
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, "domLayerSeekMs", "domLayerInjectMs");
-  await applyDomLayerMask(page, [id], hideIds);
-  const png = await captureAlphaPng(page, width, height, session.options?.onScreenshotRetry);
-  await removeDomLayerMask(page, hideIds);
-  const { data } = decodePng(png);
+  const png = await captureMaskedPng(ctx, [id], hideIds);
+  const data = decodeLayerPng(png, width, height);
   const coverage: AlphaPlane = new Uint16Array(width * height);
   for (let i = 0; i < coverage.length; i++) coverage[i] = (data[i * 4 + 3] ?? 0) * 257;
   return coverage;
@@ -827,12 +859,7 @@ export async function compositeHdrFrame(
         );
       } else {
         const canvasMask = layer.element.clipOrMask
-          ? await captureHdrCoverage(
-              { session: domSession, beforeCaptureHook, hdrPerf, width, height },
-              time,
-              layer.element.id,
-              allElementIds,
-            )
+          ? await captureHdrCoverage(ctx, time, layer.element.id, allElementIds)
           : undefined;
         await blitHdrVideoLayer(
           canvas,
@@ -931,7 +958,7 @@ export async function compositeHdrFrame(
       const hideIds = allElementIds.filter((id) => !layerIds.has(id));
       if (hdrPerf) hdrPerf.domLayerCaptures += 1;
 
-      // 1. Seek GSAP to restore all animated properties from clean state
+      // Seek GSAP to restore all animated properties from clean state.
       await seekAndInject(
         domSession.page,
         time,
@@ -941,50 +968,31 @@ export async function compositeHdrFrame(
         "domLayerInjectMs",
       );
 
-      // 3. Install the mask (mass-hide stylesheet + inline-hide non-layer ids)
-      await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>
-        applyDomLayerMask(domSession.page, showIds, hideIds),
+      const domPng = await captureMaskedPng(ctx, showIds, hideIds, hdrPerf);
+      const domRgba = timeHdrPhase(hdrPerf, "domPngDecodeMs", () =>
+        decodeLayerPng(domPng, width, height),
       );
-
-      // 4. Screenshot
-      const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
-        captureAlphaPng(domSession.page, width, height, domSession.options?.onScreenshotRetry),
+      const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
+      const alphaPixels = shouldLog ? countNonZeroAlpha(domRgba) : 0;
+      timeHdrPhase(hdrPerf, "domBlitMs", () =>
+        blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha),
       );
-
-      // 5. Tear down the mask
-      await timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () =>
-        removeDomLayerMask(domSession.page, hideIds),
-      );
-
-      try {
-        const { data: domRgba } = timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodePng(domPng));
-        const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
-        const alphaPixels = shouldLog ? countNonZeroAlpha(domRgba) : 0;
-        timeHdrPhase(hdrPerf, "domBlitMs", () =>
-          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha),
-        );
-        if (shouldLog && debugDumpDir) {
-          const after = countNonZeroRgb48(canvas);
-          const dumpName = `frame_${String(debugFrameIndex).padStart(4, "0")}_layer_${String(layerIdx).padStart(2, "0")}_dom.png`;
-          const dumpPath = join(debugDumpDir, dumpName);
-          writeFileExclusiveSync(dumpPath, domPng);
-          log.info("[diag] dom layer blit", {
-            frame: debugFrameIndex,
-            layerIdx,
-            layerIds: layer.elementIds,
-            showIds,
-            hideCount: hideIds.length,
-            pngBytes: domPng.length,
-            alphaPixels,
-            pixelsAdded: after - before,
-            totalNonZero: after,
-            dumpPath,
-          });
-        }
-      } catch (err) {
-        log.warn("DOM layer decode/blit failed; skipping overlay", {
+      if (shouldLog && debugDumpDir) {
+        const after = countNonZeroRgb48(canvas);
+        const dumpName = `frame_${String(debugFrameIndex).padStart(4, "0")}_layer_${String(layerIdx).padStart(2, "0")}_dom.png`;
+        const dumpPath = join(debugDumpDir, dumpName);
+        writeFileExclusiveSync(dumpPath, domPng);
+        log.info("[diag] dom layer blit", {
+          frame: debugFrameIndex,
+          layerIdx,
           layerIds: layer.elementIds,
-          error: err instanceof Error ? err.message : String(err),
+          showIds,
+          hideCount: hideIds.length,
+          pngBytes: domPng.length,
+          alphaPixels,
+          pixelsAdded: after - before,
+          totalNonZero: after,
+          dumpPath,
         });
       }
     }

@@ -83,7 +83,6 @@ export interface HybridLoopInput {
   createRenderVideoFrameInjector: () => Parameters<typeof createCaptureSession>[3];
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
-  compositeTransfer: "srgb" | "pq" | "hlg";
   workerCount: number;
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
@@ -110,7 +109,6 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     createRenderVideoFrameInjector,
     transitionRanges,
     sceneElements,
-    compositeTransfer,
     workerCount,
     debugDumpEnabled,
     debugDumpDir,
@@ -279,11 +277,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
               nativeHdrIds,
               sceneElements,
               hdrCompositeCtx,
-              width,
-              height,
-              compositeTransfer,
               hdrPerf,
-              log,
             }).catch(pageFailure);
             const progress =
               activeTransition.endFrame === activeTransition.startFrame

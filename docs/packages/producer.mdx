@@ -107,6 +107,10 @@ const job = createRenderJob({
 });
 ```
 
+If the layered renderer cannot capture or draw a visible scene during a
+transition, the export stops and reports the frame number and scene ID.
+An intentionally hidden scene can still fade to or from a blank frame.
+
 See [HDR rendering](/guides/hdr) for the source and delivery constraints.
 
 ### HLS
