@@ -69,11 +69,13 @@ function firstAccepted(source: string, candidates: Finder, accept: (i: number) =
   });
 }
 
-function urlFinders(source: string) {
+function urlFinders(source: string, escaped?: (index: number) => boolean) {
+  const stop = finder(source, escaped ? /[()"']/g : /[)"']/g);
   return {
     ws: finder(source, /\S/g),
-    stop: finder(source, /[)"']/g),
+    stop: escaped ? firstAccepted(source, stop, (i) => !escaped(i)) : stop,
     close: finder(source, /\S/g),
+    escaped,
   };
 }
 type UrlFinders = ReturnType<typeof urlFinders>;
@@ -108,7 +110,7 @@ function trimmedUrlArgument(source: string, start: number, f: UrlFinders): UrlAr
   const e = f.stop(w);
   if (source[w] === ")" || source[e] !== ")") return null;
   let j = e;
-  while (isWs(source[j - 1])) j--;
+  while (isWs(source[j - 1]) && !f.escaped?.(j - 1)) j--;
   return { end: e + 1, quote: "", url: source.slice(w, j) };
 }
 
@@ -144,7 +146,11 @@ function cssStringEnd(source: string, start: number): number {
 /** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
 export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
   const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
-  const f = urlFinders(source);
+  const f = urlFinders(source, (index) => {
+    let start = index;
+    while (source[start - 1] === "\\") start--;
+    return (index - start) % 2 === 1;
+  });
   for (let open = token.exec(source); open; open = token.exec(source)) {
     if (open[0][0] === "\\") continue;
     if (open[0] === "/*") {

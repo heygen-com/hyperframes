@@ -247,11 +247,7 @@ export interface InlineSubCompositionsOptions {
     { authoredCompositionId: string | null; runtimeCompositionId: string | null }
   >;
 
-  /**
-   * When true, rewrite `url(...)` references in inline `style` attributes
-   * on sub-composition elements. The bundler enables this; the producer
-   * can skip it.
-   */
+  /** Rewrite inline style URLs on the mounted scene and its descendants. */
   rewriteInlineStyles?: boolean;
 
   /**
@@ -754,7 +750,7 @@ export function inlineSubCompositions(
 
     if (rewriteInlineStyles) {
       const styledEls = innerRoot
-        ? innerRoot.querySelectorAll("[style]")
+        ? [innerRoot, ...innerRoot.querySelectorAll("[style]")]
         : contentDoc.querySelectorAll("[style]");
       rewriteInlineStyleAssetUrls(
         styledEls,

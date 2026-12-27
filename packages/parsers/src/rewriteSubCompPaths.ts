@@ -168,17 +168,21 @@ export function rewriteCssAssetUrls(
 ): string {
   if (!cssText) return cssText;
   return replaceMatches(cssText, styleAssetUrlMatches(cssText), (full, quote, rawUrl) => {
-    const urlValue = quote ? decodeCssEscapes(rawUrl) : rawUrl;
+    const urlValue = decodeCssEscapes(rawUrl);
     const rewritten = rewriteAssetPath(compSrcPath, urlValue, assetExists);
     if (rewritten === urlValue) return full;
     const path =
       rawUrl === urlValue
         ? rewritten
         : rewritten.replace(
-            /[\p{Cc}"'\\<>]/gu,
+            quote ? /[\p{Cc}"'\\<>]/gu : /[\s\p{Cc}"'()\\<>]/gu,
             (char) => `\\${char.codePointAt(0)!.toString(16).padStart(6, "0")}`,
           );
-    charge?.(path.length - rawUrl.length);
-    return `url(${quote}${path}${quote})`;
+    const result = `url(${quote}${path}${quote})`;
+    if (charge) {
+      const encoder = new TextEncoder();
+      charge(encoder.encode(result).byteLength - encoder.encode(full).byteLength);
+    }
+    return result;
   });
 }
