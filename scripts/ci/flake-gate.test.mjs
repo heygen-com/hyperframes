@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   addsRetry,
   burnerCount,
+  collectedInPackage,
   command,
   RERUN_BUDGET_MS,
   rerun,
@@ -48,6 +49,29 @@ test("picks the runner from the import and bounds runs by file count", () => {
   assert.equal(runsFor(3), 10);
   assert.equal(runsFor(20), 3);
   assert.equal(runsFor(100), 2);
+});
+
+test("failed Vitest discovery rejects empty and partial listings", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "flake-gate-list-"));
+  const savedPath = process.env.PATH;
+  t.after(() => {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.PATH = dir;
+  const list = (script) => {
+    writeFileSync(join(dir, "bun"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    return collectedInPackage(dir, ["src/a.test.ts", "src/b.test.ts"]);
+  };
+
+  assert.deepEqual(list("exit 0"), new Set());
+  assert.deepEqual(list("echo src/a.test.ts"), new Set(["src/a.test.ts"]));
+  const failure = "echo 'invalid Vitest config' >&2\nexit 17";
+  assert.throws(() => list(failure), /invalid Vitest config/);
+  assert.throws(() => list(`echo src/a.test.ts\n${failure}`), /invalid Vitest config/);
+  rmSync(join(dir, "bun"));
+  assert.throws(() => collectedInPackage(dir, ["src/a.test.ts"]), /ENOENT/);
 });
 
 test("scopes workspace needs by changed packages with conservative fallback for unknown packages", () => {
