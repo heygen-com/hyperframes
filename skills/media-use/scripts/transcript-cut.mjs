@@ -403,7 +403,7 @@ function hasOggEnd(filePath) {
 }
 
 function readHeader(filePath) {
-  const { format, packets } = JSON.parse(
+  const { format, packets, streams } = JSON.parse(
     execFileSync(
       "ffprobe",
       [
@@ -415,7 +415,7 @@ function readHeader(filePath) {
         "-read_intervals",
         "%+#1",
         "-show_entries",
-        "format=format_name,start_time,duration:packet=pts_time:packet_side_data=skip_samples",
+        "format=format_name,start_time,duration:stream=index,sample_rate:packet=stream_index,pts_time:packet_side_data=skip_samples",
         "-of",
         "json",
         "--",
@@ -424,11 +424,14 @@ function readHeader(filePath) {
       { encoding: "utf8" },
     ),
   );
-  // Some demuxers subtract encoder delay from decoded timestamps but keep it in the header.
+  // The header can include skipped samples from a different track than the one
+  // ffmpeg plays. Convert them with that packet's own clock, rounded to milliseconds.
   const first = packets?.[0];
-  const skipped = first?.side_data_list?.some((item) => item.skip_samples > 0);
+  const skipped = first?.side_data_list?.find((item) => item.skip_samples > 0)?.skip_samples;
+  const rate = Number(streams?.find((stream) => stream.index === first?.stream_index)?.sample_rate);
+  const delay = skipped && rate > 0 ? Math.round((skipped * 1000) / rate) / 1000 : 0;
   return {
-    audioPreroll: skipped && first.pts_time < 0 ? -Number(first.pts_time) : 0,
+    audioPreroll: first?.pts_time < 0 ? Math.min(-Number(first.pts_time), delay) : 0,
     header: Number(format.duration) || 0,
     format: format.format_name,
     start: Number(format.start_time) || 0,

@@ -19,6 +19,25 @@ const formats = [
   ["M4A with metadata at end", "m4a", "aac"],
   ["FLAC", "flac", "flac"],
   ["Matroska", "mkv", "aac", [], "libx264"],
+  [
+    "Matroska with default Opus after AAC",
+    "mkv",
+    "aac",
+    [
+      "-map",
+      "0:a",
+      "-map",
+      "0:a",
+      "-c:a:1",
+      "libopus",
+      "-disposition:a:0",
+      "0",
+      "-disposition:a:1",
+      "default",
+      "-ac:a:1",
+      "2",
+    ],
+  ],
   ["WebM with Opus", "webm", "libopus", [], "libvpx"],
   ["ADTS", "aac", "aac", ["-af", "volume=0:enable='lt(t,1.25)'"], null, "ADTS AAC"],
   ["Ogg Vorbis", "ogg", "libvorbis"],
@@ -27,7 +46,11 @@ const formats = [
 ];
 
 for (const [name, ext, audio, options = [], video, warning] of formats) {
-  const skip = !probe || !encoders?.includes(audio) || (video && !encoders.includes(video));
+  const skip =
+    !probe ||
+    !encoders?.includes(audio) ||
+    (video && !encoders.includes(video)) ||
+    (options.includes("libopus") && !encoders?.includes("libopus"));
   test(`transcript-cut checks complete and partial ${name} recordings`, { skip: !!skip }, (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "cut-format-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -73,16 +96,39 @@ for (const [name, ext, audio, options = [], video, warning] of formats) {
     const plan = cut("--cut-silence", "5", "--plan");
     const exportCut = cut("--cut-silence", "5");
     const bytes = readFileSync(join(cwd, file));
-    if (name === "M4A fast start") {
-      // Damage a packet inside the keep, leaving the end timestamp intact.
-      const { packets } = JSON.parse(
+    const packets = () =>
+      JSON.parse(
         execFileSync(
           "ffprobe",
-          ["-v", "error", "-show_entries", "packet=pos,size", "-of", "json", "--", file],
+          [
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "packet=pos,size",
+            "-of",
+            "json",
+            "--",
+            file,
+          ],
           { cwd },
         ),
-      );
-      const packet = packets[Math.floor(packets.length / 2)];
+      ).packets;
+    if (name === "Matroska" || ext === "webm") {
+      // Keep the picture intact but cut off the final audio packet.
+      const last = packets().at(-1);
+      writeFileSync(join(cwd, file), bytes.subarray(0, Number(last.pos)));
+      for (const mode of [["--plan"], []]) {
+        const missing = cut("--keep", "0-2", ...mode);
+        assert.equal(missing.status, 1, missing.stdout);
+        assert.match(JSON.parse(missing.stdout).error, /ends at|decode recording/);
+      }
+    }
+    if (name === "M4A fast start") {
+      // Damage a packet inside the keep, leaving the end timestamp intact.
+      const audio = packets();
+      const packet = audio[Math.floor(audio.length / 2)];
       const start = Number(packet.pos);
       const broken = Buffer.from(bytes);
       broken.fill(255, start, start + Number(packet.size));
