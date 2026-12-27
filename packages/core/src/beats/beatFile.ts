@@ -99,7 +99,7 @@ export function parseBeats(content: string): { times: number[]; strengths: numbe
   }
 }
 
-const MUSIC_ID_RE = /\b(music|bgm|soundtrack|background[-_]?music)\b/i;
+const MUSIC_ID_RE = /(?<![a-z0-9])(music|bgm|soundtrack|background[-_]?music)(?![a-z0-9])/i;
 
 function attr(tag: HtmlOpeningTagSpan, name: string): string | null {
   const attribute = tag.attributes.find((value) => value.name === name);
