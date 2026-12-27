@@ -1604,6 +1604,7 @@ did, in one command and one browser session.
 
 ```bash
 npx hyperframes check [dir]
+npx hyperframes check index.9x16.html --snapshots  # Check another page in the same project
 npx hyperframes check [dir] --json         # {ok, browserSkipped, scope, lint, runtime, layout, motion, contrast, craft, audio, hdr, snapshots}
 npx hyperframes check [dir] --snapshots
 npx hyperframes check [dir] --at 1.5,4,7.25
@@ -1891,12 +1892,15 @@ edge, on any aspect ratio. Mark text that may sit outside them with
 
 Layout sampling cannot catch a render-≠-preview bug: an entrance the seek lands
 past, a broken stagger order, an element that drifts off-frame mid-tween, a shot
-that freezes. Motion assertions can. Drop a `*.motion.json` sidecar next to the
-entry composition (`index.html`) and `check` evaluates it automatically — no flag,
-no changes to your HTML. A sidecar next to a sub-composition is not evaluated
-yet: `check` reports it as an ignored warning, so move those assertions into
-`index.motion.json` with root-timeline selectors and times. Without a sidecar,
-nothing changes.
+that freezes. Motion assertions can. When you check an HTML file, only
+the matching `*.motion.json` file beside it runs. For example, `check index.9x16.html`
+uses `index.9x16.motion.json` and `check compositions/scene.html` uses
+`compositions/scene.motion.json`. If the matching file is missing, no motion
+assertions run. If the project root contains other motion files, `check` warns
+about each one it skipped and names the file the selected page expects.
+
+Checking a folder still looks for a motion file at the project root. To run a
+nested scene’s assertions, check that scene directly.
 
 ```json
 {
