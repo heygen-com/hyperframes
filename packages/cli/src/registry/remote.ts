@@ -136,20 +136,34 @@ function writeCache<T>(file: CacheFile | undefined, source: string, data: T): vo
 
 // ── Fetchers ────────────────────────────────────────────────────────────────
 
+/** A missing or malformed entry can be left out of a tag search. */
+export class InvalidRegistryEntry extends Error {}
+
 async function fetchJson<T>(
   url: string,
   validate: (value: unknown) => value is T,
-  publicOnly = false,
+  options?: ManifestOptions,
 ): Promise<T> {
-  const res = await fetchRegistryHttps(url, AbortSignal.timeout(FETCH_TIMEOUT_MS), publicOnly);
+  const { res, bytes } = await fetchWithRetry(async (signal) => {
+    const res = await fetchRegistryHttps(url, signal, options?.publicOnly ?? false);
+    return { res, bytes: res.ok ? await readBoundedResponse(res, MAX_MANIFEST_BYTES) : null };
+  }, options?.requireFresh ?? false);
   if (!res.ok) {
-    throw new Error(`Registry fetch failed: ${url} — HTTP ${res.status}`);
+    const Failure = res.status === 404 ? InvalidRegistryEntry : Error;
+    throw new Failure(`Registry fetch failed: ${url} — HTTP ${res.status}`);
   }
-  const bytes = await readBoundedResponse(res, MAX_MANIFEST_BYTES);
-  if (!bytes) throw new Error("Registry manifest exceeds download limit");
-  const data: unknown = JSON.parse(bytes.toString("utf8"));
-  if (!validate(data)) throw new Error("Invalid registry manifest");
+  if (!bytes) throw new InvalidRegistryEntry("Registry manifest exceeds download limit");
+  const data = parseManifest(bytes);
+  if (!validate(data)) throw new InvalidRegistryEntry("Invalid registry manifest");
   return data;
+}
+
+function parseManifest(bytes: Buffer): unknown {
+  try {
+    return JSON.parse(bytes.toString("utf8"));
+  } catch (cause) {
+    throw new InvalidRegistryEntry("Invalid registry manifest", { cause });
+  }
 }
 
 export interface ManifestOptions {
@@ -185,7 +199,7 @@ export async function readRegistryManifest(
   if (!options?.skipCache && cached && isFresh(cached)) return cached.data;
 
   try {
-    const manifest = await fetchJson(url, validRegistryManifest, options?.publicOnly);
+    const manifest = await fetchJson(url, validRegistryManifest, options);
     writeCache(cachePath(baseUrl, "registry", true), baseUrl, manifest);
     return manifest;
   } catch (err) {
@@ -217,7 +231,7 @@ export async function fetchItemManifest(
   if (options?.cacheOnly) throw new Error("not fetched after an earlier registry timeout");
 
   try {
-    const item = await fetchJson(url, validate, options?.publicOnly);
+    const item = await fetchJson(url, validate, options);
     writeCache(cachePath(baseUrl, cacheKey, true), baseUrl, item);
     return item;
   } catch (err) {
@@ -239,26 +253,25 @@ function isRetryableTransport(err: unknown): boolean {
   if (/certificate|self-signed|self signed|unable to verify|altname|ssl|tls/.test(text)) {
     return false;
   }
-  return /fetch failed|econnreset|econnrefused|etimedout|eai_again|socket hang up|timeouterror|aborted|network/.test(
+  return /fetch failed|econnreset|und_err_socket|econnrefused|etimedout|eai_again|socket hang up|timeouterror|aborted|network/.test(
     text,
   );
 }
 
-/**
- * Item files are the one uncached path: manifests fall back to a stale copy,
- * but every install downloads its files fresh. That made a single blip fatal to
- * the whole command, which is a bad trade for two extra attempts costing under
- * a second when the network is healthy.
- */
-async function fetchWithRetry(url: string, publicOnly: boolean, attempts = 3): Promise<Response> {
+// All attempts share one deadline, including reads of the manifest body.
+async function fetchWithRetry<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  retry = true,
+): Promise<T> {
+  const attempts = retry ? 3 : 1;
   let lastErr: unknown;
   const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      return await fetchRegistryHttps(url, signal, publicOnly);
+      return await request(signal);
     } catch (err) {
       lastErr = err;
-      if (attempt === attempts || !isRetryableTransport(err)) break;
+      if (attempt === attempts || signal.aborted || !isRetryableTransport(err)) break;
       // Short, bounded backoff. Long enough to clear a blip, short enough that
       // a genuinely offline machine still fails promptly.
       await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
@@ -313,7 +326,7 @@ export async function fetchItemFile(
   const url = assetSourceUrl(item, file, baseUrl);
   let res: Response;
   try {
-    res = await fetchWithRetry(url, publicOnly);
+    res = await fetchWithRetry((signal) => fetchRegistryHttps(url, signal, publicOnly));
   } catch (err) {
     // undici throws a bare "fetch failed" and buries the real reason in
     // `cause`, sometimes a level deeper again. That is where the diagnosis

@@ -47,12 +47,13 @@ function registry(updated: boolean, unavailable?: string) {
     "blocks/map/registry-item.json": {
       ...meta,
       ...items[0],
+      tags: ["places"],
       files: [html("map.html", "compositions/map.html"), ...(updated ? [atlas] : [])],
     },
     "blocks/pin/registry-item.json": {
       ...meta,
       ...items[2],
-      tags: updated ? ["map"] : ["map", "location"],
+      tags: updated ? ["map", "places"] : ["map", "location", "places"],
       files: [html("pin.html", "compositions/pin.html")],
     },
     "blocks/pin/pin.html": "<div></div>",
@@ -135,11 +136,8 @@ it("does not select a removed tag from cache if the block becomes available agai
 
 it("does not report a partial tag install when a timeout stops the search", async () => {
   registry(false);
-  const serve = globalThis.fetch;
-  vi.stubGlobal("fetch", async (url: string) => {
-    if (String(url).endsWith("/blocks/map/registry-item.json"))
-      throw new DOMException("Timed out", "TimeoutError");
-    return serve(url);
+  interrupt("blocks/map/registry-item.json", () => {
+    throw new DOMException("Timed out", "TimeoutError");
   });
   const projectDir = mkdtempSync(join(root, "timeout-"));
   const run = runCommand(addCommand, {
@@ -148,3 +146,86 @@ it("does not report a partial tag install when a timeout stops the search", asyn
   await expect(run).rejects.toMatchObject({ result: { exitCode: 1 } });
   expect(existsSync(join(projectDir, "compositions"))).toBe(false);
 });
+
+function interrupt(path: string, fail: () => Response | undefined) {
+  const serve = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string) => {
+    if (String(url).endsWith("/" + path)) {
+      const failure = fail();
+      if (failure) return Promise.resolve(failure);
+    }
+    return serve(url);
+  });
+}
+
+it.each(["registry.json", "blocks/map/registry-item.json"])(
+  "retries a single reset while refreshing %s",
+  async (path) => {
+    await prime();
+    registry(true);
+    let requests = 0;
+    interrupt(path, () => {
+      if (++requests === 1) throw new Error("read ECONNRESET");
+      return undefined;
+    });
+    const project = await addMap();
+    expect(readFileSync(join(project, "compositions/atlas.js"), "utf8")).toBe("const atlas = {};");
+    expect(requests).toBe(2);
+  },
+);
+
+it.each(["reset", "503"])("does not install only part of a tag after a %s", async (reason) => {
+  await prime();
+  registry(true);
+  let requests = 0;
+  interrupt("blocks/map/registry-item.json", () => {
+    requests++;
+    if (reason === "reset") throw new Error("read ECONNRESET");
+    return new Response("", { status: 503 });
+  });
+  const dir = mkdtempSync(join(root, "places-"));
+  const run = runCommand(addCommand, {
+    rawArgs: ["places", "--dir", dir, "--no-clipboard", "--json"],
+  });
+  await expect(run).rejects.toMatchObject({ result: { exitCode: 1 } });
+  expect(requests).toBe(reason === "reset" ? 3 : 1);
+  expect(existsSync(join(dir, "compositions"))).toBe(false);
+});
+
+it("recovers the complete tag when a manifest body is interrupted once", async () => {
+  registry(true);
+  let requests = 0;
+  interrupt("blocks/map/registry-item.json", () => {
+    if (++requests > 1) return undefined;
+    const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("terminated", { cause }));
+        },
+      }),
+    );
+  });
+  const dir = mkdtempSync(join(root, "body-"));
+  await runCommand(addCommand, { rawArgs: ["places", "--dir", dir, "--no-clipboard", "--json"] });
+  expect(readdirSync(join(dir, "compositions")).sort()).toEqual([
+    "atlas.js",
+    "map.html",
+    "pin.html",
+  ]);
+});
+
+it.each([404, "invalid", "malformed"])(
+  "still installs available tag matches alongside a %s manifest",
+  async (failure) => {
+    registry(true);
+    interrupt("blocks/map/registry-item.json", () =>
+      failure === 404
+        ? new Response("", { status: 404 })
+        : new Response(failure === "invalid" ? "{}" : "{"),
+    );
+    const dir = mkdtempSync(join(root, "skip-"));
+    await runCommand(addCommand, { rawArgs: ["places", "--dir", dir, "--no-clipboard", "--json"] });
+    expect(readdirSync(join(dir, "compositions"))).toEqual(["pin.html"]);
+  },
+);

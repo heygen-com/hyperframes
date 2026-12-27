@@ -11,6 +11,7 @@ import {
   type RegistryManifestEntry,
 } from "@hyperframes/core";
 import {
+  InvalidRegistryEntry,
   fetchItemManifest,
   fetchRegistryManifest,
   readRegistryManifest,
@@ -44,7 +45,9 @@ export async function listRegistryItems(
   options: ResolveOptions = {},
 ): Promise<RegistryManifestEntry[]> {
   const baseUrl = options.baseUrl ?? DEFAULT_REGISTRY_URL;
-  const manifest = await fetchRegistryManifest(baseUrl, options);
+  const manifest = options.requireFresh
+    ? await readRegistryManifest(baseUrl, options)
+    : await fetchRegistryManifest(baseUrl, options);
   if (!manifest) return [];
   if (!filter?.type) return manifest.items;
   return manifest.items.filter((item) => item.type === filter.type);
@@ -74,11 +77,9 @@ export async function loadAllItems(
         cacheOnly: timedOut,
       });
     } catch (err) {
-      if (err instanceof Error && err.name === "TimeoutError") {
-        // A stopped tag search cannot supply a complete install list.
-        if (options.requireFresh) throw err;
-        timedOut = true;
-      }
+      // Browsing can show a partial list. Installs need a definitive answer for each item.
+      if (options.requireFresh && !(err instanceof InvalidRegistryEntry)) throw err;
+      if (err instanceof Error && err.name === "TimeoutError") timedOut = true;
       skipped.push(`"${e.name}"`);
       firstReason ||= String(err);
       return undefined;
@@ -241,8 +242,8 @@ export async function resolveItemWithDependencies(
 
 /**
  * Resolve all items matching a tag. Loads each item's full manifest to check
- * tags (the top-level registry.json only has name+type, not tags). Items that
- * fail to load are silently skipped.
+ * tags (the top-level registry.json only has name+type, not tags). A missing
+ * or malformed entry can be skipped, but an interrupted install must stop.
  */
 export async function resolveItemsByTag(
   tag: string,
