@@ -41,7 +41,7 @@ function findMissingLocalScripts(itemDir: string, manifest: RegistryManifest): s
       .filter((src) => src && !/^(?:[a-z]+:)?\/\//i.test(src));
 
     for (const src of localScripts) {
-      if (!manifestPaths.has(src.replace(/^\.\//, ""))) missing.push(src);
+      if (!manifestPaths.has(src)) missing.push(src);
     }
   }
 

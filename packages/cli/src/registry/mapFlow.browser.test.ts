@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,8 +34,9 @@ function newProject() {
   return destDir;
 }
 
-async function installMap(id: string, destDir = newProject()) {
+async function installMap(id: string, destDir = newProject(), htmlOnly = false) {
   const item: RegistryItem = JSON.parse(readFileSync(blockFile(id, "registry-item.json"), "utf8"));
+  if (htmlOnly) item.files = item.files.filter((file) => file.path === id + ".html");
   await installItem(item, { destDir });
   return join(destDir, "compositions", `${id}.html`);
 }
@@ -82,7 +83,7 @@ describe("installed maps offline", () => {
     ["spain-map", "region-path", 19, "region-label", 19],
     worldMap,
   ] as const)("%s draws the map on the first seek", async (id, outline, count, overlay, marks) => {
-    await expectMap(await installMap(id), id, outline, count, overlay, marks);
+    await expectMap(await installMap(id, newProject(), true), id, outline, count, overlay, marks);
   });
 
   async function expectMap(
@@ -131,31 +132,58 @@ describe("installed maps offline", () => {
     }
   }
 
-  it("adds a second map without duplicating libraries or breaking the first", async () => {
+  it("installs only the pages and shares the libraries when two maps are mounted", async () => {
     const project = newProject();
-    const first = await installMap("us-map", project);
-    const second = await installMap("world-map", project);
-    const lib = join(project, "compositions", "lib");
-    const expected: string[] = [];
+    await installMap("us-map", project);
+    await installMap("world-map", project);
+    expect(readdirSync(join(project, "compositions")).sort()).toEqual([
+      "us-map.html",
+      "world-map.html",
+    ]);
+    writeFileSync(
+      join(project, "index.html"),
+      `<html><body><div data-composition-id="main" data-duration="14" data-width="1920" data-height="1080">
+        ${["us-map", "world-map"].map((id) => `<div data-composition-id="${id}" data-composition-src="compositions/${id}.html" data-start="0" data-duration="${id === "us-map" ? 12 : 14}" data-width="1920" data-height="1080"></div>`).join("")}
+      </div></body></html>`,
+    );
+    const html = await bundleToSingleHtml(project, { sceneParts: true, staticGuard: false });
     for (const name of ["d3", "topojson-client"]) {
       const source = dirname(dirname(require.resolve(name)));
-      const { version } = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
-      const script = `${name}-${version}.iife.js`;
-      const notice = `${name}-${version}.LICENSE.txt`;
-      expected.push(script, notice);
-      expect(
-        readFileSync(join(lib, script)).equals(
-          readFileSync(join(source, "dist", `${name}.min.js`)),
-        ),
-        script,
-      ).toBe(true);
-      expect(readFileSync(join(lib, notice), "utf8")).toContain(
-        readFileSync(join(source, "LICENSE"), "utf8").trim(),
-      );
+      const js = readFileSync(join(source, "dist", `${name}.min.js`), "utf8");
+      const minified = js.slice(js.indexOf("\n") + 1).trim();
+      expect(html.split(minified).length, name).toBe(2);
+      expect(html.includes(readFileSync(join(source, "LICENSE"), "utf8").trim()), name).toBe(true);
     }
-    expect(readdirSync(lib).sort()).toEqual(expected.sort());
-    await expectMap(first, ...usMap);
-    await expectMap(second, ...worldMap);
+    const bundle = join(project, "preview.html");
+    writeFileSync(bundle, html);
+    const page = await browser.newPage();
+    try {
+      const downloads = await openOffline(page, bundle);
+      await page.waitForFunction(() => Reflect.get(window, "__renderReady"));
+      const frames = await page.evaluate(() => {
+        const timelines = Reflect.get(window, "__timelines");
+        const visible = (selector: string) =>
+          Array.from(document.querySelectorAll(selector)).filter(
+            (el) =>
+              Number(getComputedStyle(el).opacity) > 0 && el.getBoundingClientRect().width > 0,
+          ).length;
+        const counts = () => [
+          visible('[data-composition-id="us-map"] .state-path'),
+          visible('[data-composition-id="world-map"] .country-path'),
+        ];
+        timelines["us-map"].seek(8);
+        const us = counts();
+        timelines["world-map"].seek(8);
+        return [us, counts()];
+      });
+      expect(frames).toEqual([
+        [50, 0],
+        [50, 177],
+      ]);
+      expect(downloads).toEqual([]);
+    } finally {
+      await page.close();
+    }
   });
 
   it("keeps an installed map swappable in Studio unless its library gains side effects", async () => {
@@ -173,22 +201,31 @@ describe("installed maps offline", () => {
       return parseHTML(html).document.querySelector('div[data-hf-scene="us-map"]');
     };
     expect((await scene())?.hasAttribute("data-hf-scene-no-swap")).toBe(false);
-    const d3 = join(project, "compositions", "lib", "d3-7.9.0.iife.js");
-    writeFileSync(d3, "\nwindow.addEventListener('resize', () => {});", { flag: "a" });
+    const file = join(project, "compositions", "us-map.html");
+    const text = readFileSync(file, "utf8");
+    writeFileSync(
+      file,
+      text.replace(
+        /(\/\/ https:\/\/d3js\.org [^\n]*\n)/,
+        "$1window.addEventListener('resize', () => {});\n",
+      ),
+    );
     expect((await scene())?.hasAttribute("data-hf-scene-no-swap")).toBe(true);
   });
 
-  it("leaves an older pair of libraries in place and uses the installed versions", async () => {
-    const project = newProject();
-    const lib = join(project, "compositions", "lib");
-    mkdirSync(lib, { recursive: true });
-    const older = ["d3-7.8.5.iife.js", "topojson-client-3.0.0.iife.js"];
-    for (const file of older) writeFileSync(join(lib, file), "throw Error('older version')");
-    await expectMap(await installMap("us-map", project), ...usMap);
-    for (const file of older) {
-      expect(readFileSync(join(lib, file), "utf8")).toBe("throw Error('older version')");
-    }
-  });
+  it.each(["us-map", "us-map-flow", "us-map-bubble", "spain-map", "world-map"])(
+    "%s carries the exact releases and their notices",
+    (id) => {
+      const page = readFileSync(blockFile(id, id + ".html"), "utf8");
+      for (const name of ["d3", "topojson-client"]) {
+        const source = dirname(dirname(require.resolve(name)));
+        const js = readFileSync(join(source, "dist", `${name}.min.js`), "utf8");
+        const notice = readFileSync(join(source, "LICENSE"), "utf8").trim();
+        expect(page.includes(js), name).toBe(true);
+        expect(page.includes(notice), name).toBe(true);
+      }
+    },
+  );
 
   it("keeps the 17 Spanish communities when both city rows are removed", async () => {
     const page = await browser.newPage();

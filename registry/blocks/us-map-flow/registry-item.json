@@ -16,26 +16,6 @@
       "path": "us-map-flow.html",
       "target": "compositions/us-map-flow.html",
       "type": "hyperframes:composition"
-    },
-    {
-      "path": "lib/d3-7.9.0.iife.js",
-      "target": "compositions/lib/d3-7.9.0.iife.js",
-      "type": "hyperframes:asset"
-    },
-    {
-      "path": "lib/d3-7.9.0.LICENSE.txt",
-      "target": "compositions/lib/d3-7.9.0.LICENSE.txt",
-      "type": "hyperframes:asset"
-    },
-    {
-      "path": "lib/topojson-client-3.1.0.iife.js",
-      "target": "compositions/lib/topojson-client-3.1.0.iife.js",
-      "type": "hyperframes:asset"
-    },
-    {
-      "path": "lib/topojson-client-3.1.0.LICENSE.txt",
-      "target": "compositions/lib/topojson-client-3.1.0.LICENSE.txt",
-      "type": "hyperframes:asset"
     }
   ],
   "preview": {
