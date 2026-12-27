@@ -178,7 +178,21 @@ export function forgetBeginFrameCapture(page: Page): void {
   lastFrameCache.delete(page);
 }
 
-export const PENDING_FRAME_RETRIES = 5;
+const PENDING_FRAME_RETRIES = 5;
+
+function isPendingFrame(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("Another frame is pending");
+}
+
+export function beginFrameRetryDelayMs(
+  error: unknown,
+  attempt: number,
+  otherDelayMs?: number,
+): number | undefined {
+  if (attempt >= PENDING_FRAME_RETRIES) return undefined;
+  return isPendingFrame(error) ? 50 * 2 ** attempt : otherDelayMs;
+}
 
 async function sendBeginFrame(
   client: import("puppeteer-core").CDPSession,
@@ -188,13 +202,12 @@ async function sendBeginFrame(
     try {
       return await client.send("HeadlessExperimental.beginFrame", params);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const isPending = msg.includes("Another frame is pending");
-      if (isPending && attempt < PENDING_FRAME_RETRIES) {
-        await new Promise((r) => setTimeout(r, 50 * 2 ** attempt));
+      const delayMs = beginFrameRetryDelayMs(err, attempt);
+      if (delayMs !== undefined) {
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
-      if (isPending) {
+      if (isPendingFrame(err)) {
         throw new Error(
           `[BeginFrame] Frame still pending after ${PENDING_FRAME_RETRIES} retries: CPU overloaded by parallel renders. ` +
             `Reduce concurrent renders or use --docker for isolation.`,

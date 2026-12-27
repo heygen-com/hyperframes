@@ -269,6 +269,35 @@ describe("driveWarmupTicks — locked", () => {
     expect(ticks).toBe(1);
   });
 
+  it.each([180, 1000, 1500])(
+    "finishes locked warmup after Chrome stays busy for %i ms",
+    async (busyMs) => {
+      const state = { running: false, ticks: 10 };
+      const waits: number[] = [];
+      let elapsed = 0;
+      await driveWarmupTicks(
+        {
+          intervalMs: 33,
+          lockWarmupTicks: true,
+          tick: async () => {
+            if (elapsed < busyMs) {
+              throw new Error(
+                "Protocol error (HeadlessExperimental.beginFrame): Another frame is pending",
+              );
+            }
+          },
+          sleep: async (ms) => {
+            waits.push(ms);
+            elapsed += ms;
+          },
+        },
+        state,
+      );
+      expect(state.ticks).toBe(LOCKED_WARMUP_TICKS);
+      expect(waits).toEqual(busyMs === 180 ? [50, 100, 200] : [50, 100, 200, 400, 800]);
+    },
+  );
+
   it("bounds repeated pending frames even when the page is ready", async () => {
     const state = { running: false, ticks: 0 };
     const pending = new Error("Another frame is pending");
@@ -287,6 +316,7 @@ describe("driveWarmupTicks — locked", () => {
         state,
       ),
     ).rejects.toBe(pending);
+    expect(attempts).toBe(6);
     expect(state.ticks).toBe(0);
   });
 

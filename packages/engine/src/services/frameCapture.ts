@@ -102,7 +102,7 @@ import {
 } from "./pageTextBounds.js";
 import {
   beginFrameCapture,
-  PENDING_FRAME_RETRIES,
+  beginFrameRetryDelayMs,
   forgetBeginFrameCapture,
   ensureRenderFrameSiblings,
   getCdpSession,
@@ -1033,21 +1033,21 @@ export async function driveWarmupTicks(
       // Unlocked mode is wall-clock-bounded.
       if (!state.running) return;
     }
-    let ticked = false;
+    let delayMs = options.intervalMs;
     try {
       await options.tick(state.ticks * options.intervalMs, options.intervalMs);
       state.ticks += 1;
       failures = 0;
-      ticked = true;
+      if (options.lockWarmupTicks && !state.running) continue;
     } catch (error) {
       if (options.lockWarmupTicks && !state.running) {
+        const retryMs = beginFrameRetryDelayMs(error, failures, options.intervalMs);
+        if (retryMs === undefined || classifyCaptureFailure(error).kind !== "unknown") throw error;
         failures++;
-        if (failures > PENDING_FRAME_RETRIES || classifyCaptureFailure(error).kind !== "unknown") {
-          throw error;
-        }
+        delayMs = retryMs;
       }
     }
-    if (!(options.lockWarmupTicks && !state.running && ticked)) await sleep(options.intervalMs);
+    await sleep(delayMs);
   }
 }
 
