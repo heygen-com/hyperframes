@@ -2032,7 +2032,7 @@ export const gsapRules: LintRule<LintContext>[] = [
 
     for (const script of scripts) {
       if (script.index === -1) continue;
-      const content = script.content;
+      const content = stripJsComments(script.content);
       if (!/gsap\.timeline/.test(content)) continue;
       const hasRegistration =
         WINDOW_TIMELINE_ASSIGN_PATTERN.test(content) ||
