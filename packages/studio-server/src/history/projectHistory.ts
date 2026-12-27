@@ -441,6 +441,8 @@ const ADOPTION_SAVE_MS = 2000;
 
 const sameWho = (a: HistoryWho, b: HistoryWho) => a.kind === b.kind && a.name === b.name;
 
+type SaveDuringStep = { path: string; replaced: string; unclaimed: boolean };
+
 /** Cuts a change at the overwritten `at`: [kept before it, claimed after]; `at` unknown or not kept claims all. */
 function splitAt(
   change: HistoryFileChange,
@@ -574,7 +576,13 @@ class Engine {
   outside: Group | null = null;
   /** A coalescing claim, open until another key, its idle timer, an operation, a window, or another write. */
   claimed: { group: Group; key: string; timer?: NodeJS.Timeout } | null = null;
-  step: { group: Group; key: string; saves: Map<string, string> } | null = null;
+  step: {
+    group: Group;
+    key: string;
+    saves: Map<string, SaveDuringStep>;
+    beside: Group[];
+    pages: Set<string>;
+  } | null = null;
   adopting = new Map<string, Adoption>();
   claimsAsked = new Map<string, number>();
   wentAhead = new Set<string>();
@@ -868,7 +876,7 @@ class Engine {
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
-      if (sentToken) this.step?.saves.set(`${path}\n${after}`, replaced);
+      this.noteSave(path, replaced, after, sentToken);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -1729,25 +1737,29 @@ class Engine {
   ): Promise<{ id: string } | null> {
     await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     this.markWentAhead(pending);
+    const ofStep = whole || this.isStep(coalesceKey);
+    this.noteStepPages(coalesceKey, overwrote);
     const taken = await this.takeClaimed(who, paths, overwrote);
+    this.settleSaves(ofStep, taken, overwrote);
+    if (ofStep && this.clipAlreadyTaken(taken, overwrote)) await this.endStep();
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
     if (!taken.length) return this.claimNothing(coalesceKey, paths);
-    this.noLongerSteps(taken);
-    const ofStep = whole || this.isStep(coalesceKey);
     const group = (await this.heldOn(coalesceKey, taken, ofStep)) ?? this.newGroup(who, label);
     for (const change of taken) addChange(group, change.path, change.before, change.after);
     this.markWentAhead(pending, group);
     this.addTargets(group, targets);
-    if (coalesceKey && ofStep) return this.holdStep(group, coalesceKey);
-    return this.holdOrCommit(group, coalesceKey, idleMs);
+    return this.holdOrCommit(group, coalesceKey, idleMs, ofStep);
   }
 
   async holdOrCommit(
     group: Group,
     coalesceKey: string | undefined,
     idleMs: number | undefined,
+    ofStep: boolean,
   ): Promise<{ id: string } | null> {
-    if (coalesceKey) return this.holdClaim(group, coalesceKey, idleMs);
+    if (coalesceKey && ofStep) return this.holdStep(group, coalesceKey);
+    if (coalesceKey || this.nextClaimMayTellWhose([...group.changes.values()]))
+      return this.holdClaim(group, coalesceKey ?? randomUUID(), idleMs);
     const entry = await this.commit(group);
     return entry && { id: entry.id };
   }
@@ -1787,7 +1799,10 @@ class Engine {
   ): Promise<{ id: string } | null> {
     const { claimed } = this;
     const own = claimed?.key === coalesceKey;
-    if (!claimed || (own && paths.length)) return null;
+    const waits =
+      paths.some((path) => claimed?.group.changes.has(this.logPath(path))) &&
+      this.nextClaimMayTellWhose([...claimed!.group.changes.values()]);
+    if (!claimed || waits || (own && paths.length)) return null;
     await this.commitClaim();
     return own && claimed.group.changes.size ? { id: claimed.group.id } : null;
   }
@@ -1799,9 +1814,10 @@ class Engine {
   ): Promise<Group | null> {
     const held = this.heldFor(coalesceKey, taken);
     if (ofStep && this.step?.group !== held) await this.endStep();
-    if (ofStep || !held) await this.commitClaim();
+    if (ofStep) await this.commitClaimUnlessBeside(taken);
+    else if (!held) await this.commitClaim();
     await this.commitPendingUnasked(taken);
-    await this.endStepBefore(taken, held);
+    await this.endStepForClaim(taken, held, ofStep);
     // What was just filed may have ended the step: one already in the log never goes on.
     return ofStep && this.step?.group !== held ? null : held;
   }
@@ -1971,8 +1987,8 @@ class Engine {
   }
 
   holdStep(group: Group, key: string): { id: string } {
-    const saves = this.isStep(key) ? this.step!.saves : new Map<string, string>();
-    this.step = { group, key, saves };
+    if (!this.isStep(key))
+      this.step = { group, key, saves: new Map(), beside: [], pages: new Set() };
     return { id: group.id };
   }
 
@@ -1981,44 +1997,189 @@ class Engine {
     this.claimed = null;
     if (!held) return;
     clearTimeout(held.timer);
-    await this.commit(held.group);
+    await this.fileOrWait(held.group);
+  }
+
+  // Later writes to a waiting page must follow the edit, even when another program made them.
+  async fileOrWait(group: Group): Promise<void> {
+    if (this.step && this.nextClaimMayTellWhose([...group.changes.values()], group.who.kind)) {
+      this.step.beside.push(group);
+      return;
+    }
+    await this.commit(group);
+  }
+
+  /** An edit that waits for the next claim goes on waiting while other files are filed. */
+  async commitClaimUnlessBeside(changes: readonly HistoryFileChange[]): Promise<void> {
+    const held = [...(this.claimed?.group.changes.values() ?? [])];
+    const touched = held.some(({ path }) => changes.some((change) => change.path === path));
+    if (touched || !this.nextClaimMayTellWhose(held)) await this.commitClaim();
   }
 
   isStep(key: string | undefined): boolean {
     return key !== undefined && this.step?.key === key;
   }
 
-  noLongerSteps(claimed: readonly HistoryFileChange[]): void {
-    for (const { path, before, after } of claimed) {
-      const save = `${path}\n${after}`;
-      if (this.step?.saves.get(save) === before) this.step!.saves.delete(save);
+  noteStepPages(key: string | undefined, overwrote: Readonly<Record<string, string>>): void {
+    if (!this.step || !this.isStep(key)) return;
+    for (const path of Object.keys(overwrote)) this.step.pages.add(this.logPath(path));
+  }
+
+  /** A claim names the version its save replaced: another edit's claims that save alone, whatever else it takes. */
+  settleSaves(
+    ofStep: boolean,
+    taken: readonly HistoryFileChange[],
+    overwrote: Readonly<Record<string, string>>,
+  ): void {
+    const named = ofStep || this.windows.length ? new Map() : this.versionsNamed(overwrote);
+    for (const { path, before, after } of taken) {
+      const save = this.step?.saves.get(`${path}\n${after}`);
+      if (save?.replaced === before && !named.has(path)) save.unclaimed = false;
     }
+    for (const [path, version] of named) this.settleSaveOver(path, version);
+  }
+
+  noteSave(path: string, replaced: string, after: string, sentToken: boolean): void {
+    const key = `${path}\n${after}`;
+    const unclaimed = sentToken || this.step?.saves.get(key)?.unclaimed === true;
+    this.step?.saves.set(key, { path, replaced, unclaimed });
+  }
+
+  versionsNamed(overwrote: Readonly<Record<string, string>>): Map<string, string | undefined> {
+    const named = Object.entries(overwrote);
+    return new Map(named.map(([path, version]) => [this.logPath(path), hashOfVersion(version)]));
+  }
+
+  settleSaveOver(path: string, version: string | undefined): void {
+    const [save, another] = this.savesOf(path).filter(({ replaced }) => replaced === version);
+    if (save && !another) save.unclaimed = false;
+  }
+
+  savesOf(path: string): SaveDuringStep[] {
+    return [...(this.step?.saves.values() ?? [])].filter((save) => save.path === path);
+  }
+
+  nextClaimMayTellWhose(
+    changes: readonly HistoryFileChange[],
+    writer: HistoryWho["kind"] = "person",
+  ): boolean {
+    if (this.windows.length) return false;
+    return (
+      changes.some(
+        (change) =>
+          this.hasWaitingEdit(change.path) || (writer === "person" && this.mayHoldSteps(change)),
+      ) && !changes.some((change) => this.step!.group.changes.has(change.path))
+    );
   }
 
   /** A save sent with a write token and not claimed yet: it may be the open step's. */
   mayBeSteps({ path, after }: HistoryFileChange): boolean {
-    return after !== null && this.step?.saves.has(`${path}\n${after}`) === true;
+    return this.step?.saves.get(`${path}\n${after}`)?.unclaimed === true;
+  }
+
+  /** The same for every save an edit took in: a clip's may sit under another's. An open turn waits for no claim. */
+  mayHoldSteps(change: HistoryFileChange): boolean {
+    if (this.windows.length) return this.mayBeSteps(change);
+    const { path, before, after } = change;
+    const walked = new Set<string>();
+    for (let at = after; at !== null && at !== before; ) {
+      const save = this.step?.saves.get(`${path}\n${at}`);
+      if (!save || walked.has(at)) return this.savesOf(path).some(({ unclaimed }) => unclaimed);
+      if (save.unclaimed) return true;
+      walked.add(at);
+      at = save.replaced;
+    }
+    return false;
+  }
+
+  hasWaitingEdit(path: string): boolean {
+    return !!this.step?.beside.some((edit) => edit.changes.has(path));
+  }
+
+  waitingOn(path: string): boolean {
+    const edit = this.claimed?.group;
+    return (
+      this.hasWaitingEdit(path) ||
+      !!(edit?.changes.has(path) && this.nextClaimMayTellWhose([...edit.changes.values()]))
+    );
+  }
+
+  /** A text claim can already include the clip. A later write above it cannot join the copy below it. */
+  clipAlreadyTaken(
+    changes: readonly HistoryFileChange[],
+    overwrote: Readonly<Record<string, string>>,
+  ): boolean {
+    if (!this.step) return false;
+    const named = this.versionsNamed(overwrote);
+    return changes.some(({ path, before }) => named.get(path) !== before && this.waitingOn(path));
+  }
+
+  /** A page saved over an edit proves it went first. Without a page claim the edit may contain the clip. */
+  afterDrop(edit: Group): boolean {
+    const step = this.step;
+    if (!step) return false;
+    return [...edit.changes.values()].some(
+      ({ path }) => !step.group.changes.has(path) && (!step.pages.size || step.pages.has(path)),
+    );
+  }
+
+  lastEditAfterDrop(): Group | undefined {
+    if (!this.step) return;
+    const edit = this.claimed?.group;
+    if (edit && this.nextClaimMayTellWhose([...edit.changes.values()]) && this.afterDrop(edit))
+      return edit;
+    return [...this.step.beside].reverse().find((group) => this.afterDrop(group));
   }
 
   /** The one end of the open step. What others changed meanwhile goes before it, so its undo never takes theirs. */
-  async endStep(): Promise<void> {
+  async endStep(filedNext: readonly HistoryFileChange[] = []): Promise<void> {
     const { step } = this;
     if (!step) return;
-    await this.commitOutsideBefore();
+    if (this.claimed && this.nextClaimMayTellWhose([...this.claimed.group.changes.values()]))
+      await this.commitClaim();
+    await this.commitOutsideBefore(filedNext);
+    const after = new Set(step.beside.filter((edit) => this.afterDrop(edit)));
     this.step = null;
+    for (const edit of step.beside) if (!after.has(edit)) await this.commit(edit);
     await this.commit(step.group);
+    for (const edit of after) await this.commit(edit);
   }
 
   /** An entry that touches the open step's files, or may hold its unclaimed save, comes after it. */
-  async endStepBefore(changes: readonly HistoryFileChange[], own?: Group | null): Promise<void> {
+  async endStepBefore(
+    changes: readonly HistoryFileChange[],
+    own?: Group | null,
+    writer: HistoryWho["kind"] = "person",
+  ): Promise<void> {
     const follows = (change: HistoryFileChange) =>
-      this.step?.group.changes.has(change.path) || this.mayBeSteps(change);
-    if (this.step?.group !== own && changes.some(follows)) await this.endStep();
+      this.step?.group.changes.has(change.path) ||
+      this.hasWaitingEdit(change.path) ||
+      (writer === "person" ? this.mayHoldSteps(change) : this.mayBeSteps(change));
+    if (this.step?.group !== own && changes.some(follows)) await this.endStep(changes);
+  }
+
+  async endStepForClaim(
+    taken: readonly HistoryFileChange[],
+    held: Group | null,
+    ofStep: boolean,
+  ): Promise<void> {
+    if (ofStep || !this.nextClaimMayTellWhose(taken)) await this.endStepBefore(taken, held);
+  }
+
+  heldPath(path: string): boolean {
+    return !!(
+      this.step?.group.changes.has(path) ||
+      this.claimed?.group.changes.has(path) ||
+      this.hasWaitingEdit(path)
+    );
   }
 
   outsideAfterStep(): Group | null {
     const after = [...(this.outside?.changes.values() ?? [])].filter(
-      (change) => this.step?.group.changes.has(change.path) || this.mayBeSteps(change),
+      (change) =>
+        this.step?.group.changes.has(change.path) ||
+        this.waitingOn(change.path) ||
+        this.mayBeSteps(change),
     );
     return after.length
       ? { ...this.outside!, changes: new Map(after.map((change) => [change.path, change])) }
@@ -2026,13 +2187,16 @@ class Engine {
   }
 
   /** A change to a held file comes after what holds it, and a save not claimed yet waits for its claim. */
-  async commitOutsideBefore(): Promise<void> {
+  async commitOutsideBefore(filedNext: readonly HistoryFileChange[] = []): Promise<void> {
     const { outside } = this;
-    const held = (path: string) =>
-      [this.step, this.claimed].some((open) => open?.group.changes.has(path));
+    const onTop = ({ path, before }: HistoryFileChange) =>
+      filedNext.some((next) => next.path === path && next.after === before);
     const others = [...(outside?.changes.values() ?? [])].filter(
       (change) =>
-        !held(change.path) && !this.claimsAsked.has(change.path) && !this.mayBeSteps(change),
+        !this.heldPath(change.path) &&
+        !onTop(change) &&
+        !this.claimsAsked.has(change.path) &&
+        !this.mayBeSteps(change),
     );
     if (!outside || !others.length) return;
     const before = { ...this.newGroup(OUTSIDE, OUTSIDE_LABEL), startedAt: outside.startedAt };
@@ -2077,7 +2241,7 @@ class Engine {
     clearTimeout(this.maxTimer);
     const group = this.outside;
     this.outside = null;
-    if (group) await this.commit(group);
+    if (group) await this.fileOrWait(group);
   }
 
   /** A change no version can bring back, for each file the step could not see: older apps refuse its undo too. */
@@ -2100,7 +2264,7 @@ class Engine {
     await this.forgetUntouched(group);
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
-    await this.endStepBefore([...group.changes.values()], group);
+    await this.endStepBefore([...group.changes.values()], group, group.who.kind);
     const pending = this.pendingEntry(group);
     const endedAt = Math.max(
       pending.endedAt,
@@ -2181,7 +2345,12 @@ class Engine {
 
   /** Hashes only pending changes point at yet, such as a claim's stored cut. */
   pendingHashes(): string[] {
-    const held = [this.outside, this.claimed?.group, this.step?.group];
+    const held = [
+      this.outside,
+      this.claimed?.group,
+      this.step?.group,
+      ...(this.step?.beside ?? []),
+    ];
     const changes = [...this.windows, ...held].flatMap((group) => [
       ...(group?.changes.values() ?? []),
     ]);
@@ -2593,6 +2762,7 @@ class Engine {
     const pending = [
       ...[...this.windows].reverse(),
       this.step ? this.outsideAfterStep() : this.outside,
+      this.lastEditAfterDrop(),
       this.step?.group,
       this.outside,
       this.claimed?.group,
@@ -2787,9 +2957,14 @@ class Engine {
       pin: (id, pinned) => {
         this.assertOpen();
         this.entry(id);
-        if (pinned) this.log.pins.add(id);
-        else this.log.pins.delete(id);
-        this.persistLog({ type: "pin", id, pinned });
+        const { pins } = this.log;
+        this.log.pins = new Set(pinned ? [...pins, id] : [...pins].filter((kept) => kept !== id));
+        try {
+          this.persistLog({ type: "pin", id, pinned });
+        } catch (error) {
+          this.log.pins = pins;
+          throw error;
+        }
       },
       onEntry: (listener) => {
         this.listeners.add(listener);

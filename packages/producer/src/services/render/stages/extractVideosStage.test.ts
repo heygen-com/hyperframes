@@ -459,6 +459,39 @@ describe("assertVideoExtractionSucceeded", () => {
     );
   });
 
+  it.each([0, 120])("keeps a %i second wait with its source past the group limit", (wait) => {
+    const failed = (id: number, wait?: number): VideoExtractionFailure => ({
+      videoId: String(id),
+      kind: "download_transient",
+      retryable: true,
+      error: "limited",
+      group: {
+        sourceFingerprint: `sha256:${String(id).padStart(64, "0")}`,
+        ...(wait !== undefined && { retryAfterSeconds: wait }),
+      },
+    });
+    const errors = [
+      ...Array.from({ length: 8 }, (_, i) => failed(i)),
+      failed(8, wait === 0 ? undefined : 20),
+      failed(8, wait),
+    ];
+    for (const order of [errors, [...errors].reverse()]) {
+      try {
+        assertVideoExtractionSucceeded(extractionResult(order));
+        expect.fail("expected a failed extraction");
+      } catch (error) {
+        if (!(error instanceof VideoExtractionStageError)) throw error;
+        const { groups, omittedGroupCount } = error.extractionFailure;
+        expect(omittedGroupCount).toBe(1);
+        expect(groups.map((group) => group.sourceFingerprint)).toEqual(
+          [0, 1, 2, 3, 4, 5, 6, 8].map((id) => failed(id).group?.sourceFingerprint),
+        );
+        expect(groups.at(-1)).toMatchObject({ retryAfterSeconds: wait, affectedElementCount: 2 });
+        expect(groups[0]).not.toHaveProperty("retryAfterSeconds");
+      }
+    }
+  });
+
   it("attaches bounded, deterministic v1 groups while keeping kind counts exhaustive", () => {
     const errors: VideoExtractionFailure[] = Array.from({ length: 9 }, (_, index) => ({
       videoId: `private-${index}`,

@@ -147,7 +147,7 @@ Import tokens **before** components. That's what lets an imported component's co
 hyperframes figma component 'https://www.figma.com/design/KEY/Title?node-id=10-20'
 ```
 
-The frame's node tree becomes editable HTML at exact Figma geometry, packaged under `compositions/components/<name>/`. Vector and boolean-op nodes that don't map to clean HTML auto-rasterize through the asset path.
+The frame's node tree becomes editable HTML at exact Figma geometry, packaged under `compositions/components/<name>/`. A name with letters that folder names can't hold, such as Korean or Japanese, gets the node ID added (`node-10-20`). Vector and boolean-op nodes that don't map to clean HTML auto-rasterize through the asset path.
 
 Colors bound to a Figma variable resolve against your imported tokens:
 

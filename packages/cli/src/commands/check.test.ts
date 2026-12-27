@@ -2402,6 +2402,43 @@ describe("check pipeline", () => {
     expect(lineOf("held on screen")).toContain("2.39:1 (need 3:1");
   });
 
+  // fails without the fix: a failed report ended on "Check failed" alone, so its last lines named no cause
+  it("ends a failed report by naming the sections and codes that failed it", async () => {
+    const said = async (report: CheckReport) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const command = createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: vi.fn(async () => report),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      });
+      await runViaCli(command, { rawArgs: [] });
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      log.mockRestore();
+      return lines.filter((line) => line.includes("Check ")).pop() ?? "";
+    };
+    const passed = reportWithFindings();
+    const failed = reportWithFindings({
+      ok: false,
+      layout: {
+        ...passed.layout,
+        findings: [layoutIssue("error"), layoutIssue("error", { time: 2 })],
+        errorCount: 2,
+      },
+      audio: {
+        ...emptySection([
+          checkFindingOf("audio_unreadable", "error", { x: 0, y: 0, width: 10, height: 10 }),
+        ]),
+        errorCount: 1,
+      },
+    });
+
+    expect(await said(failed)).toContain(
+      "Check failed: Layout 2 errors (clipped_text ×2); Audio 1 error (audio_unreadable)",
+    );
+    expect(await said(passed)).toMatch(/Check passed$/);
+  });
+
   describe("remembers the newest check for hyperframes feedback", () => {
     const run = (runPipeline: () => Promise<CheckReport>) =>
       runViaCli(
@@ -3955,6 +3992,54 @@ describe("check pipeline", () => {
 
       const { report } = await runScenario(fakeDriver({ getDuration: vi.fn(async () => 20) }));
       expect(report.craft).toMatchObject({ enabled: false, findings: [] });
+    });
+
+    it("keeps a text_below_floor finding spanning files when --components selects any of its elements", async () => {
+      const label = (scene: string, from: number): CraftFrame["parts"][number] => ({
+        key: from,
+        block: from,
+        selector: `#${scene}-l`,
+        blockSelector: `#${scene}-l`,
+        sourceFile: `compositions/${scene}.html`,
+        text: "Incheon · 1950.9",
+        blockText: "Incheon · 1950.9",
+        opacity: 1,
+        fontPx: 27,
+        rect: { left: 80, top: 960, width: 400, height: 32 },
+        captions: false,
+      });
+      const matchComponents = vi.fn(
+        async (_components: string[], findings: { selector: string }[]) =>
+          findings.map((finding) => finding.selector === "#V02-l"),
+      );
+      const driver = craftDriver({
+        matchComponents,
+        collectCraftFrame: vi.fn(async (time: number) => {
+          const frame = craftFrame(time);
+          const labels = [
+            time >= 1 && time < 4 ? label("V01", 1) : [],
+            time >= 5 && time < 8 ? label("V02", 5) : [],
+          ];
+          return { ...frame, parts: [...frame.parts, ...labels.flat()] };
+        }),
+      });
+      const { report } = await runScenario(driver, { components: ["#V02"] });
+      const small = report.craft.findings.filter((finding) => finding.code === "text_below_floor");
+
+      expect(small).toHaveLength(1);
+      expect(small[0]?.selector).toBe("#V01-l");
+      expect(small[0]?.elements?.map((entry) => entry.sourceFile)).toEqual([
+        "compositions/V01.html",
+        "compositions/V02.html",
+      ]);
+
+      matchComponents.mockImplementation(async (_components, findings) =>
+        findings.map(() => false),
+      );
+      const unmatched = await runScenario(driver, { components: ["#V03"] });
+      expect(unmatched.report.craft.findings.some((f) => f.code === "text_below_floor")).toBe(
+        false,
+      );
     });
 
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {

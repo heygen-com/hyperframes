@@ -949,7 +949,7 @@ function removeCallFromMagicString(ms: MagicString, call: TweenCallInfo, script:
   const N = call.node;
   const exprStmt = findEnclosingExpressionStatement(call.ancestors);
   if (N.callee?.object?.type !== "CallExpression" && exprStmt?.expression === N) {
-    removeStatementFromMagicString(ms, exprStmt, script);
+    removeStatementFromMagicString(ms, exprStmt, call, script);
   } else {
     // Chain link — splice out `.method(args)` from N.callee.object.end to N.end
     ms.remove(N.callee.object.end, N.end);
@@ -959,8 +959,15 @@ function removeCallFromMagicString(ms: MagicString, call: TweenCallInfo, script:
 function removeStatementFromMagicString(
   ms: MagicString,
   statement: ExpressionStatement,
+  { ancestors }: TweenCallInfo,
   script: string,
 ): void {
+  const parent = ancestors[ancestors.indexOf(statement) - 1];
+  if (!Array.isArray(parent.body) && parent.type !== "SwitchCase") {
+    // The only statement of an if or a loop without braces: with nothing in its place, that takes the next one.
+    ms.overwrite(statement.start, statement.end, ";");
+    return;
+  }
   const end = statement.end + (script[statement.end] === "\n" ? 1 : 0);
   ms.remove(statement.start, end);
 }
@@ -1003,14 +1010,25 @@ function removeCallsFromScript(script: string, calls: TweenCallInfo[]): string {
   return ms.toString();
 }
 
-function removeCallsInMagicString(ms: MagicString, calls: TweenCallInfo[], script: string): void {
+function outermostCalls(calls: TweenCallInfo[]): TweenCallInfo[] {
+  const nodes = new Set(calls.map(({ node }) => node));
+  return calls.filter(
+    ({ ancestors }) =>
+      !ancestors.some((node, i) => nodes.has(node) && node.arguments.includes(ancestors[i + 1])),
+  );
+}
+
+function removeCallsInMagicString(ms: MagicString, all: TweenCallInfo[], script: string): void {
+  const calls = outermostCalls(all);
   const removedNodes = new Set(calls.map(({ node }) => node));
-  const statements = new Set<ExpressionStatement>();
+  const statements = new Map<ExpressionStatement, TweenCallInfo>();
   for (const call of calls) {
     const statement = fullyRemovedStatement(call, removedNodes);
-    if (statement) statements.add(statement);
+    if (statement) statements.set(statement, call);
   }
-  for (const statement of statements) removeStatementFromMagicString(ms, statement, script);
+  for (const [statement, call] of statements) {
+    removeStatementFromMagicString(ms, statement, call, script);
+  }
   for (const call of calls) {
     if (statements.has(findEnclosingExpressionStatement(call.ancestors))) continue;
     removeCallFromMagicString(ms, call, script);
@@ -1100,10 +1118,8 @@ export function dedupePositionWritesInScript(
   if (posWrites.length <= 1) return script;
   const keeper = posWrites.find((l) => l.id === keepId) ?? posWrites[posWrites.length - 1]!;
   const ms = new MagicString(script);
-  for (const l of posWrites) {
-    if (l === keeper) continue;
-    removeCallFromMagicString(ms, l.call, script);
-  }
+  const extra = posWrites.filter((l) => l !== keeper).map((l) => l.call);
+  for (const call of outermostCalls(extra)) removeCallFromMagicString(ms, call, script);
   return ms.toString();
 }
 
@@ -2000,14 +2016,14 @@ export function removeAllKeyframesFromScript(script: string, animationId: string
   // a second tl.to/tl.set) so the collapsed hold is the lone position source. Only
   // position siblings are stripped; rotation/opacity/etc. for the selector remain.
   if (target.animation.propertyGroup === "position") {
-    for (const l of parsed.located) {
-      if (l === target) continue;
-      if (
+    const siblings = parsed.located.filter(
+      (l) =>
+        l !== target &&
         l.animation.targetSelector === target.animation.targetSelector &&
-        l.animation.propertyGroup === "position"
-      ) {
-        removeCallFromMagicString(ms, l.call, script);
-      }
+        l.animation.propertyGroup === "position",
+    );
+    for (const call of outermostCalls(siblings.map((l) => l.call))) {
+      removeCallFromMagicString(ms, call, script);
     }
   }
   return ms.toString();
@@ -3170,6 +3186,16 @@ function buildUnrollCallForElement(
   return `${timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${valueToCode(ease)} }, ${posCode});`;
 }
 
+export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
+  if (call.node?.callee?.object?.type === "CallExpression") return false;
+  const a = call.ancestors;
+  const parent = a[a.length - 2];
+  if (parent?.type === "ExpressionStatement") return true;
+  if (parent?.type !== "ArrowFunctionExpression" || parent.body !== call.node) return false;
+  const stmt = a[a.length - 4];
+  return isForEachStatement(stmt) && stmt.expression.arguments?.[0] === parent;
+}
+
 /** Sentinel: the unroll cannot safely reproduce the loop body — caller no-ops. */
 const REFUSE_UNROLL = Symbol("refuse-unroll");
 
@@ -3306,7 +3332,7 @@ export function unrollDynamicAnimations(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = unrollTarget(parsed, animationId);
-  if (!target) return script;
+  if (!target || !isStandaloneTweenCall(target.call)) return script;
 
   const ms = new MagicString(script);
   const loopNode = findEnclosingLoopNode(target.call.ancestors);

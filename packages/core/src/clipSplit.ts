@@ -1,4 +1,4 @@
-import { parse as parseJs } from "acorn";
+import { parse as parseJs, tokenizer as tokenizeJs, tokTypes } from "acorn";
 import postcss from "postcss";
 import { assignHfIds, walkCompositionDescendants } from "@hyperframes/parsers/hf-ids";
 import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
@@ -211,18 +211,28 @@ const idRenamer = (ids: ReadonlyMap<string, string>) => {
     replaceSelectorIdTokens(selector, oldIds, (id) => `#${escapeCssIdentifier(ids.get(id)!)}`);
 };
 
+function findMemberDotOffset(script: string, from: number, to: number): number {
+  let dot = -1;
+  for (const token of tokenizeJs(script.slice(from, to), { ecmaVersion: "latest" })) {
+    if (token.type === tokTypes.dot) dot = from + token.start;
+  }
+  return dot;
+}
+
 /** `__timelines["from"]` or `__timelines.from`. */
-function memberKeyEdit(node: AstNode, composition: Rename): Edit | null {
+function memberKeyEdit(node: AstNode, composition: Rename, script: string): Edit | null {
   if (node.type !== "MemberExpression" || !isTimelinesRef(node.object)) return null;
   const key = node.property as KeyNode;
   if (node.computed && key.value === composition.from)
     return { start: key.start, end: key.end, text: JSON.stringify(composition.to) };
-  return !node.computed && key.name === composition.from
-    ? { start: key.start, end: key.end, text: composition.to }
-    : null;
+  if (node.computed || key.name !== composition.from) return null;
+  const bracket = `[${JSON.stringify(composition.to)}]`;
+  if (node.optional) return { start: key.start, end: key.end, text: bracket };
+  const dot = findMemberDotOffset(script, (node.object as AstNode).end, key.start);
+  return dot >= 0 ? { start: dot, end: key.end, text: bracket } : null;
 }
 
-/** `__timelines = { from: tl }`. */
+/** `__timelines = { from: tl }` or `{ from }`. */
 function objectKeyEdits(node: AstNode, composition: Rename): Edit[] {
   if (node.type !== "AssignmentExpression" || !isTimelinesRef(node.left)) return [];
   const props = (node.right as AstNode & { properties?: AstNode[] }).properties ?? [];
@@ -230,9 +240,11 @@ function objectKeyEdits(node: AstNode, composition: Rename): Edit[] {
     const key = prop.key as KeyNode | undefined;
     const named =
       key?.value === composition.from || (!prop.computed && key?.name === composition.from);
-    return key && named
-      ? [{ start: key.start, end: key.end, text: JSON.stringify(composition.to) }]
-      : [];
+    if (!key || !named) return [];
+    const text = prop.shorthand
+      ? `${JSON.stringify(composition.to)}: ${key.name}`
+      : JSON.stringify(composition.to);
+    return [{ start: key.start, end: key.end, text }];
   });
 }
 
@@ -260,7 +272,7 @@ function retargetCopiedScript(
   const rename = idRenamer(ids);
   const edits: Edit[] = [];
   walkAst(ast, (node) => {
-    const key = composition ? memberKeyEdit(node, composition) : null;
+    const key = composition ? memberKeyEdit(node, composition, script) : null;
     if (key) edits.push(key);
     if (composition) edits.push(...objectKeyEdits(node, composition));
     const selector = selectorEdit(node, rename);
@@ -647,6 +659,19 @@ function playbackAttribute(timed: Element): string | null {
   return timed.matches("audio, video") ? "data-media-start" : null;
 }
 
+function inPointAfter(timed: Element, seconds: number, range?: SplitRange) {
+  const attr = playbackAttribute(timed);
+  if (!attr) return null;
+  const read = (name: string) => timed.getAttribute(name);
+  const inPoint =
+    timed.getAttribute(attr) !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
+  const rate = resolveRateSpec(
+    read(HF_AUDIO_AUTOMATION_ATTR),
+    readPlaybackRate(read, range?.playbackRate),
+  );
+  return { attr, inPoint, next: roundMs(inPoint + sourceTimeAt(rate, seconds)) };
+}
+
 /** Two views over the same media: the left half gets an explicit in-point, the right half plays on from it. */
 function continuePlayback(
   timed: Element,
@@ -654,18 +679,30 @@ function continuePlayback(
   left: number,
   range?: SplitRange,
 ): void {
-  const attr = playbackAttribute(timed);
-  if (!attr) return;
-  const read = (name: string) => timed.getAttribute(name);
+  const playback = inPointAfter(timed, left, range);
+  if (!playback) return;
+  const { attr, inPoint, next } = playback;
   const authored = timed.getAttribute(attr);
-  const inPoint = authored !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
-  const rate = resolveRateSpec(
-    read(HF_AUDIO_AUTOMATION_ATTR),
-    readPlaybackRate(read, range?.playbackRate),
-  );
   if (authored === null || Number(authored) !== inPoint)
     timed.setAttribute(attr, String(roundMs(inPoint)));
-  copyTimed.setAttribute(attr, String(roundMs(inPoint + sourceTimeAt(rate, left))));
+  copyTimed.setAttribute(attr, String(next));
+}
+
+function shiftAutomation(from: Element, to: Element, seconds: number): void {
+  const automation = from.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  if (!automation) return;
+  const shifted = shiftAutomationAttr(automation, from.getAttribute(HF_AUDIO_FX_ATTR), seconds);
+  to.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
+}
+
+/** Keeps the content in place in the film as the start moves; false, unchanged, before the media's first frame. */
+export function holdContentAtStartTrim(el: Element, delta: number): boolean {
+  if (delta === 0) return true;
+  const playback = inPointAfter(el, delta);
+  if (playback && playback.next < 0) return false;
+  if (playback) el.setAttribute(playback.attr, String(playback.next));
+  shiftAutomation(el, el, delta);
+  return true;
 }
 
 function aScriptMaySetVolume(document: Document): boolean {
@@ -790,11 +827,7 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
   writeClipTiming(copyTimed, { start: rightStart, duration: roundMs(duration - left), ...track });
   continuePlayback(timed, copyTimed, left, range);
   splitFades(timed, copyTimed, duration, roundMs(left));
-  const automation = timed.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
-  if (automation) {
-    const shifted = shiftAutomationAttr(automation, timed.getAttribute(HF_AUDIO_FX_ATTR), left);
-    copyTimed.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
-  }
+  shiftAutomation(timed, copyTimed, left);
   writeClipTiming(timed, {
     start: startsAfter ?? roundMs(start),
     duration: roundMs(left),

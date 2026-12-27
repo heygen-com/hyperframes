@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { VideoElement } from "../types.js";
 
-// Enough extraction slots that one render waiting inside ffmpeg never starves the other.
-vi.mock("os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("os")>()),
-  availableParallelism: () => 16,
+// The first render holds one slot until the second finishes, so even a two-CPU runner needs two slots.
+vi.mock("./systemMemory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemMemory.js")>()),
+  usableCpuCount: () => 4,
 }));
 
 // Lets a test hold one source's superset ffmpeg until it says so.

@@ -31,6 +31,7 @@ import {
   writeVariableDeclaration,
   removeVariableDeclarationEntry,
 } from "./variableModel.js";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 function isRawDeclarationEntry(value: unknown): value is { id: string } & Record<string, unknown> {
   return (
@@ -372,7 +373,7 @@ function applyOne(
           : ((parsed.document as unknown as { body: Element }).body as unknown as Element);
         if (!parent) return;
         // Parse within the target document to avoid cross-document node issues.
-        const tmp = parsed.document.createElement("div");
+        const tmp = holderUnder(parent);
         tmp.innerHTML = v.html;
         const node = tmp.firstElementChild;
         if (!node) return;
