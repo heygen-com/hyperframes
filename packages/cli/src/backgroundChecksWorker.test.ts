@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 const checks = vi.hoisted(() => ({
   checkForUpdate: vi.fn(async () => ({})),
@@ -8,6 +8,13 @@ const checks = vi.hoisted(() => ({
 }));
 vi.mock("./utils/updateCheck.js", () => ({ checkForUpdate: checks.checkForUpdate }));
 vi.mock("./utils/skillsUpdateCheck.js", () => ({ refreshSkillsCache: checks.refreshSkillsCache }));
+
+const originalArgv = process.argv;
+afterEach(() => {
+  process.argv = originalArgv;
+  vi.clearAllMocks();
+  vi.resetModules();
+});
 
 it("runs each check it was handed, and one failing does not stop the other", async () => {
   process.argv = [process.execPath, "backgroundChecksWorker.js", "/work/film", "skills", "update"];
@@ -20,8 +27,6 @@ it("runs each check it was handed, and one failing does not stop the other", asy
 });
 
 it("skips a check the parent did not find due", async () => {
-  vi.resetModules();
-  checks.checkForUpdate.mockClear();
   process.argv = [process.execPath, "backgroundChecksWorker.js", "/work/film", "skills"];
 
   await import("./backgroundChecksWorker.js");

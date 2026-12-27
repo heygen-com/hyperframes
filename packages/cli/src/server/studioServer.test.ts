@@ -665,7 +665,7 @@ describe("createStudioServer shutdown", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("closes browsers within a bounded timeout even when a render's done promise never settles", async () => {
+  it("closes browsers within a bounded timeout while a render ignores cancellation", async () => {
     const closeBrowserPool = vi.fn(async () => {});
     engineState.closeBrowserPool = closeBrowserPool;
     const release = vi.fn(async () => {});
@@ -682,11 +682,11 @@ describe("createStudioServer shutdown", () => {
     const startedPromise = new Promise<void>((resolve) => {
       started = resolve;
     });
+    let finishRender!: () => void;
+    const held = new Promise<void>((resolve) => (finishRender = resolve));
     producerState.executeRenderJob = () => {
       started();
-      // Never settles, even once aborted -- the pathological case the CLI's
-      // 3s exit watchdog exists to survive.
-      return new Promise<void>(() => {});
+      return held;
     };
 
     server = createStudioServer({ projectDir: tmpProject() });
@@ -706,13 +706,15 @@ describe("createStudioServer shutdown", () => {
     });
     try {
       await Promise.race([server.shutdown(), never]);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(closeBrowserPool).toHaveBeenCalledTimes(1);
+      await expect(thumbnail).resolves.toBeNull();
     } finally {
       clearTimeout(timer);
+      // Hold the render through shutdown, then let the server release the account's render slot.
+      finishRender();
     }
-
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(closeBrowserPool).toHaveBeenCalledTimes(1);
-    await expect(thumbnail).resolves.toBeNull();
+    await vi.waitFor(() => expect(state.status).toBe("cancelled"));
   });
 
   it("does not hand an already-leased browser to a new caller once shutdown has begun", async () => {
