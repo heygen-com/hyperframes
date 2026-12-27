@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, memo } from "react";
+import { useRef, useCallback, useEffect, useLayoutEffect, memo } from "react";
 import {
   EditorView,
   keymap,
@@ -6,7 +6,7 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
 } from "@codemirror/view";
-import { EditorState, Annotation } from "@codemirror/state";
+import { EditorState, Annotation, Transaction } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, foldGutter, indentOnInput } from "@codemirror/language";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -16,6 +16,7 @@ import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
+import { useFileManagerContextOptional } from "../../contexts/FileManagerContext";
 import { studioCodeTheme } from "./studioCodeTheme";
 
 // Marks a programmatic doc sync (external content push — e.g. a manual-edit
@@ -56,6 +57,16 @@ function detectLanguage(filePath: string): string {
   return map[ext] ?? "html";
 }
 
+// Keep the selection and existing Undo history mapped through the changed range.
+function externalChange(current: string, next: string) {
+  let from = 0;
+  const shorter = Math.min(current.length, next.length);
+  while (from < shorter && current[from] === next[from]) from++;
+  let suffix = 0;
+  while (suffix < shorter - from && current.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
+  return { from, to: current.length - suffix, insert: next.slice(from, next.length - suffix) };
+}
+
 interface SourceEditorProps {
   content: string;
   filePath?: string;
@@ -73,6 +84,8 @@ export const SourceEditor = memo(function SourceEditor({
   readOnly = false,
   revealOffset,
 }: SourceEditorProps) {
+  const files = useFileManagerContextOptional();
+  const localEdit = useRef(false);
   const editorRef = useRef<EditorView | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onChangeRef = useRef(onChange);
@@ -90,6 +103,7 @@ export const SourceEditor = memo(function SourceEditor({
       }
       if (!node) return;
       containerRef.current = node;
+      localEdit.current = false;
 
       const lang = language ?? (filePath ? detectLanguage(filePath) : "html");
 
@@ -97,6 +111,7 @@ export const SourceEditor = memo(function SourceEditor({
         if (!update.docChanged || !onChangeRef.current) return;
         // Ignore programmatic external syncs — only real user edits should save.
         if (update.transactions.some((tr) => tr.annotation(ExternalSync))) return;
+        localEdit.current = true;
         onChangeRef.current(update.state.doc.toString());
       });
 
@@ -125,25 +140,27 @@ export const SourceEditor = memo(function SourceEditor({
     [filePath, language, readOnly],
   );
 
-  // Sync external content changes into the editor without recreating it.
-  // Only applies when the new content differs from the current document
-  // (e.g. file switch or server refresh), not on every keystroke.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = editorRef.current;
     if (!view) return;
-    const current = view.state.doc.toString();
-    if (current === content) return;
-    // If the user is actively typing (editor focused), a programmatic replace
-    // would clobber their in-flight keystrokes — the ExternalSync annotation
-    // suppresses onChange, so those edits would be silently lost. Skip the
-    // external sync while focused; it re-runs on the next `content` change after
-    // they blur (or when a later commit lands with the editor unfocused).
-    if (view.hasFocus) return;
+    const next = view.state.toText(content);
+    if (view.state.doc.eq(next)) {
+      localEdit.current = false;
+      return;
+    }
+    // The standalone editor has no file manager. Its matching prop is the save acknowledgement.
+    const pending = files?.getPendingSourceCandidate();
+    if (
+      files
+        ? pending && pending.projectId === files.projectIdRef.current && pending.path === filePath
+        : localEdit.current
+    )
+      return;
     view.dispatch({
-      changes: { from: 0, to: current.length, insert: content },
-      annotations: [ExternalSync.of(true)],
+      changes: externalChange(view.state.doc.toString(), next.toString()),
+      annotations: [ExternalSync.of(true), Transaction.addToHistory.of(false)],
     });
-  }, [content]);
+  }, [content, filePath, files]);
 
   useEffect(() => {
     const view = editorRef.current;
