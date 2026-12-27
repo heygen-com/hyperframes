@@ -7,6 +7,7 @@ import { installReactActEnvironment, mountReactHarness } from "../../hooks/domSe
 import { FileManagerProvider } from "../../contexts/FileManagerContext";
 import type { EditorSaveCandidate } from "../../hooks/useEditorSave";
 import type { useFileManager } from "../../hooks/useFileManager";
+import { insertTimelineAssetIntoSource } from "../../utils/timelineAssetDrop";
 import { SourceEditor } from "./SourceEditor";
 
 installReactActEnvironment();
@@ -163,4 +164,46 @@ it("keeps the caret on unchanged text between an insertion and a later track cha
   refresh(after);
   act(() => view.dispatch(view.state.replaceSelection("A")));
   expect(change).toHaveBeenCalledExactlyOnceWith(after.replace("Title", "ATitle"));
+});
+
+it.each(["forward", "backward", "caret"])(
+  "keeps a dropped asset out of a %s selection on the next tag",
+  (direction) => {
+    const { view, focus, refresh, change } = openEditor();
+    const heading = "<h1>Title</h1>";
+    const before = '<main data-composition-id="main">\n  ' + heading + "\n</main>";
+    const after = insertTimelineAssetIntoSource(before, '<img src="sun.png">');
+    refresh(before);
+    focus();
+    const from = before.indexOf(heading);
+    const to = from + heading.length;
+    act(() =>
+      view.dispatch({
+        selection: {
+          anchor: direction === "backward" ? to : from,
+          head: direction === "forward" ? to : from,
+        },
+      }),
+    );
+    refresh(after);
+    act(() => view.dispatch(view.state.replaceSelection("A")));
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      after.replace(heading, direction === "caret" ? "A" + heading : "A"),
+    );
+  },
+);
+
+it("does not extend a selection over a new asset inside it", () => {
+  const { view, focus, refresh, change } = openEditor();
+  const before = '<main data-composition-id="main">\n  <h1>Title</h1>\n</main>';
+  refresh(before);
+  focus();
+  act(() =>
+    view.dispatch({
+      selection: { anchor: before.indexOf('main">'), head: before.indexOf("Title") },
+    }),
+  );
+  refresh(insertTimelineAssetIntoSource(before, '<img src="sun.png">'));
+  act(() => view.dispatch(view.state.replaceSelection("A")));
+  expect(change).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('<img src="sun.png">'));
 });

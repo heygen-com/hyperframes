@@ -71,25 +71,41 @@ function externalChange(current: string, next: string, offset = 0) {
   };
 }
 
+function uniqueLineStart(text: string, lines: string) {
+  if (!lines) return -1;
+  const start = text.indexOf(lines);
+  if (start < 0 || start !== text.lastIndexOf(lines)) return -1;
+  const end = start + lines.length;
+  if (start !== 0 && text[start - 1] !== "\n") return -1;
+  if (end !== text.length && text[end] !== "\n") return -1;
+  return start;
+}
+
 // A single save can insert an asset above the caret and renumber tracks below it.
-function externalChanges(state: EditorState, next: string) {
+function externalUpdate(state: EditorState, next: string) {
   const current = state.doc.toString();
-  const change = externalChange(current, next);
-  const head = state.selection.main.head;
-  if (head <= change.from || head >= change.to) return change;
-  const line = state.doc.lineAt(head);
-  const start = next.indexOf(line.text);
-  if (
-    !line.text ||
-    start < 0 ||
-    start !== next.lastIndexOf(line.text) ||
-    current.indexOf(line.text) !== current.lastIndexOf(line.text)
-  )
-    return change;
-  return [
-    externalChange(current.slice(0, line.from), next.slice(0, start)),
-    externalChange(current.slice(line.to), next.slice(start + line.length), line.to),
-  ];
+  const range = state.selection.main;
+  const from = state.doc.lineAt(range.from).from;
+  const to = state.doc.lineAt(range.to).to;
+  const lines = current.slice(from, to);
+  const start = uniqueLineStart(next, lines);
+  if (start >= 0 && uniqueLineStart(current, lines) === from) {
+    const offset = start - from;
+    return {
+      changes: [
+        externalChange(current.slice(0, from), next.slice(0, start)),
+        externalChange(current.slice(to), next.slice(start + lines.length), to),
+      ],
+      selection: { anchor: range.anchor + offset, head: range.head + offset },
+    };
+  }
+  const changes = state.changes(externalChange(current, next));
+  const mapped = range.map(changes);
+  // A selection spanning new text must not delete it on the next keystroke.
+  if (current.slice(range.from, range.to) !== next.slice(mapped.from, mapped.to)) {
+    return { changes, selection: { anchor: mapped.head } };
+  }
+  return { changes };
 }
 
 interface SourceEditorProps {
@@ -181,7 +197,7 @@ export const SourceEditor = memo(function SourceEditor({
     )
       return;
     view.dispatch({
-      changes: externalChanges(view.state, next.toString()),
+      ...externalUpdate(view.state, next.toString()),
       annotations: [ExternalSync.of(true), Transaction.addToHistory.of(false)],
     });
     accepted.current = view.state.doc;

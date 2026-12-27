@@ -74,29 +74,31 @@ export function useFileManager({
     }
     setEditingFile(file);
   }, []);
-  const updateEditingFileContent = useCallback((path: string, content: string) => {
-    const read = pendingRead.current;
-    // A save can finish before an older file selection returns. Use the saved text for that selection.
-    if (read?.path === path && read.projectId === projectIdRef.current) {
-      pendingRead.current = null;
-      read.controller.abort();
-      setEditingFile({ path, content });
-      if (read.target) setRevealSourceOffset(findTagByTarget(content, read.target)?.start ?? null);
-    } else {
-      setEditingFile((current) => (current?.path === path ? { path, content } : current));
-    }
-  }, []);
+  const updateEditingFileContent = useCallback(
+    (path: string, content: string) => {
+      if (projectIdRef.current !== projectId) return;
+      const read = pendingRead.current;
+      // A save can finish before an older file selection returns. Use the saved text for that selection.
+      if (read?.path === path && read.projectId === projectIdRef.current) {
+        pendingRead.current = null;
+        read.controller.abort();
+        setEditingFile({ path, content });
+        if (read.target)
+          setRevealSourceOffset(findTagByTarget(content, read.target)?.start ?? null);
+      } else {
+        setEditingFile((current) => (current?.path === path ? { path, content } : current));
+      }
+    },
+    [projectId],
+  );
 
   // Studio's own editor tab mirrors whatever it just wrote, on top of the
   // shared writer — a host mounting useProjectFileWriter directly has no
   // editor tab and does not need this.
   const writeProjectFile = useCallback(
     async (path: string, content: string, expectedContent?: string): Promise<void> => {
-      const writeProjectId = projectIdRef.current;
       await writeProjectFileRaw(path, content, expectedContent);
-      if (projectIdRef.current === writeProjectId) {
-        updateEditingFileContent(path, content);
-      }
+      updateEditingFileContent(path, content);
     },
     [writeProjectFileRaw, updateEditingFileContent],
   );
