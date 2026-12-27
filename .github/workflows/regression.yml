@@ -84,6 +84,7 @@ jobs:
               - "packages/core/**"
               - "packages/producer/**"
               - "packages/engine/**"
+              - "packages/aws-lambda/**"
               - "Dockerfile*"
               - ".github/workflows/regression.yml"
               - ".github/actions/buildkit-builder/**"

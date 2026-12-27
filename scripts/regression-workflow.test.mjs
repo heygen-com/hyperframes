@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import picomatch from "picomatch";
 import { parse } from "yaml";
 
 const root = join(import.meta.dirname, "..");
@@ -272,3 +273,16 @@ test(
     assert.doesNotMatch(res.stdout, /attempt 1 of 3/);
   },
 );
+
+test("the regression filter covers local Lambda inputs and skips unrelated docs", () => {
+  const filter = workflow.jobs.changes.steps.find((step) => step.id === "filter");
+  const matches = picomatch(parse(filter.with.filters).code, { dot: true });
+  for (const path of [
+    "packages/aws-lambda/src/handler.ts",
+    "packages/aws-lambda/src/s3Transport.ts",
+    "packages/aws-lambda/package.json",
+  ]) {
+    assert.ok(matches(path), path);
+  }
+  assert.equal(matches("docs/catalog/blocks/bar-chart-race.mdx"), false);
+});
