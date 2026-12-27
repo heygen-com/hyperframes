@@ -379,7 +379,7 @@ async function freezeFirstDownloadable(projectDir, type, first) {
     try {
       const reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
         try {
-          await freezeIntoProject(candidate, reservation.fullPath);
+          await freezeIntoProject(candidate, reservation);
           return reservation;
         } catch (error) {
           downloadError = error;
@@ -399,9 +399,9 @@ async function freezeFirstDownloadable(projectDir, type, first) {
   }
 }
 
-function freezeIntoProject(result, fullPath) {
-  if (result.localPath) return freezeLocalFile(result.localPath, fullPath);
-  if (result.url) return freezeUrl(result.url, fullPath);
+function freezeIntoProject(result, { fullPath, write }) {
+  if (result.localPath) return freezeLocalFile(result.localPath, fullPath, write);
+  if (result.url) return freezeUrl(result.url, fullPath, write);
   throw new Error("provider returned no url or localPath");
 }
 
@@ -998,8 +998,7 @@ async function ingest(src) {
     type,
     ext,
     async (reservation) => {
-      if (isUrl) await freezeUrl(src, reservation.fullPath);
-      else freezeLocalFile(resolve(src), reservation.fullPath);
+      await freezeIntoProject(isUrl ? { url: src } : { localPath: resolve(src) }, reservation);
       return reservation;
     },
   );

@@ -86,8 +86,10 @@ export function renameRidingWindowsHolds(from, to) {
   return retryFileHold(() => renameSync(from, to), false);
 }
 
-export function removeRidingFileHolds(path, options = { force: true }) {
-  return retryFileHold(() => rmSync(path, options), true);
+export function removeRidingFileHolds(path, options = { force: true }, shouldRemove = () => true) {
+  return retryFileHold(() => {
+    if (shouldRemove()) rmSync(path, options);
+  }, true);
 }
 
 /** Sync sleep (no busy-spin). */

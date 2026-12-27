@@ -13,15 +13,16 @@ const isSvgPath = (destPath) => /\.svg$/i.test(destPath);
 
 // Every logo/icon SVG comes from a third-party host (theSVG, a --from URL, a local file), so it
 // passes the Figma import's sanitizeSvg allowlist before it touches disk.
-function writeFrozen(destPath, buffer) {
+function writeFrozen(destPath, buffer, write) {
   mkdirSync(dirname(destPath), { recursive: true });
   const bytes = isSvgPath(destPath) ? Buffer.from(sanitizeSvg(buffer.toString("utf8"))) : buffer;
   // "wx": a new file only, so a link planted at the name fails the write instead of being followed.
-  writeFileSync(destPath, bytes, { flag: "wx" });
+  if (write) write(bytes);
+  else writeFileSync(destPath, bytes, { flag: "wx" });
   return bytes.byteLength;
 }
 
-export async function freezeUrl(url, destPath) {
+export async function freezeUrl(url, destPath, write) {
   const where = String(url).slice(0, 80);
   const headerWait = new AbortController();
   const timer = setTimeout(
@@ -39,12 +40,12 @@ export async function freezeUrl(url, destPath) {
   const body = await readCappedBody(res, MAX_FREEZE_BYTES, `freeze failed for ${where}`);
   if (body.byteLength === 0) throw new Error(`freeze failed: empty response for ${where}`);
 
-  return writeFrozen(destPath, body);
+  return writeFrozen(destPath, body, write);
 }
 
-export function freezeLocalFile(srcPath, destPath) {
+export function freezeLocalFile(srcPath, destPath, write) {
   if (isSvgPath(destPath)) {
-    writeFrozen(destPath, readFileSync(srcPath));
+    writeFrozen(destPath, readFileSync(srcPath), write);
     return;
   }
   mkdirSync(dirname(destPath), { recursive: true });

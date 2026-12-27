@@ -4,6 +4,7 @@ import {
   existsSync,
   readdirSync,
   openSync,
+  fstatSync,
   closeSync,
   writeFileSync,
   writeSync,
@@ -15,6 +16,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { debuglog } from "node:util";
 import { basename, join } from "node:path";
+import { fileId } from "./received-env.mjs";
 import {
   ownFolder,
   removeRidingFileHolds,
@@ -288,7 +290,35 @@ function nextFreeId(projectDir, type, ext) {
 
 function reservedFile(projectDir, type, ext) {
   const allocation = allocateId(projectDir, type, ext);
-  return { ...allocation, fullPath: join(projectDir, allocation.localPath) };
+  const fullPath = join(projectDir, allocation.localPath);
+  let created;
+  function write(bytes) {
+    const fd = openSync(fullPath, "wx");
+    try {
+      created = null;
+      created = fstatSync(fd, { bigint: true });
+      writeFileSync(fd, bytes);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  function removePartial() {
+    if (created === undefined) return;
+    let original;
+    removeRidingFileHolds(fullPath, { force: true }, () => {
+      const current = lstatSync(fullPath, { bigint: true, throwIfNoEntry: false });
+      if (!current) return false;
+      if (!created || !fileId(created) || !fileId(current)) {
+        throw new Error("Could not identify the partial file");
+      }
+      if (fileId(current) !== fileId(created) || current.birthtimeNs !== created.birthtimeNs) {
+        return false;
+      }
+      original ??= current;
+      return current.size === original.size && current.mtimeNs === original.mtimeNs;
+    });
+  }
+  return { ...allocation, fullPath, write, removePartial };
 }
 
 // A leftover marker or staging folder must not send a finished download
@@ -301,9 +331,9 @@ export function discardReservationTemp(path, options) {
   }
 }
 
-function releaseReservation({ fullPath, localPath, markerPath }, result, writeError) {
+function releaseReservation({ removePartial, localPath, markerPath }, result, writeError) {
   try {
-    if (result == null) removeRidingFileHolds(fullPath);
+    if (result == null) removePartial();
   } catch (cause) {
     const reason = writeError == null ? "no file was produced" : (writeError.message ?? writeError);
     throw new Error(

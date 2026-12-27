@@ -669,9 +669,15 @@ function checkLockedPartial(ids) {
     const lock = `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const partial = ${JSON.stringify(partial)};
-const { writeFileSync, rmSync } = fs;
+const { openSync, writeFileSync, rmSync } = fs;
+let destination;
+fs.openSync = (path, ...args) => {
+  const fd = openSync(path, ...args);
+  if (path === partial) destination = fd;
+  return fd;
+};
 fs.writeFileSync = (path, data, options) => {
-  if (path !== partial) return writeFileSync(path, data, options);
+  if (path !== partial && path !== destination) return writeFileSync(path, data, options);
   writeFileSync(path, data.subarray(0, 4), options);
   throw new Error("short write");
 };
