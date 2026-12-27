@@ -133,6 +133,70 @@ describe("extractStandaloneEntryFromIndex", () => {
     expect(shell).toContain('data-composition-src="child.html"');
   });
 
+  it("applies the selected scene's duration when the page root is the mount", () => {
+    const page =
+      '<div data-composition-id="scene" data-duration="10" data-composition-src="scenes.html"></div>';
+    const html = extractStandaloneEntryFromIndex(
+      page,
+      "scenes.html",
+      `<template>${ROOT}</template>`,
+    );
+    expect(
+      parseHTML(html!)
+        .document.querySelector("[data-composition-id]")
+        ?.getAttribute("data-duration"),
+    ).toBe("3");
+  });
+
+  it("uses the authored id when the same scene has a new runtime id", () => {
+    const page = `<div data-composition-id="film"><div data-composition-id="credits-2"
+      data-hf-original-composition-id=" credits " data-composition-src="scenes.html"></div></div>`;
+    const scenes = `<template><div data-composition-id="intro" data-duration="6"></div></template>
+      <template><div data-composition-id="credits" data-duration="2"></div></template>`;
+    expect(extractStandaloneEntryFromIndex(page, "scenes.html", scenes)).toContain(
+      'data-duration="2"',
+    );
+  });
+
+  it("refuses to take metadata from one of two matching scenes", () => {
+    const page =
+      '<div data-composition-id="film"><div data-composition-id="scene" data-composition-src="scenes.html"></div></div>';
+    expect(() =>
+      extractStandaloneEntryFromIndex(page, "scenes.html", `<template>${ROOT}${ROOT}</template>`),
+    ).toThrow(/2 scenes are rooted at scene.*Candidates/);
+  });
+
+  it("inherits the selected outer scene's duration and sound effects", () => {
+    const page = `<div data-composition-id="film" data-duration="10">
+      <div data-composition-id="credits" data-composition-src="scenes.html"></div></div>`;
+    const scenes = `<template id="credits-template"><div data-composition-id="intro" data-duration="6"></div></template>
+      <template><div data-composition-id="extra" data-duration="4"></div>
+      <div data-composition-id="credits" data-duration="2" data-fx-chain="credits-fx"></div></template>`;
+    const shell = extractStandaloneEntryFromIndex(page, "scenes.html", scenes);
+    const root = parseHTML(shell!).document.querySelector('[data-composition-id="film"]');
+    expect(root?.getAttribute("data-duration")).toBe("2");
+    expect(root?.getAttribute("data-fx-chain")).toBe("credits-fx");
+  });
+
+  it("finds a child mounted in the selected parent template", () => {
+    const page = `<div data-composition-id="film">
+      <div data-composition-id="credits" data-composition-src="scenes.html"></div></div>`;
+    const scenes = `<template><div data-composition-id="intro"></div></template>
+      <template><div data-composition-id="credits">
+      <div data-composition-id="end" data-composition-src="leaf.html"></div>
+      </div></template>`;
+    const shell = extractStandaloneEntryFromIndex(page, "leaf.html", undefined, () => scenes);
+    expect(shell).toContain('data-composition-src="leaf.html"');
+    expect(
+      extractStandaloneEntryFromIndex(
+        page.replace("credits", "intro"),
+        "leaf.html",
+        undefined,
+        () => scenes,
+      ),
+    ).toBeNull();
+  });
+
   it("reuses the index wrapper and keeps only the requested composition host", () => {
     const indexHtml = `<!DOCTYPE html>
 <html>

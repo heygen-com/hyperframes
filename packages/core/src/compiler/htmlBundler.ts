@@ -1187,7 +1187,7 @@ function readMountSource(projectDir: string, file: string): string | null {
 function readMountedSceneShell(
   projectDir: string,
   entryFile: string,
-  entryHtml: string,
+  entryHtml: string | undefined,
 ): string | null {
   const entryPath = resolve(projectDir, entryFile);
   if (entryPath === resolve(projectDir, "index.html")) return null;
@@ -1226,10 +1226,10 @@ function readBundleEntry(projectDir: string, entryFile: string) {
 export function resolveSceneEntry(projectDir: string, entryFile: string) {
   return bundleReads.run(bundleReadScope(projectDir), () => {
     const { entryHtml } = readBundleEntry(projectDir, entryFile);
-    return {
-      template: isTemplateEntry(entryHtml),
-      shell: readMountedSceneShell(projectDir, entryFile, entryHtml),
-    };
+    const template = isTemplateEntry(entryHtml);
+    // A live page can be mounted but does not inherit metadata from its inert templates.
+    const shell = readMountedSceneShell(projectDir, entryFile, template ? entryHtml : undefined);
+    return { template, shell };
   });
 }
 

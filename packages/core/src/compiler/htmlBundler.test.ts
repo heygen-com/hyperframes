@@ -7,6 +7,7 @@ import { parse as parseJs } from "acorn";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   bundleToSingleHtml,
+  resolveSceneEntry,
   emitRootCompositionVariableStyles,
   parsesAsScript,
 } from "./htmlBundler";
@@ -365,6 +366,22 @@ describe("bundleToSingleHtml", () => {
     const bundled = await bundleToSingleHtml(dir, { entryFile });
     expect(bundled).toContain(`data-composition-id="${expected}"`);
     expect(bundled).toContain("Selected scene");
+  });
+
+  it("finds a plain page's mount without selecting from its inert templates", () => {
+    const entryFile = "compositions/live.html";
+    const template = '<template><div data-composition-id="scene"></div></template>';
+    const dir = makeTempProject({
+      "index.html": `<div data-composition-id="scene" data-composition-src="${entryFile}"></div>`,
+      [entryFile]: `${template}${template}<div data-composition-id="live"></div>`,
+    });
+    try {
+      const entry = resolveSceneEntry(dir, entryFile);
+      expect(entry.template).toBe(false);
+      expect(entry.shell).toContain(`data-composition-src="${entryFile}"`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("finds an indirect mount through the index before a direct mount on a sibling page", async () => {

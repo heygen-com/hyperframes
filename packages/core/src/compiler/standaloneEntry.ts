@@ -1,22 +1,40 @@
 import {
-  checkSubCompositionUsability,
+  outerCompositionRoots,
+  readAuthoredCompositionId,
   resolveBundleSubCompositionPath,
   resolveSubCompositionContent,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { HF_AUDIO_FX_ATTR } from "../audioFx";
 import { enumerateNestedCompositionHosts, planCompositionAssembly } from "./compositionAssembly";
-import { locateSceneRoot, parseHTMLContent } from "./htmlDocument";
+import { parseHTMLContent } from "./htmlDocument";
 
 export { isTemplateEntry } from "./htmlDocument";
 
 type ReadScene = (file: string) => string | null;
 
-function mountedContent(html: string | null, compositionId: string | null) {
-  if (!html || !checkSubCompositionUsability(html, parseHTMLContent).ok) return null;
-  const { contentHtml, hasTemplate } = resolveSubCompositionContent(html, parseHTMLContent(html));
+function hostIdentity(host: Element) {
+  return readAuthoredCompositionId((name) => host.getAttribute(name));
+}
+
+function mountedContent(html: string, compositionId: string | null) {
+  const { contentHtml, hasTemplate, ambiguity } = resolveSubCompositionContent(
+    html,
+    parseHTMLContent(html),
+    compositionId,
+  );
+  if (ambiguity) return { ambiguity };
   const contentNode = parseHTMLContent(contentHtml);
-  const plan = planCompositionAssembly<Element>({ contentNode, hasTemplate, compositionId });
-  return plan.innerRoot ?? contentNode;
+  const templateRoots = hasTemplate ? outerCompositionRoots(contentNode) : undefined;
+  const { innerRoot } = planCompositionAssembly<Element>({
+    contentNode,
+    hasTemplate,
+    compositionId,
+    templateRoots,
+  });
+  // An alias mounts the whole fragment but inherits the single scene's metadata.
+  const root =
+    innerRoot ?? templateRoots?.[0] ?? contentNode.querySelector("[data-composition-id]");
+  return { root, scope: root ? (innerRoot ?? contentNode) : null };
 }
 
 interface SceneMount {
@@ -26,7 +44,8 @@ interface SceneMount {
 
 function childHosts(page: Document, read: ReadScene | undefined, { ancestry, id }: SceneMount) {
   const parent = ancestry.at(-1);
-  const content = parent && read ? mountedContent(read(parent), id) : page;
+  const html = parent && read ? read(parent) : null;
+  const content = !parent ? page : html && mountedContent(html, id).scope;
   return content ? enumerateNestedCompositionHosts<Element>(content, ancestry).hosts : [];
 }
 
@@ -41,7 +60,7 @@ function findMount(page: Document, entryFile: string, readScene?: ReadScene): El
       const file = resolveBundleSubCompositionPath("", src);
       if (!file) continue;
       if (file === target) return host;
-      const hostId = host.getAttribute("data-composition-id") || null;
+      const hostId = hostIdentity(host);
       const key = JSON.stringify([file, hostId]);
       if (!readScene || seen.has(key)) continue;
       seen.add(key);
@@ -49,10 +68,6 @@ function findMount(page: Document, entryFile: string, readScene?: ReadScene): El
     }
   }
   return null;
-}
-
-function readSceneRoot(entryHtml: string | undefined): Element | null {
-  return entryHtml ? locateSceneRoot(entryHtml).root : null;
 }
 
 // The scene's own chain replaces the index's, which belongs to the whole project.
@@ -73,13 +88,11 @@ function createStandaloneEntryRenderClone(
   const hostClone = host.cloneNode(true) as Element;
   hostClone.setAttribute("data-start", "0");
 
-  if (root === host) {
-    setSceneFxChain(hostClone, sceneFxChain);
-    return hostClone;
+  const rootClone = root === host ? hostClone : (root.cloneNode(false) as Element);
+  if (rootClone !== hostClone) {
+    rootClone.removeAttribute("data-composition-src");
+    rootClone.appendChild(hostClone);
   }
-
-  const rootClone = root.cloneNode(false) as Element;
-  rootClone.removeAttribute("data-composition-src");
   // The wrapper takes the scene's length, not the whole project's; with none declared
   // it derives from its single child.
   if (sceneDuration != null) {
@@ -88,7 +101,6 @@ function createStandaloneEntryRenderClone(
     rootClone.removeAttribute("data-duration");
   }
   setSceneFxChain(rootClone, sceneFxChain);
-  rootClone.appendChild(hostClone);
   return rootClone;
 }
 
@@ -128,7 +140,9 @@ export function extractStandaloneEntryFromIndex(
   if (!host) return null;
 
   // The scene file owns its duration; the mount's window is the fallback.
-  const sceneRoot = readSceneRoot(entryHtml);
+  const scene = entryHtml ? mountedContent(entryHtml, hostIdentity(host)) : null;
+  if (scene?.ambiguity) throw new Error(scene.ambiguity);
+  const sceneRoot = scene?.root;
   const sceneDuration =
     sceneRoot?.getAttribute("data-duration") ?? host.getAttribute("data-duration");
   const sceneFxChain = sceneRoot?.getAttribute(HF_AUDIO_FX_ATTR) || null;

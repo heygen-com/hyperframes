@@ -144,33 +144,45 @@ it.each(["template", "document"])(
   },
 );
 
-it("checks a nested template in the page that reaches its parent", async () => {
-  mkdirSync(join(dir, "compositions"));
-  writeFileSync(
-    join(dir, "portrait.html"),
-    `<html><body><div data-composition-id="portrait" data-width="180" data-height="320" data-duration="8">
+it.each([false, true])(
+  "checks a nested template on its own page (shared parent file: %s)",
+  async (shared) => {
+    mkdirSync(join(dir, "compositions"));
+    if (shared) {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<div data-composition-id="wide">
+      <div data-composition-id="intro" data-composition-src="compositions/outer.html"></div>
+    </div>`,
+      );
+    }
+    writeFileSync(
+      join(dir, "portrait.html"),
+      `<html><body><div data-composition-id="portrait" data-width="180" data-height="320" data-duration="8">
       <div data-composition-id="outer" data-composition-src="compositions/outer.html"></div>
     </div></body></html>`,
-  );
-  writeFileSync(
-    join(dir, "compositions/outer.html"),
-    `<template><div data-composition-id="outer" data-duration="5">
+    );
+    writeFileSync(
+      join(dir, "compositions/outer.html"),
+      `${shared ? '<template><div data-composition-id="intro">Intro</div></template>' : ""}
+    <template><div data-composition-id="outer" data-duration="5">
       <div data-composition-id="inner" data-composition-src="compositions/inner.html"></div>
     </div></template>`,
-  );
-  const entry = "compositions/inner.html";
-  writeFileSync(
-    join(dir, entry),
-    '<template><div data-composition-id="inner" data-width="180" data-height="320" data-duration="2">Nested</div></template>',
-  );
-  const report = await runCheckPipeline(
-    resolveCheckProject(join(dir, entry)),
-    DEFAULT_CHECK_OPTIONS,
-  );
-  expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
-    "composition_unmounted",
-  );
-  const media = await collectProjectMedia(dir, entry);
-  expect(media.html).toContain('data-composition-id="portrait"');
-  expect(media.html).toContain("Nested");
-});
+    );
+    const entry = "compositions/inner.html";
+    writeFileSync(
+      join(dir, entry),
+      '<template><div data-composition-id="inner" data-width="180" data-height="320" data-duration="2">Nested</div></template>',
+    );
+    const report = await runCheckPipeline(
+      resolveCheckProject(join(dir, entry)),
+      DEFAULT_CHECK_OPTIONS,
+    );
+    expect(report.lint.findings.map((finding) => finding.code)).not.toContain(
+      "composition_unmounted",
+    );
+    const media = await collectProjectMedia(dir, entry);
+    expect(media.html).toContain('data-composition-id="portrait"');
+    expect(media.html).toContain("Nested");
+  },
+);
