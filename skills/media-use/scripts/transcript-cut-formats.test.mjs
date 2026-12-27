@@ -261,12 +261,20 @@ for (const [name, ext, options] of multiTrack) {
   });
 }
 
-for (const [ext, flags, marker, warning] of [
+for (const [ext, flags, marker, warning, noTrackLengths] of [
   ["mp4", ["-movflags", "+frag_keyframe+empty_moov"], Buffer.from("moof"), /fragmented MP4/],
   ["mkv", ["-live", "1", "-cluster_time_limit", "500"], Buffer.from("1f43b675", "hex"), /Matroska/],
+  [
+    "mkv",
+    ["-write_crc32", "0", "-cluster_time_limit", "500"],
+    Buffer.from("1f43b675", "hex"),
+    /track/i,
+    true,
+  ],
 ]) {
   const skip = !probe || !encoders?.includes("libx264") || !encoders?.includes("aac");
-  test(`transcript-cut warns at a clean ${ext} recording boundary`, { skip }, (t) => {
+  const detail = noTrackLengths ? " without track lengths" : "";
+  test(`transcript-cut warns at a clean ${ext} recording boundary${detail}`, { skip }, (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "cut-prefix-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const file = "capture." + ext;
@@ -302,6 +310,24 @@ for (const [ext, flags, marker, warning] of [
     for (let i = 0; i < 3; i++) {
       pos = bytes.indexOf(marker, pos + 1);
       assert.ok(pos > 0);
+    }
+    if (noTrackLengths) {
+      // Stream an open-ended Segment with a movie duration but no per-track DURATION tags.
+      const segment = bytes.indexOf(Buffer.from("18538067", "hex"));
+      assert.ok(segment > 0);
+      assert.equal(bytes[segment + 4], 1);
+      bytes.fill(255, segment + 5, segment + 12);
+      for (let i = 0; i < 2; i++) {
+        const tag = bytes.indexOf("DURATION");
+        assert.ok(tag > 0 && tag < pos);
+        bytes.write("ORIGINAL", tag);
+        if (i === 0) {
+          writeFileSync(join(cwd, file), bytes);
+          const audio = runCut(cwd, file, "out.wav", "--plan", "--cut-silence", "5");
+          assert.equal(audio.status, 0, audio.stdout + audio.stderr);
+          assert.doesNotMatch(audio.stderr, /cannot verify/i);
+        }
+      }
     }
     writeFileSync(join(cwd, file), bytes.subarray(0, ext === "mp4" ? pos - 4 : pos));
     for (const args of [

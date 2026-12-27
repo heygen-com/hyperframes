@@ -177,8 +177,10 @@ track or a late subtitle does not extend the cut. Use the same `--out` extension
 planning and export so an audio-only cut stops at the end of the audio.
 
 A partial copy can look complete in MP3 without a frame count, MPEG-TS, raw ADTS AAC,
-fragmented MP4 without a declared total length and live Matroska or WebM. Planning
-and export warn on stderr and use the readable portion in those cases.
+fragmented MP4 without a declared total length and live Matroska or WebM. A file
+with several tracks may also give only an overall duration. If the selected track
+has no verifiable length, planning and export warn on stderr and use the readable
+portion.
 
 ## Ducking (declare in-composition / bake for export)
 

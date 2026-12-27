@@ -99,9 +99,10 @@ async function run() {
     !args.plan || (inputPath && statSync(inputPath, { throwIfNoEntry: false })?.isFile());
   if (inputPath && !probe)
     console.error("note: --input unavailable. Planning from requested times and transcript only.");
-  const recording = probe ? await readRecording(inputPath) : undefined;
+  const audioOnly = args.out && isAudioOnly(args.out);
+  const recording = probe ? await readRecording(inputPath, audioOnly) : undefined;
   const { duration: totalSeconds, segments } = compileCutPlan(transcript, {
-    audioOnly: args.out && isAudioOnly(args.out),
+    audioOnly,
     recording,
     remove: args.remove,
     removeWords: args["remove-words"],
@@ -450,6 +451,12 @@ function fragmentedWithoutLength(filePath) {
   }
 }
 
+function warnUnverifiedLength(source) {
+  console.error(
+    `warning: cannot verify the original length of ${source}. Check that the recording is complete.`,
+  );
+}
+
 function unverifiedLength(filePath, format) {
   switch (format.format_name) {
     case "mpegts":
@@ -493,16 +500,13 @@ function declaredEnd(stream, format, onlyStream) {
   return onlyStream ? Number(format.duration) || 0 : 0;
 }
 
-async function readRecording(filePath) {
+async function readRecording(filePath, audioOnly) {
   const { format, streams } = probeFields(
     filePath,
     "format=format_name,start_time,duration:stream=index,codec_type,codec_name,initial_padding,sample_rate,start_time,duration:stream_tags=duration",
   );
   const unverified = unverifiedLength(filePath, format);
-  if (unverified)
-    console.error(
-      `warning: cannot verify the original length of ${unverified}. Check that the recording is complete.`,
-    );
+  if (unverified) warnUnverifiedLength(unverified);
   const sourceError =
     format.format_name === "ogg" && !hasOggEnd(filePath) ? "Missing final Ogg page." : undefined;
   // Let ffmpeg select the same tracks as the cut. framecrc streams timestamps
@@ -585,6 +589,9 @@ async function readRecording(filePath) {
           : 0,
     };
   });
+  if (!unverified && tracks.some((track) => (!audioOnly || track.audio) && !(track.header > 0))) {
+    warnUnverifiedLength("a selected track");
+  }
   return {
     tracks,
     format: format.format_name,
