@@ -115,6 +115,12 @@ function parseDataHeader(header: string): { isBase64: boolean; mimeType: string 
   return { isBase64, mimeType: isMime ? first.toLowerCase() : "" };
 }
 
+export function dataAudioSource(src: string): string | null {
+  if (!/^data:/i.test(src)) return null;
+  const fragment = src.indexOf("#");
+  return fragment < 0 ? src : src.slice(0, fragment);
+}
+
 function decodeDataAudioUri(uri: string, maxBytes: number): DecodedAudio {
   const comma = uri.indexOf(",");
   if (comma < 5) return { ok: false, reason: "malformed_data_uri" };
@@ -277,9 +283,8 @@ export function materializeDataAudioSources(input: {
   const cachedByUri = new Map<string, string>();
 
   for (const audio of input.audios) {
-    if (!/^data:/i.test(audio.src)) continue;
-    const fragment = audio.src.indexOf("#");
-    const uri = fragment < 0 ? audio.src : audio.src.slice(0, fragment);
+    const uri = dataAudioSource(audio.src);
+    if (uri === null) continue;
     const cached = cachedByUri.get(uri);
     if (cached) {
       audio.src = cached;
