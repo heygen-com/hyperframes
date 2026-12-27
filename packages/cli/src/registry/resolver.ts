@@ -15,16 +15,13 @@ import {
   fetchRegistryManifest,
   readRegistryManifest,
   DEFAULT_REGISTRY_URL,
+  type ManifestOptions,
 } from "./remote.js";
 import { runWithConcurrencyLimit } from "../utils/concurrency.js";
 import { closestNames } from "../utils/didYouMean.js";
 
-export interface ResolveOptions {
+export interface ResolveOptions extends ManifestOptions {
   baseUrl?: string;
-  /** Bypass the 24h manifest cache and fetch fresh data from the registry. */
-  skipCache?: boolean;
-  /** Reach the registry only on public addresses (`fetchRegistryHttps`). */
-  publicOnly?: boolean;
   types?: readonly ItemType[];
   /**
    * Called once with a summary when items fail to load inside `loadAllItems`.
@@ -47,10 +44,7 @@ export async function listRegistryItems(
   options: ResolveOptions = {},
 ): Promise<RegistryManifestEntry[]> {
   const baseUrl = options.baseUrl ?? DEFAULT_REGISTRY_URL;
-  const manifest = await fetchRegistryManifest(baseUrl, {
-    skipCache: options.skipCache,
-    publicOnly: options.publicOnly,
-  });
+  const manifest = await fetchRegistryManifest(baseUrl, options);
   if (!manifest) return [];
   if (!filter?.type) return manifest.items;
   return manifest.items.filter((item) => item.type === filter.type);
@@ -76,12 +70,15 @@ export async function loadAllItems(
   const loaded = await runWithConcurrencyLimit(entries, ITEM_FETCH_CONCURRENCY, async (e) => {
     try {
       return await fetchItemManifest(e.name, e.type, baseUrl, {
-        skipCache: options.skipCache,
+        ...options,
         cacheOnly: timedOut,
-        publicOnly: options.publicOnly,
       });
     } catch (err) {
-      if (err instanceof Error && err.name === "TimeoutError") timedOut = true;
+      if (err instanceof Error && err.name === "TimeoutError") {
+        // A stopped tag search cannot supply a complete install list.
+        if (options.requireFresh) throw err;
+        timedOut = true;
+      }
       skipped.push(`"${e.name}"`);
       firstReason ||= String(err);
       return undefined;
@@ -140,6 +137,8 @@ export function unreachableRegistryMessage(name: string, baseUrl?: string): stri
   return `Item "${name}" not found — registry unreachable or empty.${where}`;
 }
 
+export class RegistryItemNotFoundError extends Error {}
+
 /**
  * Resolve an item and all of its transitive `registryDependencies` in
  * topological order — dependencies first, the requested item last — so callers
@@ -159,10 +158,10 @@ export async function resolveItemWithDependencies(
   name: string,
   options: ResolveOptions = {},
 ): Promise<RegistryItem[]> {
-  const manifest = await readRegistryManifest(options.baseUrl ?? DEFAULT_REGISTRY_URL, {
-    skipCache: options.skipCache,
-    publicOnly: options.publicOnly,
-  }).catch((error: unknown) => {
+  const manifest = await readRegistryManifest(
+    options.baseUrl ?? DEFAULT_REGISTRY_URL,
+    options,
+  ).catch((error: unknown) => {
     const why = error instanceof Error ? error.message : String(error);
     throw new Error(`${unreachableRegistryMessage(name, options.baseUrl)} ${why}`, {
       cause: error,
@@ -177,7 +176,7 @@ export async function resolveItemWithDependencies(
     );
     const available = candidates.join(", ");
     const close = closestNames(name, candidates);
-    throw new Error(
+    throw new RegistryItemNotFoundError(
       entries.length > 0
         ? `Item "${name}" not found in registry.${close.length > 0 ? ` Closest: ${close.join(", ")}.` : ""} Available: ${available}`
         : unreachableRegistryMessage(name, options.baseUrl),
@@ -208,10 +207,12 @@ export async function resolveItemWithDependencies(
       );
     }
 
-    const pending = fetchItemManifest(registryEntry.name, registryEntry.type, options.baseUrl, {
-      skipCache: options.skipCache,
-      publicOnly: options.publicOnly,
-    });
+    const pending = fetchItemManifest(
+      registryEntry.name,
+      registryEntry.type,
+      options.baseUrl,
+      options,
+    );
     itemCache.set(itemName, pending);
     return pending;
   };

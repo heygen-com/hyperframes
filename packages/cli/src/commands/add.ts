@@ -34,7 +34,7 @@ import {
   type PreparedItem,
 } from "../registry/index.js";
 import { registryRoot } from "../registry/publication.js";
-import { resolveItemWithDependencies } from "../registry/resolver.js";
+import { RegistryItemNotFoundError, resolveItemWithDependencies } from "../registry/resolver.js";
 import { InvalidVariableValuesError } from "../registry/variableDefaults.js";
 import {
   gateRegistryItemsCompatibility,
@@ -534,9 +534,14 @@ async function resolveInstallItems(
     resolved = await resolveItemWithDependencies(name, {
       baseUrl: registry,
       publicOnly: received,
+      requireFresh: true,
     });
   } catch (err) {
-    throw new AddError(err instanceof Error ? err.message : String(err), "unknown-item");
+    // Only a missing name can be a tag. A failed refresh must not install other blocks.
+    throw new AddError(
+      err instanceof Error ? err.message : String(err),
+      err instanceof RegistryItemNotFoundError ? "unknown-item" : "install-failed",
+    );
   }
   // `resolveItemWithDependencies` always pushes the requested item last (or throws),
   // so the final element is the item the user asked for.
@@ -843,11 +848,11 @@ export default defineCommand({
       try {
         items = await resolveItemsByTag(args.name, {
           baseUrl: config.registry,
-          skipCache: true,
+          requireFresh: true,
           publicOnly: fromReceivedRegistry(projectDir, config.registry),
         });
-      } catch {
-        items = [];
+      } catch (err) {
+        failCaught(err, json, registryError);
       }
 
       if (items.length === 0) {

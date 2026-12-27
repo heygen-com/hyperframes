@@ -86,40 +86,35 @@ function cachePath(baseUrl: string, key: string, create = false): CacheFile | un
   return { folder, name: `${slug}-${digest}__${key}.json` };
 }
 
-/**
- * Read a cache entry regardless of age. Freshness is deliberately NOT decided
- * here: a fresh entry lets a caller skip the network, and a stale one is still
- * the best answer available once the network has already failed. Collapsing
- * the two (returning undefined past the TTL) made a 25-hour-old manifest and
- * no manifest at all indistinguishable, so one timeout against the registry
- * host reported the entire catalog as unreachable and sent authors off to
- * hand-write what they already had on disk.
- */
+// Browsing can fall back to a saved list of any age. Installs pair the list with live files.
 function readCacheEntry<T>(
-  file: CacheFile | undefined,
   source: string,
+  key: string,
   validate: (value: unknown) => value is T,
+  options?: ManifestOptions,
 ): CacheEntry<T> | undefined {
+  if (options?.requireFresh) return undefined;
+  const file = cachePath(source, key);
   const path = file && privateCacheFile(file.folder, file.name);
   if (!path) return undefined;
   try {
-    const entry = JSON.parse(
-      readBoundedRegistryFile(path, MAX_MANIFEST_BYTES).toString("utf8"),
-    ) as CacheEntry<unknown>;
-    if (!entry || typeof entry.fetchedAt !== "number" || !Number.isFinite(entry.fetchedAt))
-      return undefined;
-    if (entry.source !== source) return undefined;
-    // The callers now test the entry rather than the payload, so an empty
-    // payload would satisfy them: `null` data would short-circuit the fetch
-    // and be handed back as a RegistryItem. Rejecting it here keeps the miss
-    // failing toward "go ask the network" rather than toward "the catalog is
-    // empty", which is the whole point of the change around it.
-    if (!validate(entry.data)) return undefined;
-    return { fetchedAt: entry.fetchedAt, data: entry.data };
+    const json = readBoundedRegistryFile(path, MAX_MANIFEST_BYTES).toString("utf8");
+    return parseCacheEntry(json, source, validate);
   } catch {
     // Missing file or corrupt JSON → cache miss.
     return undefined;
   }
+}
+
+function parseCacheEntry<T>(
+  json: string,
+  source: string,
+  validate: (value: unknown) => value is T,
+): CacheEntry<T> | undefined {
+  const entry = JSON.parse(json) as CacheEntry<unknown> | null;
+  if (!entry || entry.source !== source || !Number.isFinite(entry.fetchedAt)) return undefined;
+  if (!validate(entry.data)) return undefined;
+  return { fetchedAt: entry.fetchedAt, data: entry.data };
 }
 
 function isFresh<T>(entry: CacheEntry<T>): boolean {
@@ -157,29 +152,36 @@ async function fetchJson<T>(
   return data;
 }
 
+export interface ManifestOptions {
+  /** Revalidate, allowing a cached answer if the request fails. */
+  skipCache?: boolean;
+  /** Ignore cached answers even if the registry is unavailable. */
+  requireFresh?: boolean;
+  /** Reach the registry only on public addresses. */
+  publicOnly?: boolean;
+}
+
 /**
  * Fetch the top-level registry.json manifest. Served from cache while fresh,
  * revalidated after 24h, and — when revalidation fails — served stale rather
- * than not at all. Returns undefined only when the registry is unreachable AND
- * nothing was ever cached.
+ * than not at all. Installs opt out with requireFresh.
  *
  * `skipCache` forces revalidation; it does not forbid the stale fallback,
- * because "check for something newer" and "rather have nothing than this" are
- * different requests and only the first one is ever made.
+ * so browsing can still use a saved catalog when the registry is unavailable.
  */
 export const fetchRegistryManifest = (
   baseUrl: string = DEFAULT_REGISTRY_URL,
-  options?: { skipCache?: boolean; publicOnly?: boolean },
+  options?: ManifestOptions,
 ): Promise<RegistryManifest | undefined> =>
   readRegistryManifest(baseUrl, options).catch(() => undefined);
 
-/** The manifest as fetchRegistryManifest gives it, but unreachable and never cached throws why, never undefined. */
+/** Like fetchRegistryManifest, but throws the reason when the manifest is unavailable. */
 export async function readRegistryManifest(
   baseUrl: string = DEFAULT_REGISTRY_URL,
-  options?: { skipCache?: boolean; publicOnly?: boolean },
+  options?: ManifestOptions,
 ): Promise<RegistryManifest> {
   const url = registryPathUrl(baseUrl, "registry.json");
-  const cached = readCacheEntry(cachePath(baseUrl, "registry"), baseUrl, validRegistryManifest);
+  const cached = readCacheEntry(baseUrl, "registry", validRegistryManifest, options);
   if (!options?.skipCache && cached && isFresh(cached)) return cached.data;
 
   try {
@@ -195,14 +197,13 @@ export async function readRegistryManifest(
 /**
  * Fetch a single item's `registry-item.json` manifest. Same freshness policy as
  * the top-level manifest: fresh unless skipCache, else revalidate, else serve stale.
- * Throws on network failure only when nothing was ever cached for this item
- * (callers decide whether to degrade gracefully).
+ * Installs require a current manifest for each item, including dependencies.
  */
 export async function fetchItemManifest(
   name: string,
   type: ItemType,
   baseUrl: string = DEFAULT_REGISTRY_URL,
-  options?: { skipCache?: boolean; cacheOnly?: boolean; publicOnly?: boolean },
+  options?: ManifestOptions & { cacheOnly?: boolean },
 ): Promise<RegistryItem> {
   if (!validRegistryName(name) || !Object.hasOwn(ITEM_TYPE_DIRS, type))
     throw new Error("Invalid registry item name or type");
@@ -210,7 +211,7 @@ export async function fetchItemManifest(
   const validate = (value: unknown): value is RegistryItem => validRegistryItem(value, name, type);
   const url = registryPathUrl(baseUrl, dir, name, "registry-item.json");
   const cacheKey = `${dir}__${name}`;
-  const cached = readCacheEntry(cachePath(baseUrl, cacheKey), baseUrl, validate);
+  const cached = readCacheEntry(baseUrl, cacheKey, validate, options);
   if (cached && (options?.cacheOnly || (!options?.skipCache && isFresh(cached))))
     return cached.data;
   if (options?.cacheOnly) throw new Error("not fetched after an earlier registry timeout");
