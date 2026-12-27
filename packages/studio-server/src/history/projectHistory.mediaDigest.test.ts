@@ -5,7 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { hashInStretches } from "./blobStore";
 import { createHistoryHarness, agent, you } from "./__fixtures__/projectHistoryHarness";
 
-const shortRead = vi.hoisted(() => ({ once: false }));
+const shortRead = vi.hoisted(() => ({
+  once: false,
+  beforePrefix: null as (() => void) | null,
+  prefixes: null as { bytesRead: number }[] | null,
+}));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
@@ -14,6 +18,16 @@ vi.mock("node:fs", async (original) => {
       if (shortRead.once && path.endsWith("short.mp4")) {
         shortRead.once = false;
         return fs.createReadStream(path, { end: 65535 });
+      }
+      if (shortRead.prefixes && path.endsWith("counted.mp4")) {
+        // Keep stability probes short so only the bounded prefix reads complete.
+        if (typeof options !== "object" || options.end === undefined)
+          return fs.createReadStream(path, { end: 0 });
+        shortRead.beforePrefix?.();
+        shortRead.beforePrefix = null;
+        const stream = fs.createReadStream(path, { ...options, highWaterMark: 4 });
+        shortRead.prefixes.push(stream);
+        return stream;
       }
       return fs.createReadStream(path, options);
     },
@@ -250,6 +264,40 @@ it.each([false, true])(
     swap = undefined;
     expect((await first.close())?.files.map((file) => file.path)).toEqual(["take.mp4"]);
     expect(await second.close()).toBeNull();
+  },
+);
+
+it.each(["append", "replace", "replace on open"])(
+  "reads a growing video once and keeps it with the right step after %s",
+  async (change) => {
+    const replaced = change !== "append";
+    const { history, projectDir, write } = await project({});
+    const first = await history.beginWindow(agent, "Import");
+    const file = "counted.mp4";
+    const path = join(projectDir, file);
+    write(file, "video");
+    const prefixes: { bytesRead: number }[] = [];
+    shortRead.prefixes = prefixes;
+    try {
+      const second = await history.beginWindow(you, "Title");
+      if (change === "replace on open") shortRead.beforePrefix = () => write(file, "videxmore");
+      else if (replaced) write(file, "videxmore");
+      else appendFileSync(path, "more");
+      const third = await history.beginWindow(agent, "Edit");
+      shortRead.prefixes = null;
+      expect(prefixes.map((stream) => stream.bytesRead)).toEqual([
+        5,
+        change === "replace on open" ? 5 : 9,
+      ]);
+      appendFileSync(path, "!");
+      expect(await third.close()).toBeNull();
+      const owner = replaced ? second : first;
+      expect((await owner.close())?.files.map((change) => change.path)).toEqual([file]);
+      expect(await (replaced ? first : second).close()).toBeNull();
+    } finally {
+      shortRead.beforePrefix = null;
+      shortRead.prefixes = null;
+    }
   },
 );
 

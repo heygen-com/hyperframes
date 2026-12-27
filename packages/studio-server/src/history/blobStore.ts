@@ -110,12 +110,23 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
   return hash.digest("hex");
 }
 
-export async function hashPrefix(path: string, size: bigint): Promise<string | null> {
+export async function hashPrefix(path: string, size: bigint, earlierSize = 0n) {
   if (size === 0n) return null;
   const hash = createHash("sha256");
   const stream = createReadStream(path, { end: Number(size) - 1 });
-  for await (const chunk of stream) hash.update(chunk);
-  return BigInt(stream.bytesRead) === size ? hash.digest("hex") : null;
+  let earlier: string | null = null;
+  let cut = earlierSize < size ? earlierSize : 0n;
+  for await (const chunk of stream) {
+    if (cut > 0n && cut <= BigInt(chunk.byteLength)) {
+      hash.update(chunk.subarray(0, Number(cut)));
+      earlier = hash.copy().digest("hex");
+      hash.update(chunk.subarray(Number(cut)));
+    } else hash.update(chunk);
+    if (cut > 0n) cut -= BigInt(chunk.byteLength);
+  }
+  if (BigInt(stream.bytesRead) !== size) return null;
+  const prefix = hash.digest("hex");
+  return { prefix, earlier: earlierSize === size ? prefix : earlier };
 }
 
 const STRETCH_BYTES = 8 * 1024 ** 2;

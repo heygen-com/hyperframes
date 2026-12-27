@@ -415,22 +415,38 @@ function withoutHiddenPaths(log: HistoryLog, ignores?: (path: string) => boolean
 
 type PendingImport = { file: BigIntStats; prefix: string | null; owner?: string };
 
+async function readImportPrefixes(path: string, size: bigint, earlierSize?: bigint) {
+  return (
+    (await hashPrefix(path, size, earlierSize).catch(nullIfMissing)) ?? {
+      prefix: null,
+      earlier: null,
+    }
+  );
+}
+
 async function continuesImport(
   path: string,
   pending: PendingImport,
   now: BigIntStats | null,
+  earlierPrefix?: string | null,
 ): Promise<boolean> {
   const first = pending.file;
   if (!now) return false;
   if (now.size > first.size) {
     // An in-place replacement can grow too. Check every byte that preceded the window.
-    return (
-      compareFiles(first, now) === "same" &&
-      pending.prefix !== null &&
-      (await hashPrefix(path, first.size).catch(nullIfMissing)) === pending.prefix
-    );
+    if (compareFiles(first, now) !== "same" || pending.prefix === null) return false;
+    const previous =
+      earlierPrefix === undefined
+        ? (await readImportPrefixes(path, first.size)).prefix
+        : earlierPrefix;
+    return previous === pending.prefix;
   }
-  return unchangedFile(first, now) && first.ctimeNs === now.ctimeNs;
+  // A replacement can start between stat and opening the stream.
+  return (
+    unchangedFile(first, now) &&
+    first.ctimeNs === now.ctimeNs &&
+    (earlierPrefix === undefined || earlierPrefix === pending.prefix)
+  );
 }
 
 function nullIfMissing(error: NodeJS.ErrnoException): null {
@@ -2543,12 +2559,12 @@ class Engine {
       const file = await stat(abs, { bigint: true }).catch(nullIfMissing);
       if (!file) continue;
       const earlier = this.predatesWindow.get(path);
+      const read = await readImportPrefixes(abs, file.size, earlier?.file.size);
       const owner =
-        earlier && (await continuesImport(abs, earlier, file))
+        earlier && (await continuesImport(abs, earlier, file, read.earlier))
           ? earlier.owner
           : this.windows.at(-1)?.id;
-      const prefix = await hashPrefix(abs, file.size).catch(nullIfMissing);
-      this.predatesWindow.set(path, { file, prefix, owner });
+      this.predatesWindow.set(path, { file, prefix: read.prefix, owner });
     }
   }
 
