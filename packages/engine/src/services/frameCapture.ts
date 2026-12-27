@@ -23,7 +23,6 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { availableParallelism } from "os";
 import { join } from "path";
-import { setTimeout as sleepMs } from "node:timers/promises";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
@@ -1021,11 +1020,25 @@ export async function finishWarmup(
   state.signal?.throwIfAborted();
 }
 
+// Stay on the session clock and let cancellation wake the loop before its next tick.
+function waitForWarmupTick(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 export async function driveWarmupTicks(
   options: WarmupTickOptions,
   state: WarmupTickState,
 ): Promise<void> {
-  const sleep = options.sleep ?? ((ms: number) => sleepMs(ms, undefined, { signal: state.signal }));
+  const sleep = options.sleep ?? ((ms: number) => waitForWarmupTick(ms, state.signal));
   let failures = 0;
   while (!state.cancelled) {
     state.signal?.throwIfAborted();

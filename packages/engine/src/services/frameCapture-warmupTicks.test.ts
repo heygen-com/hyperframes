@@ -9,7 +9,8 @@
  * (`LOCKED_WARMUP_TICKS = 60`) so the baseline becomes host-independent.
  */
 
-import { describe, expect, it } from "vitest";
+import { getEventListeners } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import {
   LOCKED_WARMUP_TICKS,
   BeginFrameWarmupError,
@@ -303,21 +304,31 @@ describe("driveWarmupTicks — locked", () => {
     const reason = new Error("stop rendering");
     const state = { running: false, ticks: 10, signal: controller.signal };
     let attempts = 0;
-    const loop = driveWarmupTicks(
-      {
-        intervalMs: 33,
-        lockWarmupTicks: true,
-        tick: async () => {
-          attempts++;
-          throw new Error("Another frame is pending");
+    vi.useFakeTimers();
+    try {
+      const loop = driveWarmupTicks(
+        {
+          intervalMs: 33,
+          lockWarmupTicks: true,
+          tick: async () => {
+            attempts++;
+            throw new Error("Another frame is pending");
+          },
         },
-        sleep: async () => controller.abort(reason),
-      },
-      state,
-    );
-    const failure = await finishWarmup(state, loop).catch((error: unknown) => error);
-    expect(attempts).toBe(1);
-    expect(failure).toBe(reason);
+        state,
+      );
+      const drain = finishWarmup(state, loop);
+      await vi.advanceTimersByTimeAsync(0);
+      const waiting = vi.getTimerCount();
+      controller.abort(reason);
+      await expect(drain).rejects.toBe(reason);
+      expect(waiting).toBe(1);
+      expect(attempts).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("bounds repeated pending frames even when the page is ready", async () => {
