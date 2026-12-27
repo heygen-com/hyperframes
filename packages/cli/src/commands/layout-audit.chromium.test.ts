@@ -843,6 +843,48 @@ describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
     },
   );
 
+  it.each([
+    { layout: "flex", host: 'data-track-kind="captions"', shift: -40, overlap: true },
+    { layout: "grid", host: 'id="caption-stage"', shift: -40, overlap: true },
+    { layout: "flex", host: 'data-track-kind="captions"', shift: 0, overlap: false },
+    { layout: "grid", host: 'data-track-kind="graphics"', shift: -40, overlap: false },
+    {
+      layout: "flex",
+      host: 'data-track-kind="graphics"',
+      shift: -40,
+      first: 'data-track-kind="captions"',
+      overlap: false,
+    },
+    { layout: "flex", host: 'data-track-kind="captions"', shift: 0, angle: 15, overlap: false },
+  ])(
+    "checks stacked lines in $layout with $host and a $shift px shift (%#)",
+    async ({ layout, host, shift, overlap, angle = 0, first = "" }) => {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 1080, height: 1920 });
+        await page.setContent(`<body style="margin:0">
+        <main data-composition-id="main" data-width="1080" data-height="1920"
+          style="position:relative;width:1080px;height:1920px;background:#10243c;color:white">
+          <div ${host} style="position:absolute;left:108px;right:108px;bottom:360px;transform:${angle ? `rotate(${angle}deg)` : "none"};
+            display:${layout};flex-direction:column;place-items:center;font:700 68px/1.07 Arial,sans-serif">
+            <span ${first} style="color:#ffda56;transform:scale(1.18)">Удивительные</span>
+            <span style="transform:translateY(${shift}px)">путешествия</span>
+          </div>
+        </main></body>`);
+        await page.addScriptTag({ content: script });
+        const hits = await page.evaluate(() =>
+          [
+            window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }),
+            window.__hyperframesOverlapAudit({ time: 1 }),
+          ].map((issues) => issues.some((issue) => issue.code === "content_overlap")),
+        );
+        expect(hits).toEqual([overlap, overlap]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
   const scene = (text: string, style = "", id = "in") =>
     `<div data-composition-id="${id}" style="position:absolute;inset:0;${style}">${text}</div>`;
   // The outgoing title runs under the incoming scene, whose left edge is half way across the frame.

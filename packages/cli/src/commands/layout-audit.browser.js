@@ -1203,16 +1203,13 @@
     return null;
   }
 
-  // Two in-flow text blocks governed by the same flex/grid container are placed
-  // by the layout engine, which reserves space for each — they cannot visually
-  // collide. Any measured text-rect overlap between them is line-box / leading
-  // slop (tight stacks, number lockups, super/subscript units), not a collision.
-  // A real overlap bug needs free positioning (absolute/fixed), which keeps a
-  // different formatting context and is still flagged.
   function isManagedFlowOverlap(a, b) {
     if (!isInFlow(a) || !isInFlow(b)) return false;
     const container = nearestFlexGridAncestor(a);
-    return !!container && container === nearestFlexGridAncestor(b);
+    if (!container || container !== nearestFlexGridAncestor(b)) return false;
+    if (!isCaptionsText(a) || !isCaptionsText(b)) return true;
+    // Captions can move into each other after layout. Rotated boxes alone cannot prove a collision.
+    return paintFlips(a) === null || paintFlips(b) === null;
   }
 
   // Two solid text blocks whose boxes overlap by more than a fifth of the
