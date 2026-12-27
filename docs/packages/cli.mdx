@@ -3561,9 +3561,13 @@ hyperframes auth refresh
 
 Removes the stored credential, with a confirmation on a TTY.
 
+When you sign out with `--keep-api-key`, the CLI keeps the API key and clears the
+signed-out account’s saved name and email. If only an API key is stored, its
+profile stays unchanged.
+
 ```bash
 hyperframes auth logout
-hyperframes auth logout --keep-api-key   # clear only the OAuth session
+hyperframes auth logout --keep-api-key   # keep the saved API key
 hyperframes auth logout --yes            # no prompt
 ```
 
