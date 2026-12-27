@@ -56,7 +56,11 @@ export function scanExistingAssets(projectDir) {
     const type = inferType(rel);
     if (!type) continue;
     const fullPath = join(assetsDir, rel);
-    const stat = statSync(fullPath);
+    const stat = statSync(fullPath, { throwIfNoEntry: false });
+    if (!stat) {
+      console.error(terminalText(`media-use: skipping broken link assets/${rel}`));
+      continue;
+    }
     if (stat.size === 0) {
       // A 0-byte asset would register clean but fail at render — skip it loudly
       // rather than adopt a broken file.
