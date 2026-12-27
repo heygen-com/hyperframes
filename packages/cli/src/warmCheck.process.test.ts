@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -37,6 +37,13 @@ function privateEnv(onCleanup: Cleanup): Record<string, string> {
     DO_NOT_TRACK: "1",
     ...(process.platform === "win32" ? { LOCALAPPDATA: base } : { XDG_RUNTIME_DIR: base }),
   };
+}
+
+function toolContext(path: string): string {
+  return JSON.stringify({
+    version: 1,
+    capabilities: { events: { transport: { type: "ndjson-file", path } } },
+  });
 }
 
 function project(onCleanup: Cleanup, hang = false): string {
@@ -185,6 +192,22 @@ it.concurrent("serves a check that prints what a cold check prints, then exits w
   expect(findings(served.stdout())).toEqual(findings(cold.stdout()));
 }, 150_000);
 
+it.concurrent("serves a check and only warns if the new events file cannot be written", async ({
+  onTestFinished,
+}) => {
+  const dir = project(onTestFinished);
+  const previous = join(dir, "previous.ndjson");
+  const env = { ...privateEnv(onTestFinished), HF_TOOL_CONTEXT: toolContext(previous) };
+  const warm = await warmProcess(onTestFinished, dir, env);
+  const next = { ...env, HF_TOOL_CONTEXT: toolContext(join(dir, "missing", "events.ndjson")) };
+  const served = client(onTestFinished, dir, next, ["check", dir, ...CHECK_ARGS, "--snapshots"]);
+  expect(await served.done, served.stderr()).toBe(0);
+  expect(served.stdout()).not.toContain("NOT SERVED");
+  expect(served.stderr()).toContain("HF_TOOL_CONTEXT events could not be written");
+  await stoppedWithItsChrome(warm);
+  expect(existsSync(previous)).toBe(false);
+}, 150_000);
+
 it.concurrent("keeps waiting after a connection that sends no request, then serves", async ({
   onTestFinished,
 }) => {
@@ -224,6 +247,33 @@ it.concurrent("stops with its Chrome when the client is killed mid-check", async
   served.child.kill("SIGKILL");
   await stoppedWithItsChrome(warm);
 }, 150_000);
+
+it.skipIf(process.platform === "win32").concurrent(
+  "stops when its client closes before Chrome is ready",
+  async ({ onTestFinished }) => {
+    const dir = project(onTestFinished);
+    const browser = join(temporary(onTestFinished, "hf-waiting-"), "chrome-waiting");
+    // Keep the browser pipe open without replying. EOF follows the warm process exiting.
+    writeFileSync(browser, "#!/bin/sh\ncat <&3 >/dev/null\n", { mode: 0o755 });
+    const env = { ...privateEnv(onTestFinished), HYPERFRAMES_BROWSER_PATH: browser };
+    const warm = await warmProcess(onTestFinished, dir, env);
+    const callers = [client(onTestFinished, dir, env), client(onTestFinished, dir, env)];
+    // One decline establishes that the other client owns the pending launch.
+    const declined = await Promise.race(
+      callers.map(async (call) => {
+        await call.done;
+        return call;
+      }),
+    );
+    expect(declined.stdout()).toBe("NOT SERVED\n");
+    const owner = callers.find((call) => call !== declined)!;
+    expect(owner.child.kill("SIGKILL")).toBe(true);
+    await waitForTestCondition(() => !testProcessIsAlive(warm.pid), 5_000);
+    await stoppedWithItsChrome(warm);
+    expect(warm.serving()).toBe(false);
+  },
+  60_000,
+);
 
 it.concurrent("exits with its Chrome after its idle window", async ({ onTestFinished }) => {
   const warm = await warmProcess(
@@ -265,15 +315,25 @@ it.concurrent("declines a client whose environment differs, and exits for the ne
 it.concurrent("leaves a second client to run cold while it serves the first", async ({
   onTestFinished,
 }) => {
-  const env = privateEnv(onTestFinished);
   const dir = project(onTestFinished, true);
+  const env = {
+    ...privateEnv(onTestFinished),
+    HF_TOOL_CONTEXT: toolContext(join(dir, "original.ndjson")),
+  };
   const warm = await warmProcess(onTestFinished, dir, env);
-  const first = client(onTestFinished, dir, env);
+  const first = client(onTestFinished, dir, {
+    ...env,
+    HF_TOOL_CONTEXT: toolContext(join(dir, "first.ndjson")),
+  });
   await waitForTestCondition(warm.serving, 30_000);
   expect(await forgedRequest(env, dir)).toEqual([Frame.Proof, Frame.Declined]);
-  const second = client(onTestFinished, dir, env);
+  const second = client(onTestFinished, dir, {
+    ...env,
+    HF_TOOL_CONTEXT: toolContext(join(dir, "second.ndjson")),
+  });
   expect(await second.done).toBe(0);
   expect(second.stdout()).toBe("NOT SERVED\n");
+  expect(existsSync(join(dir, "second.ndjson"))).toBe(false);
   first.child.kill("SIGKILL");
   await stoppedWithItsChrome(warm);
 }, 150_000);
@@ -343,6 +403,27 @@ async function snapshotColour(onCleanup: Cleanup, dir: string, env: Record<strin
 }
 
 const SNAPSHOT_WARM_ARGS = (dir: string) => ["snapshot", dir, "--no-browser-gpu"];
+
+// fails without the fix: changing only the events file sent the next snapshot down the cold path.
+it.concurrent("serves a snapshot with a new events file and leaves the old file alone", async ({
+  onTestFinished,
+}) => {
+  const dir = paintedProject(onTestFinished, "#ff0000");
+  const previous = join(dir, "previous.ndjson");
+  const current = join(dir, "current.ndjson");
+  const env = { ...privateEnv(onTestFinished), HF_TOOL_CONTEXT: toolContext(previous) };
+  const warm = await warmProcess(onTestFinished, dir, env, 60_000, SNAPSHOT_WARM_ARGS(dir));
+  const next = { ...env, HF_TOOL_CONTEXT: toolContext(current) };
+  expect(await snapshotColour(onTestFinished, dir, next)).toEqual([255, 0, 0]);
+  await stoppedWithItsChrome(warm);
+  expect(existsSync(previous)).toBe(false);
+  const [frame = ""] = (await readFile(current, "utf8")).split("\n");
+  expect(JSON.parse(frame)).toMatchObject({
+    type: "artifact.created",
+    command: "snapshot",
+    artifact: { role: "frame" },
+  });
+}, 150_000);
 
 // fails without the fix: a warm snapshot showed project files as they were when its process started.
 it.concurrent("serves snapshots that show a project edit made after the warm process started", async ({
