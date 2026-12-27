@@ -206,3 +206,16 @@ test("a transport stream start offset is not extra playback time", () => {
   );
   assert.deepEqual(compileCutList([], { recording, keep: "0-4" }), [{ start: 0, end: 4 }]);
 });
+
+test("only transcript timing tolerates a 100 ms overshoot", () => {
+  const recording = { duration: 1, header: 1, audioFrame: 0.02, format: "wav" };
+  const plan = (end, extra = {}) =>
+    compileCutList([word("a", "hi", 0, end)], {
+      recording: { ...recording, ...extra },
+      cutSilence: 5,
+    });
+  for (const end of [1, 1.001, 1.04, 1.1]) assert.deepEqual(plan(end), [{ start: 0, end: 1 }]);
+  assert.throws(() => plan(1.101), /speech track/);
+  assert.throws(() => plan(1, { header: 1.01 }), /header/);
+  assert.throws(() => plan(1, { missingBytes: 1 }), /WAV/);
+});

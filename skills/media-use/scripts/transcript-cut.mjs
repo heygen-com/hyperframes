@@ -4,9 +4,13 @@ import "./lib/windows-exe-search.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
+  closeSync,
+  fstatSync,
   mkdtempSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -323,6 +327,36 @@ function encodeArgsFor(ext) {
   ];
 }
 
+// ffprobe can report just the bytes already copied. Walk the RIFF chunks
+// without loading the audio or assuming a fixed header size.
+function missingWavBytes(filePath) {
+  const fd = openSync(filePath, "r");
+  try {
+    const head = Buffer.alloc(12);
+    if (
+      readSync(fd, head, 0, 12, 0) !== 12 ||
+      head.toString("latin1", 0, 4) !== "RIFF" ||
+      head.toString("latin1", 8) !== "WAVE"
+    )
+      return 0;
+    const length = fstatSync(fd).size;
+    let offset = 12;
+    while (offset + 8 <= length) {
+      if (readSync(fd, head, 0, 8, offset) !== 8) throw new Error("could not read WAV chunk");
+      const size = head.readUInt32LE(4);
+      offset += 8;
+      if (head.toString("latin1", 0, 4) === "data") {
+        if (size === 0 || size === 0xffffffff) return 0;
+        return Math.max(0, size - (length - offset));
+      }
+      offset += size + (size % 2);
+    }
+    return 0;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readHeader(filePath) {
   const { format } = JSON.parse(
     execFileSync(
@@ -406,6 +440,7 @@ async function readRecording(filePath) {
   const seconds = (value) => Math.round(value * 1e6) / 1e6;
   return {
     ...info,
+    missingBytes: info.format === "wav" ? missingWavBytes(filePath) : 0,
     duration: seconds(end),
     audioDuration: audioIndex == null ? undefined : seconds(audioEnd),
     audioFrame,

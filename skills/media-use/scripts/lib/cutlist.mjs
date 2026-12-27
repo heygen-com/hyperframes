@@ -2,6 +2,7 @@ import { normalizeWords } from "./words.mjs";
 
 const MIN_SEGMENT_SECONDS = 0.2;
 const SILENCE_PAD_SECONDS = 0.15;
+const WORD_TIMING_SLACK_SECONDS = 0.1;
 
 export function compileCutList(transcript, opts = {}) {
   return compileCutPlan(transcript, opts).segments;
@@ -56,12 +57,15 @@ function durationFrom(words, opts, ranges) {
     // MP3 headers can include encoder delay and a padded final packet.
     const padding = format === "mp3" ? Math.max(0, start) + audioFrame : 0;
     const shortHeader = round3(header - padding) > round3(duration);
-    const shortSpeech = round3(transcriptEnd) > round3(audio);
+    const shortSpeech = round6(transcriptEnd - audio) > WORD_TIMING_SLACK_SECONDS;
+    const missingBytes = opts.recording.missingBytes;
     const available = shortSpeech || opts.audioOnly ? audio : duration;
     const fits = ranges?.length && ranges.every((range) => range.end <= available);
-    if ((shortHeader || shortSpeech) && !fits) {
+    if ((shortHeader || shortSpeech || missingBytes) && !fits) {
       throw new Error(
-        `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, header ${round3(header)}s). Check the source or choose --keep ranges within the recording.`,
+        `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, header ${round3(header)}s). ` +
+          (missingBytes ? `WAV data is missing ${missingBytes} bytes. ` : "") +
+          "Check the source or choose --keep ranges within the recording.",
       );
     }
     return opts.audioOnly ? audio : duration;
