@@ -175,6 +175,9 @@ and estimates the end of removal edits from the last word.
 The cut uses the audio and video tracks selected for playback. A longer alternate
 track or a late subtitle does not extend the cut. Use the same `--out` extension for
 planning and export so an audio-only cut stops at the end of the audio.
+Audio-only cuts skip video decoding. If timestamps run past a declared track
+length by more than one frame plus 100 ms, planning and export refuse the cut
+unless every explicit keep range fits inside the declared length.
 
 A partial copy can look complete in MP3 without a frame count, MPEG-TS, raw ADTS AAC,
 fragmented MP4 without a declared total length and live Matroska or WebM. A file

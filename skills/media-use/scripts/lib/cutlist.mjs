@@ -49,27 +49,39 @@ function recordingDuration(recording, transcriptEnd, audioOnly, ranges) {
   const { tracks, format, start, missingBytes, sourceError } = recording;
   let duration = 0;
   let audio;
-  let short;
+  let mismatch;
   for (const track of tracks) {
     if (audioOnly && !track.audio) continue;
-    const { duration: decoded, header, audioFrame, audioPreroll } = track;
+    const { duration: decoded, header, frameSeconds, audioPreroll } = track;
+    const audioFrame = track.audio ? frameSeconds : 0;
+    const pastHeader =
+      header > 0 && round6(decoded - header - frameSeconds) > WORD_TIMING_SLACK_SECONDS;
     // Decoding a compressed packet may extend past the declared end of its track.
-    const end = header > 0 && decoded - header <= audioFrame ? Math.min(header, decoded) : decoded;
+    const end =
+      header > 0 && (pastHeader || decoded - header <= audioFrame)
+        ? Math.min(header, decoded)
+        : decoded;
     if (track.audio) audio = end;
     duration = Math.max(duration, end);
     let padding = 0;
     if (format === "mp3") padding = Math.max(0, start) + audioFrame;
     if (format === "ogg") padding = audioFrame;
     if (format === "matroska,webm") padding = 0.001 + (audioPreroll ?? 0);
-    if (header > 0 && round3(header - padding) > round3(end) && (!short || end < short.end))
-      short = { header, end };
+    const truncated = header > 0 && round3(header - padding) > round3(end);
+    if ((truncated || pastHeader) && (!mismatch || end < mismatch.end))
+      mismatch = { header, end, decoded };
   }
   if (audioOnly && !audio) throw new Error("recording has no decodable audio");
   const shortSpeech = round6(transcriptEnd - (audio ?? duration)) > WORD_TIMING_SLACK_SECONDS;
-  const available = Math.min(short?.end ?? duration, shortSpeech ? (audio ?? duration) : duration);
+  const available = Math.min(
+    mismatch?.end ?? duration,
+    shortSpeech ? (audio ?? duration) : duration,
+  );
   const fits = ranges?.length && ranges.every((range) => range.end <= available);
-  if ((short || shortSpeech || missingBytes || sourceError) && !fits) {
-    const reportedLength = short ? `header ${round3(short.header)}s` : "no longer declared track";
+  if ((mismatch || shortSpeech || missingBytes || sourceError) && !fits) {
+    const reportedLength = mismatch
+      ? `header ${round3(mismatch.header)}s, decoded ${round3(mismatch.decoded)}s`
+      : "no longer declared track";
     throw new Error(
       `${shortSpeech ? "speech track" : "recording"} ends at ${round3(available)}s (transcript ${round3(transcriptEnd)}s, ${reportedLength}). ` +
         (missingBytes ? `WAV data is missing ${missingBytes} bytes. ` : "") +

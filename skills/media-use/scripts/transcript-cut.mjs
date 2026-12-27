@@ -505,6 +505,7 @@ async function readRecording(filePath, audioOnly) {
     filePath,
     "format=format_name,start_time,duration:stream=index,codec_type,codec_name,initial_padding,sample_rate,start_time,duration:stream_tags=duration",
   );
+  if (audioOnly && !streams.some((stream) => stream.codec_type === "audio")) return { tracks: [] };
   const unverified = unverifiedLength(filePath, format);
   if (unverified) warnUnverifiedLength(unverified);
   const sourceError =
@@ -526,10 +527,7 @@ async function readRecording(filePath, audioOnly) {
       filePath,
       "-sn",
       "-dn",
-      "-c:v",
-      "wrapped_avframe",
-      "-fps_mode",
-      "passthrough",
+      ...(audioOnly ? ["-vn"] : ["-c:v", "wrapped_avframe", "-fps_mode", "passthrough"]),
       "-c:a",
       "pcm_s16le",
       "-f",
@@ -582,14 +580,14 @@ async function readRecording(filePath, audioOnly) {
         unverified && !format.format_name.startsWith("mov,")
           ? 0
           : declaredEnd(stream, format, streams.length === 1),
-      audioFrame: audio ? frame.span * frame.tick : 0,
+      frameSeconds: frame.span * frame.tick,
       audioPreroll:
         audio && format.format_name === "matroska,webm"
           ? Math.round((1000 * initialPadding(filePath, stream)) / stream.sample_rate) / 1000
           : 0,
     };
   });
-  if (!unverified && tracks.some((track) => (!audioOnly || track.audio) && !(track.header > 0))) {
+  if (!unverified && tracks.some((track) => !(track.header > 0))) {
     warnUnverifiedLength("a selected track");
   }
   return {

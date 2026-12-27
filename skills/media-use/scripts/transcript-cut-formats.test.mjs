@@ -346,3 +346,120 @@ for (const [ext, flags, marker, warning, noTrackLengths] of [
     }
   });
 }
+
+for (const kind of ["broken video", "late cluster"]) {
+  const skip = !probe || !encoders?.includes("libx264") || !encoders?.includes("aac");
+  test(`transcript-cut checks the selected tracks with a ${kind}`, { skip }, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "cut-selected-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(join(cwd, "words.json"), JSON.stringify([{ text: "word", start: 0, end: 0.6 }]));
+    const video = kind === "broken video";
+    const file = video ? "in.mp4" : "in.mkv";
+    execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=48x48:rate=25:duration=4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=duration=4",
+        "-threads",
+        "1",
+        "-c:v",
+        "libx264",
+        "-g",
+        "20",
+        "-c:a",
+        "aac",
+        ...(video ? [] : ["-cluster_time_limit", "500"]),
+        file,
+      ],
+      { cwd },
+    );
+    const data = readFileSync(join(cwd, file));
+    if (video) {
+      const { packets } = JSON.parse(
+        execFileSync(
+          "ffprobe",
+          [
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pos,size",
+            "-of",
+            "json",
+            "--",
+            file,
+          ],
+          { cwd, encoding: "utf8" },
+        ),
+      );
+      const last = packets.at(-1);
+      data.fill(0, Number(last.pos), Number(last.pos) + Number(last.size));
+    } else {
+      const cluster = data.lastIndexOf(Buffer.from("1f43b675", "hex"));
+      const timestamp = data.indexOf(Buffer.from("e782", "hex"), cluster);
+      assert.ok(cluster > 0 && timestamp > cluster && timestamp < cluster + 32);
+      data.writeUInt16BE(data.readUInt16BE(timestamp + 2) + 30000, timestamp + 2);
+    }
+    writeFileSync(join(cwd, file), data);
+    for (const plan of [["--plan"], []]) {
+      const result = runCut(cwd, file, "out.mp4", "--cut-silence", "5", ...plan);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, video ? /could not decode/ : /header/);
+      if (video) {
+        for (const args of [
+          ["--keep", "0-1"],
+          ["--cut-silence", "5"],
+        ]) {
+          const wav = runCut(cwd, file, "out.wav", ...args, ...plan);
+          assert.equal(wav.status, 0, wav.stdout + wav.stderr);
+          const parsed = JSON.parse(wav.stdout);
+          const [range] = plan.length ? parsed : parsed.segments;
+          assert.equal(range.end, args[0] === "--keep" ? 1 : 4);
+        }
+      }
+    }
+  });
+}
+
+test(
+  "an audio-only cut of silent footage reports the missing audio track",
+  {
+    skip: !probe || !encoders?.includes("libx264"),
+  },
+  (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), "cut-no-audio-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    writeFileSync(join(cwd, "words.json"), "[]");
+    execFileSync(
+      "ffmpeg",
+      [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=48x48:duration=1",
+        "-threads",
+        "1",
+        "-c:v",
+        "libx264",
+        "in.mp4",
+      ],
+      { cwd },
+    );
+    for (const plan of [["--plan"], []]) {
+      const result = runCut(cwd, "in.mp4", "out.wav", "--keep", "0-1", ...plan);
+      assert.equal(result.status, 1);
+      assert.match(result.stdout, /recording has no decodable audio/);
+    }
+  },
+);

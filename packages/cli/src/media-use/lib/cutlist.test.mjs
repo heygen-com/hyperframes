@@ -203,7 +203,7 @@ function onAudio({ format, start, missingBytes, ...track }) {
 }
 
 test("a transport stream start offset is not extra playback time", () => {
-  const recording = { duration: 4, header: 5, start: 1.4, audioFrame: 0.02, format: "mpegts" };
+  const recording = { duration: 4, header: 5, start: 1.4, frameSeconds: 0.02, format: "mpegts" };
   assert.throws(
     () => compileCutList([word("w0", "hi", 0, 3)], { recording: onAudio(recording), keep: "0-5" }),
     /header/,
@@ -214,7 +214,7 @@ test("a transport stream start offset is not extra playback time", () => {
 });
 
 test("only transcript timing tolerates a 100 ms overshoot", () => {
-  const recording = { duration: 1, header: 1, audioFrame: 0.02, format: "wav" };
+  const recording = { duration: 1, header: 1, frameSeconds: 0.02, format: "wav" };
   const plan = (end, extra = {}) =>
     compileCutList([word("a", "hi", 0, end)], {
       recording: onAudio({ ...recording, ...extra }),
@@ -226,16 +226,16 @@ test("only transcript timing tolerates a 100 ms overshoot", () => {
   assert.throws(() => plan(1, { missingBytes: 1 }), /WAV/);
 });
 
-for (const [format, duration, header, audioFrame] of [
+for (const [format, duration, header, frameSeconds] of [
   ["ogg", 2, 2.007, 0.02],
   ["matroska,webm", 2.007, 2.008, 0.02],
 ]) {
   test(`a complete ${format} recording tolerates packet rounding without extending the cut`, () => {
-    const recording = { duration, header, audioFrame, format, start: 0 };
+    const recording = { duration, header, frameSeconds, format, start: 0 };
     const plan = (source) =>
       compileCutList([word("w0", "hi", 0, 0.6)], { recording: onAudio(source), cutSilence: 5 });
     assert.deepEqual(plan(recording), [{ start: 0, end: duration }]);
-    assert.throws(() => plan({ ...recording, header: duration + audioFrame + 0.002 }), /header/);
+    assert.throws(() => plan({ ...recording, header: duration + frameSeconds + 0.002 }), /header/);
   });
 }
 
@@ -244,7 +244,7 @@ test("Matroska timestamp rounding cannot excuse a missing AAC packet", () => {
     duration: 1.98,
     header: 2,
     format: "matroska,webm",
-    audioFrame: 1024 / 44100,
+    frameSeconds: 1024 / 44100,
   };
   assert.throws(
     () =>
@@ -253,16 +253,37 @@ test("Matroska timestamp rounding cannot excuse a missing AAC packet", () => {
   );
 });
 
-for (const [codec, duration, header, audioPreroll, audioFrame] of [
+for (const [codec, duration, header, audioPreroll, frameSeconds] of [
   ["AAC", 2.02, 2.023, 0.023, 1024 / 44100],
   ["Opus", 2, 2.008, 0.007, 0.02],
 ]) {
   test(`Matroska ${codec} accounts for skipped samples without extending playback`, () => {
-    const recording = { format: "matroska,webm", duration, header, audioPreroll, audioFrame };
+    const recording = { format: "matroska,webm", duration, header, audioPreroll, frameSeconds };
     const cut = (source) =>
       compileCutList([word("w0", "hi", 0, 0.6)], { recording: onAudio(source), cutSilence: 5 });
     assert.deepEqual(cut(recording), [{ start: 0, end: duration }]);
     assert.throws(() => cut({ ...recording, audioPreroll: 0 }), /header/);
-    assert.throws(() => cut({ ...recording, duration: duration - audioFrame }), /header/);
+    assert.throws(() => cut({ ...recording, duration: duration - frameSeconds }), /header/);
+  });
+}
+
+for (const [name, audio, frameSeconds] of [
+  ["video", false, 0.04],
+  ["audio", true, 0.02],
+]) {
+  test(`a late ${name} timestamp beyond one frame and the timing allowance is not a new tail`, () => {
+    const plan = (duration, keep) =>
+      compileCutList([word("w0", "hi", 0, 0.6)], {
+        recording: {
+          format: "matroska,webm",
+          tracks: [{ audio, frameSeconds, header: 2, duration }],
+        },
+        ...(keep ? { keep } : { cutSilence: 5 }),
+      });
+    const boundary = 2 + frameSeconds + 0.1;
+    assert.deepEqual(plan(boundary), [{ start: 0, end: Number(boundary.toFixed(2)) }]);
+    assert.throws(() => plan(boundary + 0.001), /header/);
+    assert.throws(() => plan(32, "0-3"), /header/);
+    assert.deepEqual(plan(32, "0-1"), [{ start: 0, end: 1 }]);
   });
 }
