@@ -123,8 +123,8 @@ export default defineCommand({
       failUsage();
     }
 
-    const spin = args.json ? null : clack.spinner();
-    spin?.start("Preparing background-removal pipeline...");
+    const spin = args.json ? clack.lineSpinner() : clack.spinner();
+    spin.start("Preparing background-removal pipeline...");
 
     try {
       const result = await removeBackground({
@@ -135,14 +135,14 @@ export default defineCommand({
         quality: args.quality,
         onProgress: (event) => {
           if (event.kind === "info") {
-            spin?.message(terminalText(event.message));
+            spin.message(terminalText(event.message));
           } else if (event.kind === "metadata") {
             const dims = `${event.width}×${event.height}`;
             const frames = event.frameCount ? ` · ${event.frameCount} frames` : "";
-            spin?.message(`Source ${dims} @ ${event.fps.toFixed(0)}fps${frames}`);
+            spin.message(`Source ${dims} @ ${event.fps.toFixed(0)}fps${frames}`);
           } else if (event.kind === "frame") {
             const pct = event.total ? ` (${Math.floor((100 * event.index) / event.total)}%)` : "";
-            spin?.message(
+            spin.message(
               `Frame ${event.index}${event.total ? `/${event.total}` : ""}${pct} — ${Math.round(event.avgMsPerFrame)}ms/frame avg`,
             );
           }
@@ -171,7 +171,7 @@ export default defineCommand({
         const outputs = result.backgroundOutputPath
           ? `${c.accent(terminalText(result.outputPath))} + ${c.accent(terminalText(result.backgroundOutputPath))}`
           : c.accent(terminalText(result.outputPath));
-        spin?.stop(
+        spin.stop(
           c.success(
             `Removed background from ${c.accent(String(result.framesProcessed))} frames in ${result.durationSeconds.toFixed(1)}s (${fpsThroughput} fps, ${c.accent(result.provider)}) → ${outputs}`,
           ),
@@ -182,7 +182,7 @@ export default defineCommand({
       if (args.json) {
         console.log(JSON.stringify(jsonFailure("runtime_error", message)));
       } else {
-        spin?.stop(c.error(`Background removal failed: ${terminalLines(message)}`));
+        spin.stop(c.error(`Background removal failed: ${terminalLines(message)}`));
       }
       failCommand(1, pipelineError(err));
     }

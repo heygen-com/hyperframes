@@ -53,6 +53,12 @@ export interface ComponentImportResult {
   failedRasterize: string[];
 }
 
+function componentName(label: string, nodeId: string): string {
+  const slug = slugify(label);
+  const slugDropsTheName = !/[a-z0-9]/i.test(label) || /[^\P{L}\p{Script=Latin}]/u.test(label);
+  return slugDropsTheName ? `${slug}-${slugify(nodeId)}` : slug;
+}
+
 export async function runComponentImport(
   refInput: string,
   deps: ComponentImportDeps,
@@ -62,9 +68,12 @@ export async function runComponentImport(
 
   const tree = await deps.client.nodeTree(ref);
   const bindings = resolveBindings(tree, readBindings(deps.projectDir));
-  const mapped = nodeToHtml(tree, bindings, { rootName: deps.name });
+  const label = deps.name ?? tree.name;
+  const name = componentName(label, ref.nodeId);
+  const mapped = nodeToHtml(tree, bindings, {
+    rootName: name === slugify(label) ? deps.name : name,
+  });
 
-  const name = slugify(deps.name ?? tree.name);
   const componentDir = join(deps.projectDir, "compositions", "components", name);
   if (existsSync(componentDir))
     console.warn(

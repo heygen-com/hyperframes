@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAdaptorServer } from "@hono/node-server";
 import {
@@ -27,6 +27,7 @@ import {
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
@@ -70,8 +71,9 @@ function stampTurnMarker(dir: string) {
 }
 
 /** A project of index.html "A" and notes.html "N", its history kept in a temp root, no preview running. */
-function project() {
-  const dir = tempDir("hf-history-cli-");
+function project(name = "film") {
+  const dir = join(tempDir("hf-history-cli-"), name);
+  mkdirSync(dir);
   writeFileSync(join(dir, "index.html"), "A");
   writeFileSync(join(dir, "notes.html"), "N");
   historyDeps.historyRoot = tempDir("hf-history-cli-root-");
@@ -497,8 +499,26 @@ describe("hyperframes history, one owner", () => {
     expect(files()).toEqual(["A", "N"]);
   });
 
+  // Windows refuses a line break in a folder name.
+  it.skipIf(process.platform === "win32")(
+    "undo with a conflict in a folder no command can name says where to run the choices",
+    async () => {
+      const { write, hf } = project("a\nb");
+      await hf();
+      await hf("begin", "--who", "claude", "--label", "Retitle");
+      write("index.html", "A2");
+      await hf("end");
+      write("index.html", "A3");
+
+      const refused = await hf("undo", "--who", "claude");
+      expect(refused.code).toBe(2);
+      expect(refused.out).toContain("Choose one, from the project folder:");
+      expect(refused.out).toContain("hyperframes history undo --who claude --just-this");
+    },
+  );
+
   it("undo --who of a split turn with a conflict changes nothing and offers the choices for the whole turn", async () => {
-    const { write, hf, files } = project();
+    const { dir, write, hf, files } = project();
     await hf();
     await hf("begin", "--who", "claude", "--label", "Retitle");
     write("index.html", "A2");
@@ -509,7 +529,12 @@ describe("hyperframes history, one owner", () => {
 
     const refused = await hf("undo", "--who", "claude");
     expect(refused.code).toBe(2);
-    expect(refused.out).toContain("hyperframes history undo --who claude --just-this");
+    expect(refused.out).toContain(
+      `hyperframes history undo --who claude --dir ${pathArg(dir)} --just-this`,
+    );
+    expect(refused.out).toContain(
+      `hyperframes history undo --who claude --dir ${pathArg(dir)} --back-to-before`,
+    );
     expect(files(), "no part stays undone").toEqual(["A3", "N2"]);
 
     expect((await hf("undo", "--who", "claude", "--just-this")).code).toBe(0);
@@ -993,7 +1018,7 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       onTestFinished(() => dirs.forEach((dir) => chmodSync(dir, 0o755)));
     }
 
-    it("lists the history as last recorded when its folder cannot be written, and says so", async () => {
+    it("quietly lists saved history when its folder cannot be written", async () => {
       const { hf, turn } = project();
       await hf();
       const entry = await turn("claude", "Retitle", "index.html", "A2");
@@ -1003,10 +1028,39 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(JSON.parse(listed.out).entries.map((item: { id: string }) => item.id)).toContain(
         entry.id,
       );
-      expect(listed.err).toMatch(/could not write this project's history/i);
+      expect(listed.err).toBe("");
     });
 
-    // fails without the fix: the refused claim draft (EPERM in a macOS sandbox, EACCES here) is warned on stderr.
+    it("reads the last edit when a different mount would rewrite read-only project metadata", async () => {
+      const { dir, hf, turn } = project();
+      const entry = await turn("claude", "Retitle", "index.html", "A2");
+      const record = join(dirname(keptLastTurns(dir)), "project.json");
+      const saved = JSON.stringify({
+        ...JSON.parse(readFileSync(record, "utf8")),
+        mount: "/elsewhere",
+      });
+      writeFileSync(record, saved);
+      chmodSync(record, 0o444);
+      lock(0o555);
+      const listed = await hf("--json");
+      expect(listed).toMatchObject({ code: 0, err: "" });
+      expect(JSON.parse(listed.out).entries).toContainEqual(
+        expect.objectContaining({ id: entry.id }),
+      );
+      const shown = await hf("show", entry.id, "--diff");
+      expect(shown).toMatchObject({ code: 0, err: "" });
+      expect(shown.out).toContain("+A2");
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        const peeked = await hf("peek", entry.id, "index.html");
+        expect(peeked).toMatchObject({ code: 0, err: "" });
+        expect(String(stdout.mock.calls[0]?.[0])).toBe("A2");
+      } finally {
+        stdout.mockRestore();
+      }
+      expect(readFileSync(record, "utf8")).toBe(saved);
+    });
+
     it("lists a history another app holds quietly when its folder cannot be written", async () => {
       const { hf, turn } = project();
       await hf();
@@ -1040,7 +1094,7 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(JSON.parse(listed.out).entries.map((item: { id: string }) => item.id)).toContain(
         entry.id,
       );
-      expect(listed.err).toMatch(/could not write this project's history/i);
+      expect(listed.err).toBe("");
     });
 
     it("lists the history when only its stored file copies cannot be written", async () => {

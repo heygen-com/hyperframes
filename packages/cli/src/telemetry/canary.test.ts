@@ -26,6 +26,9 @@ vi.mock("./system.js", () => ({
 }));
 vi.mock("./policy.js", () => ({
   telemetryRuntimeOverride: () => policyState.runtimeOverride,
+  configuredTelemetryStatus: (config: { telemetryEnabled: boolean }) => ({
+    enabled: config.telemetryEnabled,
+  }),
 }));
 
 // The registry is data; pin a known shape so these tests don't move when a

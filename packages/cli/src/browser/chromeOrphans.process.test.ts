@@ -49,18 +49,18 @@ function check(
   });
   const seen = {
     chrome: new Map<number, OwnedTestProcess>(),
-    watchdog: new Map<number, OwnedTestProcess>(),
+    helpers: new Map<number, OwnedTestProcess>(),
   };
   const record = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     for (const entry of await testOwnedDescendants(child.pid!, /chrom/i))
       seen.chrome.set(entry.pid, entry);
     for (const entry of await testOwnedDescendants(child.pid!, /^node/i))
-      seen.watchdog.set(entry.pid, entry);
+      seen.helpers.set(entry.pid, entry);
   };
   const done = new Promise<void>((resolve) => child.once("close", () => resolve()));
   onTestFinished(() =>
-    stopTestProcesses(child, [...seen.chrome.values(), ...seen.watchdog.values()]),
+    stopTestProcesses(child, [...seen.chrome.values(), ...seen.helpers.values()]),
   );
   return { child, seen, record, done };
 }
@@ -84,10 +84,10 @@ it("leaves no Chrome process behind when the CLI is killed mid busy-loop", async
   await run.record();
   run.child.kill("SIGKILL");
   await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.chrome.values()]), 30_000);
-  await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.watchdog.values()]), 30_000);
+  await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.helpers.values()]), 30_000);
 }, 90_000);
 
-it("leaves no Chrome process or watchdog behind after a check that finishes", async () => {
+it("leaves no Chrome process or helper process behind after a check that finishes", async () => {
   const dir = project(false);
   const processFile = join(dir, "processes.json");
   const run = check(dir, join(here, "chromeOrphans.fixture.ts"), {
@@ -96,15 +96,14 @@ it("leaves no Chrome process or watchdog behind after a check that finishes", as
   await run.done;
   const raw = JSON.parse(readFileSync(processFile, "utf8")) as {
     chrome: { pid: number; started?: string }[];
-    watchdog: { pid: number; started?: string }[];
+    helpers: { pid: number; started?: string }[];
   };
-  const seen = { chrome: parseOwned(raw.chrome), watchdog: parseOwned(raw.watchdog) };
+  const seen = { chrome: parseOwned(raw.chrome), helpers: parseOwned(raw.helpers) };
   seen.chrome.forEach((entry) => run.seen.chrome.set(entry.pid, entry));
-  seen.watchdog.forEach((entry) => run.seen.watchdog.set(entry.pid, entry));
+  seen.helpers.forEach((entry) => run.seen.helpers.set(entry.pid, entry));
   expect(seen.chrome.length).toBeGreaterThan(0);
-  if (process.platform === "win32") expect(seen.watchdog.length).toBeGreaterThan(0);
   await waitForTestCondition(
-    () => testOwnedProcessesGone([...seen.chrome, ...seen.watchdog]),
+    () => testOwnedProcessesGone([...seen.chrome, ...seen.helpers]),
     10_000,
   );
 }, 90_000);

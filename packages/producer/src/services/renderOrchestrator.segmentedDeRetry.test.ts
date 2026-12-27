@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -66,6 +67,12 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     /** The modes the segmented stage's first session reports, once it opens. */
     stageModes: undefined as { captureMode: string; launchCaptureMode: string } | undefined,
     failures: [] as unknown[],
+    /** The stage hands its segments on instead of ending the test. */
+    succeeds: false,
+    /** Each write of the film: from the segments or from their join, and whether the segments were still there. */
+    writes: [] as Array<{ from: "segments" | "join"; segmentsThere: boolean }>,
+    writeFails: undefined as ((from: string) => boolean) | undefined,
+    held: undefined as ((path: string) => boolean) | undefined,
     resumable: false,
     /** The cache key of the render's first, unforced plan: the only cache `resumable` stands in for. */
     firstPlanHash: "",
@@ -85,6 +92,20 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
   },
   RETRY_REACHED: "segmented retry reached",
 }));
+
+// A folder a sync client still holds: its removal fails however often it is retried.
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const rmSync: typeof real.rmSync = (path, options) => {
+    if (state.held?.(String(path))) {
+      throw Object.assign(new Error(`ENOTEMPTY, Directory not empty: '${String(path)}'`), {
+        code: "ENOTEMPTY",
+      });
+    }
+    real.rmSync(path, options);
+  };
+  return { ...real, rmSync, default: { ...real, rmSync } };
+});
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/engine")>()),
@@ -106,6 +127,28 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
   closeCaptureSession: async (session: object) => {
     state.closed.push(session);
   },
+  applyFaststart: async (
+    joined: string,
+    to: string,
+    _signal: unknown,
+    config: { videoInputArgs?: string[] },
+  ) => {
+    const from = config.videoInputArgs ? "segments" : "join";
+    const segment = join(state.attempts.at(-1)!.segmentDir, "segment_00000.mp4");
+    state.writes.push({ from, segmentsThere: existsSync(segment) });
+    if (state.writeFails?.(from)) return { success: false, error: "the write failed" };
+    copyFileSync(from === "segments" ? segment : joined, to);
+    return { success: true };
+  },
+}));
+vi.mock("../utils/ffprobe.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/ffprobe.js")>()),
+  extractMediaMetadata: async () => ({
+    durationSeconds: 40,
+    frames: 1200,
+    width: 320,
+    height: 180,
+  }),
 }));
 vi.mock("./fileServer.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./fileServer.js")>()),
@@ -234,6 +277,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
       resolve: (modes: { captureMode: string; launchCaptureMode: string }) => ReadonlySet<number>;
     };
     segmentDir: string;
+    videoOnlyPath: string;
     onSegmentComplete?: (entry: {
       index: number;
       startFrame: number;
@@ -244,7 +288,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
       captureMode: string;
       launchCaptureMode: string;
     }) => void;
-  }): Promise<never> => {
+  }) => {
     const segmentDirEntries = segmentFiles(input.segmentDir);
     const { candidates, kept } = resolveLikeTheStage(input.resumeCandidates);
     state.attempts.push({
@@ -260,7 +304,7 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
     });
     if (state.overlap) await joinWhileAnotherRenderWrites(input.segmentDir, state.overlap);
     const failure = state.failures.shift();
-    if (failure === undefined) throw new Error(RETRY_REACHED);
+    if (failure === undefined) return handOnOrEnd(input.videoOnlyPath, input.segmentDir);
     // A segment finished before the failing frame, as it would mid-render.
     mkdirSync(input.segmentDir, { recursive: true });
     const path = join(input.segmentDir, "segment_00000.mp4");
@@ -284,6 +328,27 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
   },
 }));
 
+function handOnOrEnd(videoOnlyPath: string, segmentDir: string) {
+  if (!state.succeeds) throw new Error(RETRY_REACHED);
+  mkdirSync(segmentDir, { recursive: true });
+  const segment = join(segmentDir, "segment_00000.mp4");
+  writeFileSync(segment, "the segments");
+  const joinSegments = async () => copyFileSync(segment, videoOnlyPath);
+  return {
+    success: true,
+    unjoined: { segmentPaths: [segment], frames: 1200, join: joinSegments },
+    encodeMs: 0,
+    videoEncoder: undefined,
+    probeSession: null,
+    lastBrowserConsole: [],
+    workerCount: 1,
+    segments: 1,
+    segmentPaths: [],
+    segmentRetries: 0,
+    browserRecycles: 0,
+  };
+}
+
 /** The real stage resolves its candidates once its first session has opened in `state.stageModes`. */
 function resolveLikeTheStage(
   resume:
@@ -303,6 +368,8 @@ beforeEach(() => {
   state.attempts = [];
   state.stageModes = undefined;
   state.failures = [];
+  state.succeeds = false;
+  state.held = undefined;
   state.sessions = [];
   state.closed = [];
   state.resumable = false;
@@ -326,6 +393,9 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  state.held = undefined;
+  state.writes = [];
+  state.writeFails = undefined;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -430,6 +500,64 @@ it("re-captures every segment, including resumed ones, after a drawElement failu
   await expect(render(true)).rejects.toThrow(RETRY_REACHED);
   expect(state.attempts.map((a) => a.completedSegments)).toEqual([1, 0]);
   expect(state.attempts[1]?.segmentDirEntries).toEqual([]);
+});
+
+const segmentFolder = (path: string) => /[\\/]run-[^\\/]+$/.test(path);
+
+it("writes the film once, from its segments, and removes them only then", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  await render(false, shared);
+  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("the segments");
+  expect(state.writes).toEqual([{ from: "segments", segmentsThere: true }]);
+  expect(existsSync(state.attempts[0]!.segmentDir)).toBe(false);
+});
+
+it("a failed write from the segments is made from their join, with the segments' room free again", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  state.writeFails = (from) => from === "segments";
+  await render(false, shared);
+  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("the segments");
+  expect(state.writes).toEqual([
+    { from: "segments", segmentsThere: true },
+    { from: "join", segmentsThere: false },
+  ]);
+});
+
+it("keeps the joined video, as before, when both writes fail", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  state.writeFails = () => true;
+  const error = await render(false, shared).then(
+    () => new Error("rendered"),
+    (reason: Error) => reason,
+  );
+  expect(error.message).toContain("the write failed");
+  const kept = /\S*video-only\.mp4/.exec(error.message)?.[0] ?? "no path";
+  expect(readFileSync(kept, "utf8")).toBe("the segments");
+  expect(existsSync(join(shared.root, "output.mp4"))).toBe(false);
+});
+
+it("delivers the film when its segment folder can't be removed after the join", async () => {
+  const shared = freshDirs();
+  state.succeeds = true;
+  state.held = segmentFolder;
+  await render(false, shared);
+  expect(readFileSync(join(shared.root, "output.mp4"), "utf8")).toBe("the segments");
+});
+
+it("never resumes a failed drawElement attempt's segments, even when they can't be removed", async () => {
+  const shared = freshDirs();
+  state.probeLaunchMode = "screenshot";
+  state.held = segmentFolder;
+  state.failures = [new DrawElementCaptureError(640, "suspect small frame")];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ segmentDirEntries }) => segmentDirEntries)).toEqual([[], []]);
+  expect(segmentFiles(state.attempts[0]!.segmentDir)).toHaveLength(1);
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
 });
 
 it("resumes an interrupted screenshot retry with the segments it finished", async () => {

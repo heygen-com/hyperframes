@@ -246,6 +246,88 @@ describe("judgeSceneStarts", () => {
     scripts: [own(150, 600, `${PAGE}assets/engine.js`, "bootMiddle")],
   });
 
+  const first = { ...alone, scripts: [own(10, 1100)] };
+  const quiet = { ...alone, scripts: [] };
+  const helper = { ...quiet, renderer: "ANGLE (NVIDIA, D3D11)" };
+  const slowOutro = { ...helper, scripts: [own(2010, 400)] };
+
+  it("only lets a recheck on the suspect's renderer clear a slow WebGL start", async () => {
+    const pages = [first, helper];
+    expect(await judgeSceneStarts(pages, async () => helper)).toMatchObject([
+      { scene: { id: "middle" }, ownMs: 1100 },
+    ]);
+    expect(await judgeSceneStarts(pages, async () => quiet)).toEqual([]);
+  });
+
+  it.each([0, 1400])(
+    "clears the first scene without changing another renderer's warning (recheck %i ms)",
+    async (ms) => {
+      const recheck = { ...quiet, scripts: ms ? [own(2010, ms)] : [] };
+      const slow = await judgeSceneStarts([first, slowOutro], async () => recheck);
+      expect(slow).toMatchObject([{ scene: { id: "outro" }, ownMs: 400 }]);
+    },
+  );
+
+  it("cannot add a finding for a scene suspected only on the other renderer", async () => {
+    const outro = { ...alone, scripts: [own(2010, 1100)] };
+    const overlap = {
+      ...crowded,
+      renderer: helper.renderer,
+      scripts: [own(10, 100), own(150, 250)],
+    };
+    const asked: number[][] = [];
+    const slow = await judgeSceneStarts([outro, overlap], async (starts) => {
+      asked.push(starts);
+      return alone;
+    });
+    expect(asked).toEqual([[3, 6]]);
+    expect(slow).toEqual([]);
+  });
+
+  it.each([
+    { recheck: quiet, worst: 450 },
+    { recheck: alone, worst: 600 },
+  ])("keeps the worst valid reading ($worst ms) per scene", async ({ recheck, worst }) => {
+    const both = { ...helper, scripts: [own(10, 450), own(2010, 400)] };
+    const slow = await judgeSceneStarts([first, both], async () => recheck);
+    expect(slow.map((s) => [s.scene.id, s.ownMs])).toEqual([
+      ["middle", worst],
+      ["outro", 400],
+    ]);
+  });
+
+  it("ignores software WebGL work on a helper or a recheck", async () => {
+    const software = { ...helper, renderer: "SwiftShader", scripts: [own(2010, 2200)] };
+    expect(await judgeSceneStarts([first, software], async () => quiet)).toEqual([]);
+    const slow = await judgeSceneStarts([first, slowOutro], async () => software);
+    expect(slow.map((s) => [s.scene.id, s.ownMs])).toEqual([
+      ["middle", 1100],
+      ["outro", 400],
+    ]);
+  });
+
+  const softwareRenderers = [
+    "SwiftShader",
+    "ANGLE (Microsoft Basic Render Driver)",
+    "Vulkan (Lavapipe)",
+    "Mesa Offscreen",
+    "Generic Software Renderer",
+  ];
+  it.each(softwareRenderers)(
+    "keeps a slow hardware finding if both helper and WebGL recheck use %s",
+    async (renderer) => {
+      const software = { ...quiet, renderer };
+      const slow = await judgeSceneStarts([alone, software], async () => software);
+      expect(slow.map((s) => s.scene.id)).toEqual(["middle"]);
+    },
+  );
+
+  it.each(softwareRenderers)("ignores WebGL timings from %s", (renderer) => {
+    const software = { ...alone, renderer };
+    expect(sceneStartSuspects([software])).toEqual([]);
+    expect(slowSceneStarts([software])).toEqual([]);
+  });
+
   // fails without the fix: start work delayed past the next scene's seek was charged to that next scene.
   it("reads every scene that could be slow again on its own, so delayed start work is charged to its own scene", async () => {
     const asked: number[][] = [];

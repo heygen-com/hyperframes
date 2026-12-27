@@ -296,7 +296,7 @@ describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
       const split = chunksWithSubRange(CHUNKS, index, { startFrame, endFrame });
       await muxChunkWithAudio({
         videoPath,
-        audioPath: chunkAudioSource(slicedPlanDir, index, join(dir, "rebuilt.m4a")),
+        audioPath: chunkAudioSource(slicedPlanDir, index, join(dir, `rebuilt-${name}.m4a`)),
         outputPath: chunkPath,
         chunks: split.chunks,
         chunkIndex: split.index,
@@ -334,6 +334,7 @@ describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
     );
     // The parts carry the same audio packets the whole chunks do, so the audio is unchanged.
     expect(pcm(fromParts) === pcm(fromWholes)).toBe(true);
+    expect(pcm(fromParts) === pcm(audioPath)).toBe(true);
     const audioPacketsOf = (path: string) =>
       streams(path).find((stream) => stream.codec_type === "audio")!.nb_read_packets;
     expect(audioPacketsOf(fromParts)).toBe(audioPacketsOf(fromWholes));

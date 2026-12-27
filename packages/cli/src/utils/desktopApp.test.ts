@@ -362,7 +362,7 @@ describe("openInDesktop on Linux", () => {
       const app = join(dir, "HyperFrames.AppImage");
       writeFileSync(
         app,
-        `#!/bin/sh\nprintf '%s|%s' "\${HEYGEN_API_KEY-unset}" "\${ELEVENLABS_API_KEY-unset}" > ${JSON.stringify(seen)}\n`,
+        `#!/bin/sh\nprintf '%s|%s|%s' "\${HEYGEN_API_KEY-unset}" "\${ELEVENLABS_API_KEY-unset}" "\${HYPERFRAMES_RENDER_OWNER_PID-unset}" > ${JSON.stringify(seen)}\n`,
       );
       chmodSync(app, 0o755);
       writeFileSync(
@@ -370,6 +370,7 @@ describe("openInDesktop on Linux", () => {
         "HEYGEN_API_KEY=from-project\nELEVENLABS_API_KEY=from-project\n",
       );
       vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", "4242");
       const before = process.env.HEYGEN_API_KEY;
       delete process.env.HEYGEN_API_KEY;
       loadProjectDotEnv(dir, process.env, () => {});
@@ -385,10 +386,36 @@ describe("openInDesktop on Linux", () => {
         ).toMatchObject({
           opened: true,
         });
-        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toBe("unset|the-person's"));
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toBe("unset|the-person's|unset"));
       } finally {
         if (before === undefined) delete process.env.HEYGEN_API_KEY;
         else process.env.HEYGEN_API_KEY = before;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "opens the macOS app without the project's .env values or a render's named process",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-mac-"));
+      const seen = join(dir, "seen");
+      const open = join(dir, "open");
+      writeFileSync(
+        open,
+        `#!/bin/sh\nprintf '%s|%s' "\${HEYGEN_API_KEY-unset}" "\${HYPERFRAMES_RENDER_OWNER_PID-unset}" > ${JSON.stringify(seen)}\n`,
+      );
+      chmodSync(open, 0o755);
+      writeFileSync(join(dir, ".env"), "HEYGEN_API_KEY=from-project\n");
+      vi.stubEnv("PATH", `${dir}:${process.env.PATH}`);
+      vi.stubEnv("HYPERFRAMES_RENDER_OWNER_PID", "4242");
+      vi.stubEnv("HEYGEN_API_KEY", undefined);
+      loadProjectDotEnv(dir, process.env, () => {});
+      try {
+        expect(process.env.HEYGEN_API_KEY).toBe("from-project");
+        expect(openInDesktop(FILM, LIVE)).toMatchObject({ opened: true });
+        expect(readFileSync(seen, "utf8")).toBe("unset|unset");
+      } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     },

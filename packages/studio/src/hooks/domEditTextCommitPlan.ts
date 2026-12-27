@@ -4,12 +4,14 @@ import {
   serializeDomEditTextFields,
   type DomEditTextField,
 } from "../components/editor/domEditing";
+import { serializeTextChange } from "../components/editor/domEditTextFieldMarkup";
 import type { PatchOperation } from "../utils/sourcePatcher";
 import { buildTextFieldChildOperations } from "./domEditTextFieldCommitOps";
 
 interface DomTextCommitPlan {
   usesSerializedTextFields: boolean;
   nextContent: string;
+  change: string;
   operations: PatchOperation[];
 }
 
@@ -30,8 +32,12 @@ export function planDomTextCommit(
   nextTextFields: DomEditTextField[],
   plainTextContent: string,
 ): DomTextCommitPlan {
-  const serialized = usesSerializedTextFields(nextTextFields);
-  const nextContent = serialized ? serializeDomEditTextFields(nextTextFields) : plainTextContent;
+  const serialized =
+    usesSerializedTextFields(nextTextFields) || usesSerializedTextFields(originalTextFields);
+  const nextContent = serialized
+    ? serializeDomEditTextFields(nextTextFields, originalTextFields)
+    : plainTextContent;
+  const change = serialized ? serializeTextChange(nextTextFields, originalTextFields) : nextContent;
   const childOperations = serialized
     ? buildTextFieldChildOperations(originalTextFields, nextTextFields)
     : null;
@@ -40,8 +46,8 @@ export function planDomTextCommit(
   const operations =
     childOperations ??
     (serialized
-      ? [buildDomEditRichTextPatchOperation(nextContent)]
+      ? [buildDomEditRichTextPatchOperation(change)]
       : [buildDomEditTextPatchOperation(nextContent)]);
 
-  return { usesSerializedTextFields: serialized, nextContent, operations };
+  return { usesSerializedTextFields: serialized, nextContent, change, operations };
 }

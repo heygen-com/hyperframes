@@ -3,7 +3,7 @@
 // this way instead of drawing or generating them.
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
-import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
+import { assertCopyOutput } from "../../measure/outputPath.js";
 import { makeOutputFolder } from "../../utils/outputFolder.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -22,7 +22,6 @@ import {
 } from "../../measure/media.js";
 
 function encodeOnto(out: string, encode: (staged: string) => void): void {
-  assertLiteralMediaOutput(out);
   const staging = createStagingDir(dirname(out), ".hf-extract-");
   try {
     const staged = join(staging, basename(out));
@@ -81,6 +80,7 @@ const crop = (roi: Roi) => `crop=${roi[2]}:${roi[3]}:${roi[0]}:${roi[1]}:exact=1
 
 /** The frame shown at `at` seconds, cropped, as a picture. */
 export async function cutStill(info: VideoInfo, at: number, roi: Roi, out: string) {
+  assertCopyOutput(info.path, out, "--out");
   const k = frameAt(at, info.fps);
   const t = k / info.fps;
   const { extractVideoFrameToBuffer } = await import("../snapshot.js");
@@ -109,6 +109,7 @@ export function cutClip(
   out: string,
   opts: { audio?: boolean; crf?: number } = {},
 ) {
+  assertCopyOutput(info.path, out, "--out");
   const k0 = frameAt(from, info.fps);
   const k1 = Math.min(info.frames, Math.ceil(to * info.fps - 1e-6));
   if (k1 <= k0) throw new Fix("--to is not after --from", "--from 4 --to 9.5");
@@ -158,6 +159,7 @@ export function cutClip(
 
 /** The sound from `from` to `to` seconds as an audio file, on the same clock as the picture. */
 export function cutSound(info: VideoInfo, from: number, to: number, out: string) {
+  assertCopyOutput(info.path, out, "--out");
   if (!info.audio) throw new Fix(`${info.path} has no sound`, "leave <audio> out of the rebuild");
   const [a, b] = [Math.max(0, from), Math.min(info.duration, to)];
   if (b <= a) throw new Fix("--to is not after --from", "--from 0 --to 12");

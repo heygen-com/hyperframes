@@ -24,6 +24,7 @@ export type {
 } from "./gsapSerialize.js";
 export {
   serializeGsapAnimations,
+  serializeTimelineScript,
   getAnimationsForElementId,
   validateCompositionGsap,
   keyframesToGsapAnimations,

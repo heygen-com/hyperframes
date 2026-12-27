@@ -154,6 +154,32 @@ window.__timelines["t"] = tl;`;
     if (!r.ok) expect(r.code).toBe("E_TARGET_SHARED");
   });
 
+  it("unrollDynamicAnimations → E_TARGET_CHAINED for a loop tween with a tween chained to it", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+["[data-hf-id=\\"hf-box\\"]", "#b"].forEach(function (sel) { tl.to(sel, { x: 100 }, 1).to("#c", { y: 5 }, 2); });
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: "#b-to-1000-position",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
+  });
+
+  it("unrollDynamicAnimations → E_TARGET_CHAINED for a concise-arrow tween inside a promise chain", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+Promise.resolve().then(() => tl.to(".dot", { opacity: 1, duration: 1 }, 0)).then(() => tl.to("#sib", { x: 1 }, 2));
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: ".dot-to-0-visual",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });
@@ -898,6 +924,36 @@ window.__timelines["t"] = tl;`;
     expect(newScript).not.toContain("x: 100");
     expect(newScript).not.toContain("x: 200");
   });
+
+  it("strips tweens whose ids collide", () => {
+    const parsed = fresh(`var tl = gsap.timeline({ paused: true });
+tl.addLabel("scene", 1).addLabel("scene-2", 3);
+tl.to("#hf-box", { x: 1, opacity: 0 }, "scene");
+tl.to("#hf-box", { x: 1, opacity: 1 }, "scene");
+tl.to("#hf-box", { x: 3, opacity: 1 }, "scene-2");`);
+    applyOp(parsed, { type: "removeElement", target: "hf-box" });
+    expect(getScript(parsed)).not.toContain("hf-box");
+  });
+
+  it("strips the tweens of every element inside a removed group, but not one a loop repeats", () => {
+    const parsed = parseMutable(`<div data-hf-id="hf-stage" data-hf-root>
+  <div data-hf-id="hf-group"><p data-hf-id="hf-a"></p><p data-hf-id="hf-b"></p></div>
+  <p data-hf-id="hf-keep"></p>
+  <script>var tl = gsap.timeline({ paused: true });
+for (const at of [3, 4]) tl.to("#hf-a", { x: 7 }, at);
+tl.to("[data-hf-id='hf-group']", { x: 1 }, 0);
+tl.to("#hf-a", { x: 2 }, 0).to("#hf-keep", { x: 3 }, 1).to('[data-hf-id="hf-b"]', { x: 4 }, 2);
+tl.to("#hf-a", { x: 5 }, 0).to("#hf-b", { x: 6 }, 1);
+window.__timelines["t"] = tl;</script>
+</div>`);
+    applyOp(parsed, { type: "removeElement", target: "hf-group" });
+    expect(getScript(parsed).split("\n").filter(Boolean)).toEqual([
+      "var tl = gsap.timeline({ paused: true });",
+      'for (const at of [3, 4]) tl.to("#hf-a", { x: 7 }, at);',
+      'tl.to("#hf-keep", { x: 3 }, 1);',
+      'window.__timelines["t"] = tl;',
+    ]);
+  });
 });
 
 // ─── GSAP ops on composition with no script block ────────────────────────────
@@ -1340,4 +1396,17 @@ describe("addWithKeyframes / replaceWithKeyframes — handler self-guards", () =
     });
     expect(right.forward.length).toBeGreaterThan(0);
   });
+});
+
+it("removes tweens targeting nested template content with its wrapper", () => {
+  const parsed = parseMutable(`<div data-composition-id="main" data-hf-id="stage">
+    <div data-hf-id="wrapper">
+      <div data-composition-id="scene"></div>
+      <template id="scene-template"><div data-composition-id="scene" data-hf-id="hf-box"></div></template>
+    </div>
+    <script>${GSAP_SCRIPT}</script>
+  </div>`);
+  const { forward } = applyOp(parsed, { type: "removeElement", target: "wrapper" });
+  expect(forward[0]?.op).toBe("remove");
+  expect(getScript(parsed)).not.toContain("hf-box");
 });

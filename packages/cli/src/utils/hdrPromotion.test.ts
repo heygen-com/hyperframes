@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { describe, expect, it, vi } from "vitest";
 import type { VideoColorSpace } from "@hyperframes/engine";
 import { resolveProjectRelativeSrc } from "@hyperframes/engine";
@@ -51,6 +56,74 @@ describe("inspectHdrAutoPromotion", () => {
     ).resolves.toBeNull();
     expect(extractMetadata).not.toHaveBeenCalled();
   });
+
+  it.runIf(findFfBinary("ffprobe"))(
+    "names a broken video once even when grading skips HDR",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-graded-video-"));
+      try {
+        writeFileSync(join(dir, "bad.mp4"), "incomplete");
+        writeFileSync(join(dir, "notes.asc"), "This is text.\n");
+        // PNG signature and 1x1 IHDR only.
+        writeFileSync(
+          join(dir, "cut.png"),
+          Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489", "hex"),
+        );
+        const media = bundledMedia(
+          [
+            "bad.mp4?first",
+            "./bad.mp4#again",
+            "notes.asc",
+            "cut.png",
+            "https://example.com/movie.mp4",
+          ],
+          [],
+        );
+        const unreadable: string[] = [];
+        const extract = vi.fn(async () => metadata(HDR));
+        const promotion = await inspectHdrAutoPromotion(
+          { ...PROJECT, dir },
+          { ...media, images: [{ src: "look.png", graded: true }] },
+          extract,
+          { unreadable, unchecked: [] },
+        );
+        expect(unreadable).toEqual(["bad.mp4", "notes.asc", "cut.png"]);
+        expect(promotion).toBeNull();
+        expect(extract).not.toHaveBeenCalled();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(findFfBinary("ffprobe") && findFfBinary("ffmpeg"))(
+    "accepts a sound-only video but reports a subtitle-only file",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-streams-"));
+      try {
+        writeFileSync(join(dir, "text.srt"), "1\n00:00:00,000 --> 00:00:01,000\nHello\n");
+        execFileSync(findFfBinary("ffmpeg")!, [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=d=1",
+          join(dir, "tone.wav"),
+        ]);
+        const unreadable: string[] = [];
+        await inspectHdrAutoPromotion(
+          { ...PROJECT, dir },
+          bundledMedia(["text.srt", "tone.wav"], []),
+          undefined,
+          { unreadable, unchecked: [] },
+        );
+        expect(unreadable).toEqual(["text.srt"]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("reports the local HDR asset that promotes automatic output", async () => {
     const assetPath = resolveProjectRelativeSrc("assets/source-hdr.mp4", PROJECT.dir, PROJECT.dir);

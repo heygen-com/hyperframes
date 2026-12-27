@@ -38,7 +38,7 @@ import {
   type VideoMetadata,
   videoStartOnMediaTimeline,
 } from "@hyperframes/engine";
-import { fpsToFfmpegArg, fpsToNumber } from "@hyperframes/core";
+import { fpsToFfmpegArg, fpsToNumber, normalizeRateSpec, shiftRateLane } from "@hyperframes/core";
 import type { ProducerLogger } from "../../../logger.js";
 import {
   closeHdrVideoFrameSource,
@@ -670,11 +670,21 @@ async function extractSingleHdrVideoSource(args: {
         plane: new Uint16Array(dims.width * dims.height),
       },
     }),
-    loop: video.loop,
+    loopSeconds: wrappingLoopSeconds(video, window),
+    playbackRate: shiftRateLane(
+      normalizeRateSpec(video.playbackRate),
+      window.compositionStart - video.start,
+    ),
     mediaStart: extractionMediaStart,
     videoStartSeconds: videoStartOnMediaTimeline(metadata),
   };
 }
+
+const wrappingLoopSeconds = (
+  video: { loop: boolean },
+  window: HdrExtractionWindow,
+): number | undefined =>
+  video.loop && window.preserveTimelinePhase ? window.durationSeconds : undefined;
 
 function collectSettledHdrSources(
   planned: readonly PlannedHdrVideoExtraction[],

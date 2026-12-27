@@ -24,13 +24,11 @@ import { normalizeErrorMessage, notePageCrash } from "../utils/errorMessage.js";
 import { requestCliExit } from "../utils/commandResult.js";
 import { processIsAlive, terminateWindowsProcessTree } from "../utils/processTree.js";
 import { chromeDescendants, reapChromeTree } from "./chromeTree.js";
-import { watchChromeTree, type ChromeWatchdog } from "./windowsChromeWatchdog.js";
 
 export class BrowserCleanupError extends AggregateError {}
 
 const browsers = new Set<Browser>();
 const closing = new WeakMap<Browser, Promise<void>>();
-const watchdogs = new WeakMap<Browser, ChromeWatchdog>();
 const gracefulClose = new WeakMap<Browser, () => Promise<void>>();
 const pending = new Map<Promise<Browser>, AbortController>();
 const diagnosing = new Set<AbortController>();
@@ -210,8 +208,6 @@ async function launchOwnedBrowser(
     const child = browser.process();
     if (!child) throw new Error("A launched browser has no owned process.");
     browsers.add(browser);
-    const watchdog = watchChromeTree(child);
-    if (watchdog) watchdogs.set(browser, watchdog);
     gracefulClose.set(browser, browser.close.bind(browser));
     browser.close = () => closeManagedBrowser(browser);
     const newPage = browser.newPage;
@@ -221,7 +217,6 @@ async function launchOwnedBrowser(
       return page;
     };
     child.once("exit", () => {
-      void watchdog?.release(true);
       browsers.delete(browser);
       destroyBrowserPipes(child);
     });
@@ -295,15 +290,6 @@ export async function rethrowAfterBrowserCleanup(
   throw error;
 }
 
-async function closeBrowser(browser: Browser): Promise<void> {
-  let clean = false;
-  try {
-    clean = await closedWithoutKill(browser);
-  } finally {
-    void watchdogs.get(browser)?.release(clean);
-  }
-}
-
 async function descendantsToReap(pid: number | undefined) {
   if (pid === undefined || process.platform === "win32") return [];
   return chromeDescendants(pid).catch(() => []);
@@ -346,10 +332,10 @@ async function waitForForcedExit(child: ChildProcess, exited: Promise<void>): Pr
   }
 }
 
-async function closedWithoutKill(browser: Browser): Promise<boolean> {
+async function closeBrowser(browser: Browser): Promise<void> {
   const child = browser.process();
   if (!child) throw new Error("A managed browser lost its owned process.");
-  if (hasExited(child)) return false;
+  if (hasExited(child)) return;
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   const tree = await descendantsToReap(child.pid);
   let timer: NodeJS.Timeout | undefined;
@@ -365,12 +351,10 @@ async function closedWithoutKill(browser: Browser): Promise<boolean> {
         grace,
       ]);
     }
-    const clean = hasExited(child);
-    if (!clean) await killWithChildren(child);
+    if (!hasExited(child)) await killWithChildren(child);
     clearTimeout(timer);
     await waitForForcedExit(child, exited);
     await reapChromeTree(tree).catch(() => undefined);
-    return clean;
   } finally {
     clearTimeout(timer);
   }

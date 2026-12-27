@@ -166,13 +166,14 @@
       data-root="true"
     >
       <canvas
-        id="gl-canvas"
+        id="source"
         layoutsubtree
+        content="drawable"
         width="1920"
         height="1080"
-        style="position: absolute; top: 0; left: 0; width: 1920px; height: 1080px"
+        style="position: absolute; top: 0; left: 0; z-index: -1; pointer-events: none"
       >
-        <div class="page-content" id="content" style="width: 1920px; height: 1080px">
+        <div drawable class="page-content" id="content" style="width: 1920px; height: 1080px">
           <div class="page-inner">
             <h1 class="heading">Pixels bend toward<br />your <em>cursor</em></h1>
             <p class="body-text">
@@ -190,7 +191,7 @@
                 <div class="card-icon">&#9889;</div>
                 <div class="card-title">Real-time</div>
                 <div class="card-desc">
-                  60fps distortion on live DOM content via texElementImage2D
+                  60fps distortion on live DOM content via drawElementImage
                 </div>
               </div>
               <div class="card">
@@ -211,6 +212,7 @@
           </div>
         </div>
       </canvas>
+      <canvas id="gl-canvas" width="1920" height="1080"></canvas>
 
       <!-- Visible cursor dot -->
       <div class="cursor-dot" id="cursor-dot"></div>
@@ -246,13 +248,8 @@
       var content = document.getElementById("content");
       var cursorDot = document.getElementById("cursor-dot");
 
-      function isSupported() {
-        var tc = document.createElement("canvas");
-        if (!("layoutSubtree" in tc)) return false;
-        tc.setAttribute("layoutsubtree", "");
-        var ctx = tc.getContext("2d");
-        return ctx && typeof ctx.drawElementImage === "function";
-      }
+      var source = document.getElementById("source");
+      var ctx = source.getContext("2d");
 
       // ── WebGL2 Setup ─────────────────────────────────────────────────
       var gl = canvas.getContext("webgl2", { alpha: false, preserveDrawingBuffer: true });
@@ -344,24 +341,6 @@
       });
 
       // ── Capture + Render ─────────────────────────────────────────────
-      var captured = false;
-
-      function captureContent() {
-        if (!isSupported()) return;
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texElementImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, content);
-        captured = true;
-      }
-
-      // Also support drawElementImage fallback via 2D context capture
-      function captureVia2D() {
-        var tc = document.createElement("canvas");
-        tc.setAttribute("layoutsubtree", "");
-        tc.width = W;
-        tc.height = H;
-        // Can't use drawElementImage from a different canvas — skip fallback
-      }
-
       function render(mouseX, mouseY, repel, strength) {
         gl.viewport(0, 0, W, H);
         gl.useProgram(prog);
@@ -444,21 +423,18 @@
 
       window.__timelines["magnetic-cursor"] = tl;
 
-      // Paint event for texture upload
-      canvas.onpaint = function () {
-        if (!captured) {
+      if (typeof ctx.drawElementImage === "function" && source.requestPaint) {
+        source.onpaint = function () {
+          source.onpaint = null;
+          ctx.drawElementImage(content, 0, 0, W, H);
           gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.texElementImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, content);
-          captured = true;
-        }
-      };
-
-      setTimeout(function () {
-        if (isSupported()) {
-          canvas.requestPaint();
-        }
-        tl.seek(0);
-      }, 0);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+          requestAnimationFrame(function () {
+            render(S.mouseX, S.mouseY, S.repel, S.strength);
+          });
+        };
+        source.requestPaint();
+      }
     </script>
   </body>
 </html>

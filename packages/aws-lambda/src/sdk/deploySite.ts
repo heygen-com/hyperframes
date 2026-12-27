@@ -174,15 +174,18 @@ export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
   const projectS3Uri = siteManifestUri(opts.bucketName, siteId);
 
   const stored: SiteFile[] = [];
-  let uploaded = false;
   await mapConcurrent(files, 8, async (path) => {
     const localPath = join(opts.projectDir, path);
     const sha256 = await sha256File(localPath);
     stored.push({ path, sha256, sizeBytes: statSync(localPath).size });
+  });
+  stored.sort((a, b) => (a.path < b.path ? -1 : 1));
+  let uploaded = false;
+  await mapConcurrent(uniqueBySha256(stored), 8, async ({ path, sha256 }) => {
+    const localPath = join(opts.projectDir, path);
     const outcome = await putContentStoreFile(s3, localPath, opts.bucketName, sha256);
     uploaded ||= outcome === "uploaded";
   });
-  stored.sort((a, b) => (a.path < b.path ? -1 : 1));
   await storeProbeFacts(s3, opts, stored);
   await storeAudioSidecars(s3, opts, stored);
 
@@ -212,6 +215,15 @@ export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
   };
 }
 
+function uniqueBySha256(files: readonly SiteFile[]): SiteFile[] {
+  const seen = new Set<string>();
+  return files.filter((file) => {
+    if (seen.has(file.sha256)) return false;
+    seen.add(file.sha256);
+    return true;
+  });
+}
+
 /**
  * Each large video's audio, stored on its own so a render reads kilobytes instead of the whole video.
  * Optional: a machine that cannot make them leaves the site exactly as it was, and renders read the video.
@@ -221,7 +233,9 @@ async function storeAudioSidecars(
   opts: DeploySiteOptions,
   files: readonly SiteFile[],
 ): Promise<void> {
-  const videos = files.filter((file) => wantsAudioSidecar(file.path, file.sizeBytes));
+  const videos = uniqueBySha256(
+    files.filter((file) => wantsAudioSidecar(file.path, file.sizeBytes)),
+  );
   if (videos.length === 0) return;
   const workdir = mkdtempSync(join(tmpdir(), "hf-audio-sidecar-"));
   let unavailable = false;
@@ -255,7 +269,7 @@ async function storeProbeFacts(
   opts: DeploySiteOptions,
   files: readonly SiteFile[],
 ): Promise<void> {
-  const videos = files.filter((file) => wantsProbeFacts(file.path));
+  const videos = uniqueBySha256(files.filter((file) => wantsProbeFacts(file.path)));
   if (videos.length === 0) return;
   const workdir = mkdtempSync(join(tmpdir(), "hf-probe-facts-"));
   let unavailable = false;

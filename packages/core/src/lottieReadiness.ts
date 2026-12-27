@@ -1,3 +1,4 @@
+import { pageReadyState } from "./runtime/mediaClock";
 /**
  * Whether a registered Lottie animation has finished loading its JSON source.
  *
@@ -33,7 +34,7 @@ export function previewAssetsUnloaded(
       !media.error &&
       !isDeferredPreload(media) &&
       media.networkState !== MEDIA_NETWORK_NO_SOURCE &&
-      media.readyState < MEDIA_HAVE_FUTURE_DATA
+      pageReadyState(media) < MEDIA_HAVE_FUTURE_DATA
     )
       return true;
   }
