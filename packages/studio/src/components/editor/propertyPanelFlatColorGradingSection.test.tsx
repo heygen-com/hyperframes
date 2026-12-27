@@ -587,6 +587,41 @@ describe("FlatColorGradingSection — Preset + LUT", () => {
     }
   });
 
+  it("finishes an import after changing the strength of the previous LUT", async () => {
+    const upload = Promise.withResolvers<string[]>();
+    const props = neutralPropsBase();
+    const grading = { ...props.grading, lut: { src: "assets/luts/old.cube", intensity: 1 } };
+    const { host, root } = renderInto(
+      <FlatColorGradingSection
+        {...props}
+        grading={grading}
+        onImportAssets={() => upload.promise}
+      />,
+    );
+    try {
+      act(() =>
+        host.querySelector<HTMLButtonElement>('[data-flat-grade-lut-toggle="true"]')!.click(),
+      );
+      const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      Object.defineProperty(input, "files", { value: [new File(["cube data"], "new.cube")] });
+      act(() => {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const track = host.querySelector('[aria-label="LUT strength"]')!;
+      dragSliderTrack(track.parentElement!, 60, 100);
+      const previous = props.onCommitColorGrading.mock.calls[0][0];
+      expect(previous.lut).toEqual({ src: "assets/luts/old.cube", intensity: 0.6 });
+      await act(async () => upload.resolve(["assets/luts/new.cube"]));
+      expect(props.onCommitColorGrading).toHaveBeenCalledTimes(2);
+      expect(props.onCommitColorGrading.mock.calls[1][0](previous).lut).toEqual({
+        src: "assets/luts/new.cube",
+        intensity: 1,
+      });
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it("keeps an exposure change made while a LUT uploads", async () => {
     const upload = Promise.withResolvers<string[]>();
     const onImportAssets = vi.fn(() => upload.promise);

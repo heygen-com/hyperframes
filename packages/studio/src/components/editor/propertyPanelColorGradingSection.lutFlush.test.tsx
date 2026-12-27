@@ -73,10 +73,10 @@ it("saves a LUT Strength drag that a flush commits under an id the flush names a
   act(() => root.unmount());
 });
 
-function startImport() {
+function startImport(attributes: Record<string, string> = {}) {
   const upload = Promise.withResolvers<string[]>();
   const save = vi.fn();
-  const clip = videoClip("clip", {});
+  const clip = videoClip("clip", attributes);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const render = (element: DomEditSelection) =>
@@ -196,6 +196,41 @@ it("keeps a later LUT choice when an earlier import finishes", async () => {
     });
     expect(save).toHaveBeenCalledTimes(1);
     expect(JSON.parse(save.mock.calls[0][1]).lut.src).toBe("assets/luts/chosen.cube");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("finishes an import after changing the strength of the previous LUT", async () => {
+  const { host, save, finish, root } = startImport({
+    "color-grading": JSON.stringify({ lut: { src: "assets/luts/chosen.cube", intensity: 1 } }),
+  });
+  try {
+    const strength = host.querySelector<HTMLInputElement>(
+      'input[aria-label="LUT Strength"][type="range"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+        strength,
+        "60",
+      );
+      strength.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(JSON.parse(save.mock.calls[0][1]).lut).toEqual({
+      src: "assets/luts/chosen.cube",
+      intensity: 0.6,
+    });
+    await finish();
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(JSON.parse(save.mock.lastCall![1]).lut).toEqual({
+      src: "assets/luts/x.cube",
+      intensity: 1,
+    });
   } finally {
     act(() => root.unmount());
   }

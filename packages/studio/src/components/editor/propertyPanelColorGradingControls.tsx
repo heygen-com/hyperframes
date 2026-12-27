@@ -219,7 +219,7 @@ export function createColorGradingActions(
   lutChoiceVersion: ColorGradingControllerState["lutChoiceVersion"],
 ) {
   const applyLut = (src: string | null, intensity = 1) => {
-    bumpDomEditCommitVersion(lutChoiceVersion);
+    if (src !== grading.lut?.src) bumpDomEditCommitVersion(lutChoiceVersion);
     onCommit(colorGradingWithLut(grading, src, intensity));
   };
   return {
