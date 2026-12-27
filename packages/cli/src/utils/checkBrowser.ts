@@ -2747,6 +2747,7 @@ const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "motion_frozen",
   "motion_selector_missing",
   "motion_selector_ambiguous",
+  "motion_hidden_in_window",
 ];
 
 function layoutCodeValue(value: unknown): LayoutIssueCode | null {

@@ -83,9 +83,9 @@ function quotedArgument(
   w: number,
   f: UrlFinders,
   trimmed: boolean,
+  e = f.stop(w + 1),
 ): UrlArgument | null {
   const quote = source[w]!;
-  const e = f.stop(w + 1);
   if (e === w + 1 || source[e] !== quote) return null;
   if (trimmed && (isWs(source[w + 1]) || isWs(source[e - 1]))) return null;
   const z = f.close(e + 1);
@@ -131,6 +131,41 @@ export const cssUrlMatches = (source: string) => urlMatches(source, trimmedUrlAr
 
 /** Matches of `/\burl\(\s*(["']?)([^)"']+)\1\s*\)/g`. */
 export const rawCssUrlMatches = (source: string) => urlMatches(source, rawUrlArgument);
+
+function cssStringEnd(source: string, start: number): number {
+  for (let i = start + 1; i < source.length; i++) {
+    const c = source[i];
+    if (c === source[start] || c === "\n" || c === "\r" || c === "\f") return i;
+    if (c === "\\") i += source.startsWith("\r\n", i + 1) ? 2 : 1;
+  }
+  return source.length;
+}
+
+/** Scene styles can contain a literal ")" in a path or an example URL inside a comment or string. */
+export function* styleAssetUrlMatches(source: string): Generator<ScanMatch<UrlParts>> {
+  const token = /\\[\s\S]|\/\*|["']|\burl\(/g;
+  const f = urlFinders(source);
+  for (let open = token.exec(source); open; open = token.exec(source)) {
+    if (open[0][0] === "\\") continue;
+    if (open[0] === "/*") {
+      const end = source.indexOf("*/", token.lastIndex);
+      if (end < 0) return;
+      token.lastIndex = end + 2;
+      continue;
+    }
+    if (isQuote(open[0])) {
+      token.lastIndex = cssStringEnd(source, open.index) + 1;
+      continue;
+    }
+    const w = f.ws(token.lastIndex);
+    const arg = isQuote(source[w])
+      ? quotedArgument(source, w, f, true, cssStringEnd(source, w))
+      : trimmedUrlArgument(source, w, f);
+    if (!arg) continue;
+    token.lastIndex = arg.end;
+    yield { index: open.index, parts: [source.slice(open.index, arg.end), arg.quote, arg.url] };
+  }
+}
 
 type Replacer<M> = M extends ScanMatch<infer G> ? (full: string, ...groups: G) => string : never;
 
