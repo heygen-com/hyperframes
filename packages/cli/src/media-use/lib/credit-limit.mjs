@@ -1,16 +1,23 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 
 // A run's credit limit: the person's named total, in `.hyperframes/credit-limit.json` as {"credits": N}.
 // What is spent is read back from the job log (`.hyperframes/heygen-jobs.jsonl`): the last credits a job key logged.
 
-const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+function read(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
 
 /** The limit set for this project, or undefined when the person named none. Unreadable is an error, never "none". */
 export function creditLimit(projectDir) {
   const text = read(join(projectDir, ".hyperframes", "credit-limit.json"));
-  if (!text) return undefined;
-  const credits = Number(JSON.parse(text)?.credits);
+  if (text === undefined) return undefined;
+  const credits = text.trim() ? JSON.parse(text)?.credits : undefined;
   if (!Number.isFinite(credits) || credits < 0)
     throw new Error(`${projectDir}/.hyperframes/credit-limit.json needs {"credits": <number>}`);
   return credits;
@@ -30,7 +37,8 @@ export function strictestLimit(projectDir, folder = projectDir) {
  *  positive finite number holds nothing, so no row counts below zero. */
 export function creditsSpent(projectDir) {
   const charged = new Map();
-  for (const line of read(join(projectDir, ".hyperframes", "heygen-jobs.jsonl")).split("\n")) {
+  const log = read(join(projectDir, ".hyperframes", "heygen-jobs.jsonl")) ?? "";
+  for (const line of log.split("\n")) {
     let row;
     try {
       row = JSON.parse(line);

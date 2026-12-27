@@ -257,13 +257,17 @@ export function collectRenderMedia(html: string): RenderMedia {
   // suffix to look the element's host window back up.
   const audios: AudioElement[] = [];
   for (const audio of parseAudioElements(html)) {
-    const elementId = audio.type === "video" ? audio.id.replace(/-audio$/, "") : audio.id;
+    const elementId = audioElementId(audio);
     const placed = placeAudio(audio, windowFor(elementId));
     if (placed) audios.push(placed);
     else droppedMediaIds.add(elementId);
   }
 
   return { videos, audios, images, droppedMediaIds, gradedCanvas: hasGradedCanvas(html) };
+}
+
+export function audioElementId(audio: Pick<AudioElement, "id" | "type">): string {
+  return audio.type === "video" ? audio.id.replace(/-audio$/, "") : audio.id;
 }
 
 function placeAudio(audio: AudioElement, window: HostWindow): AudioElement | null {
