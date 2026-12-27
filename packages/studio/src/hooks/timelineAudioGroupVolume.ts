@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import {
   failedTimelineSave,
   projectForTimelineSave,
@@ -371,6 +372,7 @@ export function useSetAudioGroupAttribute({
       value: string | null,
       label: string,
     ): Promise<TimelineEditOutcome> => {
+      const setAttribute = inCapturedStudioEdit(setAudioGroupAttribute);
       const project = projectIdRef.current;
       const pid = projectForTimelineSave(isRecordingRef?.current, project, showToast);
       // Settles on what the file holds, so overlapping saves that fail cannot leave
@@ -390,7 +392,7 @@ export function useSetAudioGroupAttribute({
       };
       if (typeof pid !== "string") return unsaved(pid);
       try {
-        const written = await setAudioGroupAttribute({
+        const written = await setAttribute({
           projectId: pid,
           source,
           value,

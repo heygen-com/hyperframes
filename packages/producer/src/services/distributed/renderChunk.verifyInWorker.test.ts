@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSharedBoxMeasure, renderChunk } from "./renderChunk.js";
+import { BeginFrameWarmupError, type CaptureSession } from "@hyperframes/engine";
+import {
+  createSharedBoxMeasure,
+  distributedCaptureSessionDependencies as browser,
+  renderChunk,
+  runCaptureWithScreenshotFallback,
+} from "./renderChunk.js";
 
 // Entry: renderChunk on a BeginFrame chunk with 4 workers. The capture stage is a stand-in that calls the
 // check worker 0 would run on its own session; the BeginFrame liveness verdict is a fake the test sets.
@@ -18,7 +24,11 @@ const stage = vi.hoisted(() => ({
     | undefined
     | ((
         call: number,
-        input: { observedModes?: { frame: (mode: string) => void } },
+        input: {
+          observedModes?: { frame: (mode: string) => void };
+          buildCaptureOptions: () => { onSetupPassed?: () => void };
+          abortSignal?: AbortSignal;
+        },
       ) => Promise<never>),
 }));
 
@@ -30,6 +40,8 @@ vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../render/stages/captureStage.js")>()),
   runCaptureStage: (input: {
     plan: { forceScreenshot: boolean };
+    buildCaptureOptions: () => { onSetupPassed?: () => void };
+    abortSignal?: AbortSignal;
     observedModes?: { frame: (mode: string) => void };
     verifyFirstSession?: (session: unknown) => Promise<void>;
     prepareSession?: (session: unknown, worker: unknown) => Promise<void>;
@@ -98,7 +110,134 @@ beforeEach(() => {
   write("compiled/index.html", "<div></div>");
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(planDir, { recursive: true, force: true });
+});
+
+function singleBrowser(first?: Error, second?: Error) {
+  writeFileSync(
+    join(planDir, "meta/chunks.json"),
+    JSON.stringify([{ index: 0, startFrame: 0, endFrame: 1 }]),
+  );
+  const opens = vi.spyOn(browser, "createCaptureSession").mockImplementation(
+    async (_url, _dir, _options, _hook, cfg) =>
+      ({
+        ...firstWorkerSession,
+        launchCaptureMode: cfg?.forceScreenshot ? "screenshot" : "beginframe",
+      }) as CaptureSession,
+  );
+  const verified = vi.spyOn(browser, "assertSwiftShader").mockResolvedValue(undefined);
+  const closed = vi.spyOn(browser, "closeCaptureSession").mockResolvedValue(undefined);
+  const init = vi.spyOn(browser, "initializeSession").mockImplementationOnce(async () => {
+    if (!first) return;
+    if (first instanceof BeginFrameWarmupError) opens.mock.calls[0]?.[2].onSetupPassed?.();
+    throw first;
+  });
+  if (second) init.mockRejectedValueOnce(second);
+  else init.mockResolvedValue(undefined);
+  stage.run = async () => {
+    throw STOP;
+  };
+  return { opens, verified, closed };
+}
+
+const closedTarget = new Error("Protocol error (HeadlessExperimental.beginFrame): Target closed");
+
+it("a single browser that cannot warm up is closed and replaced by a verified screenshot browser", async () => {
+  const { opens, verified, closed } = singleBrowser(new BeginFrameWarmupError(closedTarget));
+  await expect(render()).rejects.toBe(STOP);
+  expect(opens.mock.calls.map((args) => args[4]?.forceScreenshot)).toEqual([false, true]);
+  expect(verified).toHaveBeenCalledTimes(2);
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(stage.calls.map((call) => call.screenshot)).toEqual([true]);
+});
+
+it("a single browser never retries the replacement", async () => {
+  const second = new BeginFrameWarmupError(closedTarget);
+  const { opens, closed } = singleBrowser(new BeginFrameWarmupError(closedTarget), second);
+  await expect(render()).rejects.toBe(second);
+  expect(opens).toHaveBeenCalledTimes(2);
+  expect(closed).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  closedTarget,
+  new BeginFrameWarmupError(new Error("render_cancelled during HeadlessExperimental.beginFrame")),
+  new BeginFrameWarmupError(
+    new Error("Protocol error (HeadlessExperimental.beginFrame): Out of memory"),
+  ),
+])("leaves other setup errors, cancellation and memory errors alone: %s", async (failure) => {
+  const { opens } = singleBrowser(failure);
+  await expect(render()).rejects.toBe(failure);
+  expect(opens).toHaveBeenCalledTimes(1);
+});
+
+it.each(["single", "parallel"])(
+  "remembers passed setup across a %s warmup failure",
+  async (mode) => {
+    const second = Object.assign(new Error("setup rejected"), {
+      code: "COMPOSITION_SETUP_REJECTED",
+    });
+    if (mode === "single") {
+      singleBrowser(new BeginFrameWarmupError(closedTarget), second);
+    } else {
+      stage.run = async (call, input) => {
+        if (call === 1) {
+          input.buildCaptureOptions().onSetupPassed?.();
+          throw new Error("[Parallel] Worker 0: HeadlessExperimental.beginFrame timed out");
+        }
+        throw second;
+      };
+    }
+    await expect(render()).rejects.toBe(second);
+    expect(second.code).toBeUndefined();
+  },
+);
+
+it("does not open a replacement when cancelled during the single browser probe", async () => {
+  const { opens } = singleBrowser();
+  const controller = new AbortController();
+  probe.liveness = async () => {
+    controller.abort(STOP);
+    return false;
+  };
+  const result = renderChunk(planDir, 0, join(planDir, "chunk.mp4"), { signal: controller.signal });
+  await expect(result).rejects.toBe(STOP);
+  expect(opens).toHaveBeenCalledTimes(1);
+  expect(stage.calls).toHaveLength(0);
+});
+
+it("does not restart a cancelled parallel warmup", async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  stage.run = async (_call, input) => {
+    received = input.abortSignal;
+    controller.abort(STOP);
+    throw new Error("HeadlessExperimental.beginFrame timed out");
+  };
+  const result = renderChunk(planDir, 0, join(planDir, "chunk.mp4"), {
+    maxCaptureWorkers: 4,
+    signal: controller.signal,
+  });
+  await expect(result).rejects.toBe(STOP);
+  expect(stage.calls).toHaveLength(1);
+  expect(received).toBe(controller.signal);
+});
+
+it("does not open a new browser if stopped while removing partial frames", async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  const capture = runCaptureWithScreenshotFallback({
+    forceScreenshot: false,
+    signal: controller.signal,
+    run: async () => {
+      attempts++;
+      throw new Error("HeadlessExperimental.beginFrame timed out");
+    },
+    resetForScreenshotRetry: () => controller.abort(STOP),
+  });
+  await expect(capture).rejects.toBe(STOP);
+  expect(attempts).toBe(1);
 });
 
 it("a parallel BeginFrame chunk is checked on worker 0's own session, with no separate probe browser", async () => {

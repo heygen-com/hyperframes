@@ -81,6 +81,10 @@ software WebGPU may use SwiftShader, but it must also create a device. The check
 releases its temporary device; the composition still creates its own device
 with any features or limits its renderer needs.
 
+## Media alpha detection
+
+Media probes report `hasAlpha: true` for palette (`pal8`) and packed YUV (`vuya`, `uyva`) pixel formats that carry alpha. The similarly named `vuyx` format is opaque.
+
 ## Remote media downloads
 
 The engine downloads remote `https://` video, audio, image, and font sources

@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 
+const RATE = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":2,"v":3}]}]}'`;
+
 describe("media rules", () => {
   it("reports a missing real media id even when the title mentions one", async () => {
     const html = `<html><body>
@@ -496,6 +498,21 @@ describe("media rules", () => {
     );
   });
 
+  it.each([
+    ["2.6334", "2.6333", 0],
+    ["2.02", "2", 1],
+  ])(
+    "video_audio_double_source: video ending at %s, audio starting at %s gives %i findings",
+    async (end, start, count) => {
+      const { findings } = await lintHyperframeHtml(`
+<div id="root" data-composition-id="c1" data-width="1920" data-height="1080">
+  <video id="v" src="clip.mp4" data-start="0" data-duration="${end}" data-has-audio="true"></video>
+  <audio id="a" src="clip.mp4" data-start="${start}" data-duration="3"></audio>
+</div>`);
+      expect(findings.filter((f) => f.code === "video_audio_double_source")).toHaveLength(count);
+    },
+  );
+
   it("video_audio_double_source still fires when the video starts negative", async () => {
     const html = `
 <html><body>
@@ -552,6 +569,42 @@ describe("media rules", () => {
     <audio id="a" data-start="0" data-duration="5" src="clip.mp4"></audio>`),
       );
       expect(found).not.toContain("video_audio_double_source");
+    },
+  );
+
+  it.each([
+    ["different places", 'data-media-start="23.33"', "2.625", false],
+    ["partial overlap", 'data-media-start="2.625"', "4.5", true],
+    ["default offset", "", "0", true],
+    ["slow motion", 'data-playback-rate="0.5"', "1.25", false],
+    ["loop", 'loop data-media-start="23.33"', "2.625", true],
+    ["rate lane", RATE, "2.625", true],
+    ["same place", 'data-media-start="2.625"', "2.625", true],
+    ["touching", 'data-media-start="2.625"', "4.625", false],
+    ["at double speed", 'data-media-start="2.625" data-playback-rate="2"', "5", true],
+    ["preferred offset", 'data-playback-start="23.33" data-media-start="2.625"', "2.625", false],
+  ])(
+    "video_audio_double_source compares source ranges: %s",
+    async (_, attrs, offset, duplicate) => {
+      const found = await codes(
+        wrap(`<video id="v" data-start="1" data-duration="2" ${attrs} data-has-audio="true" src="clip.mp4"></video>
+    <audio id="a" data-start="1" data-duration="0.25" data-media-start="${offset}" src="clip.mp4"></audio>`),
+      );
+      expect(found.includes("video_audio_double_source")).toBe(duplicate);
+    },
+  );
+
+  it.each([
+    ["data-end=3", false],
+    ["", true],
+  ] as const)(
+    "compares a passage with a legacy or unknown duration: %s",
+    async (duration, duplicate) => {
+      const found = await codes(
+        wrap(`<video id="v" data-start="1" ${duration} data-has-audio="true" src="clip.mp4"></video>
+    <audio id="a" data-start="1" data-duration="1" data-media-start="4" src="clip.mp4"></audio>`),
+      );
+      expect(found.includes("video_audio_double_source")).toBe(duplicate);
     },
   );
 
@@ -1853,7 +1906,6 @@ describe("base64_media_prohibited", () => {
 });
 
 describe("speed_ramp_on_non_media", () => {
-  const RATE = `data-automation='{"version":1,"lanes":[{"target":"rate","points":[{"t":0,"v":1},{"t":2,"v":3}]}]}'`;
   const page = (tag: string) => `<!DOCTYPE html><html><body>
     <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">${tag}</div>
   </body></html>`;
@@ -1867,5 +1919,24 @@ describe("speed_ramp_on_non_media", () => {
     );
     expect(bad.findings.find((f) => f.code === "speed_ramp_on_non_media")?.elementId).toBe("pic");
     expect(good.findings.some((f) => f.code === "speed_ramp_on_non_media")).toBe(false);
+  });
+
+  it("sees a wrapper closed whose name holds a no-break space, as the HTML parser reads it", async () => {
+    const { findings } = await lintHyperframeHtml(
+      '<html><body><x\u00a0y data-start="0"></x\u00a0y><video id="v" src="a.mp4" data-start="1"></video></body></html>',
+    );
+    expect(findings.map((f) => f.code)).not.toContain("video_nested_in_timed_element");
+  });
+
+  it("finds the wrapper of each of 1,000 wrapped videos in one pass", async () => {
+    const clip = (i: number) =>
+      `<div id="w${i}" data-start="${i}" data-duration="1"><video id="v${i}" src="a.mp4" muted data-start="${i}" data-duration="1"></video></div>`;
+    const clips = Array.from({ length: 1000 }, (_, i) => clip(i)).join("");
+    const { findings } = await lintHyperframeHtml(
+      `<html><body><div data-composition-id="main" data-start="0">${clips}</div></body></html>`,
+    );
+    const nested = findings.filter((f) => f.code === "video_nested_in_timed_element");
+    expect(nested).toHaveLength(1000);
+    expect(nested.at(-1)?.message).toContain('<div id="w999">');
   });
 });

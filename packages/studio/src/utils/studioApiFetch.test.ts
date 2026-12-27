@@ -72,4 +72,46 @@ describe("studioApiFetch", () => {
       credentials: "same-origin",
     });
   });
+
+  describe("with the Studio key the preview put in the page", () => {
+    const KEY = "d".repeat(64);
+    const pageWithKey = () =>
+      vi.stubGlobal("document", {
+        querySelector: (selector: string) =>
+          selector === 'meta[name="x-hyperframes-studio-key"]'
+            ? { getAttribute: (name: string) => (name === "content" ? KEY : null) }
+            : null,
+      });
+
+    it("sends the key on its own origin's requests and keeps the caller's headers", async () => {
+      const fetchMock = vi.fn(async (..._args: unknown[]) => new Response("ok"));
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("location", new URL("http://localhost:3002/"));
+      pageWithKey();
+      const { studioApiFetch, fetchWithoutCredentials } = await loadWithEnv({});
+
+      await studioApiFetch("/api/share/bootstrap", { headers: { "x-other": "1" } });
+      await fetchWithoutCredentials("/api/projects/demo/pcm/a.wav");
+
+      const sent = fetchMock.mock.calls.map(
+        (call) => new Headers((call[1] as RequestInit).headers),
+      );
+      expect(sent.map((headers) => headers.get("x-hyperframes-studio-key"))).toEqual([KEY, KEY]);
+      expect(sent[0]?.get("x-other")).toBe("1");
+    });
+
+    it("never sends the key to another origin", async () => {
+      const fetchMock = vi.fn(async (..._args: unknown[]) => new Response("ok"));
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("location", new URL("http://localhost:3002/"));
+      pageWithKey();
+      const { studioApiFetch } = await loadWithEnv({});
+
+      await studioApiFetch("http://localhost:3005/api/projects");
+
+      expect(fetchMock).toHaveBeenCalledWith("http://localhost:3005/api/projects", {
+        credentials: "omit",
+      });
+    });
+  });
 });

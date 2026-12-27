@@ -77,6 +77,7 @@ export {
   type PlanV2MaterializeOptions,
   type PlanV2MaterializationResult,
   type PlanV2MaterializationTarget,
+  type PlanV2RemoteSource,
   type PlanV2RemoteSources,
   type PlanV2Result,
   type PlanV2WithPublisherOptions,

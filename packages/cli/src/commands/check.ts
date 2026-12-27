@@ -1,5 +1,7 @@
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { captureArtifactRevision } from "../utils/artifactCapture.js";
+import { historyDeps } from "../utils/historyOwner.js";
+import { readersRestWhileThisRuns } from "../utils/startLeftReader.js";
 import { pngDimensions } from "../utils/pngDimensions.js";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -47,6 +49,7 @@ import { parseTimeoutMs } from "../utils/timeoutArg.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { recordLastCheck } from "../telemetry/config.js";
 import { failureCodes } from "../utils/checkFailureCodes.js";
+import { checkFailureCause } from "../utils/checkVerdict.js";
 import {
   browserIdentity,
   checkCacheKey,
@@ -101,6 +104,7 @@ const DEFAULT_COMMAND_DEPENDENCIES: CheckCommandDependencies = {
   },
   async prepareMedia(project, options) {
     const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
+    await readersRestWhileThisRuns(project.dir, historyDeps.historyRoot).catch(() => undefined);
     const html = await bundleWithLocalizedFonts(project.dir);
     return (await preResolveHostileMediaProxies(project.dir, html, options.autoProxy)).files;
   },
@@ -266,6 +270,12 @@ const CHECK_COMMAND_ARGS = {
   contrast: {
     type: "boolean",
     description: "Run the WCAG AA contrast pass (enabled by default)",
+    default: true,
+  },
+  faces: {
+    type: "boolean",
+    description:
+      "Look for text and graphics over a face in a video (enabled by default). --no-faces skips it",
     default: true,
   },
   craft: {
@@ -520,6 +530,7 @@ function parseCheckOptions(args: Record<string, unknown>): CheckOptions {
     cache: args.cache !== false,
     contrast: args.contrast !== false,
     craft: args.craft !== false,
+    faces: args.faces !== false,
     ...(checkReview()?.skipContrastInMotion ? { skipContrastInMotion: true } : {}),
     strict: args.strict === true,
     snapshots: args.snapshots === true,
@@ -810,8 +821,12 @@ function printHumanReport(report: CheckReport): void {
   printSection("Audio", report.audio);
   printSnapshotSection(report);
   console.log();
-  const label = report.ok ? c.success("Check passed") : c.error("Check failed");
-  console.log(`${report.ok ? c.success("◇") : c.error("◇")}  ${label}`);
+  if (report.ok) {
+    console.log(`${c.success("◇")}  ${c.success("Check passed")}`);
+    return;
+  }
+  const cause = checkFailureCause(report);
+  console.log(`${c.error("◇")}  ${c.error(`Check failed${terminalText(cause && `: ${cause}`)}`)}`);
 }
 
 function isEmptySection(section: CheckSection): boolean {

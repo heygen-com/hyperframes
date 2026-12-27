@@ -21,6 +21,17 @@ describe("warmCheckEligible", () => {
     expect(warmCheckEligible(["node", "hyperframes", "lint", "."], {}, false, false)).toBe(false);
   });
 
+  it("hands an agent's snapshot to a warm process under the same rules", () => {
+    const snapshot = ["node", "hyperframes", "snapshot", "--frames", "1"];
+    expect(warmCheckEligible(snapshot, {}, false, false)).toBe(true);
+    expect(warmCheckEligible(snapshot, {}, true, false)).toBe(false);
+    expect(warmCheckEligible(snapshot, { CI: "1" }, false, false)).toBe(false);
+    expect(warmCheckEligible([...snapshot, "--help"], {}, false, false)).toBe(false);
+    expect(warmCheckEligible(snapshot, { HYPERFRAMES_NO_WARM_CHECK: "1" }, false, false)).toBe(
+      false,
+    );
+  });
+
   it("keeps an agent's check cold when HYPERFRAMES_NO_WARM_CHECK=1", () => {
     expect(warmCheckEligible(argv, { HYPERFRAMES_NO_WARM_CHECK: "1" }, false, false)).toBe(false);
     expect(warmCheckEligible(argv, { HYPERFRAMES_NO_WARM_CHECK: "0" }, false, false)).toBe(true);

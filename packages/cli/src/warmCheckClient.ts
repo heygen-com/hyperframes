@@ -15,6 +15,7 @@ import {
   frameReader,
   keyed,
   sameProof,
+  WARM_COMMANDS,
   warmCheckEndpoint,
   warmServerArgs,
   type WarmRequest,
@@ -31,7 +32,7 @@ export function warmCheckEligible(
   stderrTTY = process.stderr.isTTY,
 ): boolean {
   return (
-    argv[2] === "check" &&
+    WARM_COMMANDS.includes(argv[2] ?? "") &&
     !stdoutTTY &&
     !stderrTTY &&
     !env.CI &&
@@ -77,7 +78,9 @@ function parsedProof(type: Frame, body: Buffer): ServerProof | undefined {
   }
 }
 
-export async function runWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): Promise<boolean> {
+export async function runWarmCheck(
+  endpoint = warmCheckEndpoint(launchEnv, process.argv[2]),
+): Promise<boolean> {
   if (!endpoint) return false;
   const socket = await connected(endpoint.address);
   if (!socket) return false;
@@ -142,9 +145,9 @@ export async function runWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): Pro
   }
 }
 
-export function startNextWarmCheck(endpoint = warmCheckEndpoint(launchEnv)): void {
+export function startNextWarmCheck(endpoint = warmCheckEndpoint(launchEnv, process.argv[2])): void {
   if (!endpoint) return;
-  const args = warmServerArgs(process.argv.slice(3), launchEnv);
+  const args = warmServerArgs(process.argv[2] ?? "", process.argv.slice(3), launchEnv);
   spawn(process.execPath, [join(distDir, "warmCheck.js"), ...args], {
     cwd: process.cwd(),
     env: launchEnv,

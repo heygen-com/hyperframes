@@ -91,8 +91,41 @@ describe("transcribe", () => {
     const result = await transcribe({ input });
 
     const transcriptPath = join(dir, "transcript.json");
-    expect(result).toEqual({ kind: "imported", format: "srt", wordCount: 2, transcriptPath });
+    expect(result).toEqual({
+      kind: "imported",
+      format: "srt",
+      wordCount: 2,
+      captionFiles: { filled: [], skipped: [] },
+      transcriptPath,
+    });
     expect(JSON.parse(readFileSync(transcriptPath, "utf8"))).toHaveLength(2);
+  });
+
+  it("fills a caption-* component's words and counts it, once `add caption-<style>` has put one in the project", async () => {
+    const component = readFileSync(
+      fileURLToPath(
+        new URL(
+          "../../../registry/components/caption-highlight/caption-highlight.html",
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    );
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(join(dir, "compositions", "caption-highlight.html"), component);
+    const input = join(dir, "sample.srt");
+    writeFileSync(input, SRT);
+
+    const result = await transcribe({ input });
+
+    expect(result).toMatchObject({
+      kind: "imported",
+      wordCount: 2,
+      captionFiles: { filled: ["compositions/caption-highlight.html"], skipped: [] },
+    });
+    const html = readFileSync(join(dir, "compositions", "caption-highlight.html"), "utf8");
+    expect(html).not.toContain('"Every"');
+    expect(html).toContain("var WORDS = [");
   });
 
   it("writes only the caption file for a transcript input with captions", async () => {
@@ -146,6 +179,7 @@ describe("transcribe", () => {
       model: "small.en",
       detectedLanguage: "es",
       wordCount: 1,
+      captionFiles: { filled: [], skipped: [] },
       durationSeconds: 2,
       speechOnsetSeconds: null,
       transcriptPath: join(dir, "transcript.json"),

@@ -38,7 +38,19 @@ itself (render-time, source file untouched) instead of re-encoding with ffmpeg.
 
 ```bash
 printf "file '%s'\n" a.mp4 b.mp4 c.mp4 > list.txt
-ffmpeg -f concat -safe 0 -i list.txt -c copy out.mp4
+ffmpeg -f concat -safe 0 -i list.txt -c:v copy -af aresample=async=1:min_hard_comp=0.01 -c:a aac out.mp4
+```
+
+This copies the picture and re-encodes only the sound. Don't use `-c copy` here: each clip keeps its AAC
+padding, so the sound drifts out of sync as joins add up.
+
+Every clip needs sound with the same sample rate and channel count, or parts of the sound go missing or land in the
+wrong place. If they differ, convert every clip whose sound isn't 48 kHz stereo. Give a clip with no sound a silent
+track; if the first clip has none, the whole file has none.
+
+```bash
+ffmpeg -i in.mp4 -c:v copy -c:a aac -ar 48000 -ac 2 out.mp4                                   # has sound
+ffmpeg -i in.mp4 -f lavfi -i anullsrc=r=48000:cl=stereo -c:v copy -c:a aac -shortest out.mp4  # no sound
 ```
 
 ## Silence-cut / highlight: trim dead air, grab the best moment
@@ -161,10 +173,14 @@ Use `--plan` first when you want to inspect the kept segment JSON before encodin
 
 ## Ducking (declare in-composition / bake for export)
 
-B1, declare ducking in the composition. `audio-duck.mjs` emits a volume lane
-as a `data-automation` attribute. Add it to the background `<audio>` element;
-the source file stays untouched. Lane times are clip-local, so pass
-`--composition` to let the script subtract the element's `data-start`.
+B1, declare ducking in the composition. Use this example for a background
+`<audio>` clip with a fixed `data-volume`, no `data-automation` attribute and
+no GSAP volume tween. Replacing an existing attribute discards its lanes,
+and a volume lane takes precedence over a volume tween.
+
+`audio-duck.mjs` prints a `data-automation` attribute to add to the clip.
+Pass `--composition` to subtract the clip's `data-start` from the lane times.
+With `data-volume="0.6"`, a lane value of 0.25 plays at 0.15.
 
 ```bash
 node <SKILL_DIR>/scripts/audio-duck.mjs \
@@ -175,7 +191,7 @@ node <SKILL_DIR>/scripts/audio-duck.mjs \
 
 ```html
 <!-- auto-duck: #bgm under narration; add to its <audio> element -->
-data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0.6},{"t":3.42,"v":0.6},{"t":3.57,"v":0.15},{"t":9.87,"v":0.15},{"t":10.27,"v":0.6}]}]}'
+data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":1},{"t":3.42,"v":1},{"t":3.57,"v":0.25},{"t":9.87,"v":0.25},{"t":10.27,"v":1}]}]}'
 ```
 
 B2, bake ducking only for exported or standalone files.

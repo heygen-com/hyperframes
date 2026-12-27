@@ -17,7 +17,7 @@ afterEach(() => {
   resetPlayerStore();
 });
 
-it("does not start playback before the timeline is ready, so iframe load cannot swallow it", () => {
+it("holds a Play pressed before the timeline is ready, and starts it then, so iframe load cannot swallow it", () => {
   const { api, root } = renderTimelinePlayerHarness();
   const { adapter, win } = makeAdapterWindow();
   // The runtime has booted (adapter exists) but the iframe's load event has not fired yet.
@@ -33,9 +33,57 @@ it("does not start playback before the timeline is ready, so iframe load cannot 
     api.onIframeLoad();
     usePlayerStore.setState({ timelineReady: true });
   });
-  act(() => api.play());
   expect(adapter.play).toHaveBeenCalledTimes(1);
-  expect(usePlayerStore.getState().isPlaying).toBe(true);
+  expect(usePlayerStore.getState()).toMatchObject({ isPlaying: true, playWhenReady: false });
+  act(() => root.unmount());
+});
+
+/** A film whose runtime is up and whose load has not been seen yet; `load` makes it ready the way the app does. */
+function loadingFilm() {
+  const { api, root } = renderTimelinePlayerHarness();
+  const { adapter, win } = makeAdapterWindow();
+  act(() => {
+    api.iframeRef.current = makeFakeIframe(win);
+  });
+  const load = async () => {
+    act(() => api.onIframeLoad());
+    await act(() => vi.waitFor(() => expect(usePlayerStore.getState().timelineReady).toBe(true)));
+  };
+  return { api, root, adapter, load };
+}
+
+it.each<[string, (api: ReturnType<typeof loadingFilm>["api"]) => void]>([
+  ["Play", (api) => api.play()],
+  ["Space", (api) => api.togglePlay()],
+  ["a playback request", () => usePlayerStore.getState().requestPlayback(true)],
+])(
+  "%s during the load plays once the film's own load step has made it ready",
+  async (_how, ask) => {
+    const { api, root, adapter, load } = loadingFilm();
+    act(() => ask(api));
+    await load();
+    expect(adapter.play).toHaveBeenCalledTimes(1);
+    expect(usePlayerStore.getState().isPlaying, "the load step does not switch it off again").toBe(
+      true,
+    );
+    act(() => root.unmount());
+  },
+);
+
+it.each<[string, (api: ReturnType<typeof loadingFilm>["api"]) => void]>([
+  ["a second press", (api) => api.togglePlay()],
+  ["Pause", (api) => api.pause()],
+  ["a request to stop", () => usePlayerStore.getState().requestPlayback(false)],
+  ["a host that holds playback", () => usePlayerStore.getState().setPlayLocked(true)],
+  ["another project", () => usePlayerStore.getState().reset()],
+])("%s takes back a Play pressed during the load", async (_how, takeBack) => {
+  const { api, root, adapter, load } = loadingFilm();
+  act(() => api.togglePlay());
+  act(() => takeBack(api));
+  await load();
+  expect(adapter.play).not.toHaveBeenCalled();
+  expect(usePlayerStore.getState()).toMatchObject({ isPlaying: false, playWhenReady: false });
+  act(() => usePlayerStore.getState().setPlayLocked(false));
   act(() => root.unmount());
 });
 

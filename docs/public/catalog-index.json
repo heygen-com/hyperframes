@@ -196,6 +196,22 @@
     "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/components/avatar-group-hover.png"
   },
   {
+    "name": "avatar-match-cut",
+    "type": "block",
+    "title": "Avatar Match Cut",
+    "description": "One avatar stays fixed at the same point and size while six app scenes hard-cut around it, then it becomes the logo mark and a wordmark appears beside it.",
+    "tags": [
+      "transition",
+      "match-cut",
+      "hard-cut",
+      "showcase",
+      "launch-film",
+      "product"
+    ],
+    "href": "/catalog/blocks/avatar-match-cut",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/avatar-match-cut.png"
+  },
+  {
     "name": "badge-pop",
     "type": "component",
     "title": "Badge Pop",
@@ -1293,7 +1309,7 @@
     "name": "cinematic-zoom",
     "type": "block",
     "title": "Cinematic Zoom",
-    "description": "Shader transition with dramatic zoom blur",
+    "description": "Cinematic Zoom is a free transition for HyperFrames videos: the first scene blurs outward in a radial zoom with a slight colour split, and the next scene settles in from a tight zoom blur. In the 4-second preview at 1920x1080, the transition runs from second 1 to second 3.",
     "tags": [
       "transition",
       "shader"
@@ -1602,6 +1618,22 @@
     ],
     "href": "/catalog/components/constellation-hub",
     "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/components/constellation-hub.png"
+  },
+  {
+    "name": "converge-to-mark",
+    "type": "block",
+    "title": "Converge to Mark",
+    "description": "A workspace of windows, a command palette and dock icons drifts, then every piece compresses into the one app icon at the center, which settles and unfolds into the wordmark and a tagline.",
+    "tags": [
+      "logo",
+      "outro",
+      "reveal",
+      "showcase",
+      "launch-film",
+      "branding"
+    ],
+    "href": "/catalog/blocks/converge-to-mark",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/converge-to-mark.png"
   },
   {
     "name": "cosmic-orb",
@@ -3426,6 +3458,23 @@
     "href": "/catalog/blocks/marble"
   },
   {
+    "name": "mark-to-wordmark",
+    "type": "block",
+    "title": "Mark to Wordmark",
+    "description": "A tilted product window pushes in on its tiny sidebar logo, which hands off to a large two-part mark; the mark slides aside and the wordmark unfolds from behind it letter by letter with a tagline.",
+    "tags": [
+      "logo",
+      "outro",
+      "reveal",
+      "wordmark",
+      "showcase",
+      "launch-film",
+      "branding"
+    ],
+    "href": "/catalog/blocks/mark-to-wordmark",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/mark-to-wordmark.png"
+  },
+  {
     "name": "marker-checklist-card",
     "type": "component",
     "title": "Marker Checklist Card",
@@ -3454,6 +3503,24 @@
     ],
     "href": "/catalog/components/marker-highlight",
     "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/components/marker-highlight.png"
+  },
+  {
+    "name": "mascot-rig",
+    "type": "component",
+    "title": "Mascot Rig",
+    "description": "A speech-bubble mascot built as a layered SVG rig that changes expression and pose on cue - happy, sad or surprised, looking around, blinking, pointing, waving, cheering, drooping and perking up. Mount it to play one action, or cue it from your own timeline through a small window.mascotRig API that scopes every cue to one rig, so several mascots can share a page",
+    "tags": [
+      "character",
+      "mascot",
+      "character-animation",
+      "expression",
+      "gesture",
+      "explainer",
+      "svg",
+      "video-primitive"
+    ],
+    "href": "/catalog/components/mascot-rig",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/components/mascot-rig.png"
   },
   {
     "name": "match-cut",
@@ -5473,7 +5540,7 @@
     "name": "text-match-cut",
     "type": "component",
     "title": "Text Match Cut",
-    "description": "One line of text becomes another mid-move: both ride a single 85 % easy-ease curve and hard-swap at the speed peak, as scale, tracking, or a same-direction slide.",
+    "description": "This free text match cut template turns one line of type into another mid-move: the first line rides a zoom, a tracking change or a slide, and at its fastest point a second line takes over the same motion. It is the type version of the effect; the newspaper version, where one word stays fixed while pages change behind it, is not in the catalog.",
     "tags": [
       "motion-primitive",
       "transition",

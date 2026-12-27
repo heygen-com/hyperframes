@@ -28,6 +28,7 @@
  *     `false` preserves the in-process renderer's symlink behavior.
  */
 
+import { constantLuminanceNotice } from "@hyperframes/core";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -165,12 +166,26 @@ function buildExtractionFailureMetadata(
     const existing = grouped.get(key);
     if (existing) {
       existing.affectedElementCount += input.affectedElementCount;
+      if (
+        input.retryAfterSeconds !== undefined &&
+        input.retryAfterSeconds > (existing.retryAfterSeconds ?? -1)
+      ) {
+        existing.retryAfterSeconds = input.retryAfterSeconds;
+      }
     } else {
       grouped.set(key, { ...input });
     }
   }
 
   const allGroups = [...grouped.values()].sort(compareExtractionFailureGroups);
+  const groups = allGroups.slice(0, MAX_EXTRACTION_FAILURE_GROUPS);
+  // A capped report must still name the source that asked for the longest wait.
+  if (allGroups.length > groups.length) {
+    const longest = allGroups.reduce((a, b) =>
+      (b.retryAfterSeconds ?? -1) > (a.retryAfterSeconds ?? -1) ? b : a,
+    );
+    if (!groups.includes(longest)) groups[groups.length - 1] = longest;
+  }
   return {
     schemaVersion: 1,
     kindCounts: [...kindCounts]
@@ -179,7 +194,7 @@ function buildExtractionFailureMetadata(
         affectedElementCount,
       }))
       .sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)),
-    groups: allGroups.slice(0, MAX_EXTRACTION_FAILURE_GROUPS),
+    groups,
     omittedGroupCount: Math.max(0, allGroups.length - MAX_EXTRACTION_FAILURE_GROUPS),
   };
 }
@@ -255,6 +270,7 @@ export class VideoExtractionStageError extends Error {
     ),
     ffmpegReason?: string,
     sources: readonly string[] = [],
+    whatToDo?: string,
   ) {
     const total = failures.reduce((sum, failure) => sum + failure.count, 0);
     const breakdown = failures.map((failure) => `${failure.kind}=${failure.count}`).join(",");
@@ -264,7 +280,8 @@ export class VideoExtractionStageError extends Error {
       sources.length > MAX_NAMED_SOURCES ? ` and ${sources.length - MAX_NAMED_SOURCES} more` : "";
     const files = sources.length > 0 ? ` (${shown}${more})` : "";
     super(
-      `Video extraction failed for ${total} source(s) [${code}; ${breakdown}]${files}${reason}`,
+      `Video extraction failed for ${total} source(s) [${code}; ${breakdown}]${files}${reason}` +
+        (whatToDo ? `: ${whatToDo}` : ""),
     );
     this.name = "VideoExtractionStageError";
     this.publicMetadata = { extractionFailure };
@@ -391,6 +408,21 @@ function applyVideoExtractionFailurePolicy(
   return policy.failureMode === "enforce" ? error : null;
 }
 
+export function logShortenedVideoDurations(result: ExtractionResult, log?: ProducerLogger): void {
+  for (const entry of result.extracted) {
+    const probedSeconds = entry.probedVideoStreamDurationSeconds;
+    if (probedSeconds === undefined) continue;
+    log?.info("Video duration shortened to the frames delivered", {
+      videoId: entry.videoId,
+      framesDelivered: entry.totalFrames,
+      probedSeconds,
+      shortenedSeconds: entry.metadata.videoStreamDurationSeconds,
+      cacheHits: result.phaseBreakdown.cacheHits,
+      cacheMisses: result.phaseBreakdown.cacheMisses,
+    });
+  }
+}
+
 /**
  * Probe a media file's color space, returning null when it can't be read.
  *
@@ -452,8 +484,10 @@ export async function runExtractVideosStage(
     ? undefined
     : mediaAssetRoots(projectDir, compiledDir);
   const extractionPolicy = resolveVideoExtractionPolicy();
+  const fps = resolveRenderFpsConfig(job.config.fps).value;
+  // Before any colour is read: a clip the film never shows must not decide the film's colours.
   composition.videos = composition.videos.filter(
-    (video) => !isVideoPastTimelineEnd(video, composition.duration),
+    (video) => !isVideoPastTimelineEnd(video, composition.duration, fps),
   );
 
   let frameLookup: FrameLookupTable | null = null;
@@ -581,9 +615,7 @@ export async function runExtractVideosStage(
     extractionResult = await extractAllVideoFrames(
       composition.videos,
       projectDir,
-      // Preserve the configured rational through FFmpeg extraction. NTSC
-      // rates must remain `30000/1001`, not a rounded JavaScript decimal,
-      // because short boundary counts can differ by one frame.
+      // The configured rational, not a rounded decimal: at 30000/1001 a short count can differ by one frame.
       {
         fps: job.config.fps,
         outputDir: join(compiledDir, "__hyperframes_video_frames"),
@@ -613,6 +645,8 @@ export async function runExtractVideosStage(
     assertNotAborted();
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
+    logShortenedVideoDurations(extractionResult, log);
+    warnOfGuessedColours(extractionResult, job);
 
     await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
@@ -623,11 +657,7 @@ export async function runExtractVideosStage(
     });
 
     if (extractionResult.extracted.length > 0) {
-      frameLookup = createFrameLookupTable(
-        composition.videos,
-        extractionResult.extracted,
-        resolveRenderFpsConfig(job.config.fps).value,
-      );
+      frameLookup = createFrameLookupTable(composition.videos, extractionResult.extracted, fps);
     }
     ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,
@@ -654,6 +684,22 @@ export async function runExtractVideosStage(
   };
 }
 
+function warnOfGuessedColours(
+  { sourcesWithGuessedColours = [] }: ExtractionResult,
+  job: RenderJob,
+) {
+  for (const source of sourcesWithGuessedColours) {
+    const message = constantLuminanceNotice(source);
+    if (job.warnings.some((warning) => warning.message === message)) continue;
+    job.warnings.push({
+      code: "hdr_colour_label_guessed",
+      message,
+      details: { mediaType: "video", sources: [source] },
+      stage: "capture-readiness",
+    });
+  }
+}
+
 /**
  * Auto-detect audio from extracted video files (ffprobe metadata) and append
  * to composition.audios. Both the file AND the element must declare audio —
@@ -677,7 +723,7 @@ export function appendAutoDetectedVideoAudio(
       playbackRate: video.playbackRate,
       loop: video.loop,
       layer: 0,
-      volume: 1.0,
+      volume: video.volume ?? 1,
       type: "video",
     });
     existingAudioSrcs.add(video.src);
