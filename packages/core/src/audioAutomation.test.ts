@@ -144,6 +144,15 @@ describe("normalisation", () => {
 
   it("refuses malformed input instead of silently losing an envelope", () => {
     expect(() => parseAutomation("{")).toThrow(/not valid JSON/);
+    const lanes = [{ target: "volume", points: [{ t: 0, v: 1 }] }];
+    expect(parseAutomation(JSON.stringify({ lanes }))).toEqual(
+      parseAutomation(JSON.stringify({ version: 1, lanes })),
+    );
+    for (const version of [null, "1", 0, 2])
+      expect(() => parseAutomation(JSON.stringify({ version, lanes }))).toThrow(
+        /Unsupported automation version/,
+      );
+    expect(() => parseAutomation("{}")).toThrow(/lanes/);
     expect(() => parseAutomation(JSON.stringify({ version: 9, lanes: [] }))).toThrow(
       /Unsupported automation version/,
     );
