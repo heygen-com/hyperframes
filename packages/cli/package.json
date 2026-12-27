@@ -101,6 +101,7 @@
     "parse5": "8.1.1",
     "picocolors": "^1.1.1",
     "selfsigned": "5.5.0",
+    "three": "0.147.0",
     "tsup": "^8.0.0",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0",
