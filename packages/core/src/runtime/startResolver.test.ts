@@ -57,6 +57,20 @@ describe("createRuntimeStartTimeResolver", () => {
       expect(resolver.resolveStartForElement(b)).toBe(5);
     });
 
+    it("excludes chains timed from the root's end only while measuring that root", () => {
+      document.body.innerHTML = `<div data-composition-id="main" data-duration="8">
+        <div id="outro" data-start="main - 1" data-duration="2"></div>
+        <div id="title" data-start="outro" data-duration="1"></div>
+      </div>`;
+      const root = document.body.firstElementChild;
+      const title = document.getElementById("title")!;
+
+      const playback = createRuntimeStartTimeResolver({});
+      const measuring = createRuntimeStartTimeResolver({ durationRoot: root });
+      expect(playback.resolveStartForElement(title)).toBe(9);
+      expect(measuring.resolveStartForElement(title)).toBeNaN();
+    });
+
     it("resolves reference with positive offset", () => {
       const a = document.createElement("div");
       a.id = "intro";

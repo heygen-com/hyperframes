@@ -26,12 +26,9 @@ import {
 export function createRuntimeStartTimeResolver(params: {
   timelineRegistry?: Record<string, Pick<RuntimeTimelineLike, "duration"> | undefined>;
   includeAuthoredTimingAttrs?: boolean;
-  /**
-   * The document that reference lookups (`data-start="intro + 2"`) resolve
-   * against. Defaults to the global `document` — the runtime bundle's own
-   * realm. Hosts driving a composition in an IFRAME must pass that iframe's
-   * document, or every reference silently resolves against the host page.
-   */
+  /** While measuring this root, starts tied to its own end resolve to NaN, even through a chain. */
+  durationRoot?: Element | null;
+  /** Pass the iframe's document so references like `intro + 2` resolve there instead of on the host page. */
   documentRef?: Document;
 }): {
   resolveStartForElement: (element: Element, fallback?: number) => number;
@@ -174,6 +171,7 @@ export function createRuntimeStartTimeResolver(params: {
     }
     const target = findReferenceTarget(expression.refId, element);
     if (!target) return null;
+    if (target === params.durationRoot) return Number.NaN;
     const targetStart = resolveEffectiveTargetStart(target);
     const targetDuration = resolveDurationForElement(target) ?? 0;
     // Clamped at local 0, as a numeric start is, once an in-point puts local 0 before 0.
@@ -232,6 +230,7 @@ export function createRuntimeStartTimeResolver(params: {
   const resolveHostSlotsForElement = (element: Element): HostSlot[] => {
     const slots: HostSlot[] = [];
     for (let node = element.parentElement; node; node = node.parentElement) {
+      if (node === params.durationRoot) break;
       if (!isCompositionHost(node) || inheritedTimingHost(node)) continue;
       if (hostInPointSeconds(node) <= 0) continue;
       const start = resolveStartForElementInternal(node, 0);

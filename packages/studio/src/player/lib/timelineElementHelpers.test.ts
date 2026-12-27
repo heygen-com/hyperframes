@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { TimelineElement } from "../store/playerStore";
 import {
   applyMediaMetadataFromElement,
+  furthestClipEndFromDocument,
   getTimelineElementSelector,
   isVideoAudible,
   resolveMediaElement,
@@ -109,5 +110,33 @@ describe("readTimelineText", () => {
     expect(sameTimelineText(text, { ...text })).toBe(true);
     expect(sameTimelineText(text, { ...text, value: "New" })).toBe(false);
     expect(sameTimelineText(text, undefined)).toBe(false);
+  });
+});
+
+describe("furthestClipEndFromDocument", () => {
+  it("follows references through a numeric-looking ID and an overlap in the edited document", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div data-composition-id="main" data-duration="20">
+        <div data-start="bridge - 0.5" data-duration="3"></div>
+        <div id="bridge" data-start="2-intro" data-duration="2"></div>
+        <div id="2-intro" data-start="1" data-hf-authored-duration="4"></div>
+      </div>`,
+      "text/html",
+    );
+
+    expect(furthestClipEndFromDocument(doc)).toBe(9.5);
+  });
+
+  it("shortens to the remaining clip without counting ignored or unresolved starts", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div data-composition-id="main" data-start="0" data-duration="8">
+        <div id="intro" data-start="0" data-duration="4"></div>
+        <div data-hf-ignore><div data-start="intro + 1" data-duration="3"></div></div>
+        <div data-start="missing" data-duration="10"></div>
+      </div>`,
+      "text/html",
+    );
+
+    expect(furthestClipEndFromDocument(doc)).toBe(4);
   });
 });

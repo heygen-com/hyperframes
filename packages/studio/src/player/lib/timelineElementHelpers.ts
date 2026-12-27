@@ -23,6 +23,9 @@ import { getSourceScopedSelectorIndex } from "../../utils/sourceScopedSelectorIn
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
 import { readElementFades } from "@hyperframes/core/audio-fade";
 import { isHtmlElement, isImageElement, isMediaElement } from "@hyperframes/core/runtime/dom-realm";
+import { parseStartExpression } from "@hyperframes/core/runtime/start-expression";
+import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
+import { cutToHostSlots } from "@hyperframes/parsers/media-timing";
 import { elementVolume } from "./storedVolume";
 import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core/color-grading";
 import { HF_AUDIO_CARVE_ATTR } from "@hyperframes/core/audio-carve";
@@ -112,24 +115,41 @@ export function isTimelineIgnoredElement(el: Element): boolean {
   );
 }
 
-/**
- * Furthest clip end (start + RAW `data-duration`) over every non-root clip in the
- * document. Reads the authored attribute, NOT any runtime-computed value — so it
- * is immune to the runtime's clamp that truncates a clip's live duration to the
- * composition length. This is the source of truth for content-driven duration:
- * computing it from the store instead would feed the truncated value back in and
- * make the composition length ratchet down (research HANDOFF-3 §6.1 feedback loop).
- */
+function authoredClipEnd(
+  node: Element,
+  resolver: ReturnType<typeof createRuntimeStartTimeResolver>,
+): number {
+  const duration = readDurationAttribute(node);
+  const expression = parseStartExpression(node.getAttribute("data-start"));
+  if (!expression || duration <= 0) return 0;
+
+  const slots = resolver.resolveHostSlotsForElement(node);
+  if (expression.kind === "absolute" && slots.length === 0) {
+    return expression.value < 0 ? 0 : expression.value + duration;
+  }
+
+  // A missing reference must not invent a clip at zero.
+  const start = resolver.isRootGlobalMediaStartForElement(node)
+    ? resolver.resolveMediaStartForElement(node)
+    : resolver.resolveStartForElement(node, Number.NaN);
+  if (!Number.isFinite(start)) return 0;
+  const played = cutToHostSlots({ start, end: start + duration }, slots);
+  return played.end > played.start ? played.end : 0;
+}
+
+/** Use authored durations. Reading the live clips would feed the player's root clamp back into each save. */
 export function furthestClipEndFromDocument(doc: Document | null | undefined): number {
   if (!doc) return 0;
   const root = doc.querySelector("[data-composition-id]");
+  const resolver = createRuntimeStartTimeResolver({
+    documentRef: doc,
+    durationRoot: root,
+    includeAuthoredTimingAttrs: true,
+  });
   let maxEnd = 0;
   for (const node of Array.from(doc.querySelectorAll("[data-start]"))) {
     if (node === root || isTimelineIgnoredElement(node)) continue;
-    const start = Number.parseFloat(node.getAttribute("data-start") ?? "");
-    const duration = readDurationAttribute(node);
-    if (!Number.isFinite(start) || start < 0 || duration <= 0) continue;
-    maxEnd = Math.max(maxEnd, start + duration);
+    maxEnd = Math.max(maxEnd, authoredClipEnd(node, resolver));
   }
   return maxEnd;
 }

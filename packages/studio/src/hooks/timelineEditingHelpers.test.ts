@@ -13,6 +13,7 @@ import {
   persistTimelineEdit,
   readTargetAttribute,
   requirePatchTarget,
+  syncCompositionDurationWithEnd,
   type PersistTimelineBatchChange,
 } from "./timelineEditingHelpers";
 import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
@@ -766,3 +767,30 @@ describe("requirePatchTarget", () => {
     });
   });
 });
+
+it("does not grow the movie on each save when a clip follows the movie's own end", () => {
+  const source = `<div data-composition-id="main" data-duration="8">
+    <div data-start="0" data-duration="8"></div>
+    <div id="outro" data-start="main - 1" data-duration="2"></div>
+  </div>`;
+
+  const first = syncCompositionDurationWithEnd(source);
+  const second = syncCompositionDurationWithEnd(first.source);
+
+  expect([first.contentEnd, second.contentEnd]).toEqual([8, 8]);
+  expect(second.source).toBe(source);
+});
+
+it.each(["intro + 2", "intro", "9"])(
+  "limits a clip starting at %s to the trimmed scene that contains it",
+  (start) => {
+    const source = `<div data-composition-id="main" data-duration="8">
+      <div data-composition-id="scene" data-start="5" data-duration="3" data-playback-start="1">
+        <div id="intro" data-start="1" data-duration="2"></div>
+        <div data-start="${start}" data-duration="2"></div>
+      </div>
+    </div>`;
+
+    expect(syncCompositionDurationWithEnd(source)).toEqual({ source, contentEnd: 8 });
+  },
+);
