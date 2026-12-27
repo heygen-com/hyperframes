@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -42,6 +42,18 @@ test("speechSpans refuses multi-line meta without placement (file-relative times
     ],
   };
   assert.throws(() => speechSpans(meta, { mergeGap: 0.2 }), /--sequential or --offsets/);
+});
+
+test("speechSpans requires placement even when only the second voice has words", () => {
+  const meta = {
+    voices: [
+      { id: "intro", duration_s: 5, words: [] },
+      { id: "line", duration_s: 1, words: [word("w0", "hello", 0.2, 0.8)] },
+    ],
+  };
+  assert.throws(() => speechSpans(meta), /--sequential or --offsets/);
+  assert.deepEqual(speechSpans(meta, { sequential: true }), [{ start: 5.2, end: 5.8 }]);
+  assert.deepEqual(speechSpans(meta, { offsets: { line: 9 } }), [{ start: 9.2, end: 9.8 }]);
 });
 
 test("speechSpans sequential stacks lines by duration plus gap", () => {
@@ -313,10 +325,11 @@ test("--json spans match --merge-gap semantics exactly", () => {
 });
 
 for (const [placement, flags, expected] of [
+  ["unspecified", [], null],
   ["sequential", ["--sequential", "--gap", "0.5"], [{ start: 2.6, end: 3.4 }]],
   ["offsets", ["--offsets", "narration=4"], [{ start: 4.1, end: 4.9 }]],
 ]) {
-  test(`audio-duck --json preserves empty voice placement with ${placement}`, (t) => {
+  test(`audio-duck --json with an untimed voice and ${placement} placement`, (t) => {
     const dir = mkdtempSync(join(tmpdir(), "media-use-duck-empty-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const metaPath = join(dir, "audio_meta.json");
@@ -329,13 +342,19 @@ for (const [placement, flags, expected] of [
         ],
       }),
     );
-    const result = JSON.parse(
-      execFileSync(
-        process.execPath,
-        [SCRIPT, "--meta", metaPath, "--target", "#bgm", ...flags, "--json"],
-        { encoding: "utf8" },
-      ),
+    const run = spawnSync(
+      process.execPath,
+      [SCRIPT, "--meta", metaPath, "--target", "#bgm", ...flags, "--json"],
+      { encoding: "utf8" },
     );
+    const result = JSON.parse(run.stdout);
+    if (!expected) {
+      assert.equal(run.status, 1, run.stdout);
+      assert.equal(result.ok, false);
+      assert.match(result.error, /--sequential or --offsets/);
+      return;
+    }
+    assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(result.spans, expected);
     assert.equal(result.keyframes[0].time, expected[0].start);
     assert.equal(result.lane.lanes[0].points[1].t, expected[0].start);
