@@ -284,35 +284,40 @@ function reservedFile(projectDir, type, ext) {
   return { ...allocation, fullPath: join(projectDir, allocation.localPath) };
 }
 
-function releaseReservation(reservation, committed) {
-  if (!committed) rmSync(reservation.fullPath, { force: true });
-  rmSync(reservation.markerPath, { force: true });
+function removeReservedPath(path) {
+  try {
+    rmSync(path, { force: true });
+  } catch (error) {
+    if (error.code !== "EBUSY") throw error;
+    rmSync(path, { force: true });
+  }
 }
 
-// A reservation is committed only when populate returns a non-null value.
-// Throwing/rejecting or returning null means no usable asset was produced, so
-// the reservation and any partial asset are released. Keeping this transaction
-// beside allocateId prevents provider/cache/LUT paths from forgetting the rollback.
+// If the marker is busy after a successful write, retry its removal alone.
+// Only a failed or empty write can leave a partial file to discard.
+function releaseReservation({ fullPath, markerPath }, result) {
+  if (result == null) removeReservedPath(fullPath);
+  removeReservedPath(markerPath);
+}
+
 export function withReservedFileSync(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
+  let result;
   try {
-    const result = populate(reservation);
-    releaseReservation(reservation, result != null);
+    result = populate(reservation);
     return result;
-  } catch (error) {
-    releaseReservation(reservation, false);
-    throw error;
+  } finally {
+    releaseReservation(reservation, result);
   }
 }
 
 export async function withReservedFile(projectDir, type, ext, populate) {
   const reservation = reservedFile(projectDir, type, ext);
+  let result;
   try {
-    const result = await populate(reservation);
-    releaseReservation(reservation, result != null);
+    result = await populate(reservation);
     return result;
-  } catch (error) {
-    releaseReservation(reservation, false);
-    throw error;
+  } finally {
+    releaseReservation(reservation, result);
   }
 }
