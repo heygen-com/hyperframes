@@ -129,6 +129,10 @@ export interface CaptureGpuDecision {
   mode?: ResolvedBrowserGpuMode;
 }
 
+function rememberGpuMode(decision: CaptureGpuDecision | undefined, mode?: ResolvedBrowserGpuMode) {
+  if (decision && mode) decision.mode ??= mode;
+}
+
 export interface OpenSettledCompositionPageOptions {
   // Separate from the post-navigation render-ready budget; can only lengthen render's page-load budget.
   navigationTimeoutMs?: number;
@@ -161,7 +165,11 @@ interface LaunchedBrowser {
 
 export interface PrelaunchedBrowser {
   launched: Promise<LaunchedBrowser | undefined>;
-  take(key: string, signal?: AbortSignal): Promise<LaunchedBrowser | undefined>;
+  take(
+    key: string,
+    signal?: AbortSignal,
+    gpuDecision?: CaptureGpuDecision,
+  ): Promise<LaunchedBrowser | undefined>;
   discard(): Promise<void>;
 }
 
@@ -190,7 +198,8 @@ export function prelaunchCompositionBrowser(
   browserGpuMode?: BrowserGpuMode,
 ): PrelaunchedBrowser {
   const abort = new AbortController();
-  const options = { browserGpuMode, signal: abort.signal, probeOnCapturePage: true };
+  const gpuDecision: CaptureGpuDecision = {};
+  const options = { browserGpuMode, signal: abort.signal, probeOnCapturePage: true, gpuDecision };
   const key = launchKey(html, false, options);
   const launchNeedsPageUrl = resolveRestrictPageNetwork();
   const launched = launchNeedsPageUrl
@@ -205,7 +214,7 @@ export function prelaunchCompositionBrowser(
   };
   return {
     launched,
-    take: async (wanted, signal) => {
+    take: async (wanted, signal, retry) => {
       if (taken) return undefined;
       if (wanted !== key) return discard().then(() => undefined);
       taken = true;
@@ -217,6 +226,8 @@ export function prelaunchCompositionBrowser(
         if (signal?.aborted) return rethrowAfterBrowserCleanup(result?.browser, signal.reason);
         if (result?.browser.connected) return result;
         await result?.browser.close().catch(() => undefined);
+        signal?.throwIfAborted();
+        rememberGpuMode(retry, gpuDecision.mode);
         return undefined;
       } finally {
         signal?.removeEventListener("abort", cancel);
@@ -422,11 +433,15 @@ export async function openSettledCompositionPage(
   // Nothing may listen (a sandbox refused it): DevTools over a pipe, one process, pages answered in-process.
   const answer = (await import("../utils/staticProjectServer.js")).inProcessAnswer(url);
   const noListen = answer !== undefined;
+  const gpuDecision: CaptureGpuDecision = options.gpuDecision ?? {};
   let launched: LaunchedBrowser | undefined;
   try {
     launched =
-      (await options.prelaunched?.take(launchKey(html, noListen, options), options.signal)) ??
-      (await launchCompositionBrowser(html, noListen, options, url));
+      (await options.prelaunched?.take(
+        launchKey(html, noListen, options),
+        options.signal,
+        gpuDecision,
+      )) ?? (await launchCompositionBrowser(html, noListen, { ...options, gpuDecision }, url));
     options.onBrowser?.(launched.browser);
     let page: Page | undefined;
     let selected = launched.autoGpuMode;
@@ -447,7 +462,7 @@ export async function openSettledCompositionPage(
         options.onBrowser?.(launched.browser);
       }
     }
-    if (selected && options.gpuDecision) options.gpuDecision.mode ??= selected;
+    rememberGpuMode(gpuDecision, selected);
     options.onBrowserReady?.();
     page ??= await launched.browser.newPage();
     await prepareCompositionPage(page, url, viewport, answer, options);
@@ -475,7 +490,7 @@ async function launchCompositionBrowser(
   const puppeteer = await import("puppeteer-core");
   const { buildChromeArgs } = await import("@hyperframes/engine");
   const requestedGpuMode = launchGpuMode(noListen, options);
-  let selected = requestedGpuMode === "probe" ? options.gpuDecision?.mode : undefined;
+  const gpuDecision: CaptureGpuDecision = options.gpuDecision ?? {};
   const requiresWebGpu = compositionRequiresWebGpu(html);
   let softwareWebGpu = false;
   let chromeBeforeLaunch: LaunchedBrowser["chromeBeforeLaunch"];
@@ -484,7 +499,7 @@ async function launchCompositionBrowser(
     chromeBeforeLaunch = { path: executablePath, identity: executableIdentity(executablePath) };
     const mode =
       requestedGpuMode === "probe"
-        ? (selected ?? "hardware")
+        ? (gpuDecision.mode ?? "hardware")
         : await resolveManagedGpuMode(requestedGpuMode, executablePath, {
             signal: options.signal,
             onBrowser: options.onBrowser,
@@ -492,7 +507,7 @@ async function launchCompositionBrowser(
           });
     options.signal?.throwIfAborted();
     return launchWithPageNetwork(pageUrl, (network) => {
-      const probing = requestedGpuMode === "probe" && selected === undefined;
+      const probing = requestedGpuMode === "probe" && gpuDecision.mode === undefined;
       const start = (resolvedGpuMode: ResolvedBrowserGpuMode) => {
         const webGpu = resolveLocalWebGpu(resolvedGpuMode, requiresWebGpu);
         softwareWebGpu = webGpu.softwareWebGpu;
@@ -520,8 +535,8 @@ async function launchCompositionBrowser(
         console.warn(
           `[hyperframes] GPU startup failed, retrying in software: ${terminalText(normalizeErrorMessage(error))}`,
         );
-        selected = "software";
-        return start("software");
+        gpuDecision.mode = "software";
+        return start(gpuDecision.mode);
       });
     });
   };
@@ -531,7 +546,7 @@ async function launchCompositionBrowser(
     browser: chromeBrowser,
     softwareWebGpu,
     chromeBeforeLaunch,
-    autoGpuMode: requestedGpuMode === "probe" ? (selected ?? "probe") : undefined,
+    autoGpuMode: requestedGpuMode === "probe" ? (gpuDecision.mode ?? "probe") : undefined,
   };
 }
 

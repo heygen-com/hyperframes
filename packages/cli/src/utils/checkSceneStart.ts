@@ -239,13 +239,17 @@ function usesSoftwareWebGl(page: PageSceneStarts): boolean {
 /** Scenes whose window could hold over {@link SLOW_SCENE_START_MS} of own work: delayed start work lands past the next
  * scene's seek (the check seeks every ~100 ms), so these are read again, each alone. */
 export function sceneStartSuspects(pages: PageSceneStarts[]): number[] {
+  return [...suspectScenes(pages).values()].sort((a, b) => a - b);
+}
+
+function suspectScenes(pages: PageSceneStarts[]): Map<string, number> {
   const suspects = new Map<string, number>();
   for (const page of pages) {
     if (usesSoftwareWebGl(page)) continue;
     for (const { scene, ms } of entryUpperBounds(page))
       if (ms > SLOW_SCENE_START_MS) suspects.set(scene.id, scene.start);
   }
-  return [...suspects.values()].sort((a, b) => a - b);
+  return suspects;
 }
 
 function entryUpperBounds(page: PageSceneStarts): Array<{ scene: SceneWindow; ms: number }> {
@@ -257,7 +261,7 @@ function entryUpperBounds(page: PageSceneStarts): Array<{ scene: SceneWindow; ms
   });
 }
 
-/** The slow scene starts: the suspects as `readAlone` reads them, or the pages as read when that read fails. */
+/** An isolated read replaces only the suspects measured on a comparable renderer. */
 export async function judgeSceneStarts(
   pages: PageSceneStarts[],
   readAlone: (starts: number[]) => Promise<PageSceneStarts | undefined>,
@@ -266,18 +270,26 @@ export async function judgeSceneStarts(
   if (suspects.length === 0) return [];
   const alone = await readAlone(suspects).catch(() => undefined);
   if (!alone || usesSoftwareWebGl(alone)) return slowSceneStarts(pages);
-  if (alone.usesWebgl && !pages.some((page) => page.renderer === alone.renderer))
-    return slowSceneStarts(pages);
-  return slowSceneStarts([alone]);
+  const keep = pages.filter((page) => page.usesWebgl && page.renderer !== alone.renderer);
+  if (keep.length === 0) return slowSceneStarts([alone]);
+  const comparable = suspectScenes(pages.filter((page) => !keep.includes(page)));
+  return slowSceneStarts(
+    [...keep, alone],
+    (page, scene) => page !== alone || comparable.has(scene.id),
+  );
 }
 
 /** A scene whose own scripts take over {@link SLOW_SCENE_START_MS} in its start window, on any page, at its worst.
  * A WebGL composition read on software graphics says nothing: most scenes look slow there that a GPU starts at once. */
-export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
+export function slowSceneStarts(
+  pages: PageSceneStarts[],
+  include?: (page: PageSceneStarts, scene: SceneWindow) => boolean,
+): SlowSceneStart[] {
   const worst = new Map<string, SlowSceneStart>();
   for (const page of pages) {
     if (usesSoftwareWebGl(page)) continue;
     for (const { scene, tally } of sceneStartCosts(page)) {
+      if (include && !include(page, scene)) continue;
       const ownMs = [...tally.values()].reduce((sum, ms) => sum + ms, 0);
       if (ownMs <= SLOW_SCENE_START_MS || ownMs <= (worst.get(scene.id)?.ownMs ?? 0)) continue;
       const heaviest = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";

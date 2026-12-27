@@ -215,6 +215,55 @@ describe("openSettledCompositionPage Windows bundled-browser recovery", () => {
       },
     );
 
+    it.each(["failed", "disconnected"])(
+      "retries software when the matching early fallback %s",
+      async (outcome) => {
+        mocks.launch.mockRejectedValueOnce(new Error("GPU startup failed"));
+        const fallback = fakeBrowser();
+        if (outcome === "failed") mocks.launch.mockRejectedValueOnce(new Error("software failed"));
+        else mocks.launch.mockResolvedValueOnce({ ...fallback.browser, connected: false });
+        const retry = fakeBrowser();
+        retry.page.evaluate.mockResolvedValueOnce(hardware);
+        mocks.launch.mockResolvedValueOnce(retry.browser);
+        const prelaunched = prelaunchCompositionBrowser(HTML, "auto");
+        const gpuDecision = {};
+        const session = await openSettledCompositionPage(HTML, url, {
+          ...opts,
+          prelaunched,
+          gpuDecision,
+        });
+        await session.browser.close();
+        expect(mocks.launch).toHaveBeenCalledTimes(3);
+        expect(mocks.buildChromeArgs).toHaveBeenNthCalledWith(
+          3,
+          expect.anything(),
+          expect.objectContaining({ browserGpuMode: "software" }),
+        );
+        expect(gpuDecision).toEqual({ mode: "software" });
+        if (outcome === "disconnected") expect(fallback.close).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("does not inherit a failed early fallback for a different viewport", async () => {
+      const opened = fakeBrowser();
+      opened.page.evaluate.mockResolvedValueOnce(hardware);
+      mocks.launch
+        .mockRejectedValueOnce(new Error("GPU startup failed"))
+        .mockRejectedValueOnce(new Error("software failed"))
+        .mockResolvedValueOnce(opened.browser);
+      const prelaunched = prelaunchCompositionBrowser(HTML.replace("1920", "800"), "auto");
+      await prelaunched.launched;
+      const gpuDecision = {};
+      const session = await openSettledCompositionPage(HTML, url, {
+        ...opts,
+        prelaunched,
+        gpuDecision,
+      });
+      await session.browser.close();
+      expect(gpuDecision).toEqual({ mode: "hardware" });
+      expect(opened.page.evaluate).toHaveBeenCalledBefore(opened.page.goto);
+    });
+
     it("stops an adopted early launch before a late failure can start software", async () => {
       const abort = new AbortController();
       const reason = new Error("check cancelled while adopting");
