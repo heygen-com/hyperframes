@@ -354,6 +354,17 @@ describe("loadTranscript", () => {
     expect(words[0]).toMatchObject({ start: 1.5, end: 2.05 });
   });
 
+  it.each([
+    ["srt", "00:01:04", "00:01:06"],
+    ["vtt", "00:01:04", "00:01:06"],
+    ["vtt", "01:04", "01:06"],
+  ])("reads whole-second times in %s cues (%s)", (ext, start, end) => {
+    const header = ext === "srt" ? "1" : "WEBVTT\n";
+    const source = [header, start + " --> " + end, "First cue"].join("\n");
+    const { words } = loadTranscript(tmpFile("whole." + ext, source));
+    expect(words[0]).toMatchObject({ text: "First cue", start: 64, end: 66 });
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500
