@@ -1681,9 +1681,9 @@ async function ensureWoff2DataUri(
   style: string,
   options: InternalFontFetchOptions,
   tally: FontAssetDiag,
+  cached = readWoff2DataUriFromDisk(cachePath, seedPath),
 ): Promise<string | null> {
   tally.total += 1;
-  const cached = readWoff2DataUriFromDisk(cachePath, seedPath);
   if (cached !== null) {
     tally.diskCacheHit += 1;
     if (cached.fromSeed) tally.seedCacheHit = (tally.seedCacheHit ?? 0) + 1;
@@ -1930,15 +1930,13 @@ async function mapBounded<T, R>(
  * every face claims exactly its chunk's codepoints; same-weight faces would otherwise shadow each other.
  */
 async function fetchTextChunks(
-  chunks: readonly (string | undefined)[],
+  chunks: readonly string[],
   urlFor: (text: string | undefined) => string,
-  fetchUrl: (url: string) => Promise<{ faces: GoogleFontFace[]; status?: number }>,
+  fetchUrl: (url: string, index: number) => Promise<{ faces: GoogleFontFace[]; status?: number }>,
 ): Promise<{ faces: GoogleFontFace[]; status?: number }> {
   const urls = chunks.map(urlFor);
-  if (new Set(urls).size === 1) return fetchUrl(urls[0]!);
-  const chunkResults = await mapBounded(urls, GOOGLE_FONT_CHUNK_CONCURRENCY, (url) =>
-    fetchUrl(url),
-  );
+  if (urls.length === 1) return fetchUrl(urls[0]!, 0);
+  const chunkResults = await mapBounded(urls, GOOGLE_FONT_CHUNK_CONCURRENCY, fetchUrl);
   const faces: GoogleFontFace[] = [];
   let status: number | undefined;
   for (const [index, result] of chunkResults.entries()) {
@@ -1974,7 +1972,11 @@ async function fetchGoogleFont(
   // without it is a hundred files, and the compile's font budget is 20s.
   const defaultUrl = (text: string | undefined) =>
     `https://fonts.googleapis.com/css2?family=${encodedFamily}:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,700${text ? `&text=${encodeURIComponent(text)}` : ""}`;
-  const fetchStylesheet = (url: string, urlSource: FontAttemptDiag["urlSource"]) =>
+  const fetchStylesheet = (
+    url: string,
+    urlSource: FontAttemptDiag["urlSource"],
+    cached?: CachedSubset,
+  ) =>
     fetchGoogleFontStylesheet(
       googleFamilyName,
       url,
@@ -1985,11 +1987,22 @@ async function fetchGoogleFont(
         /[?&]text=/.test(url) ? "present" : "absent",
         options.familyDiag,
       ),
+      cached,
     );
   const fetchPageText = (
     urlFor: (text: string | undefined) => string,
     urlSource: FontAttemptDiag["urlSource"],
-  ) => fetchTextChunks(fontText ?? [undefined], urlFor, (url) => fetchStylesheet(url, urlSource));
+  ) => {
+    throwIfCallerAborted(options.abortSignal);
+    const base = urlFor(undefined);
+    if (!fontText || (urlSource === "authored" && urlFor(fontText.sorted[0]) === base))
+      return fetchStylesheet(base, urlSource);
+    const cached = previousSubsets(googleFamilyName, fontText, urlFor);
+    const chunks = cached ? fontText.previous.map(orderedText) : fontText.sorted;
+    return fetchTextChunks(chunks, urlFor, (url, index) =>
+      fetchStylesheet(url, urlSource, cached?.[index]),
+    );
+  };
   if (!authoredStylesheet) {
     return (await fetchPageText(defaultUrl, "default")).faces;
   }
@@ -2064,6 +2077,7 @@ async function fetchUniqueWoff2DataUris(
   familyName: string,
   options: InternalFontFetchOptions,
   tally: FontAssetDiag,
+  files?: CachedSubset["files"],
 ): Promise<Map<string, string | null>> {
   const firstByUrl = new Map<string, GoogleFontSource>();
   for (const source of parsedSources) {
@@ -2080,6 +2094,7 @@ async function fetchUniqueWoff2DataUris(
       source.style,
       options,
       tally,
+      files?.get(source.url),
     ),
   );
   const dataUriByUrl = new Map<string, string | null>();
@@ -2109,18 +2124,7 @@ function buildOrderedGoogleFontFaces(
   return faces;
 }
 
-async function fetchGoogleFontStylesheet(
-  familyName: string,
-  url: string,
-  options: InternalFontFetchOptions,
-  attempt: FontAttemptDiag,
-): Promise<{ faces: GoogleFontFace[]; status?: number }> {
-  const slug = fontSlug(familyName);
-  const read = await readGoogleFontStylesheet(familyName, url, options, attempt);
-  if (read.css === null) return { faces: [], status: read.status };
-  const cssText = read.css;
-  attempt.blocksTotal = (cssText.match(/@font-face\s*\{/gi) ?? []).length;
-
+function googleFontSources(cssText: string, familyName: string) {
   // Parse @font-face blocks from the CSS response. The optional trailing
   // capture grabs each face's `unicode-range` (Google emits it after `src`)
   // so the injected face only claims the codepoints the subset actually
@@ -2130,11 +2134,76 @@ async function fetchGoogleFontStylesheet(
   const faceRegex =
     /@font-face\s*\{[^}]*font-style:\s*(normal|italic|oblique(?:\s+-?\d+(?:\.\d+)?deg){0,2})\s*;[^}]*font-weight:\s*(\d+(?:\s+\d+)?)[^}]*src:\s*url\(([^)]+)\)\s*format\(['"]woff2['"]\)(?:[^}]*?unicode-range:\s*([^;}]+))?[^}]*\}/gi;
 
-  const parsedSources: GoogleFontSource[] = [];
+  const sources: GoogleFontSource[] = [];
+  let matches = 0;
   for (const match of cssText.matchAll(faceRegex)) {
-    attempt.regexMatches += 1;
+    matches += 1;
     const source = parseGoogleFontSource(match, familyName);
-    if (source) parsedSources.push(source);
+    if (source) sources.push(source);
+  }
+
+  return { sources, matches };
+}
+
+type CachedSubset = {
+  css: string;
+  status: number;
+  sources: GoogleFontSource[];
+  matches: number;
+  files: Map<string, { dataUri: string; fromSeed: boolean }>;
+};
+
+function cachedSubset(family: string, cssUrl: string): CachedSubset | undefined {
+  const sheet = readCachedGoogleFontCss(cssUrl);
+  if (!sheet?.ok) return undefined;
+  const parsed = googleFontSources(sheet.body, family);
+  if (!parsed.sources.length) return undefined;
+  const slug = fontSlug(family);
+  const files: CachedSubset["files"] = new Map();
+  for (const { url } of parsed.sources) {
+    if (files.has(url)) continue;
+    const file = readWoff2DataUriFromDisk(cachedWoff2Path(slug, url), seedWoff2Path(slug, url));
+    if (!file) return undefined;
+    files.set(url, file);
+  }
+  return { css: sheet.body, status: sheet.status, ...parsed, files };
+}
+
+// A stylesheet can land before its files. Reuse the old split only when every face is available
+// offline, so a partial download never hides a complete set under the new keys.
+function previousSubsets(
+  family: string,
+  text: PageText,
+  urlFor: (text: string) => string,
+): CachedSubset[] | undefined {
+  if (text.previous.length === 1 && text.previous[0] === text.sorted[0]) return undefined;
+  const cached: CachedSubset[] = [];
+  for (const run of text.previous) {
+    const subset = cachedSubset(family, urlFor(run));
+    if (!subset) return undefined;
+    cached.push(subset);
+  }
+  return cached;
+}
+
+async function fetchGoogleFontStylesheet(
+  familyName: string,
+  url: string,
+  options: InternalFontFetchOptions,
+  attempt: FontAttemptDiag,
+  cached?: CachedSubset,
+): Promise<{ faces: GoogleFontFace[]; status?: number }> {
+  const slug = fontSlug(familyName);
+  const read = cached ?? (await readGoogleFontStylesheet(familyName, url, options, attempt));
+  if (read.css === null) return { faces: [], status: read.status };
+  const cssText = read.css;
+  attempt.blocksTotal = (cssText.match(/@font-face\s*\{/gi) ?? []).length;
+
+  const { sources: parsedSources, matches } = cached ?? googleFontSources(cssText, familyName);
+  attempt.regexMatches = matches;
+  if (cached) {
+    attempt.cssStatus = cached.status;
+    attempt.cssCache = "hit";
   }
 
   const dataUriByUrl = await fetchUniqueWoff2DataUris(
@@ -2143,6 +2212,7 @@ async function fetchGoogleFontStylesheet(
     familyName,
     options,
     attempt.assets,
+    cached?.files,
   );
   const faces = buildOrderedGoogleFontFaces(parsedSources, dataUriByUrl, attempt.assets);
 
@@ -2260,7 +2330,7 @@ export interface InjectDeterministicFontFacesOptions {
 const GOOGLE_FONTS_TEXT_MAX_ENCODED_LENGTH = 1_700;
 
 /** The page's characters as `text=` runs, each within the URL budget. */
-type PageText = readonly string[];
+type PageText = { sorted: string[]; previous: string[] };
 
 // One glyph per character, so these may go to any run. Everything else (joining scripts, kerning
 // pairs, combining marks) stays in the first run, so text that shapes together shares one face.
@@ -2290,6 +2360,9 @@ function composingCharacters(
   return pinned;
 }
 
+const byCodePoint = (a: string, b: string) => a.codePointAt(0)! - b.codePointAt(0)!;
+const orderedText = (text: string) => [...text].sort(byCodePoint).join("");
+
 function packRuns(first: string, rest: readonly string[]): string[] {
   const runs: string[] = [];
   let run = first;
@@ -2317,7 +2390,8 @@ function pageTextRuns(
 ): PageText | undefined {
   if (characters.length === 0) return undefined;
   const whole = characters.join("");
-  if (encodedLength(whole) <= GOOGLE_FONTS_TEXT_MAX_ENCODED_LENGTH) return [whole];
+  if (encodedLength(whole) <= GOOGLE_FONTS_TEXT_MAX_ENCODED_LENGTH)
+    return { sorted: [orderedText(whole)], previous: [whole] };
   // A text-transform draws characters the page source does not contain, so no split is safe.
   if (transformed) return undefined;
   const pinned = composingCharacters(sources, locales);
@@ -2325,7 +2399,11 @@ function pageTextRuns(
     STANDALONE_CHARACTER_RE.test(character) && !pinned.has(character);
   const first = [...new Set([...characters.filter((c) => !isLoose(c)), ...pinned])].join("");
   if (encodedLength(first) > GOOGLE_FONTS_TEXT_MAX_ENCODED_LENGTH) return undefined;
-  return packRuns(first, characters.filter(isLoose));
+  // Choose chunk boundaries deterministically before sorting each complete request.
+  const loose = characters.filter(isLoose);
+  const previous = packRuns(first, loose);
+  const sorted = packRuns(first, loose.sort(byCodePoint)).map(orderedText);
+  return { sorted, previous };
 }
 
 const SMALL_TO_FULL_KANA: ReadonlyMap<string, string> = new Map([
