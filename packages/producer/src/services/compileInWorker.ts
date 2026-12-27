@@ -73,6 +73,16 @@ function endTrackedChildren(children: Map<number, string | undefined>, signal: b
   children.clear();
 }
 
+function trackChild(
+  children: Map<number, string | undefined>,
+  isScratch: (path: string) => boolean,
+  { type, pid, output }: WorkerMessage,
+): void {
+  if (pid === undefined) return;
+  if (type === "child") children.set(pid, output && isScratch(output) ? output : undefined);
+  else if (type === "childExit") children.delete(pid);
+}
+
 function envFingerprint(): string {
   return Object.entries(process.env)
     .filter(([, value]) => value !== undefined)
@@ -86,6 +96,7 @@ interface IdleCompileWorker {
   uses: number;
   envKey: string;
   children: Map<number, string | undefined>;
+  onChildMessage: (message: WorkerMessage) => void;
   idleTimer: ReturnType<typeof setTimeout>;
   advisoryTimer: ReturnType<typeof setTimeout> | undefined;
   onIdleMessage: (message: WorkerMessage) => void;
@@ -115,10 +126,9 @@ function terminateIdleWorker(parked: IdleCompileWorker, killThread: boolean): Pr
   retiringWorkers.delete(parked);
   endTrackedChildren(parked.children, true);
   if (!killThread) return Promise.resolve();
-  return parked.thread.terminate().then(
-    () => undefined,
-    () => undefined,
-  );
+  parked.thread.on("message", parked.onChildMessage);
+  const endLateChildren = () => endTrackedChildren(parked.children, true);
+  return parked.thread.terminate().then(endLateChildren, endLateChildren);
 }
 
 function evictIdleWorker(entry: string, killThread: boolean): Promise<void> | undefined {
@@ -194,13 +204,13 @@ function parkIdleWorker(
     }, ADVISORY_GRACE_MS);
     parked.advisoryTimer.unref();
   };
-  const onIdleMessage = ({ type, pid, output }: WorkerMessage) => {
-    if (pid === undefined) return;
-    if (type === "child") {
-      parked.children.set(pid, output && isScratch(output) ? output : undefined);
+  const onChildMessage = (message: WorkerMessage) => trackChild(children, isScratch, message);
+  const onIdleMessage = (message: WorkerMessage) => {
+    if (message.pid === undefined) return;
+    onChildMessage(message);
+    if (message.type === "child") {
       scheduleAdvisoryEnd();
-    } else if (type === "childExit") {
-      parked.children.delete(pid);
+    } else if (message.type === "childExit") {
       if (parked.children.size === 0 && parked.advisoryTimer && !parked.retiring) {
         clearTimeout(parked.advisoryTimer);
         parked.advisoryTimer = undefined;
@@ -216,6 +226,7 @@ function parkIdleWorker(
     uses,
     envKey,
     children,
+    onChildMessage,
     idleTimer,
     advisoryTimer: undefined,
     onIdleMessage,
@@ -344,8 +355,10 @@ function runCompileAttempt(
     const offProcessExit = onProcessExit(() => endTrackedChildren(children, true));
     let retireTimer: ReturnType<typeof setTimeout> | undefined;
     let exited = false;
+    let ending = false;
     const endThread = () => {
       retireTimer = undefined;
+      ending = true;
       endTrackedChildren(children, true);
       if (!exited) void thread.terminate();
     };
@@ -389,11 +402,7 @@ function runCompileAttempt(
       thread.off("exit", onExit);
       offProcessExit();
     };
-    const onChildMessage = ({ type, pid, output }: WorkerMessage) => {
-      if (pid === undefined) return;
-      if (type === "child") children.set(pid, output && isScratch(output) ? output : undefined);
-      else if (type === "childExit") children.delete(pid);
-    };
+    const onChildMessage = (message: WorkerMessage) => trackChild(children, isScratch, message);
     const onResult = (compiled: CompiledComposition, reusable: boolean | undefined) => {
       if (settle(() => resolve(compiled)) && reusable && uses < MAX_COMPILES_PER_WORKER) {
         detachRequest();
@@ -421,7 +430,7 @@ function runCompileAttempt(
       clearTimeout(retireTimer);
       retireTimer = undefined;
       offProcessExit();
-      endTrackedChildren(children, false);
+      endTrackedChildren(children, ending);
       settle(() =>
         reject(
           warm
